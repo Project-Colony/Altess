@@ -2745,3 +2745,8 @@
 "Hidden by your store preferences" = "Masqué par vos préférences du Magasin"
 "{n} results hidden by your store preferences." = "{n} résultats masqués par vos préférences du Magasin."
 "Page {page}" = "Page {page}"
+"Launch route" = "Mode de lancement"
+"Choose whether this game starts through the windowless Steam host or the official Steam client." = "Choisissez si ce jeu démarre via l’hôte Steam sans fenêtre ou le client Steam officiel."
+"Official Steam client" = "Client Steam officiel"
+"Windowless Steam host" = "Hôte Steam sans fenêtre"
+"Start through official Steam" = "Lancer via Steam officiel"
