@@ -69,7 +69,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(i18n::BRAND)
             // Starts at sign-in size; the app resizes itself after sign-in.
-            .with_inner_size([560.0, 400.0])
+            .with_inner_size(first_size())
             // Our own title bar (see chrome.rs) instead of the Windows one.
             .with_decorations(false)
             .with_transparent(true)
@@ -82,6 +82,37 @@ fn main() -> eframe::Result {
     // "SteamInRust" names the settings folder (and Wayland app id): kept so
     // existing settings carry over to Aurora.
     ui::native::run("SteamInRust", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
+}
+
+/// The size of the sign-in window under the theme of the last run. The app asks
+/// for the size itself, but a compositor that reports every window as maximized
+/// (Hyprland) does not follow, so the window has to open with the right one.
+fn first_size() -> [f32; 2] {
+    let saved = eframe::storage_dir("SteamInRust").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
+    let theme = saved.as_deref().and_then(saved_theme).map(String::from).or_else(|| app::Prefs::default().active_theme_id);
+    if theme.as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
+}
+
+/// The id of the chosen theme in the settings file.
+///
+/// shortcut: looks for the word in the text, because the file is only parsed
+/// once the window exists; another format of the file needs another look.
+fn saved_theme(settings: &str) -> Option<&str> {
+    let (_, rest) = settings.split_once("active_theme_id:Some(")?;
+    let id = rest.trim_start_matches(['\\', '"']);
+    id.find(['\\', '"']).map(|end| &id[..end])
+}
+
+#[cfg(test)]
+mod size_tests {
+    #[test]
+    fn the_theme_is_found_in_the_settings_file() {
+        // As eframe writes it: the settings are a text inside of the file.
+        let file = r#"{"prefs":"(language:Some(\"fr\"),active_theme_id:Some(\"steam-desktop\"),zoom:1.0)"}"#;
+        assert_eq!(super::saved_theme(file), Some("steam-desktop"));
+        assert_eq!(super::saved_theme(r#"{"prefs":"(active_theme_id:None)"}"#), None);
+        assert_eq!(super::saved_theme(""), None);
+    }
 }
 
 /// glibc's malloc raises its mmap threshold (up to 32 MiB) each time a big
