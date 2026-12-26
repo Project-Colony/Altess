@@ -152,6 +152,8 @@
 "Friends playing now" = "正在玩的好友"
 "None of your friends are playing this right now." = "目前没有好友在玩这款游戏。"
 "Launch options" = "启动选项"
+"What to start" = "要启动的程序"
+"This game comes with several ways to start it, such as another renderer or a safe mode. When the official Steam client starts the game, it uses its own choice." = "此游戏有多种启动方式，例如使用其他渲染器或安全模式。由官方 Steam 客户端启动时，将使用该客户端自己的选择。"
 "Default" = "默认"
 "Launch options appear once your owned games are loaded from Steam." = "从 Steam 加载您拥有的游戏后，启动选项会显示在这里。"
 "Details" = "详情"
