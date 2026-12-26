@@ -98,7 +98,7 @@ impl Rows<'_> {
     fn row(&mut self, label: &str, look: Row) -> Response {
         let ui = &mut *self.ui;
         let left = if look.left > 0.0 { look.left } else { 6.0 };
-        let right = if look.sub { 26.0 } else { 7.0 };
+        let right = if look.sub { 26.0 } else { 4.5 };
         // Steam opens a menu as a window. Here it has to fit in this one.
         let most = ui.ctx().content_rect().width() - 2.0 * PAD;
         let words = |text: &str, size: f32| {
