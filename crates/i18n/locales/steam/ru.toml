@@ -385,6 +385,13 @@
 "November|day" = "ноября"
 "December|day" = "декабря"
 "BUILD|panel" = "НОМЕР СБОРКИ"
+"In use by your Steam Family member {name}" = "Использует этот участник вашей семейной группы: {name}"
+"From your Steam Family library. In use by {name}" = "Из библиотеки вашей семейной группы. Сейчас играет: {name}"
+"From your Steam library." = "Из вашей библиотеки Steam."
+"Shared from your Steam Family member {name}" = "Из библиотеки участника вашей семейной группы: {name}."
+"From your Steam Family library" = "Из библиотеки вашей семейной группы"
+"Change preferred copy|steam" = "Сменить предпочтительную копию"
+"The pictures and the Proton version that you chose for {name} are lost." = "Выбранные вами изображения и версия Proton для {name} будут удалены."
 
 # --- Downloads ---
 

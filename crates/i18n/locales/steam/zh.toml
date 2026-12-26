@@ -385,6 +385,13 @@
 "November|day" = "11月"
 "December|day" = "12月"
 "BUILD|panel" = "生成版本号"
+"In use by your Steam Family member {name}" = "当前使用者为您的 Steam 家庭成员 {name}"
+"From your Steam Family library. In use by {name}" = "来自您的 Steam 家庭库。当前使用者：{name}"
+"From your Steam library." = "来自您的 Steam 库。"
+"Shared from your Steam Family member {name}" = "由您的 Steam 家庭成员 {name} 共享"
+"From your Steam Family library" = "来自您的 Steam 家庭库"
+"Change preferred copy|steam" = "更改偏好版本"
+"The pictures and the Proton version that you chose for {name} are lost." = "您为 {name} 选择的图片和 Proton 版本将丢失。"
 
 # --- Downloads ---
 

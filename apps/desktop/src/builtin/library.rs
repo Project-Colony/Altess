@@ -87,6 +87,8 @@ enum Dialog {
     Verify(AppId),
     /// End a running game (the Steam interface asks first).
     Stop(AppId),
+    /// Take a non-Steam game off the list (the Steam interface asks when something is lost with it).
+    RemoveCustom(AppId),
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
@@ -2707,6 +2709,7 @@ impl Library {
                 }
             }
             MenuAct::Properties => self.props = Some(props::Props { app: g.id, tab: props::PropTab::General, ..Default::default() }),
+            MenuAct::Uninstall if ui::steam(ctx.theme) => self.steam_remove_custom(i),
             MenuAct::Uninstall => self.remove_custom(i),
             _ => {}
         }
@@ -4952,6 +4955,10 @@ impl Library {
         if copies == 0 || (copy == Some(me) && copies == 1) {
             return;
         }
+        if ui::steam(t) {
+            let open = self.steam_family_row(ui, ctx, id, copy, copies);
+            return self.preferred_copy_choice(ui, t, ctx, (id, copy), open);
+        }
         let mut open = false;
         egui::Frame::new().outer_margin(Margin { left: 24, right: 24, top: 0, bottom: 10 }).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -5001,6 +5008,11 @@ impl Library {
                 }
             });
         });
+        self.preferred_copy_choice(ui, t, ctx, (id, copy), open);
+    }
+
+    /// The dialog behind "Change preferred copy" of the game on the page.
+    fn preferred_copy_choice(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, (id, copy): (AppId, Option<SteamId>), open: bool) {
         if open {
             self.preferred_copy = Some((id, copy));
         }

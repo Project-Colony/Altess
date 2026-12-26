@@ -385,6 +385,13 @@
 "November|day" = "novembre"
 "December|day" = "décembre"
 "BUILD|panel" = "NUMÉRO DE BUILD"
+"In use by your Steam Family member {name}" = "Utilisé par un membre de votre famille Steam : {name}"
+"From your Steam Family library. In use by {name}" = "De votre bibliothèque familiale Steam et utilisé par {name}"
+"From your Steam library." = "Provient de votre bibliothèque Steam."
+"Shared from your Steam Family member {name}" = "Partagé par un membre de votre famille Steam ({name})"
+"From your Steam Family library" = "De votre bibliothèque familiale Steam"
+"Change preferred copy|steam" = "Choix de l'exemplaire à privilégier"
+"The pictures and the Proton version that you chose for {name} are lost." = "Les images et la version de Proton que vous avez choisies pour {name} seront perdues."
 
 # --- Downloads ---
 

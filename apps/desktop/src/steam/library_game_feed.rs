@@ -72,7 +72,7 @@ impl Library {
             stripes(ui.painter(), head, [(0.0, 0x199fff, 1.0), (0.18, 0x199fff, 0.5), (0.5, 0x135787, 1.0), (1.0, 0x0a71bc, 0.5)]);
             let text = s::capitals(ui.painter(), t!("Featured|steam"), w::font(14.0), 1.0, Color32::WHITE);
             s::galley(ui.painter(), head.left_center() + vec2(13.0, 1.0), Align::Min, text, Color32::WHITE);
-            ui.add_space(38.0);
+            ui.add_space(38.0 - FOOT);
         }
         title(ui, t!("Activity|steam"));
         if ctx.state.online() && game.owned.is_some() {

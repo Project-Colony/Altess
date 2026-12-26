@@ -705,19 +705,39 @@ impl Library {
         }
     }
 
-    /// What Steam asks before it ends a game. Drawn whatever page is open.
+    /// What is asked before something ends or is lost. Drawn whatever page is open.
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
-        let Some(Dialog::Stop(id)) = self.dialog else { return };
-        if ctx.state.playing != Some(id) {
-            self.dialog = None; // it ended by itself
-            return;
+        let (title, text, yes) = match self.dialog {
+            Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
+            Some(Dialog::RemoveCustom(id)) if let Some(i) = self.custom_index(id) => (
+                t!("Remove non-Steam game from your library"),
+                t!("The pictures and the Proton version that you chose for {name} are lost.", name = self.custom[i].name),
+                t!("Remove|steam"),
+            ),
+            // The game ended by itself, or is off the list already.
+            Some(Dialog::Stop(_) | Dialog::RemoveCustom(_)) => return self.dialog = None,
+            _ => return,
+        };
+        let Some(yes) = question(ui, egui::Id::unique("steam-question"), title, &text, yes) else { return };
+        match self.dialog.take().filter(|_| yes) {
+            Some(Dialog::Stop(id)) => ctx.send(Command::StopGame { app_id: id }),
+            Some(Dialog::RemoveCustom(id)) => {
+                if let Some(i) = self.custom_index(id) {
+                    self.remove_custom(i);
+                }
+            }
+            _ => {}
         }
-        let answer = question(ui, egui::Id::unique(("stop", id)), t!("Exit game?"), t!("Unsaved game data may be lost."), t!("OK"));
-        if answer == Some(true) {
-            ctx.send(Command::StopGame { app_id: id });
-        }
-        if answer.is_some() {
-            self.dialog = None;
+    }
+
+    /// Steam takes a non-Steam game off the list at once. Aurora forgets the
+    /// player's pictures and Proton version with it, and asks when there are any.
+    pub(crate) fn steam_remove_custom(&mut self, index: usize) {
+        let id = self.custom[index].id;
+        if ["capsule", "hero", "logo"].iter().any(|kind| props::custom_art(id, kind).is_some()) || client::app_proton(id).is_some() {
+            self.dialog = Some(Dialog::RemoveCustom(id));
+        } else {
+            self.remove_custom(index);
         }
     }
 
@@ -1111,7 +1131,16 @@ impl Library {
         let foot = self.steam_foot(game);
         end += 7.0;
         for (text, tip) in &foot {
-            let galley = p.layout(text.clone(), w::font(13.0), LABEL, inner.width());
+            // The name of the service is bold, as in Steam.
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = inner.width();
+            for (i, part) in text.split("Steam Play").enumerate() {
+                if i > 0 {
+                    job.append("Steam Play", 0.0, egui::TextFormat::simple(w::font_bold(13.0), LABEL));
+                }
+                job.append(part, 0.0, egui::TextFormat::simple(w::font(13.0), LABEL));
+            }
+            let galley = p.layout_job(job);
             let rect = Rect::from_min_size(pos2(inner.left(), end), galley.size());
             p.galley(rect.min, galley, LABEL);
             if !tip.is_empty() {
@@ -1231,6 +1260,59 @@ impl Library {
         out
     }
 
+    // ---------- family ----------
+
+    /// Where a game that the Steam family shares comes from, 36 points high.
+    /// `copy`: whose is used. True when another copy is to be chosen.
+    pub(crate) fn steam_family_row(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, copy: Option<SteamId>, copies: usize) -> bool {
+        let me = ctx.state.steam_id;
+        let members = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref()).map(|f| f.members.as_slice()).unwrap_or_default();
+        // Steam says who has taken the only copy; Aurora sees it when that person is a friend.
+        let player = members.iter().map(|m| m.steam_id).filter(|_| copies == 1).find(|m| *m != me && ctx.state.persona(*m).game_app_id == Some(id));
+        let (text, who) = family_words(me, copy, copies, player);
+        let who = who.map(|id| {
+            let mut p = ctx.state.persona(id);
+            if p.name.is_empty() {
+                p.name = id.to_string();
+            }
+            p
+        });
+        ui.add_space(10.0);
+        let (mut choose, mut open) = (false, None);
+        egui::Frame::new().outer_margin(Margin::symmetric(SIDE as i8, 0)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                // Every part of the row is centered on this height.
+                ui.spacing_mut().interact_size.y = 36.0;
+                ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                let (before, after) = text.split_once("{name}").unwrap_or((&text, ""));
+                for (i, part) in [before.trim_end(), after.trim_start()].into_iter().enumerate() {
+                    if !part.is_empty() {
+                        ui.label(w::text(part, 14.0, hex(0x89959a)));
+                    }
+                    if let Some(p) = who.as_ref().filter(|_| i == 0) {
+                        let state = crate::shell::status_text(ctx.state, p);
+                        let wide = |text: String, size: f32| ui.painter().layout_no_wrap(text, w::font(size), LINK).size().x;
+                        let width = 50.0 + wide(p.display_name(), 14.0).max(wide(state.clone(), 12.0)).ceil();
+                        ui.allocate_ui(vec2(width, 36.0), |ui| {
+                            if side::person(ui, p, crate::shell::status_color(ctx.theme, p), &state).clicked() {
+                                open = Some(p.steam_id);
+                            }
+                        });
+                    }
+                }
+                if copies > 1 && self.pending_preferred_copy.is_none() {
+                    let label = ui.add(egui::Label::new(w::text(t!("Change preferred copy|steam"), 14.0, hex(0x6dcff6))).sense(Sense::click()));
+                    s::focus(ui, &label, label.rect, 2);
+                    choose = label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                }
+            });
+        });
+        if let Some(id) = open {
+            ctx.navigate("profile", Some(id.to_string()));
+        }
+        choose
+    }
+
     // ---------- links ----------
 
     /// The row of links. In a low window what does not fit in one line goes
@@ -1317,6 +1399,19 @@ fn question(ui: &Ui, id: egui::Id, title: &str, text: &str, yes: &str) -> Option
         button.map(|b| b == 0).or(yes.then_some(true))
     });
     modal.inner.or(modal.should_close().then_some(false))
+}
+
+/// What the line about a shared game says, with "{name}" for the person after
+/// it. `copy`: whose is used, of so many `copies`; `player`: who has it now.
+fn family_words(me: SteamId, copy: Option<SteamId>, copies: usize, player: Option<SteamId>) -> (String, Option<SteamId>) {
+    let name = "{name}";
+    match (copy, player) {
+        (Some(owner), Some(player)) if owner == me => (t!("In use by your Steam Family member {name}", name = name), Some(player)),
+        (_, Some(player)) => (t!("From your Steam Family library. In use by {name}", name = name), Some(player)),
+        (Some(owner), None) if owner == me => (t!("From your Steam library.").into(), None),
+        (Some(owner), None) if copies > 1 => (t!("Shared from your Steam Family member {name}", name = name), Some(owner)),
+        _ => (t!("From your Steam Family library").into(), None),
+    }
 }
 
 /// Where links of these `widths` stand in rows `room` wide, `gap` apart: left
@@ -1739,6 +1834,23 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_non_steam_game_with_choices_leaves_after_a_question() {
+        const PLAIN: AppId = CUSTOM_ID_BIT | 0x7ff_fff1;
+        const CHOSEN: AppId = CUSTOM_ID_BIT | 0x7ff_fff2;
+        let mut bench = Bench::new(true);
+        bench.library.custom = [PLAIN, CHOSEN].map(|id| CustomGame { id, name: "Tool".into(), exe: "/bin/tool".into(), ..Default::default() }).to_vec();
+        client::set_app_proton(CHOSEN, Some("GE-Proton".into()));
+        for id in [PLAIN, CHOSEN] {
+            bench.with(|library, cx| library.apply_menu(cx, id, MenuAct::Uninstall));
+        }
+        assert_eq!(bench.library.custom.iter().map(|g| g.id).collect::<Vec<_>>(), [CHOSEN]);
+        bench.frame(vec![]);
+        bench.frame(vec![key(egui::Key::Enter)]);
+        assert!(bench.library.custom.is_empty() && bench.library.dialog.is_none());
+        assert_eq!(client::app_proton(CHOSEN), None);
+    }
+
+    #[test]
     fn the_store_is_asked_again_a_minute_after_a_failure() {
         let mut library = Library::default();
         let failed = |ago: u64| std::time::Instant::now().checked_sub(std::time::Duration::from_secs(ago)).map(|at| Arc::new(Mutex::new(Some(Err(at)))));
@@ -1783,6 +1895,17 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shared_game_says_whose_copy_it_is() {
+        let says = |copy, copies, player| family_words(1, copy, copies, player);
+        assert_eq!(says(Some(2), 1, None), ("From your Steam Family library".into(), None));
+        assert_eq!(says(Some(2), 1, Some(3)), ("From your Steam Family library. In use by {name}".into(), Some(3)));
+        assert_eq!(says(Some(2), 2, None), ("Shared from your Steam Family member {name}".into(), Some(2)));
+        assert_eq!(says(Some(1), 2, None), ("From your Steam library.".into(), None));
+        assert_eq!(says(Some(1), 1, Some(3)), ("In use by your Steam Family member {name}".into(), Some(3)));
+        assert_eq!(says(None, 3, None).1, None, "none was chosen yet");
     }
 
     #[test]

@@ -130,16 +130,10 @@ impl Library {
 
     fn steam_achievements(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
         let Some((got, all)) = progress_of(ctx.state, game.id) else { return };
-        let mut list = match ctx.state.achievement_list.get(&game.id) {
-            Some(Ok(list)) => list.clone(),
-            _ => Vec::new(),
+        let (mine, others) = match ctx.state.achievement_list.get(&game.id) {
+            Some(Ok(list)) => model::achievements_by_state(list),
+            _ => Default::default(),
         };
-        // Yours, newest first; then the others, most common first, hidden ones last.
-        list.sort_by(|a, b| {
-            let common = b.global_percent.total_cmp(&a.global_percent);
-            b.unlocked.cmp(&a.unlocked).then(b.unlock_time.cmp(&a.unlock_time)).then(a.hidden.cmp(&b.hidden)).then(common)
-        });
-        let (mine, others) = list.split_at(list.iter().filter(|a| a.unlocked).count());
         let done = got == all;
         let clicked = boxed(ui, t!("Achievements|steam"), Links { right: t!("View My Achievements"), ..Default::default() }, |ui| {
             let head = if done { t!("You've unlocked all achievements! {n}/{all}", n = got, all = all) } else { t!("You've unlocked {n}/{all}", n = got, all = all) };
@@ -177,7 +171,7 @@ impl Library {
                 ui.painter().rect_filled(line, SQUARE, Color32::from_rgba_unmultiplied(0x8c, 0x8d, 0x8d, 0x33));
                 ui.add_space(8.0);
                 words(ui, t!("Locked Achievements"), hex(0x8c8d8d));
-                medals(ui, others, 5.0);
+                medals(ui, &others, 5.0);
             }
         });
         if clicked.is_some() {
@@ -329,14 +323,24 @@ pub(super) fn person(ui: &mut Ui, p: &model::Persona, status: Color32, about: &s
     painter.rect_filled(resp.rect, SQUARE, Color32::from_rgba_unmultiplied(0x67, 0x89, 0xa1, (0x33 as f32 * k) as u8));
     s::avatar_in(ui, Rect::from_min_size(rect.min + vec2(3.0, 2.0), Vec2::splat(31.0)), &art::avatar(p.avatar_hash.as_deref()), Some(status));
     let (color, soft) = if p.in_game() { (hex(0xe3ffc2), hex(0x91c257)) } else { (hex(0x6dcff6), hex(0x4c91ac)) };
-    let room = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    s::line(&room, pos2(rect.left() + 42.0, rect.top() + 10.0), Align::Min, &name, w::font(14.0), color);
-    s::line(&room, pos2(rect.left() + 42.0, rect.top() + 25.0), Align::Min, about, w::font(12.0), soft);
+    let room = rect.width() - 46.0;
+    s::galley(painter, pos2(rect.left() + 42.0, rect.top() + 10.0), Align::Min, cut(painter, &name, w::font(14.0), 0.0, room), color);
+    s::galley(painter, pos2(rect.left() + 42.0, rect.top() + 25.0), Align::Min, cut(painter, about, w::font(12.0), 0.0, room), soft);
     resp
 }
 
+/// Fewer than this percent of the players have a rare achievement. It glows.
+const RARE: f32 = 10.0;
+
 /// The picture of an achievement, with its name in a tooltip.
 fn medal(ui: &Ui, rect: Rect, a: &model::Achievement) {
+    // 0: Steam did not say how many.
+    if a.unlocked && a.global_percent > 0.0 && a.global_percent < RARE {
+        for (blur, alpha) in [(16, 0x66), (2, 0x99)] {
+            let color = Color32::from_rgba_unmultiplied(0xff, 0xb8, 0x4e, alpha);
+            ui.painter().add(egui::Shadow { offset: [0, 0], blur, spread: 1, color }.as_shape(rect, SQUARE));
+        }
+    }
     let url = if a.unlocked { &a.icon } else { &a.icon_gray };
     if !w::paint_cover(ui, rect, url, SQUARE) {
         ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
@@ -353,7 +357,7 @@ fn medal(ui: &Ui, rect: Rect, a: &model::Achievement) {
 }
 
 /// A row of achievements, and how many more there are.
-fn medals(ui: &mut Ui, list: &[model::Achievement], space: f32) {
+fn medals(ui: &mut Ui, list: &[&model::Achievement], space: f32) {
     if list.is_empty() {
         return;
     }
