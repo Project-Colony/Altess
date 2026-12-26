@@ -695,22 +695,34 @@ impl Library {
     pub(super) fn steam_cover(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, rect: Rect, game: &Game, recent: bool, order: Order) {
         let picture = self.steam_picture(ctx, game);
         let small = rect.width() < 154.0;
+        // Where covers are portraits, the one of a soundtrack is a square in their middle.
+        let square = Rect::from_min_size(rect.min + vec2(0.0, rect.width() / 4.0), Vec2::splat(rect.width()));
+        let rect = if game.kind == Kind::Soundtracks && rect.height() > rect.width() { square } else { rect };
         let download = self.steam_download(ctx, game.id);
+        // The glyph stays during a download, and a click then pauses it.
+        let setup = setup_state(ctx, game.id, game.installed);
+        let get = match &setup {
+            Setup::NotInstalled => Some(t!("Install")),
+            Setup::Downloading(d) if !game.installed && !d.paused => Some(t!("Pause download")),
+            _ => None,
+        };
         let friends: &[_] = if matches!(order, Order::Name | Order::Friends) { &game.friends } else { &[] };
         let c = Cover {
             id: game.id,
             name: &game.name,
             picture: &picture,
             mark: game.is_new(now()).then(|| if small { t!("New|steam") } else { t!("New to library") }),
-            absent: recent && !game.installed,
+            get: get.filter(|_| recent),
             friends,
             copies: game.copies,
             note: game.note(order),
             progress: download.as_ref().map(|d| d.1),
         };
         let shown = cover::show(ui, rect, &c, self.dragging_game.is_none());
-        if shown.button {
-            self.install_dialog = Some(InstallDialog::new(game.id, ctx));
+        match setup {
+            Setup::NotInstalled if shown.button => self.install_dialog = Some(InstallDialog::new(game.id, ctx)),
+            _ if shown.button => self.run_main_action(ctx, game.id),
+            _ => {}
         }
         self.steam_cover_input(t, ctx, &shown.resp, game, &c, true, download);
     }
@@ -727,7 +739,8 @@ impl Library {
     fn steam_cover_input(&mut self, t: &Theme, ctx: &mut Ctx, resp: &egui::Response, game: &Game, c: &Cover, leaning: bool, download: Option<(String, f32)>) {
         if self.dragging_game.is_none() {
             // Aurora does not count how long a game added by hand is played.
-            let lines = if game.custom { Vec::new() } else { game.play_time().into() };
+            // Steam says nothing of the kind about a soundtrack.
+            let lines = if game.custom || game.kind == Kind::Soundtracks { Vec::new() } else { game.play_time().into() };
             cover::card(resp, c, leaning, || Facts { friends: &game.friends, download, lines });
         }
         // Collections go to Steam, which does not know a game added by hand.
@@ -1938,6 +1951,31 @@ mod tests {
         assert!(bench.library.favorites.contains(&2) && bench.library.dragging_game.is_none());
 
         bench.click(from);
+        assert_eq!(bench.library.selected, Some(2));
+    }
+
+    #[test]
+    fn the_glyph_of_a_game_that_is_downloading_pauses_it() {
+        let mut bench = Bench::new(&[(1, 60, now() - DAY), (2, 0, now() - 2 * DAY)], 1);
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let glyph = pos2(24.0 + 325.0 + 16.0 + 20.0, page.text("Recent Games").center().y + 37.0 + 231.0 - 28.0);
+        bench.click(glyph);
+        assert_eq!(bench.library.install_dialog.take().map(|d| d.app), Some(2));
+
+        let mut download = model::DownloadStatus {
+            app_id: 2, phase: model::DownloadPhase::Downloading, downloaded: 40, download_total: 100, disk_done: 40, disk_total: 100, speed: 9, paused: false, error: None, reused: 0,
+            notes: vec![], install_dir: None, disk_speed: 0,
+        };
+        bench.state.downloads.insert(2, download.clone());
+        bench.sent.clear();
+        bench.click(glyph);
+        assert!(bench.library.install_dialog.is_none());
+        assert_eq!(bench.sent.iter().filter(|c| matches!(c, Command::PauseDownload { app_id: 2 })).count(), 1);
+        // Once it is paused the cover is only a cover.
+        download.paused = true;
+        bench.state.downloads.insert(2, download);
+        bench.click(glyph);
         assert_eq!(bench.library.selected, Some(2));
     }
 

@@ -71,8 +71,8 @@ pub struct Cover<'a> {
     pub picture: &'a str,
     /// The word on the mark at the top, if there is one.
     pub mark: Option<&'a str>,
-    /// Show that the game is not installed.
-    pub absent: bool,
+    /// The glyph of a game that is not installed, and what a click on it does.
+    pub get: Option<&'a str>,
     /// Avatars of the friends who play it, and the color of each one's state.
     pub friends: &'a [(String, Color32)],
     /// Copies in the family, shown from two on.
@@ -186,10 +186,11 @@ pub fn show(ui: &mut Ui, rect: Rect, c: &Cover, lively: bool) -> Shown {
     if !ui.is_rect_visible(rect.expand(20.0)) {
         return Shown { resp, button };
     }
-    // The glyph is a button of its own, over the cover.
-    let glyph = Rect::from_min_size(pos2(rect.left() + 4.0, rect.bottom() - 36.0), Vec2::splat(32.0));
-    let get = c.absent.then(|| ui.interact(glyph, resp.id.with("get"), Sense::click()));
-    let on_glyph = get.as_ref().is_some_and(|g| g.hovered());
+    // The glyph is a button of its own, over the cover and above the bar of a download.
+    let foot = rect.bottom() - if c.progress.is_some() { 8.0 } else { 0.0 };
+    let glyph = Rect::from_min_size(pos2(rect.left() + 4.0, foot - 36.0), Vec2::splat(32.0));
+    let get = c.get.map(|label| (ui.interact(glyph, resp.id.with("get"), Sense::click()), label));
+    let on_glyph = get.as_ref().is_some_and(|g| g.0.hovered());
     let over = lively && (resp.hovered() || on_glyph);
     let k = egui::emath::easing::cubic_out(ui.ctx().animate_bool_with_time(resp.id, over, 0.4));
     let lean = Lean { center: rect.center(), k };
@@ -206,18 +207,17 @@ pub fn show(ui: &mut Ui, rect: Rect, c: &Cover, lively: bool) -> Shown {
     lean.fill(p, rect.with_min_y(rect.top() - 1.0).with_max_y(rect.top()), Color32::from_rgba_unmultiplied(0xc9, 0xc9, 0xc9, 15));
     lean.fill(p, rect.with_min_y(rect.bottom()).with_max_y(rect.bottom() + 1.0), Color32::from_black_alpha(128));
 
-    if let Some(get) = get {
+    if let Some((get, label)) = get {
         let lit = ui.ctx().animate_bool_with_time(get.id, on_glyph, 0.3);
         // It goes away under the pointer, unless the pointer is on it.
         let there = (0.2 * (1.0 - k)).max(lit);
         p.rect_filled(glyph, CornerRadius::same(4), Color32::from_black_alpha((170.0 * lit) as u8));
         glyphs::paint(ui, glyph.shrink(4.0), glyphs::INSTALL, Color32::WHITE.gamma_multiply(there));
-        let get = get.on_hover_cursor(egui::CursorIcon::PointingHand);
-        get.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Install")));
-        button = get.clicked();
+        get.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        button = get.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label).clicked();
     }
     if c.copies > 1 {
-        let at = pos2(rect.left() + 16.0, rect.bottom() - 17.0);
+        let at = pos2(rect.left() + 16.0, foot - 17.0);
         p.circle(at, 11.5, Color32::from_black_alpha(77), Stroke::new(1.0, hex(0xdcdedf)));
         s::line(p, at, Align::Center, &c.copies.to_string(), w::font(14.0), hex(0xdcdedf));
     }
@@ -237,11 +237,18 @@ pub fn show(ui: &mut Ui, rect: Rect, c: &Cover, lively: bool) -> Shown {
         let text = p.layout_no_wrap(words.clone(), font, ink);
         let top = rect.bottom() - 16.0 + 6.0 * k;
         let spot = Rect::from_x_y_ranges(rect.center().x - text.size().x / 2.0 - pad..=rect.center().x + text.size().x / 2.0 + pad, top..=top + height);
+        p.add(Shadow { offset: [0, 0], blur: 5, spread: 0, color: Color32::from_black_alpha(153) }.as_shape(spot, CornerRadius::same(radius)));
         p.rect_filled(spot, CornerRadius::same(radius), score.unwrap_or(s::MENU));
         s::galley(p, spot.center(), Align::Center, text, ink);
     }
     s::focus(ui, &resp, rect, SQUARE);
     Shown { resp: resp.on_hover_cursor(egui::CursorIcon::PointingHand), button }
+}
+
+/// Whether a picture is too wide for a portrait or square cover, which would cut
+/// the name off at both sides.
+fn too_wide(picture: Vec2, slot: Vec2) -> bool {
+    picture.x > 1.15 * picture.y && slot.x <= slot.y
 }
 
 /// The picture of a cover: the portrait one, or else the wide one over a
@@ -263,7 +270,7 @@ fn picture(ui: &Ui, p: &Painter, rect: Rect, c: &Cover, lean: Lean) {
     let own = not_from_steam(c.id);
     let urls = [c.picture, header.as_str()];
     match w::first_texture(ui, if own { &urls[..1] } else { &urls }, rect.size()) {
-        (_, Some(texture)) if w::is_landscape_in_portrait(texture.size, rect.size()) => {
+        (_, Some(texture)) if too_wide(texture.size, rect.size()) => {
             if let Some(soft) = w::blurred_texture(ui, &header, rect.size() * 0.5) {
                 paint(soft, rect);
             } else {
@@ -486,6 +493,12 @@ pub struct Facts<'a> {
 
 const CARD: f32 = 220.0;
 
+/// Where the card has the picture of the game: over its whole width. Steam's
+/// wide pictures are not as high as the place for them, which is for screenshots.
+fn card_picture(picture: Vec2, slot: Rect) -> Rect {
+    slot.with_max_y(slot.top() + (slot.width() * picture.y / picture.x).round().min(slot.height()))
+}
+
 /// The card that comes up after the pointer has rested on a cover, beside it
 /// and level with its middle. `facts` is asked only once it shows.
 pub fn card<'a>(resp: &Response, c: &Cover, leaning: bool, facts: impl FnOnce() -> Facts<'a>) {
@@ -562,9 +575,10 @@ fn card_ui(ui: &mut Ui, c: &Cover, facts: Facts) {
     if state == w::ImageState::Missing {
         name_panel(ui, &inside, slot, c.name, Lean { center: slot.center(), k: 0.0 });
     } else if let Some(texture) = texture {
-        let uv = w::cover_uv(texture.size, slot.size());
+        let at = card_picture(texture.size, slot);
+        let uv = w::cover_uv(texture.size, at.size());
         let fade = slot.top() + 122.0 * 0.7;
-        inside.add(bent(texture, uv, slot, [1, 10], |q| q, |q| Color32::WHITE.gamma_multiply(((slot.bottom() - q.y) / (slot.bottom() - fade)).clamp(0.0, 1.0))));
+        inside.add(bent(texture, uv, at, [1, 10], |q| q, |q| Color32::WHITE.gamma_multiply(((slot.bottom() - q.y) / (slot.bottom() - fade)).clamp(0.0, 1.0))));
     }
     for (at, galley) in texts {
         inside.galley(rect.min + at, galley, Color32::WHITE);
@@ -592,6 +606,19 @@ mod tests {
         assert_eq!(Size::Medium.wide(), vec2(325.0, 231.0));
         assert_eq!(Size::Large.row(), vec2(175.0, 262.5), "a shelf of one row stops growing earlier than a grid");
         assert_eq!(Size::Small.wide(), vec2(232.0, 165.0));
+    }
+
+    #[test]
+    fn no_side_of_a_wide_picture_is_cut_off() {
+        let header = vec2(460.0, 215.0);
+        assert!(too_wide(header, vec2(154.0, 154.0)), "the cover of a soundtrack");
+        assert!(too_wide(header, Size::Medium.cover()));
+        assert!(!too_wide(vec2(600.0, 900.0), Size::Medium.cover()));
+        assert!(!too_wide(vec2(600.0, 600.0), vec2(154.0, 154.0)));
+        // In the card of 220 it is 103 high, like Steam's.
+        let slot = Rect::from_min_size(pos2(10.0, 38.0), vec2(220.0, 122.0));
+        assert_eq!(card_picture(header, slot).size(), vec2(220.0, 103.0));
+        assert_eq!(card_picture(vec2(600.0, 900.0), slot), slot);
     }
 
     /// Measured on Steam's own: a cover of 154 x 231 under the pointer.

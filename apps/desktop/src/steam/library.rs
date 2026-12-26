@@ -64,6 +64,8 @@ mod bench {
         pub size: egui::Vec2,
         /// With the column beside the page.
         pub column: bool,
+        /// What the client was asked for.
+        pub sent: Vec<Command>,
         time: f64,
     }
 
@@ -131,13 +133,16 @@ mod bench {
                 state: model::InstallState::Installed,
             };
             let local = local::LocalState { games: games[..installed].iter().map(here).collect(), ..Default::default() };
-            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), column: false, time: 0.0 }
+            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), column: false, sent: Vec::new(), time: 0.0 }
         }
 
         pub fn with<R>(&mut self, f: impl FnOnce(&mut Library, &mut Ctx) -> R) -> R {
-            let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(sender);
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
-            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions))
+            let done = f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions));
+            self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
+            done
         }
 
         /// One frame of the page that is open, a tenth of a second after the last one.
