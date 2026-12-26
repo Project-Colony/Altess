@@ -1,9 +1,10 @@
 //! The storage page of the settings: a drive, what fills it, and its games.
 
 use super::*;
-use egui::{Id, Shape, Stroke, Vec2};
+use egui::{Id, ScrollArea, Shape, Stroke, Vec2};
 use model::{AppId, InstalledGame};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ui::steam_style::{List, Look, hex};
 
@@ -59,7 +60,7 @@ fn volume(path: &Path) -> String {
 
 fn sort(games: &mut [&InstalledGame], order: Order) {
     match order {
-        Order::Name => games.sort_by_key(|g| g.name.to_lowercase()),
+        Order::Name => games.sort_by_cached_key(|g| g.name.to_lowercase()),
         Order::Played => games.sort_by_key(|g| std::cmp::Reverse(g.last_played)),
         Order::Size => games.sort_by_key(|g| std::cmp::Reverse(g.size_on_disk)),
     }
@@ -83,24 +84,44 @@ impl State {
             }).collect();
             self.read = Some(Instant::now());
         }
-        if let Some(progress) = &ctx.state.restoring {
-            crate::builtin::storage_ui::restore_progress_card(ui, t, ctx, progress);
-            s::gap(ui, 12.0);
-        }
         if !ctx.state.moving.is_empty() || ctx.state.restoring.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         let at = self.drives.iter().position(|d| d.path == self.folder).unwrap_or(0);
-        if self.drives.is_empty() {
-            if button(ui, t!("No library folders found"), t!("Add a folder to install games into."), t!("Add Drive")) {
+        let local = ctx.local;
+        let mut games = Vec::new();
+        if !self.drives.is_empty() {
+            self.choice(ui, ctx, at);
+            self.folder = self.drives[at].path.clone();
+            games = local.games.iter().filter(|g| g.library == self.folder).collect();
+            self.space(ui, ctx, at, &games, dialog);
+            self.heading(ui, games.len());
+            sort(&mut games, self.order);
+        }
+        // Only the games scroll: what is over them and the two buttons under them stay.
+        let page = ui.available_rect_before_wrap();
+        let foot = if self.drives.is_empty() { 0.0 } else { 34.0 + 26.0 };
+        // The bar stands at the edge of the window, outside the width of the cards.
+        let list = Rect::from_min_max(page.min, pos2(ui.clip_rect().right(), (page.bottom() - foot - 8.0).max(page.top())));
+        let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(&self.folder).max_rect(list));
+        inner.set_clip_rect(list.intersect(ui.clip_rect()));
+        ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
+            ui.set_max_width(page.width());
+            if let Some(progress) = &ctx.state.restoring {
+                crate::builtin::storage_ui::restore_progress_card(ui, t, ctx, progress);
+                s::gap(ui, 12.0);
+            }
+            if self.drives.is_empty() && button(ui, t!("No library folders found"), t!("Add a folder to install games into."), t!("Add Drive")) {
                 add_library_folder(ctx);
             }
-        } else {
-            self.drive(ui, ctx, at, dialog);
-        }
-        cache(ui);
+            for game in games {
+                self.game(ui, ctx, game);
+            }
+            ui.add_space(14.0);
+            cache(ui);
+        });
         if !self.drives.is_empty() {
-            self.actions(ui, ctx, dialog);
+            self.actions(ui, ctx, page.with_min_y(page.bottom() - foot), dialog);
         }
         if let Some(mut open) = dialog.take()
             && open.show(ui, t, ctx, "settings")
@@ -109,22 +130,15 @@ impl State {
         }
     }
 
-    fn drive(&mut self, ui: &mut Ui, ctx: &mut Ctx, at: usize, dialog: &mut Option<StorageDialog>) {
-        // The page begins 2 points higher than the others.
-        window::without_fade(ui);
-        ui.add_space(-2.0);
-        self.choice(ui, ctx, at);
+    /// The folder, the bar and its legend, and the menu of the folder.
+    fn space(&self, ui: &mut Ui, ctx: &Ctx, at: usize, games: &[&InstalledGame], dialog: &mut Option<StorageDialog>) {
         let drive = &self.drives[at];
-        self.folder = drive.path.clone();
-        let mut games: Vec<&InstalledGame> = ctx.local.games.iter().filter(|g| g.library == drive.path).collect();
         let used: u64 = games.iter().map(|g| g.size_on_disk).sum();
-
-        // The folder, the bar and its legend, and the menu of the folder.
         let (rect, ground) = ui.allocate_exact_size(vec2(ui.available_width(), 101.0), Sense::hover());
         let inner = rect.shrink2(vec2(8.0, 0.0));
         let p = ui.painter();
-        let path = s::capitals(p, &drive.path.display().to_string(), w::font_bold(12.0), 0.5, s::TEXT_DEAD);
-        let whole = path.size().x < inner.width();
+        let path = caps(p, 12.0, &[(&drive.path.display().to_string(), s::TEXT_DEAD)], inner.width());
+        let whole = !path.elided;
         s::galley(p, pos2(inner.left(), rect.top() + 34.5), Align::Min, path, s::TEXT_DEAD);
         if !whole {
             ui.interact(inner.with_max_y(rect.top() + 46.0), ground.id.with("path"), Sense::hover()).on_hover_text(drive.path.display().to_string());
@@ -138,12 +152,13 @@ impl State {
                 continue;
             }
             let y = rect.top() + 74.0;
+            let size = format!(" {}", ui::bytes_short(bytes, 2));
+            let text = caps(ui.painter(), 10.0, &[(name, Color32::WHITE), (&size, VALUE)], bar.right() - x - 12.0);
             ui.painter().circle_filled(pos2(x + 4.0, y), 4.0, color);
-            for (text, color, gap) in [(name, Color32::WHITE, 12.0), (&ui::bytes(bytes), VALUE, 4.0)] {
-                let text = s::capitals(ui.painter(), text, w::font_bold(10.0), 0.5, color);
-                x = s::galley(ui.painter(), pos2(x + gap, y), Align::Min, text, color).right();
+            x = s::galley(ui.painter(), pos2(x + 12.0, y), Align::Min, text, color).right() + 10.0;
+            if x > bar.right() - 20.0 {
+                break;
             }
-            x += 10.0;
         }
         let spot = Rect::from_min_size(pos2(inner.right() - 28.0, rect.top() + 49.0), Vec2::splat(28.0));
         let more = ui.interact(spot, ground.id.with("more"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -161,18 +176,11 @@ impl State {
                 ui.close();
             }
         });
-
-        self.heading(ui, games.len());
-        sort(&mut games, self.order);
-        for game in games {
-            self.game(ui, ctx, game);
-        }
-        ui.add_space(14.0);
     }
 
     /// The drive on screen. A click opens the list of all.
     fn choice(&mut self, ui: &mut Ui, ctx: &mut Ctx, at: usize) {
-        let room = |d: &Drive| t!("{free} free of {total}", free = ui::bytes(d.free), total = ui::bytes(d.total));
+        let room = |d: &Drive| t!("{free} free of {total}", free = ui::bytes_short(d.free, 1), total = ui::bytes_short(d.total, 1));
         let drive = &self.drives[at];
         let (rect, field) = ui.allocate_exact_size(vec2(ui.available_width(), 39.0), Sense::click());
         let field = field.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -182,7 +190,7 @@ impl State {
         let p = ui.painter();
         p.rect_filled(rect, 2.0, w::mix(hex(0x292e36), s::MENU, k));
         g::paint(ui, Rect::from_min_size(pos2(rect.left() + 16.0, y - 10.0), Vec2::splat(20.0)), g::DRIVE, Color32::WHITE);
-        let text = s::capitals(p, &room(drive), w::font_bold(12.0), 0.5, Color32::WHITE);
+        let text = caps(p, 12.0, &[(&room(drive), Color32::WHITE)], rect.width() - 43.0 - 65.0 - 20.0);
         let end = s::galley(p, pos2(rect.right() - 43.0, y), Align::Max, text, Color32::WHITE).left();
         let name = short(p, &drive.name, end - rect.left() - 65.0);
         let name = s::galley(p, pos2(rect.left() + 49.0, y), Align::Min, name, Color32::WHITE);
@@ -218,10 +226,11 @@ impl State {
             let line = Rect::from_min_size(pos2(inner.right() - 15.0, y - 6.0 + 5.0 * i as f32), vec2(width, 2.0));
             p.rect_filled(line, 0.0, Color32::WHITE);
         }
-        let text = s::line(p, pos2(inner.right() - 29.0, y), Align::Max, shown, w::font(16.0), Color32::WHITE);
+        let text = s::cut(p, shown, w::font(16.0), Color32::WHITE, inner.right() - 29.0 - number.right() - 40.0);
+        let text = s::galley(p, pos2(inner.right() - 29.0, y), Align::Max, text, Color32::WHITE);
         let tip = pos2(text.left() - 16.0, y + 4.0);
         p.add(Shape::convex_polygon(vec![tip - vec2(7.0, 7.0), tip + vec2(7.0, -7.0), tip], Color32::WHITE, Stroke::NONE));
-        p.hline(egui::Rangef::new(number.right() + 10.0, tip.x - 18.0), y, Stroke::new(2.0, hex(0x2f363f)));
+        p.hline(egui::Rangef::new(number.right() + 10.0, (tip.x - 18.0).max(number.right() + 10.0)), y, Stroke::new(2.0, hex(0x2f363f)));
         let spot = Rect::from_min_max(pos2(tip.x - 11.0, rect.top()), pos2(inner.right(), rect.bottom()));
         let field = ui.interact(spot, ground.id.with("order"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, shown));
@@ -236,33 +245,42 @@ impl State {
         });
     }
 
+    /// A row, which is one large check box.
     fn game(&mut self, ui: &mut Ui, ctx: &Ctx, game: &InstalledGame) {
-        let (row, ground) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+        let on = self.ticked == Some(game.app_id);
+        if resp.clicked() {
+            self.ticked = (!on).then_some(game.app_id);
+        }
+        if resp.gained_focus() {
+            resp.scroll_to_me(None);
+        }
+        if !ui.is_rect_visible(row) {
+            return;
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &game.name));
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let over = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), 0.2);
+        ui.painter().rect_filled(row, 0.0, Color32::from_rgba_unmultiplied(0x3d, 0x44, 0x50, (0x94 as f32 * over) as u8));
         let inner = row.shrink2(vec2(8.0, 0.0));
         let y = row.top() + 29.0;
         let picture = Rect::from_min_size(pos2(inner.left(), y - 22.5), vec2(98.0, 45.0));
         if !w::paint_cover(ui, picture, &model::art::header(game.app_id), egui::CornerRadius::ZERO) {
             ui.painter().rect_filled(picture, 0.0, s::MENU);
         }
-        let on = self.ticked == Some(game.app_id);
         let spot = Rect::from_center_size(pos2(inner.right() - 17.0, y), Vec2::splat(18.0));
-        let resp = ui.interact(spot.expand(6.0), ground.id.with("tick"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &game.name));
         let p = ui.painter();
-        p.rect_filled(spot, 0.0, if resp.hovered() { hex(0x464d58) } else { s::MENU });
+        p.rect_filled(spot, 2.0, if resp.hovered() { s::TEXT_DEAD } else { s::MENU });
         let k = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.18);
         if k > 0.0 {
             s::check_mark(p, spot, k, resp.hovered(), true);
         }
-        s::focus(ui, &resp, spot, 0.0);
-        if resp.clicked() {
-            self.ticked = (!on).then_some(game.app_id);
-        }
+        s::focus(ui, &resp, spot, 2.0);
         let size = match ctx.state.moving.get(&game.app_id) {
             Some(moving) => t!("Moving… {percent} %", percent = (moving.fraction() * 100.0) as u32),
-            None => ui::bytes(game.size_on_disk),
+            None => ui::bytes_short(game.size_on_disk, 2),
         };
-        let size = s::capitals(p, &size, w::font_bold(12.0), 0.5, Color32::WHITE);
+        let size = caps(p, 12.0, &[(&size, Color32::WHITE)], inner.width() / 2.0);
         let end = s::galley(p, pos2(inner.right() - 42.0, y), Align::Max, size, Color32::WHITE).left();
         let left = picture.right() + 16.0;
         let name = |y: f32| {
@@ -271,36 +289,38 @@ impl State {
         let Some(played) = game.last_played else { return name(y) };
         name(y - 11.0);
         g::paint(ui, Rect::from_center_size(pos2(left + 8.0, y + 10.0), Vec2::splat(16.0)), g::CLOCK, s::TEXT_DIM);
-        let label = s::capitals(p, t!("Last Played|storage"), w::font_bold(12.0), 0.5, s::TEXT_DIM);
-        let label = s::galley(p, pos2(left + 20.0, y + 10.0), Align::Min, label, s::TEXT_DIM);
-        let date = s::capitals(p, &ui::date(played), w::font_bold(12.0), 0.5, s::TEXT_DEAD);
-        s::galley(p, pos2(label.right() + 4.0, y + 10.0), Align::Min, date, s::TEXT_DEAD);
+        let date = format!(" {}", ui::date(played));
+        let line = caps(p, 12.0, &[(t!("Last Played|storage"), s::TEXT_DIM), (&date, s::TEXT_DEAD)], end - left - 20.0 - 12.0);
+        s::galley(p, pos2(left + 20.0, y + 10.0), Align::Min, line, s::TEXT_DIM);
     }
 
-    /// The two buttons at the end of the window, or of a page longer than it.
-    fn actions(&mut self, ui: &mut Ui, ctx: &mut Ctx, dialog: &mut Option<StorageDialog>) {
-        // 24 points of the page come after this row.
-        let free = ui.clip_rect().bottom() - 26.0 - 34.0 - ui.cursor().top();
-        ui.add_space(free.max(12.0));
+    /// The two buttons at the bottom of the window, and what they are about.
+    fn actions(&mut self, ui: &mut Ui, ctx: &mut Ctx, foot: Rect, dialog: &mut Option<StorageDialog>) {
         let game = self.ticked.and_then(|id| ctx.local.games.iter().find(|g| g.app_id == id && g.library == self.folder)).cloned();
         let busy = game.as_ref().is_some_and(|g| ctx.state.moving.contains_key(&g.app_id) || ctx.state.playing == Some(g.app_id));
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let row = foot.with_max_y(foot.top() + 34.0);
+        let width = ((row.width() - 48.0) / 2.0).min(140.0);
         if let Some(game) = &game {
-            let text = t!("Selected {n} app ({size})", n = 1, size = ui::bytes(game.size_on_disk));
-            s::line(ui.painter(), pos2(row.left() + 8.0, row.center().y), Align::Min, &text, w::font(14.0), s::TEXT);
+            let text = t!("Selected {n} app ({size})", n = 1, size = ui::bytes_short(game.size_on_disk, 1));
+            let format = egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(w::font(12.0), Color32::WHITE) };
+            let text = s::cut_job(ui.painter(), egui::text::LayoutJob::single_section(text.to_uppercase(), format), row.width() - 2.0 * width - 64.0);
+            s::galley(ui.painter(), pos2(row.left() + 16.0, row.center().y), Align::Min, text, Color32::WHITE);
         }
+        // Lighter than the buttons of a card, once they can be used.
+        let look = |ready: bool| if ready { Look::Grey } else { Look::Card };
+        let (removes, moves) = (game.is_some() && !busy, game.is_some() && !busy && self.drives.len() > 1);
         let mut side = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(vec2(16.0, 0.0))).layout(Layout::right_to_left(Align::Min)));
         side.spacing_mut().item_spacing.x = 16.0;
-        side.add_enabled_ui(game.is_some() && !busy && self.drives.len() > 1, |ui| {
-            if s::button_sized(ui, t!("Move|steam"), Look::Card, 34.0, 13.0, 140.0).clicked()
+        side.add_enabled_ui(moves, |ui| {
+            if s::button_sized(ui, t!("Move|steam"), look(moves), 34.0, 13.0, width).clicked()
                 && let Some(game) = game.clone()
             {
                 let name = game.name.clone();
                 *dialog = Some(StorageDialog::Move(crate::builtin::storage_ui::MoveDialog::new(game, name, ctx)));
             }
         });
-        side.add_enabled_ui(game.is_some() && !busy, |ui| {
-            if s::button_sized(ui, t!("Uninstall"), Look::Card, 34.0, 13.0, 140.0).clicked()
+        side.add_enabled_ui(removes, |ui| {
+            if s::button_sized(ui, t!("Uninstall"), look(removes), 34.0, 13.0, width).clicked()
                 && let Some(game) = &game
             {
                 ctx.navigate("library", Some(format!("uninstall:{}", game.app_id)));
@@ -310,10 +330,17 @@ impl State {
 }
 
 /// A name in at most `width` points.
-fn short(p: &egui::Painter, name: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), w::font_medium(14.0), Color32::WHITE);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
-    p.layout_job(job)
+fn short(p: &egui::Painter, name: &str, width: f32) -> Arc<egui::Galley> {
+    s::cut(p, name, w::font_medium(14.0), Color32::WHITE, width.max(20.0))
+}
+
+/// Bold capitals in at most `width` points.
+fn caps(p: &egui::Painter, size: f32, parts: &[(&str, Color32)], width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    for (text, color) in parts {
+        job.append(&text.to_uppercase(), 0.0, egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(w::font_bold(size), *color) });
+    }
+    s::cut_job(p, job, width)
 }
 
 /// `parts` of `total`: the games, what else is on the drive, and free space with its stripes.

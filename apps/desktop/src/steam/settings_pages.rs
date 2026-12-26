@@ -76,6 +76,10 @@ impl Settings {
             AccountView::Purchases => (t!("Purchase history"), Some(t!("Account"))),
             AccountView::Licenses => (t!("Licenses and product key activations"), Some(t!("Account"))),
         };
+        if self.section == Section::Folders {
+            window::fixed_page(ui, title, |ui| self.steam.storage.show(ui, t, ctx, &mut self.restore));
+            return true;
+        }
         let clicked = window::page(ui, title, back, |ui| match self.section {
             Section::Account if self.acct.view != AccountView::Home => self.acct.show(ui, t, ctx),
             Section::Account => account(ui, t, ctx, &mut self.acct),
@@ -87,7 +91,7 @@ impl Settings {
             Section::Store => _ = ctx.settings_for("store", ui),
             Section::Library => _ = ctx.settings_for("library", ui),
             Section::Downloads => _ = ctx.settings_for("downloads", ui),
-            Section::Folders => self.steam.storage.show(ui, t, ctx, &mut self.restore),
+            Section::Folders => {}
             Section::Cloud => cloud(ui, &self.flags),
             Section::Overlay => in_game(ui, ctx, &self.flags),
             Section::Compatibility => compatibility(ui),
@@ -221,7 +225,8 @@ fn tiles(ui: &mut Ui, tiles: [(Glyph, &str, &str); 3]) -> Option<usize> {
         let top = card.top() + (height - 95.0 - 20.0 * lines(&help)) / 2.0;
         let x = card.center().x;
         g::paint(ui, Rect::from_center_size(pos2(x, top + 34.5), vec2(40.0, 40.0)), glyph, Color32::WHITE);
-        s::line(ui.painter(), pos2(x, top + 79.0), Align::Center, label, w::font(14.0), Color32::WHITE);
+        let label = s::cut(ui.painter(), label, w::font(14.0), Color32::WHITE, width - 16.0);
+        s::galley(ui.painter(), pos2(x, top + 79.0), Align::Center, label, Color32::WHITE);
         ui.painter().galley(pos2(x, top + 88.0), help, s::TEXT_DIM);
         if resp.clicked() {
             clicked = Some(i);
@@ -628,7 +633,7 @@ fn about(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Shape;
+    use egui::{Event, Shape};
 
     fn names() -> Vec<&'static str> {
         entries().iter().map(|e| if let Entry::Page(_, name, _) = e { name } else { "-" }).collect()
@@ -641,63 +646,225 @@ mod tests {
         assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, -, Appearance, Plugins, About"));
     }
 
+    /// The settings in a window, and what they work with.
+    struct Stage {
+        egui: egui::Context,
+        theme: Theme,
+        registry: extensions::Registry,
+        settings: Settings,
+        client: client::Client,
+        state: client::State,
+        local: local::LocalState,
+        size: egui::Vec2,
+        time: f64,
+        _rt: tokio::runtime::Runtime,
+    }
+
+    impl Stage {
+        fn new(downloads: &str) -> Self {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let egui = egui::Context::default();
+            egui_extras::install_image_loaders(&egui);
+            ui::install_fonts(&egui);
+            let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+            theme.apply(&egui);
+            let none = std::path::PathBuf::from("/nonexistent/aurora");
+            let manager = themes::ThemeManager::new(none.clone(), none);
+            let themes = std::sync::Arc::new(std::sync::Mutex::new(crate::app::ThemeState { manager, hot_reload: false, last_error: None, dirty: false, revision: 0 }));
+            let flags = SharedFlags::default();
+            let mut registry = extensions::Registry::default();
+            registry.register(crate::builtin::store::Store::new(rt.handle().clone(), egui.clone()));
+            registry.register(crate::builtin::library::Library::default());
+            registry.register(crate::builtin::downloads::Downloads::new(flags.clone()));
+            registry.load("downloads", downloads);
+            let mut settings = Settings::new(flags, themes);
+            // Not the answer of this computer, and no program started to get it.
+            settings.handler = Some(false);
+            let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+            let (me, friend) = (model::account_to_steam_id(1), model::account_to_steam_id(2));
+            let member = |steam_id, role| model::FamilyMember { steam_id, role, joined: 1_710_000_000, cooldown: 0 };
+            let family = model::Family {
+                id: 1,
+                name: "Demo family".into(),
+                members: vec![member(me, model::FamilyRole::Adult), member(friend, model::FamilyRole::Child)],
+                free_spots: 3,
+                ..Default::default()
+            };
+            let state = client::State {
+                steam_id: me,
+                account: "demo_account".into(),
+                persona_name: "Demo".into(),
+                country: "FR".into(),
+                email: Some(("someone.with.a.name@example.com".into(), false)),
+                family: Some(Ok(model::FamilyStatus { family: Some(family), role: model::FamilyRole::Adult, ..Default::default() })),
+                ..Default::default()
+            };
+            Self { egui, theme, registry, settings, client, state, local: Default::default(), size: vec2(850.0, 3000.0), time: 0.0, _rt: rt }
+        }
+
+        /// `count` installed games in a folder of this computer.
+        fn install(&mut self, count: u32) {
+            let library = std::env::temp_dir();
+            self.local.libraries = vec![library.clone()];
+            self.local.games = (1..=count).map(|app_id| model::InstalledGame {
+                app_id,
+                name: format!("The Game With a Long Name: Complete Edition {app_id}"),
+                install_dir: library.clone(),
+                library: library.clone(),
+                size_on_disk: 53_687_091_200,
+                last_updated: None,
+                last_update_bytes: None,
+                last_played: Some(1_766_700_000),
+                playtime_minutes: None,
+                state: model::InstallState::Installed,
+            }).collect();
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
+            self.time += 0.5;
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), self.size);
+            let viewports = std::iter::once((window::window_id(), Default::default())).collect();
+            let input = egui::RawInput { viewport_id: window::window_id(), viewports, screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let mut out = self.egui.run_ui(input, |ui| {
+                let mut actions = Vec::new();
+                let mut ctx = Ctx::new(&self.state, &self.local, &self.theme, 1.0, &self.client, &mut self.registry, &mut actions);
+                self.settings.steam_page(ui, &self.theme, &mut ctx);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        }
+
+        /// Opens a page. It has slid in by the second frame.
+        fn show(&mut self, section: Section) -> Vec<egui::epaint::ClippedShape> {
+            self.settings.section = section;
+            self.frame(vec![]);
+            self.frame(vec![])
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            self.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        }
+    }
+
+    /// Where a text stands.
+    fn find(shapes: &[egui::epaint::ClippedShape], text: &str) -> Rect {
+        window::texts(shapes).into_iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1
+    }
+
     /// Draws every page in the smallest window: nothing may stick out of its
-    /// card at the right, and the cards keep Steam's places. Only in English:
-    /// the language belongs to the whole process and other tests read it.
+    /// card at the right, and the cards keep Steam's places. In the narrower
+    /// windows, which a larger scale or a tiling window manager leaves, no text
+    /// lies over another. Only in English: the language belongs to the whole
+    /// process and other tests read it.
     #[test]
     fn every_page_fits_into_the_smallest_window() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let egui = egui::Context::default();
-        egui_extras::install_image_loaders(&egui);
-        ui::install_fonts(&egui);
-        let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
-        theme.apply(&egui);
-        let none = std::path::PathBuf::from("/nonexistent/aurora");
-        let manager = themes::ThemeManager::new(none.clone(), none);
-        let themes = std::sync::Arc::new(std::sync::Mutex::new(crate::app::ThemeState { manager, hot_reload: false, last_error: None, dirty: false, revision: 0 }));
-        let flags = SharedFlags::default();
-        let mut registry = extensions::Registry::default();
-        registry.register(crate::builtin::store::Store::new(rt.handle().clone(), egui.clone()));
-        registry.register(crate::builtin::library::Library::default());
-        registry.register(crate::builtin::downloads::Downloads::new(flags.clone()));
-        let mut settings = Settings::new(flags, themes);
-        // Not the answer of this computer, and no program started to get it.
-        settings.handler = Some(false);
-        let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
-        let state = client::State { family: Some(Ok(Default::default())), ..Default::default() };
-        let local = local::LocalState::default();
-        let mut time = 0.0;
-        for entry in entries() {
-            // The controllers would start the driver of this computer.
-            let Entry::Page(section, name, _) = entry else { continue };
-            if section == Section::Controller {
-                continue;
-            }
-            settings.section = section;
-            let mut out = Default::default();
-            // The second frame comes after the page has slid in.
-            for _ in 0..2 {
-                time += 1.0;
-                let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(850.0, 3000.0));
-                let viewports = std::iter::once((window::window_id(), Default::default())).collect();
-                let input = egui::RawInput { viewport_id: window::window_id(), viewports, screen_rect: Some(screen), time: Some(time), ..Default::default() };
-                out = egui.run_ui(input, |ui| {
-                    let mut actions = Vec::new();
-                    let mut ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
-                    settings.steam_page(ui, &theme, &mut ctx);
-                });
-                out.textures_delta.clear();
-            }
-            for shape in &out.shapes {
-                match &shape.shape {
-                    Shape::Rect(r) if r.fill == s::CARD && r.rect.left() == 222.0 => assert_eq!(r.rect.right(), 824.0, "{name}"),
-                    Shape::Text(text) if !text.galley.text().is_empty() => {
-                        let end = text.visual_bounding_rect().right();
-                        assert!(end <= 824.5, "{name}: {:?} ends at {end}", text.galley.text());
+        let mut stage = Stage::new(r#"{"region":"auto","limit_bandwidth":true,"schedule":true}"#);
+        stage.install(3);
+        for width in [850.0f32, 680.0, 567.0, 531.0] {
+            stage.size.x = width;
+            for entry in entries() {
+                // The controllers would start the driver of this computer.
+                let Entry::Page(section, name, _) = entry else { continue };
+                if section == Section::Controller {
+                    continue;
+                }
+                let mut texts: Vec<(Rect, String)> = Vec::new();
+                for shape in stage.show(section) {
+                    match &shape.shape {
+                        Shape::Rect(r) if width == 850.0 && r.fill == s::CARD && r.rect.left() == 222.0 => assert_eq!(r.rect.right(), 824.0, "{name}"),
+                        Shape::Text(text) if !text.galley.text().trim().is_empty() => {
+                            let place = text.visual_bounding_rect().intersect(shape.clip_rect);
+                            let text = text.galley.text();
+                            assert!(place.right() <= width - 25.5, "{name} at {width}: {text:?} ends at {}", place.right());
+                            for (other, its) in &texts {
+                                let both = place.intersect(*other);
+                                assert!(both.width() <= 2.0 || both.height() <= 3.0, "{name} at {width}: {text:?} and {its:?} lie over each other");
+                            }
+                            texts.push((place, text.to_owned()));
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_typed_limit_counts_when_another_page_is_opened() {
+        let mut stage = Stage::new(r#"{"region":"auto","limit_bandwidth":true,"limit_kbps":5000}"#);
+        let field = find(&stage.show(Section::Downloads), "5000").center();
+        stage.click(field);
+        let all = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        stage.frame(vec![Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: all }]);
+        let shown = stage.frame(vec![Event::Text("700".into())]);
+        let account = find(&shown, "Account").center();
+        find(&shown, "700");
+        stage.click(account);
+        assert!(stage.settings.section == Section::Account);
+        let saved = stage.registry.save_all().into_iter().find(|s| s.0 == "downloads").unwrap().1;
+        assert!(saved.contains(r#""limit_kbps":700,"#), "{saved}");
+        // What cannot be a limit is corrected on the page once the field is left.
+        let field = find(&stage.show(Section::Downloads), "700").center();
+        stage.click(field);
+        assert!(!window::texts(&stage.frame(vec![Event::Text("999".into())])).iter().any(|t| t.0 == "700"));
+        stage.click(pos2(500.0, 2900.0));
+        find(&stage.frame(vec![]), "700");
+    }
+
+    #[test]
+    fn a_click_on_the_current_entry_leads_back_to_its_first_page() {
+        let mut stage = Stage::new("");
+        stage.settings.acct.open(AccountView::Details);
+        let entry = find(&stage.show(Section::Account), "Account").center();
+        stage.click(entry);
+        assert!(stage.settings.acct.view == AccountView::Home);
+    }
+
+    /// Counts the pictures that are asked for, and has none.
+    #[derive(Default)]
+    struct Pictures(std::sync::Mutex<std::collections::BTreeSet<String>>);
+
+    impl egui::load::BytesLoader for Pictures {
+        fn id(&self) -> &str {
+            "test-pictures"
+        }
+        fn load(&self, _: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
+            if !uri.starts_with("http") {
+                return Err(egui::load::LoadError::NotSupported);
+            }
+            self.0.lock().unwrap().insert(uri.to_owned());
+            Ok(egui::load::BytesPoll::Pending { size: None })
+        }
+        fn forget(&self, _: &str) {}
+        fn forget_all(&self) {}
+        fn byte_size(&self) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn the_storage_page_draws_the_games_in_sight_and_keeps_its_buttons() {
+        let mut stage = Stage::new("");
+        let pictures = std::sync::Arc::new(Pictures::default());
+        stage.egui.add_bytes_loader(pictures.clone());
+        stage.size.y = 722.0;
+        stage.install(2000);
+        let shapes = stage.show(Section::Folders);
+        let asked = pictures.0.lock().unwrap().len();
+        assert!((5..12).contains(&asked), "{asked} pictures");
+        let (items, uninstall) = (find(&shapes, "Items"), find(&shapes, "Uninstall"));
+        assert!((uninstall.center().y - (722.0 - 26.0 - 17.0)).abs() <= 2.0);
+        // Only the games scroll.
+        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -5000.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad, modifiers: Default::default() };
+        stage.frame(vec![Event::PointerMoved(pos2(500.0, 400.0)), wheel]);
+        let shapes = stage.frame(vec![]);
+        assert_eq!((find(&shapes, "Items"), find(&shapes, "Uninstall")), (items, uninstall));
+        assert!(!window::texts(&shapes).iter().any(|t| t.0.ends_with("Edition 2000")), "the first game has gone");
+        // The whole row is the check box.
+        stage.click(pos2(500.0, 400.0));
+        assert!(window::texts(&stage.frame(vec![])).iter().any(|t| t.0 == "SELECTED 1 APP (50 GB)"));
     }
 }

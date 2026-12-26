@@ -303,16 +303,21 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
     picked
 }
 
-/// Called while a page is drawn: its upper edge is sharp, as on the storage page.
-pub fn without_fade(ui: &Ui) {
-    ui.data_mut(|d| d.insert_temp(egui::Id::unique("steam-page-sharp"), true));
-}
-
 /// The page at the right. `title` stays while the rest scrolls under it; a page
 /// with another title slides in, from the side of the list where it stands.
 /// With `back` there is an arrow before the title, named by it; true when it
 /// was clicked.
 pub fn page(ui: &mut Ui, title: &str, back: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
+    page_with(ui, title, back, true, add)
+}
+
+/// A page that does not scroll as a whole: `add` gets the space from under the
+/// title to the edge of the window and scrolls a part of it.
+pub fn fixed_page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    page_with(ui, title, None, false, add);
+}
+
+fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: impl FnOnce(&mut Ui)) -> bool {
     let (_, all) = split(ui.max_rect());
     ui.painter().rect_filled(all, SQUARE, PAGE);
     let key = egui::Id::unique(title);
@@ -334,26 +339,29 @@ pub fn page(ui: &mut Ui, title: &str, back: Option<&str>, add: impl FnOnce(&mut 
     let from = ui.data(|d| d.get_temp::<f32>(way())).unwrap_or(1.0);
     let shift = vec2(0.0, (from * 0.12 * all.height() * (1.0 - k)).round());
     let body = all.with_min_y(all.top() + SCROLL_TOP).translate(shift);
-    let mut inner = ui.new_child(UiBuilder::new().max_rect(body));
+    // The cards keep the place of the scroll bar free, also without one.
+    let sides = (all.left() + 24.0)..=(all.right() - 26.0);
+    let inside = body.with_min_y(body.top() + if scrolls { 0.0 } else { 10.0 });
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(if scrolls { body } else { Rect::from_x_y_ranges(sides.clone(), inside.y_range()) }));
     inner.set_clip_rect(body.intersect(all).intersect(ui.clip_rect()));
-    let mut area = ScrollArea::vertical().auto_shrink(false);
-    if new {
-        area = area.vertical_scroll_offset(0.0);
-    }
-    w::page_scroll(&inner, area).show(&mut inner, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.add_space(12.0);
-        // The cards keep the place of the scroll bar free, also without one.
-        let content = Rect::from_min_max(pos2(all.left() + 24.0, ui.cursor().top()), pos2(all.right() - 26.0, f32::INFINITY));
-        let cards = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-            add(ui);
+    inner.spacing_mut().item_spacing.y = 0.0;
+    if !scrolls {
+        add(&mut inner);
+    } else {
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if new {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        w::page_scroll(&inner, area).show(&mut inner, |ui| {
+            ui.add_space(12.0);
+            let content = Rect::from_x_y_ranges(sides, ui.cursor().top()..=f32::INFINITY);
+            let cards = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+                add(ui);
+            });
+            ui.advance_cursor_after_rect(cards.response.rect);
+            ui.add_space(24.0);
         });
-        ui.advance_cursor_after_rect(cards.response.rect);
-        ui.add_space(24.0);
-    });
-    // What scrolls away fades out under the title. A page that begins with a
-    // bar of its own says so with [`without_fade`].
-    if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("steam-page-sharp"))).is_none() {
+        // What scrolls away fades out under the title.
         let fade = Rect::from_min_max(body.min, pos2(all.right() - 14.0, body.top() + 24.0));
         w::gradient(ui.painter(), fade, PAGE, Color32::TRANSPARENT, false);
     }

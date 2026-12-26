@@ -38,10 +38,10 @@ pub fn bytes(n: u64) -> String {
     in_units(n, |v| i18n::decimal(v, 1))
 }
 
-/// [`bytes`] with two decimals at most, as Steam's storage page has them: "1.36 GB", "50 GB".
-pub fn bytes_short(n: u64) -> String {
+/// [`bytes`] with `most` decimals and no zeros after them, as Steam has it: "1.36 GB", "50 GB".
+pub fn bytes_short(n: u64, most: usize) -> String {
     in_units(n, |v| {
-        let text = i18n::decimal(v, 2);
+        let text = i18n::decimal(v, most);
         text.trim_end_matches('0').trim_end_matches(['.', ',']).to_owned()
     })
 }
@@ -131,7 +131,7 @@ mod calendar_tests {
         assert_eq!(super::date(1_582_934_400), "29 Feb 2020");
         // In this test, because another one would meet the language of this one.
         let gb = |n: f64| (n * 1_073_741_824.0) as u64;
-        assert_eq!([gb(50.0), gb(1.364), gb(82.4), 700].map(super::bytes_short), ["50 GB", "1.36 GB", "82.4 GB", "700 B"]);
+        assert_eq!([gb(50.0), gb(1.364), gb(82.4), 700].map(|n| super::bytes_short(n, 2)), ["50 GB", "1.36 GB", "82.4 GB", "700 B"]);
         assert_eq!([gb(50.0), gb(1.364), gb(82.4), 700].map(super::bytes), ["50.0 GB", "1.4 GB", "82.4 GB", "700 B"]);
     }
 }
