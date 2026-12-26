@@ -375,7 +375,9 @@ impl Library {
             let text = ui.painter().layout_no_wrap(name.clone(), w::font(13.0), Color32::WHITE);
             let cut = text.size().x > 120.0;
             let shown = text.size().x.min(120.0).ceil();
-            let size = vec2(6.0 + shown + 4.0 + 10.0 + 6.0, 22.0);
+            // The picture of a friend, 18 wide and 6 before the name.
+            let face = if matches!(choice, Friend(_)) { 24.0 } else { 0.0 };
+            let size = vec2(6.0 + face + shown + 4.0 + 10.0 + 6.0, 22.0);
             if at.x + size.x + 2.0 > room.right() && at.x > room.left() + 4.0 {
                 at = pos2(room.left() + 4.0, at.y + 26.0);
             }
@@ -384,7 +386,11 @@ impl Library {
             let id = ui.scope_id().with(("steam-chip", format!("{choice:?}")));
             let body = ui.interact(rect, id, Sense::hover());
             ui.painter().rect_filled(rect, CornerRadius::same(3), if denied { hex(0x8f3636) } else { ON });
-            let words = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(shown, rect.height()));
+            if let Friend(id) = choice {
+                let picture = Rect::from_min_size(rect.min + vec2(6.0, 2.0), egui::Vec2::splat(18.0));
+                w::paint_cover(ui, picture, &art::avatar(ctx.state.persona(id).avatar_hash.as_deref()), CornerRadius::same(2));
+            }
+            let words = Rect::from_min_size(rect.min + vec2(6.0 + face, 0.0), vec2(shown, rect.height()));
             s::galley(&ui.painter().with_clip_rect(words.intersect(ui.clip_rect())), words.left_center(), Align::Min, text, Color32::WHITE);
             let center = pos2(rect.right() - 11.0, rect.center().y);
             let off = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id.with("off"), Sense::click());
@@ -699,6 +705,19 @@ mod tests {
         for choice in groups.into_iter().flatten() {
             assert!(!choice.label().is_empty(), "{choice:?}");
         }
+    }
+
+    #[test]
+    fn the_chip_of_a_friend_has_room_for_the_picture() {
+        let mut bench = Bench::new(&[620]);
+        let friend = model::Persona { steam_id: 7, name: SinglePlayer.label().into(), ..Default::default() };
+        bench.state.apply(&client::Event::Personas(vec![friend]));
+        let mut width = |choice| {
+            bench.library.steam.filter.choices = vec![choice];
+            let shapes = bench.frame(0.2, vec![]);
+            shapes.iter().find(|s| s.1 == ON && s.0.height() == 22.0).expect("a chip").0.width()
+        };
+        assert_eq!(width(Friend(7)), width(SinglePlayer) + 24.0);
     }
 
     #[test]

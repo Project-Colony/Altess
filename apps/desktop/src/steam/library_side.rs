@@ -397,7 +397,7 @@ impl Library {
             y += 26.0;
         }
         self.list(ui, t, ctx, column.with_min_y(y));
-        self.remove_collection_dialog(ui);
+        self.remove_collection_dialog(ui, t);
         self.tools_dialog(ui);
         true
     }
@@ -658,8 +658,8 @@ impl Library {
                 sunk(ui.painter(), field);
             }
             let c = field.min + vec2(14.5, 13.5);
-            ui.painter().circle_stroke(c, 6.0, Stroke::new(1.2, IDLE));
-            ui.painter().line_segment([c + vec2(4.3, 4.3), c + vec2(9.0, 9.2)], Stroke::new(1.2, IDLE));
+            ui.painter().circle_stroke(c, 4.7, Stroke::new(1.7, IDLE));
+            ui.painter().line_segment([c + vec2(4.0, 4.0), c + vec2(8.6, 8.6)], Stroke::new(1.7, IDLE));
             let hint = ui.ctx().animate_value_with_time(id.with("hint"), if focused { 0.5 } else if hover { 0.25 } else { 0.0 }, 0.21);
             let hint = (t!("Search by Name"), Color32::from_white_alpha((255.0 * hint) as u8));
             let text = Rect::from_min_max(field.min + vec2(32.0, 0.0), field.max - vec2(26.0, 0.0));
@@ -1569,18 +1569,46 @@ impl Library {
 
     // ---------- questions ----------
 
-    fn remove_collection_dialog(&mut self, ui: &Ui) {
+    fn remove_collection_dialog(&mut self, ui: &Ui, t: &Theme) {
         let Some(key) = &self.steam.side.removing else { return };
         let Some(index) = self.collections.iter().position(|c| collection_key(c) == *key) else {
             self.steam.side.removing = None;
             return;
         };
-        let text = t!("Are you sure you want to permanently remove this collection “{name}”?", name = self.collections[index].name);
+        let collection = &self.collections[index];
         let modal = w::modal(ui.ctx(), Id::unique("steam-remove-collection")).show(ui.ctx(), |ui| {
-            ui.set_width(450.0);
-            s::dialog_title(ui, t!("Remove collection"), true);
-            s::dialog_text(ui, &text);
-            s::dialog_buttons(ui, &[(t!("Remove|steam"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)])
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.horizontal_top(|ui| {
+                let (room, _) = ui.allocate_exact_size(vec2(212.0, 192.0), Sense::hover());
+                let tile = Rect::from_min_size(room.min + vec2(0.0, 6.0), Vec2::splat(180.0));
+                let games: Vec<AppId> = collection.games.iter().copied().take(4).collect();
+                super::super::paint_collection_collage(ui, t, tile, &games, CornerRadius::same(5));
+                let c = tile.center() - vec2(0.0, 24.0);
+                for (width, color) in [(7.5, Color32::BLACK), (2.0, hex(0xff0000))] {
+                    for d in [vec2(21.0, 21.0), vec2(21.0, -21.0)] {
+                        ui.painter().line_segment([c - d, c + d], Stroke::new(width, color));
+                        for end in [c - d, c + d] {
+                            ui.painter().circle_filled(end, width / 2.0, color);
+                        }
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.set_width(388.0);
+                    s::dialog_title(ui, t!("Remove collection"), true);
+                    let text = t!("Are you sure you want to permanently remove this collection “{name}”?", name = "\0");
+                    let (before, after) = text.split_once('\0').unwrap_or((&text, ""));
+                    let soft = hex(0xacb2b8);
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = ui.available_width();
+                    for (part, color) in [(before, soft), (&collection.name.to_uppercase(), Color32::WHITE), (after, soft)] {
+                        job.append(part, 0.0, egui::TextFormat { line_height: Some(19.0), ..egui::TextFormat::simple(s::font_light(16.0), color) });
+                    }
+                    ui.label(job);
+                    // The buttons end where the picture does, or lower under a long name.
+                    ui.add_space((room.bottom() - 48.0 - ui.cursor().top()).max(0.0));
+                    s::dialog_buttons(ui, &[(t!("Remove|steam"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)])
+                }).inner
+            }).inner
         });
         if modal.inner == Some(0) {
             self.delete_collection(index);
@@ -1992,6 +2020,21 @@ pub(super) mod tests {
             bench.frame(0.05, vec![press(pressed)]);
         }
         assert!(!bench.library.collapsed_groups.contains(UNCATEGORIZED));
+    }
+
+    #[test]
+    fn a_collection_is_removed_after_a_question() {
+        let mut bench = Bench::new(&[1, 2]);
+        bench.library.collections = vec![collection("One", &[1])];
+        bench.library.steam.side.removing = Some(collection_key(&bench.library.collections[0]));
+        bench.rest();
+        let shapes = bench.frame(0.3, vec![]);
+        let picture = shapes.iter().find(|s| s.0.size() == vec2(180.0, 180.0)).expect("the picture of the collection").0;
+        // Remove is the first of the two buttons, which are 124 wide or more and end 600 points after the picture begins.
+        let y = picture.bottom() + 6.0 - 16.0;
+        let button = shapes.iter().filter(|s| s.0.height() == 32.0 && s.0.y_range().contains(y) && s.0.left() > picture.right()).map(|s| s.0).min_by(|a, b| a.left().total_cmp(&b.left())).expect("a button");
+        bench.click(button.center());
+        assert!(bench.library.collections.is_empty() && bench.library.steam.side.removing.is_none());
     }
 
     #[test]
