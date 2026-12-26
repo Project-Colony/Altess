@@ -285,6 +285,25 @@ pub enum News {
     Download(model::AppId),
 }
 
+/// Where a piece of news goes.
+#[derive(Debug, PartialEq)]
+enum Way {
+    Desktop,
+    /// The pop-ups of the window, which the overlay of a game shows too.
+    Window,
+}
+
+/// The way of what [`SteamApp::notify`] found. The overlay has pop-ups of its
+/// own for friends. In a game the library tells of a finished download, but not
+/// in the Steam interface.
+fn way(news: &News, ingame: bool, hidden: bool, steam: bool) -> Option<Way> {
+    match (ingame, hidden) {
+        (true, _) => (steam && matches!(news, News::Download(_))).then_some(Way::Window),
+        (false, true) => Some(Way::Desktop),
+        (false, false) => Some(Way::Window),
+    }
+}
+
 struct AntiCheatNotice {
     app_id: model::AppId,
     install_dir: PathBuf,
@@ -670,6 +689,7 @@ impl SteamApp {
     /// is not `hidden` shows one too. Called before the event changes the state.
     fn notify(&mut self, now: f64, hidden: bool, e: &Event) {
         use crate::notify::{About, FriendNews, Notice, friend_news};
+        let ingame = self.overlay.ingame.is_some();
         let mut notices = Vec::new();
         match e {
             Event::Personas(list) if self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
@@ -691,22 +711,18 @@ impl SteamApp {
             }
             // The library tells of a tool in the window.
             Event::DownloadFinished { app_id, result: Ok(_) }
-                if self.prefs.notify_download && (hidden || !self.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool)) =>
+                if self.prefs.notify_download && (hidden && !ingame || !self.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool)) =>
             {
                 let title = self.state.app_name(*app_id).unwrap_or(i18n::BRAND).to_string();
                 notices.push((Notice { title, body: i18n::t!("Download finished").to_string(), open: TrayCmd::Page("downloads"), about: None }, News::Download(*app_id)));
             }
             _ => {}
         }
-        // The overlay in a game has pop-ups of its own.
-        if self.overlay.ingame.is_some() {
-            return;
-        }
         for (notice, news) in notices {
-            if hidden {
-                self.notifier.send(notice);
-            } else {
-                self.toast_about(now, notice.title, notice.body, news);
+            match way(&news, ingame, hidden, ui::steam(&self.prefs.theme)) {
+                Some(Way::Desktop) => _ = self.notifier.send(notice),
+                Some(Way::Window) => self.toast_about(now, notice.title, notice.body, news),
+                None => {}
             }
         }
     }
@@ -2366,7 +2382,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, News, Prefs, Toast, clamp_position_to_monitor, clamp_window_to_monitor, safe_work_area};
+    use super::{ChatTarget, News, Prefs, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, safe_work_area, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2388,6 +2404,17 @@ mod tests {
         assert_eq!(say(4.0, group, "another chat", true).len(), 4);
         assert_eq!(say(8.5, ferris, "after it was gone", true).len(), 5);
         assert_eq!(say(8.6, ferris, "the other interfaces", false).len(), 6);
+    }
+
+    #[test]
+    fn a_finished_download_is_told_in_a_game() {
+        let (download, friend) = (News::Download(620), News::Friend(7, crate::notify::FriendNews::CameOnline));
+        for hidden in [false, true] {
+            assert_eq!(way(&download, true, hidden, true), Some(Way::Window));
+            assert_eq!(way(&download, true, hidden, false), None, "the library does it");
+            assert_eq!(way(&friend, true, hidden, true), None);
+            assert_eq!(way(&friend, false, hidden, true), Some(if hidden { Way::Desktop } else { Way::Window }));
+        }
     }
 
     #[test]
