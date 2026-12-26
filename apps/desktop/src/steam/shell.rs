@@ -36,10 +36,19 @@ pub struct State {
     seen: HashMap<String, (String, Option<String>)>,
     /// The place of the last frame and the address that its page gave.
     told: Option<((String, Option<String>), String)>,
-    /// The tab whose list is open, and since when the pointer is away from both.
-    list: Option<(String, Option<f64>)>,
+    /// The list that is open under a tab.
+    list: Option<List>,
     /// Where and when the address was copied.
     copied: Option<(Pos2, f64)>,
+}
+
+struct List {
+    /// The page of the tab.
+    tab: String,
+    /// Since when the pointer is away from the tab and the list.
+    away: Option<f64>,
+    /// Opened by a click or a key: it stays until it is closed.
+    held: bool,
 }
 
 /// The three parts of the window, inside its black border.
@@ -404,7 +413,7 @@ fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>)
         x = rect.right();
         let resp = ui.interact(rect, ui.scope_id().with(("steam-tab", id)), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, title));
-        let lit = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || app.steam.shell.list.as_ref().is_some_and(|l| l.0 == id), 0.15);
+        let lit = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || app.steam.shell.list.as_ref().is_some_and(|l| l.tab == id), 0.15);
         let color = if on { s::BLUE } else { w::mix(s::TEXT, Color32::WHITE, lit) };
         let at = pos2(rect.left() + 10.0, top + 47.5);
         if on {
@@ -436,7 +445,17 @@ fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>)
     }
 
     for (id, resp) in &shown {
-        if resp.clicked() && id != PLUGINS {
+        if resp.clicked() && id == PLUGINS {
+            // The keyboard and a finger open the list with a click.
+            match plugins.as_slice() {
+                [only] => actions.push(Action::Navigate { page: only.id.clone(), arg: None }),
+                _ => {
+                    let list = &mut app.steam.shell.list;
+                    let held = list.as_ref().is_some_and(|l| l.held);
+                    *list = (!held).then(|| List { tab: id.clone(), away: None, held: true });
+                }
+            }
+        } else if resp.clicked() {
             let shell = &app.steam.shell;
             let here = shell.own && shell.tab == *id;
             // On its own tab a click leads to the first page, from another one to the last page seen.
@@ -453,43 +472,49 @@ const PLUGINS: &str = "plugins";
 /// The tab whose list is open: the one under the pointer, at once, and then
 /// for 200 ms after the pointer has left it and its list. The time counts from
 /// the first frame without the pointer: a resting pointer causes no frames.
-fn open_list(list: &mut Option<(String, Option<f64>)>, hovered: Option<&str>, now: f64) -> Option<String> {
+fn open_list(list: &mut Option<List>, hovered: Option<&str>, now: f64) -> Option<String> {
     if let Some(id) = hovered {
-        *list = Some((id.to_owned(), None));
-    } else if let Some((_, away)) = list
-        && now - *away.get_or_insert(now) >= 0.2
+        let held = list.as_ref().is_some_and(|l| l.held && l.tab == id);
+        *list = Some(List { tab: id.to_owned(), away: None, held });
+    } else if let Some(l) = list
+        && !l.held
+        && now - *l.away.get_or_insert(now) >= 0.2
     {
         *list = None;
     }
-    list.as_ref().map(|l| l.0.clone())
+    list.as_ref().map(|l| l.tab.clone())
 }
 
 /// Shows the list that [`open_list`] tells.
 fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugins: &[&extensions::PageSpec], actions: &mut Vec<Action>) {
     let now = ui.input(|i| i.time);
     let hovered = tabs.iter().find(|(id, resp)| resp.hovered() && (id == PLUGINS || menus::has_tab_list(app, id))).map(|t| t.0.as_str());
-    if hovered.is_some_and(|id| app.steam.shell.list.as_ref().is_none_or(|l| l.0 != id)) {
+    if hovered.is_some_and(|id| app.steam.shell.list.as_ref().is_none_or(|l| l.tab != id)) {
         egui::Popup::close_all(ui.ctx());
     }
     let Some(id) = open_list(&mut app.steam.shell.list, hovered, now) else { return };
     let Some((_, tab)) = tabs.iter().find(|t| t.0 == id) else { return };
     let before = actions.len();
-    let list = egui::Popup::menu(tab).id(Id::unique("steam-tab-list").with(&id)).frame(s::menu_frame(0)).open(true).show(|ui| {
+    let shown = egui::Popup::menu(tab).id(Id::unique("steam-tab-list").with(&id)).frame(s::menu_frame(0)).width(tab.rect.width()).open(true).show(|ui| {
         if id == PLUGINS {
             for p in plugins {
                 if s::menu_item(ui, &p.title).clicked() {
                     actions.push(Action::Navigate { page: p.id.clone(), arg: None });
+                    ui.close();
                 }
             }
         } else {
             menus::tab_list(app, &id, ui, actions);
         }
     });
-    if actions.len() > before {
+    let Some(shown) = shown.map(|l| l.response) else { return };
+    let Some(list) = &mut app.steam.shell.list else { return };
+    // Escape and a click beside it close the list. The click that has opened it does not.
+    if actions.len() > before || shown.should_close() && !tab.clicked() {
         app.steam.shell.list = None;
-    } else if list.is_some_and(|l| l.response.contains_pointer()) {
-        app.steam.shell.list = Some((id, None));
-    } else if hovered.is_none() {
+    } else if shown.contains_pointer() {
+        list.away = None;
+    } else if hovered.is_none() && !list.held {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
     }
 }
@@ -772,6 +797,18 @@ mod tests {
     }
 
     #[test]
+    fn a_click_or_a_key_keeps_the_list_of_plugins_open() {
+        let (mut list, plugins) = (None, PLUGINS.to_owned());
+        assert_eq!(open_list(&mut list, Some(PLUGINS), 1.0).as_deref(), Some(PLUGINS));
+        list = Some(List { tab: plugins, away: None, held: true });
+        assert_eq!(open_list(&mut list, None, 9.0).as_deref(), Some(PLUGINS), "without the pointer");
+        assert_eq!(open_list(&mut list, Some(PLUGINS), 9.1).as_deref(), Some(PLUGINS));
+        assert!(list.as_ref().unwrap().held);
+        assert_eq!(open_list(&mut list, Some("store"), 9.2).as_deref(), Some("store"));
+        assert!(!list.unwrap().held, "the next tab opens as ever");
+    }
+
+    #[test]
     fn a_button_that_changes_its_name_keeps_the_keyboard() {
         let ctx = context();
         let window = |maximized: bool| {
@@ -821,6 +858,7 @@ mod tests {
         }
         assert_eq!(top, 30.0);
     }
+
     #[test]
     fn the_bars_are_where_steam_has_them() {
         let library = at_1268(false);
