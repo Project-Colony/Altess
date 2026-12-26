@@ -216,6 +216,12 @@ impl Library {
     fn steam_notes(&mut self, ui: &mut Ui, game: &Shown) {
         let state = &mut self.steam.game.side.writing;
         let mut notes = self.notes.lock().unwrap();
+        if let Some(why) = notes.locked(game.id) {
+            boxed(ui, t!("Notes|steam"), Links::default(), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(why).font(w::font(13.0)).color(hex(0xcacbcd))).wrap());
+            });
+            return;
+        }
         let note = notes.text(game.id);
         // A note that is emptied keeps its field until the keyboard leaves it.
         if note.is_empty() && *state != Some(game.id) {
@@ -661,6 +667,20 @@ mod tests {
         bench.frame(vec![key(egui::Key::Escape)]);
         bench.frame(vec![]);
         assert!(texts(&bench.frame(vec![]).1).iter().any(|t| t.0 == "New Note"));
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_read_takes_no_text() {
+        // A folder where the file should be.
+        let dir = std::env::temp_dir().join(format!("aurora-page-notes-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("620.txt")).unwrap();
+        let mut bench = Bench::new(true);
+        bench.library.notes = std::sync::Arc::new(std::sync::Mutex::new(crate::notes::Notes::in_folder(dir.clone())));
+        bench.frame(vec![]);
+        let words = texts(&bench.frame(vec![]).1);
+        assert!(words.iter().any(|t| t.0.starts_with("Aurora can't read this note")));
+        assert!(!words.iter().any(|t| t.0 == "New Note"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

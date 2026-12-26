@@ -26,8 +26,8 @@ struct Note {
     text: String,
     /// When to write it.
     due: Option<Instant>,
-    /// There is a file that couldn't be read. It is left alone.
-    locked: bool,
+    /// Why the file couldn't be read. It is left alone.
+    locked: Option<String>,
 }
 
 impl Notes {
@@ -44,7 +44,7 @@ impl Notes {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Note::default(),
                 Err(e) => {
                     tracing::warn!("couldn't read the note for {app}, so it can't be changed: {e}");
-                    Note { locked: true, ..Note::default() }
+                    Note { locked: Some(e.to_string()), ..Note::default() }
                 }
             }
         })
@@ -53,6 +53,11 @@ impl Notes {
     /// The text of a game's note. After a change, call [`changed`](Self::changed).
     pub fn text(&mut self, app: AppId) -> &mut String {
         &mut self.note(app).text
+    }
+
+    /// Why the note can't be shown nor changed, for the place where its text would be.
+    pub fn locked(&mut self, app: AppId) -> Option<String> {
+        self.note(app).locked.as_ref().map(|error| i18n::t!("Aurora can't read this note, so it can't be changed here: {error}", error = error))
     }
 
     /// The text was edited: it is written soon.
@@ -68,7 +73,7 @@ impl Notes {
             if !note.due.is_some_and(|due| all || due <= now) {
                 continue;
             }
-            let Some(folder) = self.folder.as_ref().filter(|_| !note.locked) else {
+            let Some(folder) = self.folder.as_ref().filter(|_| note.locked.is_none()) else {
                 note.due = None;
                 continue;
             };
@@ -89,12 +94,14 @@ impl Notes {
     pub fn take_in(&mut self, app: AppId, other: &str) -> bool {
         let note = self.note(app);
         let (have, add) = (note.text.trim(), other.trim());
-        if !have.contains(add) {
-            note.text = if add.contains(have) { other.to_owned() } else { format!("{}\n\n{other}", note.text.trim_end()) };
+        // In whole lines: "level 1" is not in "level 12".
+        let holds = |text: &str, part: &str| part.is_empty() || format!("\n{text}\n").contains(&format!("\n{part}\n"));
+        if !holds(have, add) {
+            note.text = if holds(add, have) { other.to_owned() } else { format!("{}\n\n{other}", note.text.trim_end()) };
             note.due = Some(Instant::now());
             self.write(false);
         }
-        self.folder.is_some() && self.read.get(&app).is_some_and(|n| n.due.is_none() && !n.locked)
+        self.folder.is_some() && self.read.get(&app).is_some_and(|n| n.due.is_none() && n.locked.is_none())
     }
 }
 
@@ -134,10 +141,14 @@ mod tests {
             assert_eq!(notes.text(620), "from the overlay\n\nfrom the page");
         }
         let mut notes = Notes::in_folder(dir.clone());
-        assert!(notes.take_in(620, "the overlay"), "a part of it");
+        assert!(notes.take_in(620, "from the overlay"), "a part of it");
         assert!(notes.take_in(440, "only the page"));
         assert_eq!(notes.text(620), "from the overlay\n\nfrom the page");
         assert_eq!(notes.text(440), "only the page");
+        // The letters of a short note can be in the other one by chance.
+        std::fs::write(dir.join("730.txt"), "level 12: bring fire arrows").unwrap();
+        assert!(notes.take_in(730, "level 1"));
+        assert_eq!(notes.text(730), "level 12: bring fire arrows\n\nlevel 1");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -152,6 +163,7 @@ mod tests {
         std::fs::create_dir(dir.join("620.txt")).unwrap();
         let mut notes = Notes::in_folder(dir.clone());
         assert!(!notes.take_in(620, "page"));
+        assert!(notes.locked(620).is_some() && notes.locked(440).is_none());
         notes.changed(620, &egui::Context::default());
         notes.write(true);
         assert!(dir.join("620.txt").is_dir());

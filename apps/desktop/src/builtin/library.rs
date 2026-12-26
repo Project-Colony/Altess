@@ -3375,6 +3375,10 @@ impl Library {
             ui.label(w::caption_text(&t, t!("NOTES")));
             ui.add_space(4.0);
             let mut notes = self.notes.lock().unwrap();
+            if let Some(why) = notes.locked(id) {
+                ui.add(egui::Label::new(w::text(why, 13.0, t.danger)).wrap());
+                return;
+            }
             let edit = egui::TextEdit::multiline(notes.text(id)).hint_text(t!("Write a note for yourself…")).desired_rows(3).desired_width(f32::INFINITY);
             if ui.add(edit).with_edit_menu().changed() {
                 notes.changed(id, ui.ctx());

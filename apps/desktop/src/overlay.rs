@@ -2085,6 +2085,10 @@ fn notes_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         ui.add_space(6.0);
         let size = ui.available_size();
         let mut notes = app.notes.lock().unwrap();
+        if let Some(why) = notes.locked(id) {
+            ui.add(egui::Label::new(w::text(why, 13.0, t.danger)).wrap());
+            return;
+        }
         if ui.add_sized(size, egui::TextEdit::multiline(notes.text(id)).font(w::font(14.0))).with_edit_menu().changed() {
             notes.changed(id, ui.ctx());
         }
