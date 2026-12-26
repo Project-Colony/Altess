@@ -7,6 +7,7 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod cloud;
 mod friends;
 mod game_page;
 mod tools;
@@ -95,7 +96,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         (ferris, "nice. I'll send an invite around 8", 500),
     ];
     // The page of an installed game shows how its saves are (`--page=library --arg=620`).
-    if let Some(a) = apps.iter_mut().find(|a| a.app_id == 620) {
+    for a in apps.iter_mut().filter(|a| a.app_id == 620 || a.app_id == cloud::WITCHER_3) {
         a.cloud = Some(model::CloudConfig { quota: 100_000_000, max_files: 100, ..Default::default() });
     }
     let mut events = vec![
@@ -825,6 +826,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
+                Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {

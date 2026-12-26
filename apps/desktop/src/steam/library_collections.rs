@@ -1,6 +1,6 @@
 //! The collections, and the lists that look like one: hidden games and soundtracks.
 
-use super::home::{Game, Order, cut, drop_frame, scroll_page, sort_by};
+use super::home::{Game, Order, cut, scroll_page, sort_by};
 use super::*;
 use crate::steam::cover::{self, Size};
 use crate::steam::glyphs;
@@ -115,7 +115,7 @@ impl Library {
         let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.2);
         let radius = CornerRadius::same(5);
         if dragging {
-            ui.painter().add(drop_frame(rect, over, 5.0));
+            ui.painter().add(cover::drop_frame(rect, over, 5.0));
         } else {
             // The border is white at 13 %, 53 % under the pointer.
             ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, Color32::from_white_alpha((34.0 + 102.0 * k) as u8)), egui::StrokeKind::Inside);
@@ -168,7 +168,7 @@ impl Library {
         let pictures: Vec<String> = art.iter().map(|id| props::capsule_for(*id, &ctx.local.steam_root, ctx.state.steam_id, &ctx.local.accounts)).collect();
         collage(ui, rect.shrink(2.0), &pictures, k, shelf);
         if held {
-            p.add(drop_frame(rect, over, 5.0));
+            p.add(cover::drop_frame(rect, over, 5.0));
         }
         let (text, spacing) = match size {
             _ if shelf => (if size == Size::Small { 10.0 } else { 13.0 }, if size == Size::Small { 1.0 } else { 2.0 }),
@@ -241,7 +241,7 @@ impl Library {
         let held = index.is_some_and(|i| self.dragging_game.as_ref().is_some_and(|(id, _)| !self.collections[i].games.contains(id)));
         let (over, dropped) = if held { self.check_drop_on_rect(ui, page) } else { (false, None) };
         if held {
-            ui.painter().add(drop_frame(page.with_max_x(page.right() - 12.0), over, 10.0));
+            ui.painter().add(cover::drop_frame(page.with_max_x(page.right() - 12.0), over, 10.0));
         }
         let order = self.steam.home.saved.order;
         let mut games: Vec<&Game> = stock.iter().filter(|g| g.listed).collect();

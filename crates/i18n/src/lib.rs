@@ -150,8 +150,15 @@ pub fn tr(english: &'static str) -> &'static str {
 
 /// Translate a string only known at runtime (e.g. an error from the engine).
 pub fn tr_dyn(english: &str) -> String {
-    if let Some(hit) = table(language()).and_then(|t| t.get(english).copied()) {
-        return hit.to_string();
+    if let Some(table) = table(language()) {
+        if let Some(hit) = table.get(english) {
+            return hit.to_string();
+        }
+        for template in WITH_VALUES {
+            if let Some(values) = values(english, template) {
+                return trf(template, &values);
+            }
+        }
     }
     let raw = strip_context(english);
     if raw.contains("SteamInRust") {
@@ -159,6 +166,32 @@ pub fn tr_dyn(english: &str) -> String {
     } else {
         raw.to_string()
     }
+}
+
+/// Errors of a download that have a value in them. They come as whole
+/// sentences, so [`tr_dyn`] has to find the values in them again.
+const WITH_VALUES: [&str; 7] = [
+    "Not enough disk space: needs {n} MB more",
+    "{name} has no downloadable content for {system}",
+    "download failed: {why}",
+    "disk error: {why}",
+    "bad data: {why}",
+    "bad manifest: {why}",
+    "decryption failed: {why}",
+];
+
+/// What stands in `text` where `template` has its placeholders.
+fn values<'a>(text: &str, template: &'a str) -> Option<Vec<(&'a str, String)>> {
+    // By turns a piece of text and a name.
+    let mut pieces = template.split(['{', '}']);
+    let mut rest = text.strip_prefix(pieces.next()?)?;
+    let mut out = Vec::new();
+    while let (Some(name), Some(after)) = (pieces.next(), pieces.next()) {
+        let end = if after.is_empty() { rest.len() } else { rest.find(after)? };
+        out.push((name, rest[..end].to_owned()));
+        rest = &rest[end + after.len()..];
+    }
+    rest.is_empty().then_some(out)
 }
 
 /// `value` with `digits` decimals, after the decimal sign of the language.
@@ -235,6 +268,18 @@ mod tests {
     }
 
     #[test]
+    fn errors_with_a_value_are_found_again() {
+        let of = |text: &str| WITH_VALUES.iter().find_map(|t| values(text, t));
+        assert_eq!(of("Not enough disk space: needs 12 MB more"), Some(vec![("n", "12".into())]));
+        assert_eq!(of("Half-Life: Source has no downloadable content for Linux"), Some(vec![("name", "Half-Life: Source".into()), ("system", "Linux".into())]));
+        assert_eq!(of("disk error: No space left (os error 28)"), Some(vec![("why", "No space left (os error 28)".into())]));
+        assert_eq!(of("no content servers available"), None);
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
+            assert!(WITH_VALUES.iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
+        }
+    }
+
+    #[test]
     fn system_locales_pick_a_language() {
         for code in ["zh", "zh-CN", "zh_CN.UTF-8", "zh-Hans-CN"] {
             assert_eq!(Lang::from_code(code), Some(Lang::Chinese), "{code}");
@@ -275,10 +320,11 @@ mod tests {
                     if parts[i - 1].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
-                    let Some(end) = part.find('"') else { continue };
-                    let key = &part[..end];
-                    if !keys.iter().any(|k| k == key) {
-                        keys.push(key.to_string());
+                    // A quote that belongs to the text has a backslash.
+                    let Some((end, _)) = part.match_indices('"').find(|(i, _)| !part[..*i].ends_with('\\')) else { continue };
+                    let key = part[..end].replace("\\\"", "\"");
+                    if !keys.contains(&key) {
+                        keys.push(key);
                     }
                 }
             }

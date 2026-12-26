@@ -275,6 +275,7 @@ pub struct SteamApp {
     pub forward: Vec<(String, Option<String>)>,
     pub current_arg: Option<String>,
     pub overlay: crate::overlay::Overlay,
+    pub notes: crate::notes::SharedNotes,
     pub demo: bool,
     pub activate: Option<Activate>,
     /// Set by "Exit" so closing really quits instead of hiding to the tray.
@@ -469,7 +470,9 @@ impl SteamApp {
         client::set_app_bindings(prefs.controller_bindings.clone());
         #[cfg(not(windows))]
         client::shaders::set_precompile(prefs.precompile_shaders);
-        let mut registry = crate::builtin::registry(rt.handle().clone(), cc.egui_ctx.clone(), flags.clone(), themes.clone(), library_layout.clone());
+        let notes = if demo { Default::default() } else { crate::notes::Notes::in_folder(client::store::config_dir().join("notes")) };
+        let notes = Arc::new(Mutex::new(notes));
+        let mut registry = crate::builtin::registry(rt.handle().clone(), cc.egui_ctx.clone(), flags.clone(), themes.clone(), library_layout.clone(), notes.clone());
         for id in &prefs.disabled {
             registry.set_enabled(id, false);
         }
@@ -530,6 +533,7 @@ impl SteamApp {
             forward: Vec::new(),
             current_arg: None,
             overlay,
+            notes,
             demo,
             activate: None,
             exiting: false,
@@ -811,6 +815,7 @@ impl SteamApp {
                         p.stage = crate::launch_popup::Stage::Running(now);
                     }
                 }
+                Event::LaunchCancelled { app_id } => crate::launch_popup::answered(self, now, *app_id, false),
                 Event::GameStopped { .. } => {
                     self.overlay.game_stopped(ctx);
                     self.reload_local_async(ctx);
@@ -1190,8 +1195,14 @@ impl SteamApp {
     }
 
     /// A game waits for an answer before it starts.
-    fn launch_question(&self) -> bool {
-        !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
+    fn launch_question(&mut self, actions: &mut Vec<Action>) -> bool {
+        let env = Env {
+            state: &self.state, local: &self.local, theme: &self.prefs.theme,
+            zoom: self.prefs.zoom, client: &self.client, actions,
+        };
+        let library = self.state.phase == Phase::LoggedIn
+            && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
+        library || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
     }
 
     fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
@@ -1232,13 +1243,7 @@ impl SteamApp {
         }
         let notice = self.anti_cheat_notices.pop_front().unwrap();
         let launching = play || use_official;
-        if let Some(popup) = self.launch_popup.as_mut().filter(|popup| popup.app_id == app_id) {
-            if launching {
-                popup.since = ctx.input(|i| i.time);
-            } else {
-                self.launch_popup = None;
-            }
-        }
+        crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, launching);
         if use_official {
             let env = extensions::Env {
                 state: &self.state,
@@ -1624,7 +1629,7 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
-        if self.launch_question() && (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) {
+        if (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.launch_question(&mut actions) {
             self.show_window(ctx, frame, None);
         }
         self.settle_in_tray(ctx, frame);
@@ -1658,6 +1663,7 @@ impl eframe::App for SteamApp {
             }
         }
         crate::overlay::logic(self, ctx);
+        self.notes.lock().unwrap().write(false);
     }
 
     fn post_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -1811,14 +1817,7 @@ impl eframe::App for SteamApp {
             return;
         }
 
-        let env = Env {
-            state: &self.state, local: &self.local, theme: &self.prefs.theme,
-            zoom: self.prefs.zoom, client: &self.client, actions: &mut actions,
-        };
-        let launch_dialog = signed_in_now && self.registry.with_ext::<crate::builtin::library::Library, _>(
-            "library", env, |lib, _| lib.launch_dialog_pending(),
-        ).unwrap_or(false);
-        let launch_dialog = launch_dialog || self.launch_question();
+        let launch_dialog = self.launch_question(&mut actions);
         self.bigpicture.launch_dialog = launch_dialog;
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
@@ -2093,7 +2092,13 @@ impl eframe::App for SteamApp {
             actions: &mut actions,
         };
         if signed_in {
-            self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.background_dialogs(ui, cx, big_picture));
+            let answer = self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| {
+                lib.background_dialogs(ui, cx, big_picture);
+                lib.launch_answer.take()
+            });
+            if let Some((app_id, starts)) = answer.flatten() {
+                crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, starts);
+            }
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
         }
@@ -2134,6 +2139,7 @@ impl eframe::App for SteamApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.notes.lock().unwrap().write(true);
         self.sync_client_preferences(true);
         self.prefs.steam_profile_ui = self.flags.lock().unwrap().steam_profile_ui;
         self.prefs.ext_data = self.registry.save_all().into_iter().collect();
