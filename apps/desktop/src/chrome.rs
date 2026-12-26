@@ -344,7 +344,7 @@ pub fn resize_handles(ctx: &egui::Context) {
             .default_size(rect.size())
             .constrain(false)
             .show(ctx, |ui| {
-                let (_, resp) = ui.allocate_exact_size(rect.size(), Sense::drag());
+                let (_, resp) = ui.allocate_exact_size(rect.size(), Sense::DRAG);
                 if resp.hovered() || resp.dragged() {
                     ui.ctx().set_cursor_icon(cursor);
                 }
@@ -405,7 +405,7 @@ pub fn resize_edges(ui: &mut Ui) {
         (Rect::from_min_size(egui::pos2(r - c, b - c), Vec2::splat(c)), ResizeDirection::SouthEast, CursorIcon::ResizeNwSe),
     ];
     for (i, (rect, dir, cursor)) in handles.into_iter().enumerate() {
-        let resp = ui.interact(rect, Id::unique(("resize-edge", ctx.viewport_id(), i)), Sense::drag());
+        let resp = ui.interact(rect, Id::unique(("resize-edge", ctx.viewport_id(), i)), Sense::DRAG);
         if resp.hovered() || resp.dragged() {
             ctx.set_cursor_icon(cursor);
         }
@@ -419,6 +419,23 @@ pub fn resize_edges(ui: &mut Ui) {
 mod tests {
     use super::*;
     use egui::{Context, Event, PointerButton, Pos2, RawInput, ViewportInfo, pos2};
+
+    #[test]
+    fn the_first_tab_goes_to_something_that_can_be_seen() {
+        let ctx = Context::default();
+        let mut focused = false;
+        for i in 0..3 {
+            let tab = Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 440.0))), focused: true, events: if i == 1 { vec![tab] } else { vec![] }, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                drag_area(ui, Rect::from_min_size(Pos2::ZERO, vec2(700.0, 30.0)), false);
+                resize_handles(ui.ctx());
+                focused = ui.button("first").has_focus();
+            });
+            out.textures_delta.clear();
+        }
+        assert!(focused);
+    }
 
     #[test]
     fn system_frame_removes_our_own_chrome() {
