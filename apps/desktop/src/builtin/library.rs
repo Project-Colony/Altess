@@ -3554,6 +3554,7 @@ impl Library {
             steam_root,
             branch: if s.branch.is_empty() { "public".into() } else { s.branch.clone() },
             language,
+            language_chosen: !s.language.is_empty(),
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,

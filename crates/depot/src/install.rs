@@ -48,6 +48,9 @@ pub struct Progress {
     /// With `cancel`: another download goes first and this one goes on later,
     /// so what has arrived stays on the disk.
     pub set_aside: AtomicBool,
+    /// Another version may have left files of the same size: read those that
+    /// look installed, too.
+    pub recheck: AtomicBool,
     /// The folder is this download's own: what is in it was downloaded before.
     pub fresh: AtomicBool,
     /// The download ended (done, failed or cancelled): progress updates stop.
@@ -412,7 +415,7 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
                 progress_plan.disk_total.fetch_add(f.size, Ordering::Relaxed);
                 report.files += 1;
                 // Unchanged since the installed version and the size matches: trust it.
-                let same_as_old = old_files.get(&fkey).is_some_and(|o| f.sha.len() == 20 && o.sha == f.sha);
+                let same_as_old = !progress_plan.recheck.load(Ordering::Relaxed) && old_files.get(&fkey).is_some_and(|o| f.sha.len() == 20 && o.sha == f.sha);
                 let size_ok = fs::symlink_metadata(&path)
                     .map(|m| !is_symlink_or_reparse(&m) && m.is_file() && m.len() == f.size)
                     .unwrap_or(false);
@@ -1114,6 +1117,31 @@ mod security_tests {
         let job = DepotJob { depot: 1, manifest: m, key: vec![0; 32], old: None };
         let res = install(Arc::new(Cdn::new(vec![])), &dir, vec![job], Arc::new(Progress::default())).await;
         assert!(res.is_err(), "empty SHA must not skip verification");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A beta was given up halfway: one of its files has the size of the
+    /// installed one, which nothing on the disk tells apart.
+    #[tokio::test]
+    async fn files_of_another_version_are_found_when_asked_for() {
+        let root = std::env::temp_dir().join(format!("sir-recheck-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("game");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.pak"), b"beta").unwrap();
+        let chunk = Chunk { sha: Sha1::digest(b"main").to_vec(), offset: 0, size: 4, compressed: 3 };
+        let file = FileEntry { size: 4, sha: Sha1::digest(b"main").to_vec(), chunks: vec![chunk], ..empty_file("a.pak") };
+        let manifest = Manifest { depot: 1, gid: 1, files: vec![file], ..Default::default() };
+        let to_fetch = async |recheck: bool| {
+            let progress = Arc::new(Progress { recheck: AtomicBool::new(recheck), ..Default::default() });
+            let job = DepotJob { depot: 1, manifest: manifest.clone(), key: vec![0; 32], old: Some(manifest.clone()) };
+            let _ = install(Arc::new(Cdn::new(vec![])), &dir, vec![job], progress.clone()).await;
+            progress.download_total.load(Ordering::Relaxed)
+        };
+        assert_eq!(to_fetch(false).await, 0, "the size is trusted");
+        assert_eq!(to_fetch(true).await, 3);
+        fs::write(dir.join("a.pak"), b"main").unwrap();
+        assert_eq!(to_fetch(true).await, 0);
         let _ = fs::remove_dir_all(&root);
     }
 

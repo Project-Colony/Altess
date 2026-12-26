@@ -19,6 +19,9 @@ pub struct InstallRequest {
     pub branch: String,
     /// Steam language name, e.g. "english", "russian".
     pub language: String,
+    /// The player chose the language for this game, so the files of another one go.
+    #[serde(default)]
+    pub language_chosen: bool,
     pub skip_dlc: Vec<AppId>,
     /// DLC the user turned on after installing: added on this update.
     #[serde(default)]
@@ -71,10 +74,12 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     let lang_ok = |d: &&model::DepotInfo| d.language.is_empty() || d.language == req.language;
     // An update keeps every depot already installed (its language, 32 or
     // 64-bit), like Steam; the OS/language/arch choice is for new content.
-    let was = |d: &&model::DepotInfo| installed.contains(&d.id);
+    // Only a language that the player chose replaces another one.
+    let was = |d: &&model::DepotInfo| installed.contains(&d.id) && (lang_ok(d) || !req.language_chosen);
+    let has_part = |dlc| app.depots.iter().any(|d| d.dlc_app == Some(dlc) && installed.contains(&d.id));
     let base_ok = |d: &&model::DepotInfo| !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
     let dlc_ok = |d: &&model::DepotInfo| match d.dlc_app {
-        Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc)),
+        Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc) || req.language_chosen && has_part(dlc)),
         None => true,
     };
     let mut out: Vec<&model::DepotInfo> = app
@@ -105,15 +110,17 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
 }
 
 /// Depots installed before that should be removed on this update: DLC the user
-/// turned off / no longer owns, or depots restricted to another Steam realm
-/// (such as Steam China depots installed by an older version). Anything else
-/// not picked (e.g. unknown to Steam's current app info) is left alone.
+/// turned off / no longer owns, a language they replaced, or depots restricted
+/// to another Steam realm (such as Steam China depots installed by an older
+/// version). Anything else not picked (e.g. unknown to Steam's current app
+/// info) is left alone.
 fn dropped_depots(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest, old: &[(u32, u64)], picked: &HashSet<u32>) -> Vec<(u32, u64)> {
     old.iter()
         .filter(|(d, _)| !picked.contains(d))
         .filter(|(d, _)| {
             app.depots.iter().find(|x| x.id == *d).is_some_and(|x| {
-                !x.is_global_realm() || x.dlc_app.is_some_and(|dlc| req.skip_dlc.contains(&dlc) || !owned.contains(&dlc))
+                let replaced = req.language_chosen && !x.language.is_empty() && x.language != req.language;
+                replaced || !x.is_global_realm() || x.dlc_app.is_some_and(|dlc| req.skip_dlc.contains(&dlc) || !owned.contains(&dlc))
             })
         })
         .copied()
@@ -364,6 +371,9 @@ pub async fn run(
     // A new install creates its folder; an update writes into the game's.
     let fresh = (req.fresh || !dir.exists()) && !recorded(&req);
     progress.fresh.store(fresh, Ordering::Relaxed);
+    // Files of the language that goes may stand in place of the game's own.
+    let other_language = dropped.iter().any(|(id, _)| app.depots.iter().any(|d| d.id == *id && !d.language.is_empty()));
+    progress.recheck.store(other_language, Ordering::Relaxed);
     let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
         Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => return Err(SET_ASIDE.into()),
@@ -675,6 +685,27 @@ mod tests {
         assert_eq!(ids, vec![13]);
         assert_eq!(platform_for(&app, &req, &installed), "windows");
         assert!(has_build(&app, "linux") && has_build(&app, "windows") && !has_build(&app, "macos"));
+    }
+
+    #[test]
+    fn a_language_the_player_chose_replaces_the_installed_one() {
+        let d = |id, lang: &str, dlc| model::DepotInfo { id, language: lang.into(), dlc_app: dlc, manifests: vec![("public".into(), 1, 1)], ..Default::default() };
+        let app = OwnedApp { app_id: 10, depots: vec![d(11, "", None), d(12, "french", None), d(13, "german", None), d(14, "french", Some(99)), d(15, "german", Some(99)), d(16, "german", Some(98))], ..Default::default() };
+        let owned: HashSet<u32> = [98, 99].into();
+        let old = [(11, 1), (12, 1), (14, 1)];
+        let on_disk: HashSet<u32> = old.iter().map(|d| d.0).collect();
+        let change = |language: &str, language_chosen| {
+            let req = InstallRequest { app_id: 10, branch: "public".into(), language: language.into(), language_chosen, ..Default::default() };
+            let picked: Vec<u32> = pick_depots(&app, &owned, &req, &on_disk).iter().map(|d| d.id).collect();
+            let gone: Vec<u32> = dropped_depots(&app, &owned, &req, &old, &picked.iter().copied().collect()).iter().map(|d| d.0).collect();
+            (picked, gone)
+        };
+        // The DLC that is there changes too. The other one is not fetched for that.
+        assert_eq!(change("german", true), (vec![11, 13, 15], vec![12, 14]));
+        // The files of English have no mark of their own in this game.
+        assert_eq!(change("english", true), (vec![11], vec![12, 14]));
+        // Aurora's own language is no reason to remove anything.
+        assert_eq!(change("english", false), (vec![11, 12, 14], vec![]));
     }
 
     #[test]
