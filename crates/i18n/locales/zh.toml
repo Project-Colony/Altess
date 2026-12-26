@@ -2732,7 +2732,7 @@
 "Use the system title bar" = "使用系统标题栏"
 "Show your system's title bar and window borders instead of Aurora's own." = "显示系统的标题栏和窗口边框，而不是 Aurora 自带的。"
 "Open Steam's web pages in Aurora" = "在 Aurora 中打开 Steam 网页"
-"The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do." = "市场、交易报价、客服、您的帐户以及其他仅在 Steam 网站上提供的页面会在已登录的窗口中打开。关闭此选项，或此电脑上没有 WebKitGTK 时，这些页面会在浏览器中打开。购物车付款和充值始终在浏览器中打开。"
+"The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes." = "市场、交易报价、客服、您的帐户以及其他仅在 Steam 网站上提供的页面会在已登录的窗口中打开。关闭此选项，或此电脑上没有 WebKitGTK 时，这些页面会在浏览器中打开。购物车付款和充值始终在浏览器中打开。您在这些页面上的选择（例如 Cookie 或年龄确认）会在窗口关闭后失效。"
 "Download all" = "全部下载"
 "Shown in Big Picture. Best at 600 × 900." = "显示在大屏幕模式中。最佳尺寸为 600 × 900。"
 "No recorded activity" = "无活动记录"
