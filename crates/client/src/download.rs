@@ -244,7 +244,7 @@ pub async fn run(
     progress: Arc<depot::Progress>,
 ) -> Result<depot::Report, String> {
     progress.set_phase(depot::Phase::Preparing);
-    let tool = local::is_tool(app.app_id, &app.name);
+    let tool = crate::tools::is_tool(&app);
     let folder = install_folder_name(&app)?;
     let common = req.library.join("steamapps").join("common");
     let dir = depot::install::resolve_inside(&common, &folder).map_err(|e| e.to_string())?;
@@ -531,7 +531,7 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
     }
     let mut user = vdf::Obj::default();
     // Steam's tools have no language.
-    if !local::is_tool(app.app_id, &app.name) {
+    if !crate::tools::is_tool(app) {
         user = user.with("language", &req.language);
     }
     if req.branch != "public" {

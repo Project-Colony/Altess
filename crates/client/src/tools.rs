@@ -18,6 +18,11 @@ use local::REDISTRIBUTABLES;
 /// "SteamPlay 2.0 Manifests": its app info lists the tools.
 pub(crate) const MANIFESTS: AppId = 891390;
 
+/// Is it one of these? A game may have such a name too ("Proton Pulse").
+pub fn is_tool(app: &OwnedApp) -> bool {
+    app.kind == "tool" && local::is_tool(app.app_id, &app.name)
+}
+
 /// A Proton or a runtime, as Steam lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
@@ -257,7 +262,8 @@ pub struct Row {
 
 /// Every tool that can be installed or is. `games` are the installed games.
 pub fn rows(apps: &BTreeMap<AppId, OwnedApp>, tools: &[Tool], root: &Path, games: &[InstalledGame]) -> Vec<Row> {
-    let installed = local::installed_tools(&local::library_folders(root).unwrap_or_default());
+    let mut installed = local::installed_tools(&local::library_folders(root).unwrap_or_default());
+    installed.retain(|t| apps.get(&t.app_id).is_none_or(is_tool));
     // Valve's own tools, and those from `compatibilitytools.d`.
     let others = compat::compat_tools(root).into_iter().filter(|t| t.app_id.is_none()).filter_map(|t| Some((t.runtime_app?, t.display)));
     let runtimes: Vec<(AppId, String)> = installed.iter().filter_map(|t| Some((compat::runtime_of(&t.install_dir)?, t.name.clone()))).chain(others).collect();
@@ -518,6 +524,18 @@ mod tests {
         // Also while it installs the tool for the first time.
         std::fs::remove_file(steam.0.join("steamapps/appmanifest_4628710.acf")).unwrap();
         assert!(!may(false, false));
+    }
+
+    #[test]
+    fn a_game_may_be_named_like_a_proton() {
+        let steam = Steam::new("pulse");
+        let (mut game, _) = steam.game(4_000_100_013, "windows");
+        (game.name, game.kind) = ("Proton Pulse".into(), "game".into());
+        assert!(!is_tool(&game));
+        let apps: BTreeMap<AppId, OwnedApp> = apps().into_iter().chain([(game.app_id, game.clone())]).collect();
+        assert!(is_tool(&apps[&PROTON_11]) && is_tool(&apps[&REDISTRIBUTABLES]));
+        steam.install(game.app_id, &game.name, "Proton Pulse", 1, "");
+        assert!(rows(&apps, &tools(), &steam.0, &[]).iter().all(|r| r.app_id != game.app_id), "nor is it in the list");
     }
 
     #[test]
