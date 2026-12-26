@@ -4,6 +4,8 @@ use ui::widgets::EditMenu;
 use i18n::t;
 use super::{Entry, entries};
 
+#[path = "library_game_data.rs"]
+mod game_data;
 #[path = "library_news.rs"]
 mod news;
 #[path = "library_props.rs"]
@@ -381,6 +383,8 @@ pub struct Library {
     last_theme_grouping: themes::LibraryGrouping,
     /// Backfilled `steam_app_id` from `shortcuts.vdf` for legacy non-Steam games.
     shortcuts_backfilled: bool,
+    /// The game whose page was last asked for.
+    page_asked: Option<game_data::Asked>,
     /// What the views of the Steam interface remember.
     #[allow(dead_code)] // until a view uses it
     steam: steam::State,
@@ -508,12 +512,15 @@ impl Extension for Library {
                 self.preferred_copy = None;
                 self.pending_preferred_copy = None;
                 self.account = Some(*steam_id);
+                self.page_asked = None;
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);
                 // Account-wide play history, for "Recent games".
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
+            // The prices of a game's page wait for these.
+            client::Event::AccountInfo { .. } | client::Event::Wallet { .. } => self.page_asked = None,
             client::Event::LoggedOut { .. } => {
                 self.family_loading = false;
                 self.preferred_copy = None;
@@ -538,7 +545,10 @@ impl Extension for Library {
                 self.send_cloud_settings(ctx);
                 self.auto_update(ctx);
             }
-            client::Event::GameStopped { .. } => self.auto_update(ctx),
+            client::Event::GameStopped { .. } => {
+                self.page_asked = None;
+                self.auto_update(ctx);
+            }
             client::Event::RelaunchForSteamDrm { app_id } => {
                 let Some(g) = ctx.local.games.iter().find(|g| g.app_id == *app_id).cloned() else { return };
                 ctx.toast(t!("{name} uses Steam DRM: starting it again through Steam", name = g.name.clone()));
@@ -2877,6 +2887,7 @@ impl Library {
     }
 
     fn game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        self.load_game_page(ui, ctx, id);
         if ui::steam(t) && self.steam_game_page(id, ui, t, ctx) {
             return;
         }
@@ -3206,31 +3217,32 @@ impl Library {
         }
     }
 
-    /// DLC owned for this game, as a horizontal strip.
+    /// The DLC of this game: what you own, then what the store has besides.
     fn dlc_strip(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
-        let dlc: Vec<(AppId, String)> = ctx
-            .state
-            .apps
-            .as_ref()
-            // Like Steam: only DLC with a store page. Free "DLC" such as Dota 2's
-            // Vulkan support stays in Properties, not on the game's page.
-            .map(|a| a.values().filter(|d| d.is_dlc() && d.parent == Some(id) && d.store_assets).map(|d| (d.app_id, d.name.clone())).collect())
-            .unwrap_or_default();
+        let (owned, more): (Vec<_>, Vec<_>) = ctx.state.game_dlc(id).into_iter().partition(|d| d.owned);
+        self.dlc_row(ui, t, ctx, id, &t!("YOUR DLC ({n})", n = owned.len()), &owned);
+        self.dlc_row(ui, t, ctx, id, &t!("MORE DLC ({n})", n = more.len()), &more);
+    }
+
+    fn dlc_row(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, title: &str, dlc: &[client::game_page::GameDlc]) {
         if dlc.is_empty() {
             return;
         }
         egui::Frame::new().fill(t.surface).stroke(Stroke::new(1.0, t.accent_2.gamma_multiply(0.5))).corner_radius(t.corner()).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(w::text_bold(t!("YOUR DLC ({n})", n = dlc.len()), 12.0, t.text_dim));
+            ui.label(w::text_bold(title, 12.0, t.text_dim));
             ui.add_space(6.0);
-            egui::ScrollArea::horizontal().id_salt(("dlc", id)).show(ui, |ui| {
+            egui::ScrollArea::horizontal().id_salt(("dlc", id, dlc[0].owned)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (d, name) in &dlc {
+                    for client::game_page::GameDlc { app_id: d, name, picture: url, price, .. } in dlc {
                         let (r, resp) = ui.allocate_exact_size(vec2(220.0, 103.0), Sense::click());
+                        // A game may have a hundred: don't load every picture.
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
                         // DLC without its own art shows the game's, with a DLC badge and the name, like Steam.
-                        let url = art::header(*d);
-                        if !w::paint_cover(ui, r, &url, t.corner_small()) {
-                            if w::image_state(ui, &url) == w::ImageState::Missing {
+                        if !w::paint_cover(ui, r, url, t.corner_small()) {
+                            if w::image_state(ui, url) == w::ImageState::Missing {
                                 w::image_or_skeleton(ui, t, r, &art::header(id), t.corner_small());
                                 let shade = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 30.0), r.max);
                                 ui.painter().rect_filled(shade, egui::CornerRadius { sw: t.corner_small().sw, se: t.corner_small().se, nw: 0, ne: 0 }, Color32::from_black_alpha(190));
@@ -3246,6 +3258,12 @@ impl Library {
                         let off = self.games.get(&id).is_some_and(|g| g.disabled_dlc.contains(d));
                         if off {
                             ui.painter().rect_filled(r, t.corner_small(), Color32::from_black_alpha(150));
+                        }
+                        if let Some(price) = price.as_ref().filter(|_| !dlc[0].owned) {
+                            let galley = ui.painter().layout_no_wrap(price.clone(), w::font_semibold(12.5), Color32::WHITE);
+                            let tag = Rect::from_min_max(r.max - galley.size() - vec2(12.0, 6.0), r.max);
+                            ui.painter().rect_filled(tag, t.corner_small(), Color32::from_black_alpha(190));
+                            ui.painter().galley(tag.min + vec2(6.0, 3.0), galley, Color32::WHITE);
                         }
                         if resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             ctx.navigate("store", Some(format!("app:{d}")));
@@ -3282,6 +3300,7 @@ impl Library {
                     w::avatar(ui, t, &art::avatar(p.avatar_hash.as_deref()), 36.0, Some(t.in_game)).on_hover_text(&p.name);
                 }
             });
+            self.friends_who_played(ui, t, ctx, id);
         });
         ui.add_space(12.0);
 
