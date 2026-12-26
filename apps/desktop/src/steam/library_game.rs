@@ -1437,7 +1437,7 @@ fn flow(widths: &[f32], room: f32, gap: f32, most: usize, dots: f32) -> (Vec<Opt
 }
 
 /// The large button at the left of the bar.
-fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
+pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
     let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
     let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
