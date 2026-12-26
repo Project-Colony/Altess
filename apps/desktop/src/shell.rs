@@ -1536,7 +1536,7 @@ pub enum FriendDialog {
 
 /// Draw the open friend dialog, in the window it was opened from.
 pub fn friend_dialogs(app: &mut SteamApp, ctx: &egui::Context) {
-    if ui::steam(&app.prefs.theme) && crate::steam::friends::dialogs(app, ctx) {
+    if ui::steam(&app.prefs.theme) && crate::steam::friends::questions(app, ctx) {
         return;
     }
     let Some((vp, dialog)) = app.friend_dialog.clone() else { return };

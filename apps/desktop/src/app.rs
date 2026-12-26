@@ -85,6 +85,9 @@ pub struct Prefs {
     /// Friends pinned to the top of the list ("Favorites"), like Steam.
     #[serde(default)]
     pub favorite_friends: Vec<u64>,
+    /// The friends list and the chats of the Steam interface.
+    #[serde(default)]
+    pub steam_friends: crate::steam::friends::Saved,
     /// Mouse wheel and touchpad scroll distance, as a multiple of egui's.
     pub scroll_speed: f32,
     /// Glide mouse-wheel steps over a few frames (egui's smoothing).
@@ -191,6 +194,7 @@ impl Default for Prefs {
             auto_offline: false,
             startup_status: None,
             favorite_friends: Vec::new(),
+            steam_friends: Default::default(),
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
