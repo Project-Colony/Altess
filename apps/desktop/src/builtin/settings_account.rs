@@ -13,6 +13,7 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/settings_family.rs"]
 mod steam;
+pub(crate) use steam::doing;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccountView {

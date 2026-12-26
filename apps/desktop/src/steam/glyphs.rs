@@ -38,6 +38,9 @@ glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-
 glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
 glyph!(PEOPLE, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
 glyph!(FAMILY, r##"<circle cx="3.9" cy="3.4" r="2"/><circle cx="12.1" cy="3.4" r="2"/><circle cx="8" cy="8" r="1.8"/><path d="M4.6 14.6v-1.3c0-1.7 1.2-2.6 3.4-2.6s3.4.9 3.4 2.6v1.3z"/><path d="M.8 13.4V9.4c0-2.2 1.1-3.2 3-3.2.9 0 1.6.2 2.1.6-.7.9-.8 2.1-.4 3.1-1.1.6-1.7 1.6-1.8 3.5zM15.2 13.4V9.4c0-2.2-1.1-3.2-3-3.2-.9 0-1.6.2-2.1.6.7.9.8 2.1.4 3.1 1.1.6 1.7 1.6 1.8 3.5z"/>"##);
+// The grown-up in front, or the child.
+glyph!(ADULT, r##"<circle cx="5.2" cy="3" r="2.4"/><path d="M1 15v-4.4c0-2.7 1.4-4 4.2-4s4.2 1.3 4.2 4V15z"/><g opacity=".35"><circle cx="12.3" cy="7.4" r="1.8"/><path d="M10.4 15v-3c0-1.4.5-2 1.9-2s2.3.7 2.3 2.2V15z"/></g>"##);
+glyph!(CHILD, r##"<g opacity=".35"><circle cx="5.2" cy="3" r="2.4"/><path d="M1 15v-4.4c0-2.7 1.4-4 4.2-4s4.2 1.3 4.2 4V15z"/></g><circle cx="12.3" cy="7.4" r="1.8"/><path d="M10.4 15v-3c0-1.4.5-2 1.9-2s2.3.7 2.3 2.2V15z"/>"##);
 glyph!(SHIELD, r##"<path d="M8 .8c1.9 1.3 4.1 2 6.6 2.2v4.6c0 3.6-2.6 6.3-6.6 7.7C4 13.9 1.4 11.2 1.4 7.6V3C3.9 2.8 6.1 2.1 8 .8z"/>"##);
 glyph!(NOTICE, r##"<path d="M1.2 8a6.8 6.8 0 1 0 13.6 0A6.8 6.8 0 1 0 1.2 8zM6.7 3.6h2.6L8.9 9H7.1zM6.8 10.3h2.4v2.2H6.8z"/>"##);
 glyph!(CART, r##"<path d="M.8 2h2.7l.8 2h10.9l-2 6.4H5.3L2.5 3.5H.8z"/><circle cx="6.5" cy="12.8" r="1.2"/><circle cx="12" cy="12.8" r="1.2"/>"##);
@@ -74,7 +77,7 @@ mod tests {
         egui_extras::install_image_loaders(&ctx);
         for (uri, svg) in [
             BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, ACCOUNT, PEOPLE,
-            FAMILY, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD, PLAYING, WRENCH, PERSON, PAD, PALETTE, PLUG, INFO, CARD, HIDDEN, PENCIL, CLOCK, DOTS,
+            FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD, PLAYING, WRENCH, PERSON, PAD, PALETTE, PLUG, INFO, CARD, HIDDEN, PENCIL, CLOCK, DOTS,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

@@ -138,13 +138,17 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut AccountPages) {
     let name = if state.persona_name.is_empty() { &me.name } else { &state.persona_name };
     let color = crate::shell::status_color(t, &me);
     let left = inner.left() + 78.0;
-    s::line(ui.painter(), pos2(left, row.top() + 34.5), Align::Min, name, w::font(14.0), color);
-    s::line(ui.painter(), pos2(left, row.top() + 50.0), Align::Min, &i18n::tr_dyn(me.state.label()), w::font(12.0), w::mix(t.bg, color, 0.63));
     let side = inner.with_min_y(inner.top() + 12.0);
     let mut side = ui.new_child(egui::UiBuilder::new().max_rect(side).layout(Layout::right_to_left(Align::Min)));
     if s::card_button(&mut side, t!("View Profile|steam")).clicked() {
         ctx.navigate("profile", None);
     }
+    let room = side.min_rect().left() - 12.0 - left;
+    let dim = w::mix(t.bg, color, 0.63);
+    let name = s::cut(ui.painter(), name, w::font(14.0), color, room);
+    s::galley(ui.painter(), pos2(left, row.top() + 34.5), Align::Min, name, color);
+    let line = s::cut(ui.painter(), &crate::builtin::settings_account::doing(state, &me), w::font(12.0), dim, room);
+    s::galley(ui.painter(), pos2(left, row.top() + 50.0), Align::Min, line, dim);
 
     let balance = state.wallet.map(|(b, c)| t!("Current Balance: {amount}|steam", amount = model::format_money(b, c))).unwrap_or_default();
     let clicked = tiles(ui, [

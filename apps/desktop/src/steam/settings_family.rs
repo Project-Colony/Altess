@@ -20,6 +20,14 @@ fn role_name(role: FamilyRole) -> &'static str {
     }
 }
 
+fn role_glyph(role: FamilyRole) -> glyphs::Glyph {
+    match role {
+        FamilyRole::Adult => glyphs::ADULT,
+        FamilyRole::Child => glyphs::CHILD,
+        FamilyRole::Unknown => glyphs::PEOPLE,
+    }
+}
+
 fn name_of(p: &Persona, id: SteamId) -> String {
     if p.display_name().is_empty() { id.to_string() } else { p.display_name() }
 }
@@ -29,6 +37,11 @@ impl AccountPages {
         self.sync_family_action(ctx);
         if self.family_notice.is_some() {
             self.family_notice_banner(ui, t);
+            s::gap(ui, 6.0);
+        }
+        if self.family_busy {
+            // The buttons are dead until Steam has answered.
+            s::note(ui, t!("Updating Steam Family…"));
         }
         if !self.asked[3] {
             self.asked[3] = true;
@@ -45,9 +58,6 @@ impl AccountPages {
             Some(family) => self.steam_members(ui, t, ctx, family, status.role == FamilyRole::Adult),
             None => self.steam_no_family(ui, t, ctx, &status),
         }
-        if self.family_busy {
-            s::note(ui, t!("Updating Steam Family…"));
-        }
         self.family_confirm_modal(ui, t, ctx);
     }
 
@@ -57,7 +67,7 @@ impl AccountPages {
             let name = name_of(&p, inv.inviter);
             let note = if inv.awaiting_2fa { t!("Awaiting Steam Guard confirmation").to_owned() } else { t!("{name} invited you to their family.", name = &name) };
             let (mut join, mut decline) = (false, false);
-            person(ui, t, &p, &name, role_name(inv.role), false, &note, |ui| {
+            person(ui, t, ctx.state, &p, &name, inv.role, false, &note, |ui| {
                 ui.add_enabled_ui(!self.family_busy, |ui| {
                     decline = s::card_button(ui, t!("Decline")).clicked();
                     join = s::card_button(ui, t!("Accept")).clicked();
@@ -78,10 +88,13 @@ impl AccountPages {
         let mut create = false;
         ui.add_enabled_ui(!self.family_busy && status.cooldown == 0, |ui| {
             s::setting(ui, t!("Create family"), "", |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let ready = !self.family_create_name.trim().is_empty();
-                create = ui.add_enabled_ui(ready, |ui| s::card_button(ui, t!("Create")).clicked()).inner;
-                s::input(ui, &mut self.family_create_name, t!("New family name"), 200.0, false);
+                s::centered(ui, 42.0, |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let ready = !self.family_create_name.trim().is_empty();
+                    create = ui.add_enabled_ui(ready, |ui| s::card_button(ui, t!("Create")).clicked()).inner;
+                    let width = ui.available_width().min(200.0);
+                    s::input(ui, &mut self.family_create_name, t!("New family name"), width, false);
+                });
             });
         });
         if create {
@@ -113,7 +126,7 @@ impl AccountPages {
                 note.push_str(&format!(" · {}", t!("can join another family in {days} days", days = m.cooldown.div_ceil(86_400))));
             }
             let (mut remove, mut profile) = (false, false);
-            person(ui, t, &p, &name, role_name(m.role), m.steam_id == me, &note, |ui| {
+            person(ui, t, ctx.state, &p, &name, m.role, m.steam_id == me, &note, |ui| {
                 profile = s::card_button(ui, t!("Profile")).clicked();
                 if adult && m.steam_id != me {
                     remove = ui.add_enabled_ui(!self.family_busy, |ui| s::card_button(ui, t!("Remove")).clicked()).inner;
@@ -130,7 +143,7 @@ impl AccountPages {
             let p = ctx.state.persona(*id);
             let name = name_of(&p, *id);
             let (mut cancel, mut again) = (false, false);
-            person(ui, t, &p, &name, role_name(*role), false, t!("Hasn't accepted yet"), |ui| {
+            person(ui, t, ctx.state, &p, &name, *role, false, t!("Hasn't accepted yet"), |ui| {
                 if adult {
                     ui.add_enabled_ui(!self.family_busy, |ui| {
                         again = s::card_button(ui, t!("Resend")).clicked();
@@ -158,19 +171,23 @@ impl AccountPages {
         let free = !self.family_busy;
         if adult {
             let (mut start, mut save, mut stop) = (false, false, false);
-            let value = if self.family_renaming { "" } else { family.name.as_str() };
-            s::setting_value(ui, t!("Family name"), value, |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if !self.family_renaming {
-                    start = s::card_button(ui, t!("Rename")).clicked();
-                    return;
-                }
-                stop = s::card_button(ui, t!("Cancel")).clicked();
-                let ready = free && !self.family_rename_text.trim().is_empty();
-                save = ui.add_enabled_ui(ready, |ui| s::card_button(ui, t!("Save")).clicked()).inner;
-                let width = (ui.available_width() - 8.0).clamp(80.0, 160.0);
-                s::input(ui, &mut self.family_rename_text, "", width, false);
-            });
+            if self.family_renaming {
+                // The field has a line of its own under the label.
+                s::card(ui, |ui| {
+                    ui.label(egui::RichText::new(t!("Family name")).font(w::font(14.0)).color(s::TEXT).line_height(Some(18.0)));
+                    ui.add_space(8.0);
+                    s::centered(ui, 42.0, |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        stop = s::card_button(ui, t!("Cancel")).clicked();
+                        let ready = free && !self.family_rename_text.trim().is_empty();
+                        save = ui.add_enabled_ui(ready, |ui| s::card_button(ui, t!("Save")).clicked()).inner;
+                        let width = ui.available_width();
+                        s::input(ui, &mut self.family_rename_text, "", width, false);
+                    });
+                });
+            } else {
+                start = s::setting_value(ui, t!("Family name"), &family.name, |ui| s::card_button(ui, t!("Rename")).clicked());
+            }
             if start {
                 self.family_rename_text = family.name.clone();
                 self.family_renaming = true;
@@ -238,6 +255,11 @@ impl AccountPages {
     }
 }
 
+/// The line under the name of a person: the game, or the state in one word.
+pub(crate) fn doing(state: &client::State, p: &Persona) -> String {
+    if p.in_game() { crate::shell::status_text(state, p) } else { i18n::tr_dyn(p.state.label()) }
+}
+
 /// A button as wide as the page.
 fn wide_button(ui: &mut Ui, label: &str) -> bool {
     let width = ui.available_width();
@@ -249,7 +271,7 @@ fn wide_button(ui: &mut Ui, label: &str) -> bool {
 /// The card of a person: picture, name, state and role, `note` under them, and
 /// buttons at the right, the last one first.
 #[allow(clippy::too_many_arguments)]
-fn person(ui: &mut Ui, t: &Theme, p: &Persona, name: &str, role: &str, me: bool, note: &str, buttons: impl FnOnce(&mut Ui)) {
+fn person(ui: &mut Ui, t: &Theme, state: &client::State, p: &Persona, name: &str, role: FamilyRole, me: bool, note: &str, buttons: impl FnOnce(&mut Ui)) {
     let (card, _) = ui.allocate_exact_size(vec2(ui.available_width(), 108.0), Sense::hover());
     ui.painter().rect_filled(card, 2.0, s::CARD);
     let color = crate::shell::status_color(t, p);
@@ -263,16 +285,23 @@ fn person(ui: &mut Ui, t: &Theme, p: &Persona, name: &str, role: &str, me: bool,
 
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(card.with_max_x(end)));
     let left = picture.right() + 16.0;
-    let name = s::line(&painter, pos2(left, card.top() + 46.0), Align::Min, name, w::font(14.0), color);
-    let state = s::line(&painter, pos2(left, card.top() + 62.0), Align::Min, &i18n::tr_dyn(p.state.label()), w::font(12.0), w::mix(s::CARD, color, 0.63));
-    s::line(&painter, pos2(left, card.top() + 82.0), Align::Min, note, w::font(12.0), s::TEXT_DIM);
-    let mut x = name.right().max(state.right()) + 24.0;
+    let glyph = role_glyph(role);
+    let role = s::capitals(&painter, role_name(role), w::font_bold(16.0), 0.0, egui::Color32::WHITE);
+    let badge = me.then(|| painter.layout_no_wrap(t!("Me|family").to_owned(), w::font_bold(12.0), s::CARD));
+    // Role and badge keep their width: the name and the line under it are cut.
+    let after = 21.0 + role.size().x + badge.as_ref().map_or(0.0, |text| 10.0 + text.size().x + 28.0);
+    let name = s::cut(&painter, name, w::font(14.0), color, end - left - 12.0 - after);
+    let name = s::galley(&painter, pos2(left, card.top() + 46.0), Align::Min, name, color);
+    let dim = w::mix(s::CARD, color, 0.63);
+    let line = s::cut(&painter, &doing(state, p), w::font(12.0), dim, end - left - 36.0 - after);
+    let line = s::galley(&painter, pos2(left, card.top() + 62.0), Align::Min, line, dim);
+    let note = s::cut(&painter, note, w::font(12.0), s::TEXT_DIM, end - left);
+    s::galley(&painter, pos2(left, card.top() + 82.0), Align::Min, note, s::TEXT_DIM);
+    let mut x = (name.right() + 12.0).max(line.right() + 36.0);
     let y = card.top() + 54.0;
-    glyphs::paint(ui, Rect::from_center_size(pos2(x + 8.0, y), vec2(16.0, 16.0)), glyphs::PEOPLE, egui::Color32::WHITE);
-    let role = s::capitals(&painter, role, w::font_bold(16.0), 0.0, egui::Color32::WHITE);
+    glyphs::paint(ui, Rect::from_center_size(pos2(x + 8.0, y), vec2(16.0, 16.0)), glyph, egui::Color32::WHITE);
     x = s::galley(&painter, pos2(x + 21.0, y), Align::Min, role, egui::Color32::WHITE).right();
-    if me {
-        let text = painter.layout_no_wrap(t!("Me|family").to_owned(), w::font_bold(12.0), s::CARD);
+    if let Some(text) = badge {
         let badge = Rect::from_min_size(pos2(x + 10.0, y - 11.0), vec2(text.size().x + 28.0, 21.0));
         painter.rect_filled(badge, 0.0, t.play);
         s::galley(&painter, badge.center(), Align::Center, text, s::CARD);
@@ -286,15 +315,34 @@ mod tests {
 
     #[test]
     fn a_member_has_the_card_of_steam_with_the_role_and_the_badge() {
-        let theme = Theme::default();
+        let (theme, state) = (Theme::default(), client::State::default());
+        let playing = Persona { game_app_id: Some(1145360), game_name: Some("Hades".into()), state: model::PersonaState::Online, ..Default::default() };
         let (texts, rects) = crate::steam::settings_window::painted(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            person(ui, &theme, &Persona::default(), "Ferris", role_name(FamilyRole::Adult), true, "", |_| {});
-            person(ui, &theme, &Persona::default(), "Nova", role_name(FamilyRole::Child), false, "", |_| {});
+            person(ui, &theme, &state, &Persona::default(), "Ferris", FamilyRole::Adult, true, "", |_| {});
+            person(ui, &theme, &state, &playing, "Nova", FamilyRole::Child, false, "", |_| {});
         });
         let cards: Vec<_> = rects.iter().filter(|r| r.1 == s::CARD).map(|r| (r.0.top(), r.0.height())).collect();
         assert_eq!(cards, [(0.0, 108.0), (118.0, 108.0)]);
         let has = |text: &str| texts.iter().filter(|t| *t == text).count();
         assert_eq!((has("Ferris"), has("ADULT"), has("CHILD"), has("Me")), (1, 1, 1, 1));
+        assert_eq!((has("Offline"), has("Playing Hades")), (1, 1));
+    }
+
+    #[test]
+    fn a_long_name_leaves_the_role_and_the_badge_their_place() {
+        let (theme, state) = (Theme::default(), client::State::default());
+        for name in ["Le Grand Chevalier Noir du Nord", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"] {
+            let mut end = 0.0;
+            let texts = crate::steam::settings_window::placed(|ui| {
+                person(ui, &theme, &state, &Persona::default(), name, FamilyRole::Adult, true, "", |ui| {
+                    s::card_button(ui, "Profile");
+                    end = s::card_button(ui, "Remove").rect.left();
+                });
+            });
+            let at = |text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("{text}")).1;
+            assert!(at("ADULT").right() < at("Me").left() && at("Me").right() < end, "{name}: {texts:?}");
+            assert!(texts[2].1.right() < at("ADULT").left(), "{name}: {texts:?}");
+        }
     }
 }
