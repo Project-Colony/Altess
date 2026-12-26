@@ -11,6 +11,9 @@ use i18n::t;
 use model::{FamilyActionDone, FamilyRole, Relationship, SteamId, art};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/settings_family.rs"]
+mod steam;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccountView {
     #[default]
@@ -98,6 +101,9 @@ fn not_ready<T>(ui: &mut Ui, t: &Theme, r: Option<&Result<T, String>>) -> bool {
 }
 
 fn section(ui: &mut Ui, t: &Theme, title: &str) {
+    if ui::steam(t) {
+        return ui::steam_style::group_title(ui, title);
+    }
     ui.add_space(14.0);
     ui.label(w::caption_text(t, title));
     ui.add_space(6.0);
@@ -112,8 +118,11 @@ fn row(ui: &mut Ui, t: &Theme, widths: &[f32], striped: bool, mut cell: impl FnM
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                for (i, wdt) in widths.iter().enumerate() {
-                    let width = if i + 1 == widths.len() { ui.available_width().max(*wdt) } else { *wdt };
+                // The settings window of the Steam interface is narrower than a table.
+                let room = ui.available_width() - 12.0 * (widths.len() - 1) as f32;
+                let scale = (room / widths.iter().sum::<f32>()).min(1.0);
+                for (i, wdt) in widths.iter().map(|w| w * scale).enumerate() {
+                    let width = if i + 1 == widths.len() { ui.available_width().max(wdt) } else { wdt };
                     ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(width);
                         cell(i, ui);
@@ -132,6 +141,10 @@ fn wrapped(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
 impl AccountPages {
     /// Back to the account overview, above each page.
     fn header(&mut self, ui: &mut Ui, t: &Theme, title: &str, subtitle: Option<&str>) {
+        if ui::steam(t) {
+            // The window has the title and the way back.
+            return ui::steam_style::note(ui, subtitle.unwrap_or_default());
+        }
         if w::button(ui, t, Some(icons::CARET_LEFT), t!("Account"), w::Kind::Ghost, w::Size::Sm).clicked() {
             self.view = AccountView::Home;
         }

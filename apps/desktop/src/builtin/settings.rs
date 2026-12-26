@@ -25,6 +25,8 @@ enum Section {
     Folders,
     Cloud,
     Overlay,
+    /// In the Steam interface only; the others have it under Library.
+    Compatibility,
     Controller,
     Accessibility,
     Plugins,
@@ -135,7 +137,6 @@ pub struct Settings {
     handler: Option<bool>,
     restore: Option<super::storage_ui::StorageDialog>,
     /// What the Steam view of the pages remembers.
-    #[allow(dead_code)] // until the view uses it
     steam: steam::State,
 }
 
@@ -245,7 +246,7 @@ impl Extension for Settings {
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),
-                    Section::Library => library(ui, &t, ctx, &self.flags),
+                    Section::Library | Section::Compatibility => library(ui, &t, ctx, &self.flags),
                     Section::Downloads => downloads(ui, &t, ctx, &self.flags),
                     Section::Cloud => cloud(ui, &t, &self.flags),
                     Section::Accessibility => accessibility(ui, &t, ctx, &self.flags),

@@ -11,6 +11,8 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/downloads.rs"]
 mod steam;
+#[path = "../steam/settings_downloads.rs"]
+mod steam_settings;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -221,6 +223,10 @@ impl Extension for Downloads {
     fn settings(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         let t = ctx.theme.clone();
         self.sync_limits(ctx);
+        if ui::steam(&t) {
+            self.steam_settings(ui, ctx);
+            return true;
+        }
         self.settings_card(ui, &t, ctx);
         true
     }

@@ -18,6 +18,8 @@ mod game_menu;
 mod home;
 #[path = "library_side.rs"]
 mod side;
+#[path = "settings_library.rs"]
+mod settings;
 #[path = "library_small_mode.rs"]
 mod small_mode;
 
