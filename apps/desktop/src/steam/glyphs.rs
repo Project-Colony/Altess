@@ -29,6 +29,23 @@ glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
 glyph!(CLOSE, r##"<path d="m2.75 2.75 10.5 10.5m0-10.5-10.5 10.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
+glyph!(COG, r##"<path d="M6.7 0h2.6l.4 2.2 1.3.5L12.8 1.4l1.8 1.8-1.3 1.8.5 1.3 2.2.4v2.6l-2.2.4-.5 1.3 1.3 1.8-1.8 1.8-1.8-1.3-1.3.5-.4 2.2H6.7l-.4-2.2-1.3-.5-1.8 1.3-1.8-1.8 1.3-1.8-.5-1.3L0 9.3V6.7l2.2-.4.5-1.3L1.4 3.2l1.8-1.8L5 2.7l1.3-.5zM8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>"##);
+glyph!(INFO, r##"<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zM6.6 2.9v2.4h2.8V2.9zM6 6.6v1.7h.7v3.1H5.8v1.7h4.4v-1.7h-.8V6.6z"/>"##);
+glyph!(HEART, r##"<path d="M8 15 1.5 8.6C-.3 6.8-.2 4 1.4 2.4 3.1.8 5.8.9 7.4 2.6l.6.7.6-.7c1.6-1.7 4.3-1.8 6-.2 1.6 1.6 1.7 4.4-.1 6.2z"/>"##);
+glyph!(TO_TOP, r##"<path d="M8 15V1.6M4.2 5.4 8 1.5l3.8 3.9" fill="none" stroke="#fff" stroke-width="1.6"/>"##);
+glyph!(CLOUD, r##"<path d="M4 13.6a4 4 0 0 1-.7-7.9A5 5 0 0 1 12.8 6a3.8 3.8 0 0 1-.6 7.6z"/>"##);
+glyph!(CLOUD_DONE, r##"<path d="M4 13.6a4 4 0 0 1-.7-7.9A5 5 0 0 1 12.8 6a3.8 3.8 0 0 1-.6 7.6zM11.4 6.6l-1.2-1.2-3 3.1-1.4-1.4-1.2 1.2 2.6 2.6z"/>"##);
+glyph!(CLOUD_WRONG, r##"<path d="M4 13.6a4 4 0 0 1-.7-7.9A5 5 0 0 1 12.8 6a3.8 3.8 0 0 1-.6 7.6zM7.2 4.8v4.1h1.6V4.8zM7.2 9.8v1.6h1.6V9.8z"/>"##);
+glyph!(CLOCK, r##"<path d="M8 .6a7.4 7.4 0 1 1 0 14.8A7.4 7.4 0 0 1 8 .6zM7 3.6v5.1l3.4 2.4 1-1.4-2.6-1.9V3.6z"/>"##);
+glyph!(TROPHY, r##"<path d="M4 1h8v1.4h2.6v1.9c0 2-1.2 3.3-3.1 3.5-.5 1.2-1.4 2-2.6 2.3v1.9h2.4V15H4.7v-3h2.4v-1.9C5.9 9.8 5 9 4.5 7.8 2.6 7.6 1.4 6.3 1.4 4.3V2.4H4zM2.8 3.8v.5c0 1.1.5 1.8 1.3 2V3.8zM11.9 3.8v2.5c.8-.2 1.3-.9 1.3-2v-.5z"/>"##);
+glyph!(TOOLS, r##"<path d="M5.6.6A4 4 0 0 1 6 5l8.7 8.3a1.3 1.3 0 0 1-1.9 1.9L4.6 6.5A4 4 0 0 1 .4 3.3L3 5l1.9-.8.3-1.9z"/><path d="M12.9.7 15.3 3.1 13.6 4.9 12.3 5 9.6 7.7 8.3 6.4 11 3.7 11.1 2.4zM6.9 7.8 8.2 9.1 4.3 14c-1.3 1.5-3.7-.9-2.3-2.3z"/>"##);
+glyph!(PERSON, r##"<path d="M8 1a3 3 0 1 1 0 6.2A3 3 0 0 1 8 1zM2.6 15c0-3.9 1.9-6.3 5.4-6.3s5.4 2.4 5.4 6.3z"/>"##);
+glyph!(PEOPLE, r##"<path d="M5 2.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8zM11.6 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM.6 14c0-3.5 1.5-5.6 4.4-5.6S9.4 10.5 9.4 14zM10.6 14c0-2-.4-3.6-1.2-4.7.6-.4 1.3-.6 2.2-.6 2.5 0 3.8 1.9 3.8 5.3z"/>"##);
+glyph!(BURST, r##"<path d="m8 .4 1.5 2.9 3-1.5-.4 3.3 3.3.5L13.2 8l2.2 2.4-3.3.5.4 3.3-3-1.5L8 15.6l-1.5-2.9-3 1.5.4-3.3-3.3-.5L2.8 8 .6 5.6l3.3-.5-.4-3.3 3 1.5z"/>"##);
+glyph!(PAD, r##"<path d="M4.3 3.2h7.4c1.5 0 2.3.9 2.7 2.5l1.2 4.9c.4 1.7-.3 2.7-1.5 2.7-.9 0-1.5-.5-2-1.3l-.9-1.4H4.8l-.9 1.4c-.5.8-1.1 1.3-2 1.3C.7 13.3 0 12.3.4 10.6l1.2-4.9C2 4.1 2.8 3.2 4.3 3.2zM4.5 5v1.2H3.3v1.2h1.2v1.2h1.2V7.4h1.2V6.2H5.7V5zM11.2 5a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8zM11.2 7.5a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8z"/>"##);
+glyph!(HIDDEN, r##"<path d="M1 8c1.7-2.9 4-4.3 7-4.3S13.3 5.1 15 8c-1.7 2.9-4 4.3-7 4.3S2.7 10.9 1 8zM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z"/><path d="M2.6 13.4 13.4 2.6" stroke="#fff" stroke-width="1.8"/>"##);
+glyph!(INSTALL, r##"<path d="M7 1h2v5.4h2.6L8 10 4.4 6.4H7zM0 9.4h2v3.6h12V9.4h2V15H0z"/>"##);
+glyph!(MORE, r##"<path d="M2.2 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM8 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM13.8 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2z"/>"##);
 
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
@@ -43,7 +60,7 @@ mod tests {
     fn every_glyph_is_an_svg_that_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
-        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE] {
+        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE, COG, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, INSTALL, MORE] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
             match image {
