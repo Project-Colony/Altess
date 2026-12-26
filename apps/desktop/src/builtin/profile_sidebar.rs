@@ -12,6 +12,9 @@ use ui::{Theme, icons, widgets as w};
 
 /// Steam's status colors by persona class.
 fn status_color(t: &Theme, status: &str) -> Color32 {
+    if let Some([color, _]) = super::steam::status_colors(t, status) {
+        return color;
+    }
     match status {
         "in-game" => t.in_game,
         "online" => t.online,
@@ -510,7 +513,7 @@ fn in_common(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, html: &str) {
 fn count_header(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool, c: &model::PageCount) {
     let resp = ui
         .horizontal(|ui| {
-            ui.label(w::text(&c.label, 14.5, t.text));
+            ui.label(w::text(&c.label, 14.5, if ui::steam(t) { ui::steam_style::hex(0xebebeb) } else { t.text }));
             if let Some(n) = c.count {
                 ui.label(super::steam::number(t, n));
             }
@@ -544,6 +547,9 @@ fn count_header(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool, 
 }
 
 fn friend_row(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, f: &PageFriend) {
+    if ui::steam(t) {
+        return super::steam::friend(ui, t, ctx, f);
+    }
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, t.corner_small(), t.surface_hover.gamma_multiply(0.6));

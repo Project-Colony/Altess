@@ -21,6 +21,43 @@ pub(super) fn number(t: &Theme, n: u32) -> RichText {
     if ui::steam(t) { large(t, web::count(n.into()), 24.0, 24.0, hex(0x9b9b9b)) } else { w::text(n.to_string(), 22.0, t.text_dim) }
 }
 
+/// The color of a state and the darker one inside the edge of a picture. Any other theme has its own.
+pub(super) fn status_colors(t: &Theme, status: &str) -> Option<[Color32; 2]> {
+    ui::steam(t).then(|| match status {
+        "in-game" => [hex(0x90ba3c), hex(0x60792d)],
+        "online" => [hex(0x57cbde), hex(0x3f7085)],
+        _ => [hex(0x898989), hex(0x4c4c4c)],
+    })
+}
+
+/// A friend on the profile, 48 from one to the next: picture, name and state, and the level.
+pub(super) fn friend(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, f: &model::PageFriend) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0 - ui.spacing().item_spacing.y), Sense::hover());
+    let row = row.with_max_y(row.top() + 40.0);
+    let resp = web::spot(ui, ("friend", f.steam_id), row, &f.name);
+    let [color, dark] = status_colors(t, &f.status).unwrap_or_default();
+    let picture = Rect::from_min_size(row.min + vec2(4.0, 0.0), Vec2::splat(36.0));
+    ui.painter().rect_filled(picture, CornerRadius::ZERO, color.gamma_multiply(0.7));
+    ui.painter().rect_filled(picture.shrink(1.0), CornerRadius::ZERO, dark);
+    match &f.avatar {
+        Some(url) => w::image_or_skeleton(ui, t, picture.shrink(2.0), url, CornerRadius::ZERO),
+        None => w::placeholder(ui, t, picture.shrink(2.0), "", CornerRadius::ZERO),
+    }
+    let left = picture.right() + 7.0;
+    let color = w::mix(color, Color32::WHITE, 0.5 * web::over(ui, &resp));
+    for (i, text) in std::iter::once(&f.name).chain(f.lines.iter().take(2)).enumerate() {
+        let text = web::cut(ui.painter(), text, w::font(11.0), color, row.right() - 40.0 - left);
+        s::galley(ui.painter(), pos2(left, row.top() + 6.0 + 13.0 * i as f32), Align::Min, text, color);
+    }
+    if f.level > 0 {
+        let badge = Rect::from_center_size(pos2(row.right() - 20.0, row.top() + 20.0), Vec2::splat(38.0));
+        level_badge(&mut ui.new_child(egui::UiBuilder::new().max_rect(badge)), t, f.level);
+    }
+    if resp.clicked() {
+        ctx.navigate("profile", Some(f.steam_id.to_string()));
+    }
+}
+
 /// The theme of a profile without one of its own.
 pub(super) fn theme_or_default(t: &Theme, theme: Option<themes::SteamTheme>) -> Option<themes::SteamTheme> {
     if ui::steam(t) { theme.or_else(|| themes::get("Default")) } else { theme }
@@ -152,38 +189,66 @@ fn pages(page: u32, count: u32) -> Vec<Option<u32>> {
     out
 }
 
-/// The pages of the comments, ending at `right` around `y`. Returns the one that was clicked.
-fn pager(ui: &Ui, id: &str, right: egui::Pos2, page: u32, count: u32) -> Option<u32> {
-    let mut to = None;
-    let turn = |rect: Rect, label: &str, open: bool| {
-        let resp = web::spot(ui, (id, label), rect, if label == "<" { t!("Previous") } else { t!("Next") });
-        let alpha = if open { 38 + (40.0 * web::over(ui, &resp)) as u8 } else { 10 };
-        ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_white_alpha(alpha));
-        s::line(ui.painter(), rect.center(), Align::Center, label, w::font(13.0), if open { Color32::WHITE } else { hex(0x6a6a6a) });
-        open && resp.clicked()
-    };
-    let size = vec2(41.0, 16.0);
-    let next = Rect::from_min_size(right - vec2(size.x, 8.0), size);
-    if turn(next, ">", page + 1 < count) {
-        to = Some(page + 1);
+/// The pages of the comments: over them in large light type, after them smaller and closer.
+#[derive(Clone, Copy)]
+struct Pager {
+    small: bool,
+    page: u32,
+    count: u32,
+}
+
+impl Pager {
+    const TURN: Vec2 = Vec2::new(41.0, 16.0);
+
+    /// Type of the numbers, from the arrows to them and from one to the next.
+    fn form(self) -> (egui::FontId, f32, f32) {
+        if self.small { (w::font(14.0), 12.0, 5.0) } else { (s::font_light(16.0), 16.0, 6.0) }
     }
-    let mut x = next.left() - 16.0;
-    for item in pages(page, count).into_iter().rev() {
-        let text = item.map_or("…".to_owned(), |p| (p + 1).to_string());
-        let color = if item == Some(page) || item.is_none() { hex(0x9b9b9b) } else { Color32::WHITE };
-        let left = s::line(ui.painter(), pos2(x, right.y), Align::Max, &text, s::font_light(16.0), color).left();
-        if let Some(p) = item.filter(|p| *p != page) {
-            let area = Rect::from_min_max(pos2(left - 3.0, right.y - 11.0), pos2(x + 3.0, right.y + 11.0));
-            if web::spot(ui, (id, p), area, &text).clicked() {
-                to = Some(p);
-            }
+
+    fn numbers(self, ui: &Ui) -> Vec<(Option<u32>, String, f32)> {
+        let font = self.form().0;
+        let text = |p: Option<u32>| p.map_or("…".to_owned(), |p| (p + 1).to_string());
+        let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x;
+        pages(self.page, self.count).into_iter().map(|p| (p, text(p), wide(&text(p)))).collect()
+    }
+
+    fn width(self, ui: &Ui) -> f32 {
+        let (_, gap, step) = self.form();
+        2.0 * (Self::TURN.x + gap) - step + self.numbers(ui).iter().map(|n| n.2 + step).sum::<f32>()
+    }
+
+    /// Paint them from `left`, the middle of their left edge. Returns the page that was clicked.
+    fn show(self, ui: &Ui, id: &str, left: egui::Pos2) -> Option<u32> {
+        let (font, gap, step) = self.form();
+        let mut to = None;
+        let turn = |x: f32, label: &str, open: bool| {
+            let rect = Rect::from_min_size(pos2(x, left.y - 8.0), Self::TURN);
+            let resp = web::spot(ui, (id, label), rect, if label == "<" { t!("Previous") } else { t!("Next") });
+            let alpha = if open { 38 + (40.0 * web::over(ui, &resp)) as u8 } else { 10 };
+            ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_white_alpha(alpha));
+            s::line(ui.painter(), rect.center(), Align::Center, label, w::font(13.0), if open { Color32::WHITE } else { hex(0x6a6a6a) });
+            open && resp.clicked()
+        };
+        if turn(left.x, "<", self.page > 0) {
+            to = Some(self.page - 1);
         }
-        x = left - 6.0;
+        let mut x = left.x + Self::TURN.x + gap;
+        for (page, text, wide) in self.numbers(ui) {
+            let color = if page == Some(self.page) || page.is_none() { hex(0x9b9b9b) } else { Color32::WHITE };
+            s::line(ui.painter(), pos2(x, left.y), Align::Min, &text, font.clone(), color);
+            if let Some(p) = page.filter(|p| *p != self.page) {
+                let area = Rect::from_min_max(pos2(x - 3.0, left.y - 11.0), pos2(x + wide + 3.0, left.y + 11.0));
+                if web::spot(ui, (id, p), area, &text).clicked() {
+                    to = Some(p);
+                }
+            }
+            x += wide + step;
+        }
+        if turn(x - step + gap, ">", self.page + 1 < self.count) {
+            to = Some(self.page + 1);
+        }
+        to
     }
-    if turn(Rect::from_min_size(pos2(x - 10.0 - size.x, right.y - 8.0), size), "<", page > 0) {
-        to = Some(page - 1);
-    }
-    to
 }
 
 impl Profile {
@@ -204,7 +269,8 @@ impl Profile {
             let title = if total > 0 { t!("View all {n} comments", n = web::count(total.into())) } else { t!("Comments").to_owned() };
             s::line(ui.painter(), bar.left_center(), Align::Min, &title, w::font(12.0), Color32::WHITE);
             if count > 1 {
-                to = pager(ui, "comments-top", bar.right_center(), page, count);
+                let pager = Pager { small: false, page, count };
+                to = pager.show(ui, "comments-top", bar.right_center() - vec2(pager.width(ui), 0.0));
             }
             let comments = match data {
                 None => return w::loading(ui, t, t!("Loading…")),
@@ -243,10 +309,12 @@ impl Profile {
                 }
                 let body = Rect::from_min_max(pos2(x, top.y + 36.0), pos2(ui.max_rect().right() - 24.0, f32::INFINITY));
                 let mut text = ui.new_child(egui::UiBuilder::new().max_rect(body.with_max_y(top.y + 4000.0)).layout(Layout::top_down(Align::Min)));
+                // A line of text is as high as its type, not as a button.
+                text.spacing_mut().interact_size.y = 18.0;
                 let url = ui::steam_text::show(&mut text, t, comment.html.trim(), ui::steam_text::Mode::Markup, 13.0, hex(0xebebeb));
                 showcases::follow(ctx, url);
                 let bottom = text.min_rect().bottom().max(picture.bottom());
-                ui.add_space(bottom - top.y + 8.0);
+                ui.add_space(bottom - top.y + 7.0);
             }
             if comments.items.is_empty() {
                 ui.add_space(18.0);
@@ -256,8 +324,9 @@ impl Profile {
                 ui.add_space(12.0);
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
                 ui.painter().hline(row.x_range(), row.top() + 0.5, Stroke::new(1.0, Color32::from_white_alpha(28)));
-                let wide = 2.0 * 41.0 + 122.0;
-                to = to.or(pager(ui, "comments-end", pos2(row.center().x + wide / 2.0, row.top() + 27.0), page, count));
+                let pager = Pager { small: true, page, count };
+                let left = pos2(row.center().x - pager.width(ui) / 2.0, row.top() + 27.0);
+                to = to.or(pager.show(ui, "comments-end", left));
             }
             ui.spacing_mut().item_spacing = spacing;
         });
@@ -277,11 +346,12 @@ impl Profile {
         let field = Rect::from_min_size(top + vec2(52.0, 8.0), vec2(ui.available_width() - 60.0, if written { 76.0 } else { 38.0 }));
         ui.painter().rect_filled(field, CornerRadius::same(3), Color32::from_white_alpha(24));
         ui.painter().rect_stroke(field, CornerRadius::same(3), Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
-        let hint = RichText::new(t!("Add a comment|steam")).font(w::font(13.0)).italics().color(hex(0x9b9b9b));
+        let hint = RichText::new(t!("Add a comment|steam")).font(w::font(13.0)).italics();
         let edit = egui::TextEdit::multiline(&mut self.comment_draft).hint_text(hint).font(w::font(13.0)).text_color(Color32::WHITE).char_limit(1000);
         let edit = edit.frame(egui::Frame::NONE).desired_rows(1).desired_width(field.width() - 18.0);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(vec2(9.0, 7.0))));
         child.set_clip_rect(field.intersect(ui.clip_rect()));
+        child.visuals_mut().weak_text_color = Some(hex(0x9b9b9b));
         egui::ScrollArea::vertical().id_salt("steam-comment").auto_shrink([false, false]).show(&mut child, |ui| ui.add(edit).with_edit_menu());
         let mut bottom = field.bottom() + 14.0;
         if written {
@@ -334,6 +404,12 @@ impl Profile {
                 open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
             }
             ui.add_space(13.0);
+        } else if mine && page.is_some() {
+            web::paragraph(ui, t!("You can feature one of your Badges here."), w::font(12.0), 16.0, hex(0x898989), 0);
+            if web::link(ui, t!("Select one from your edit profile page."), w::font(12.0), hex(0xebebeb)).clicked() {
+                ctx.navigate("profile", Some("edit/badge".into()));
+            }
+            ui.add_space(13.0);
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
@@ -383,5 +459,36 @@ mod tests {
             let got = light(&theme, size, x, y);
             assert!(near(got, color), "{x} {y}: {got:?}");
         }
+    }
+
+    #[test]
+    fn the_pages_stand_in_the_middle_whatever_their_number() {
+        for count in [3, 8, 40] {
+            let pager = Pager { small: true, page: 0, count };
+            let mut wide = 0.0;
+            let found = web::painted(|ui| {
+                wide = pager.width(ui);
+                pager.show(ui, "pages", pos2(477.0 - wide / 2.0, 100.0));
+            });
+            // The two arrows are the only rectangles of this size.
+            let arrows: Vec<Rect> = found.iter().filter(|f| f.0.size() == Pager::TURN).map(|f| f.0).collect();
+            assert_eq!(arrows.len(), 2, "{count}");
+            assert!((arrows[0].left() + arrows[1].right() - 2.0 * 477.0).abs() < 1.0, "{count}: {arrows:?}");
+        }
+    }
+
+    #[test]
+    fn friends_stand_48_apart_with_a_picture_of_36() {
+        let t = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+        let (state, local, mut registry, mut actions) = (client::State::default(), local::LocalState::default(), extensions::Registry::default(), Vec::new());
+        let mut ctx = Ctx::new(&state, &local, &t, 1.0, &client, &mut registry, &mut actions);
+        let friends = [("in-game", 1), ("offline", 2)].map(|(status, id)| model::PageFriend { steam_id: id, name: "Name".into(), status: status.into(), ..Default::default() });
+        let found = web::painted(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            friends.iter().for_each(|f| friend(ui, &t, &mut ctx, f));
+        });
+        let pictures: Vec<Rect> = found.iter().filter(|f| f.0.size() == Vec2::splat(36.0)).map(|f| f.0).collect();
+        assert_eq!(pictures.iter().map(|r| r.min).collect::<Vec<_>>(), [pos2(4.0, 0.0), pos2(4.0, 48.0)]);
     }
 }
