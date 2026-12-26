@@ -87,6 +87,10 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         (me, "sure, after dinner", 540),
         (ferris, "nice. I'll send an invite around 8", 500),
     ];
+    // The page of an installed game shows how its saves are (`--page=library --arg=620`).
+    if let Some(a) = apps.iter_mut().find(|a| a.app_id == 620) {
+        a.cloud = Some(model::CloudConfig { quota: 100_000_000, max_files: 100, ..Default::default() });
+    }
     let mut events = vec![
         Event::LoggedIn { steam_id: me, account: "demo".into() },
         Event::AccountInfo { persona_name: "You".into(), country: "US".into() },
@@ -146,6 +150,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         group_invite: None,
         media: Vec::new(),
     }));
+    events.push(Event::CloudReport { report: model::CloudReport { app_id: 620, up_to_date: 4, cloud_files: 4, finished: now - 3600, ..Default::default() }, held_launch: None });
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
     events.extend(crate::builtin::hub::demo::events());
