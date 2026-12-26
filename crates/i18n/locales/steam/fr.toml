@@ -4,9 +4,45 @@
 # Add new lines under their heading, in all four languages.
 
 # --- Window: title row, tabs, address bar, bottom bar ---
+"View News from Steam" = "Voir les actualités de Steam"
+"View Notifications" = "Voir les notifications"
+"Manage Account" = "Gérer mon compte"
+"Enter Big Picture Mode" = "Ouvrir le mode Big Picture"
+"Reload|steam" = "Recharger"
+"Copied!" = "Copié !"
+"Add a Game" = "Ajouter un jeu"
+"Friends & Chat|steam" = "Contacts et chat"
+"Offline Mode" = "Mode hors ligne"
+"No Connection" = "Pas de connexion"
+"Downloading {n} of {all}" = "Téléchargement : {n}/{all}"
+"Downloads - {done} of {all} Items Complete" = "Téléchargements terminés : {done} sur {all}"
+"Downloads Paused - {n} Item Queued" = "Téléchargements en pause : {n} téléchargement en attente"
+"Downloads Paused - {n} Items Queued" = "Téléchargements en pause : {n} téléchargements en attente"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Afficher"
+"Friends|steam" = "Contacts"
+"Games|steam" = "Jeux"
+"Help" = "Aide"
+"Change Account…" = "Changer de compte…"
+"Go Online…" = "Passer en ligne…"
+"Go Offline…" = "Passer hors ligne…"
+"Restore game backup…|steam" = "Restaurer une sauvegarde…"
+"Small Mode|steam" = "Mode réduit"
+"Large Mode|steam" = "Mode large"
+"Players|steam" = "Joueurs et joueuses"
+"Update News|steam" = "Actualités"
+"View Friends List ({n} Online)" = "Voir la liste de contacts ({n} en ligne)"
+"Edit Profile Name/Avatar…" = "Modifier le nom de profil ou l'avatar…"
+"Away|steam" = "Absent(e)"
+"View Games Library" = "Afficher la bibliothèque"
+"Activate a Product on Steam…" = "Activer un produit sur Steam…"
+"Redeem a Steam Wallet Code…" = "Activer un code de portemonnaie Steam…"
+"Add a Non-Steam Game to My Library…" = "Ajouter un jeu non Steam à ma bibliothèque…"
+"Steam Support|steam" = "Support Steam"
+"Add a Non-Steam Game…" = "Ajouter un jeu non Steam…"
+"Browse the Steam Store for Games…" = "Parcourir le magasin Steam…"
+"View My Profile" = "Voir mon profil"
 
 # --- Notifications ---
 

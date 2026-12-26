@@ -279,7 +279,6 @@ pub struct SteamApp {
     flags: crate::builtin::settings::SharedFlags,
     pub friends_window: crate::friends_window::FriendsWindow,
     /// What the Steam interface remembers, outside of the built-in pages.
-    #[allow(dead_code)] // until a view uses it
     pub steam: crate::steam::State,
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
@@ -1635,6 +1634,7 @@ impl eframe::App for SteamApp {
         } else if self.window_mode != Some(mode) {
             self.window_mode = Some(mode);
             let (base_size, base_min, resizable) = match mode {
+                WindowMode::Main if ui::steam(&self.prefs.theme) => (crate::steam::shell::FIRST_SIZE, crate::steam::shell::LEAST_SIZE, true),
                 WindowMode::Main => ([1440.0, 900.0], [900.0, 580.0], true),
                 // `--steam-deck=window` previews Steam Deck's native 1280×800 geometry.
                 WindowMode::DeckPreview => ([1280.0, 800.0], [900.0, 580.0], true),
@@ -1700,6 +1700,7 @@ impl eframe::App for SteamApp {
                     .or_else(|| ctx.input(|i| i.viewport().inner_rect.map(|r| [r.width(), r.height()])))
                     .unwrap_or([1440.0, 900.0]);
                 let (base_min, resizable) = match mode {
+                    WindowMode::Main if ui::steam(&self.prefs.theme) => (crate::steam::shell::LEAST_SIZE, true),
                     WindowMode::Main | WindowMode::DeckPreview => ([900.0, 580.0], true),
                     WindowMode::Small => ([280.0, 420.0], true),
                     WindowMode::SignIn => ([560.0, 400.0], false),

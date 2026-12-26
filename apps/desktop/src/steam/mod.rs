@@ -18,6 +18,7 @@ use extensions::Action;
 pub mod chat;
 pub mod cover;
 pub mod friends;
+pub mod glyphs;
 pub mod launch;
 pub mod login;
 pub mod menus;

@@ -41,8 +41,22 @@ pub fn drag_area(ui: &mut Ui, rect: Rect, can_maximize: bool) {
 }
 
 pub fn toggle_maximized(ctx: &egui::Context) {
-    let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+    ctx.send_viewport_cmd(ViewportCommand::Maximized(!fills_screen(ctx)));
+}
+
+/// Whether the window is maximized or fullscreen. On Hyprland the system
+/// reports every window as maximized. The Steam interface looks different when
+/// it is, so there the width of the window has to agree.
+/// shortcut: a maximized window keeps its border on Hyprland, so up to 8 points
+/// may be missing. A border over 4 needs the state that `hyprctl` tells.
+pub fn fills_screen(ctx: &egui::Context) -> bool {
+    static HYPRLAND: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_lowercase().contains("hyprland")));
+    let reliable = !*HYPRLAND || !ui::steam_in(ctx);
+    ctx.input(|i| {
+        let v = i.viewport();
+        let whole = reliable || v.monitor_size.is_some_and(|m| i.content_rect().width() >= m.x - 8.0);
+        v.fullscreen == Some(true) || v.maximized == Some(true) && whole
+    })
 }
 
 fn trim_after_frame_id() -> Id {
@@ -287,11 +301,12 @@ fn button(ui: &mut Ui, t: &Theme, icon: &str, height: f32, close: bool) -> egui:
 
 /// Invisible handles on the window edges for resizing (not when maximized).
 pub fn resize_handles(ctx: &egui::Context) {
-    if system_frame(ctx) || ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+    if system_frame(ctx) || fills_screen(ctx) {
         return;
     }
     let screen = ctx.content_rect();
-    let (e, c) = (8.0, 16.0);
+    // Steam's scroll bars end 4 points from the edge of the window.
+    let (e, c) = if ui::steam_in(ctx) { (4.0, 16.0) } else { (8.0, 16.0) };
     let (l, r, tp, b) = (screen.left(), screen.right(), screen.top(), screen.bottom());
     // Keep clear of the minimize / maximize / close buttons in the top-right.
     let buttons = 3.0 * 46.0 + 8.0;
@@ -327,11 +342,14 @@ pub fn resize_handles(ctx: &egui::Context) {
 
 /// Subtle bottom-right resize corner grip for floating resizable windows.
 pub fn resize_grip(ctx: &egui::Context, t: &Theme) {
-    if system_frame(ctx) || ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+    if system_frame(ctx) || fills_screen(ctx) {
         return;
     }
     let rect = ctx.content_rect();
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique(("window-resize-grip", ctx.viewport_id()))));
+    if ui::steam(t) {
+        return crate::steam::shell::grip(&p, rect.right_bottom());
+    }
     let stroke = egui::Stroke::new(1.5, t.text_faint.gamma_multiply(0.65));
     let br = rect.right_bottom();
     for offset in [4.5f32, 8.5, 12.5] {

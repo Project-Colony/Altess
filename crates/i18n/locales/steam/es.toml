@@ -4,9 +4,45 @@
 # Add new lines under their heading, in all four languages.
 
 # --- Window: title row, tabs, address bar, bottom bar ---
+"View News from Steam" = "Ver noticias de Steam"
+"View Notifications" = "Ver notificaciones"
+"Manage Account" = "Administrar cuenta"
+"Enter Big Picture Mode" = "Entrar en el modo Big Picture"
+"Reload|steam" = "Recargar"
+"Copied!" = "¡Copiado!"
+"Add a Game" = "Añadir un producto"
+"Friends & Chat|steam" = "Amigos y chat"
+"Offline Mode" = "Modo desconectado"
+"No Connection" = "Sin conexión"
+"Downloading {n} of {all}" = "Descargando {n} de {all}"
+"Downloads - {done} of {all} Items Complete" = "Elementos descargados - {done} de {all}"
+"Downloads Paused - {n} Item Queued" = "Descargas en pausa - {n} elemento en cola"
+"Downloads Paused - {n} Items Queued" = "Descargas en pausa - {n} elementos en cola"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Ver"
+"Friends|steam" = "Amigos"
+"Games|steam" = "Productos"
+"Help" = "Ayuda"
+"Change Account…" = "Cambiar de cuenta…"
+"Go Online…" = "Pasar a modo conectado…"
+"Go Offline…" = "Pasar a modo desconectado…"
+"Restore game backup…|steam" = "Restaurar copia de seguridad…"
+"Small Mode|steam" = "Modo reducido"
+"Large Mode|steam" = "Modo ampliado"
+"Players|steam" = "Jugadores"
+"Update News|steam" = "Noticias de actualizaciones"
+"View Friends List ({n} Online)" = "Ver lista de amigos ({n} conectados)"
+"Edit Profile Name/Avatar…" = "Cambiar nombre de perfil / avatar…"
+"Away|steam" = "Ausente"
+"View Games Library" = "Ver biblioteca de productos"
+"Activate a Product on Steam…" = "Activar un producto en Steam…"
+"Redeem a Steam Wallet Code…" = "Canjear un código de la Cartera de Steam…"
+"Add a Non-Steam Game to My Library…" = "Añadir un producto que no es de Steam a mi biblioteca…"
+"Steam Support|steam" = "Soporte de Steam"
+"Add a Non-Steam Game…" = "Añadir un producto que no es de Steam…"
+"Browse the Steam Store for Games…" = "Buscar productos en la tienda de Steam…"
+"View My Profile" = "Ver mi perfil"
 
 # --- Notifications ---
 

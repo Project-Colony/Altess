@@ -122,8 +122,10 @@ pub fn web_action(url: &str) -> Option<extensions::Action> {
 
 /// Right-clicking empty space on a page offers "Copy page URL" (its address
 /// on Steam), like a browser. Call it before drawing the page: its widgets
-/// are added after, so they keep their own clicks and menus.
+/// are added after, so they keep their own clicks and menus. The Steam
+/// interface shows the same address over the page.
 pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
+    ui.data_mut(|d| d.insert_temp(page_url_id(), url.to_string()));
     let resp = ui.interact(ui.max_rect(), ui.scope_id().with("aurora-page-url-menu"), egui::Sense::click());
     resp.context_menu(|ui| {
         if ui.button(format!("{}  {}", ui::icons::COPY, i18n::t!("Copy page URL"))).clicked() {
@@ -131,6 +133,15 @@ pub fn page_url_menu(ui: &mut egui::Ui, url: &str) {
             ui.close();
         }
     });
+}
+
+fn page_url_id() -> egui::Id {
+    egui::Id::unique("aurora-page-url")
+}
+
+/// The address that a page gave to [`page_url_menu`] since the last call.
+pub fn take_page_url(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp(page_url_id()))
 }
 
 /// `base` with these query parameters, encoded.

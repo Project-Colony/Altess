@@ -4,9 +4,45 @@
 # Add new lines under their heading, in all four languages.
 
 # --- Window: title row, tabs, address bar, bottom bar ---
+"View News from Steam" = "Просмотреть новости от Steam"
+"View Notifications" = "Просмотреть уведомления"
+"Manage Account" = "Управление аккаунтом"
+"Enter Big Picture Mode" = "Запустить режим Big Picture"
+"Reload|steam" = "Обновить"
+"Copied!" = "Скопировано!"
+"Add a Game" = "Добавить игру"
+"Friends & Chat|steam" = "Друзья и чат"
+"Offline Mode" = "Автономный режим"
+"No Connection" = "Нет соединения"
+"Downloading {n} of {all}" = "Загрузка {n} из {all}"
+"Downloads - {done} of {all} Items Complete" = "Загрузки — завершено {done} из {all}"
+"Downloads Paused - {n} Item Queued" = "Загрузка приостановлена — {n} в очереди"
+"Downloads Paused - {n} Items Queued" = "Загрузка приостановлена — {n} в очереди"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Вид"
+"Friends|steam" = "Друзья"
+"Games|steam" = "Игры"
+"Help" = "Справка"
+"Change Account…" = "Войти в другой аккаунт…"
+"Go Online…" = "Войти в сеть…"
+"Go Offline…" = "Перейти в автономный режим…"
+"Restore game backup…|steam" = "Восстановить файлы игры…"
+"Small Mode|steam" = "Компактный режим"
+"Large Mode|steam" = "Обычный режим"
+"Players|steam" = "Игроки"
+"Update News|steam" = "Новости обновлений"
+"View Friends List ({n} Online)" = "Список друзей ({n} в сети)"
+"Edit Profile Name/Avatar…" = "Сменить аватар или имя…"
+"Away|steam" = "Нет на месте"
+"View Games Library" = "Библиотека игр"
+"Activate a Product on Steam…" = "Активировать в Steam…"
+"Redeem a Steam Wallet Code…" = "Использовать код кошелька Steam…"
+"Add a Non-Steam Game to My Library…" = "Добавить стороннюю игру в мою библиотеку…"
+"Steam Support|steam" = "Служба поддержки Steam"
+"Add a Non-Steam Game…" = "Добавить стороннюю игру…"
+"Browse the Steam Store for Games…" = "Просмотреть игры в магазине Steam…"
+"View My Profile" = "Открыть мой профиль"
 
 # --- Notifications ---
 

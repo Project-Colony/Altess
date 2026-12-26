@@ -1,14 +1,791 @@
 //! The main window around the pages: title row, tabs, address bar, bottom bar.
+//! Places and colors were read off pictures of the Steam client at scale 1.
 
+use super::{glyphs, menus};
 use crate::app::SteamApp;
-use egui::Ui;
-use extensions::Action;
+use client::Link;
+use egui::{Align, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2};
+use extensions::{Action, Placement};
+use i18n::t;
+use model::{Persona, PersonaState, SteamId, art};
+use std::collections::HashMap;
+use ui::Theme;
+use ui::steam_style::{self as s, hex};
+use ui::widgets as w;
+
+/// Size of the main window at the very first start, and the smallest one.
+pub const FIRST_SIZE: [f32; 2] = [1280.0, 800.0];
+pub const LEAST_SIZE: [f32; 2] = [1010.0, 600.0];
+
+/// Glyphs at rest, among them the arrows that lead somewhere.
+const IDLE: Color32 = hex(0x67707b);
+/// Text and glyphs one step brighter than at rest.
+const SOFT: Color32 = hex(0xb8bcbf);
+const SQUARE: CornerRadius = CornerRadius::ZERO;
+const ROUND: CornerRadius = CornerRadius::same(2);
 
 /// What this view remembers between frames.
 #[derive(Default)]
-pub struct State {}
+pub struct State {
+    /// The page of the tab that is lit.
+    tab: String,
+    /// Whether the page on screen belongs to that tab.
+    own: bool,
+    /// The last place seen under each tab: a page and its argument.
+    seen: HashMap<String, (String, Option<String>)>,
+    /// The place of the last frame and the address that its page gave.
+    told: Option<((String, Option<String>), String)>,
+    /// The tab whose list is open, and since when the pointer is away from both.
+    list: Option<(String, Option<f64>)>,
+    /// Where and when the address was copied.
+    copied: Option<(Pos2, f64)>,
+}
+
+/// The three parts of the window, inside its black border.
+struct Places {
+    header: Rect,
+    page: Rect,
+    footer: Rect,
+}
+
+/// `web`: with the address bar. `edge` is the width of the border.
+fn places(window: Rect, web: bool, edge: f32) -> Places {
+    let inside = Rect::from_min_max(window.min + vec2(edge, 0.0), window.max - Vec2::splat(edge));
+    // The first line of a page that is not a web page belongs to the page.
+    let (_, below) = inside.split_top_bottom_at_y(window.top() + if web { 92.0 } else { 78.0 });
+    let (page, footer) = below.split_top_bottom_at_y(inside.bottom() - 50.0);
+    Places { header: inside.with_max_y(page.top()), page, footer }
+}
 
 /// The whole main window, in place of `shell::show_with_theme`.
-pub fn show(_app: &mut SteamApp, _ui: &mut Ui, _actions: &mut Vec<Action>) -> bool {
-    false
+pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool {
+    let t = app.prefs.theme.clone();
+    let place = (app.prefs.page.clone(), app.current_arg.clone());
+    let me = app.state.steam_id;
+    let address = match &app.steam.shell.told {
+        Some((at, url)) if *at == place => Some(url.clone()),
+        _ => address(&place.0, place.1.as_deref(), me),
+    };
+    let state = &mut app.steam.shell;
+    let tab = tab_of(&place.0, address.as_deref(), me);
+    state.own = tab.is_some();
+    if let Some(tab) = tab {
+        state.tab = tab.into();
+        // Not the arguments that do something, such as "install:620".
+        let arg = crate::links::retained_page_arg(&place.0, place.1.as_deref());
+        state.seen.insert(tab.into(), (place.0.clone(), arg.map(String::from)));
+    } else if state.tab.is_empty() {
+        state.tab = "library".into();
+    }
+
+    let maximized = crate::chrome::fills_screen(ui.ctx());
+    let focused = ui.input(|i| i.viewport().focused != Some(false));
+    let framed = !maximized && !crate::chrome::system_frame(ui.ctx());
+    let at = places(ui.max_rect(), address.is_some(), if framed { 1.0 } else { 0.0 });
+    ui.painter().rect_filled(ui.max_rect(), SQUARE, Color32::BLACK);
+    bars(ui.painter(), &at, t.chrome, maximized, focused, address.is_some());
+
+    crate::chrome::drag_area(ui, at.header.with_max_y(66.0), true);
+    let start = titles(app, ui, &at, actions);
+    account_area(app, ui, &t, &at, start, actions);
+    tabs(app, ui, &at, actions);
+    if let Some(url) = &address
+        && address_bar(&mut app.steam.shell, ui, &at, url)
+    {
+        // shortcut: it opens the page again as if by a link, and pages keep
+        // what they have loaded. When they can fetch again on demand, ask them.
+        app.registry.navigate(&app.prefs.page, app.current_arg.as_deref());
+    }
+    footer(app, ui, &at, actions);
+
+    // The library draws the line over its page itself: there is none over its column.
+    let mut page = at.page;
+    if address.is_none() && place.0 != "library" {
+        ui.painter().rect_filled(page.with_max_y(page.top() + 1.0), SQUARE, hex(0x24282f));
+        page.min.y += 1.0;
+    }
+    ui.painter().rect_filled(page, SQUARE, t.bg);
+    crate::links::take_page_url(ui.ctx());
+    let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-page").max_rect(page));
+    inner.set_clip_rect(page.intersect(ui.clip_rect()));
+    crate::shell::show_active_page(app, &mut inner, &t, actions);
+    let told = crate::links::take_page_url(ui.ctx()).map(|url| (place, url));
+    if told.as_ref().is_some_and(|(_, url)| Some(url) != address.as_ref()) {
+        ui.ctx().request_repaint();
+    }
+    app.steam.shell.told = told;
+    true
+}
+
+/// The fill of the two bars and the light on their edges.
+fn bars(p: &Painter, at: &Places, fill: Color32, maximized: bool, focused: bool, web: bool) {
+    let light = |alpha: f32| w::mix(fill, s::MENU, alpha);
+    let line = |rect: Rect, alpha: f32| {
+        p.rect_filled(rect, SQUARE, light(alpha));
+    };
+    let (head, foot) = (at.header, at.footer);
+    p.rect_filled(head, SQUARE, fill);
+    p.rect_filled(foot, SQUARE, fill);
+    if web {
+        line(head.with_min_y(head.bottom() - 1.0), 0.25);
+    }
+    if !maximized {
+        for (bar, left, right) in [(head, 0.75, 0.25), (foot, 0.65, 0.45)] {
+            line(bar.with_max_x(bar.left() + 1.0), left);
+            line(bar.with_min_x(bar.right() - 1.0), right);
+        }
+        line(foot.with_min_y(foot.bottom() - 1.0), 0.45);
+    }
+    line(foot.with_max_y(foot.top() + 1.0), 0.65);
+    // The top of the window glows in the middle while it has the focus.
+    let rest = light(if maximized { 0.25 } else { 0.65 });
+    let top = head.with_max_y(head.top() + 1.0);
+    p.rect_filled(top, SQUARE, rest);
+    if focused {
+        let (from, to) = (top.left() + 0.1 * top.width(), top.right() - 0.1 * top.width());
+        let glow = w::mix(rest, hex(0x1aa0ff), 0.31);
+        w::gradient(p, top.with_min_x(from).with_max_x(top.center().x), rest, glow, true);
+        w::gradient(p, top.with_min_x(top.center().x).with_max_x(to), glow, rest, true);
+    }
+}
+
+/// Something to click on at `rect`, with its name for screen readers.
+fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
+    let resp = ui.interact(rect, ui.scope_id().with(("steam", id)), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    resp
+}
+
+/// 0 at rest, 1 under the pointer.
+fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
+    ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), seconds)
+}
+
+fn hand(resp: Response) -> Response {
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A line of text of at most `width`, as wide as whole points allow.
+fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std::sync::Arc<egui::Galley>, f32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let width = galley.size().x.ceil();
+    (galley, width)
+}
+
+// ---------- title row ----------
+
+/// The five menus. Returns where they end.
+fn titles(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) -> f32 {
+    let row = Rect::from_min_max(at.header.min + vec2(9.0, 2.0), pos2(at.header.right() - 99.0, at.header.top() + 34.0));
+    let mut ui = ui.new_child(UiBuilder::new().id_salt("steam-titles").max_rect(row).layout(egui::Layout::left_to_right(Align::Min)));
+    let ui = &mut ui;
+    ui.set_clip_rect(row.intersect(ui.clip_rect()));
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let h = row.height();
+    s::title_menu(ui, i18n::BRAND, Some(mark), h, |ui| menus::client(app, ui, actions));
+    s::title_menu(ui, t!("View|steam"), None, h, |ui| menus::view(app, ui, actions));
+    s::title_menu(ui, t!("Friends|steam"), None, h, |ui| menus::friends(app, ui, actions));
+    s::title_menu(ui, t!("Games|steam"), None, h, |ui| menus::games(app, ui, actions));
+    s::title_menu(ui, t!("Help"), None, h, |ui| menus::help(ui, actions));
+    ui.min_rect().right()
+}
+
+/// Aurora's own mark, where Steam has its logo.
+fn mark(ui: &Ui, rect: Rect, color: Color32) {
+    egui::Image::from_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG).tint(color).paint_at(ui, rect);
+}
+
+/// Colors of a button of the account area: at rest and under the pointer.
+struct Tint {
+    fill: [Color32; 2],
+    glyph: [Color32; 2],
+}
+
+/// A button of the account area with a glyph of `size`.
+fn chip(ui: &Ui, name: &str, rect: Rect, glyph: glyphs::Glyph, size: f32, tint: Tint) -> Response {
+    let resp = spot(ui, name, rect, name);
+    let k = over(ui, &resp, 0.15);
+    ui.painter().rect_filled(rect, ROUND, w::mix(tint.fill[0], tint.fill[1], k));
+    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, w::mix(tint.glyph[0], tint.glyph[1], k));
+    s::focus(ui, &resp, rect, ROUND);
+    s::tip_under(hand(resp), name)
+}
+
+/// Window buttons, Big Picture, account, bell and news, from the right edge to
+/// the left. `start` is where the menus end.
+fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: f32, actions: &mut Vec<Action>) {
+    let mut right = at.header.right();
+    if !crate::chrome::system_frame(ui.ctx()) {
+        window_buttons(ui, at.header.right_top());
+        right -= 99.0;
+    }
+    // A button `width` wide, 24 high, that ends at `right`.
+    let ending = |right: f32, width: f32| Rect::from_min_size(pos2(right - width, at.header.top() + 7.0), vec2(width, 24.0));
+    let ground = w::mix(t.chrome, IDLE, 0.2);
+
+    let rect = ending(right - 4.0, 32.0);
+    let tint = Tint { fill: [t.chrome, s::MENU], glyph: [IDLE, Color32::WHITE] };
+    if chip(ui, t!("Enter Big Picture Mode"), rect, glyphs::SCREEN, 16.0, tint).clicked() {
+        actions.push(Action::EnterBigPicture);
+    }
+
+    let right = rect.left() - 8.0;
+    let me = app.state.me().cloned().unwrap_or_default();
+    let money = app.state.wallet.filter(|(b, _)| *b > 0 || app.state.wallet_pending > 0).map(|(b, c)| model::format_money(b, c));
+    let money = money.map(|m| text(ui, &m, w::font(12.0), f32::INFINITY));
+    let fixed = 32.0 + 4.0 + 10.0 + 8.0 + money.as_ref().map_or(0.0, |m| 4.0 + m.1);
+    let name = if app.state.persona_name.is_empty() { &app.state.account } else { &app.state.persona_name };
+    // The name gets what the bell and the news leave, with 16 points to the menus.
+    let name = text(ui, name, w::font(12.0), (right - fixed - 2.0 * 56.0 - 16.0 - start).max(40.0));
+    let rect = ending(right, fixed + name.1);
+    account(app, ui, t, rect, ground, &me, name, money, actions);
+
+    let none = model::Notifications::default();
+    let data = app.state.notifications.as_ref().unwrap_or(&none);
+    let new = data.unread + data.pending_gifts + data.pending_friends + data.confirmations > 0;
+    let tint = if new {
+        Tint { fill: [hex(0x5c7e10), hex(0x7ea64b)], glyph: [Color32::WHITE; 2] }
+    } else {
+        Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, SOFT] }
+    };
+    let rect = ending(rect.left() - 8.0, 48.0);
+    let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint);
+    crate::shell::notifications_popup(app, &bell, t, data, actions);
+
+    // Steam turns this one blue when there is news. Aurora does not ask for that.
+    let tint = Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, Color32::WHITE] };
+    let rect = ending(rect.left() - 8.0, 48.0);
+    if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint).clicked() {
+        crate::links::open_http("https://store.steampowered.com/news/collection/steam/");
+    }
+}
+
+/// Avatar, name, arrow and balance in one button.
+#[allow(clippy::too_many_arguments)]
+fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color32, me: &Persona, name: (std::sync::Arc<egui::Galley>, f32), money: Option<(std::sync::Arc<egui::Galley>, f32)>, actions: &mut Vec<Action>) {
+    let resp = spot(ui, "account", rect, t!("Manage Account"));
+    let k = over(ui, &resp, 0.15);
+    let (rest, color) = match me.state {
+        _ if me.in_game() => (w::mix(t.chrome, hex(0x5c7e10), 0.5), hex(0xc2ffb3)),
+        PersonaState::Offline => (ground, s::TEXT_DIM),
+        _ => (ground, hex(0x4cb4ff)),
+    };
+    ui.painter().rect_filled(rect, ROUND, w::mix(rest, w::mix(t.chrome, hex(0x4cb4ff), 0.2), k));
+    let avatar = Rect::from_min_size(rect.min + vec2(2.0, 0.0), Vec2::splat(24.0));
+    s::avatar_in(ui, avatar, &art::avatar(me.avatar_hash.as_deref()), Some(crate::shell::status_color(t, me)));
+    let (p, y) = (ui.painter(), rect.center().y);
+    let mut x = rect.left() + 32.0;
+    s::galley(p, pos2(x, y), Align::Min, name.0, color);
+    x += name.1 + 4.0;
+    let arrow = Rect::from_center_size(pos2(x + 5.0, y + 1.0), vec2(4.6, 2.3));
+    p.line(vec![arrow.left_top(), arrow.center_bottom(), arrow.right_top()], egui::Stroke::new(1.5, color));
+    if let Some(money) = money {
+        s::galley(p, pos2(x + 14.0, y), Align::Min, money.0, hex(0x788a92));
+    }
+    s::focus(ui, &resp, rect, ROUND);
+    let resp = s::tip_under(hand(resp), t!("Manage Account"));
+    // Its menu covers the last line of the button.
+    let under = resp.clone().with_new_rect(rect.with_max_y(rect.bottom() - 1.0));
+    crate::shell::account_menu_popup(app, &under, t, me, actions);
+}
+
+/// Minimise, maximise and close, 32 points each, with `corner` as the top
+/// right corner of the last one. For every window of the Steam interface.
+pub fn window_buttons(ui: &Ui, corner: Pos2) {
+    let ctx = ui.ctx().clone();
+    let button = |place: f32, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32| {
+        let rect = Rect::from_min_size(corner - vec2(32.0 * place, 0.0), Vec2::splat(32.0));
+        let resp = spot(ui, name, rect, i18n::tr(name));
+        let k = over(ui, &resp, 0.15);
+        if k > 0.0 {
+            ui.painter().rect_filled(rect, SQUARE, fill.gamma_multiply(k));
+        }
+        glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyph, w::mix(rest, Color32::WHITE, k));
+        s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
+        resp.clicked()
+    };
+    if button(1.0, "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27)) {
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+    let (name, glyph) = if crate::chrome::fills_screen(&ctx) { ("Restore", glyphs::RESTORE) } else { ("Maximize", glyphs::MAXIMISE) };
+    if button(2.0, name, glyph, hex(0xacb2b8), s::MENU) {
+        crate::chrome::toggle_maximized(&ctx);
+    }
+    if button(3.0, "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
+        crate::chrome::minimize(&ctx);
+    }
+}
+
+// ---------- tabs ----------
+
+/// The tab that a place belongs to. `None`: the last one stays lit, as for
+/// what Steam opens in a window of its own. Another person's profile is a page
+/// of the community, as in Steam.
+fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str> {
+    if matches!(page, "library" | "downloads") {
+        return Some("library");
+    }
+    let mine = format!("https://steamcommunity.com/profiles/{me}/");
+    match address? {
+        url if url.starts_with("https://store.steampowered.com/") => Some("store"),
+        url if url.starts_with(&mine) => Some("profile"),
+        url if url.starts_with("https://steamcommunity.com/") => Some(crate::builtin::community_home::PAGE),
+        _ => None,
+    }
+}
+
+fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
+    let (left, top) = (at.header.left() + 11.0, at.header.top());
+    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, !app.back.is_empty()), ("Forward", glyphs::FORWARD, !app.forward.is_empty())].into_iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(left + 32.0 * i as f32, top + 35.0), Vec2::splat(24.0));
+        let glyph_at = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+        if !open {
+            glyphs::paint(ui, glyph_at, glyph, s::MENU);
+            continue;
+        }
+        let resp = spot(ui, name, rect, i18n::tr(name));
+        glyphs::paint(ui, glyph_at, glyph, if resp.hovered() { s::TEXT } else { IDLE });
+        s::focus(ui, &resp, rect, ROUND);
+        if hand(resp).clicked() {
+            if i == 0 { app.go_back() } else { app.go_forward() }
+        }
+    }
+
+    let mut x = left + 56.0;
+    let pages = app.registry.pages();
+    let mut tab = |ui: &mut Ui, id: &str, title: &str, on: bool| -> Response {
+        let (word, width) = text(ui, &title.to_uppercase(), w::font_medium(18.0), at.header.right() - x - 20.0);
+        let rect = Rect::from_min_size(pos2(x, top + 34.0), vec2(width + 20.0, 32.0));
+        x = rect.right();
+        let resp = ui.interact(rect, ui.scope_id().with(("steam-tab", id)), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, title));
+        let lit = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || app.steam.shell.list.as_ref().is_some_and(|l| l.0 == id), 0.15);
+        let color = if on { s::BLUE } else { w::mix(s::TEXT, Color32::WHITE, lit) };
+        s::galley(ui.painter(), pos2(rect.left() + 10.0, top + 47.5), Align::Min, word, color);
+        let grown = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.1);
+        if grown > 0.0 {
+            let bar = Rect::from_center_size(pos2(rect.center().x, top + 61.5), vec2(width * grown, 3.0));
+            ui.painter().rect_filled(bar, CornerRadius::same(1), s::BLUE.gamma_multiply(grown));
+        }
+        s::focus(ui, &resp, rect.shrink(2.0), ROUND);
+        hand(resp)
+    };
+    let mut shown = Vec::new();
+    for p in pages.iter().filter(|p| p.placement == Placement::Main) {
+        let me = if app.state.persona_name.is_empty() { &app.state.account } else { &app.state.persona_name };
+        let title = if p.id == "profile" && !me.is_empty() { me.clone() } else { i18n::tr_dyn(&p.title) };
+        shown.push((p.id.clone(), tab(ui, &p.id, &title, app.steam.shell.tab == p.id)));
+    }
+    // Steam has no plugins. Their pages get a tab of their own after its four.
+    let plugins: Vec<_> = pages.iter().filter(|p| p.placement == Placement::Apps).collect();
+    if !plugins.is_empty() {
+        let resp = tab(ui, PLUGINS, t!("Plugins"), plugins.iter().any(|p| p.id == app.prefs.page));
+        shown.push((PLUGINS.to_owned(), resp));
+    }
+
+    for (id, resp) in &shown {
+        if resp.clicked() && id != PLUGINS {
+            let shell = &app.steam.shell;
+            let here = shell.own && shell.tab == *id;
+            // On its own tab a click leads to the first page, from another one to the last page seen.
+            let (page, arg) = shell.seen.get(id).filter(|_| !here).cloned().unwrap_or((id.clone(), None));
+            actions.push(Action::Navigate { page, arg });
+        }
+    }
+    tab_lists(app, ui, &shown, &plugins, actions);
+}
+
+/// The name of the tab for plugins. No page is called that.
+const PLUGINS: &str = "plugins";
+
+/// The tab whose list is open: the one under the pointer, at once, and then
+/// for 200 ms after the pointer has left it and its list. The time counts from
+/// the first frame without the pointer: a resting pointer causes no frames.
+fn open_list(list: &mut Option<(String, Option<f64>)>, hovered: Option<&str>, now: f64) -> Option<String> {
+    if let Some(id) = hovered {
+        *list = Some((id.to_owned(), None));
+    } else if let Some((_, away)) = list
+        && now - *away.get_or_insert(now) >= 0.2
+    {
+        *list = None;
+    }
+    list.as_ref().map(|l| l.0.clone())
+}
+
+/// Shows the list that [`open_list`] tells.
+fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugins: &[&extensions::PageSpec], actions: &mut Vec<Action>) {
+    let now = ui.input(|i| i.time);
+    let hovered = tabs.iter().find(|(id, resp)| resp.hovered() && (id == PLUGINS || menus::has_tab_list(app, id))).map(|t| t.0.as_str());
+    if hovered.is_some_and(|id| app.steam.shell.list.as_ref().is_none_or(|l| l.0 != id)) {
+        egui::Popup::close_all(ui.ctx());
+    }
+    let Some(id) = open_list(&mut app.steam.shell.list, hovered, now) else { return };
+    let Some((_, tab)) = tabs.iter().find(|t| t.0 == id) else { return };
+    let before = actions.len();
+    let list = egui::Popup::menu(tab).id(Id::unique("steam-tab-list").with(&id)).frame(s::menu_frame(0)).open(true).show(|ui| {
+        if id == PLUGINS {
+            for p in plugins {
+                if s::menu_item(ui, &p.title).clicked() {
+                    actions.push(Action::Navigate { page: p.id.clone(), arg: None });
+                }
+            }
+        } else {
+            menus::tab_list(app, &id, ui, actions);
+        }
+    });
+    if actions.len() > before {
+        app.steam.shell.list = None;
+    } else if list.is_some_and(|l| l.response.contains_pointer()) {
+        app.steam.shell.list = Some((id, None));
+    } else if hovered.is_none() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+// ---------- address bar ----------
+
+/// The page on the web that a place in Aurora stands for. The store and the
+/// profiles tell theirs while they are drawn (`links::page_url_menu`), which
+/// is more exact. `None`: not a page of the web, so without an address bar.
+fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
+    let arg = arg.unwrap_or_default();
+    let (first, rest) = arg.split_once('/').unwrap_or((arg, ""));
+    let owner = first.parse::<SteamId>().unwrap_or(me);
+    let path = match page {
+        "store" => return Some("https://store.steampowered.com/".into()),
+        "support" => return Some("https://help.steampowered.com/".into()),
+        "thread" => return Some(arg.into()),
+        crate::builtin::community_home::PAGE => match arg {
+            "discussions" => "discussions/".into(),
+            "broadcasts" => "?subsection=broadcasts".into(),
+            "friends" => format!("profiles/{me}/home/"),
+            _ => String::new(),
+        },
+        "community" => match arg {
+            "players" => format!("profiles/{me}/friends/coplay/"),
+            "invites" => format!("profiles/{me}/friends/pending/"),
+            _ => format!("profiles/{me}/friends/"),
+        },
+        "profile" => match first.strip_prefix("id:") {
+            Some(name) => format!("id/{name}/"),
+            None => format!("profiles/{owner}/"),
+        },
+        "inventory" if arg == "listings" => "market/".into(),
+        "inventory" => format!("profiles/{owner}/inventory/"),
+        "workshop" if arg.is_empty() => "workshop/".into(),
+        "workshop" => format!("app/{first}/workshop/"),
+        "workshop_item" => format!("sharedfiles/filedetails/?id={arg}"),
+        "guides" => format!("app/{first}/guides/"),
+        "discussions" if rest.is_empty() => format!("app/{first}/discussions/"),
+        "discussions" => format!("app/{first}/{rest}"),
+        "hub" => match rest {
+            "" | "all" => format!("app/{first}/"),
+            "artwork" => format!("app/{first}/images/"),
+            tab => format!("app/{first}/{tab}/"),
+        },
+        "achievements" if rest.is_empty() => format!("stats/{first}/achievements/"),
+        "achievements" => format!("profiles/{rest}/stats/{first}/"),
+        "user_files" => match rest {
+            "artwork" => format!("profiles/{first}/images/"),
+            "guides" => format!("profiles/{first}/myworkshopfiles/?section=guides"),
+            "collections" => format!("profiles/{first}/myworkshopfiles/?section=collections"),
+            "workshop" => format!("profiles/{first}/myworkshopfiles/"),
+            kind => format!("profiles/{first}/{kind}/"),
+        },
+        _ => return None,
+    };
+    Some(format!("https://steamcommunity.com/{path}"))
+}
+
+/// The address of the page. A click copies it. True: load the page again.
+fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
+    let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
+    let pill = |ui: &Ui, rect: Rect, resp: &Response| {
+        let k = over(ui, resp, 0.15);
+        ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
+        s::focus(ui, resp, rect, CornerRadius::same(11));
+        w::mix(IDLE, SOFT, k)
+    };
+
+    let rect = row.with_max_x(row.left() + 30.0);
+    let resp = spot(ui, "reload", rect, t!("Reload|steam"));
+    let color = pill(ui, rect, &resp);
+    glyphs::paint(ui, Rect::from_min_size(rect.min + vec2(6.0, 2.0), Vec2::splat(18.0)), glyphs::RELOAD, color);
+    let reload = hand(resp).clicked();
+
+    let (shown, width) = text(ui, url, w::font(11.0), row.width() - 30.0 - 33.0 - 16.0);
+    let rect = Rect::from_min_size(row.min + vec2(30.0, 0.0), vec2(33.0 + width + 16.0, 22.0));
+    let resp = spot(ui, "address", rect, url);
+    let color = pill(ui, rect, &resp);
+    glyphs::paint(ui, Rect::from_min_size(rect.min + vec2(10.0, 3.0), Vec2::splat(16.0)), glyphs::LOCK, color);
+    s::galley(ui.painter(), pos2(rect.left() + 33.0, rect.center().y), Align::Min, shown, color);
+    let resp = hand(resp);
+    let now = ui.input(|i| i.time);
+    if resp.clicked() {
+        ui.ctx().copy_text(url.to_owned());
+        state.copied = Some((resp.interact_pointer_pos().unwrap_or(rect.center()), now));
+    }
+    if let Some((from, since)) = state.copied {
+        let k = (now - since) as f32;
+        if k < 1.0 {
+            copied(ui, from, k);
+        } else {
+            state.copied = None;
+        }
+    }
+    reload
+}
+
+/// "Copied!" goes up from the pointer and fades, `k` from 0 to 1.
+fn copied(ui: &Ui, from: Pos2, k: f32) {
+    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("steam-copied")));
+    let (word, width) = text(ui, t!("Copied!"), w::font(10.0), f32::INFINITY);
+    let fade = 1.0 - ((k - 0.4) / 0.6).max(0.0);
+    let rect = Rect::from_min_size(from + vec2(20.0, -30.0 * egui::emath::easing::quadratic_out(k)), vec2(width + 8.0, 18.0));
+    p.rect_filled(rect, CornerRadius::same(4), hex(0x1e90ff).gamma_multiply(fade));
+    s::galley(&p, rect.center(), Align::Center, word, Color32::WHITE.gamma_multiply(fade));
+    ui.ctx().request_repaint();
+}
+
+// ---------- bottom bar ----------
+
+/// How a button of the bottom bar is built: a glyph of 16 points before or
+/// after its text, `gap` between them, and the space at its left and right end.
+struct Item {
+    glyph: glyphs::Glyph,
+    glyph_first: bool,
+    gap: f32,
+    sides: [f32; 2],
+}
+
+/// Glyph and text turn white under the pointer. `left` gets the width of the
+/// button and says where it begins; its text is at most `most` wide.
+fn button(ui: &Ui, name: &str, y: f32, item: Item, left: impl Fn(f32) -> f32, most: f32) -> Response {
+    let Item { glyph, glyph_first, gap, sides } = item;
+    let (word, width) = text(ui, name, w::font(12.0), most);
+    let full = sides[0] + 16.0 + gap + width + sides[1];
+    let rect = Rect::from_min_size(pos2(left(full), y - 13.0), vec2(full, 26.0));
+    let resp = spot(ui, glyph.0, rect, name);
+    let k = over(ui, &resp, 0.1);
+    let (glyph_x, text_x) = if glyph_first { (0.0, 16.0 + gap) } else { (width + gap, 0.0) };
+    let start = rect.left() + sides[0];
+    glyphs::paint(ui, Rect::from_min_size(pos2(start + glyph_x, y - 8.0), Vec2::splat(16.0)), glyph, w::mix(IDLE, Color32::WHITE, k));
+    s::galley(ui.painter(), pos2(start + text_x, y + 0.5), Align::Min, word, w::mix(s::TEXT_DIM, Color32::WHITE, k));
+    s::focus(ui, &resp, rect, ROUND);
+    hand(resp)
+}
+
+fn footer(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
+    let bar = at.footer.shrink2(vec2(11.0, 0.0));
+    let y = bar.center().y;
+    let add = button(ui, t!("Add a Game"), y, Item { glyph: glyphs::ADD, glyph_first: true, gap: 8.0, sides: [5.0, 10.0] }, |_| bar.left(), bar.width() / 3.0);
+    s::menu_under(&add, 4, |ui| menus::add_game(app, ui, actions));
+    let chat = button(ui, t!("Friends & Chat|steam"), y, Item { glyph: glyphs::FRIENDS, glyph_first: false, gap: 8.0, sides: [10.0, 5.0] }, |w| bar.right() - w, bar.width() / 3.0);
+    if chat.clicked() {
+        app.friends_window.open = !app.friends_window.open;
+    }
+
+    let middle = (add.rect.right() + chat.rect.left()) / 2.0;
+    let most = 0.3 * ui.max_rect().width();
+    if downloads(&app.state, ui, pos2(middle, y), most).clicked() {
+        actions.push(Action::Navigate { page: "downloads".into(), arg: None });
+    }
+}
+
+/// The middle of the bottom bar: the running download, or what became of the others.
+fn downloads(state: &client::State, ui: &mut Ui, center: Pos2, most: f32) -> Response {
+    let notice = match state.link {
+        Link::Online => None,
+        Link::Offline => Some(t!("Offline Mode")),
+        Link::Reconnecting { .. } => Some(t!("No Connection")),
+    };
+    if let Some(notice) = notice {
+        let (word, width) = text(ui, &notice.to_uppercase(), w::font(12.0), most);
+        let rect = Rect::from_center_size(center, vec2(width + 10.0, 26.0));
+        s::galley(ui.painter(), rect.center() + vec2(0.0, 0.5), Align::Center, word, s::TEXT_DIM);
+        return hand(spot(ui, "downloads", rect, notice));
+    }
+    let ended = |d: &&model::DownloadStatus| matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed);
+    let active = state.downloads.values().find(|d| !ended(d));
+    let done = state.downloads.values().filter(|d| d.phase == model::DownloadPhase::Done).count();
+    let waiting = state.download_queue.iter().filter(|id| active.is_none_or(|d| d.app_id != **id)).count() + usize::from(active.is_some());
+    match active {
+        Some(d) if !d.paused => progress(state, ui, center, most, d, done + 1, done + waiting),
+        _ => {
+            let label = summary(done, waiting, active.is_some());
+            let item = Item { glyph: glyphs::DOWNLOAD, glyph_first: true, gap: 10.0, sides: [5.0, 5.0] };
+            button(ui, &label, center.y, item, |w| (center.x - w / 2.0).round(), most - 36.0)
+        }
+    }
+}
+
+/// What the bottom bar says while nothing downloads.
+fn summary(done: usize, waiting: usize, paused: bool) -> String {
+    match (paused, waiting) {
+        (true, 1) => t!("Downloads Paused - {n} Item Queued", n = 1),
+        (true, n) => t!("Downloads Paused - {n} Items Queued", n = n),
+        (false, 0) if done == 0 => t!("Manage Downloads").to_owned(),
+        _ => t!("Downloads - {done} of {all} Items Complete", done = done, all = done + waiting),
+    }
+}
+
+/// A download that runs: icon, what it does, percentage and a bar.
+fn progress(state: &client::State, ui: &mut Ui, center: Pos2, width: f32, d: &model::DownloadStatus, n: usize, all: usize) -> Response {
+    let rect = Rect::from_min_size(pos2((center.x - width / 2.0).round(), center.y - 18.0), vec2(width.round(), 36.0));
+    let name = state.app_name(d.app_id).unwrap_or_default();
+    let resp = spot(ui, "downloads", rect, name);
+    let k = over(ui, &resp, 0.1);
+    let icon = Rect::from_min_size(rect.left_center() + vec2(5.0, -13.0), Vec2::splat(26.0));
+    let hash = state.apps.as_ref().and_then(|a| a.get(&d.app_id)).and_then(|a| a.icon.as_deref());
+    let urls: Vec<String> = hash.map(|h| art::icon(d.app_id, h)).into_iter().chain([art::header(d.app_id)]).collect();
+    let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+    if !w::paint_cover_first(ui, icon, &urls, SQUARE) {
+        ui.painter().rect_filled(icon, SQUARE, s::MENU);
+    }
+    let line = Rect::from_min_max(pos2(icon.right() + 10.0, center.y + 7.0), pos2(rect.right() - 5.0, center.y + 10.0));
+    let (p, color) = (ui.painter(), w::mix(s::BLUE, Color32::WHITE, k));
+    let share = s::line(p, pos2(line.right(), center.y - 3.0), Align::Max, &format!("{}%", (d.fraction() * 100.0) as u32), w::font(12.0), color);
+    let doing = if d.activity() == "Downloading" { t!("Downloading {n} of {all}", n = n, all = all) } else { i18n::tr_dyn(d.activity()) };
+    let (doing, _) = text(ui, &doing, w::font(12.0), share.left() - line.left() - 8.0);
+    s::galley(p, pos2(line.left(), center.y - 3.0), Align::Min, doing, color);
+    p.rect_filled(line, CornerRadius::same(1), Color32::BLACK);
+    p.rect_filled(line.with_max_x(line.left() + line.width() * d.fraction()), CornerRadius::same(1), s::BLUE);
+    hand(resp).on_hover_text(name)
+}
+
+/// The nine points in the corner by which a window is resized, six of them drawn.
+pub fn grip(p: &Painter, corner: Pos2) {
+    for (row, column) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (0, 2)] {
+        let at = corner - vec2(8.0 + 5.5 * column as f32, 8.0 + 5.5 * row as f32);
+        p.rect_filled(Rect::from_min_size(at, Vec2::splat(3.0)), SQUARE, hex(0x5d6167));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtin::hub;
+
+    const ME: SteamId = 76561197960265729;
+
+    fn at_1268(web: bool) -> Places {
+        places(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), web, 1.0)
+    }
+
+    fn context() -> egui::Context {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);
+        ctx
+    }
+
+    /// Runs `add` in a window of 1268 x 1384.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>, add: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, add);
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn the_bars_are_where_steam_has_them() {
+        let library = at_1268(false);
+        assert_eq!(library.header, Rect::from_min_max(pos2(1.0, 0.0), pos2(1267.0, 78.0)));
+        assert_eq!(library.page, Rect::from_min_max(pos2(1.0, 78.0), pos2(1267.0, 1333.0)));
+        assert_eq!(library.footer, Rect::from_min_max(pos2(1.0, 1333.0), pos2(1267.0, 1383.0)));
+        assert_eq!(at_1268(true).page.top(), 92.0);
+        // Without a border, as a maximized window.
+        let whole = places(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)), false, 0.0);
+        assert_eq!((whole.page.left(), whole.page.right(), whole.footer.bottom()), (0.0, 1920.0, 1080.0));
+
+        let fill = hex(0x171d25);
+        let out = frame(&context(), vec![], |ui| bars(ui.painter(), &at_1268(true), fill, false, false, true));
+        let line = |y: f32| {
+            let near = |a: Color32, b: Color32| a.to_array().iter().zip(b.to_array()).all(|(a, b)| a.abs_diff(b) <= 4);
+            let color = if y == 91.0 { hex(0x202730) } else { hex(0x303641) };
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.height() == 1.0 && r.rect.top() == y && near(r.fill, color)))
+        };
+        assert!(line(91.0) && line(1333.0), "under the address bar and over the bottom bar");
+    }
+
+    #[test]
+    fn an_address_leads_back_to_its_page() {
+        let places = [
+            ("hub", "620"), ("hub", "620/screenshots"), ("hub", "620/artwork"), ("hub", "620/news"), ("workshop", "620"), ("workshop_item", "1001"),
+            ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("achievements", "620"), ("achievements", "620/76561197960265828"),
+            ("thread", "https://steamcommunity.com/app/620/discussions/0/3001/"), ("user_files", "76561197960265828/artwork"),
+            ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("profile", "76561197960265828"),
+            ("inventory", "76561197960265828"),
+        ];
+        for (page, arg) in places {
+            let url = address(page, Some(arg), ME).unwrap();
+            assert_eq!(hub::route(&url).map(|v| v.to_page()), Some((page.to_owned(), Some(arg.to_owned()))), "{url}");
+        }
+        for page in ["library", "downloads", "settings", "screenshots", "servers", "plugin:notes"] {
+            assert_eq!(address(page, None, ME), None);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_address_copies_it() {
+        let (ctx, mut state, url) = (context(), State::default(), "https://store.steampowered.com/");
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let mut click = |x: f32| {
+            let (pos, mut again, mut copied) = (pos2(x, 77.0), false, false);
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![press(pos, true)], vec![press(pos, false)]] {
+                let out = frame(&ctx, events, |ui| again |= address_bar(&mut state, ui, &at_1268(true), url));
+                copied |= out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == url));
+            }
+            (again, copied, state.copied.is_some())
+        };
+        assert_eq!(click(25.0), (true, false, false), "the arrows load the page again");
+        assert_eq!(click(120.0), (false, true, true));
+    }
+
+    #[test]
+    fn a_place_lights_the_tab_that_steam_would() {
+        let tab = |page: &str, arg: Option<&str>| tab_of(page, address(page, arg, ME).as_deref(), ME);
+        assert_eq!(tab("library", Some("620")), Some("library"));
+        assert_eq!(tab("downloads", None), Some("library"));
+        assert_eq!(tab("store", Some("cart")), Some("store"));
+        assert_eq!(tab("hub", Some("620")), Some("community_home"));
+        for (page, arg) in [("profile", None), ("community", None), ("inventory", None), ("community_home", Some("friends"))] {
+            assert_eq!(tab(page, arg), Some("profile"), "{page}");
+        }
+        assert_eq!(tab("profile", Some("76561197960265828")), Some("community_home"), "someone else");
+        assert_eq!(tab("settings", None), None, "the last tab stays lit");
+    }
+
+    #[test]
+    fn the_list_of_a_tab_stays_for_a_moment() {
+        let mut list = None;
+        assert_eq!(open_list(&mut list, None, 1.0), None);
+        assert_eq!(open_list(&mut list, Some("store"), 1.0).as_deref(), Some("store"));
+        assert_eq!(open_list(&mut list, None, 9.0).as_deref(), Some("store"), "the pointer had rested on the tab");
+        assert_eq!(open_list(&mut list, None, 9.15).as_deref(), Some("store"));
+        assert_eq!(open_list(&mut list, Some("library"), 9.16).as_deref(), Some("library"), "the next tab at once");
+        assert_eq!(open_list(&mut list, None, 9.2).as_deref(), Some("library"));
+        assert_eq!(open_list(&mut list, None, 9.41), None);
+    }
+
+    #[test]
+    fn the_middle_of_the_bottom_bar_tells_what_the_downloads_do() {
+        assert_eq!(summary(0, 0, false), "Manage Downloads");
+        assert_eq!(summary(3, 0, false), "Downloads - 3 of 3 Items Complete");
+        assert_eq!(summary(1, 1, true), "Downloads Paused - 1 Item Queued");
+        assert_eq!(summary(0, 2, true), "Downloads Paused - 2 Items Queued");
+
+        let mut state = client::State::default();
+        let mut rects = Vec::new();
+        for running in [false, true] {
+            if running {
+                state.downloads.insert(620, model::DownloadStatus { app_id: 620, phase: model::DownloadPhase::Downloading, ..Default::default() });
+            }
+            frame(&context(), vec![], |ui| rects.push(downloads(&state, ui, pos2(627.0, 1358.0), 380.0).rect));
+        }
+        assert!(rects.iter().all(|r| (r.center() - pos2(627.0, 1358.0)).abs().max_elem() <= 0.5), "{rects:?}");
+        assert_eq!(rects.last().unwrap().width(), 380.0, "30 % of the window");
+    }
 }

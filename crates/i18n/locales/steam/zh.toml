@@ -4,9 +4,45 @@
 # Add new lines under their heading, in all four languages.
 
 # --- Window: title row, tabs, address bar, bottom bar ---
+"View News from Steam" = "查看来自 Steam 的新闻"
+"View Notifications" = "查看通知"
+"Manage Account" = "管理帐户"
+"Enter Big Picture Mode" = "进入大屏幕模式"
+"Reload|steam" = "重新载入"
+"Copied!" = "已复制！"
+"Add a Game" = "添加游戏"
+"Friends & Chat|steam" = "好友与聊天"
+"Offline Mode" = "离线模式"
+"No Connection" = "无连接"
+"Downloading {n} of {all}" = "正在下载 {all} 项中的 {n} 项"
+"Downloads - {done} of {all} Items Complete" = "下载 - {all} 个项目中的 {done} 项已完成"
+"Downloads Paused - {n} Item Queued" = "下载已暂停 - {n} 项在队列中"
+"Downloads Paused - {n} Items Queued" = "下载已暂停 - {n} 项在队列中"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "查看"
+"Friends|steam" = "好友"
+"Games|steam" = "游戏"
+"Help" = "帮助"
+"Change Account…" = "更换帐户…"
+"Go Online…" = "上线…"
+"Go Offline…" = "进入离线模式…"
+"Restore game backup…|steam" = "还原游戏备份…"
+"Small Mode|steam" = "小模式"
+"Large Mode|steam" = "大模式"
+"Players|steam" = "玩家"
+"Update News|steam" = "更新新闻"
+"View Friends List ({n} Online)" = "查看好友列表（{n} 人在线）"
+"Edit Profile Name/Avatar…" = "编辑个人资料名称/头像…"
+"Away|steam" = "离开"
+"View Games Library" = "查看游戏库"
+"Activate a Product on Steam…" = "在 Steam 上激活产品…"
+"Redeem a Steam Wallet Code…" = "兑换 Steam 钱包充值码…"
+"Add a Non-Steam Game to My Library…" = "添加非 Steam 游戏到我的库中…"
+"Steam Support|steam" = "Steam 客服"
+"Add a Non-Steam Game…" = "添加非 Steam 游戏…"
+"Browse the Steam Store for Games…" = "浏览 Steam 商店查找游戏…"
+"View My Profile" = "查看我的个人资料"
 
 # --- Notifications ---
 
