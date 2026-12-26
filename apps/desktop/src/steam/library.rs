@@ -23,12 +23,15 @@ mod small_mode;
 
 pub(super) use game_menu::custom_menu;
 pub(super) use home::Saved as Home;
+pub(super) use side::Kept;
 
 /// What the views remember between frames, one structure per file.
 /// It is the field `steam` of [`Library`].
 #[derive(Default)]
 #[allow(dead_code)] // each view reads its own part once it is written
 pub(super) struct State {
+    /// What the column keeps across restarts, see `Saved::steam`.
+    pub(super) kept: Kept,
     side: side::State,
     filter: filter::State,
     pub(super) home: home::State,
