@@ -2071,9 +2071,14 @@ impl eframe::App for SteamApp {
         if signed_in {
             let answer = self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| {
                 lib.background_dialogs(ui, cx, big_picture);
-                lib.launch_answer.take()
+                (lib.launch_answer.take(), lib.wants_main_window())
             });
-            if let Some((app_id, starts)) = answer.flatten() {
+            let (answer, to_main) = answer.unwrap_or_default();
+            if to_main {
+                self.steam.settings.to_main = true;
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+            if let Some((app_id, starts)) = answer {
                 crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, starts);
             }
             self.anti_cheat_notice(&ctx, &mut actions);

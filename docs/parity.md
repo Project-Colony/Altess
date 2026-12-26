@@ -66,7 +66,7 @@ Steam's website" still works; it just isn't native yet.
 | Non-Steam games, each with its start folder, icon and pictures | Done |
 | A name to sort a game by, in the lists of the library and in Big Picture | Done. It stays on this computer |
 | Install states everywhere: list row with progress, game page, right-click menu, Properties | Done |
-| Properties: general, launch options, language, updates, installed files, versions and betas (with private beta codes), DLC, Steam Cloud, Workshop, controller, privacy | Done |
+| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code), DLC, Steam Cloud, Workshop, controller, privacy | Done |
 | Verify files, uninstall, desktop shortcuts, browse local files (also while installing) | Done |
 | Achievements with rarity, sorting and comparing with a friend | Done |
 

@@ -572,8 +572,13 @@ impl Library {
 
     /// Ask for a picture of the player's own, or take it away when there is one.
     pub(crate) fn steam_own_art(&mut self, ctx: &mut Ctx, id: AppId, kind: &str) {
+        self.steam_replace_art(ctx, id, kind, props::custom_art(id, kind).is_none());
+    }
+
+    /// Ask for another picture of a game, or go back to Steam's.
+    pub(crate) fn steam_replace_art(&mut self, ctx: &mut Ctx, id: AppId, kind: &str, new: bool) {
         let Some(egui) = &self.egui else { return };
-        let file = if props::custom_art(id, kind).is_some() {
+        let file = if !new {
             None
         } else {
             let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file() else { return };

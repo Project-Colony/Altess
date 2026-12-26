@@ -917,6 +917,10 @@ impl Library {
             ("verify", Some(g)) => self.start_verify(ctx, &g),
             ("ask-verify", Some(_)) => self.dialog = Some(Dialog::Verify(id)),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
+            ("copy", _) => {
+                let family = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref());
+                self.preferred_copy = family.map(|f| (id, f.active_copy(id)));
+            }
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
             ("reviews", _) => {
@@ -4138,6 +4142,12 @@ impl Library {
         {
             self.storage_dialog = Some(dlg);
         }
+    }
+
+    /// Whether a window of the library opened something in the main one since
+    /// the last call.
+    pub(crate) fn wants_main_window(&mut self) -> bool {
+        std::mem::take(&mut self.steam.to_main)
     }
 
     /// Questions the library may need answered whatever page is open (a

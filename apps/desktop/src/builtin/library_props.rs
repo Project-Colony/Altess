@@ -14,7 +14,7 @@ use ui::{Theme, icons, widgets as w};
 #[path = "../steam/properties.rs"]
 mod steam;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PropTab {
     #[default]
     General,
@@ -64,6 +64,8 @@ pub struct Props {
     /// A non-Steam game's name while it's typed (it can be empty for a moment).
     pub name_edit: Option<String>,
     pub(super) storage_dialog: Option<super::super::storage_ui::StorageDialog>,
+    /// What the window of the Steam interface remembers.
+    pub(super) steam: steam::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
