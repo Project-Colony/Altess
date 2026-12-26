@@ -308,6 +308,8 @@ pub struct SteamApp {
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
     window_mode: Option<WindowMode>,
+    /// The title the main window has: Hyprland finds it by that.
+    window_title: &'static str,
     /// The smallest size of the main window that was asked for.
     least_size: [f32; 2],
     pub(crate) bigpicture: crate::bigpicture::BigPicture,
@@ -559,6 +561,7 @@ impl SteamApp {
             cart_count: None,
             confirm_exit: false,
             window_mode: None,
+            window_title: i18n::BRAND,
             least_size: [0.0; 2],
             bigpicture,
             autoscroll: Default::default(),
@@ -1681,7 +1684,7 @@ impl eframe::App for SteamApp {
         if std::mem::take(&mut self.steam.settings.to_main) {
             let hidden = self.hidden;
             self.show_window(ctx, frame, None);
-            if !hidden && !crate::chrome::to_front(ctx, self.tray.wayland(), egui::ViewportId::ROOT, i18n::BRAND) {
+            if !hidden && !crate::chrome::to_front(ctx, self.tray.wayland(), egui::ViewportId::ROOT, self.window_title) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             }
         }
@@ -1916,8 +1919,8 @@ impl eframe::App for SteamApp {
             self.least_size = least_size;
             let steam = ui::steam(&self.prefs.theme);
             // Steam names this window by what is in it.
-            let title = if mode == WindowMode::Small && steam { i18n::t!("Aurora Games List") } else { i18n::BRAND };
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.into()));
+            self.window_title = if mode == WindowMode::Small && steam { i18n::t!("Aurora Games List") } else { i18n::BRAND };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title.into()));
             let (base_size, base_min, resizable) = window_size(mode, steam);
             let desired = if mode == WindowMode::Main { at_least(self.prefs.win_size.unwrap_or(base_size), base_min) } else { base_size };
             let (size, min) = match monitor_size {
