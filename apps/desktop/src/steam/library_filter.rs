@@ -19,6 +19,8 @@ const TEXT: Color32 = hex(0xc7c8ca);
 pub(super) const ON: Color32 = hex(0x1e90ff);
 /// From one line of choices to the next.
 const LINE: f32 = 21.0;
+/// How long after a request that was not answered, or failed, the next one goes out.
+const AGAIN: Duration = Duration::from_secs(3600);
 /// The id of account 0: in a filter Steam keeps only the account of a friend.
 const FIRST_ACCOUNT: SteamId = 76_561_197_960_265_728;
 
@@ -299,6 +301,17 @@ impl Choice {
         }
     }
 
+    /// Whether Steam has told what this filter goes by. A failure is no answer,
+    /// but in the library of a friend that is private nothing is found.
+    fn answered(self, state: &client::State) -> bool {
+        match self {
+            Played | Unplayed => matches!(state.player_games.get(&state.steam_id), Some(Ok(_))),
+            Friend(id) => state.friend_apps.get(&id).is_some_and(|apps| apps.as_ref().err().is_none_or(|e| e == "private")),
+            Private => state.private_apps.is_some(),
+            _ => true,
+        }
+    }
+
     /// Its place among the filters over the list: Steam sorts them by kind.
     fn rank(self) -> u8 {
         match self {
@@ -385,16 +398,6 @@ impl Rules {
     pub(super) fn is_empty(&self) -> bool {
         self.text.is_empty() && self.choices().next().is_none() && !self.idle
     }
-
-    /// Whether everything is known that these filters ask for.
-    fn answered(&self, state: &client::State) -> bool {
-        self.choices().all(|c| match c {
-            Played | Unplayed => state.player_games.contains_key(&state.steam_id),
-            Friend(id) => state.player_games.contains_key(&id),
-            Private => state.private_apps.is_some(),
-            _ => true,
-        })
-    }
 }
 
 fn blank_group(i: usize) -> Value {
@@ -435,18 +438,35 @@ pub(super) struct Sieve<'a> {
     rules: &'a Rules,
     played: HashSet<AppId>,
     private: Option<&'a HashSet<AppId>>,
-    friends: HashMap<SteamId, HashSet<AppId>>,
+    /// What is in the library of each friend, and what of it that friend lends to the player.
+    friends: HashMap<SteamId, (&'a HashSet<AppId>, HashSet<AppId>)>,
+}
+
+/// The games of the family that `friend` lends to the player. Where several own
+/// a game and the player prefers none of them, it is not known whose copy Steam
+/// gives: such a game is left out here.
+fn lent(state: &client::State, friend: SteamId) -> HashSet<AppId> {
+    let Some(family) = super::home::family(state) else { return HashSet::new() };
+    let borrowed = family.shared.iter().filter(|a| !a.owners.contains(&state.steam_id));
+    let lends = |a: &&model::SharedApp| match family.preferred.iter().find(|p| p.0 == a.app_id) {
+        Some((_, lender)) => *lender == friend,
+        None => a.owners == [friend],
+    };
+    borrowed.filter(lends).map(|a| a.app_id).collect()
 }
 
 impl<'a> Sieve<'a> {
     pub(super) fn new(rules: &'a Rules, state: &'a client::State, local: &local::LocalState) -> Self {
-        let theirs = |id: SteamId| state.player_games.get(&id).and_then(|g| g.as_ref().ok()).into_iter().flatten();
         let mut played = HashSet::new();
         if rules.choices().any(|c| matches!(c, Played | Unplayed)) {
-            played.extend(theirs(state.steam_id).filter(|g| g.last_played.is_some() || g.playtime_minutes > 0).map(|g| g.app_id));
+            let mine = state.player_games.get(&state.steam_id).and_then(|g| g.as_ref().ok()).into_iter().flatten();
+            played.extend(mine.filter(|g| g.last_played.is_some() || g.playtime_minutes > 0).map(|g| g.app_id));
             played.extend(local.games.iter().filter(|g| g.last_played.is_some() || g.playtime_minutes.is_some_and(|m| m > 0)).map(|g| g.app_id));
         }
-        let friends = rules.choices().filter_map(|c| if let Friend(id) = c { Some((id, theirs(id).map(|g| g.app_id).collect())) } else { None });
+        let friends = rules.choices().filter_map(|c| {
+            let Friend(id) = c else { return None };
+            Some((id, (state.friend_apps.get(&id)?.as_ref().ok()?, lent(state, id))))
+        });
         Self { rules, played, private: state.private_apps.as_ref(), friends: friends.collect() }
     }
 
@@ -472,7 +492,7 @@ impl<'a> Sieve<'a> {
             Deck(0) => app.is_none_or(|a| a.deck != 1),
             Deck(least) => app.is_some_and(|a| a.deck >= least),
             Tag(tag) => app.is_some_and(|a| a.tags.contains(&tag)),
-            Friend(id) => self.friends.get(&id).is_some_and(|games| games.contains(&row.id)),
+            Friend(id) => self.friends.get(&id).is_some_and(|(apps, lent)| apps.contains(&row.id) && !lent.contains(&row.id)),
             Language(i) => app.is_some_and(|a| a.languages.iter().any(|l| l == languages()[i].0)),
             Eased(category) => has(&[category]),
             // "Runs on this computer".
@@ -591,8 +611,17 @@ pub(super) struct State {
     /// The installed games and those added by hand that the dynamic collections
     /// were last filled from, as one number. `None`: they are to be filled again.
     pub(super) filled: Option<u64>,
-    /// The friends whose games a dynamic collection has asked for since the sign-in.
-    pub(super) asked: HashSet<SteamId>,
+    /// When a dynamic collection has asked for the games of a player since the
+    /// sign-in: the player's own, or a friend's. `None`: they have come.
+    asked: HashMap<SteamId, Option<Instant>>,
+}
+
+impl State {
+    /// The library itself asks for the player's own games then.
+    pub(super) fn signed_in(&mut self, me: SteamId) {
+        self.asked = [(me, Some(Instant::now()))].into();
+        self.filled = None;
+    }
 }
 
 /// A line of text to write in, without a frame, in the middle of `rect`.
@@ -643,27 +672,59 @@ impl Library {
         ctx.local.games.iter().for_each(|g| (g.app_id, g.last_played, g.playtime_minutes).hash(&mut from));
         self.custom.iter().for_each(|g| (g.id, &g.name).hash(&mut from));
         let from = Some(from.finish());
-        if self.steam.filter.filled == from {
+        let late = |asked: &Option<Instant>| asked.is_some_and(|t| t.elapsed() >= AGAIN);
+        let again = ctx.state.online() && self.steam.filter.asked.values().any(late);
+        if self.steam.filter.filled == from && !again {
             return;
         }
         self.steam.filter.filled = from;
+        if again {
+            self.steam.filter.asked.retain(|_, asked| !late(asked));
+        }
+        let rules = |c: &Collection| c.dynamic.as_ref().map(|d| Rules::read(&d.steam.filter).unwrap_or_default());
+        let rules: Vec<Option<Rules>> = self.collections.iter().map(rules).collect();
+        rules.iter().flatten().flat_map(Rules::choices).for_each(|c| self.ask_once(ctx, c));
         let rows = self.unsorted_rows(ctx);
-        for c in &mut self.collections {
-            let Some(d) = &c.dynamic else { continue };
-            let rules = Rules::read(&d.steam.filter).unwrap_or_default();
-            for steam_id in rules.choices().filter_map(|c| if let Friend(id) = c { Some(id) } else { None }) {
-                if ctx.state.online() && !ctx.state.player_games.contains_key(&steam_id) && self.steam.filter.asked.insert(steam_id) {
-                    ctx.send(Command::LoadPlayerGames { steam_id, language: i18n::language().steam_name().into() });
-                }
-            }
+        for (c, rules) in self.collections.iter_mut().zip(&rules) {
+            let (Some(d), Some(rules)) = (&c.dynamic, rules) else { continue };
             // Until the answers are here, too.
-            if !rules.answered(ctx.state) {
+            if !rules.choices().all(|c| c.answered(ctx.state)) {
                 continue;
             }
             // An empty filter finds nothing, not everything.
-            let sieve = (!rules.is_empty()).then(|| Sieve::new(&rules, ctx.state, ctx.local));
+            let sieve = (!rules.is_empty()).then(|| Sieve::new(rules, ctx.state, ctx.local));
             let found = rows.iter().filter(|r| sieve.as_ref().is_some_and(|s| s.passes(r))).map(|r| r.id);
             c.games = found.chain(d.added.iter().copied()).filter(|id| !d.steam.removed.contains(id)).collect();
+        }
+    }
+
+    /// Asks for the games that a filter of a dynamic collection goes by, unless
+    /// they are here or were asked for lately.
+    fn ask_once(&mut self, ctx: &Ctx, choice: Choice) {
+        let who = match choice {
+            Played | Unplayed => ctx.state.steam_id,
+            Friend(id) => id,
+            _ => return,
+        };
+        let asked = &mut self.steam.filter.asked;
+        if choice.answered(ctx.state) {
+            asked.insert(who, None);
+        } else if ctx.state.online() && !asked.contains_key(&who) {
+            asked.insert(who, Some(Instant::now()));
+            self.ask_for(ctx, choice);
+        }
+    }
+
+    fn ask_for(&mut self, ctx: &Ctx, choice: Choice) {
+        match choice {
+            Friend(steam_id) => {
+                ctx.send(Command::LoadFriendApps { steam_id });
+                // What the friend lends to the player does not count.
+                if ctx.state.family.is_none() {
+                    self.load_family(ctx);
+                }
+            }
+            _ => ctx.send(Command::LoadPlayerGames { steam_id: ctx.state.steam_id, language: i18n::language().steam_name().into() }),
         }
     }
 
@@ -703,8 +764,8 @@ impl Library {
 
     fn set_choice(&mut self, ctx: &Ctx, choice: Choice, on: bool) {
         set(&mut self.steam.filter.choices, choice, on);
-        if let (Friend(steam_id), true) = (choice, on) {
-            ctx.send(Command::LoadPlayerGames { steam_id, language: i18n::language().steam_name().into() });
+        if on && matches!(choice, Friend(_)) {
+            self.ask_for(ctx, choice);
         }
     }
 
@@ -712,7 +773,7 @@ impl Library {
     fn choice_help(&self, choice: Choice, state: &client::State) -> String {
         let name = self.choice_name(choice, state);
         match choice {
-            Friend(id) if state.player_games.get(&id).is_some_and(|g| g.is_err()) => t!("Access to this user's library is denied. Check that it is shared with you, or try again later.").to_owned(),
+            Friend(id) if state.friend_apps.get(&id).is_some_and(|g| g.is_err()) => t!("Access to this user's library is denied. Check that it is shared with you, or try again later.").to_owned(),
             Friend(_) if !state.online() => t!("Include games in a friend's library. Friends' info may not be available in offline mode.").to_owned(),
             Friend(_) => t!("Include games from {name}", name = name),
             // Steam has one text for all that has a name of its own, tag or not.
@@ -741,7 +802,7 @@ impl Library {
         let mut off = None;
         for &choice in choices {
             let name = self.choice_name(choice, ctx.state);
-            let denied = matches!(choice, Friend(id) if ctx.state.player_games.get(&id).is_some_and(|g| g.is_err()));
+            let denied = matches!(choice, Friend(id) if ctx.state.friend_apps.get(&id).is_some_and(|g| g.is_err()));
             let faces = if let Friend(id) = choice { vec![art::avatar(ctx.state.persona(id).avatar_hash.as_deref())] } else { Vec::new() };
             let look = ChipLook { fill: if denied { hex(0x8f3636) } else { ON }, faces, cross, ..Default::default() };
             let (body, clicked) = row.add(ui, ("steam-chip", format!("{choice:?}")), &name, &look);
@@ -1085,7 +1146,7 @@ mod tests {
         let mut state = client::State { steam_id: 1, private_apps: Some([1].into()), ..Default::default() };
         let game = |id, minutes| model::PlayerGame { app_id: id, playtime_minutes: minutes, ..Default::default() };
         state.apply(&client::Event::PlayerGames { steam_id: 1, result: Ok(vec![game(620, 90), game(1, 0)]) });
-        state.apply(&client::Event::PlayerGames { steam_id: 7, result: Ok(vec![game(1, 5)]) });
+        state.apply(&client::Event::FriendApps { steam_id: 7, result: Ok(vec![1]) });
         let local = local::LocalState::default();
         let found = |text: &str, choices: &[Choice]| {
             let rules = Rules::all(text, choices);
@@ -1195,15 +1256,72 @@ mod tests {
         // The games of the friend are asked for once; until then all stays as it was.
         bench.state.link = client::Link::Online;
         assert_eq!((games(&mut bench), games(&mut bench)), (vec![2], vec![2]));
-        assert!(matches!(&bench.sent[..], [Command::LoadPlayerGames { steam_id, .. }] if *steam_id == friend));
-        let owned = |id| model::PlayerGame { app_id: id, ..Default::default() };
-        let answer = client::Event::PlayerGames { steam_id: friend, result: Ok(vec![owned(1), owned(3)]) };
-        bench.state.apply(&answer);
-        bench.library.steam.on_event(&answer);
+        assert!(matches!(&bench.sent[..], [Command::LoadFriendApps { steam_id }, Command::LoadFamily { .. }] if *steam_id == friend));
+        let hear = |bench: &mut super::super::bench::Bench, answer: client::Event| {
+            bench.state.apply(&answer);
+            bench.library.steam.on_event(&answer);
+        };
+        hear(&mut bench, client::Event::FriendApps { steam_id: friend, result: Ok(vec![1, 3]) });
         assert_eq!(games(&mut bench), [1]);
         // Installed meanwhile.
         bench.local.games.push(InstalledGame { app_id: 3, ..bench.local.games[0].clone() });
         assert_eq!(games(&mut bench), [1, 3]);
+
+        // Game 1 is the friend's copy, of game 3 the player has one too.
+        bench.state.phase = client::state::Phase::LoggedIn;
+        let shared = |app_id, owners: &[SteamId]| model::SharedApp { app_id, owners: owners.into(), ..Default::default() };
+        let family = |owners: &[SteamId], preferred: &[(AppId, SteamId)]| {
+            let family = model::Family { shared_available: true, shared: vec![shared(1, owners), shared(3, &[0, friend])], preferred: preferred.into(), ..Default::default() };
+            client::Event::Family { steam_id: 0, result: Ok(model::FamilyStatus { family: Some(family), ..Default::default() }) }
+        };
+        for (owners, preferred, wanted) in [(&[friend][..], &[][..], vec![3]), (&[8, friend], &[(1, 8)], vec![1, 3]), (&[8, friend], &[(1, friend)], vec![3])] {
+            hear(&mut bench, family(owners, preferred));
+            assert_eq!(games(&mut bench), wanted, "{owners:?} {preferred:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_request_changes_no_dynamic_collection() {
+        let friend = FIRST_ACCOUNT + 100;
+        let mut bench = library();
+        bench.state.link = client::Link::Online;
+        bench.library.collections = vec![dynamic(filter("", &[(1, false, &[4])]), &[], &[]), dynamic(filter("", &[(6, false, &[100])]), &[], &[])];
+        for c in &mut bench.library.collections {
+            c.games = [2].into();
+        }
+        bench.state.player_games.clear();
+        let hear = |bench: &mut super::super::bench::Bench, answer: client::Event| {
+            bench.state.apply(&answer);
+            bench.library.steam.on_event(&answer);
+            bench.sent.clear();
+            bench.with(|library, ctx| library.fill_dynamic(ctx));
+            [0, 1].map(|i| bench.library.collections[i].games.iter().copied().collect::<Vec<_>>())
+        };
+        let mine = |result| client::Event::PlayerGames { steam_id: 0, result };
+        let theirs = |result| client::Event::FriendApps { steam_id: friend, result };
+        let requests = |bench: &super::super::bench::Bench| bench.sent.iter().filter(|c| matches!(c, Command::LoadPlayerGames { .. } | Command::LoadFriendApps { .. })).count();
+
+        bench.library.steam.on_event(&client::Event::LoggedIn { steam_id: 0, account: String::new() });
+        assert_eq!(hear(&mut bench, mine(Err("timeout".into()))), [[2], [2]]);
+        assert_eq!(requests(&bench), 1, "the library has asked for the player's own games at the sign-in");
+        assert_eq!(hear(&mut bench, theirs(Err("timeout".into()))), [[2], [2]]);
+        assert_eq!(requests(&bench), 0, "not at once");
+        // An hour later both are asked for again, once.
+        let hour = Instant::now().checked_sub(AGAIN).unwrap();
+        bench.library.steam.filter.asked.values_mut().for_each(|t| *t = Some(hour));
+        for wanted in [2, 0] {
+            bench.sent.clear();
+            bench.with(|library, ctx| library.fill_dynamic(ctx));
+            assert_eq!(requests(&bench), wanted);
+        }
+
+        let played = model::PlayerGame { app_id: 1, playtime_minutes: 5, ..Default::default() };
+        assert_eq!(hear(&mut bench, mine(Ok(vec![played]))), [vec![2, 3, 4], vec![2]]);
+        assert_eq!(hear(&mut bench, theirs(Ok(vec![1, 4]))), [vec![2, 3, 4], vec![1, 4]]);
+        assert_eq!(hear(&mut bench, mine(Err("timeout".into()))), [vec![2, 3, 4], vec![1, 4]]);
+        assert_eq!(hear(&mut bench, theirs(Err("timeout".into()))), [vec![2, 3, 4], vec![1, 4]]);
+        assert!(hear(&mut bench, theirs(Err("private".into())))[1].is_empty(), "nobody may see it any more");
+        assert_eq!(requests(&bench), 0, "that is an answer");
     }
 
     #[test]

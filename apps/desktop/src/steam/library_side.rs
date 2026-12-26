@@ -753,7 +753,7 @@ impl Library {
 
     /// Games that only other members of the Steam Family own.
     fn borrowed(&self, ctx: &Ctx) -> Option<HashSet<AppId>> {
-        let family = ctx.state.family.as_ref()?.as_ref().ok()?.family.as_ref().filter(|f| f.shared_available)?;
+        let family = home::family(ctx.state)?;
         Some(family.shared.iter().filter(|a| !a.owners.is_empty() && !a.owners.contains(&ctx.state.steam_id)).map(|a| a.app_id).collect())
     }
 

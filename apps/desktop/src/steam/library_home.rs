@@ -698,7 +698,7 @@ impl Library {
         let mine: HashMap<AppId, &model::PlayerGame> =
             ctx.state.player_games.get(&ctx.state.steam_id).and_then(|r| r.as_ref().ok()).into_iter().flatten().map(|g| (g.app_id, g)).collect();
         let shared: HashMap<AppId, &[SteamId]> =
-            family(ctx).into_iter().flat_map(|f| &f.shared).filter(|a| !a.excluded).map(|a| (a.app_id, a.owners.as_slice())).collect();
+            family(ctx.state).into_iter().flat_map(|f| &f.shared).filter(|a| !a.excluded).map(|a| (a.app_id, a.owners.as_slice())).collect();
         let mut players: HashMap<AppId, Vec<(String, Color32)>> = HashMap::new();
         for p in ctx.state.friends.iter().filter(|f| *f.1 == model::Relationship::Friend).filter_map(|f| ctx.state.personas.get(f.0)) {
             if let Some(game) = p.game_app_id {
@@ -844,8 +844,8 @@ fn tracks(width: f32, cover: f32) -> (usize, f32) {
 }
 
 /// The player's family, if there is one that shares games.
-fn family<'a>(ctx: &Ctx<'a>) -> Option<&'a model::Family> {
-    ctx.state.family.as_ref()?.as_ref().ok()?.family.as_ref().filter(|f| f.shared_available)
+pub(super) fn family(state: &client::State) -> Option<&model::Family> {
+    state.family.as_ref()?.as_ref().ok()?.family.as_ref().filter(|f| f.shared_available)
 }
 
 /// The library of an account without any game.
@@ -1410,7 +1410,7 @@ impl Library {
     /// The name of what a shelf shows. `None`: it cannot be shown now.
     fn steam_shelf_title(&self, ctx: &Ctx, show: &Option<Show>) -> Option<String> {
         let Some(show) = show else { return Some(t!("Choose a shelf").into()) };
-        let shared = family(ctx).is_some();
+        let shared = family(ctx.state).is_some();
         Some(match show {
             Show::Favorites => t!("Favorites|steam").into(),
             Show::Collection(key) => self.collections.iter().find(|c| !self.hide_collections && collection_key(c) == *key)?.name.clone(),
