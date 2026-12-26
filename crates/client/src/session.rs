@@ -1862,11 +1862,7 @@ async fn online(
                     if storage_busy(storage, req.app_id) || crate::tools::changing(req.app_id) == Some(crate::tools::UNINSTALLING) {
                         sink(Event::DownloadFinished { app_id: req.app_id, result: Err("Wait for the file operation to finish before updating this game.".into()) });
                     } else {
-                        // A download being cancelled doesn't count: "Apply now" restarts it.
-                        let running = st.active.as_ref().is_some_and(|(a, p)| *a == req.app_id && !p.cancel.load(std::sync::atomic::Ordering::Relaxed));
-                        if !running && !st.queue.iter().any(|q| q.app_id == req.app_id) {
-                            st.queue.push_back(req);
-                        }
+                        st.add_download(req);
                         st.pump(sink, &dl_tx);
                         st.save_downloads();
                     }
@@ -2737,6 +2733,42 @@ impl Online {
         sink(Event::DownloadQueue(self.queue.iter().cloned().collect()));
     }
 
+    /// Put a game into the queue. If it waits there or downloads already,
+    /// another version, language or DLC that was chosen since counts from now
+    /// on, and what is fetched already stays.
+    fn add_download(&mut self, mut req: crate::download::InstallRequest) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let app_id = req.app_id;
+        let waits = self.queue.iter().position(|q| q.app_id == app_id);
+        let Some(before) = waits.map(|i| &self.queue[i]).or(self.active_req.as_ref().filter(|r| r.app_id == app_id)) else {
+            self.queue.push_back(req);
+            return;
+        };
+        if req.platform.is_empty() {
+            req.platform = before.platform.clone();
+        }
+        // There is nothing to choose for a tool.
+        let app = self.apps.get(&app_id).filter(|a| !crate::tools::is_tool(a) && !(req.covers(before) && before.covers(&req)));
+        let Some(app) = app else { return };
+        req.recheck = before.recheck || !req.covers(before);
+        // It goes on where it began.
+        (req.library, req.steam_root) = (before.library.clone(), before.steam_root.clone());
+        (req.fresh, req.fetched) = (before.fresh, before.fetched);
+        if let Some((_, p)) = self.active.as_ref().filter(|(id, p)| *id == app_id && (!p.cancel.load(Relaxed) || p.set_aside.load(Relaxed))) {
+            let owned = self.apps.keys().copied().collect();
+            *p.next.lock().unwrap() = Some(crate::download::depots_of(app, &owned, &req));
+            p.set_aside.store(true, Relaxed);
+            p.cancel.store(true, Relaxed);
+        }
+        match waits {
+            Some(i) => self.queue[i] = req,
+            None => {
+                self.active_req = None;
+                self.queue.push_front(req);
+            }
+        }
+    }
+
     /// Stop a download, or take it out of the queue with what it has fetched.
     fn cancel_download(&mut self, app_id: AppId, sink: &Sink) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -2801,7 +2833,8 @@ impl Online {
 
     /// The running download has stopped: what that means for the player.
     fn download_ended(&mut self, app_id: AppId, result: Result<String, String>) -> Event {
-        let made_room = self.active.take().is_some_and(|(_, p)| p.set_aside.load(std::sync::atomic::Ordering::Relaxed));
+        // With another choice for the same game it has to run once more.
+        let made_room = self.active.take().is_some_and(|(_, p)| p.set_aside.load(std::sync::atomic::Ordering::Relaxed) && p.next.lock().unwrap().is_none());
         self.active_req = None;
         self.auto_paused = false;
         if result.as_ref().is_err_and(|e| e == crate::download::SET_ASIDE) {
@@ -5700,6 +5733,62 @@ mod reorder_tests {
         assert!(st.held, "one that isn't there ends no pause");
         assert!(st.start_download(5, &sink), "nothing is in its way");
         assert!(!st.held);
+    }
+
+    /// The player chooses another version, or one more DLC, while the game
+    /// waits in the queue or downloads.
+    #[tokio::test]
+    async fn a_new_choice_takes_the_place_of_the_old_one() {
+        use crate::download::{InstallRequest, SET_ASIDE};
+        use std::sync::atomic::Ordering::Relaxed;
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let depot = |id, dlc_app| model::DepotInfo { id, dlc_app, manifests: vec![("public".into(), 1, 1)], ..Default::default() };
+        let ask = |branch: &str, add: &[u32], skip: &[u32]| InstallRequest { app_id: 9, library: "/no/such".into(), branch: branch.into(), add_dlc: add.into(), skip_dlc: skip.into(), ..Default::default() };
+        let mut st = session(&net::Connection::loopback().0, 76561198000000126, 76561198000000999);
+        st.apps.insert(9, model::OwnedApp { depots: vec![depot(10, None), depot(71, Some(71)), depot(72, Some(72))], ..app(9, "Nine") });
+        st.apps.extend([71, 72].map(|id| (id, app(id, "Pack"))));
+
+        // It waits behind another game, after it had begun.
+        st.add_download(InstallRequest { fetched: (6, 10), fresh: true, ..ask("beta", &[71], &[]) });
+        st.queue.push_front(InstallRequest { app_id: 5, ..Default::default() });
+        st.add_download(InstallRequest { library: "/elsewhere".into(), ..ask("beta", &[71, 72], &[]) });
+        let now = &st.queue[1];
+        assert_eq!((ids(&st.queue), &now.add_dlc[..]), (vec![5, 9], &[71, 72][..]));
+        assert_eq!((now.fetched, now.fresh, now.library.to_str(), now.recheck), ((6, 10), true, Some("/no/such"), false));
+        st.add_download(ask("public", &[71, 72], &[]));
+        assert_eq!((st.queue.len(), st.queue[1].branch.as_str(), st.queue[1].recheck), (2, "public", true), "files of the beta may be there");
+
+        // It downloads: the same again is nothing new.
+        let run = |st: &mut super::Online, req: InstallRequest| {
+            let progress = std::sync::Arc::new(depot::Progress::default());
+            (st.active, st.active_req, st.queue) = (Some((9, progress.clone())), Some(req), q(&[5]));
+            progress
+        };
+        let p = run(&mut st, ask("public", &[71], &[]));
+        st.add_download(ask("public", &[71], &[]));
+        assert!(!p.cancel.load(Relaxed) && ids(&st.queue) == [5]);
+        // One more DLC: it stops, keeps its files and goes on first.
+        st.add_download(ask("public", &[71, 72], &[]));
+        assert!(p.cancel.load(Relaxed) && p.set_aside.load(Relaxed) && st.active_req.is_none());
+        assert_eq!((ids(&st.queue), st.queue[0].recheck), (vec![9, 5], false));
+        assert_eq!(p.next.lock().unwrap().clone(), Some([10, 71, 72].into()));
+        // The first one is turned off before that has stopped.
+        st.add_download(ask("public", &[72], &[71]));
+        assert_eq!((ids(&st.queue), st.queue[0].recheck), (vec![9, 5], true));
+        assert_eq!(p.next.lock().unwrap().clone(), Some([10, 72].into()));
+        st.download_ended(9, Err(SET_ASIDE.into()));
+        assert_eq!(ids(&st.queue), [9, 5]);
+        // Also when the old choice got to its end before it could stop.
+        run(&mut st, ask("beta", &[], &[]));
+        st.add_download(ask("public", &[], &[]));
+        st.download_ended(9, Ok(String::new()));
+        assert_eq!(ids(&st.queue), [9, 5]);
+        // One that the player has cancelled is cleaned up, not kept.
+        let p = run(&mut st, ask("beta", &[], &[]));
+        st.cancel_download(9, &sink);
+        st.add_download(ask("beta", &[], &[]));
+        st.add_download(ask("public", &[], &[]));
+        assert!(!p.set_aside.load(Relaxed) && ids(&st.queue) == [5, 9]);
     }
 
     /// A library folder with the unfinished files of game 9.

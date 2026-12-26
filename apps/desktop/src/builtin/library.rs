@@ -41,7 +41,7 @@ struct GameSettings {
     /// Version branch ("" = installed/public).
     branch: String,
     beta_code: String,
-    /// 0 always, 1 on launch, 2 high priority.
+    /// 0 as the settings say, 1 on launch, 2 high priority, 3 always.
     auto_update: u8,
     /// 0 global, 1 allow, 2 never.
     background: u8,
@@ -58,6 +58,12 @@ struct GameSettings {
     cloud_off: bool,
     /// Per-game launch route override (default: Auto).
     launch_route: client::LaunchRoute,
+    /// The name that the lists sort the game by, "" = its own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sort_name: String,
+    /// Where the player has put the logo on the picture of its page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logo: Option<model::LogoPlace>,
 }
 
 impl Default for GameSettings {
@@ -77,12 +83,19 @@ impl Default for GameSettings {
             notes: String::new(),
             cloud_off: false,
             launch_route: client::LaunchRoute::Auto,
+            sort_name: String::new(),
+            logo: None,
         }
     }
 }
 
 fn yes() -> bool {
     true
+}
+
+/// What a game is sorted by: its name in `names` ([`Library::sort_names`]), or its own.
+pub(crate) fn sort_name<'a>(names: &HashMap<AppId, &'a str>, id: AppId, name: &'a str) -> &'a str {
+    names.get(&id).copied().unwrap_or(name)
 }
 
 enum Dialog {
@@ -243,6 +256,8 @@ struct CustomGame {
     /// can reuse Steam's existing Proton prefix in `steamapps/compatdata/`.
     #[serde(default)]
     steam_app_id: Option<u32>,
+    /// The folder it starts in, "" = the one of its program.
+    start_dir: String,
     /// Aurora's own id for it (see `custom_id`), for its Proton choice and
     /// custom art. It never changes; 0 until given.
     id: AppId,
@@ -286,6 +301,7 @@ struct Saved {
 }
 
 pub(crate) use news::Reader;
+pub(crate) use props::custom_art;
 pub(crate) use steam::WaitingUpdate;
 
 #[derive(Clone, Copy)]
@@ -972,6 +988,10 @@ impl Library {
             ("verify", Some(g)) => self.start_verify(ctx, &g),
             ("ask-verify", Some(_)) => self.dialog = Some(Dialog::Verify(id)),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
+            ("copy", _) => {
+                let family = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref());
+                self.preferred_copy = family.map(|f| (id, f.active_copy(id)));
+            }
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
             ("reviews", _) => {
@@ -1510,18 +1530,17 @@ impl Library {
         }
     }
 
-    /// Like Steam: queue games that need an update, unless auto-updates are
-    /// off (globally, or "only when I launch it" for the game).
+    /// Like Steam: queue games that need an update, unless they wait for their
+    /// next start. The choice for a game goes before the one in the settings.
     pub(crate) fn auto_update(&mut self, ctx: &mut Ctx) {
-        let on = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().auto_updates);
-        if !on || ctx.state.apps.is_none() {
+        if self.flags.is_none() || ctx.state.apps.is_none() {
             return;
         }
         // Only in the hours that were chosen for it. The downloads ask again when these begin.
         if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
-        let due: Vec<(AppId, std::path::PathBuf)> = ctx
+        let mut due: Vec<(AppId, std::path::PathBuf)> = ctx
             .local
             .games
             .iter()
@@ -1529,18 +1548,49 @@ impl Library {
             .filter(|g| self.updates_by_itself(ctx, g.app_id))
             .map(|g| (g.app_id, g.library.clone()))
             .collect();
+        due.sort_by_key(|(id, _)| self.update_rule(*id) != 2);
         for (id, lib) in due {
             self.auto_queued.insert(id);
             self.queue_install(ctx, id, Some(lib));
         }
     }
 
-    /// Not "only when I launch it", not in the downloads and not queued before.
+    /// When a game is updated: 0 by itself, 1 at its next start, 2 before the
+    /// others. With automatic updates off, the usual choice is the next start.
+    fn update_rule(&self, id: AppId) -> u8 {
+        match self.games.get(&id).map_or(0, |s| s.auto_update) {
+            0 => self.flags.as_ref().is_some_and(|f| !f.lock().unwrap().auto_updates).into(),
+            3 => 0,
+            rule => rule,
+        }
+    }
+
+    /// Whether other games may download while this one runs, where the player
+    /// has chosen that for it.
+    pub(crate) fn downloads_beside(&self, id: AppId) -> Option<bool> {
+        match self.games.get(&id)?.background {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Not at its next start, not in the downloads and not queued before.
     fn updates_by_itself(&self, ctx: &Ctx, id: AppId) -> bool {
-        self.games.get(&id).is_none_or(|s| s.auto_update != 1)
+        self.update_rule(id) != 1
             && !ctx.state.downloads.contains_key(&id)
             && !ctx.state.download_queue.contains(&id)
             && !self.auto_queued.contains(&id)
+    }
+
+    /// The games that are sorted by another name than their own.
+    pub(crate) fn sort_names(&self) -> HashMap<AppId, &str> {
+        self.games.iter().filter(|(_, s)| !s.sort_name.trim().is_empty()).map(|(id, s)| (*id, s.sort_name.trim())).collect()
+    }
+
+    fn sort_entries(&self, items: &mut [Entry]) {
+        let names = self.sort_names();
+        items.sort_by(|a, b| model::cmp_ignore_case(sort_name(&names, a.app_id, a.name), sort_name(&names, b.app_id, b.name)));
     }
 
     fn filtered<'a>(&self, ctx: &'a Ctx) -> Vec<Entry<'a>> {
@@ -1572,7 +1622,7 @@ impl Library {
                 && self.adv_match(e, &playtime)
         });
         match self.sort {
-            Sort::Name => items.sort_by(|a, b| model::cmp_ignore_case(a.name, b.name)),
+            Sort::Name => self.sort_entries(&mut items),
             Sort::Recent => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.last_played))),
             Sort::Playtime => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.playtime_minutes))),
             Sort::Size => items.sort_by_key(|e| std::cmp::Reverse(e.installed.map(|g| g.size_on_disk))),
@@ -2404,6 +2454,7 @@ impl Library {
                 exe: s.exe,
                 args: s.launch_options,
                 steam_app_id: (s.app_id != 0).then_some(s.app_id),
+                start_dir: s.start_dir,
                 id: 0,
             });
         }
@@ -2620,7 +2671,7 @@ impl Library {
             .filter(|e| game_ids.contains(&e.app_id))
             .collect();
         match self.sort {
-            Sort::Name => items.sort_by_key(|e| e.name.to_lowercase()),
+            Sort::Name => self.sort_entries(&mut items),
             Sort::Recent => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.last_played))),
             Sort::Playtime => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.playtime_minutes))),
             Sort::Size => items.sort_by_key(|e| std::cmp::Reverse(e.installed.map(|g| g.size_on_disk))),
@@ -2793,7 +2844,7 @@ impl Library {
         let Some(g) = self.custom.get(i) else { return false };
         // Windows programs run with Proton on Linux; shortcuts and
         // admin-only programs go through the shell on Windows.
-        match client::spawn_non_steam(&g.exe, &g.args, g.steam_app_id, client::app_proton(g.id).as_deref()) {
+        match client::spawn_non_steam(&g.exe, &g.args, &g.start_dir, g.steam_app_id, client::app_proton(g.id).as_deref()) {
             Ok(Some(mut child)) => {
                 std::thread::spawn(move || child.wait());
             }
@@ -2866,6 +2917,7 @@ impl Library {
     /// Take a non-Steam game off the list, with its Proton choice and art.
     fn remove_custom(&mut self, i: usize) {
         let g = self.custom.remove(i);
+        self.games.remove(&g.id);
         client::set_app_proton(g.id, None);
         props::reset_all_custom_art(g.id);
         if self.props.as_ref().is_some_and(|p| p.app == g.id) {
@@ -3564,12 +3616,20 @@ impl Library {
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
         let language = if s.language.is_empty() { i18n::language().steam_name().to_string() } else { s.language.clone() };
+        // Without a choice of its own a game stays on the version that is installed.
+        let branch = Some(s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| {
+            let installed = local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1;
+            let app = ctx.state.apps.as_ref()?.get(&id)?;
+            // One that needs a code can't be fetched, and one that Steam took away isn't there.
+            app.branches.iter().any(|b| b.name == installed && !b.password).then_some(installed)
+        });
         ctx.send(Command::Install(client::download::InstallRequest {
             app_id: id,
             library,
             steam_root,
-            branch: if s.branch.is_empty() { "public".into() } else { s.branch.clone() },
+            branch: branch.unwrap_or_else(|| "public".into()),
             language,
+            language_chosen: !s.language.is_empty(),
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
@@ -4162,6 +4222,12 @@ impl Library {
         {
             self.storage_dialog = Some(dlg);
         }
+    }
+
+    /// Whether a window of the library opened something in the main one since
+    /// the last call.
+    pub(crate) fn wants_main_window(&mut self) -> bool {
+        std::mem::take(&mut self.steam.to_main)
     }
 
     /// Questions the library may need answered whatever page is open (a
@@ -6895,12 +6961,7 @@ impl Library {
     }
 
     pub(crate) fn apply_game_changes(&mut self, ctx: &mut Ctx, id: AppId, library: std::path::PathBuf) {
-        let running = ctx.state.downloads.get(&id).is_some_and(|d| {
-            !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed) && !d.verifying()
-        });
-        if running {
-            ctx.send(Command::CancelDownload { app_id: id });
-        }
+        // The new choice takes the place of a download that runs or waits.
         self.queue_install(ctx, id, Some(library));
     }
 

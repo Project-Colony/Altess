@@ -46,6 +46,8 @@ struct Offer {
     icon: Option<String>,
     /// Steam's own id, when the official client has it as a shortcut.
     steam_app_id: Option<u32>,
+    /// The folder it starts in there.
+    start_dir: String,
     ticked: bool,
 }
 
@@ -303,7 +305,7 @@ impl Library {
                 exe: s.exe.into(),
                 args: s.launch_options,
             };
-            Offer { steam_app_id, ..Offer::new(program) }
+            Offer { steam_app_id, start_dir: s.start_dir, ..Offer::new(program) }
         });
         let mut list: Vec<Offer> = shortcuts.collect();
         for program in local::programs::all(i18n::language().code()) {
@@ -320,9 +322,9 @@ impl Library {
         let first = self.custom.len();
         let account = Some((ctx.state.steam_id & 0xFFFF_FFFF) as u32).filter(|a| *a != 0);
         let root = Some(&ctx.local.steam_root).filter(|r| !r.as_os_str().is_empty());
-        for Offer { program, steam_app_id, .. } in programs.list.into_iter().filter(|o| o.ticked) {
+        for Offer { program, steam_app_id, start_dir, .. } in programs.list.into_iter().filter(|o| o.ticked) {
             let steam_app_id = steam_app_id.or_else(|| local::shortcuts::app_id_for_exe(root?, account, &program.exe));
-            self.custom.push(CustomGame { name: program.name, exe: program.exe.display().to_string(), args: program.args, steam_app_id, id: 0 });
+            self.custom.push(CustomGame { name: program.name, exe: program.exe.display().to_string(), args: program.args, steam_app_id, start_dir, id: 0 });
         }
         self.give_custom_ids();
         let added = &self.custom[first..];
@@ -674,7 +676,7 @@ fn save_row(ui: &mut Ui, on: bool, title: &str, glyph: g::Glyph, time: Option<&s
 
 impl Offer {
     fn new(program: Program) -> Self {
-        Self { icon: program.icon.as_deref().map(crate::local_art::uri), program, steam_app_id: None, ticked: false }
+        Self { icon: program.icon.as_deref().map(crate::local_art::uri), program, steam_app_id: None, start_dir: String::new(), ticked: false }
     }
 }
 

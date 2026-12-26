@@ -84,6 +84,12 @@ impl Downloads {
         Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
     }
 
+    /// Whether downloads go on while this game runs.
+    fn goes_on_beside(&self, game: model::AppId, ctx: &mut Ctx) -> bool {
+        let own = ctx.with_ext("library", |lib: &mut super::library::Library, _| lib.downloads_beside(game));
+        own.flatten().unwrap_or(self.settings.while_playing)
+    }
+
     /// Record the current speeds once a second while anything runs; the
     /// graph starts over when downloads stop.
     fn sample(&mut self, ctx: &Ctx) {
@@ -133,7 +139,7 @@ impl Extension for Downloads {
                 self.regions = Some(list.clone());
                 self.probing = false;
             }
-            client::Event::GameStarted { .. } if !self.settings.while_playing => {
+            client::Event::GameStarted { app_id } if !self.goes_on_beside(*app_id, ctx) => {
                 for (id, d) in &ctx.state.downloads {
                     if matches!(d.phase, model::DownloadPhase::Downloading | model::DownloadPhase::Checking) && !d.paused {
                         ctx.send(client::Command::PauseDownload { app_id: *id });

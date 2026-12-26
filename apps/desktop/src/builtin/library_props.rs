@@ -14,7 +14,7 @@ use ui::{Theme, icons, widgets as w};
 #[path = "../steam/properties.rs"]
 mod steam;
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PropTab {
     #[default]
     General,
@@ -64,6 +64,8 @@ pub struct Props {
     /// A non-Steam game's name while it's typed (it can be empty for a moment).
     pub name_edit: Option<String>,
     pub(super) storage_dialog: Option<super::super::storage_ui::StorageDialog>,
+    /// What the window of the Steam interface remembers.
+    pub(super) steam: steam::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -74,13 +76,13 @@ pub enum WsSort {
     Size,
 }
 
+/// The pictures of a game that the player can replace: the portrait cover, the
+/// background and the logo of its page, the wide cover, and the icon (of a
+/// non-Steam game only).
+pub(super) const ART_KINDS: [&str; 5] = ["capsule", "hero", "logo", "header", "icon"];
+
 fn custom_art_kind_id(kind: &str) -> Option<u8> {
-    match kind {
-        "capsule" => Some(0),
-        "hero" => Some(1),
-        "logo" => Some(2),
-        _ => None,
-    }
+    ART_KINDS.iter().position(|k| *k == kind).map(|i| i as u8)
 }
 
 const CUSTOM_ART_REVALIDATE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -106,7 +108,7 @@ fn probe_custom_art(app: AppId, kind: &str) -> Option<String> {
         .map(|p| crate::local_art::uri(&p))
 }
 
-/// Custom art the user picked for a game (capsule, hero, logo).
+/// Custom art the user picked for a game (one of [`ART_KINDS`]).
 /// Cached in memory per `(AppId, kind)` with a short revalidation TTL and
 /// invalidated immediately on Change/Reset to eliminate per-frame `stat()` calls
 /// while still picking up edits made from another Aurora instance.
@@ -389,16 +391,22 @@ impl Library {
         self.games.entry(app).or_default()
     }
 
+    /// Usage comes from a look-only check, once per window.
+    fn look_at_cloud(&mut self, ctx: &Ctx, app: AppId, installed: Option<&InstalledGame>) {
+        if let Some(g) = installed
+            && !ctx.state.cloud.contains_key(&app)
+            && !ctx.state.cloud_syncing.contains(&app)
+            && self.cloud_checked.insert(app)
+        {
+            ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
+        }
+    }
+
     /// Steam Cloud, as in Steam's Properties: toggle, usage, sync now.
     #[allow(clippy::too_many_arguments)]
     fn tab_cloud(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, name: &str, installed: Option<&InstalledGame>, owned: Option<&OwnedApp>) {
         let Some(cfg) = owned.and_then(|o| o.cloud.clone()) else { return };
-        // Usage comes from a look-only check, once per window.
-        if let Some(g) = installed {
-            if !ctx.state.cloud.contains_key(&app) && !ctx.state.cloud_syncing.contains(&app) && self.cloud_checked.insert(app) {
-                ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
-            }
-        }
+        self.look_at_cloud(ctx, app, installed);
         let report = ctx.state.cloud.get(&app).cloned();
         let syncing = ctx.state.cloud_syncing.contains(&app);
         let mut changed = false;
@@ -443,16 +451,7 @@ impl Library {
                 local::open_folder(&backups);
             }
             if let Some(r) = &report {
-                let text = if !r.conflicts.is_empty() {
-                    t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
-                } else if let Some(waits) = super::cloud::waits_for(r) {
-                    waits.into()
-                } else if r.uploaded + r.downloaded > 0 {
-                    t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
-                } else {
-                    t!("{n} files in the cloud · checked {when}", n = r.cloud_files, when = ui::ago(r.finished))
-                };
-                ui.label(w::text(text, 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() { t.text_faint } else { t.away }));
+                ui.label(w::text(cloud_words(r), 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() { t.text_faint } else { t.away }));
             }
         });
         if let (Some(r), Some(g)) = (&report, installed) {
@@ -636,11 +635,7 @@ impl Library {
             let running = ctx.state.downloads.get(&app).is_some_and(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed) && !d.verifying());
             let hint = if running { t!("Restarts the running download with your DLC choice") } else { t!("Downloads ticked DLC and removes unticked DLC") };
             if w::button(ui, t, Some(icons::DOWNLOAD), t!("Apply now"), w::Kind::Primary, w::Size::Sm).on_hover_text(hint).clicked() {
-                // A running download has its file list fixed: start it again.
-                if running {
-                    ctx.send(Command::CancelDownload { app_id: app });
-                }
-                self.queue_install(ctx, app, Some(g.library.clone()));
+                self.apply_game_changes(ctx, app, g.library.clone());
             }
         }
     }
@@ -740,39 +735,10 @@ impl Library {
 
     #[cfg(not(windows))]
     fn tab_compatibility(&mut self, ui: &mut Ui, t: &Theme, app: AppId, installed: Option<&InstalledGame>, owned: Option<&OwnedApp>) {
-        let builds = client::proton_builds();
-        let native = owned.zip(installed).and_then(|(o, g)| client::native_build(o, &g.install_dir));
-        let current = client::app_proton(app).filter(|saved| !is_default_choice(saved, native));
-        let default = match client::default_proton(app) {
-            Some(d) => t!("Default ({tool})", tool = d),
-            None => t!("Default").to_string(),
-        };
-        let mut choices: Vec<(Option<String>, String)> = Vec::new();
-        match native {
-            Some((by_default, windows)) => {
-                choices.push(((!by_default).then(|| client::NATIVE.to_string()), t!("Native (Linux)").to_string()));
-                if windows {
-                    choices.push((by_default.then(|| client::DEFAULT_PROTON.to_string()), default));
-                    for (name, display) in &builds {
-                        choices.push((Some(name.clone()), display.clone()));
-                    }
-                }
-            }
-            None => {
-                choices.push((None, default));
-                for (name, display) in &builds {
-                    choices.push((Some(name.clone()), display.clone()));
-                }
-            }
-        }
-        let mut selected = choices.iter().position(|(choice, _)| match (current.as_deref(), choice.as_deref()) {
-            (None, None) => true,
-            (Some(saved), Some(name)) => saved.eq_ignore_ascii_case(name),
-            _ => false,
-        });
+        let Tools { choices, mut selected, native } = Tools::of(app, installed, owned);
         let heading = if native.is_some() { t!("Run with:") } else { t!("Run with this Proton:") };
         section(ui, t, t!("Launch preference"), heading, |ui| {
-            if selected.is_none() && current.is_some() {
+            if selected.is_none() {
                 ui.add(egui::Label::new(w::text(t!("The saved compatibility choice is unavailable for this installation."), 12.5, t.text_dim)).wrap());
                 ui.add_space(4.0);
             }
@@ -781,7 +747,7 @@ impl Library {
                     client::set_app_proton(app, choice.clone());
                 }
             }
-            if builds.is_empty() && !matches!(native, Some((_, false))) {
+            if client::proton_builds().is_empty() && native != Some(false) {
                 ui.add_space(4.0);
                 ui.label(w::text(t!("No installed Proton versions found."), 12.5, t.text_dim));
             }
@@ -838,7 +804,11 @@ impl Library {
         section(ui, t, t!("Automatic updates"), t!("When this game should be updated."), |ui| {
             let opts = [(0u8, t!("Always keep this game updated")), (1, t!("Only update when I launch it")), (2, t!("High priority: update before other games"))];
             for (v, l) in opts {
-                w::radio_value(ui, t, &mut s.auto_update, v, l);
+                // The Steam interface can choose 3: this one, also when the settings say otherwise.
+                let mut now = if s.auto_update == 3 { 0 } else { s.auto_update };
+                if w::radio_value(ui, t, &mut now, v, l).changed() {
+                    s.auto_update = v;
+                }
             }
         });
         section(ui, t, t!("Background downloads"), t!("Whether updates for this game may download while you play something else."), |ui| {
@@ -1082,6 +1052,25 @@ impl Library {
         });
     }
 
+    /// Titles and previews from Steam (one request for all items).
+    fn workshop_details(&mut self, items: &[local::manage::WorkshopItem]) -> Vec<RemoteItem> {
+        let Some(props) = &mut self.props else { return Vec::new() };
+        let slot = props.workshop.get_or_insert_with(|| {
+            let slot = Arc::new(Mutex::new(None));
+            if let (Some(rt), Some(ectx)) = (&self.rt, &self.egui) {
+                let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+                let (out, ectx) = (slot.clone(), ectx.clone());
+                rt.spawn(async move {
+                    let r = store::StoreClient::default().workshop_details(&ids).await.unwrap_or_default();
+                    *out.lock().unwrap() = Some(r);
+                    ectx.request_repaint();
+                });
+            }
+            slot
+        });
+        slot.lock().unwrap().clone().unwrap_or_default()
+    }
+
     fn tab_workshop(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, installed: Option<&InstalledGame>) {
         let Some(g) = installed else {
             ui.label(w::text(t!("This game isn't installed."), 14.0, t.text_dim));
@@ -1109,24 +1098,7 @@ impl Library {
             ui.label(w::text(t!("You're not subscribed to any Workshop items for this game."), 13.5, t.text_faint));
             return;
         }
-        // Titles and previews from Steam (one request for all items).
-        let need_fetch = self.props.as_ref().is_some_and(|p| p.workshop.is_none());
-        if need_fetch {
-            let slot = Arc::new(Mutex::new(None));
-            if let (Some(rt), Some(ectx)) = (&self.rt, &self.egui) {
-                let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
-                let (out, ectx) = (slot.clone(), ectx.clone());
-                rt.spawn(async move {
-                    let r = store::StoreClient::default().workshop_details(&ids).await.unwrap_or_default();
-                    *out.lock().unwrap() = Some(r);
-                    ectx.request_repaint();
-                });
-            }
-            if let Some(p) = &mut self.props {
-                p.workshop = Some(slot);
-            }
-        }
-        let remote = self.props.as_ref().and_then(|p| p.workshop.as_ref()).and_then(|s| s.lock().unwrap().clone()).unwrap_or_default();
+        let remote = self.workshop_details(&items);
         let Some(props) = self.props.as_mut() else { return };
         let title_of = |id: u64| remote.iter().find(|r| r.id == id).map(|r| r.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("#{id}"));
 
@@ -1351,6 +1323,67 @@ impl Library {
             });
             ui.add_space(8.0);
         }
+        let s = self.settings_mut(app);
+        section(ui, t, t!("Custom Sort Name"), t!("This name will not be displayed, but will be used instead of the displayed name when sorting games in your library. Use this to control the sort order of this game relative to other games."), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.sort_name).desired_width(260.0).margin(vec2(10.0, 8.0))).with_edit_menu();
+        });
+    }
+}
+
+/// How the saves of a game stand in the cloud.
+fn cloud_words(r: &model::CloudReport) -> String {
+    if !r.conflicts.is_empty() {
+        t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
+    } else if let Some(waits) = super::cloud::waits_for(r) {
+        waits.into()
+    } else if r.uploaded + r.downloaded > 0 {
+        t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
+    } else {
+        t!("{n} files in the cloud · checked {when}", n = r.cloud_files, when = ui::ago(r.finished))
+    }
+}
+
+/// What a game can run with.
+#[cfg(not(windows))]
+struct Tools {
+    /// Each choice as `client::set_app_proton` takes it, and its name.
+    choices: Vec<(Option<String>, String)>,
+    /// The one that is chosen. `None`: it is not there any more.
+    selected: Option<usize>,
+    /// The game has a Linux build here, and whether it has another one too.
+    native: Option<bool>,
+}
+
+#[cfg(not(windows))]
+impl Tools {
+    fn of(app: AppId, installed: Option<&InstalledGame>, owned: Option<&OwnedApp>) -> Self {
+        let builds = client::proton_builds();
+        let native = owned.zip(installed).and_then(|(o, g)| client::native_build(o, &g.install_dir));
+        let current = client::app_proton(app).filter(|saved| !is_default_choice(saved, native));
+        let default = match client::default_proton(app) {
+            Some(d) => t!("Default ({tool})", tool = d),
+            None => t!("Default").to_string(),
+        };
+        let mut choices: Vec<(Option<String>, String)> = Vec::new();
+        match native {
+            Some((by_default, windows)) => {
+                choices.push(((!by_default).then(|| client::NATIVE.to_string()), t!("Native (Linux)").to_string()));
+                if windows {
+                    choices.push((by_default.then(|| client::DEFAULT_PROTON.to_string()), default));
+                    choices.extend(builds.iter().map(|(name, display)| (Some(name.clone()), display.clone())));
+                }
+            }
+            None => {
+                choices.push((None, default));
+                choices.extend(builds.iter().map(|(name, display)| (Some(name.clone()), display.clone())));
+            }
+        }
+        let selected = choices.iter().position(|(choice, _)| match (current.as_deref(), choice.as_deref()) {
+            (None, None) => true,
+            (Some(saved), Some(name)) => saved.eq_ignore_ascii_case(name),
+            _ => false,
+        });
+        Self { choices, selected, native: native.map(|n| n.1) }
     }
 }
 
@@ -1399,7 +1432,7 @@ fn ensure_real_custom_art_dir(app: AppId) -> Result<std::path::PathBuf, String> 
 
 /// Forget all the art picked for a game.
 pub(super) fn reset_all_custom_art(app: AppId) {
-    for kind in ["capsule", "hero", "logo"] {
+    for kind in ART_KINDS {
         reset_custom_art(app, kind);
         invalidate_custom_art(app, kind);
     }
@@ -1419,7 +1452,7 @@ pub(super) fn change_custom_art(egui: &egui::Context, app: AppId, kind: &str, sr
 }
 
 fn reset_custom_art(app: AppId, kind: &str) {
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if custom_art_kind_id(kind).is_none() {
         return;
     }
     let _guard = CUSTOM_ART_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1444,7 +1477,7 @@ fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if custom_art_kind_id(kind).is_none() {
         return Err("invalid custom art kind".into());
     }
     let ext = src
