@@ -13,6 +13,7 @@ use crate::steam::glyphs;
 use crate::steam::settings_window::{self as window, Entry};
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Response, Role, Stroke, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2};
 use local::manage::WorkshopItem;
+use std::collections::{HashMap, HashSet};
 use ui::steam_style::{self as s, List, Look, hex};
 
 /// Size of the window at first, and the smallest one.
@@ -33,6 +34,9 @@ const ITEM_ROW: f32 = 80.0;
 pub(in crate::builtin::library) struct State {
     /// The window has shown this game.
     seen: bool,
+    /// When the pages were first drawn. It is in the id of all that is on them,
+    /// so no field, scroll bar or Ctrl+Z goes on from the game before.
+    since: Option<u64>,
     /// The keyboard was in a text field in the last frame. Escape leaves that first.
     typing: bool,
     folders: Folders,
@@ -41,6 +45,8 @@ pub(in crate::builtin::library) struct State {
     private_dlc: Option<bool>,
     /// The files were checked from this window.
     checked: bool,
+    /// The files that leave the cloud when the question is answered, and what they are called in it.
+    delete_saves: Option<(Vec<String>, String)>,
 }
 
 /// What the table of DLC is sorted by.
@@ -281,6 +287,11 @@ fn versions<'a>(owned: Option<&'a OwnedApp>, chosen: &str) -> Vec<&'a model::Bra
     owned.map(|o| o.branches.iter().filter(|b| !b.password || b.name == chosen).collect()).unwrap_or_default()
 }
 
+/// Whether a part of the game is installed, or on its way.
+fn on_the_disk(ctx: &Ctx, game: &Game) -> bool {
+    game.installed.is_some() || matches!(super::super::setup_state(ctx, game.id, false), super::super::Setup::Downloading(_))
+}
+
 /// The DLC of a game that the account owns.
 fn dlc_of<'a>(ctx: &Ctx<'a>, game: AppId) -> impl Iterator<Item = &'a OwnedApp> {
     ctx.state.apps.iter().flat_map(|apps| apps.values()).filter(move |a| a.is_dlc() && a.parent == Some(game))
@@ -398,7 +409,7 @@ impl Library {
         #[cfg(not(windows))]
         pages.push((PropTab::Compatibility, t!("Compatibility")));
         pages.push((PropTab::Updates, t!("Updates")));
-        if game.installed.is_some() || matches!(super::super::setup_state(ctx, game.id, false), super::super::Setup::Downloading(_)) {
+        if on_the_disk(ctx, game) {
             pages.push((PropTab::Files, t!("Installed Files")));
         }
         if !versions(game.owned.as_ref(), "").is_empty() {
@@ -421,7 +432,9 @@ impl Library {
     fn steam_property_pages(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, game: &Game) -> bool {
         let pages = self.steam_page_names(ctx, game);
         let Some(props) = &mut self.props else { return true };
-        let asking = props.storage_dialog.is_some() || props.ws_confirm || self.cloud_delete.is_some();
+        let since = *props.steam.since.get_or_insert_with(|| ui.input(|i| i.time).to_bits());
+        let ui = &mut ui.new_child(UiBuilder::new().id_salt(since).max_rect(ui.max_rect()));
+        let asking = props.storage_dialog.is_some() || props.ws_confirm || props.steam.delete_saves.is_some();
         let leave = !asking && !props.steam.typing && !egui::Popup::is_any_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         // A page that was asked for may not be there: a game without DLC, for example.
@@ -528,10 +541,15 @@ impl Library {
 
     /// The languages that the game has files for.
     fn steam_language(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game, now: &GameSettings) {
-        let mut codes: Vec<&str> = game.owned.iter().flat_map(|o| &o.depots).map(|d| d.language.as_str()).filter(|l| !l.is_empty()).collect();
+        let Some(owned) = &game.owned else { return };
+        let mut codes: Vec<&str> = owned.depots.iter().map(|d| d.language.as_str()).filter(|l| !l.is_empty()).collect();
+        // The files of English are often those that all languages share.
+        if owned.languages.iter().any(|l| l == "english") && owned.depots.iter().any(|d| d.language.is_empty()) {
+            codes.push("english");
+        }
         codes.sort_unstable();
         codes.dedup();
-        if codes.is_empty() {
+        if codes.len() < 2 {
             return;
         }
         let names = super::super::steam::languages();
@@ -692,14 +710,14 @@ impl Library {
                 }
             });
         }
-        if let Some((names, what)) = delete {
-            self.cloud_delete = Some((app, names, what));
+        if let Some(props) = &mut self.props && delete.is_some() {
+            props.steam.delete_saves = delete;
         }
     }
 
     /// Asks before anything leaves the cloud: other PCs lose it too.
     fn steam_delete_saves(&mut self, ui: &Ui, ctx: &mut Ctx, game: &Game) {
-        let Some((_, names, what)) = self.cloud_delete.clone().filter(|d| d.0 == game.id) else { return };
+        let Some((names, what)) = self.props.as_ref().and_then(|p| p.steam.delete_saves.clone()) else { return };
         let modal = w::modal(ui.ctx(), Id::unique("steam-delete-saves")).show(ui.ctx(), |ui| {
             ui.set_width(s::dialog_width(ui.ctx(), 520.0));
             s::dialog_title(ui, &t!("Delete {what} from Steam Cloud?", what = what), true);
@@ -711,7 +729,9 @@ impl Library {
             (None, _) if !modal.should_close() => return,
             _ => {}
         }
-        self.cloud_delete = None;
+        if let Some(props) = &mut self.props {
+            props.steam.delete_saves = None;
+        }
     }
 
     // ---------- updates ----------
@@ -728,16 +748,18 @@ impl Library {
             Rule { value: 3, lead: String::new(), title: by_itself, about: t!("With the updates of the other games") },
             Rule { value: 2, lead: String::new(), title: t!("Immediately download updates"), about: t!("Prioritize this game before other downloads") },
         ];
-        s::card(ui, |ui| {
-            s::text(ui, t!("Automatic Updates"), 14.0, 18.0, s::TEXT);
-            ui.add_space(6.0);
-            let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 50.0));
-            if let Some(rule) = rules(ui, rect, now.auto_update, &list) {
-                self.settings_mut(game.id).auto_update = rule;
-                self.auto_update(ctx);
-            }
-        });
-        ui.add_space(22.0);
+        if on_the_disk(ctx, game) {
+            s::card(ui, |ui| {
+                s::text(ui, t!("Automatic Updates"), 14.0, 18.0, s::TEXT);
+                ui.add_space(6.0);
+                let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 50.0));
+                if let Some(rule) = rules(ui, rect, now.auto_update, &list) {
+                    self.settings_mut(game.id).auto_update = rule;
+                    self.auto_update(ctx);
+                }
+            });
+            ui.add_space(22.0);
+        }
 
         let also = ctx.with_ext("downloads", |d: &mut crate::builtin::downloads::Downloads, _| d.tv_settings().while_playing).unwrap_or_default();
         let usual = if also { t!("Allow background downloads while I'm playing") } else { t!("Pause background downloads while I'm playing") };
@@ -819,11 +841,13 @@ impl Library {
         ui.painter().rect_filled(line, SQUARE, sunken());
         let [backup, backup_button, elsewhere, check, check_button] = file_words(game.owned.as_ref().map_or("game", |o| &o.kind));
         let busy = installed.is_none() || self.steam_held(ctx, game.id) || ctx.state.downloads.get(&game.id).is_some_and(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed));
+        // A backup or a move that goes on is followed and called off in its dialog.
+        let (moving, backing_up) = (ctx.state.moving.get(&game.id), ctx.state.backing_up.get(&game.id));
         let mut dialog = None;
-        if file_card(ui, backup, Some("4593-5CB7-DC3C-64F0"), backup_button, !busy) {
+        if file_card(ui, backup, Some("4593-5CB7-DC3C-64F0"), backup_button, !busy || backing_up.is_some()) {
             dialog = installed.map(|g| StorageDialog::Backup(BackupDialog::new(g.clone(), game.name.clone())));
         }
-        if file_card(ui, elsewhere, None, t!("Move install folder"), !busy) {
+        if file_card(ui, elsewhere, None, t!("Move install folder"), !busy || moving.is_some()) {
             dialog = installed.map(|g| StorageDialog::Move(MoveDialog::new(g.clone(), game.name.clone(), ctx)));
         }
         let checking = ctx.state.downloads.get(&game.id).filter(|d| d.verifying());
@@ -836,7 +860,11 @@ impl Library {
             ctx.send(Command::VerifyGame { game: g.clone(), steam_root: ctx.local.steam_root.clone() });
             return;
         }
-        let state = if let Some(d) = checking {
+        let state = if moving.is_some() {
+            t!("Moving content for “{name}”…", name = game.name)
+        } else if let Some(b) = backing_up {
+            t!("Backing up game files… {pct}%", pct = (100.0 * b.fraction()) as u32)
+        } else if let Some(d) = checking {
             t!("Verifying integrity of files… {percent} %", percent = (100.0 * d.fraction()) as u32)
         } else if let Some(r) = self.reports.get(&game.id).filter(|r| props.steam.checked && !r.cancelled && r.files > 0) {
             match r.missing.len() + r.corrupt.len() {
@@ -1003,19 +1031,24 @@ impl Library {
 
     fn steam_dlc_list(&self, ctx: &Ctx, game: &Game) -> Vec<Dlc> {
         let now = self.steam_choices(game.id);
-        let here: Vec<_> = game.installed.as_ref().map(local::manage::installed_depots).unwrap_or_default();
-        let depots = |id: AppId| game.owned.iter().flat_map(|o| &o.depots).filter(move |d| d.dlc_app == Some(id));
+        let here: HashSet<AppId> = game.installed.iter().flat_map(local::manage::installed_depots).filter_map(|d| d.dlc_app).collect();
+        // The size of each DLC with files. Some games have hundreds.
+        let mut sizes: HashMap<AppId, u64> = HashMap::new();
+        for depot in game.owned.iter().flat_map(|o| &o.depots) {
+            if let Some(id) = depot.dlc_app {
+                *sizes.entry(id).or_default() += depot.manifest("public").map_or(0, |m| m.1);
+            }
+        }
         dlc_of(ctx, game.id).map(|d| {
-            let (id, content) = (d.app_id, depots(d.app_id).next().is_some());
+            let (id, content) = (d.app_id, sizes.contains_key(&d.app_id));
             // What is on the disk counts, until another choice is made. Before
             // an install all DLC is taken that was not turned off.
             let on = if game.installed.is_some() && content {
-                here.iter().any(|x| x.dlc_app == Some(id)) && !now.disabled_dlc.contains(&id) || now.enabled_dlc.contains(&id)
+                here.contains(&id) && !now.disabled_dlc.contains(&id) || now.enabled_dlc.contains(&id)
             } else {
                 !now.disabled_dlc.contains(&id)
             };
-            let size = depots(id).filter_map(|x| x.manifest("public").map(|m| m.1)).sum();
-            Dlc { id, name: d.name.clone(), pictured: d.store_assets, on, content, added: d.acquired_at.unwrap_or(0), size }
+            Dlc { id, name: d.name.clone(), pictured: d.store_assets, on, content, added: d.acquired_at.unwrap_or(0), size: sizes.get(&id).copied().unwrap_or(0) }
         }).collect()
     }
 
@@ -1104,21 +1137,29 @@ impl Library {
         let app = game.id;
         let mut go = None;
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if s::card_button(ui, &t!("Visit the {game} Workshop", game = game.name)).clicked() {
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            // A `card_button` has a frame, which does not go to the next line.
+            let button = |ui: &mut Ui, label: &str| s::button_sized(ui, label, Look::Card, 34.0, 13.0, 0.0);
+            let room = ui.available_width() - 28.0;
+            let (mut name, mut label) = (game.name.clone(), t!("Visit the {game} Workshop", game = game.name));
+            while ui.painter().layout_no_wrap(label.clone(), w::font(13.0), LABEL).size().x > room && name.pop().is_some() {
+                label = t!("Visit the {game} Workshop", game = format!("{}…", name.trim_end()));
+            }
+            if button(ui, &label).clicked() {
                 go = Some(("workshop", app.to_string()));
             }
             let help = t!("Downloads every item you subscribe to that's missing or out of date. This also happens before the game starts.");
-            if game.installed.is_some() && s::card_button(ui, t!("Download subscribed items")).on_hover_text(help).clicked() {
+            if game.installed.is_some() && button(ui, t!("Download subscribed items")).on_hover_text(help).clicked() {
                 ctx.send(Command::SyncWorkshop { app_id: app });
             }
-            if !items.is_empty() && s::card_button(ui, if props.ws_selecting { t!("Done") } else { t!("Select") }).clicked() {
+            if !items.is_empty() && button(ui, if props.ws_selecting { t!("Done") } else { t!("Select") }).clicked() {
                 props.ws_selecting = !props.ws_selecting;
                 props.ws_selected.clear();
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         let p = ui.painter().clone();
         let label = |x: f32, text: &str| s::line(&p, pos2(x, row.center().y), Align::Min, text, w::font(14.0), s::TEXT_DIM).right() + 12.0;
@@ -1529,6 +1570,8 @@ mod tests {
     const APP: AppId = 7;
     const PACK: AppId = 71;
     const EXTRA: AppId = 72;
+    /// Another game with the same pages.
+    const OTHER: AppId = 8;
 
     /// The window of a game, as it paints in a viewport of its own.
     struct Bench {
@@ -1544,6 +1587,16 @@ mod tests {
         shapes: Vec<egui::epaint::ClippedShape>,
         /// Escape has closed it.
         left: bool,
+        /// A library folder with files, which goes with the bench.
+        folder: Option<std::path::PathBuf>,
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            if let Some(folder) = &self.folder {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        }
     }
 
     impl Bench {
@@ -1586,7 +1639,7 @@ mod tests {
             }
             let library = Library { props: Some(Props { app: APP, tab, ..Default::default() }), flags: Some(flags), ..Default::default() };
             let local = local::LocalState { games: vec![installed], ..Default::default() };
-            let mut bench = Self { egui, theme, state, local, library, size: Vec2::from(SIZE), time: 0.0, sent: Vec::new(), went: Vec::new(), shapes: Vec::new(), left: false };
+            let mut bench = Self { egui, theme, state, local, library, size: Vec2::from(SIZE), time: 0.0, sent: Vec::new(), went: Vec::new(), shapes: Vec::new(), left: false, folder: None };
             bench.settle();
             bench.sent.clear();
             bench
@@ -1609,7 +1662,7 @@ mod tests {
             let custom = self.library.custom_index(app);
             let game = Game {
                 id: app,
-                name: "Game".into(),
+                name: self.state.app_name(app).unwrap_or("Game").into(),
                 installed: self.local.games.iter().find(|g| g.app_id == app).cloned(),
                 owned: self.state.apps.as_ref().and_then(|a| a.get(&app)).cloned(),
                 custom,
@@ -1637,10 +1690,49 @@ mod tests {
             self.frame(vec![Event::Text(text.into())]);
         }
 
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            self.frame(vec![event(true)]);
+            self.frame(vec![event(false)]);
+        }
+
         fn escape(&mut self) {
-            let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
-            self.frame(vec![key(true)]);
-            self.frame(vec![key(false)]);
+            self.key(egui::Key::Escape, Default::default());
+        }
+
+        /// The properties of a game are asked for, as from its menu.
+        fn open(&mut self, app: AppId, tab: PropTab) {
+            self.library.props = Some(Props { app, tab, ..Default::default() });
+            self.settle();
+        }
+
+        fn game(&mut self) -> &mut OwnedApp {
+            self.state.apps.as_mut().unwrap().get_mut(&APP).unwrap()
+        }
+
+        /// [`OTHER`] beside the game.
+        fn with_another(mut self) -> Self {
+            let (game, installed) = (self.game().clone(), self.local.games[0].clone());
+            self.state.apps.as_mut().unwrap().insert(OTHER, OwnedApp { app_id: OTHER, name: "Other".into(), ..game });
+            self.local.games.push(InstalledGame { app_id: OTHER, name: "Other".into(), ..installed });
+            self
+        }
+
+        /// The game in a library folder where `file` of `steamapps` says `text`.
+        fn with_file(mut self, name: &str, file: &str, text: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("sir-props-{name}-{}", std::process::id()));
+            let path = folder.join("steamapps").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            self.local.games[0].library = folder.clone();
+            self.folder = Some(folder);
+            self.settle();
+            self
+        }
+
+        /// The field with the launch options.
+        fn args(&self) -> Pos2 {
+            self.text("Advanced users may choose to enter modifications to their launch options.").center_bottom() + vec2(0.0, 30.0)
         }
 
         fn has(&self, text: &str) -> bool {
@@ -1691,10 +1783,35 @@ mod tests {
         assert_eq!(versions.cards()[0].0, 78.0);
     }
 
+    /// The page about the workshop, for a game with an item and a very long name.
+    fn long_workshop() -> Bench {
+        let mut bench = Bench::new(PropTab::Workshop);
+        let name = "A Game with a Name That Is Very Long: The Definitive Collection of All Its Parts, Extended and Remastered Edition";
+        (bench.game().name, bench.game().categories) = (name.into(), vec![30]);
+        let item = r#""AppWorkshop" { "WorkshopItemsInstalled" { "1001" { "size" "5" "timeupdated" "99" } } }"#;
+        bench.with_file("workshop", "workshop/appworkshop_7.acf", item)
+    }
+
+    #[test]
+    fn the_buttons_of_the_workshop_stay_on_the_page() {
+        let mut bench = long_workshop();
+        let select = bench.text("Select");
+        assert!(select.right() + 14.0 <= 816.0, "{select:?}");
+        bench.click(select.center());
+        assert!(bench.has("Select all") && bench.has("Unsubscribe selected (0)"));
+        // A short name leaves all in one row.
+        bench.game().name = "Game".into();
+        bench.settle();
+        assert!((bench.text("Visit the Game Workshop").center().y - bench.text("Done").center().y).abs() < 3.0);
+    }
+
     #[test]
     fn no_text_leaves_its_page_or_lies_over_another() {
         for tab in TABS.iter().map(|t| t.0) {
-            let bench = Bench::new(tab);
+            let bench = match tab {
+                PropTab::Workshop => long_workshop(),
+                _ => Bench::new(tab),
+            };
             // Titles of columns and names are cut by their row, the rest has to fit.
             let texts: Vec<(String, Rect)> = window::texts(&bench.shapes).into_iter().filter(|t| t.1.left() > 196.0 && !t.0.trim().is_empty()).collect();
             for (i, (text, rect)) in texts.iter().enumerate() {
@@ -1722,6 +1839,122 @@ mod tests {
         bench.state.playing = Some(APP);
         bench.click(beta);
         assert_eq!((bench.now().branch.as_str(), bench.sent.len()), ("public", 0));
+    }
+
+    #[test]
+    fn a_game_stays_on_the_beta_that_steam_installed() {
+        let manifest = |beta: &str| format!(r#""AppState" {{ "appid" "7" "buildid" "5" "UserConfig" {{ "BetaKey" "{beta}" }} }}"#);
+        let tick = |beta: &str| {
+            let mut bench = Bench::new(PropTab::Dlc).with_file(beta, "appmanifest_7.acf", &manifest(beta));
+            bench.click(pos2(bench.text("INSTALL").center().x + 6.0, bench.text("Pack").center().y));
+            assert!(bench.now().branch.is_empty(), "nothing was chosen here");
+            match &bench.sent[..] {
+                [Command::Install(r)] => r.branch.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(tick("beta"), "beta");
+        // Nobody can fetch a version that needs a code, or is gone.
+        assert_eq!([tick("secret"), tick("gone")], ["public", "public"]);
+    }
+
+    /// The session puts the new choice in the place of the old one.
+    #[test]
+    fn a_choice_does_not_cancel_the_download_of_its_game() {
+        let mut bench = Bench::new(PropTab::Dlc);
+        let running = model::DownloadStatus { app_id: APP, phase: model::DownloadPhase::Downloading, downloaded: 49, download_total: 50, ..Default::default() };
+        bench.state.downloads.insert(APP, running);
+        bench.settle();
+        bench.click(pos2(bench.text("INSTALL").center().x + 6.0, bench.text("Pack").center().y));
+        assert!(matches!(&bench.sent[..], [Command::Install(r)] if r.add_dlc == [PACK]), "{:?}", bench.sent);
+    }
+
+    #[test]
+    fn nothing_goes_on_from_the_game_before() {
+        let mut bench = Bench::new(PropTab::General).with_another();
+        // The history of a field takes a text that has not changed for a moment.
+        let wait = |bench: &mut Bench| (0..15).for_each(|_| bench.frame(vec![]));
+        let undo = |bench: &mut Bench| bench.key(egui::Key::Z, egui::Modifiers::COMMAND);
+        bench.type_in(bench.args(), "-novid");
+        wait(&mut bench);
+        undo(&mut bench);
+        assert_eq!(bench.now().args, "", "Ctrl+Z works in one window");
+        bench.type_in(bench.args(), "-secret");
+        wait(&mut bench);
+        bench.open(OTHER, PropTab::General);
+        bench.click(bench.args());
+        undo(&mut bench);
+        assert_eq!((bench.library.steam_choices(OTHER).args.as_str(), bench.now().args.as_str()), ("", "-secret"));
+
+        // A question about the saves of one game.
+        bench.library.props.as_mut().unwrap().steam.delete_saves = Some((vec!["one.sav".into()], "one.sav".into()));
+        bench.settle();
+        assert!(bench.has("Delete one.sav from Steam Cloud?"));
+        bench.open(APP, PropTab::General);
+        assert!(!bench.has("Delete one.sav from Steam Cloud?"));
+        bench.escape();
+        assert!(bench.left);
+
+        // How far the page was scrolled.
+        bench.open(APP, PropTab::Customization);
+        let top = bench.text("Artwork").top();
+        let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -300.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad, modifiers: Default::default() };
+        bench.frame(vec![Event::PointerMoved(pos2(500.0, 300.0))]);
+        bench.frame(vec![wheel]);
+        bench.settle();
+        assert!(bench.text("Artwork").top() < top - 100.0);
+        bench.open(OTHER, PropTab::Customization);
+        assert_eq!(bench.text("Artwork").top(), top);
+    }
+
+    #[test]
+    fn a_move_or_a_backup_can_be_followed_and_called_off() {
+        let progress = client::state::TransferProgress { done_bytes: 1, total_bytes: 4, to: None };
+        let mut bench = Bench::new(PropTab::Files);
+        bench.state.moving.insert(APP, client::state::TransferProgress { to: Some("/srv/games".into()), ..progress.clone() });
+        bench.settle();
+        assert!(bench.has("Moving content for “Game”…"));
+        bench.click(bench.text("Backup game files").center());
+        assert!(!bench.has("Cancel"), "one after the other");
+        bench.click(bench.text("Move install folder").center());
+        bench.click(bench.text("Cancel").center());
+        assert!(matches!(bench.sent[..], [Command::CancelMove { app_id: APP }]), "{:?}", bench.sent);
+
+        let mut bench = Bench::new(PropTab::Files);
+        bench.state.backing_up.insert(APP, progress);
+        bench.settle();
+        assert!(bench.has("Backing up game files… 25%"));
+        bench.click(bench.text("Backup game files").center());
+        assert!(bench.has("Cancel"));
+        // Another dialog knew where to, so this one does not guess how it went.
+        bench.state.backing_up.clear();
+        bench.settle();
+        assert!(!bench.has("Failed") && !bench.has("Cancel") && bench.sent.is_empty());
+    }
+
+    #[test]
+    fn english_is_there_when_all_languages_share_its_files() {
+        let mut bench = Bench::new(PropTab::General);
+        let french = model::DepotInfo { language: "french".into(), manifests: vec![("public".into(), 1, 5)], ..Default::default() };
+        bench.game().depots.push(french);
+        bench.settle();
+        assert!(!bench.has("Language"), "one language is no choice");
+        bench.game().languages = vec!["english".into(), "french".into()];
+        bench.settle();
+        bench.click(bench.text("Same as Aurora").center());
+        assert!(bench.has("French"));
+        bench.click(bench.text("English").center());
+        assert!(matches!(&bench.sent[..], [Command::Install(r)] if r.language == "english" && r.language_chosen), "{:?}", bench.sent);
+    }
+
+    #[test]
+    fn a_game_that_is_not_here_has_no_rule_for_updates() {
+        let mut bench = Bench::new(PropTab::Updates);
+        assert!(bench.has("Automatic Updates") && bench.has("Background Downloads"));
+        bench.local.games.clear();
+        bench.settle();
+        assert!(!bench.has("Automatic Updates") && bench.has("Background Downloads"));
+        assert_eq!(bench.cards()[0].0, 78.0);
     }
 
     #[test]
@@ -1780,7 +2013,7 @@ mod tests {
         bench.click(pos2(842.0 - 26.0 - 12.0 - 9.0, bench.text("two.sav").center().y));
         assert!(bench.has("Delete two.sav from Steam Cloud?") && bench.sent.is_empty());
         bench.escape();
-        assert!(!bench.left && bench.library.cloud_delete.is_none(), "Escape is the answer to the question");
+        assert!(!bench.left && !bench.has("Delete two.sav from Steam Cloud?"), "Escape is the answer to the question");
         bench.click(pos2(842.0 - 26.0 - 12.0 - 9.0, bench.text("one.sav").center().y));
         bench.click(bench.text("Delete").center());
         assert!(matches!(&bench.sent[..], [Command::CloudDelete { app_id: APP, names, .. }] if names == &["%Saves%one.sav"]));
@@ -1789,8 +2022,7 @@ mod tests {
     #[test]
     fn escape_leaves_the_field_first() {
         let mut bench = Bench::new(PropTab::General);
-        let field = bench.text("Advanced users may choose to enter modifications to their launch options.").center_bottom() + vec2(0.0, 30.0);
-        bench.type_in(field, "-novid");
+        bench.type_in(bench.args(), "-novid");
         assert_eq!(bench.now().args, "-novid");
         bench.escape();
         assert!(!bench.left);
