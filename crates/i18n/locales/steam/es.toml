@@ -825,6 +825,14 @@
 "Activating…" = "Activando…"
 "Continue in the tray" = "Continuar en segundo plano"
 "Minimize and continue" = "Minimizar y continuar"
+"Aurora {v} - <1>View patch notes</1>" = "Actualización de Aurora {v} (<1>ver notas del parche</1>)"
+"Your Aurora is already up to date ({v}) - <1>View patch notes</1>" = "Tu cliente de Aurora ya está actualizado, versión {v} (<1>ver notas del parche</1>)"
+"An Aurora update is available. Would you like to download it?" = "Hay una actualización disponible de Aurora. ¿Quieres descargarla?"
+"An Aurora update has been downloaded. Would you like to restart Aurora now to apply the update?" = "Se ha descargado una actualización de Aurora. ¿Quieres reiniciar Aurora ahora para aplicarla?"
+"Apply and restart Aurora" = "Reiniciar Aurora y aplicar"
+"Downloading the Aurora update" = "Descargando la actualización de Aurora"
+"Something went wrong with the Aurora update" = "Ocurrió un error con la actualización de Aurora"
+"Aurora Games List" = "Lista de juegos de Aurora"
 
 # --- Store, community, profile, inventory ---
 

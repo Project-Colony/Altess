@@ -825,6 +825,14 @@
 "Activating…" = "Активация…"
 "Continue in the tray" = "Продолжить в фоне"
 "Minimize and continue" = "Свернуть и продолжить"
+"Aurora {v} - <1>View patch notes</1>" = "Обновление Aurora {v}: <1>просмотреть список изменений</1>"
+"Your Aurora is already up to date ({v}) - <1>View patch notes</1>" = "Ваш клиент Aurora {v} не нуждается в обновлении. <1>Просмотреть список изменений</1>"
+"An Aurora update is available. Would you like to download it?" = "Доступно обновление Aurora. Скачать?"
+"An Aurora update has been downloaded. Would you like to restart Aurora now to apply the update?" = "Скачивание обновления Aurora завершено. Перезапустить Aurora сейчас, чтобы установить обновление?"
+"Apply and restart Aurora" = "Установить и перезапустить Aurora"
+"Downloading the Aurora update" = "Скачивается обновление Aurora"
+"Something went wrong with the Aurora update" = "При обновлении Aurora произошла ошибка"
+"Aurora Games List" = "Список игр в Aurora"
 
 # --- Store, community, profile, inventory ---
 

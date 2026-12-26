@@ -51,20 +51,24 @@ struct List {
     held: bool,
 }
 
-/// The three parts of the window, inside its black border.
+/// The parts of the window, inside its black border.
 struct Places {
     header: Rect,
     page: Rect,
+    /// The notice of an update, most of the time without any height.
+    banner: Rect,
     footer: Rect,
 }
 
-/// `web`: with the address bar. `edge` is the width of the border.
-fn places(window: Rect, web: bool, edge: f32) -> Places {
+/// `web`: with the address bar. `edge` is the width of the border, `banner` the
+/// height of the notice of an update.
+fn places(window: Rect, web: bool, edge: f32, banner: f32) -> Places {
     let inside = Rect::from_min_max(window.min + vec2(edge, 0.0), window.max - Vec2::splat(edge));
     // The first line of a page that is not a web page belongs to the page.
     let (_, below) = inside.split_top_bottom_at_y(window.top() + if web { 92.0 } else { 78.0 });
-    let (page, footer) = below.split_top_bottom_at_y(inside.bottom() - 50.0);
-    Places { header: inside.with_max_y(page.top()), page, footer }
+    let (above, footer) = below.split_top_bottom_at_y(inside.bottom() - 50.0);
+    let (page, banner) = above.split_top_bottom_at_y(above.bottom() - banner);
+    Places { header: inside.with_max_y(page.top()), page, banner, footer }
 }
 
 /// The whole main window, in place of `shell::show_with_theme`.
@@ -91,18 +95,23 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     let maximized = crate::chrome::fills_screen(ui.ctx());
     let focused = ui.input(|i| i.viewport().focused != Some(false));
     let framed = !maximized && !crate::chrome::system_frame(ui.ctx());
-    let at = places(ui.max_rect(), address.is_some(), if framed { 1.0 } else { 0.0 });
+    let edge = if framed { 1.0 } else { 0.0 };
+    let update = crate::updater::steam_banner(ui, ui.max_rect().width() - 2.0 * edge, false);
+    let at = places(ui.max_rect(), address.is_some(), edge, update.as_ref().map_or(0.0, |u| u.shown));
     ui.painter().rect_filled(ui.max_rect(), SQUARE, Color32::BLACK);
     bars(ui.painter(), &at, t.chrome, maximized, focused, address.is_some());
 
     crate::chrome::drag_area(ui, at.header.with_max_y(66.0), true);
-    let start = titles(app, ui, &at, actions);
+    let start = titles(app, ui, at.header, actions);
     account_area(app, ui, &t, &at, start, actions);
     tabs(app, ui, &at, actions);
     if let Some(url) = &address {
         address_bar(&mut app.steam.shell, ui, &at, url);
     }
     footer(app, ui, &at, actions);
+    if let Some(update) = &update {
+        crate::updater::show_steam_banner(app, ui, at.banner, update);
+    }
     if framed {
         grip(ui.painter(), ui.max_rect().right_bottom());
     }
@@ -158,26 +167,34 @@ fn step(back: &mut Vec<(String, Option<String>)>, forward: &mut Vec<(String, Opt
 
 /// The fill of the two bars and the light on their edges.
 fn bars(p: &Painter, at: &Places, fill: Color32, maximized: bool, focused: bool, web: bool) {
-    let light = |alpha: f32| w::mix(fill, s::MENU, alpha);
-    let line = |rect: Rect, alpha: f32| {
-        p.rect_filled(rect, SQUARE, light(alpha));
-    };
     let (head, foot) = (at.header, at.footer);
-    p.rect_filled(head, SQUARE, fill);
+    header(p, head, fill, maximized, focused);
     p.rect_filled(foot, SQUARE, fill);
     if web {
-        line(head.with_min_y(head.bottom() - 1.0), 0.25);
+        edge(p, head.with_min_y(head.bottom() - 1.0).shrink2(vec2(if maximized { 0.0 } else { 1.0 }, 0.0)), fill, 0.25);
     }
     if !maximized {
-        for (bar, left, right) in [(head, 0.75, 0.25), (foot, 0.65, 0.45)] {
-            line(bar.with_max_x(bar.left() + 1.0), left);
-            line(bar.with_min_x(bar.right() - 1.0), right);
-        }
-        line(foot.with_min_y(foot.bottom() - 1.0), 0.45);
+        edge(p, foot.with_max_x(foot.left() + 1.0), fill, 0.65);
+        edge(p, foot.with_min_x(foot.right() - 1.0), fill, 0.45);
+        edge(p, foot.with_min_y(foot.bottom() - 1.0), fill, 0.45);
     }
-    line(foot.with_max_y(foot.top() + 1.0), 0.65);
+    edge(p, foot.with_max_y(foot.top() + 1.0), fill, 0.65);
+}
+
+/// A line of light at the edge of a bar.
+fn edge(p: &Painter, rect: Rect, fill: Color32, alpha: f32) {
+    p.rect_filled(rect, SQUARE, w::mix(fill, s::MENU, alpha));
+}
+
+/// The fill and the light of the bar at the top of the window.
+pub(super) fn header(p: &Painter, head: Rect, fill: Color32, maximized: bool, focused: bool) {
+    p.rect_filled(head, SQUARE, fill);
+    if !maximized {
+        edge(p, head.with_max_x(head.left() + 1.0), fill, 0.75);
+        edge(p, head.with_min_x(head.right() - 1.0), fill, 0.25);
+    }
     // The top of the window glows in the middle while it has the focus.
-    let rest = light(if maximized { 0.25 } else { 0.65 });
+    let rest = w::mix(fill, s::MENU, if maximized { 0.25 } else { 0.65 });
     let top = head.with_max_y(head.top() + 1.0);
     p.rect_filled(top, SQUARE, rest);
     if focused {
@@ -189,7 +206,7 @@ fn bars(p: &Painter, at: &Places, fill: Color32, maximized: bool, focused: bool,
 }
 
 /// Something to click on at `rect`, with its name for screen readers.
-pub(super) fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
+pub(crate) fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(("steam", id)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     resp
@@ -200,7 +217,7 @@ pub(super) fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
     ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), seconds)
 }
 
-pub(super) fn hand(resp: Response) -> Response {
+pub(crate) fn hand(resp: Response) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -215,9 +232,9 @@ pub(super) fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std:
 
 // ---------- title row ----------
 
-/// The five menus. Returns where they end.
-fn titles(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) -> f32 {
-    let row = Rect::from_min_max(at.header.min + vec2(9.0, 2.0), pos2(at.header.right() - 99.0, at.header.top() + 34.0));
+/// The five menus in the bar `head`. Returns where they end.
+pub(super) fn titles(app: &mut SteamApp, ui: &mut Ui, head: Rect, actions: &mut Vec<Action>) -> f32 {
+    let row = Rect::from_min_max(head.min + vec2(9.0, 2.0), pos2(head.right() - 99.0, head.top() + 34.0));
     let mut ui = ui.new_child(UiBuilder::new().id_salt("steam-titles").max_rect(row).layout(egui::Layout::left_to_right(Align::Min)));
     let ui = &mut ui;
     ui.set_clip_rect(row.intersect(ui.clip_rect()));
@@ -742,7 +759,7 @@ mod tests {
     const ME: SteamId = 76561197960265729;
 
     fn at_1268(web: bool) -> Places {
-        places(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), web, 1.0)
+        places(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), web, 1.0, 0.0)
     }
 
     fn context() -> egui::Context {
@@ -862,8 +879,10 @@ mod tests {
         assert_eq!(library.footer, Rect::from_min_max(pos2(1.0, 1333.0), pos2(1267.0, 1383.0)));
         assert_eq!(at_1268(true).page.top(), 92.0);
         // Without a border, as a maximized window.
-        let whole = places(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)), false, 0.0);
+        let whole = places(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)), false, 0.0, 68.0);
         assert_eq!((whole.page.left(), whole.page.right(), whole.footer.bottom()), (0.0, 1920.0, 1080.0));
+        // The notice of an update takes its room from the page.
+        assert_eq!((whole.page.bottom(), whole.banner), (962.0, Rect::from_min_max(pos2(0.0, 962.0), pos2(1920.0, 1030.0))));
 
         let fill = hex(0x171d25);
         let out = frame(&context(), vec![], |ui| bars(ui.painter(), &at_1268(true), fill, false, false, true));
