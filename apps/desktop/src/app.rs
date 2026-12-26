@@ -434,6 +434,7 @@ impl SteamApp {
             close_to_tray: prefs.close_to_tray,
             system_title_bar: prefs.system_title_bar,
             ask_account: prefs.ask_account,
+            bigpicture_start: prefs.bigpicture_start,
             auto_updates: prefs.auto_updates,
             cloud: prefs.cloud,
             toast_messages: prefs.toast_messages,
@@ -486,6 +487,11 @@ impl SteamApp {
         let mut bigpicture = crate::bigpicture::BigPicture::new(&cc.egui_ctx);
         let desktop_flag = crate::links::desktop_requested(std::env::args().skip(1));
         let auto_deck_bp = bigpicture.system.is_steam_deck() && !prefs.bigpicture_start_explicit && !desktop_flag;
+        if auto_deck_bp {
+            // The switch in the settings shows what happens.
+            prefs.bigpicture_start = true;
+            flags.lock().unwrap().bigpicture_start = true;
+        }
         if (prefs.bigpicture_start || auto_deck_bp) && !bigpicture.active && !desktop_flag {
             bigpicture.enter(&cc.egui_ctx);
         }
@@ -1635,6 +1641,10 @@ impl eframe::App for SteamApp {
             self.prefs.system_title_bar = f.system_title_bar;
             crate::chrome::set_system_frame(&ctx, f.system_title_bar);
             self.prefs.ask_account = f.ask_account;
+            if self.prefs.bigpicture_start != f.bigpicture_start {
+                self.prefs.bigpicture_start = f.bigpicture_start;
+                self.prefs.bigpicture_start_explicit = true;
+            }
             if self.prefs.auto_updates != f.auto_updates {
                 self.client.send(Command::SetAutoDownloads(f.auto_updates));
             }

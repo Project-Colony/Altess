@@ -86,6 +86,8 @@ pub struct AppFlags {
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
     pub ask_account: bool,
+    /// Big Picture opens by itself after the sign-in.
+    pub bigpicture_start: bool,
     /// Master switch: keep games updated automatically (like Steam's).
     pub auto_updates: bool,
     /// Steam Cloud for every game that supports it.
