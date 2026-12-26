@@ -436,6 +436,7 @@ impl SteamApp {
             close_to_tray: prefs.close_to_tray,
             system_title_bar: prefs.system_title_bar,
             ask_account: prefs.ask_account,
+            bigpicture_start: prefs.bigpicture_start,
             auto_updates: prefs.auto_updates,
             cloud: prefs.cloud,
             toast_messages: prefs.toast_messages,
@@ -454,6 +455,7 @@ impl SteamApp {
             show_whats_new: prefs.show_whats_new,
             steam_profile_ui: prefs.steam_profile_ui,
         }));
+        cc.egui_ctx.add_plugin(crate::steam::settings_window::Wheel::new(flags.clone()));
         client::set_proton_override(prefs.proton_override.clone());
         client::set_app_protons(prefs.proton_per_app.clone());
         client::set_anti_cheat_acknowledged(prefs.anti_cheat_acknowledged.clone());
@@ -488,6 +490,11 @@ impl SteamApp {
         let mut bigpicture = crate::bigpicture::BigPicture::new(&cc.egui_ctx);
         let desktop_flag = crate::links::desktop_requested(std::env::args().skip(1));
         let auto_deck_bp = bigpicture.system.is_steam_deck() && !prefs.bigpicture_start_explicit && !desktop_flag;
+        if auto_deck_bp {
+            // The switch in the settings shows what happens.
+            prefs.bigpicture_start = true;
+            flags.lock().unwrap().bigpicture_start = true;
+        }
         if (prefs.bigpicture_start || auto_deck_bp) && !bigpicture.active && !desktop_flag {
             bigpicture.enter(&cc.egui_ctx);
         }
@@ -846,7 +853,20 @@ impl SteamApp {
         }
     }
 
+    /// What the Steam interface opens in a window of its own instead of a page.
+    fn own_window(&mut self, page: &str, arg: Option<&str>) -> bool {
+        if page != "settings" || !ui::steam(&self.prefs.theme) {
+            return false;
+        }
+        let arg = if self.steam.settings.show(arg) { Some("account") } else { arg };
+        self.registry.navigate(page, arg);
+        true
+    }
+
     pub fn navigate(&mut self, page: String, arg: Option<String>) {
+        if self.own_window(&page, arg.as_deref()) {
+            return;
+        }
         if page != self.prefs.page || arg != self.current_arg {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.forward.clear();
@@ -884,6 +904,9 @@ impl SteamApp {
         for a in actions {
             match a {
                 Action::Navigate { page, arg } => {
+                    if !self.bigpicture.active && self.own_window(&page, arg.as_deref()) {
+                        continue;
+                    }
                     if self.prefs.small_mode && !self.bigpicture.active {
                         self.prefs.small_mode = false;
                     }
@@ -1546,6 +1569,26 @@ fn instant_wheel(raw_input: &mut egui::RawInput, line_points: f32) {
     }
 }
 
+/// The scroll settings, and scrolling with the middle button, for the input of one window.
+pub(crate) fn scroll_input(ctx: &egui::Context, raw_input: &mut egui::RawInput, autoscroll: Option<&mut crate::autoscroll::AutoScroll>, speed: f32, smooth: bool) {
+    if (speed - 1.0).abs() >= f32::EPSILON {
+        for event in &mut raw_input.events {
+            if let egui::Event::MouseWheel { delta, modifiers, .. } = event
+                && !modifiers.command
+            {
+                *delta *= speed;
+            }
+        }
+    }
+    // After the speed setting: autoscroll's speed follows the pointer.
+    if let Some(autoscroll) = autoscroll {
+        autoscroll.feed(raw_input);
+    }
+    if !smooth {
+        instant_wheel(raw_input, ctx.options(|o| o.input_options.line_scroll_speed));
+    }
+}
+
 impl eframe::App for SteamApp {
     /// Runs before every frame, and also while the window gets no frames
     /// (minimized or behind a fullscreen game on Wayland). This drives the
@@ -1562,6 +1605,13 @@ impl eframe::App for SteamApp {
             self.show_window(ctx, frame, None);
         }
         self.settle_in_tray(ctx, frame);
+        if std::mem::take(&mut self.steam.settings.to_main) {
+            let hidden = self.hidden;
+            self.show_window(ctx, frame, None);
+            if !hidden && !crate::chrome::to_front(ctx, self.tray.wayland(), egui::ViewportId::ROOT, i18n::BRAND) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
         if frame.is_window_attached() || self.tray.available() || self.tray_start.is_some() {
             self.tray_restore_retry_at = None;
         } else {
@@ -1599,29 +1649,16 @@ impl eframe::App for SteamApp {
 
     /// Scroll faster than egui's default (Settings → Accessibility → Scroll
     /// speed). Ctrl/Cmd + wheel zooms, so those events stay as they are.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.bigpicture.feed_input(raw_input);
-        let speed = self.prefs.scroll_speed;
-        let scale_scroll = (speed - 1.0).abs() >= f32::EPSILON;
-        for event in &mut raw_input.events {
-            if matches!(event, egui::Event::Touch { .. }) {
-                self.bigpicture.system.mark_touchscreen();
-            } else if scale_scroll
-                && let egui::Event::MouseWheel { delta, modifiers, .. } = event
-                && !modifiers.command
-            {
-                *delta *= speed;
-            }
+        if raw_input.events.iter().any(|event| matches!(event, egui::Event::Touch { .. })) {
+            self.bigpicture.system.mark_touchscreen();
         }
-        // After the speed setting: autoscroll's speed follows the pointer.
         if self.bigpicture.active {
             self.autoscroll.stop();
-        } else {
-            self.autoscroll.feed(raw_input);
         }
-        if !self.prefs.smooth_scroll {
-            instant_wheel(raw_input, _ctx.options(|o| o.input_options.line_scroll_speed));
-        }
+        let autoscroll = (!self.bigpicture.active).then_some(&mut self.autoscroll);
+        scroll_input(ctx, raw_input, autoscroll, self.prefs.scroll_speed, self.prefs.smooth_scroll);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -1667,6 +1704,10 @@ impl eframe::App for SteamApp {
             self.prefs.system_title_bar = f.system_title_bar;
             crate::chrome::set_system_frame(&ctx, f.system_title_bar);
             self.prefs.ask_account = f.ask_account;
+            if self.prefs.bigpicture_start != f.bigpicture_start {
+                self.prefs.bigpicture_start = f.bigpicture_start;
+                self.prefs.bigpicture_start_explicit = true;
+            }
             if self.prefs.auto_updates != f.auto_updates {
                 self.client.send(Command::SetAutoDownloads(f.auto_updates));
             }
@@ -1719,6 +1760,10 @@ impl eframe::App for SteamApp {
             self.confirm_exit = true;
         }
         self.exit_dialog(&ctx);
+        // The sign-out was in the settings, which close: the sign-in takes their place.
+        if !signed_in_now && self.steam.settings.signed_out() {
+            self.show_window(&ctx, frame, None);
+        }
         let visible = !self.hidden && frame.is_window_attached();
         if !visible {
             // Keep the friends window, overlay and notifications alive while hidden.

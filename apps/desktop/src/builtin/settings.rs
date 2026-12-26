@@ -25,6 +25,8 @@ enum Section {
     Folders,
     Cloud,
     Overlay,
+    /// In the Steam interface only; the others have it under Library.
+    Compatibility,
     Controller,
     Accessibility,
     Plugins,
@@ -86,6 +88,8 @@ pub struct AppFlags {
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
     pub ask_account: bool,
+    /// Big Picture opens by itself after the sign-in.
+    pub bigpicture_start: bool,
     /// Master switch: keep games updated automatically (like Steam's).
     pub auto_updates: bool,
     /// Steam Cloud for every game that supports it.
@@ -133,7 +137,6 @@ pub struct Settings {
     handler: Option<bool>,
     restore: Option<super::storage_ui::StorageDialog>,
     /// What the Steam view of the pages remembers.
-    #[allow(dead_code)] // until the view uses it
     steam: steam::State,
 }
 
@@ -166,6 +169,11 @@ impl Extension for Settings {
     fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
         use super::settings_account::AccountView;
         match arg {
+            Some("account") => {
+                self.section = Section::Account;
+                self.acct.open(AccountView::Home);
+            }
+            Some("cloud") => self.section = Section::Cloud,
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
@@ -238,7 +246,7 @@ impl Extension for Settings {
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),
-                    Section::Library => library(ui, &t, ctx, &self.flags),
+                    Section::Library | Section::Compatibility => library(ui, &t, ctx, &self.flags),
                     Section::Downloads => downloads(ui, &t, ctx, &self.flags),
                     Section::Cloud => cloud(ui, &t, &self.flags),
                     Section::Accessibility => accessibility(ui, &t, ctx, &self.flags),

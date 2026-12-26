@@ -419,6 +419,11 @@ pub fn available_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// Size in bytes of the volume containing `path`, like [`available_space`].
+pub fn total_space(path: &Path) -> Option<u64> {
+    fs4::total_space(path.ancestors().find(|p| p.exists())?).ok()
+}
+
 fn next_temp_tag() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);

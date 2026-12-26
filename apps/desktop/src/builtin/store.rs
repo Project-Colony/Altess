@@ -26,6 +26,8 @@ mod suggest;
 mod micro;
 #[path = "store_points.rs"]
 mod points;
+#[path = "../steam/settings_store.rs"]
+mod steam_settings;
 
 enum Load<T> {
     Loading,
@@ -893,6 +895,10 @@ impl Extension for Store {
 
     fn settings(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         let t = ctx.theme.clone();
+        if ui::steam(&t) {
+            self.steam_settings(ui);
+            return true;
+        }
         ui.label(w::text_semibold(t!("Mature content"), 15.0, t.text));
         ui.label(w::text(t!("Choose which kinds of content the store shows. Hidden games don't appear in lists, and opening one asks first."), 12.5, t.text_dim));
         ui.add_space(8.0);

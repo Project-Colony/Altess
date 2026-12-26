@@ -63,7 +63,16 @@ enum Do {
 
 /// The tools with a button to install, update or remove each. Linux only.
 pub(crate) fn section(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+    let found = local::find_steam_root().is_some();
+    let rows = if found { rows(ui, ctx) } else { Default::default() };
+    // Old versions stay out of the way until asked for.
+    let all = egui::Id::unique("steam-tools-all");
+    let mut show_all = ui.data(|d| d.get_temp(all)).unwrap_or(false);
+    let old = rows.iter().filter(|r| r.legacy && r.installed.is_none()).count();
     if ui::steam(t) {
+        if old > 0 && s::setting_switch(ui, t!("Show all compatibility tools"), "", &mut show_all) {
+            ui.data_mut(|d| d.insert_temp(all, show_all));
+        }
         s::group_title(ui, t!("Proton and runtimes"));
     } else {
         ui.add_space(18.0);
@@ -71,10 +80,13 @@ pub(crate) fn section(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         ui.add_space(6.0);
     }
     let note = |ui: &mut Ui, text: &str| {
+        if ui::steam(t) {
+            return s::note(ui, text);
+        }
         ui.add(egui::Label::new(w::text(text, 12.5, t.text_dim)).wrap());
         ui.add_space(8.0);
     };
-    if local::find_steam_root().is_none() {
+    if !found {
         note(ui, t!("Windows games run with Proton, which needs the folder of an installed Steam client. None was found on this computer."));
         return;
     }
@@ -82,11 +94,6 @@ pub(crate) fn section(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
     if ctx.state.tools.is_empty() {
         note(ui, t!("The list of versions comes from Steam when you are online."));
     }
-    let rows = rows(ui, ctx);
-    // Old versions stay out of the way until asked for.
-    let all = egui::Id::unique("steam-tools-all");
-    let show_all = ui.data(|d| d.get_temp(all)).unwrap_or(false);
-    let old = rows.iter().filter(|r| r.legacy && r.installed.is_none()).count();
     let mut asked = None;
     let shown = |r: &&Row| r.installed.is_some() || (show_all || !r.legacy) && (r.app_id != local::REDISTRIBUTABLES || !r.depots.is_empty());
     for row in rows.iter().filter(shown) {
@@ -94,7 +101,7 @@ pub(crate) fn section(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
             asked = Some((row.clone(), what));
         }
     }
-    if old > 0 && !show_all && w::button(ui, t, None, &t!("Show older versions ({n})", n = old), w::Kind::Ghost, w::Size::Sm).clicked() {
+    if old > 0 && !show_all && !ui::steam(t) && w::button(ui, t, None, &t!("Show older versions ({n})", n = old), w::Kind::Ghost, w::Size::Sm).clicked() {
         ui.data_mut(|d| d.insert_temp(all, true));
     }
     match asked {
