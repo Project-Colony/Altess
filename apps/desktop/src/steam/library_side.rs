@@ -113,8 +113,10 @@ pub(super) struct State {
     hidden_open: bool,
     /// Where the open game was picked: it may be in several groups.
     from: Option<Spot>,
-    /// The game that the list has followed to its row.
-    followed: Option<AppId>,
+    /// The page that the list has followed to its line, see `Library::place`.
+    followed: Option<String>,
+    /// What the list showed in the last frame.
+    view: Option<View>,
     /// How far the list is scrolled, and where it has to go.
     offset: f32,
     goal: Option<f32>,
@@ -134,6 +136,18 @@ pub(super) struct State {
 
 /// A line of the list: the key of its group, and the game if it is one.
 type Spot = (String, Option<AppId>);
+
+/// What moves the list to the open page or to its top when it changes. The
+/// types and the Linux filter leave it where it is, as in Steam.
+#[derive(Clone, PartialEq)]
+struct View {
+    searching: bool,
+    recent: bool,
+    grouped: bool,
+    family: bool,
+    ready: bool,
+    only: Option<String>,
+}
 
 /// A game, soundtrack, program, video or tool, owned, installed or added by hand.
 #[derive(Default)]
@@ -833,11 +847,11 @@ impl Library {
 
     fn open_row(&mut self, key: &str, row: &Row) {
         self.steam.side.from = Some((key.to_owned(), Some(row.id)));
-        self.steam.side.followed = Some(row.id);
         self.steam.side.cursor = None;
         self.custom_selected = row.custom;
         self.selected = row.custom.is_none().then_some(row.id);
         self.collections_view = None;
+        self.steam.side.followed = self.place();
     }
 
     /// The game whose page is open.
@@ -870,6 +884,12 @@ impl Library {
             self.steam.side.only = None;
             groups = self.groups(ctx, &rows, now);
         }
+        let kept = &self.steam.kept;
+        let view = View { searching: self.searching(), recent: kept.recent, grouped: kept.grouped, family: kept.family, ready: kept.ready, only: self.steam.side.only.clone() };
+        let before = self.steam.side.view.replace(view.clone());
+        // Steam starts at the top there, also when the open game is in the list.
+        let top = before.as_ref().is_some_and(|b| view.searching && !b.searching || view.recent && !b.recent);
+        let moved = before.is_some_and(|b| b != view);
         groups.retain(|g| !g.rows.is_empty());
         let groups = groups;
         if groups.is_empty() {
@@ -878,6 +898,19 @@ impl Library {
                 self.nothing(ui, ctx, room);
             }
             return;
+        }
+        let (open, place) = (self.open_game(), self.place());
+        let arrived = self.steam.side.followed != place;
+        self.steam.side.followed = place;
+        if (arrived || moved) && !top && open.is_some() {
+            // The group it was picked in, or the first one that has it.
+            let from = self.steam.side.from.as_ref().filter(|f| f.1 == open).map(|f| f.0.clone());
+            let has = |g: &&Group| g.rows.iter().any(|r| Some(r.id) == open);
+            let known = groups.iter().filter(has).find(|g| from.as_ref() == Some(&g.key));
+            if let Some(group) = known.or_else(|| groups.iter().find(has)).filter(|_| arrived || known.is_none()) {
+                self.fold(group, false);
+                self.steam.side.from = Some((group.key.clone(), open));
+            }
         }
         let mut lines = Vec::new();
         for (g, group) in groups.iter().enumerate() {
@@ -892,7 +925,10 @@ impl Library {
         };
 
         // The line that is lit: under the keys, or that of the open page.
-        let open = self.open_game();
+        let id = Id::unique("steam-library-list");
+        if arrived || !ui.memory(|m| m.has_focus(id)) {
+            self.steam.side.cursor = None;
+        }
         let from = self.steam.side.from.clone().filter(|f| f.1 == open);
         let lit = match &self.steam.side.cursor {
             Some((at, _)) => lines.iter().position(|l| spot(*l) == *at),
@@ -902,17 +938,23 @@ impl Library {
                 if open.is_some() { from.and_then(|f| game(Some(&f.0))).or_else(|| game(None)) } else { group() }
             }
         };
-        if self.steam.side.followed != open {
-            self.steam.side.followed = open;
-            if let Some(i) = lit.filter(|_| open.is_some()) {
-                self.reveal(i, room.height());
+        if arrived || moved {
+            match lit.filter(|_| !top) {
+                Some(i) => self.reveal(i, room.height()),
+                None if moved => self.steam.side.goal = Some(0.0),
+                None => {}
             }
         }
 
-        let id = Id::unique("steam-library-list");
         let list = ui.interact(room, id, Sense::focusable_noninteractive());
         list.widget_info(|| WidgetInfo::labeled(Role::List, true, t!("Games")));
         self.list_keys(ui, ctx, &list, room.height(), &groups, &lines, lit);
+        // The arrows go on from the open page, unless the keys have a place already.
+        let taken = self.steam.filter.open || egui::Popup::is_any_open(ui.ctx()) || ui.memory(|m| m.focused().is_some() || m.top_modal_layer().is_some());
+        if (arrived || moved) && !taken {
+            ui.memory_mut(|m| m.request_focus(id));
+            self.steam.side.tabbed = false;
+        }
 
         let mut area = ui.new_child(UiBuilder::new().id_salt("steam-list").max_rect(room));
         area.set_clip_rect(room.intersect(ui.clip_rect()));
@@ -977,9 +1019,7 @@ impl Library {
             Line::Game(g, r) => at.1 == Some(groups[g].rows[r].id) && groups[g].key == at.0,
         });
         if let Some((at, Some(due))) = self.steam.side.cursor.clone() {
-            if !list.has_focus() {
-                self.steam.side.cursor = None;
-            } else if ui.input(|i| !i.keys_down.is_empty()) {
+            if ui.input(|i| !i.keys_down.is_empty()) {
                 self.steam.side.cursor = Some((at, Some(time + 0.25)));
             } else if time < due {
                 ui.ctx().request_repaint_after_secs((due - time) as f32);
@@ -1149,7 +1189,10 @@ impl Library {
             self.steam.side.cursor = None;
             // Without a page to open, the whole title folds the group.
             if at || !paged {
-                self.fold(group, !folded);
+                // The second click of a double click would undo the first.
+                if at || !resp.double_clicked() {
+                    self.fold(group, !folded);
+                }
             } else {
                 self.open_group(group.of);
                 if resp.double_clicked() {
@@ -1648,6 +1691,17 @@ pub(super) mod tests {
             self.frame(0.05, vec![press(false)]);
         }
 
+        /// Lets the pictures pass that a change needs to show.
+        fn rest(&mut self) {
+            (0..4).for_each(|_| _ = self.frame(0.3, vec![]));
+        }
+
+        /// Where the lit lines are.
+        fn lit(&mut self) -> Vec<f32> {
+            let shapes = self.frame(0.3, vec![Event::PointerMoved(pos2(700.0, 900.0))]);
+            shapes.iter().filter(|s| s.1 == OPEN && s.0.width() > 200.0).map(|s| s.0.top()).collect()
+        }
+
         fn press(&mut self, key: Key) {
             for pressed in [true, false] {
                 self.frame(0.05, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
@@ -1799,7 +1853,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn escape_ends_a_search_and_opens_the_groups_again() {
+    fn escape_ends_a_search_and_shows_the_open_game() {
         let mut bench = Bench::new(&[1, 2, 3]);
         bench.library.collapsed_groups.insert(UNCATEGORIZED.into());
         bench.frame(0.0, vec![]);
@@ -1813,7 +1867,106 @@ pub(super) mod tests {
         bench.click(pos2(110.0, 182.0));
         bench.press(Key::Escape);
         assert!(!bench.library.searching());
-        assert!(bench.library.collapsed_groups.contains(UNCATEGORIZED), "the search left it alone");
+        assert!(bench.library.collapsed_groups.is_empty(), "the group of the open game");
+        assert_eq!(bench.lit(), [260.0]);
+        bench.press(Key::ArrowDown);
+        bench.rest();
+        assert_eq!(bench.library.selected, Some(3), "the keys are in the list again");
+    }
+
+    #[test]
+    fn another_view_of_the_list_starts_at_the_open_game_or_at_the_top() {
+        let ids: Vec<AppId> = (1..=600).collect();
+        let mut bench = Bench::new(&ids);
+        bench.frame(0.0, vec![]);
+        bench.library.steam.side.goal = Some(9000.0);
+        bench.rest();
+        let offset = |bench: &Bench| bench.library.steam.side.offset;
+        assert_eq!(offset(&bench), 9000.0);
+        bench.click(pos2(110.0, 182.0));
+        bench.frame(0.1, vec![Event::Text("game".into())]);
+        bench.rest();
+        assert_eq!(offset(&bench), 0.0);
+        // A further letter is the same search.
+        bench.library.steam.side.goal = Some(500.0);
+        bench.frame(0.1, vec![Event::Text(" ".into())]);
+        bench.rest();
+        assert_eq!(offset(&bench), 500.0);
+        bench.library.steam.side.search = "0000450".into();
+        bench.rest();
+        bench.click(pos2(120.0, 246.0));
+        assert_eq!(bench.library.selected, Some(450));
+        bench.library.exit_search();
+        bench.rest();
+        let middle = 450.0 * LINE - (1126.0 - LINE) / 2.0;
+        assert_eq!(offset(&bench), middle);
+        bench.library.steam.kept.recent = true;
+        bench.rest();
+        assert_eq!(offset(&bench), 0.0);
+        bench.library.steam.kept.recent = false;
+        bench.rest();
+        assert_eq!(offset(&bench), middle);
+        // It is not installed: the list of what is ready does not have it.
+        bench.library.steam.kept.ready = true;
+        bench.rest();
+        bench.library.steam.kept.ready = false;
+        bench.rest();
+        assert_eq!(offset(&bench), middle);
+        // With no game open there is only the top.
+        bench.library.return_home();
+        bench.library.steam.kept.grouped = false;
+        bench.rest();
+        assert_eq!(offset(&bench), 0.0);
+    }
+
+    #[test]
+    fn the_keys_leave_a_title_when_the_page_changes() {
+        // One at 208 with its game, Uncategorized at 260, games 2 to 4 from 286.
+        let mut bench = Bench::new(&[1, 2, 3, 4]);
+        bench.library.collections = vec![collection("One", &[1])];
+        bench.frame(0.0, vec![]);
+        bench.click(pos2(120.0, 246.0));
+        bench.rest();
+        bench.press(Key::ArrowUp);
+        bench.rest();
+        assert_eq!(bench.library.collections_view, Some(CollectionsView::Detail(0)));
+        assert_eq!(bench.lit(), [208.0]);
+        bench.click(pos2(100.0, 98.0));
+        assert_eq!((bench.library.place(), bench.lit()), (None, vec![]));
+        bench.library.selected = Some(4);
+        assert_eq!(bench.lit(), [338.0]);
+        // A title without a page stays lit for as long as the list has the keys.
+        bench.press(Key::Home);
+        (0..2).for_each(|_| bench.press(Key::ArrowDown));
+        bench.rest();
+        assert_eq!((bench.library.selected, bench.lit()), (Some(4), vec![260.0]));
+        bench.press(Key::ArrowDown);
+        bench.rest();
+        assert_eq!(bench.library.selected, Some(2));
+        bench.press(Key::ArrowUp);
+        bench.rest();
+        assert_eq!(bench.lit(), [260.0]);
+        bench.click(pos2(700.0, 900.0));
+        assert_eq!(bench.lit(), [286.0]);
+    }
+
+    #[test]
+    fn the_keys_go_on_from_a_game_that_the_page_opened() {
+        let mut bench = Bench::new(&[1, 2, 3]);
+        bench.library.collapsed_groups.insert(UNCATEGORIZED.into());
+        bench.frame(0.0, vec![]);
+        bench.library.selected = Some(2);
+        bench.rest();
+        assert_eq!(bench.lit(), [260.0], "its group is open");
+        bench.press(Key::ArrowDown);
+        bench.rest();
+        assert_eq!(bench.library.selected, Some(3));
+        // Not while something else has them.
+        let search = Id::unique("steam-library-search");
+        bench.egui.memory_mut(|m| m.request_focus(search));
+        bench.library.selected = Some(1);
+        bench.rest();
+        assert!(bench.egui.memory(|m| m.has_focus(search)));
     }
 
     #[test]
@@ -1831,6 +1984,14 @@ pub(super) mod tests {
         bench.click(pos2(60.0, 247.0));
         assert!(bench.library.collapsed_groups.contains(UNCATEGORIZED));
         assert_eq!(bench.library.collections_view, Some(CollectionsView::Detail(0)));
+        // A double click does it once.
+        let at = pos2(60.0, 247.0);
+        let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        bench.frame(1.0, vec![]);
+        for pressed in [true, false, true, false] {
+            bench.frame(0.05, vec![press(pressed)]);
+        }
+        assert!(!bench.library.collapsed_groups.contains(UNCATEGORIZED));
     }
 
     #[test]
