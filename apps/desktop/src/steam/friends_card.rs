@@ -19,6 +19,8 @@ const REST: f64 = 0.4;
 pub struct State {
     /// The friend under the pointer, where the picture is, and since when.
     over: Option<(SteamId, Rect, f64)>,
+    /// The card stands under that place and not beside it.
+    below: bool,
     /// Seen in this frame.
     still: bool,
     /// Whose profile the client was asked for.
@@ -27,8 +29,8 @@ pub struct State {
 
 impl State {
     /// Says whether the pointer is on the row of `id`. The card comes up beside
-    /// `face`.
-    pub fn hover(&mut self, ui: &Ui, id: SteamId, face: Rect, hovered: bool) {
+    /// `face`, or under it.
+    pub fn hover(&mut self, ui: &Ui, id: SteamId, face: Rect, hovered: bool, below: bool) {
         if !hovered || !ui.rect_contains_pointer(face) {
             return;
         }
@@ -38,6 +40,7 @@ impl State {
             other => *other = Some((id, face, now)),
         }
         self.still = true;
+        self.below = below;
     }
 
     pub fn close(&mut self) {
@@ -71,12 +74,12 @@ pub(super) fn show(ui: &Ui, state: &mut State, cx: &mut Cx) {
     let screen = ui.ctx().content_rect();
     let wide = WIDE.min(screen.width() - 4.0);
     let high = height(ui, cx, &p, wide);
-    let at = if face.right() + 10.0 + wide <= screen.right() {
+    let at = if !state.below && face.right() + 10.0 + wide <= screen.right() {
         pos2(face.right() + 10.0, (face.top() - 27.0).clamp(screen.top(), (screen.bottom() - high).max(screen.top())))
     } else {
         let below = face.bottom() + 4.0;
         let y = if below + high <= screen.bottom() { below } else { (face.top() - 4.0 - high).max(screen.top()) };
-        pos2((face.left() + 28.0).min(screen.right() - wide - 2.0), y)
+        pos2((face.left() + if state.below { 0.0 } else { 28.0 }).min(screen.right() - wide - 2.0), y)
     };
     egui::Area::new(Id::unique("steam-friend-card")).order(Order::Tooltip).interactable(false).fixed_pos(at).show(ui.ctx(), |ui| {
         let rect = Rect::from_min_size(at, vec2(wide, high));

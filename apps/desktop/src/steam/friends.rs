@@ -14,6 +14,7 @@ use extensions::{Action, Registry};
 use i18n::t;
 use local::LocalState;
 use model::{AppId, ChatGroup, GroupChatId, Persona, PersonaState, Relationship, SteamId, art};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ui::Theme;
 use ui::steam_style::{self as s, hex};
@@ -96,7 +97,17 @@ pub struct State {
     requests: bool,
     answers: Answers,
     card: card::State,
+    /// The friend whose menu is open.
+    pub(super) menu: Option<menu::OfFriend>,
     pub(super) dialog: Option<(ViewportId, Dialog)>,
+}
+
+impl State {
+    /// Drops the search, the answers and the question that were about the
+    /// friends of an account that is no longer signed in.
+    pub fn forget_account(&mut self) {
+        *self = Self { asked: self.asked, seen: self.seen, ..Default::default() };
+    }
 }
 
 /// What was chosen for the requests before "Confirm".
@@ -256,6 +267,7 @@ fn contents(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
     if off {
         signed_out(ui, cx, Rect::from_min_max(pos2(all.left(), all.top() + HEADER_HIGH + 9.0), foot.right_top()));
     } else {
+        typed(ui, view);
         let bar = Rect::from_min_size(pos2(all.left(), all.top() + HEADER_HIGH), vec2(all.width(), BAR_HIGH));
         friends_bar(ui, view, cx, bar);
         let rest = Rect::from_min_max(bar.left_bottom(), foot.right_top());
@@ -272,10 +284,32 @@ fn contents(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
             friends(ui, view, cx, list);
         }
         group_chats(ui, cx, Rect::from_min_max(pos2(all.left(), split), foot.right_top()), needed.min(most));
+        menu::show(ui, &mut view.menu, cx);
         card::show(ui, &mut view.card, cx);
     }
     ui.painter().rect_filled(foot, SQUARE, hex(0x22252b));
     ui.painter().rect_filled(foot.with_max_y(foot.top() + 1.0), SQUARE, hex(0x2a2f36));
+}
+
+/// A letter that is typed over the list begins a search with it.
+fn typed(ui: &Ui, view: &mut State) {
+    let busy = view.requests || ui.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ui.ctx());
+    let id = field_id(ui);
+    if busy || ui.memory(|m| m.has_focus(id)) {
+        return;
+    }
+    // The space bar is the click of the row with the keyboard.
+    let letter = ui.input(|i| (!i.modifiers.any() || i.modifiers.shift_only()) && i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if !t.trim().is_empty())));
+    if letter {
+        // The field is drawn after this and takes the letter itself.
+        view.search.get_or_insert_default();
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+/// The field with the name that is searched for.
+fn field_id(ui: &Ui) -> egui::Id {
+    ui.scope_id().with("friend-name")
 }
 
 /// The light of one's own state behind the picture, at `p` of the header.
@@ -388,7 +422,7 @@ fn friends_bar(ui: &mut Ui, view: &mut State, cx: &mut Cx, bar: Rect) {
     let mut toggle = false;
     if let Some(text) = &mut view.search {
         ui.painter().rect_filled(field, 2, hex(0x393d45));
-        let id = ui.scope_id().with("friend-name");
+        let id = field_id(ui);
         let mut inner = ui.new_child(UiBuilder::new().max_rect(field.with_max_x(look.rect.left()).shrink2(vec2(8.0, 0.0))));
         inner.visuals_mut().weak_text_color = Some(s::TEXT_DIM);
         let edit = egui::TextEdit::singleline(text).id(id).hint_text(t!("Search Friends")).font(w::font(14.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(0);
@@ -397,6 +431,14 @@ fn friends_bar(ui: &mut Ui, view: &mut State, cx: &mut Cx, bar: Rect) {
         w::autofocus(&resp, true);
         let resp = w::EditMenu::with_edit_menu(resp);
         toggle = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            // Enter opens the chat with the first one and empties the field.
+            let name = std::mem::take(text);
+            if let Some(first) = Some(name.trim()).filter(|n| !n.is_empty()).and_then(|n| found(cx.state, n).first().map(|p| p.steam_id)) {
+                cx.asked.push(Ask::Chat(ChatTarget::Friend(first)));
+            }
+            resp.request_focus();
+        }
     } else {
         let resp = spot(ui, "search-title", title, t!("Search my friends list"));
         let k = over(ui, &resp).max(over(ui, &look));
@@ -467,7 +509,7 @@ struct Group<'a> {
     key: String,
     title: String,
     kind: Kind,
-    people: Vec<&'a Persona>,
+    people: Vec<Cow<'a, Persona>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -485,20 +527,20 @@ enum Kind {
     Found,
 }
 
-/// Steam's order within a group: in a game, online, away, offline, by name.
-pub(super) fn rank(p: &Persona) -> (u8, String) {
-    let state = if p.in_game() {
-        0
-    } else if p.state == PersonaState::Offline {
-        3
-    } else {
-        1 + u8::from(away(p))
-    };
-    (state, p.display_name().to_lowercase())
+/// Steam's order within a group: in a game, online, offline, by name. Who is
+/// away comes after the others in a game and online.
+pub(super) fn rank(p: &Persona) -> (u8, bool, String) {
+    let state = if p.in_game() { 0 } else if p.state == PersonaState::Offline { 2 } else { 1 };
+    (state, away(p), p.display_name().to_lowercase())
 }
 
 pub(super) fn away(p: &Persona) -> bool {
     matches!(p.state, PersonaState::Away | PersonaState::Snooze)
+}
+
+/// Whether the player wants to hear nothing of somebody.
+fn blocked(state: &Steam, id: SteamId) -> bool {
+    matches!(state.friends.get(&id), Some(Relationship::Blocked | Relationship::Ignored))
 }
 
 /// The friends that a search for `text` finds, in one list.
@@ -511,9 +553,9 @@ fn found<'a>(state: &'a Steam, text: &str) -> Vec<&'a Persona> {
 
 fn sort_groups<'a>(state: &'a Steam, saved: &Saved) -> Vec<Group<'a>> {
     let friends: Vec<&Persona> = state.friend_refs().into_iter().filter_map(|(_, p)| p).collect();
-    let mut games: HashMap<AppId, Vec<&Persona>> = HashMap::new();
+    let mut games: HashMap<AppId, Vec<Cow<Persona>>> = HashMap::new();
     let (mut alone, mut online, mut offline) = (Vec::new(), Vec::new(), Vec::new());
-    for &p in &friends {
+    for p in friends.iter().copied().map(Cow::Borrowed) {
         match p.game_app_id {
             Some(app) => games.entry(app).or_default().push(p),
             None if p.in_game() => alone.push(p),
@@ -536,7 +578,7 @@ fn sort_groups<'a>(state: &'a Steam, saved: &Saved) -> Vec<Group<'a>> {
     let title = if out.is_empty() { t!("In Game|steam") } else { t!("Other Games") };
     out.push(Group { key: "alone".into(), title: title.into(), kind: Kind::Alone, people: alone });
     for c in &state.friend_categories {
-        let people = friends.iter().copied().filter(|p| c.members.contains(&p.steam_id)).collect();
+        let people = friends.iter().copied().filter(|p| c.members.contains(&p.steam_id)).map(Cow::Borrowed).collect();
         out.push(Group { key: format!("category:{}", c.id), title: c.name.clone(), kind: Kind::Category(c.id), people });
     }
     out.push(Group { key: "online".into(), title: t!("Online Friends").into(), kind: Kind::Online, people: online });
@@ -547,7 +589,10 @@ fn sort_groups<'a>(state: &'a Steam, saved: &Saved) -> Vec<Group<'a>> {
     if saved.offline_by_time && let Some(offline) = out.last_mut() {
         offline.people.sort_by_key(|p| std::cmp::Reverse(p.last_logoff));
     }
-    let unread = friends.iter().copied().filter(|p| state.unread.get(&p.steam_id).is_some_and(|n| *n > 0)).collect();
+    // Everybody who wrote, friend or not, and the one who waits longest first.
+    let mut unread: Vec<SteamId> = state.unread.iter().filter(|(id, n)| **n > 0 && !blocked(state, **id)).map(|(id, _)| *id).collect();
+    unread.sort_by_key(|id| (state.chats.get(id).and_then(|c| c.last()).map_or(0, |m| m.time), *id));
+    let unread = unread.into_iter().map(|id| state.personas.get(&id).map_or_else(|| Cow::Owned(state.persona(id)), Cow::Borrowed)).collect();
     out.insert(0, Group { key: "unread".into(), title: t!("Unread Messages").into(), kind: Kind::Unread, people: unread });
     // A category stays in sight while it is empty: it can be managed there.
     out.retain(|g| !g.people.is_empty() || matches!(g.kind, Kind::Category(_)));
@@ -590,15 +635,15 @@ fn friends(ui: &mut Ui, view: &mut State, cx: &mut Cx, rect: Rect) {
     let groups = if search.is_empty() {
         sort_groups(state, cx.saved)
     } else {
-        vec![Group { key: String::new(), title: String::new(), kind: Kind::Found, people: found(state, &search) }]
+        vec![Group { key: String::new(), title: String::new(), kind: Kind::Found, people: found(state, &search).into_iter().map(Cow::Borrowed).collect() }]
     };
     let empty_place = ui.interact(rect, ui.scope_id().with("friends-ground"), Sense::click());
     scroll(ui, "friends", rect, false, |ui| {
         if search.is_empty() {
             favorites(ui, view, cx);
         }
-        if state.friends.is_empty() && search.is_empty() {
-            note(ui, t!("Friends Network Loading..."));
+        if state.friend_count() == 0 && search.is_empty() {
+            note(ui, if state.friends_loaded { t!("You have no friends on Steam yet.") } else { t!("Friends Network Loading...") });
         }
         if groups.first().is_some_and(|g| g.kind == Kind::Found && g.people.is_empty()) {
             nobody(ui, &search);
@@ -638,6 +683,7 @@ fn nobody(ui: &mut Ui, search: &str) {
 /// One group: its line, its title and, unless it is folded, its friends.
 fn section(ui: &mut Ui, view: &mut State, cx: &mut Cx, group: &Group, first: bool) {
     let folded = cx.saved.folded.contains(&group.key);
+    let (top, wide) = (ui.cursor().min, ui.available_width());
     if group.kind != Kind::Found {
         let big = matches!(group.kind, Kind::Online | Kind::Offline);
         ui.add_space(if first { 0.0 } else if big { 7.0 } else { 3.0 });
@@ -671,23 +717,49 @@ fn section(ui: &mut Ui, view: &mut State, cx: &mut Cx, group: &Group, first: boo
             order_button(ui, cx, pos2(rect.right() - 20.0, y));
         }
         s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
+        follow_keyboard(ui, &resp);
         let resp = hand(resp);
         if resp.clicked() && !cx.saved.folded.remove(&group.key) {
             cx.saved.folded.insert(group.key.clone());
         }
         menu::group(&resp, cx, group.kind_of_menu());
     }
-    if folded {
-        return;
-    }
-    for p in &group.people {
+    for p in group.people.iter().filter(|_| !folded) {
         let look = match group.kind {
             Kind::Game(_) => Look { left: 44.0, own_game: true, ..Look::default() },
             Kind::Alone => Look { left: 44.0, icon: true, ..Look::default() },
             Kind::Unread => Look { unread: cx.state.unread.get(&p.steam_id).copied().unwrap_or(0), ..Look::default() },
+            Kind::Category(id) => Look { category: Some(id), ..Look::default() },
             _ => Look::default(),
         };
         person(ui, view, cx, p, &group.key, look);
+    }
+    let area = Rect::from_min_max(top, pos2(top.x + wide, ui.cursor().top()));
+    let place = ui.scope_id().with(("drop", &group.key));
+    match group.kind {
+        // A friend that is pulled from one category onto another moves.
+        Kind::Category(to) => {
+            let new = |id, _| !group.people.iter().any(|p| p.steam_id == id);
+            if let Some((id, from, true)) = friend_over(ui, area, place, new) {
+                edit_category(cx, to, vec![id], vec![]);
+                if let Some(from) = from {
+                    edit_category(cx, from, vec![], vec![id]);
+                }
+            }
+        }
+        // These two are for everybody without a category of their own.
+        Kind::Online | Kind::Offline => {
+            if let Some((id, Some(from), true)) = friend_over(ui, area, place, |_, from| from.is_some()) {
+                edit_category(cx, from, vec![], vec![id]);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn edit_category(cx: &Cx, id: i32, add: Vec<SteamId>, remove: Vec<SteamId>) {
+    if let Some(c) = cx.state.friend_categories.iter().find(|c| c.id == id) {
+        cx.client.send(Command::EditFriendCategory { id, name: c.name.clone(), add, remove });
     }
 }
 
@@ -786,6 +858,8 @@ struct Look {
     free: f32,
     /// A request: without a menu of the game and without a light.
     request: bool,
+    /// The category whose row this is.
+    category: Option<i32>,
 }
 
 /// The picture of a person with the line of the state, in a row whose middle
@@ -828,12 +902,13 @@ fn person(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona, group: &str, 
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     let rect = Rect::from_min_size(pos2(all.left(), all.top().floor()), vec2(all.width(), 42.0));
     let id = ui.scope_id().with(("friend", group, p.steam_id));
-    if !ui.is_rect_visible(all) && !egui::Popup::is_id_open(ui.ctx(), menu::popup_id(id)) {
+    let resp = ui.interact(rect.with_max_x(rect.right() - look.free), id, Sense::click_and_drag());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, p.display_name()));
+    // The keyboard goes through all the rows, those out of sight as well.
+    follow_keyboard(ui, &resp);
+    if !ui.is_rect_visible(all) {
         return rect;
     }
-    let resp = ui.interact(rect.with_max_x(rect.right() - look.free), id, Sense::click_and_drag());
-    let name = p.display_name();
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
     let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(id));
     let lit = resp.hovered() || open;
     let c = tone(p);
@@ -899,15 +974,24 @@ fn person(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona, group: &str, 
     if resp.double_clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
         cx.asked.push(Ask::Chat(ChatTarget::Friend(p.steam_id)));
     }
-    resp.dnd_set_drag_payload(Dragged::Friend(p.steam_id));
-    if resp.dragged() {
-        drag_ghost(ui, &name);
-        view.card.close();
+    if cx.state.friends.get(&p.steam_id) == Some(&Relationship::Friend) {
+        resp.dnd_set_drag_payload(Dragged::Friend { id: p.steam_id, from: look.category });
+        if resp.dragged() {
+            drag_ghost(ui, &p.display_name());
+            view.card.close();
+        }
     }
     let face = Rect::from_min_size(pos2(left, rect.top()), vec2(38.0, 42.0));
-    view.card.hover(ui, p.steam_id, face, resp.hovered() && !open && !resp.dragged());
-    menu::friend(&resp, cx, p, wants_menu);
+    view.card.hover(ui, p.steam_id, face, resp.hovered() && !open && !resp.dragged(), false);
+    menu::friend(&resp, &mut view.menu, p.steam_id, wants_menu);
     rect
+}
+
+/// Scrolls to a row that the keyboard has come to.
+fn follow_keyboard(ui: &Ui, resp: &Response) {
+    if resp.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        resp.scroll_to_me(None);
+    }
 }
 
 /// The name by which Steam knows somebody.
@@ -920,6 +1004,17 @@ pub(super) fn nickname(p: &Persona) -> Option<&str> {
     p.nickname.as_deref().filter(|n| !n.is_empty() && !p.name.is_empty())
 }
 
+/// Somebody's name in `color` and the player's own one after it in brackets, in
+/// at most `width` points.
+pub(super) fn name_line(ui: &Ui, p: &Persona, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(main_name(p).to_owned(), font.clone(), color);
+    if let Some(nick) = nickname(p) {
+        job.append(&format!(" ({nick})"), 0.0, egui::TextFormat::simple(font, hex(0x666666).gamma_multiply(color.a() as f32 / 255.0)));
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.painter().layout_job(job)
+}
+
 /// The number of unread messages.
 pub(super) fn count(p: &Painter, at: Pos2, n: usize) {
     let glow = |rect: Rect| s::shaded(rect, 8, 8, 0.0, |p| hex(0xff9900).gamma_multiply(0.55 * (1.0 - (p - at).length() / 22.0).max(0.0)));
@@ -927,11 +1022,25 @@ pub(super) fn count(p: &Painter, at: Pos2, n: usize) {
     s::line(p, at, Align::Center, &n.min(99).to_string(), w::font_bold(13.0), hex(0xffff00));
 }
 
-/// What can be pulled onto the favorites.
+/// What can be pulled onto the favorites, and a friend also onto a category or
+/// a group chat.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Dragged {
-    Friend(SteamId),
+    /// `from`: the category out of which the friend is pulled.
+    Friend { id: SteamId, from: Option<i32> },
     Chat(GroupChatId),
+}
+
+/// The friend that is pulled over `area` at this moment, and whether they are
+/// let go there. `takes` says whether they can be. The place lights up.
+fn friend_over(ui: &Ui, area: Rect, id: egui::Id, takes: impl Fn(SteamId, Option<i32>) -> bool) -> Option<(SteamId, Option<i32>, bool)> {
+    let resp = ui.interact(area.intersect(ui.clip_rect()), id, Sense::hover());
+    let Dragged::Friend { id, from } = *resp.dnd_hover_payload::<Dragged>()? else { return None };
+    if !takes(id, from) {
+        return None;
+    }
+    dashes(ui.painter(), area.shrink(2.0), Color32::from_rgba_unmultiplied(0, 0xd9, 0xff, 0x4d));
+    Some((id, from, resp.dnd_release_payload::<Dragged>().is_some()))
 }
 
 fn drag_ghost(ui: &Ui, name: &str) {
@@ -956,6 +1065,8 @@ fn favorites(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
     }
     let top = ui.cursor().min;
     let width = ui.available_width();
+    // Where what is pulled would go.
+    let mut slot = 0;
     if empty {
         let words = {
             let mut job = egui::text::LayoutJob::simple(t!("Drag Friends & Chats here for easy access").into(), w::font(12.0), Color32::from_rgba_unmultiplied(0, 0xd9, 0xff, 0x80), width - 28.0);
@@ -988,15 +1099,29 @@ fn favorites(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
         }
         if pulled {
             dashes(ui.painter(), all.shrink(2.0), Color32::from_rgba_unmultiplied(0, 0xd9, 0xff, 0x4d));
+            if let Some(at) = ui.ctx().pointer_interact_pos().filter(|at| all.contains(*at)) {
+                // Between which two tiles the pointer is.
+                let column = (((at.x - all.left() - 4.0) / 54.0).round().max(0.0) as usize).min(columns);
+                slot = column + columns * ((at.y - all.top() - 4.0) / 72.0).max(0.0) as usize;
+                let line = tile(slot).left_top();
+                ui.painter().rect_filled(Rect::from_min_size(line, vec2(1.0, 72.0)), SQUARE, Color32::from_rgb(0, 0xd9, 0xff));
+            }
         }
     }
     let area = Rect::from_min_max(top, pos2(top.x + width, ui.cursor().top()));
     let resp = ui.interact(area, ui.scope_id().with("favorites"), Sense::hover());
     match resp.dnd_release_payload::<Dragged>().as_deref() {
-        Some(Dragged::Friend(id)) if !cx.favorites.contains(id) => cx.favorites.push(*id),
-        Some(Dragged::Chat(id)) if !cx.saved.favorite_chats.contains(id) => cx.saved.favorite_chats.push(*id),
+        Some(Dragged::Friend { id, .. }) => put(cx.favorites, *id, people.get(slot..).unwrap_or_default()),
+        Some(Dragged::Chat(id)) => put(&mut cx.saved.favorite_chats, *id, chats.get(slot.saturating_sub(people.len())..).unwrap_or_default()),
         _ => {}
     }
+}
+
+/// Puts `id` before the first other one of `after`, or at the end of the list.
+fn put(list: &mut Vec<u64>, id: u64, after: &[u64]) {
+    list.retain(|x| *x != id);
+    let at = after.iter().find(|x| **x != id).and_then(|next| list.iter().position(|x| x == next));
+    list.insert(at.unwrap_or(list.len()), id);
 }
 
 /// A frame of dashes with round corners.
@@ -1007,17 +1132,19 @@ fn dashes(p: &Painter, rect: Rect, color: Color32) {
     p.extend(egui::Shape::dashed_line(&path, egui::Stroke::new(1.0, color), 3.0, 3.0));
 }
 
-/// The name under a favorite, at most 48 points wide.
-fn tile_name(ui: &Ui, tile: Rect, name: &str, color: Color32) {
-    let words = cut(ui, name, w::font(12.0), 48.0);
+/// The name under a favorite, which gets 48 points.
+fn tile_name(ui: &Ui, tile: Rect, words: std::sync::Arc<egui::Galley>, color: Color32) {
     s::galley(ui.painter(), pos2(tile.center().x, tile.top() + 58.0), Align::Center, words, color);
 }
 
 fn favorite_friend(ui: &mut Ui, view: &mut State, cx: &mut Cx, id: SteamId, tile: Rect) {
     let p = cx.state.persona(id);
-    let resp = ui.interact(tile, ui.scope_id().with(("favorite", id)), Sense::click());
-    let name = p.display_name();
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    let resp = ui.interact(tile, ui.scope_id().with(("favorite", id)), Sense::click_and_drag());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, p.display_name()));
+    resp.dnd_set_drag_payload(Dragged::Friend { id, from: None });
+    if resp.dragged() {
+        drag_ghost(ui, &p.display_name());
+    }
     let k = over(ui, &resp);
     let face = Rect::from_center_size(pos2(tile.center().x, tile.top() + 25.0), Vec2::splat(43.0 + 3.0 * k));
     if !w::paint_cover(ui, face, &art::avatar(p.avatar_hash.as_deref()), SQUARE) {
@@ -1035,27 +1162,32 @@ fn favorite_friend(ui: &mut Ui, view: &mut State, cx: &mut Cx, id: SteamId, tile
     if unread > 0 {
         count(ui.painter(), face.right_bottom() - vec2(8.0, 8.0), unread);
     }
-    tile_name(ui, tile, &name, w::mix(tone(&p).name.gamma_multiply(if away(&p) { 0.5 } else { 1.0 }), Color32::WHITE, k));
+    let color = w::mix(tone(&p).name.gamma_multiply(if away(&p) { 0.5 } else { 1.0 }), Color32::WHITE, k);
+    tile_name(ui, tile, name_line(ui, &p, w::font(12.0), color, 48.0), color);
     s::focus(ui, &resp, tile, 2);
     if resp.double_clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
         cx.asked.push(Ask::Chat(ChatTarget::Friend(id)));
     }
     let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(resp.id));
-    view.card.hover(ui, id, face, resp.hovered() && !open);
-    menu::friend(&resp, cx, &p, false);
+    view.card.hover(ui, id, face, resp.hovered() && !open && !resp.dragged(), false);
+    menu::friend(&resp, &mut view.menu, id, false);
 }
 
 fn favorite_chat(ui: &mut Ui, cx: &mut Cx, id: GroupChatId, tile: Rect) {
     let Some(g) = cx.state.chat_groups.get(&id) else { return };
     let name = cx.state.group_display_name(g);
-    let resp = ui.interact(tile, ui.scope_id().with(("favorite-chat", id)), Sense::click());
+    let resp = ui.interact(tile, ui.scope_id().with(("favorite-chat", id)), Sense::click_and_drag());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    resp.dnd_set_drag_payload(Dragged::Chat(id));
+    if resp.dragged() {
+        drag_ghost(ui, &name);
+    }
     let k = over(ui, &resp);
     chat_picture(ui, cx.state, g, Rect::from_center_size(pos2(tile.center().x, tile.top() + 25.0), Vec2::splat(44.0 + 3.0 * k)));
     if g.unread_count() > 0 {
         count(ui.painter(), pos2(tile.right() - 10.0, tile.top() + 40.0), g.unread_count() as usize);
     }
-    tile_name(ui, tile, &name, w::mix(GROUP, Color32::WHITE, k));
+    tile_name(ui, tile, cut(ui, &name, w::font(12.0), 48.0), w::mix(GROUP, Color32::WHITE, k));
     s::focus(ui, &resp, tile, 2);
     if resp.clicked() {
         cx.asked.push(Ask::Chat(ChatTarget::Group(id)));
@@ -1293,6 +1425,11 @@ fn chat_row(ui: &mut Ui, cx: &mut Cx, g: &ChatGroup) {
     let resp = ui.interact(all.shrink2(vec2(0.0, 4.0)), ui.scope_id().with(("chat", g.id)), Sense::click_and_drag());
     let name = cx.state.group_display_name(g);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    follow_keyboard(ui, &resp);
+    // A friend who is let go here gets an invitation, after a question.
+    if let Some((friend, _, true)) = friend_over(ui, resp.rect, resp.id.with("drop"), |_, _| true) {
+        cx.asked.push(Ask::Dialog(Dialog::Invite { friend, group: g.id }));
+    }
     let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(resp.id));
     let lit = resp.hovered() || open;
     if lit {
@@ -1578,6 +1715,194 @@ mod tests {
         b.state.link = Link::Offline;
         b.click(place(&texts, "SIGN IN").center(), Primary);
         assert_eq!(b.sent().len(), 1);
+    }
+
+    fn has(texts: &[(String, Rect)], text: &str) -> bool {
+        texts.iter().any(|t| t.0 == text)
+    }
+
+    #[test]
+    fn who_is_away_comes_after_the_others_in_the_same_game() {
+        let mut b = Bench::new(&[friend(2, "Zoe", Online, Some(570)), friend(3, "Ada", Away, Some(570)), friend(4, "Bas", Offline, None)]);
+        b.state.friend_categories = vec![model::FriendCategory { id: 1, name: "All".into(), members: vec![2, 3, 4] }];
+        let seen: Vec<String> = sort_groups(&b.state, &b.saved).iter().map(|g| g.people.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(seen, ["Zoe Ada", "Zoe Ada Bas", "Bas"]);
+    }
+
+    #[test]
+    fn a_message_from_a_stranger_stands_with_the_unread_ones() {
+        let mut b = Bench::new(&[friend(2, "Wren", Online, None)]);
+        b.state.friends.insert(8, Relationship::Blocked);
+        b.state.personas.insert(9, friend(9, "Stranger", Online, None));
+        for (id, time) in [(2, 30), (9, 20), (8, 10), (7, 25)] {
+            b.state.apply(&client::Event::Message(model::ChatMessage { friend: id, from: id, text: "hi".into(), time, invite: None, group_invite: None, media: vec![] }));
+        }
+        let unread = |b: &Bench| sort_groups(&b.state, &b.saved)[0].people.iter().map(|p| p.steam_id).collect::<Vec<_>>();
+        // The oldest message first. Who 7 is has not come from Steam yet; 8 is blocked.
+        assert_eq!(unread(&b), [9, 7, 2]);
+        b.frame(vec![]);
+        let at = place(&b.frame(vec![]).0, "Stranger").center();
+        b.click(at, Primary);
+        b.click(at, Primary);
+        assert_eq!(b.asked, [Ask::Chat(ChatTarget::Friend(9))]);
+    }
+
+    #[test]
+    fn a_list_without_friends_says_so() {
+        let mut b = Bench::new(&[]);
+        b.frame(vec![]);
+        assert!(has(&b.frame(vec![]).0, "Friends Network Loading..."));
+        b.state.friends_loaded = true;
+        let (texts, _) = b.frame(vec![]);
+        assert!(has(&texts, "You have no friends on Steam yet.") && !has(&texts, "Friends Network Loading..."));
+    }
+
+    #[test]
+    fn a_letter_begins_the_search_and_enter_opens_the_first_chat() {
+        let mut b = Bench::new(&[friend(2, "Wren", Online, None), friend(3, "Wrath", Away, None), friend(4, "Zoe", Online, None)]);
+        b.frame(vec![]);
+        b.frame(vec![egui::Event::Text(" ".into())]);
+        assert_eq!(b.view.search, None, "a space is a click");
+        for letter in ["w", "r"] {
+            b.frame(vec![egui::Event::Text(letter.into())]);
+            b.frame(vec![]);
+        }
+        assert_eq!(b.view.search.as_deref(), Some("wr"));
+        let (texts, _) = b.frame(vec![]);
+        assert!(has(&texts, "Wrath") && !has(&texts, "Zoe"));
+        b.key(egui::Key::Enter);
+        assert_eq!((&b.asked[..], b.view.search.as_deref()), (&[Ask::Chat(ChatTarget::Friend(2))][..], Some("")));
+        // The field stays, and Escape puts it away.
+        b.frame(vec![]);
+        b.frame(vec![egui::Event::Text("z".into())]);
+        assert_eq!(b.view.search.as_deref(), Some("z"));
+        b.key(egui::Key::Enter);
+        assert_eq!(b.asked.last(), Some(&Ask::Chat(ChatTarget::Friend(4))));
+        b.frame(vec![]);
+        b.key(egui::Key::Escape);
+        assert_eq!(b.view.search, None);
+    }
+
+    #[test]
+    fn the_menu_of_a_friend_stays_when_they_start_a_game() {
+        let mut b = Bench::new(&[friend(2, "Wren", Online, None), friend(3, "Zoe", Online, None)]);
+        b.size = vec2(700.0, 900.0);
+        b.frame(vec![]);
+        let at = place(&b.frame(vec![]).0, "Wren").center();
+        assert!(has(&b.click(at, Secondary), "Send Message"));
+        b.state.personas.get_mut(&2).unwrap().game_app_id = Some(570);
+        for _ in 0..3 {
+            b.frame(vec![]);
+        }
+        let (texts, _) = b.frame(vec![]);
+        assert!(has(&texts, "Send Message") && texts.iter().filter(|t| t.0 == "Dota 2").count() == 3, "the group, the row and the menu name it: {texts:?}");
+        // Offline friends are folded: there is no row at all then.
+        *b.state.personas.get_mut(&2).unwrap() = friend(2, "Wren", Offline, None);
+        b.frame(vec![]);
+        let texts = b.frame(vec![]).0;
+        b.click(place(&texts, "Send Message").center(), Primary);
+        assert_eq!(b.asked, [Ask::Chat(ChatTarget::Friend(2))]);
+        assert!(!has(&b.frame(vec![]).0, "Send Message"));
+        // A click somewhere else closes it too, and another row has its own.
+        let at = place(&b.frame(vec![]).0, "Zoe").center();
+        assert!(has(&b.click(at, Secondary), "Send Message"));
+        assert!(!has(&b.click(pos2(600.0, 500.0), Primary), "Send Message"));
+    }
+
+    #[test]
+    fn a_menu_without_room_beside_it_unfolds_its_entries() {
+        for (wide, folds) in [(300.0, true), (1000.0, false)] {
+            let mut b = Bench::new(&[friend(2, "Nova", Online, None)]);
+            b.size = vec2(wide, 650.0);
+            b.frame(vec![]);
+            let at = place(&b.frame(vec![]).0, "Nova").center();
+            let texts = b.click(at, Secondary);
+            let (from, to) = (place(&texts, "Send Message").center(), place(&texts, "Manage").center());
+            for step in 0..=20 {
+                b.frame(vec![egui::Event::PointerMoved(from + (to - from) * step as f32 / 20.0)]);
+            }
+            for _ in 0..10 {
+                b.frame(vec![]);
+            }
+            assert_eq!(has(&b.frame(vec![]).0, "Add Nickname"), !folds, "only a menu beside this one opens by itself, at {wide}");
+            let texts = b.click(to, Primary);
+            assert!(!has(&texts, "View Inventory"), "at {wide}");
+            for _ in 0..2 {
+                b.frame(vec![]);
+            }
+            let (texts, _) = b.frame(vec![]);
+            let entry = place(&texts, "Add Nickname");
+            assert!(entry.right() <= wide && has(&texts, "Send Message"), "at {wide}: {entry:?}");
+            b.click(entry.center(), Primary);
+            assert!(matches!(b.asked[..], [Ask::Dialog(Dialog::Nickname { id: 2, .. })]), "at {wide}: {:?}", b.asked);
+            assert!(!has(&b.frame(vec![]).0, "Send Message"), "at {wide}");
+        }
+    }
+
+    #[test]
+    fn the_tab_key_reaches_the_rows_below() {
+        let people: Vec<Persona> = (0..40).map(|i| friend(10 + i, &format!("F{i:02}"), Online, None)).collect();
+        let mut b = Bench::new(&people);
+        b.frame(vec![]);
+        for _ in 0..44 {
+            b.key(egui::Key::Tab);
+            b.frame(vec![]);
+        }
+        for _ in 0..20 {
+            b.frame(vec![]);
+        }
+        let texts = b.frame(vec![]).0;
+        assert!(has(&texts, "F30") && !has(&texts, "F00"), "{texts:?}");
+    }
+
+    /// Pulls what is at `from` to the place that `to` finds, and lets it go.
+    fn pull(b: &mut Bench, from: Pos2, to: impl Fn(&[(String, Rect)]) -> Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: Primary, pressed, modifiers: Default::default() };
+        b.frame(vec![egui::Event::PointerMoved(from)]);
+        b.frame(vec![button(from, true)]);
+        // The place for the favorites comes up and moves the list down.
+        b.frame(vec![egui::Event::PointerMoved(from + vec2(10.0, 0.0))]);
+        b.frame(vec![]);
+        let to = to(&b.frame(vec![]).0);
+        for step in 1..=5 {
+            b.frame(vec![egui::Event::PointerMoved(from + (to - from) * step as f32 / 5.0)]);
+        }
+        b.frame(vec![]);
+        b.frame(vec![button(to, false)]);
+        b.frame(vec![]);
+    }
+
+    #[test]
+    fn a_friend_can_be_pulled_onto_a_category_a_group_chat_and_the_favorites() {
+        let mut b = Bench::new(&[friend(2, "Wren", Online, None), friend(3, "Zoe", Online, None), friend(4, "Ada", Online, None)]);
+        b.size = vec2(300.0, 900.0);
+        b.state.friend_categories = vec![model::FriendCategory { id: 1, name: "Raid".into(), members: vec![2] }, model::FriendCategory { id: 2, name: "Chess".into(), members: vec![] }];
+        b.state.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), ..Default::default() });
+        b.frame(vec![]);
+        let texts = b.frame(vec![]).0;
+        let at = |text: &str| place(&texts, text).center();
+        let over = |text: &'static str| move |texts: &[(String, Rect)]| place(texts, text).center();
+        pull(&mut b, at("Zoe"), over("Raid"));
+        assert_eq!(b.sent(), ["EditFriendCategory { id: 1, name: \"Raid\", add: [3], remove: [] }"]);
+        // Out of one category onto another, and out of all of them. The first Wren is the one in "Raid".
+        pull(&mut b, at("Wren"), over("Chess"));
+        assert_eq!(b.sent(), ["EditFriendCategory { id: 2, name: \"Chess\", add: [2], remove: [] }", "EditFriendCategory { id: 1, name: \"Raid\", add: [], remove: [2] }"]);
+        pull(&mut b, at("Wren"), over("Online Friends"));
+        assert_eq!(b.sent(), ["EditFriendCategory { id: 1, name: \"Raid\", add: [], remove: [2] }"]);
+        pull(&mut b, at("Zoe"), over("Online Friends"));
+        assert_eq!(b.sent(), Vec::<String>::new(), "it was there already");
+        pull(&mut b, at("Zoe"), over("Squad"));
+        assert_eq!(b.asked, [Ask::Dialog(Dialog::Invite { friend: 3, group: 7 })]);
+        // Favorites change places: Ada from the third place to the first.
+        b.favorites = vec![2, 3, 4];
+        b.frame(vec![]);
+        b.frame(vec![]);
+        pull(&mut b, pos2(139.0, 130.0), |_| pos2(10.0, 130.0));
+        assert_eq!(b.favorites, [4, 2, 3]);
+        pull(&mut b, pos2(31.0, 130.0), |_| pos2(290.0, 130.0));
+        assert_eq!(b.favorites, [2, 3, 4]);
+        pull(&mut b, pos2(31.0, 130.0), |_| pos2(90.0, 130.0));
+        assert_eq!(b.favorites, [3, 2, 4]);
     }
 
     #[test]

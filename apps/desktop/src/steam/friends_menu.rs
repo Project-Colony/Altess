@@ -7,7 +7,7 @@ use super::glyphs;
 use crate::builtin::group_chat::ChatTarget;
 use client::Command;
 use egui::containers::menu::{MenuConfig, SubMenu, menu_style};
-use egui::{Align, Color32, CornerRadius, Id, Popup, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Shape, Stroke, Style, Ui, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, Id, Layout, Popup, PopupAnchor, PopupCloseBehavior, PopupKind, Pos2, Rect, Response, Role, Sense, SetOpenCommand, Shape, Stroke, Style, Ui, Vec2, WidgetInfo, pos2, vec2};
 use extensions::{Action, Env};
 use i18n::t;
 use model::{AppId, ChatGroup, Persona, PersonaState, Relationship, SteamId};
@@ -22,6 +22,9 @@ const LIT: Color32 = hex(0x5a6069);
 const HELP: Color32 = hex(0x707379);
 /// Space between the edge of a menu and its rows.
 const PAD: f32 = 4.0;
+/// The room that a menu beside another one needs: the longest entry, "Block All
+/// Communication", takes up to 260 points in the languages of Aurora.
+const BESIDE: f32 = 270.0;
 
 /// The group whose title was clicked.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,6 +49,8 @@ pub(super) struct Rows<'u> {
     ui: &'u mut Ui,
     /// The line over the next row: none over the first one.
     line: Option<Color32>,
+    /// How far the words are moved in, under an entry that is unfolded.
+    inset: f32,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -60,6 +65,8 @@ struct Row<'a> {
     /// Play, in front of the words.
     play: bool,
     sub: bool,
+    /// Its entries stand under it, or will on a click.
+    folds: Option<bool>,
     /// The state one is in.
     on: bool,
     tick: Option<bool>,
@@ -69,7 +76,7 @@ struct Row<'a> {
 fn filled<R>(ui: &mut Ui, add: impl FnOnce(&mut Rows) -> R) -> R {
     let ground = ui.painter().add(Shape::Noop);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let out = add(&mut Rows { ui, line: None });
+    let out = add(&mut Rows { ui, line: None, inset: 0.0 });
     let rect = ui.min_rect().expand(PAD);
     let reach = vec2(rect.width() / 2.0, rect.height()) * std::f32::consts::SQRT_2;
     let light = |p: Pos2| w::mix(FILL, hex(0x33363d), ((p - rect.center_top()) / reach).length() * 2.0 - 1.0);
@@ -77,17 +84,15 @@ fn filled<R>(ui: &mut Ui, add: impl FnOnce(&mut Rows) -> R) -> R {
     out
 }
 
-/// The menu of a click with the right button on `resp`. `ask` opens it at once.
-fn context(resp: &Response, ask: bool, add: impl FnOnce(&mut Rows)) {
-    let mut menu = Popup::context_menu(resp).style(style as fn(&mut Style)).id(popup_id(resp.id));
-    if ask {
-        // From the keyboard there is no place where the pointer clicked.
-        menu = menu.open_memory(Some(SetOpenCommand::Bool(true)));
-        if resp.interact_pointer_pos().is_none() {
-            menu = menu.anchor(resp.rect);
-        }
-    }
-    menu.show(|ui| filled(ui, add));
+/// The look of a menu, and what closes it: an entry that was picked does that
+/// itself, so a click that unfolds something leaves the menu open.
+fn dressed(menu: Popup) -> Popup {
+    menu.style(style as fn(&mut Style)).close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+}
+
+/// The menu of a click with the right button on `resp`.
+fn context(resp: &Response, add: impl FnOnce(&mut Rows)) {
+    dressed(Popup::context_menu(resp)).id(popup_id(resp.id)).show(|ui| filled(ui, add));
 }
 
 impl Rows<'_> {
@@ -97,8 +102,8 @@ impl Rows<'_> {
 
     fn row(&mut self, label: &str, look: Row) -> Response {
         let ui = &mut *self.ui;
-        let left = if look.left > 0.0 { look.left } else { 6.0 };
-        let right = if look.sub { 26.0 } else { 4.5 };
+        let left = self.inset + if look.left > 0.0 { look.left } else { 6.0 };
+        let right = if look.sub || look.folds.is_some() { 26.0 } else { 4.5 };
         // Steam opens a menu as a window. Here it has to fit in this one.
         let most = ui.ctx().content_rect().width() - 2.0 * PAD;
         let words = |text: &str, size: f32| {
@@ -155,8 +160,11 @@ impl Rows<'_> {
                 glyphs::paint(ui, square.shrink(2.0), glyphs::DONE, hex(0x1a9fff));
             }
         }
-        if look.sub {
-            s::arrow_right(ui.painter(), pos2(rect.right() - 13.5, y), color);
+        let arrow = pos2(rect.right() - 13.5, y);
+        if look.folds == Some(true) {
+            s::arrow_down(ui.painter(), arrow, color);
+        } else if look.sub || look.folds.is_some() {
+            s::arrow_right(ui.painter(), arrow, color);
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -181,7 +189,15 @@ impl Rows<'_> {
         }
     }
 
+    /// An entry with more entries, in a menu beside this one. Steam opens that
+    /// as a window. Where ours has no room, it would cover this menu, so there
+    /// a click unfolds the entries under their title.
     pub fn submenu(&mut self, label: &str, add: impl FnOnce(&mut Rows)) {
+        let (left, screen) = (self.ui.min_rect().left(), self.ui.ctx().content_rect());
+        let right = left + self.ui.available_width();
+        if (left - screen.left()).max(screen.right() - right) < BESIDE {
+            return self.unfolded(label, add);
+        }
         let entry = self.row(label, Row { sub: true, ..Row::default() });
         // It starts level with its entry, over the edge of this menu.
         let margin = std::mem::take(&mut self.ui.spacing_mut().menu_margin);
@@ -191,6 +207,22 @@ impl Rows<'_> {
         });
         SubMenu::new().config(config).show(self.ui, &entry, |ui| filled(ui, add));
         self.ui.spacing_mut().menu_margin = margin;
+    }
+
+    fn unfolded(&mut self, label: &str, add: impl FnOnce(&mut Rows)) {
+        let key = self.ui.scope_id().with(("unfolded", label));
+        let now = self.ui.ctx().cumulative_pass_nr();
+        // It folds again with the menu: open is what was drawn in the last pass.
+        let mut open = self.ui.data(|d| d.get_temp::<u64>(key)).is_some_and(|last| last + 1 >= now);
+        open ^= self.row(label, Row { folds: Some(open), ..Row::default() }).clicked();
+        if !open {
+            self.ui.data_mut(|d| d.remove::<u64>(key));
+        } else {
+            self.ui.data_mut(|d| d.insert_temp(key, now));
+            self.inset += 14.0;
+            add(self);
+            self.inset -= 14.0;
+        }
     }
 
     /// The title of the dark block about a game.
@@ -221,7 +253,7 @@ impl Rows<'_> {
 /// The menu of one's own name: the states, "Do Not Disturb", the name.
 pub(super) fn own(button: &Response, cx: &mut Cx, me: &Persona, at: Pos2) {
     let anchor = Rect::from_min_size(pos2(at.x, at.y), Vec2::ZERO);
-    let menu = Popup::menu(button).id(popup_id(button.id)).anchor(anchor).style(style as fn(&mut Style));
+    let menu = dressed(Popup::menu(button)).id(popup_id(button.id)).anchor(anchor);
     let menu = if button.secondary_clicked() { menu.open_memory(Some(SetOpenCommand::Bool(true))) } else { menu };
     menu.show(|ui| {
         filled(ui, |rows| {
@@ -250,10 +282,40 @@ pub(super) fn own(button: &Response, cx: &mut Cx, me: &Persona, at: Pos2) {
 
 // ---------- a friend ----------
 
-/// The menu of a friend, or of somebody who asks to be one or was asked.
-/// `ask` opens it without a click of the right button.
-pub(super) fn friend(resp: &Response, cx: &mut Cx, p: &Persona, ask: bool) {
-    context(resp, ask, |rows| person_rows(rows, cx, p, false));
+/// The menu of a friend that is open. The list keeps it and not the row where
+/// it was opened, which goes away when the friend starts a game.
+pub(super) struct OfFriend {
+    id: SteamId,
+    /// The row or the favorite where it was opened.
+    row: Id,
+    at: PopupAnchor,
+    /// It opens in this frame.
+    opens: bool,
+}
+
+/// Opens the menu of a friend, or of somebody who asks to be one or was asked,
+/// on a click of the right button on `resp`. `ask` opens it without that.
+pub(super) fn friend(resp: &Response, menu: &mut Option<OfFriend>, id: SteamId, ask: bool) {
+    if resp.secondary_clicked() || ask {
+        // From the keyboard there is no place where the pointer clicked.
+        let at = if resp.interact_pointer_pos().is_some() { PopupAnchor::PointerFixed } else { resp.into() };
+        *menu = Some(OfFriend { id, row: resp.id, at, opens: true });
+    }
+}
+
+/// Shows the menu that [`friend`] opened.
+pub(super) fn show(ui: &Ui, menu: &mut Option<OfFriend>, cx: &mut Cx) {
+    let Some(of) = menu else { return };
+    let p = cx.state.persona(of.id);
+    let opens = std::mem::take(&mut of.opens).then_some(SetOpenCommand::Bool(true));
+    let popup = Popup::new(popup_id(of.row), ui.ctx().clone(), of.at, ui.layer_id())
+        .kind(PopupKind::Menu)
+        .layout(Layout::top_down_justified(Align::Min))
+        .anchor_widget(of.row)
+        .open_memory(opens);
+    if dressed(popup).show(|ui| filled(ui, |rows| person_rows(rows, cx, &p, false))).is_none() {
+        *menu = None;
+    }
 }
 
 /// The entries about a person. `in_chat`: from the tab or a message, where
@@ -315,7 +377,13 @@ pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bo
         block(rows, cx, id, blocked);
     }
     let env = Env { state: cx.state, local: cx.local, theme: cx.theme, zoom: cx.zoom, client: cx.client, actions: &mut *cx.actions };
+    let top = rows.ui.cursor().top();
     cx.registry.friend_menu(p, rows.ui, env);
+    // Plugins add plain buttons, which do not close the menu by themselves.
+    let theirs = rows.ui.min_rect().with_min_y(top);
+    if theirs.height() > 0.0 && rows.ui.rect_contains_pointer(theirs) && rows.ui.input(|i| i.pointer.any_click()) {
+        rows.ui.close();
+    }
     games(rows, cx, p);
 }
 
@@ -370,10 +438,10 @@ fn names(rows: &mut Rows, cx: &mut Cx, id: SteamId) {
 impl Rows<'_> {
     /// A line that only tells something.
     fn dead(&mut self, label: &str) {
-        let Rows { ui, line } = self;
+        let Rows { ui, line, inset } = self;
         let mut line = line.take();
         ui.add_enabled_ui(false, |ui| {
-            let mut rows = Rows { ui, line: line.take() };
+            let mut rows = Rows { ui, line: line.take(), inset: *inset };
             // Its words are as bright as those of an entry.
             rows.ui.visuals_mut().disabled_alpha = 1.0;
             rows.row(label, Row::default());
@@ -436,7 +504,7 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
 /// The menu of a person inside a chat: a tab, a message, the list of members.
 /// `more` adds what only that place has, before everything else.
 pub(super) fn person_in_chat(resp: &Response, cx: &mut Cx, p: &Persona, in_chat: bool, more: impl FnOnce(&mut Rows, &mut Cx)) {
-    context(resp, false, |rows| {
+    context(resp, |rows| {
         more(rows, cx);
         person_rows(rows, cx, p, in_chat);
     });
@@ -446,7 +514,7 @@ pub(super) fn person_in_chat(resp: &Response, cx: &mut Cx, p: &Persona, in_chat:
 
 /// The menu of the title of a group.
 pub(super) fn group(resp: &Response, cx: &mut Cx, of: Of) {
-    context(resp, false, |rows| match of {
+    context(resp, |rows| match of {
         Of::Game(app) => {
             if cx.state.apps.as_ref().is_some_and(|a| a.contains_key(&app)) && rows.item(t!("View Game in Library")) {
                 cx.go("library", app.to_string());
@@ -473,7 +541,7 @@ pub(super) fn group(resp: &Response, cx: &mut Cx, of: Of) {
 
 /// The menu of the ground under the friends.
 pub(super) fn ground(resp: &Response, cx: &mut Cx) {
-    context(resp, false, |rows| create(rows, cx));
+    context(resp, |rows| create(rows, cx));
 }
 
 fn create(rows: &mut Rows, cx: &mut Cx) {
@@ -484,7 +552,7 @@ fn create(rows: &mut Rows, cx: &mut Cx) {
 
 /// The menu of a group chat.
 pub(super) fn chat(resp: &Response, cx: &mut Cx, g: &ChatGroup, name: &str) {
-    context(resp, false, |rows| {
+    context(resp, |rows| {
         if rows.item(t!("Open chat window")) {
             cx.asked.push(Ask::Chat(ChatTarget::Group(g.id)));
         }
@@ -501,11 +569,11 @@ pub(super) fn chat(resp: &Response, cx: &mut Cx, g: &ChatGroup, name: &str) {
 
 /// A menu with the look of this file that a click on `button` opens.
 pub(super) fn under(button: &Response, align: egui::RectAlign, add: impl FnOnce(&mut Rows)) {
-    Popup::menu(button).id(popup_id(button.id)).style(style as fn(&mut Style)).align(align).show(|ui| filled(ui, add));
+    dressed(Popup::menu(button)).id(popup_id(button.id)).align(align).show(|ui| filled(ui, add));
 }
 
 /// The menu of a message or of anything else in a chat.
 pub(super) fn plain(resp: &Response, add: impl FnOnce(&mut Rows)) {
-    context(resp, false, add);
+    context(resp, add);
 }
 
