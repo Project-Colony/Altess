@@ -547,7 +547,15 @@ impl AccountPages {
                         w::field(ui, t, t!("Confirmation code"), code, false)
                     };
                     w::autofocus(&field, true);
-                    parse_code(code).is_some()
+                    let right = parse_code(code).is_some();
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        // The keyboard stays: Steam may refuse the code.
+                        field.request_focus();
+                        if right && free {
+                            answer = Some(true);
+                        }
+                    }
+                    right
                 }
                 JoinStep::Sent => false,
             };
@@ -1226,6 +1234,30 @@ mod tests {
             bench.frame(vec![]);
             bench.pages.open(AccountView::Home);
             assert!(bench.has("Confirm joining the family"));
+        }
+    }
+
+    #[test]
+    fn enter_sends_the_code() {
+        let enter = || Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        for theme in themes() {
+            let mut bench = Bench::new(theme, [1010.0, 800.0], FamilyRole::Adult);
+            bench.press("Accept");
+            bench.press(TICK);
+            bench.press(ACCEPT);
+            bench.answer(Ok(FamilyActionDone::Joined(FamilyOutcome::ConfirmByEmail)));
+            bench.texts();
+            // Without a click: the field has the keyboard, and keeps it.
+            bench.frame(vec![Event::Text("12a".into())]);
+            assert!(bench.frame(vec![enter()]).1.is_empty(), "this is no code");
+            bench.frame(vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            bench.frame(vec![Event::Text("3".into())]);
+            let sent = bench.frame(vec![enter()]).1;
+            assert!(matches!(&sent[..], [Command::ConfirmJoinFamily { family_id: 7, code: 123, .. }]), "{sent:?}");
+            assert!(bench.frame(vec![enter()]).1.is_empty(), "Steam has not answered yet");
+            bench.answer(Err("wrong code".into()));
+            bench.frame(vec![]);
+            assert_eq!(bench.frame(vec![enter()]).1.len(), 1);
         }
     }
 
