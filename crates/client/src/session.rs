@@ -3326,14 +3326,7 @@ impl Online {
             let schema_request = CPlayerGetGameAchievementsRequest { appid: Some(app_id), language: Some(language), hash_only: Some(false) };
             let user_request = CPlayerGetUserAchievementsRequest { steamid: Some(me), appid: Some(app_id) };
             let get_schema = conn.call::<_, CPlayerGetGameAchievementsResponse>("Player.GetGameAchievements#1", &schema_request);
-            let get_unlocks = async {
-                match conn.call::<_, CPlayerGetUserAchievementsResponse>("Player.GetUserAchievements#1", &user_request).await {
-                    Ok(m) => Ok(m.achievements.iter().filter(|a| a.unlocked()).map(|a| (a.internal_key(), a.unlock_time() as u64)).collect::<HashMap<_, _>>()),
-                    // Steam refuses: none to show. No answer at all doesn't mean none.
-                    Err(net::Error::EResult(..)) => Ok(HashMap::new()),
-                    Err(e) => Err(e),
-                }
-            };
+            let get_unlocks = async { unlock_times(conn.call("Player.GetUserAchievements#1", &user_request).await) };
             let is_new = |key: u32, time: u64| {
                 watch.as_ref().is_some_and(|(since, seen)| time != 0 && time >= *since && !seen.contains(&key))
             };
@@ -3346,6 +3339,8 @@ impl Online {
             } else {
                 match tokio::join!(get_schema, get_unlocks) {
                     (schema, Ok(unlocked)) => (schema, unlocked),
+                    // A game without achievements has none to unlock, whatever Steam says.
+                    (Ok(schema), Err(_)) if schema.achievements.is_empty() => (Ok(schema), HashMap::new()),
                     (_, Err(e)) => (Err(e), HashMap::new()),
                 }
             };
@@ -5107,6 +5102,36 @@ mod reorder_tests {
         assert!(st.remove_playing(440));
         assert!(st.is_playing(730));
         assert!(!st.is_playing(440));
+    }
+}
+
+/// The achievements you have, by key, and when you got them. Steam's own
+/// interface takes AccessDenied and AccountNotFound (18) as "none". Any other
+/// error, such as a busy server, doesn't say what you have.
+fn unlock_times(answer: net::Result<CPlayerGetUserAchievementsResponse>) -> net::Result<HashMap<u32, u64>> {
+    match answer {
+        Ok(m) => Ok(m.achievements.iter().filter(|a| a.unlocked()).map(|a| (a.internal_key(), a.unlock_time() as u64)).collect()),
+        Err(net::Error::EResult(eresult::ACCESS_DENIED | 18, _)) => Ok(HashMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod achievement_tests {
+    use super::*;
+    use proto::c_player_get_user_achievements_response::Achievement;
+
+    #[test]
+    fn a_busy_steam_does_not_lock_achievements() {
+        let have = |key, unlocked, time| Achievement { internal_key: Some(key), unlocked: Some(unlocked), unlock_time: Some(time), ..Default::default() };
+        let answer = CPlayerGetUserAchievementsResponse { achievements: vec![have(1, true, 50), have(2, false, 0)], ..Default::default() };
+        assert_eq!(unlock_times(Ok(answer)).unwrap(), HashMap::from([(1, 50)]));
+        // Fail, NoConnection, Busy, Timeout, ServiceUnavailable, TryAnotherCM, RateLimitExceeded.
+        for code in [2, 3, 10, 16, 20, 48, 84] {
+            assert!(unlock_times(Err(net::Error::EResult(code, String::new()))).is_err(), "{code}");
+        }
+        assert!(unlock_times(Err(net::Error::Timeout)).is_err());
+        assert!(unlock_times(Err(net::Error::EResult(15, String::new()))).unwrap().is_empty());
     }
 }
 
