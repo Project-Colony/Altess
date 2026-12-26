@@ -366,3 +366,30 @@
 # --- Sign-in and small windows ---
 
 # --- Store, community, profile, inventory ---
+
+# --- Proton, runtimes and redistributables ---
+"Proton and runtimes" = "Proton y entornos de ejecución"
+"Windows games run with Proton, which needs the folder of an installed Steam client. None was found on this computer." = "Los juegos de Windows funcionan con Proton, que necesita la carpeta de un cliente de Steam instalado. No se ha encontrado ninguno en este equipo."
+"What Steam uses to run games on Linux. Aurora and the official client share these files, so each one is installed once." = "Lo que usa Steam para ejecutar juegos en Linux. Aurora y el cliente oficial comparten estos archivos, así que cada uno se instala una sola vez."
+"The list of versions comes from Steam when you are online." = "La lista de versiones llega de Steam cuando estás en línea."
+"Show older versions ({n})" = "Mostrar versiones anteriores ({n})"
+"Your games need more of these" = "Tus juegos necesitan más de estos"
+"Needed by {name}" = "Necesario para {name}"
+"This frees {size}. Games that use it ask for it again the next time you start them." = "Esto libera {size}. Los juegos que lo usan volverán a pedirlo la próxima vez que los inicies."
+"Install what {name} needs?" = "¿Instalar lo que necesita {name}?"
+"Steam's own files are missing for this game:" = "Faltan archivos de Steam para este juego:"
+"Aurora downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished." = "Aurora los descarga en tu carpeta de Steam, donde el cliente oficial también los usa. Vuelve a pulsar Jugar cuando terminen las descargas."
+"The game may also start with what is there, but some of it may not work." = "El juego también puede iniciarse con lo que hay, pero puede que algo no funcione."
+"Start without them" = "Iniciar sin ellos"
+"{name} is installed" = "{name} está instalado"
+"{name} is uninstalled" = "{name} está desinstalado"
+"{name} wasn't uninstalled" = "{name} no se ha desinstalado"
+"What this game runs with is being downloaded. You can play when that finishes." = "Se está descargando lo que este juego necesita para funcionar. Podrás jugar cuando termine."
+"What this game runs with is being uninstalled. Press Play again in a moment." = "Se está desinstalando lo que este juego necesita para funcionar. Vuelve a pulsar Jugar dentro de un momento."
+"This tool is being downloaded." = "Esta herramienta se está descargando."
+"Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them." = "No se han podido crear algunos enlaces simbólicos de esta herramienta, así que su instalación está incompleta. El registro indica cuáles."
+"The official Steam client has started to update this tool. Let it finish there first." = "El cliente oficial de Steam ha empezado a actualizar esta herramienta. Deja que termine allí primero."
+"Close your game first: it may be using this tool." = "Cierra antes tu juego: puede que esté usando esta herramienta."
+"Close the official Steam client first. While it is open, it updates this tool by itself." = "Cierra antes el cliente oficial de Steam. Mientras está abierto, actualiza esta herramienta por su cuenta."
+"Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Aurora uses the same files." = "Steam no permite que esta cuenta descargue esta herramienta. Instálala en el cliente oficial de Steam (Biblioteca, filtro Herramientas): Aurora usa los mismos archivos."
+"No Proton is installed. The settings list the versions you can install." = "No hay ningún Proton instalado. Los parámetros muestran las versiones que puedes instalar."

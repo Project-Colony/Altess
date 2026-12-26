@@ -125,6 +125,13 @@ On Linux, games with both builds installed use the native build by default.
 **Manage › Compatibility** switches a game to Proton or to a specific Proton
 version. On Windows, games run natively.
 
+Aurora installs, updates and removes Proton, the Steam Linux Runtimes and the
+common redistributables (Visual C++, DirectX) itself: see **Settings ›
+Library**. The files go into your Steam folder with the same records, so the
+official client uses them too. When a game needs one that isn't there, Aurora
+asks before its first start and names the size. While the official client is
+open, Aurora leaves the installed ones to it.
+
 Games with anti-cheat start through the official Steam client. **Manage ›
 Launch route** changes that for one game; the first launch on the windowless
 host then asks you to acknowledge the risk of launch failures, kicks or bans.
@@ -204,7 +211,7 @@ and package.
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
 | Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
-| Game launch and Proton | 1 | Native Linux launches and per-game Proton selection. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
+| Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
 | In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Aurora's own implementation lacks Steam Datagram Relay for modern multiplayer. |
 | Steam Input | 0.5 | Controller testing, calibration, per-game overrides, community layouts, and binding editing. In-game support depends on the game and launch route. |
 | Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Aurora's scope. |

@@ -381,8 +381,18 @@ fn same_path(a: &Path, b: &Path) -> bool {
     norm(a).trim_end_matches('\\') == norm(b).trim_end_matches('\\')
 }
 
-/// Read every `appmanifest_*.acf` in one library.
+/// The games installed in one library.
 pub fn scan_library(lib: &Path) -> Vec<InstalledGame> {
+    scan_apps(lib).into_iter().filter(|g| !is_tool(g.app_id, &g.name)).collect()
+}
+
+/// The tools and runtimes installed in these libraries ([`is_tool`]).
+pub fn installed_tools(libraries: &[PathBuf]) -> Vec<InstalledGame> {
+    libraries.iter().flat_map(|lib| scan_apps(lib)).filter(|g| is_tool(g.app_id, &g.name)).collect()
+}
+
+/// Read every `appmanifest_*.acf` in one library.
+fn scan_apps(lib: &Path) -> Vec<InstalledGame> {
     let apps = lib.join("steamapps");
     let Ok(entries) = fs::read_dir(&apps) else { return Vec::new() };
     entries
@@ -402,9 +412,12 @@ pub fn scan_library(lib: &Path) -> Vec<InstalledGame> {
         .collect()
 }
 
+/// "Steamworks Common Redistributables": Visual C++, DirectX, .NET.
+pub const REDISTRIBUTABLES: AppId = 228980;
+
 /// Tools and runtimes that show up as "apps" but aren't games.
-fn is_tool(app_id: AppId, name: &str) -> bool {
-    const TOOLS: &[AppId] = &[228980, 1070560, 1391110, 1628350, 1493710, 1826330, 2180100];
+pub fn is_tool(app_id: AppId, name: &str) -> bool {
+    const TOOLS: &[AppId] = &[REDISTRIBUTABLES, 1070560, 1391110, 1628350, 1493710, 1826330, 2180100, compat::LEGACY_RUNTIME];
     TOOLS.contains(&app_id)
         || name.starts_with("Proton ")
         || name.starts_with("Steam Linux Runtime")
@@ -541,9 +554,6 @@ fn parse_manifest(path: &Path, lib: &Path) -> Result<Option<InstalledGame>> {
     let Some(app) = doc.obj("AppState") else { return Ok(None) };
     let Some(app_id) = app.u64("appid").map(|v| v as AppId) else { return Ok(None) };
     let name = app.str("name").unwrap_or("Unknown").to_string();
-    if is_tool(app_id, &name) {
-        return Ok(None);
-    }
     let Some(raw_install_dir) = app.str("installdir").filter(|s| is_valid_folder_name(s)) else {
         tracing::warn!("ignoring {}: unsafe installdir {:?}", path.display(), app.str("installdir"));
         return Ok(None);
@@ -657,8 +667,13 @@ mod tests {
         let good = "\"AppState\"\n{\n\t\"appid\"\t\"2000\"\n\t\"name\"\t\"Good Game\"\n\t\"installdir\"\t\"Good Game\"\n\t\"StateFlags\"\t\"4\"\n}\n";
         fs::write(apps.join("appmanifest_2000.acf"), good).unwrap();
 
+        let tool = good.replace("2000", "4183110").replace("Good Game", "Steam Linux Runtime 4.0");
+        fs::write(apps.join("appmanifest_4183110.acf"), tool).unwrap();
+
         let games = scan_library(&lib);
         assert_eq!(games.len(), 1, "unsafe installdir entries were not rejected: {games:?}");
+        let tools = installed_tools(std::slice::from_ref(&lib));
+        assert_eq!(tools.iter().map(|t| t.app_id).collect::<Vec<_>>(), [4183110], "a tool isn't a game");
         assert_eq!(games[0].app_id, 2000);
         assert_eq!(games[0].install_dir, apps.join("common").join("Good Game"));
         let _ = fs::remove_dir_all(&lib);

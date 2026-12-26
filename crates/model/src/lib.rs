@@ -269,6 +269,10 @@ pub struct DepotInfo {
     pub dlc_app: Option<AppId>,
     /// Shared depot owned by another app (e.g. redistributables).
     pub shared_install: bool,
+    /// The app a borrowed depot belongs to: Steam gives its key and its
+    /// manifests under that app.
+    #[serde(default)]
+    pub from_app: Option<AppId>,
     /// (branch, manifest gid, size in bytes)
     pub manifests: Vec<(String, u64, u64)>,
 }
