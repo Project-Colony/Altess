@@ -28,6 +28,8 @@ pub struct LoginForm {
     /// The last failure came from a password attempt (show its error even after
     /// the background QR refresh clears `state.last_error`).
     pub(crate) password_error: Option<String>,
+    /// The password of the form was refused: its field gets the keyboard back.
+    pub(crate) refused: bool,
     pub(crate) qr_requested: bool,
     pub(crate) qr_failed: bool,
     pub(crate) qr_cache: Option<(String, Vec<bool>, usize)>,
@@ -51,6 +53,7 @@ impl LoginForm {
     pub fn on_failed(&mut self, msg: &str) {
         if self.submitted {
             self.password_error = Some(msg.to_string());
+            self.refused = self.signing_in.is_none();
         } else {
             self.qr_failed = true;
         }
@@ -431,6 +434,9 @@ fn form_and_qr(app: &mut SteamApp, ui: &mut Ui, t: &Theme, phase: &Phase) {
                             .margin(vec2(12.0, 9.0)),
                     ).with_edit_menu();
                     no_undo(&pass);
+                    if std::mem::take(&mut app.login.refused) && !osk_open {
+                        pass.request_focus();
+                    }
                     if pass.gained_focus() || pass.clicked() {
                         app.login.osk_field = Some(LoginField::Password);
                     }
@@ -801,6 +807,7 @@ mod tests {
 
         // Password login fails: error is kept on LoginForm even though QR resets.
         form.on_failed("Incorrect account name or password");
+        assert!(std::mem::take(&mut form.refused), "the field gets the keyboard back");
         assert_eq!(form.password_error.as_deref(), Some("Incorrect account name or password"));
         assert!(!form.submitted);
         assert!(!form.qr_requested);
@@ -808,6 +815,7 @@ mod tests {
 
         // A later QR expiry (submitted == false) must not wipe the password error.
         form.on_failed("The login session expired, try again");
+        assert!(!form.refused);
         assert!(form.qr_failed);
         assert_eq!(form.password_error.as_deref(), Some("Incorrect account name or password"));
 

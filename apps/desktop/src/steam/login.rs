@@ -345,6 +345,9 @@ fn name_and_password(app: &mut SteamApp, ui: &mut Ui, column: Rect, busy: bool) 
     let free = !login::desktop_osk_visible(app) && !word.has_focus() && app.login.osk_field != Some(LoginField::Password);
     w::autofocus(&name, free && app.login.account.is_empty());
     w::autofocus(&word, !app.login.account.is_empty() && app.login.osk_field == Some(LoginField::Password) && app.login.password.is_empty() && !name.has_focus() && !busy);
+    if std::mem::take(&mut app.login.refused) && !login::desktop_osk_visible(app) {
+        word.request_focus();
+    }
     let enter = (name.lost_focus() || word.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
 
     remember(app, ui, row(138.0, 20.0));
