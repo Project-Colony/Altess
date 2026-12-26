@@ -782,6 +782,71 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
     }
 }
 
+/// A box of [`choose_many`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tick<'a> {
+    pub label: &'a str,
+    pub on: bool,
+    /// Why it cannot be changed. It stands under the label.
+    pub locked: Option<&'a str>,
+}
+
+/// A drop list of boxes that can be ticked, `width` wide. The closed field
+/// says `shown`, or `hint` in grey when that is empty. Returns the box that was
+/// clicked; the list stays open.
+pub fn choose_many(ui: &mut Ui, shown: &str, hint: &str, width: f32, boxes: &[Tick]) -> Option<usize> {
+    let (rect, field) = ui.allocate_exact_size(vec2(width.min(ui.available_width()), 36.0), Sense::click());
+    let enabled = ui.is_enabled();
+    field.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, if shown.is_empty() { hint } else { shown }));
+    let p = ui.painter();
+    p.rect_filled(rect, RADIUS, mix(MENU, HOVER, hovered(ui, &field)));
+    let (text, font, color) = if shown.is_empty() { (hint, font(13.0), TEXT_DIM) } else { (shown, FontId::new(13.0, medium()), hex(0xf1f2f3)) };
+    galley(p, pos2(rect.left() + 8.0, rect.center().y), Align::Min, cut(p, text, font, color, rect.width() - 38.0), color);
+    polyline(p, Rect::from_center_size(pos2(rect.right() - 14.5, rect.center().y + 0.5), vec2(8.0, 4.0)), 2.0, Color32::WHITE, &[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+    focus(ui, &field, rect, RADIUS);
+
+    let mut clicked = None;
+    let shadow = Shadow { offset: [4, 6], blur: 4, spread: 0, color: Color32::from_black_alpha(0x33) };
+    let popup = Popup::menu(&field).frame(Frame::new().fill(MENU).corner_radius(RADIUS).shadow(shadow)).align(RectAlign::BOTTOM_END).gap(4.0);
+    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(rect.width()).show(|ui| {
+        ui.set_width(rect.width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, choice) in boxes.iter().enumerate() {
+            if tick_row(ui, choice).clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    hand(field);
+    clicked
+}
+
+fn tick_row(ui: &mut Ui, choice: &Tick) -> Response {
+    const LEFT: f32 = 40.0;
+    let free = choice.locked.is_none();
+    let width = ui.available_width();
+    let label = paragraph(ui, choice.label, font(12.0), 16.0, TEXT, width - LEFT - 12.0);
+    let why = choice.locked.map(|why| paragraph(ui, why, font(11.0), 14.0, TEXT_DIM, width - LEFT - 12.0));
+    let text = label.size().y + why.as_ref().map_or(0.0, |why| why.size().y);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, text.max(20.0) + 16.0), if free { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, free, choice.on, choice.label));
+    let lit = free && (resp.hovered() || resp.has_focus());
+    let p = ui.painter();
+    if lit || !free {
+        p.rect_filled(rect, CornerRadius::ZERO, if lit { HOVER } else { List::SETTINGS.fill });
+    }
+    let k = ui.ctx().animate_bool_with_time(resp.id.with("tick"), choice.on, 0.18);
+    check_mark(p, Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(20.0)), k, lit, free);
+    let top = rect.center().y - text / 2.0;
+    let color = if !free { TEXT_DIM } else if lit { Color32::WHITE } else { TEXT };
+    let next = top + label.size().y;
+    p.galley_with_override_text_color(pos2(rect.left() + LEFT, top), label, color);
+    if let Some(why) = why {
+        p.galley(pos2(rect.left() + LEFT, next), why, TEXT_DIM);
+    }
+    if free { hand(resp) } else { resp }
+}
+
 /// A row as wide as its menu, or as wide as it needs while egui measures the menu.
 fn full_row(ui: &mut Ui, natural: f32, height: f32) -> (Rect, Response) {
     ui.spacing_mut().item_spacing.y = 0.0;
