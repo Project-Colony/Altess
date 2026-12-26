@@ -921,7 +921,7 @@ pub fn card(t: &Theme) -> Frame {
 
 pub fn panel(t: &Theme) -> Frame {
     if steam(t) {
-        return Frame::new().fill(steam_style::CARD).corner_radius(CornerRadius::same(2)).inner_margin(12);
+        return Frame::new().fill(t.surface).corner_radius(CornerRadius::same(2)).inner_margin(12);
     }
     Frame::new().fill(t.raised).corner_radius(t.corner_small()).inner_margin(Margin::same(12))
 }

@@ -15,6 +15,8 @@ use ui::{Theme, icons, widgets as w};
 mod market;
 #[path = "inventory_trade.rs"]
 mod trade;
+#[path = "../steam/inventory.rs"]
+mod steam;
 
 /// Games with community inventories: (app, context, name). 753/6 is Steam's
 /// own inventory (trading cards, backgrounds, emoticons, boosters).
@@ -113,6 +115,9 @@ impl Extension for Inventory {
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         let t = ctx.theme.clone();
+        if ui::steam(&t) {
+            crate::steam::web_style::ground(ui);
+        }
         let owner = self.owner.filter(|o| *o != 0).unwrap_or(ctx.state.steam_id);
         let mine = owner == ctx.state.steam_id;
         if owner == 0 {
@@ -299,7 +304,8 @@ impl Extension for Inventory {
                 }
                 divider(ui);
                 ui.label(w::text(t!("Sort"), 13.0, t.text_faint));
-                w::segmented(ui, &t, &mut self.sort, &[(Sort::Newest, &t!("Newest")), (Sort::Name, &t!("Name")), (Sort::Kind, &t!("Type")), (Sort::Price, &t!("Price"))]);
+                let choose = if ui::steam(&t) { steam::choose } else { w::segmented };
+                choose(ui, &t, &mut self.sort, &[(Sort::Newest, &t!("Newest")), (Sort::Name, &t!("Name")), (Sort::Kind, &t!("Type")), (Sort::Price, &t!("Price"))]);
             });
             });
             if self.sort == Sort::Price {
@@ -520,6 +526,9 @@ impl Inventory {
     }
 
     fn header(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, owner: SteamId, mine: bool, tabs: &[(AppId, u64, String, Option<u32>)]) {
+        if ui::steam(t) {
+            return steam::header(ui, ctx, owner, mine, tabs);
+        }
         let t = t.clone();
         let persona = ctx.state.persona(owner);
         let name = if mine && !ctx.state.persona_name.is_empty() { ctx.state.persona_name.clone() } else { persona.name.clone() };
