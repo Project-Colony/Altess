@@ -726,6 +726,8 @@
 "Reload it to try again." = "Обновите её, чтобы попробовать снова."
 "Opened in your browser" = "Открыто в браузере"
 "Aurora could not show this page in its own window." = "Aurora не удалось показать эту страницу в своём окне."
+"Start {name}?" = "Запустить {name}?"
+"A page of Steam's website wants to start this game." = "Страница сайта Steam просит запустить эту игру."
 "Trade offers" = "Предложения обмена"
 "Offer a trade" = "Предложить обмен"
 "Not tradable" = "Нельзя обменять"

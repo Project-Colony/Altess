@@ -284,6 +284,8 @@ pub struct SteamApp {
     cart_count: Option<usize>,
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
+    /// "Start this game?" is showing, for a link of the web window.
+    web_game: Option<(model::AppId, String)>,
     window_mode: Option<WindowMode>,
     /// The smallest size of the main window that was asked for.
     least_size: [f32; 2],
@@ -539,6 +541,7 @@ impl SteamApp {
             exiting: false,
             cart_count: None,
             confirm_exit: false,
+            web_game: None,
             window_mode: None,
             least_size: [0.0; 2],
             bigpicture,
@@ -732,6 +735,7 @@ impl SteamApp {
                 Event::LoggedOut { reason } => {
                     self.anti_cheat_notices.clear();
                     self.tools_notices.clear();
+                    self.web_game = None;
                     if !self.bigpicture.system.is_steam_deck() {
                         self.bigpicture.leave(ctx);
                     }
@@ -837,7 +841,12 @@ impl SteamApp {
                 }
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
-                        self.pending_links.push(url.clone());
+                        let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));
+                        match self.local.games.iter().find(run) {
+                            // The click may have been meant for something else on the page.
+                            Some(game) => self.web_game = Some((game.app_id, game.name.clone())),
+                            None => self.pending_links.push(url.clone()),
+                        }
                         self.steam.settings.to_main = true;
                     } else {
                         crate::links::open_in_browser(url);
@@ -1207,7 +1216,20 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
+    }
+
+    /// Ask before a link of the web window starts a game.
+    fn web_game_question(&mut self, ctx: &egui::Context) {
+        use crate::builtin::tools::{Look, question};
+        let Some((id, name)) = &self.web_game else { return };
+        let title = i18n::t!("Start {name}?", name = name);
+        let text = i18n::t!("A page of Steam's website wants to start this game.").to_string();
+        let Some(answer) = question(ctx, &self.prefs.theme, "web-game", &title, &[text], &[(i18n::t!("Play"), Look::Main), (i18n::t!("Cancel"), Look::Other)]) else { return };
+        if answer == 0 {
+            self.pending_links.push(format!("steam://run/{id}"));
+        }
+        self.web_game = None;
     }
 
     fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
@@ -2106,6 +2128,7 @@ impl eframe::App for SteamApp {
             if let Some((app_id, starts)) = answer.flatten() {
                 crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, starts);
             }
+            self.web_game_question(&ctx);
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
         }

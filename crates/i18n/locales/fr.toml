@@ -668,6 +668,8 @@
 "Reload it to try again." = "Rechargez-la pour réessayer."
 "Opened in your browser" = "Ouvert dans votre navigateur"
 "Aurora could not show this page in its own window." = "Aurora n'a pas pu afficher cette page dans sa propre fenêtre."
+"Start {name}?" = "Lancer {name} ?"
+"A page of Steam's website wants to start this game." = "Une page du site de Steam demande à lancer ce jeu."
 "Trade offers" = "Offres d'échange"
 "Offer a trade" = "Proposer un échange"
 "Not tradable" = "Non échangeable"

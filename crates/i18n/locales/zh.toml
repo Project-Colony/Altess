@@ -661,6 +661,8 @@
 "Reload it to try again." = "请重新加载以重试。"
 "Opened in your browser" = "已在浏览器中打开"
 "Aurora could not show this page in its own window." = "Aurora 无法在自己的窗口中显示此页面。"
+"Start {name}?" = "启动 {name}？"
+"A page of Steam's website wants to start this game." = "Steam 网站上的一个页面请求启动此游戏。"
 "Trade offers" = "交易报价"
 "Offer a trade" = "发起交易"
 "Not tradable" = "不可交易"
