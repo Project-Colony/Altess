@@ -8,26 +8,50 @@ use egui::{Margin, Ui};
 use extensions::Ctx;
 use i18n::t;
 use model::{AppId, DownloadPhase, DownloadStatus, InstalledGame};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use ui::{Theme, steam_style as s, widgets as w};
 
 // ---------- the list in the settings ----------
 
-/// The rows, read again when they are older than two seconds: that takes a
-/// look at the app manifest of everything installed.
+#[derive(Default)]
+struct List {
+    rows: Arc<Vec<Row>>,
+    /// When it was last read; `None` once something in it changed.
+    read: Option<Instant>,
+    reading: bool,
+}
+
+fn list(egui: &egui::Context) -> Arc<Mutex<List>> {
+    egui.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<List>>>(egui::Id::unique("steam-tools")).clone())
+}
+
+/// Something that the list shows has changed.
+pub(crate) fn changed(egui: &egui::Context) {
+    list(egui).lock().unwrap().read = None;
+}
+
+/// The rows as they were last read. Reading looks at the app manifest of
+/// everything installed, so it happens on a thread of its own: after a change
+/// that Aurora hears of ([`changed`]), else every 30 seconds.
 fn rows(ui: &Ui, ctx: &Ctx) -> Arc<Vec<Row>> {
-    type Kept = Option<(Instant, Arc<Vec<Row>>)>;
-    let id = egui::Id::unique("steam-tools");
-    let kept: Kept = ui.data(|d| d.get_temp(id));
-    if let Some((_, rows)) = kept.filter(|(at, _)| at.elapsed() < Duration::from_secs(2)) {
-        return rows;
+    let list = list(ui.ctx());
+    let mut now = list.lock().unwrap();
+    if !now.reading && now.read.is_none_or(|at| at.elapsed() > Duration::from_secs(30)) {
+        (now.read, now.reading) = (Some(Instant::now()), true);
+        let (list, egui, games) = (list.clone(), ui.ctx().clone(), ctx.local.games.clone());
+        let (tools, root) = (ctx.state.tools.clone(), ctx.local.steam_root.clone());
+        let installed: HashSet<AppId> = games.iter().map(|g| g.app_id).collect();
+        let apps = ctx.state.apps.iter().flatten().filter(|(id, a)| a.kind == "tool" || installed.contains(id)).map(|(id, a)| (*id, a.clone())).collect();
+        std::thread::spawn(move || {
+            let rows = Arc::new(client::tools::rows(&apps, &tools, &root, &games));
+            let mut now = list.lock().unwrap();
+            (now.rows, now.reading) = (rows, false);
+            egui.request_repaint();
+        });
     }
-    let none = Default::default();
-    let rows = Arc::new(client::tools::rows(ctx.state.apps.as_ref().unwrap_or(&none), &ctx.state.tools, &ctx.local.steam_root, &ctx.local.games));
-    let kept: Kept = Some((Instant::now(), rows.clone()));
-    ui.data_mut(|d| d.insert_temp(id, kept));
-    rows
+    now.rows.clone()
 }
 
 #[derive(Clone, Copy, PartialEq)]

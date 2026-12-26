@@ -652,12 +652,16 @@ impl SteamApp {
     pub(crate) fn drain_events(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         while let Ok(l) = self.local_rx.try_recv() {
             self.local = l;
+            crate::builtin::tools::changed(ctx);
         }
         let now = ctx.input(|i| i.time);
         // shortcut: Wayland doesn't say that a window is minimized or on another
         // workspace, so the pop-ups stay in it there; when winit tells, add it here.
         let hidden = self.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
         while let Ok(e) = self.events.try_recv() {
+            if matches!(e, Event::Apps(_) | Event::SteamTools(_) | Event::DownloadFinished { .. } | Event::ToolRemoved { .. }) {
+                crate::builtin::tools::changed(ctx);
+            }
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
@@ -916,6 +920,7 @@ impl SteamApp {
                 Action::ReloadLocal => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
                         self.local = l;
+                        crate::builtin::tools::changed(ctx);
                     }
                 }
                 Action::MarkRead(id) => {
