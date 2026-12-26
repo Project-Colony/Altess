@@ -393,6 +393,8 @@ pub struct Library {
     cloud_question: Option<cloud::Question>,
     /// One of these questions was just answered: the game, and whether it starts.
     pub(crate) launch_answer: Option<(AppId, bool)>,
+    /// Games whose conflict the player has heard of.
+    conflict_told: BTreeSet<AppId>,
     flags: Option<super::settings::SharedFlags>,
     notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
@@ -621,18 +623,29 @@ impl Extension for Library {
             }
             client::Event::CloudReport { report, held_launch } => {
                 let name = ctx.state.app_name(report.app_id).unwrap_or_default().to_string();
+                self.cloud_checked.remove(&report.app_id);
+                // Aurora tries again by itself, and finds the same conflict each time.
+                let new_conflict = !report.conflicts.is_empty() && self.conflict_told.insert(report.app_id);
+                if report.conflicts.is_empty() {
+                    self.conflict_told.remove(&report.app_id);
+                }
                 if let Some(args) = held_launch {
                     match cloud::Question::about(report, args) {
                         Some(question) => self.cloud_question = Some(question),
                         None => self.cloud_hold = Some(CloudHold { app: report.app_id, args: args.clone(), report: report.clone() }),
                     }
+                    // The question says what went wrong.
+                    return;
+                }
+                if new_conflict {
+                    ctx.toast(t!("{name}: the saves on this PC and in Steam Cloud differ. Open its Properties to choose which to keep.", name = name));
                 } else if report.uploaded > 0 {
                     ctx.toast(t!("{name}: saves uploaded to Steam Cloud", name = name));
                 } else if report.downloaded > 0 {
                     ctx.toast(t!("{name}: newer saves downloaded from Steam Cloud", name = name));
                 }
                 if let Some((_, e)) = report.errors.first() {
-                    ctx.toast(t!("Steam Cloud: {error}", error = i18n::tr_dyn(e)));
+                    ctx.toast(cloud::error_text(e));
                 }
             }
             _ => {}

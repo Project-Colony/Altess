@@ -254,6 +254,9 @@ pub struct CloudReport {
     /// tells when the game is about to start here.
     #[serde(default)]
     pub elsewhere: Vec<CloudElsewhere>,
+    /// Steam told, so an empty list means that there are none.
+    #[serde(default)]
+    pub asked: bool,
 }
 
 /// A computer whose last save of a game isn't in Steam Cloud yet.

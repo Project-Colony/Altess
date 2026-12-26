@@ -62,6 +62,14 @@ impl Question {
     }
 }
 
+/// Why a sync failed.
+pub(super) fn error_text(error: &str) -> String {
+    match error.strip_prefix("Couldn't reach Steam Cloud: ") {
+        Some(why) => t!("Couldn't reach Steam Cloud: {error}", error = i18n::tr_dyn(why)),
+        None => t!("Steam Cloud: {error}", error = i18n::tr_dyn(error)),
+    }
+}
+
 /// Where the newest saves of a game still are, if Steam Cloud waits for them.
 pub(crate) fn waits_for(report: &CloudReport) -> Option<&'static str> {
     report.elsewhere.first().map(|other| match other.here {
@@ -155,6 +163,7 @@ mod tests {
         local: local::LocalState,
         library: Library,
         size: egui::Vec2,
+        toasts: Vec<String>,
     }
 
     impl Bench {
@@ -169,7 +178,7 @@ mod tests {
                 last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
             };
             let local = local::LocalState { games: vec![game], ..Default::default() };
-            Self { library: Library { egui: Some(egui.clone()), ..Default::default() }, egui, theme, state, local, size: vec2(1268.0, 1384.0) }
+            Self { library: Library { egui: Some(egui.clone()), ..Default::default() }, egui, theme, state, local, size: vec2(1268.0, 1384.0), toasts: Vec::new() }
         }
 
         fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<Command> {
@@ -177,12 +186,17 @@ mod tests {
             let client = client::Client::from_sender(sender);
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
             f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions));
+            self.toasts.extend(actions.into_iter().filter_map(|a| if let extensions::Action::Toast(text) = a { Some(text) } else { None }));
             std::iter::from_fn(|| sent.try_recv().ok()).collect()
         }
 
         /// The session has held a start back.
         fn hold(&mut self, report: CloudReport) {
-            let event = client::Event::CloudReport { report, held_launch: Some(client::LaunchArgs::user("-novid")) };
+            self.report(report, Some(client::LaunchArgs::user("-novid")));
+        }
+
+        fn report(&mut self, report: CloudReport, held_launch: Option<client::LaunchArgs>) {
+            let event = client::Event::CloudReport { report, held_launch };
             self.state.apply(&event);
             self.with(|library, ctx| extensions::Extension::on_event(library, &event, ctx));
         }
@@ -267,6 +281,7 @@ mod tests {
         let conflicts = vec![model::CloudConflict::default()];
         bench.hold(CloudReport { app_id: 292030, conflicts, errors: vec![(String::new(), "busy".into())], ..Default::default() });
         assert!(bench.library.cloud_question.is_none() && bench.library.cloud_hold.is_some());
+        assert!(bench.toasts.is_empty(), "the question says it");
     }
 
     #[test]
@@ -276,11 +291,25 @@ mod tests {
             let report = |change| CloudReport { app_id: 292030, change, conflicts: vec![Default::default()], ..Default::default() };
             bench.hold(report(7));
             // Aurora looks again while the dialog is open.
-            bench.state.cloud.insert(292030, report(8));
+            bench.report(report(8), None);
             let sent = bench.with(|library, ctx| library.settle_saves(ctx, choice));
             assert!(matches!(&sent[..], [Command::CloudSync { keep: Some(answer), then_launch: Some(_), .. }] if *answer == keep), "{sent:?}");
             assert_eq!(bench.library.launch_answer, Some((292030, true)));
         }
+    }
+
+    #[test]
+    fn a_conflict_after_a_game_is_told_once() {
+        let mut bench = Bench::new(steam());
+        let conflict = || CloudReport { app_id: 292030, conflicts: vec![Default::default()], ..Default::default() };
+        // The end of the game, and two tries by Aurora itself.
+        for _ in 0..3 {
+            bench.report(conflict(), None);
+        }
+        assert!(matches!(&bench.toasts[..], [one] if one.starts_with("The Witcher 3: ")), "{:?}", bench.toasts);
+        bench.report(CloudReport { app_id: 292030, ..Default::default() }, None);
+        bench.report(conflict(), None);
+        assert_eq!(bench.toasts.len(), 2, "a new one");
     }
 
     #[test]

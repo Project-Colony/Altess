@@ -81,7 +81,8 @@ pub(crate) async fn before(conn: &Connection, t: &Target, mode: Mode, keep: Opti
         return (report, false);
     }
     let (go, elsewhere) = launch_intent(conn, t.app_id, play_anyway).await;
-    report.elsewhere = elsewhere;
+    report.asked = elsewhere.is_some();
+    report.elsewhere = elsewhere.unwrap_or_default();
     if !go {
         return (report, false);
     }
@@ -127,8 +128,8 @@ pub(crate) fn settled(report: &CloudReport) -> bool {
 }
 
 /// Tell Steam that the game is about to start. Returns whether it may, and
-/// the other computers that Steam Cloud still waits for.
-async fn launch_intent(conn: &Connection, app_id: AppId, play_anyway: bool) -> (bool, Vec<CloudElsewhere>) {
+/// the other computers that Steam Cloud still waits for, if it told.
+async fn launch_intent(conn: &Connection, app_id: AppId, play_anyway: bool) -> (bool, Option<Vec<CloudElsewhere>>) {
     let ask = async |ignore: bool| -> net::Result<(bool, Vec<CCloudPendingRemoteOperation>)> {
         let request = CCloudAppLaunchIntentRequest {
             appid: Some(app_id),
@@ -158,10 +159,10 @@ async fn launch_intent(conn: &Connection, app_id: AppId, play_anyway: bool) -> (
         answer => answer,
     };
     match answer {
-        Ok((go, pending)) => (go, pending.iter().filter(|o| !ours(o)).map(elsewhere).collect()),
+        Ok((go, pending)) => (go, Some(pending.iter().filter(|o| !ours(o)).map(elsewhere).collect())),
         Err(e) => {
             tracing::warn!("couldn't tell Steam Cloud that {app_id} starts: {e}");
-            (true, Vec::new())
+            (true, None)
         }
     }
 }

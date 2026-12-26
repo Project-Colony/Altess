@@ -383,7 +383,12 @@ impl State {
                 if held_launch.is_some() && self.launching == Some(report.app_id) {
                     self.launching = None;
                 }
-                self.cloud.insert(report.app_id, report.clone());
+                let mut report = report.clone();
+                // Only a start hears of other computers. What it heard holds until the cloud changes.
+                if let Some(old) = self.cloud.get(&report.app_id).filter(|old| !report.asked && old.change == report.change) {
+                    report.elsewhere = old.elsewhere.clone();
+                }
+                self.cloud.insert(report.app_id, report);
             }
             Event::Notifications(n) => {
                 let mut notifications = n.clone();
@@ -1366,5 +1371,20 @@ mod group_tests {
         s.apply(&Event::GameLaunching { app_id: 570 });
         s.apply(&Event::LaunchCancelled { app_id: 570 });
         assert_eq!(s.launching, None);
+    }
+
+    #[test]
+    fn a_look_at_the_cloud_does_not_forget_the_other_computer() {
+        let mut s = State::default();
+        let mut hear = |asked, change, computers| {
+            let report = model::CloudReport { app_id: 570, asked, change, elsewhere: vec![Default::default(); computers], ..Default::default() };
+            s.apply(&Event::CloudReport { report, held_launch: None });
+            s.cloud[&570].elsewhere.len()
+        };
+        assert_eq!(hear(true, 7, 1), 1);
+        assert_eq!(hear(false, 7, 0), 1, "a look, and nothing has come");
+        assert_eq!(hear(false, 8, 0), 0, "its saves are there");
+        assert_eq!(hear(true, 8, 1), 1);
+        assert_eq!(hear(true, 8, 0), 0, "Steam doesn't wait for it any more");
     }
 }
