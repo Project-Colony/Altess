@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(menu(&mut library, &[620], 620, true), ["PLAY", "Add to Favorites", "Add to", "Manage", "Properties…"]);
         assert_eq!(menu(&mut library, &[620], 620, false), ["Add to Favorites", "Add to", "Manage", "Properties…"], "the cog");
         library.favorites.insert(620);
-        library.collections.push(Collection { name: "Co-op".into(), games: [620].into(), steam_id: None });
+        library.collections.push(Collection { name: "Co-op".into(), games: [620].into(), steam_id: None, ..Default::default() });
         assert_eq!(menu(&mut library, &[], 620, false), ["Remove from Favorites", "Add to", "Remove from", "Manage", "Properties…"]);
 
         // "Mark as Private" needs Steam's answer, which is not there.

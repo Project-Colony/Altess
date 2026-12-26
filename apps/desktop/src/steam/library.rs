@@ -47,6 +47,20 @@ pub(super) struct State {
     small_mode: small_mode::State,
 }
 
+impl State {
+    /// The dynamic collections are to be filled again.
+    pub(super) fn refill(&mut self) {
+        self.filter.filled = None;
+    }
+
+    pub(super) fn on_event(&mut self, event: &client::Event) {
+        use client::Event::{Apps, PlayerGames, PrivateApps, PrivateAppsChanging};
+        if matches!(event, Apps(_) | PlayerGames { .. } | PrivateApps(_) | PrivateAppsChanging { .. }) {
+            self.refill();
+        }
+    }
+}
+
 /// What the views keep across restarts, as another version of Aurora may have
 /// written it. What this one cannot read becomes the default, and the rest of
 /// the library's file is kept.

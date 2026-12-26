@@ -1,7 +1,7 @@
 //! The left column of the library, and the split between it and the page.
 //! Places and colors were read off pictures of the Steam client at scale 1.
 
-use super::filter::{self, Sieve};
+use super::filter::{self, Rules, Sieve};
 use super::*;
 use crate::steam::glyphs;
 use egui::{Id, Key, Painter, Pos2, RectAlign, Response, Role, UiBuilder, Vec2, WidgetInfo};
@@ -718,7 +718,8 @@ impl Library {
     fn groups<'a>(&self, ctx: &Ctx, rows: &'a [Row<'a>], now: u64) -> Vec<Group<'a>> {
         let (kept, side) = (&self.steam.kept, &self.steam.side);
         let searching = self.searching();
-        let sieve = searching.then(|| Sieve::new(&side.search, &self.steam.filter.choices, ctx.state, ctx.local));
+        let rules = Rules::all(&side.search, &self.steam.filter.choices);
+        let sieve = searching.then(|| Sieve::new(&rules, ctx.state, ctx.local));
         let kind_on = |kind| kept.kinds.is_empty() || kept.kinds.contains(&kind) || kind == Kind::Soundtracks && self.soundtracks_only;
         let listed = |row: &Row| match &sieve {
             Some(sieve) => sieve.passes(row),
@@ -1256,7 +1257,7 @@ impl Library {
             if let Of::Collection(i) = group.of
                 && item(ui, t!("Rename collection|steam"))
             {
-                self.naming = Some((Some(i), self.collections[i].name.clone(), None));
+                self.naming = Some(Naming { index: Some(i), name: self.collections[i].name.clone(), ..Default::default() });
             }
             let folded = self.folded(group);
             if item(ui, if folded { t!("Expand") } else { t!("Collapse") }) {
@@ -1750,7 +1751,7 @@ pub(super) mod tests {
     }
 
     fn collection(name: &str, games: &[AppId]) -> Collection {
-        Collection { name: name.into(), games: games.iter().copied().collect(), steam_id: None }
+        Collection { name: name.into(), games: games.iter().copied().collect(), steam_id: None, ..Default::default() }
     }
 
     #[test]

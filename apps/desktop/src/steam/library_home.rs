@@ -2079,7 +2079,7 @@ mod tests {
     fn a_slow_right_click_opens_the_menu_of_a_heading() {
         use egui::PointerButton::Secondary;
         let mut bench = three_shelves();
-        bench.library.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: Some("elsewhere".into()) });
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: Some("elsewhere".into()), ..Default::default() });
         bench.library.steam.home.saved.shelves[2].show = Some(Show::Uncategorized);
         bench.library.steam.home.saved.shelves[1].show = Some(Show::Collection("col:elsewhere".into()));
         bench.frame(vec![]);
@@ -2099,7 +2099,7 @@ mod tests {
     fn a_long_name_leaves_the_sort_list_and_the_arrow_in_the_heading() {
         let mut bench = bench();
         let name = "The games that I want to finish before the end of this year ".repeat(3);
-        bench.library.collections.push(Collection { name: name.clone(), games: (1..=12).collect(), steam_id: Some("uc-1".into()) });
+        bench.library.collections.push(Collection { name: name.clone(), games: (1..=12).collect(), steam_id: Some("uc-1".into()), ..Default::default() });
         bench.library.steam.home.saved.shelves = vec![shelf(1, Show::Collection("col:uc-1".into()))];
         bench.size = vec2(760.0, 700.0);
         bench.frame(vec![]);
@@ -2136,7 +2136,7 @@ mod tests {
     #[test]
     fn a_shelf_of_a_collection_goes_with_it() {
         let mut bench = bench();
-        bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()) });
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()), ..Default::default() });
         let shelf = |key: &str| Shelf { id: 9, show: Some(Show::Collection(key.into())), ..Default::default() };
         bench.library.steam.home.saved.shelves = vec![shelf("col:uc-1"), shelf("col:uc-2")];
         bench.frame(vec![]);
@@ -2152,7 +2152,7 @@ mod tests {
     fn a_collection_from_before_the_synchronisation_keeps_its_shelf() {
         use extensions::Extension as _;
         let mut old = Library::default();
-        old.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: None });
+        old.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: None, ..Default::default() });
         old.collapsed_groups.insert("col-name:RPG".into());
         old.steam.home.saved.shelves = vec![shelf(9, Show::Collection("col-name:RPG".into()))];
         let mut bench = bench();

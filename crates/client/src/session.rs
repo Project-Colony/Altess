@@ -1435,13 +1435,7 @@ async fn online(
                 Some(Command::LoadSteamCollections) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
                     tokio::spawn(async move {
-                        let req = proto::webui::CCloudConfigStoreDownloadRequest { versions: vec![proto::webui::CCloudConfigStoreNamespaceVersion { enamespace: Some(1), version: Some(0) }] };
-                        let result = conn
-                            .call::<_, proto::webui::CCloudConfigStoreDownloadResponse>("CloudConfigStore.Download#1", &req)
-                            .await
-                            .map_err(|e| e.to_string())
-                            .map(|r| crate::social::collections(r.data.iter().flat_map(|d| d.entries.iter()).map(|e| (e.key(), e.is_deleted(), e.value()))));
-                        sink(Event::SteamCollections(result));
+                        sink(Event::SteamCollections(crate::collections::load(&conn).await));
                     });
                 }
                 Some(Command::SaveSteamCollections { save, delete }) => {

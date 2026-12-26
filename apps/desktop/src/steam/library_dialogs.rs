@@ -106,7 +106,7 @@ fn wide_button(ui: &Ui, rect: Rect, label: &str, enabled: bool) -> bool {
 impl Library {
     /// A new collection, or a new name for one.
     pub(crate) fn steam_naming_dialog(&mut self, ui: &mut Ui, _t: &Theme) -> bool {
-        let Some((index, name, _)) = &mut self.naming else { return true };
+        let Some(Naming { index, name, .. }) = &mut self.naming else { return true };
         let rename = index.is_some();
         let modal = w::modal(ui.ctx(), egui::Id::unique("steam-collection-name")).show(ui.ctx(), |ui| {
             ui.set_width(600.0f32.min(ui.ctx().content_rect().width() - 80.0));
@@ -677,7 +677,7 @@ mod tests {
     fn a_new_collection_needs_a_name() {
         let mut bench = Bench::new(&[(1, 0, 0)], 1);
         let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, _| l.steam_naming_dialog(ui, t);
-        bench.library.naming = Some((None, String::new(), Some(1)));
+        bench.library.naming = Some(Naming { games: [1].into(), ..Default::default() });
         let painted = draw(&mut bench, vec![], naming);
         // 600 points wide, and the button over the whole tray.
         let create = painted.text("CREATE COLLECTION").center();
@@ -685,7 +685,7 @@ mod tests {
         assert!(painted.rects.iter().any(|r| r.0.width() == 600.0 && r.1 == Color32::from_white_alpha(0x11)));
         click(&mut bench, create, naming);
         assert!(bench.library.naming.is_some() && bench.library.collections.is_empty());
-        bench.library.naming = Some((None, " With friends ".into(), Some(1)));
+        bench.library.naming = Some(Naming { name: " With friends ".into(), games: [1].into(), ..Default::default() });
         click(&mut bench, create, naming);
         assert!(bench.library.naming.is_none());
         let made = &bench.library.collections[0];

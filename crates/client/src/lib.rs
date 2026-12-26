@@ -244,7 +244,7 @@ pub enum Command {
     LoadSteamCollections,
     /// Write library collections to Steam: `save` are created or replaced
     /// (by Steam id), `delete` removed.
-    SaveSteamCollections { save: Vec<(String, collections::Entry)>, delete: Vec<String> },
+    SaveSteamCollections { save: Vec<collections::Change>, delete: Vec<String> },
     /// Comments on a profile (newest first), from `start`.
     LoadComments { steam_id: SteamId, start: u32 },
     /// A profile's showcases (favorite game, group, artwork…). `language` is Steam's name.
@@ -721,10 +721,10 @@ pub enum Event {
     ProfileSaved { what: model::ProfileSave, result: Result<(), String> },
     /// (code, name) for [`Command::LoadLocations`].
     Locations { country: Option<String>, state: Option<String>, result: Result<Vec<(String, String)>, String> },
-    SteamCollections(Result<Vec<model::SteamCollection>, String>),
+    SteamCollections(Result<collections::Collections, String>),
     /// A `SaveSteamCollections` finished (the same lists, so the library
     /// knows what Steam now has).
-    SteamCollectionsSaved { save: Vec<(String, collections::Entry)>, delete: Vec<String>, result: Result<(), String> },
+    SteamCollectionsSaved { save: Vec<collections::Change>, delete: Vec<String>, result: Result<(), String> },
     /// Comments on a profile, or why they can't be shown (private, turned off).
     Comments { steam_id: SteamId, result: Result<model::Comments, String> },
     Showcases { steam_id: SteamId, result: Result<Vec<model::Showcase>, String> },

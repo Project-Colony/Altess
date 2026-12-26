@@ -130,10 +130,10 @@ impl Library {
         tile_name(ui, rect, foot, label, w::font_medium(text), spacing);
         s::focus(ui, &resp, rect, radius);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.naming = Some((None, String::new(), None));
+            self.naming = Some(Naming::default());
         }
         if let Some(game) = dropped {
-            self.naming = Some((None, String::new(), Some(game)));
+            self.naming = Some(Naming { games: [game].into(), ..Default::default() });
         }
     }
 
@@ -515,7 +515,7 @@ mod tests {
 
     fn bench() -> Bench {
         let mut bench = Bench::new(&[(1, 7000, 0), (2, 90, 0), (3, 0, 0), (4, 0, 0)], 2);
-        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3].into(), steam_id: None }];
+        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3].into(), steam_id: None, ..Default::default() }];
         bench
     }
 
@@ -572,7 +572,7 @@ mod tests {
         for (id, kind) in [(2, "application"), (3, "tool"), (4, "music")] {
             bench.state.apps.as_mut().unwrap().get_mut(&id).unwrap().kind = kind.into();
         }
-        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3, 4].into(), steam_id: None }];
+        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3, 4].into(), steam_id: None, ..Default::default() }];
         let counts = |bench: &mut Bench| {
             bench.frame(vec![]);
             bench.frame(vec![]).texts.into_iter().map(|t| t.1).filter(|t| t.starts_with('(')).collect::<Vec<_>>()
@@ -598,7 +598,7 @@ mod tests {
     #[test]
     fn a_collection_can_be_removed_from_its_tile_on_the_home_page() {
         let mut bench = bench();
-        bench.library.collections = ["Co-op", "RPG"].map(|name| Collection { name: name.into(), games: [1].into(), steam_id: Some(format!("uc-{name}")) }).into();
+        bench.library.collections = ["Co-op", "RPG"].map(|name| Collection { name: name.into(), games: [1].into(), steam_id: Some(format!("uc-{name}")), ..Default::default() }).into();
         bench.library.steam.home.saved = serde_json::from_str(r#"{"shelves":[{"id":1,"show":"Collections"}]}"#).unwrap();
         bench.column = true;
         bench.size = vec2(1266.0, 1256.0);
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn a_name_is_kept_when_its_page_is_left_without_a_click() {
         let mut bench = bench();
-        bench.library.collections.push(Collection { name: "RPG".into(), games: [2].into(), steam_id: None });
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [2].into(), steam_id: None, ..Default::default() });
         type_more(&mut bench, " 2");
         bench.library.collections_view = None; // the back button of the mouse
         bench.frame(vec![]);

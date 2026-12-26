@@ -1483,17 +1483,6 @@ pub struct Badges {
     pub items: Vec<Badge>,
 }
 
-/// A library collection from the official Steam client (synced by Steam).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SteamCollection {
-    /// "favorite", "hidden", or Steam's id for one you made ("uc-…").
-    pub id: String,
-    pub name: String,
-    pub games: Vec<AppId>,
-    /// Built from filters in Steam (its games aren't listed).
-    pub dynamic: bool,
-}
-
 /// A Steam download region with the download speed (and connection time)
 /// measured from this PC.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
