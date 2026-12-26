@@ -63,7 +63,7 @@ pub struct Filters {
     pub demos: bool,
     pub soundtracks: bool,
     pub coming_soon: bool,
-    /// Minimum review score (1-9; 7 = "Mostly positive" and up).
+    /// Minimum review score (1-9; 6 = "Mostly positive" and up).
     pub min_review_score: Option<u32>,
     pub hidden_descriptors: Vec<u32>,
 }

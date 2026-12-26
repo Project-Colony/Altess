@@ -369,7 +369,7 @@ impl Store {
             }
         });
         web::filter_block(ui, t!("Narrow by user reviews"), true, |ui| {
-            for (min, name) in [(7, t!("Mostly positive and up")), (8, t!("Very positive and up"))] {
+            for (min, name) in [(6, t!("Mostly positive and up")), (8, t!("Very positive and up"))] {
                 let mut on = f.min_review_score == Some(min);
                 if flip(ui, name, None, &mut on) {
                     f.min_review_score = on.then_some(min);

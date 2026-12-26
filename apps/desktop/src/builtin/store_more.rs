@@ -308,7 +308,7 @@ impl Store {
             w::check(ui, t, &mut f.only_discounted, t!("Special offers only"));
             ui.add_space(10.0);
             ui.label(w::caption_text(t, t!("REVIEWS")));
-            for (min, label) in [(None, "Any reviews"), (Some(7), "Mostly positive and up"), (Some(8), "Very positive and up")] {
+            for (min, label) in [(None, "Any reviews"), (Some(6), "Mostly positive and up"), (Some(8), "Very positive and up")] {
                 if w::radio(ui, t, f.min_review_score == min, i18n::tr_dyn(label)).clicked() {
                     f.min_review_score = min;
                 }

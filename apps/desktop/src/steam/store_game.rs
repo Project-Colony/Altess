@@ -182,7 +182,7 @@ impl Store {
         r.add_space(18.0);
         if let Some(reviews) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
             let words = i18n::tr_dyn(&reviews.label);
-            let color = if reviews.score >= 7 { web::LINK } else if reviews.score >= 5 { hex(0xb9a074) } else { hex(0xa34c25) };
+            let color = if reviews.score >= 6 { web::LINK } else if reviews.score >= 5 { hex(0xb9a074) } else { hex(0xa34c25) };
             let resp = fact(r, t!("All reviews:"), |ui, at| {
                 let end = s::line(ui.painter(), at, Align::Min, &words, w::font(13.0), color).right();
                 let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT, 200.0);
@@ -588,7 +588,7 @@ impl Store {
         if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
             let p = ui.painter();
             s::line(p, head.min + vec2(12.0, 19.0), Align::Min, t!("Overall reviews:"), w::font(12.0), web::GREY);
-            let end = s::line(p, head.min + vec2(12.0, 41.0), Align::Min, &i18n::tr_dyn(&r.label), w::font_medium(16.0), if r.score >= 7 { web::LINK } else { hex(0xb9a074) }).right();
+            let end = s::line(p, head.min + vec2(12.0, 41.0), Align::Min, &i18n::tr_dyn(&r.label), w::font_medium(16.0), if r.score >= 6 { web::LINK } else { hex(0xb9a074) }).right();
             s::line(p, pos2(end + 6.0, head.top() + 41.0), Align::Min, &t!("({n} reviews)", n = web::count(r.count)), w::font(12.0), web::GREY);
         }
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(vec2(12.0, 14.0))).layout(Layout::right_to_left(Align::Min)));
@@ -660,7 +660,7 @@ impl Store {
             rows.push((0, t!("You've played {time}", time = ui::playtime(minutes)), None));
         }
         if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-            rows.push((if r.score >= 7 { 1 } else if r.score <= 4 { -1 } else { 0 }, t!("User reviews:|store").to_owned(), Some((i18n::tr_dyn(&r.label), false))));
+            rows.push((if r.score >= 6 { 1 } else if r.score <= 4 { -1 } else { 0 }, t!("User reviews:|store").to_owned(), Some((i18n::tr_dyn(&r.label), false))));
         }
         if self.steam.wished.contains(&id) {
             rows.push((1, t!("Already on").to_owned(), Some((t!("your wishlist").to_owned(), true))));

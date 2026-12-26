@@ -2112,7 +2112,7 @@ impl Store {
                 row(ui, icons::CHECK, t.play, t!("It's already in your library").to_string());
             }
             if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-                let (icon, color) = if r.score >= 7 { (icons::CHECK, t.play) } else if r.score <= 4 { (icons::X, t.danger) } else { (icons::INFO, t.away) };
+                let (icon, color) = if r.score >= 6 { (icons::CHECK, t.play) } else if r.score <= 4 { (icons::X, t.danger) } else { (icons::INFO, t.away) };
                 row(ui, icon, color, t!("User reviews: {label}", label = i18n::tr_dyn(&r.label)));
             }
             if top_seller {
