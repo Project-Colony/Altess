@@ -3548,11 +3548,18 @@ impl Library {
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
         let language = if s.language.is_empty() { i18n::language().steam_name().to_string() } else { s.language.clone() };
+        // Without a choice of its own a game stays on the version that is installed.
+        let branch = Some(s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| {
+            let installed = local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1;
+            let app = ctx.state.apps.as_ref()?.get(&id)?;
+            // One that needs a code can't be fetched, and one that Steam took away isn't there.
+            app.branches.iter().any(|b| b.name == installed && !b.password).then_some(installed)
+        });
         ctx.send(Command::Install(client::download::InstallRequest {
             app_id: id,
             library,
             steam_root,
-            branch: if s.branch.is_empty() { "public".into() } else { s.branch.clone() },
+            branch: branch.unwrap_or_else(|| "public".into()),
             language,
             language_chosen: !s.language.is_empty(),
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
