@@ -451,14 +451,16 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
     // The default look first, then the installed themes.
     let mut activate = None;
     let mut uninstall = None;
-    if theme_row(ui, t!("Default (Aurora)"), "", t!("Aurora's built-in default interface and layout."), active.is_none(), |_| {}) {
+    if theme_row(ui, t!("Default (Aurora)"), &[], t!("Aurora's built-in default interface and layout."), active.is_none(), |_| {}) {
         activate = Some(None);
     }
     for theme in &installed {
         let meta = &theme.manifest.meta;
         let by = if meta.author.is_empty() { String::new() } else { t!("by {author}", author = meta.author) };
         let help = [by.as_str(), meta.description.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
-        let clicked = theme_row(ui, &meta.name, &meta.version, &help, active.as_deref() == Some(meta.id.as_str()), |ui| {
+        let marks = [(themes::is_bundled_theme(&meta.id), t!("built-in|theme")), (theme.has_layout, t!("own layout|theme")), (theme.has_script, t!("script|theme"))];
+        let marks: Vec<_> = std::iter::once(meta.version.as_str()).chain(marks.iter().filter(|mark| mark.0).map(|mark| mark.1)).collect();
+        let clicked = theme_row(ui, &meta.name, &marks, &help, active.as_deref() == Some(meta.id.as_str()), |ui| {
             if confirm.as_deref() != Some(meta.id.as_str()) {
                 if s::card_button(ui, t!("Uninstall")).clicked() {
                     *confirm = Some(meta.id.clone());
@@ -518,6 +520,7 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
         }
         if s::card_button(ui, t!("Reload")).clicked() {
             ctx.act(Action::ReloadThemes);
+            ctx.toast(t!("Themes reloaded"));
         }
     });
     let mut reload = themes_state.lock().unwrap().hot_reload;
@@ -533,11 +536,11 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
     }
 }
 
-/// One theme. `more` adds what can be done with it besides choosing it. True
-/// when it was chosen.
-fn theme_row(ui: &mut Ui, name: &str, version: &str, help: &str, active: bool, more: impl FnOnce(&mut Ui)) -> bool {
-    let value = if active { format!("{version}  {}", t!("Active")) } else { version.to_owned() };
-    s::setting_row(ui, name, value.trim(), help, |ui| {
+/// One theme, with its version and what it brings in `marks`. `more` adds what
+/// can be done with it besides choosing it. True when it was chosen.
+fn theme_row(ui: &mut Ui, name: &str, marks: &[&str], help: &str, active: bool, more: impl FnOnce(&mut Ui)) -> bool {
+    let value: Vec<_> = marks.iter().copied().chain(active.then_some(t!("Active"))).filter(|mark| !mark.is_empty()).collect();
+    s::setting_row(ui, name, &value.join(" · "), help, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let chosen = !active && s::card_button(ui, t!("Activate")).clicked();
         more(ui);
@@ -568,8 +571,17 @@ fn theme_options(ui: &mut Ui, ctx: &mut Ctx, themes_state: &crate::app::SharedTh
                 s::setting(ui, label, help, |ui| s::choose(ui, &mut value, &choices)).then(|| value.to_owned())
             }
             OptionKind::Color => {
-                let mut color = now.as_str().and_then(|c| themes::parse_hex_color(c).ok()).unwrap_or(s::BLUE);
-                s::setting(ui, label, help, |ui| ui.color_edit_button_srgba(&mut color).changed()).then(|| themes::color_to_hex(color))
+                let was = now.as_str().and_then(|c| themes::parse_hex_color(c).ok()).unwrap_or(s::BLUE);
+                let mut color = was;
+                s::setting(ui, label, help, |ui| {
+                    s::centered(ui, 42.0, |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.color_edit_button_srgba(&mut color);
+                        let typed = s::input_of(ui, egui::Id::unique(("steam-theme-color", key)), &themes::color_to_hex(was), "", 110.0);
+                        color = typed.and_then(|text| themes::parse_hex_color(&text).ok()).unwrap_or(color);
+                    });
+                });
+                (color != was).then(|| themes::color_to_hex(color))
             }
             OptionKind::Slider => {
                 let finite = |v: Option<f32>, or: f32| v.filter(|v| v.is_finite()).unwrap_or(or);

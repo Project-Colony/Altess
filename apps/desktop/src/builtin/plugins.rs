@@ -248,7 +248,7 @@ impl Extension for Plugins {
         self.ensure_loaded();
         let t = ctx.theme.clone();
         if ui::steam(&t) {
-            self.steam_settings(ui, &t);
+            self.steam_settings(ui, &t, ctx);
             return true;
         }
         ui.horizontal(|ui| {

@@ -4,7 +4,7 @@ use super::*;
 use ui::steam_style as s;
 
 impl Plugins {
-    pub(super) fn steam_settings(&mut self, ui: &mut Ui, t: &Theme) {
+    pub(super) fn steam_settings(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         s::note(ui, t!("Scripts you install yourself. Each one runs in a sandbox and only gets the permissions you approve."));
         let mut switched = None;
         for p in &self.list {
@@ -13,7 +13,7 @@ impl Plugins {
             let allowed = if m.permissions.is_empty() {
                 t!("No permissions").to_string()
             } else {
-                t!("Permissions: {list}", list = m.permissions.iter().map(|p| p.key()).collect::<Vec<_>>().join(", "))
+                t!("Permissions: {list}", list = m.permissions.iter().map(|p| permission(*p)).collect::<Vec<_>>().join(", "))
             };
             let mut help = vec![m.description.clone(), allowed];
             help.extend(p.error.as_ref().map(|e| format!("{}  {e}", icons::WARNING)));
@@ -51,6 +51,7 @@ impl Plugins {
         if reload {
             self.loaded = false;
             self.ensure_loaded();
+            ctx.toast(t!("Plugins reloaded"));
         }
         match switched {
             // The question about its permissions comes first.
@@ -67,6 +68,11 @@ impl Plugins {
     }
 }
 
+/// The name of a permission, with a warning when it acts for the player.
+fn permission(p: Permission) -> String {
+    if p.sensitive() { format!("{} {}", icons::WARNING, p.key()) } else { p.key().to_owned() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,9 +83,12 @@ mod tests {
         // As if the folder had been read, which would put the examples into it.
         plugins.loaded = true;
         plugins.dir = "/nowhere/plugins".into();
-        let (texts, _) = crate::steam::settings_window::painted(|ui| plugins.steam_settings(ui, &Theme::default()));
+        use crate::steam::settings_window::{painted, with_ctx};
+        let (texts, _) = painted(|ui| with_ctx(|ctx| plugins.steam_settings(ui, &Theme::default(), ctx)));
         assert!(texts.iter().any(|t| t == "No plugins installed"));
         assert!(texts.iter().any(|t| t == "/nowhere/plugins"));
         assert!(plugins.consent.is_none());
+        assert_eq!(permission(Permission::LibraryRead), "library.read");
+        assert!(permission(Permission::ChatWrite).starts_with(icons::WARNING));
     }
 }

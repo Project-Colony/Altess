@@ -47,9 +47,12 @@ impl Store {
         s::note(ui, t!("Paste a free IsThereAnyDeal API key to see each game's price history and all-time low on its store page. Get one at isthereanydeal.com/apps/my."));
         let (mut typed, mut get) = (false, false);
         s::setting(ui, t!("API key"), "", |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            get = s::card_button(ui, t!("Get a key")).clicked();
-            typed = s::input(ui, &mut self.itad_key, "", 180.0, true).changed();
+            s::centered(ui, 42.0, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                get = s::card_button(ui, t!("Get a key")).clicked();
+                let width = ui.available_width().min(180.0);
+                typed = s::input(ui, &mut self.itad_key, "", width, true).changed();
+            });
         });
         if typed {
             self.history.clear();
