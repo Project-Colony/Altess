@@ -484,7 +484,7 @@ fn open_list(list: &mut Option<List>, hovered: Option<&str>, now: f64) -> Option
 /// Shows the list that [`open_list`] tells.
 fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugins: &[&extensions::PageSpec], actions: &mut Vec<Action>) {
     let now = ui.input(|i| i.time);
-    let hovered = tabs.iter().find(|(id, resp)| resp.hovered() && (id == PLUGINS || menus::has_tab_list(app, id))).map(|t| t.0.as_str());
+    let hovered = tabs.iter().find(|(id, resp)| resp.hovered() && (id == PLUGINS || menus::has_tab_list(id))).map(|t| t.0.as_str());
     if hovered.is_some_and(|id| app.steam.shell.list.as_ref().is_none_or(|l| l.tab != id)) {
         egui::Popup::close_all(ui.ctx());
     }
@@ -500,7 +500,7 @@ fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugi
                 }
             }
         } else {
-            menus::tab_list(app, &id, ui, actions);
+            menus::tab_list(app.state.steam_id, &id, ui, actions);
         }
     });
     let Some(shown) = shown.map(|l| l.response) else { return };
@@ -537,6 +537,7 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
         "community" => match arg {
             "players" => format!("profiles/{me}/friends/coplay/"),
             "invites" => format!("profiles/{me}/friends/pending/"),
+            "add" => format!("profiles/{me}/friends/add"),
             _ => format!("profiles/{me}/friends/"),
         },
         "profile" => match first.strip_prefix("id:") {

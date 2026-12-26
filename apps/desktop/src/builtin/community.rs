@@ -60,6 +60,11 @@ impl Extension for Community {
                 self.tab = FriendsTab::Invites;
                 return;
             }
+            if arg == "friends" || arg == "add" {
+                self.selected = None;
+                self.tab = if arg == "add" { FriendsTab::Add } else { FriendsTab::Friends };
+                return;
+            }
             if arg == "players" {
                 self.selected = None;
                 self.tab = FriendsTab::Players;

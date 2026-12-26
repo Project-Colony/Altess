@@ -708,14 +708,18 @@ pub fn title_menu<R>(ui: &mut Ui, title: &str, mark: Option<fn(&Ui, Rect, Color3
     shown
 }
 
-fn menu_row(ui: &mut Ui, label: &str, tick_on: Option<bool>, sub: bool, lit: bool) -> Response {
-    let text = ui.painter().layout_no_wrap(label.to_owned(), font(13.0), Color32::PLACEHOLDER);
+fn menu_row(ui: &mut Ui, label: &str, value: &str, tick_on: Option<bool>, sub: bool, lit: bool) -> Response {
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font(13.0), Color32::PLACEHOLDER);
+    if !value.is_empty() {
+        job.append(value, 4.0, egui::TextFormat::simple(font(13.0), hex(0x4cb4ff)));
+    }
+    let text = ui.painter().layout_job(job);
     let left = if tick_on.is_some() { 36.0 } else { 18.0 };
     let (rect, resp) = full_row(ui, left + text.size().x + if sub { 45.0 } else { 18.0 }, if sub { 34.0 } else { 33.0 });
     let enabled = ui.is_enabled();
     resp.widget_info(|| match tick_on {
         Some(on) => WidgetInfo::selected(Role::MenuItemCheckBox, enabled, on, label),
-        None => WidgetInfo::labeled(Role::MenuItem, enabled, label),
+        None => WidgetInfo::labeled(Role::MenuItem, enabled, format!("{label} {value}").trim_end()),
     });
     if ui.is_rect_visible(rect) {
         let open = sub && MenuState::from_ui(ui, |state, _| state.open_item == Some(SubMenu::id_from_widget_id(resp.id)));
@@ -741,24 +745,29 @@ fn menu_row(ui: &mut Ui, label: &str, tick_on: Option<bool>, sub: bool, lit: boo
 /// An entry of a menu. Close the menu with `ui.close()` when it is clicked.
 /// For a dead entry use `ui.add_enabled_ui`.
 pub fn menu_item(ui: &mut Ui, label: &str) -> Response {
-    menu_row(ui, label, None, false, false)
+    menu_row(ui, label, "", None, false, false)
+}
+
+/// An entry whose label ends in a value of its own: an account, an amount.
+pub fn menu_value(ui: &mut Ui, label: &str, value: &str) -> Response {
+    menu_row(ui, label, value, None, false, false)
 }
 
 /// An entry with a tick when it is `on`. All entries of such a group use this
 /// one, so that their texts stay in line.
 pub fn menu_check(ui: &mut Ui, label: &str, on: bool) -> Response {
-    menu_row(ui, label, Some(on), false, false)
+    menu_row(ui, label, "", Some(on), false, false)
 }
 
 /// The entry of a list of choices, lit when it is `current`.
 pub(crate) fn menu_choice(ui: &mut Ui, label: &str, current: bool) -> Response {
-    menu_row(ui, label, None, false, current)
+    menu_row(ui, label, "", None, false, current)
 }
 
 /// An entry that opens a submenu, without the submenu. Use [`submenu`], or
 /// this one with egui's `SubMenu`.
 pub fn submenu_item(ui: &mut Ui, label: &str) -> Response {
-    menu_row(ui, label, None, true, false)
+    menu_row(ui, label, "", None, true, false)
 }
 
 /// An entry that opens the submenu filled by `add` when the pointer is on it.
