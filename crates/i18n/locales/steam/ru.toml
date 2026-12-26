@@ -367,6 +367,11 @@
 "More" = "Ещё"
 "Exit game?" = "Выйти из игры?"
 "Unsaved game data may be lost." = "Несохранённые данные могут быть утеряны."
+"unsupported custom art extension" = "Этот тип файла не поддерживается."
+"custom art source must be a regular file" = "Это не обычный файл. Выберите само изображение, а не ссылку на него."
+"custom art exceeds 16 MiB limit" = "Изображение больше 16 МиБ."
+"custom art must be a regular file <= 16 MiB" = "Изображение должно быть обычным файлом не больше 16 МиБ."
+"custom art must be a valid PNG, JPEG, or WebP image" = "Этот файл не является изображением PNG, JPEG или WebP."
 
 # --- Downloads ---
 

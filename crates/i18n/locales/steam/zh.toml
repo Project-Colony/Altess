@@ -367,6 +367,11 @@
 "More" = "更多"
 "Exit game?" = "要退出游戏吗？"
 "Unsaved game data may be lost." = "未保存的游戏数据可能会丢失。"
+"unsupported custom art extension" = "不支持此文件类型。"
+"custom art source must be a regular file" = "这不是普通文件。请选择图片本身，而不是链接。"
+"custom art exceeds 16 MiB limit" = "图片超过 16 MiB。"
+"custom art must be a regular file <= 16 MiB" = "图片必须是不超过 16 MiB 的普通文件。"
+"custom art must be a valid PNG, JPEG, or WebP image" = "此文件不是 PNG、JPEG 或 WebP 图片。"
 
 # --- Downloads ---
 

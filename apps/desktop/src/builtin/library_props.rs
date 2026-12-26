@@ -1329,11 +1329,7 @@ impl Library {
                                     let ctx_clone = ui.ctx().clone();
                                     let kind = kind.to_string();
                                     std::thread::spawn(move || {
-                                        if install_custom_art(&src, app, &kind).is_ok() {
-                                            invalidate_custom_art(app, &kind);
-                                            ctx_clone.forget_all_images();
-                                            ctx_clone.request_repaint();
-                                        }
+                                        let _ = change_custom_art(&ctx_clone, app, &kind, Some(&src));
                                     });
                                 }
                             }
@@ -1341,12 +1337,7 @@ impl Library {
                             if ui.add_enabled_ui(has_custom, |ui| w::button(ui, t, None, t!("Reset"), w::Kind::Ghost, w::Size::Sm)).inner.clicked() {
                                 let ctx_clone = ui.ctx().clone();
                                 let kind = kind.to_string();
-                                std::thread::spawn(move || {
-                                    reset_custom_art(app, &kind);
-                                    invalidate_custom_art(app, &kind);
-                                    ctx_clone.forget_all_images();
-                                    ctx_clone.request_repaint();
-                                });
+                                std::thread::spawn(move || change_custom_art(&ctx_clone, app, &kind, None));
                             }
                         });
                     });
@@ -1408,7 +1399,20 @@ pub(super) fn reset_all_custom_art(app: AppId) {
     }
 }
 
-pub(super) fn reset_custom_art(app: AppId, kind: &str) {
+/// Take the picture `src` for a game, or without one go back to Steam's, and show it at once.
+pub(super) fn change_custom_art(egui: &egui::Context, app: AppId, kind: &str, src: Option<&std::path::Path>) -> Result<(), String> {
+    match src {
+        Some(src) => install_custom_art(src, app, kind)?,
+        None => reset_custom_art(app, kind),
+    }
+    invalidate_custom_art(app, kind);
+    // Another picture of the player's has the same address as the last one.
+    egui.forget_all_images();
+    egui.request_repaint();
+    Ok(())
+}
+
+fn reset_custom_art(app: AppId, kind: &str) {
     if !matches!(kind, "capsule" | "hero" | "logo") {
         return;
     }
@@ -1429,7 +1433,7 @@ pub(super) fn reset_custom_art(app: AppId, kind: &str) {
 /// directory: allowlists image extension & magic bytes, refuses symlinks and
 /// files larger than 16 MiB, stages via exclusive unique temp files, serializes
 /// against concurrent Change/Reset, and preserves old art until rename succeeds.
-pub(super) fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(), String> {
+fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1552,5 +1556,29 @@ mod tests {
         assert!(!found.contains_key(&400));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod custom_art_tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_of_the_players_own_counts_at_once() {
+        const GAME: AppId = AppId::MAX - 1;
+        let file = std::env::temp_dir().join(format!("aurora-own-art-{}.png", std::process::id()));
+        image::RgbaImage::new(2, 2).save(&file).unwrap();
+        let egui = egui::Context::default();
+        assert_eq!(custom_art(GAME, "hero"), None);
+        change_custom_art(&egui, GAME, "hero", Some(&file)).unwrap();
+        let shown = custom_art(GAME, "hero").expect("the picture");
+        assert!(shown.starts_with("file://") && custom_art(GAME, "logo").is_none());
+        std::fs::write(&file, "no picture").unwrap();
+        assert!(change_custom_art(&egui, GAME, "hero", Some(&file)).is_err());
+        assert_eq!(custom_art(GAME, "hero"), Some(shown), "the last one stays");
+        change_custom_art(&egui, GAME, "hero", None).unwrap();
+        assert_eq!(custom_art(GAME, "hero"), None);
+        let _ = std::fs::remove_file(file);
+        let _ = std::fs::remove_dir(client::store::config_dir().join("custom-art").join(GAME.to_string()));
     }
 }

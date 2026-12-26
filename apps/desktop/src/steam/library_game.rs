@@ -527,11 +527,14 @@ impl Library {
 
     /// Ask for a picture of the player's own, or take it away when there is one.
     pub(crate) fn steam_own_art(&mut self, ctx: &mut Ctx, id: AppId, kind: &str) {
-        if props::custom_art(id, kind).is_some() {
-            props::reset_custom_art(id, kind);
-        } else if let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file()
-            && let Err(e) = props::install_custom_art(&file, id, kind)
-        {
+        let Some(egui) = &self.egui else { return };
+        let file = if props::custom_art(id, kind).is_some() {
+            None
+        } else {
+            let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file() else { return };
+            Some(file)
+        };
+        if let Err(e) = props::change_custom_art(egui, id, kind, file.as_deref()) {
             ctx.toast(i18n::tr_dyn(&e));
         }
     }
