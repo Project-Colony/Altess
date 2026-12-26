@@ -200,7 +200,7 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut AccountPages) {
         pages.open(AccountView::Licenses);
     }
     if value_button(ui, t!("Account name"), &format!("{} · {} · {}", state.account, state.steam_id, state.country), t!("Sign Out…")) {
-        ctx.send(Command::LogOut);
+        crate::steam::menus::ask_to_leave(ui.ctx(), false);
     }
 }
 
@@ -270,7 +270,7 @@ fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {
         web("https://help.steampowered.com/wizard/HelpChangePassword");
     }
     if button(ui, t!("This PC"), t!("Saved sign-in for this account is stored on this PC"), t!("Sign Out…")) {
-        ctx.send(Command::LogOut);
+        crate::steam::menus::ask_to_leave(ui.ctx(), false);
     }
 
     s::group_title(ui, t!("Steam Guard"));
@@ -306,19 +306,15 @@ fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {
 // ---------- notifications, interface ----------
 
 fn notifications(ui: &mut Ui, flags: &SharedFlags) {
-    // The desktop shows these, and only on Linux.
-    let hidden = t!("Your desktop shows it while Aurora's window is hidden.");
+    // Only on Linux does the desktop show them.
+    let place = if cfg!(target_os = "linux") { t!("Aurora shows it in its window, and your desktop does while the window is hidden.") } else { "" };
     edit(flags, |f| {
         s::group_title(ui, t!("Client Notifications"));
         s::setting_switch(ui, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
-        if cfg!(target_os = "linux") {
-            s::setting_switch(ui, t!("When a download finishes"), hidden, &mut f.notify_download);
-        }
+        s::setting_switch(ui, t!("When a download finishes"), place, &mut f.notify_download);
         s::group_title(ui, t!("Friend Notifications"));
-        if cfg!(target_os = "linux") {
-            s::setting_switch(ui, t!("When a friend joins a game"), hidden, &mut f.notify_friend_game);
-            s::setting_switch(ui, t!("When a friend comes online"), hidden, &mut f.notify_friend_online);
-        }
+        s::setting_switch(ui, t!("When a friend joins a game"), place, &mut f.notify_friend_game);
+        s::setting_switch(ui, t!("When a friend comes online"), place, &mut f.notify_friend_online);
         s::setting_switch(ui, t!("When I receive a direct chat message"), t!("Messages of group chats follow this switch too."), &mut f.toast_messages);
     });
 }

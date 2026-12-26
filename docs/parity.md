@@ -65,9 +65,11 @@ and adding funds, which open in the browser.
 | Home with recent games and shelves, game page with art, play bar, news and achievements | Done |
 | Game page: friends who play or played it with their hours, the DLC you own and the rest of the store's | Written from the message definitions, not tried with Steam's servers yet |
 | Collections, including your Steam Favorites and Hidden | Read from Steam. Edits stay local for now |
-| Non-Steam games | Done |
+| Non-Steam games, each with its start folder, icon and pictures | Done |
+| A name to sort a game by, in the lists of the library and in Big Picture | Done. It stays on this computer |
+| Place and size of the logo on the page of a game | Done under the Steam theme. It stays on this computer |
 | Install states everywhere: list row with progress, game page, right-click menu, Properties | Done |
-| Properties: general, launch options, language, updates, installed files, versions and betas (with private beta codes), DLC, Steam Cloud, Workshop, controller, privacy | Done |
+| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code), DLC, Steam Cloud, Workshop, controller, privacy | Done |
 | Verify files, uninstall, desktop shortcuts, browse local files (also while installing) | Done |
 | Achievements with rarity, sorting and comparing with a friend | Done |
 
@@ -111,6 +113,7 @@ All native, no web view.
 | Separate Friends & Chat window that works while the main window is in the tray | Done |
 | Right-click menu: join game, view server info (live A2S query), watch game, view game info, invite to play, nickname, favorites, remove, block | Done |
 | Add friends, friend code, accept or ignore requests | Done |
+| Categories of friends, kept by Steam: create, rename, choose the members, remove | Written from the message definitions, not tried with Steam's servers yet |
 | Group chats, voice chat | Not yet |
 
 ## Community

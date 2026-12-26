@@ -54,6 +54,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+mod friend_categories;
 pub mod support;
 mod pics;
 mod session;
@@ -163,6 +164,12 @@ pub enum Command {
     RemoveFriend { steam_id: SteamId },
     /// Set (or clear, with `None`) your nickname for someone.
     SetNickname { steam_id: SteamId, nickname: Option<String> },
+    /// Make a category of friends, with its first members.
+    CreateFriendCategory { name: String, friends: Vec<SteamId> },
+    /// Name a category, put friends in it and take friends out of it.
+    EditFriendCategory { id: i32, name: String, add: Vec<SteamId>, remove: Vec<SteamId> },
+    /// Delete a category. Its friends stay friends.
+    DeleteFriendCategory { id: i32 },
     /// Block (or unblock) all communication with someone.
     BlockFriend { steam_id: SteamId, block: bool },
     /// Ask a game server about itself ("ip:port").
@@ -245,7 +252,9 @@ pub enum Command {
     LoadSteamCollections,
     /// Write library collections to Steam: `save` are created or replaced
     /// (by Steam id), `delete` removed.
-    SaveSteamCollections { save: Vec<(String, collections::Entry)>, delete: Vec<String> },
+    SaveSteamCollections { save: Vec<collections::Change>, delete: Vec<String> },
+    /// Games of the library that people with the same taste like, without those in `ignore`.
+    LoadPlayNext { ignore: Vec<AppId> },
     /// Comments on a profile (newest first), from `start`.
     LoadComments { steam_id: SteamId, start: u32 },
     /// A profile's showcases (favorite game, group, artwork…). `language` is Steam's name.
@@ -319,6 +328,8 @@ pub enum Command {
     ResendFamilyInvite { family_id: u64, steam_id: SteamId },
     /// Accept a pending invitation and join a Steam Family.
     JoinFamily { family_id: u64, language: String },
+    /// Finish joining with the code that Steam has sent by email.
+    ConfirmJoinFamily { family_id: u64, invite_id: u64, code: u64, language: String },
     /// Remove a member from the family, or leave the family (`steam_id == me`).
     RemoveFromFamily { family_id: u64, steam_id: SteamId, language: String },
     /// Delete a Steam Family (adult role required).
@@ -329,6 +340,10 @@ pub enum Command {
     CancelBuyOrder { order_id: u64 },
     /// Fetch the games on someone's profile with their playtime.
     LoadPlayerGames { steam_id: SteamId, language: String },
+    /// Fetch every app in a friend's library, for the filters of the library:
+    /// also free games never played and apps that Steam has not looked at yet,
+    /// which a profile leaves out.
+    LoadFriendApps { steam_id: SteamId },
     /// Your achievement progress (unlocked / total) for these games.
     LoadAchievementProgress { app_ids: Vec<AppId> },
     /// A game's achievements with which ones you've unlocked.
@@ -453,6 +468,11 @@ impl std::fmt::Debug for Command {
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
             Command::RemoveFriend { steam_id } => f.debug_struct("RemoveFriend").field("steam_id", steam_id).finish(),
             Command::SetNickname { steam_id, nickname } => f.debug_struct("SetNickname").field("steam_id", steam_id).field("nickname", nickname).finish(),
+            Command::CreateFriendCategory { name, friends } => f.debug_struct("CreateFriendCategory").field("name", name).field("friends", friends).finish(),
+            Command::EditFriendCategory { id, name, add, remove } => {
+                f.debug_struct("EditFriendCategory").field("id", id).field("name", name).field("add", add).field("remove", remove).finish()
+            }
+            Command::DeleteFriendCategory { id } => f.debug_struct("DeleteFriendCategory").field("id", id).finish(),
             Command::BlockFriend { steam_id, block } => f.debug_struct("BlockFriend").field("steam_id", steam_id).field("block", block).finish(),
             Command::QueryServer { addr } => f.debug_struct("QueryServer").field("addr", addr).finish(),
             Command::BrowseGameServers { request_id, filter, max } => f.debug_struct("BrowseGameServers").field("request_id", request_id).field("filter", filter).field("max", max).finish(),
@@ -504,6 +524,7 @@ impl std::fmt::Debug for Command {
             Command::SetProfileTheme(t) => f.debug_tuple("SetProfileTheme").field(t).finish(),
             Command::LoadLocations { country, state } => f.debug_struct("LoadLocations").field("country", country).field("state", state).finish(),
             Command::LoadSteamCollections => f.write_str("LoadSteamCollections"),
+            Command::LoadPlayNext { ignore } => f.debug_struct("LoadPlayNext").field("ignore", ignore).finish(),
             Command::SaveSteamCollections { save, delete } => f.debug_struct("SaveSteamCollections").field("save", save).field("delete", delete).finish(),
             Command::LoadComments { steam_id, start } => f.debug_struct("LoadComments").field("steam_id", steam_id).field("start", start).finish(),
             Command::LoadShowcases { steam_id, language } => f.debug_struct("LoadShowcases").field("steam_id", steam_id).field("language", language).finish(),
@@ -548,6 +569,7 @@ impl std::fmt::Debug for Command {
             }
             Command::ResendFamilyInvite { family_id, steam_id } => f.debug_struct("ResendFamilyInvite").field("family_id", family_id).field("steam_id", steam_id).finish(),
             Command::JoinFamily { family_id, language } => f.debug_struct("JoinFamily").field("family_id", family_id).field("language", language).finish(),
+            Command::ConfirmJoinFamily { family_id, invite_id, .. } => f.debug_struct("ConfirmJoinFamily").field("family_id", family_id).field("invite_id", invite_id).finish_non_exhaustive(),
             Command::RemoveFromFamily { family_id, steam_id, language } => {
                 f.debug_struct("RemoveFromFamily").field("family_id", family_id).field("steam_id", steam_id).field("language", language).finish()
             }
@@ -558,6 +580,7 @@ impl std::fmt::Debug for Command {
             Command::CancelListing { listing_id } => f.debug_struct("CancelListing").field("listing_id", listing_id).finish(),
             Command::CancelBuyOrder { order_id } => f.debug_struct("CancelBuyOrder").field("order_id", order_id).finish(),
             Command::LoadPlayerGames { steam_id, language } => f.debug_struct("LoadPlayerGames").field("steam_id", steam_id).field("language", language).finish(),
+            Command::LoadFriendApps { steam_id } => f.debug_struct("LoadFriendApps").field("steam_id", steam_id).finish(),
             Command::LoadAchievementProgress { app_ids } => f.debug_struct("LoadAchievementProgress").field("app_ids", app_ids).finish(),
             Command::LoadAchievements { app_id, language } => f.debug_struct("LoadAchievements").field("app_id", app_id).field("language", language).finish(),
             Command::LoadGamePage { app_id, language } => f.debug_struct("LoadGamePage").field("app_id", app_id).field("language", language).finish(),
@@ -649,6 +672,11 @@ pub enum Event {
     Friends(Vec<(SteamId, Relationship)>),
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
+    /// All your categories of friends.
+    FriendCategories(Vec<model::FriendCategory>),
+    /// A category is new or has changed. Without a name it keeps the one it has.
+    FriendCategoryChanged { id: i32, name: Option<String>, add: Vec<SteamId>, remove: Vec<SteamId> },
+    FriendCategoryDeleted(i32),
     /// Names of games outside your library (e.g. what friends are playing).
     AppNames(Vec<(AppId, String)>),
     /// A game has been asked to launch and is preparing (workshop/cloud/host startup).
@@ -721,6 +749,9 @@ pub enum Event {
     /// Steam Wallet balance in cents, with Steam's currency code.
     /// `pending` is money Steam hasn't released yet (recent Market sales, refunds).
     Wallet { balance: i64, currency: i32, pending: i64 },
+    /// The wallet's country in capitals, once Steam has named it (see
+    /// [`model::store_country`]).
+    WalletCountry(String),
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },
@@ -733,10 +764,12 @@ pub enum Event {
     ProfileSaved { what: model::ProfileSave, result: Result<(), String> },
     /// (code, name) for [`Command::LoadLocations`].
     Locations { country: Option<String>, state: Option<String>, result: Result<Vec<(String, String)>, String> },
-    SteamCollections(Result<Vec<model::SteamCollection>, String>),
+    SteamCollections(Result<collections::Collections, String>),
     /// A `SaveSteamCollections` finished (the same lists, so the library
     /// knows what Steam now has).
-    SteamCollectionsSaved { save: Vec<(String, collections::Entry)>, delete: Vec<String>, result: Result<(), String> },
+    SteamCollectionsSaved { save: Vec<collections::Change>, delete: Vec<String>, result: Result<(), String> },
+    /// The games of [`Command::LoadPlayNext`], the most popular one first.
+    PlayNext(Result<Vec<AppId>, String>),
     /// Comments on a profile, or why they can't be shown (private, turned off).
     Comments { steam_id: SteamId, result: Result<model::Comments, String> },
     Showcases { steam_id: SteamId, result: Result<Vec<model::Showcase>, String> },
@@ -799,6 +832,8 @@ pub enum Event {
     InventoryApps { steam_id: SteamId, result: Result<Vec<model::InventoryApp>, String> },
     /// Games on a profile, or why they can't be shown ("private").
     PlayerGames { steam_id: SteamId, result: Result<Vec<model::PlayerGame>, String> },
+    /// Every app in a friend's library, or why it can't be read ("private").
+    FriendApps { steam_id: SteamId, result: Result<Vec<AppId>, String> },
     /// Your achievement progress: (game, unlocked, total).
     AchievementProgress { steam_id: SteamId, result: Result<Vec<(AppId, u32, u32)>, String> },
     /// `steam_id`: whose they are. They may arrive after a sign-out.

@@ -12,6 +12,8 @@ use ui::steam_style::{self as s, hex};
 mod activity;
 #[path = "library_game_feed.rs"]
 mod feed;
+#[path = "library_game_logo.rs"]
+mod logo;
 #[path = "library_game_side.rs"]
 mod side;
 
@@ -54,6 +56,8 @@ pub(super) struct State {
     glow: Option<(String, [TextureHandle; 2])>,
     /// The Proton line of the details: game, when it was worked out, text.
     proton: Option<(AppId, std::time::Instant, String)>,
+    /// The logo that is being placed.
+    logo: Option<logo::Edit>,
     feed: feed::State,
     side: side::State,
 }
@@ -401,7 +405,7 @@ impl Library {
             self.custom_selected = None;
             return true;
         };
-        let icon = props::custom_art(custom.id, "capsule");
+        let icon = props::custom_art(custom.id, "icon").or_else(|| props::custom_art(custom.id, "capsule"));
         let game = Shown { id: custom.id, name: custom.name.clone(), icon, installed: None, owned: None, custom: Some(custom) };
         self.steam_page_of(&game, ui, t, ctx);
         true
@@ -547,7 +551,8 @@ impl Library {
         bands(&p, veil, &[(0.0, rgba(0x272c35, 0.1)), (82.0, rgba(0x272c35, 0.7)), (360.0, rgba(0x272c35, 0.3)), (450.0, Color32::TRANSPARENT)]);
 
         let room = Rect::from_min_size(rect.min + vec2(26.0, 16.0), vec2(rect.width() - 52.0, 0.85 * (rect.height() - 32.0)));
-        let (place, align) = logo_place(room, game.owned.as_ref().and_then(|o| o.logo.as_ref()));
+        let own = self.steam_logo_place(game.id);
+        let (place, align) = logo_place(room, own.as_ref().or_else(|| game.owned.as_ref()?.logo.as_ref()));
         if !(has(&logo) && w::paint_contain(ui, place, &logo, align)) && !has(&logo) {
             let text = p.layout(game.name.clone(), w::font_bold(36.0), Color32::WHITE, room.width());
             p.galley(room.left_bottom() - vec2(0.0, text.size().y), text, Color32::WHITE);
@@ -555,7 +560,12 @@ impl Library {
 
         // Only for its menu: the keyboard has nothing to do here.
         let resp = ui.interact(rect, ui.scope_id().with("hero"), Sense::CLICK);
-        self.steam_collection_marks(ui, game, rect);
+        let logo_shows = has(&logo);
+        if self.steam_logo_edited(game.id) {
+            self.steam_logo_tools(ui, game.id, rect, room, place);
+        } else {
+            self.steam_collection_marks(ui, game, rect);
+        }
         resp.context_menu(|ui| {
             for (kind, set, clear) in [
                 ("hero", t!("Set Custom Background"), t!("Clear Custom Background")),
@@ -567,16 +577,24 @@ impl Library {
                     self.menu_request = Some((game.id, MenuAct::Art(kind)));
                 }
             }
+            if logo_shows {
+                self.steam_logo_menu(ui, game);
+            }
         });
     }
 
     /// Ask for a picture of the player's own, or take it away when there is one.
     pub(crate) fn steam_own_art(&mut self, ctx: &mut Ctx, id: AppId, kind: &str) {
+        self.steam_replace_art(ctx, id, kind, props::custom_art(id, kind).is_none());
+    }
+
+    /// Ask for another picture of a game, or go back to Steam's.
+    pub(crate) fn steam_replace_art(&mut self, ctx: &mut Ctx, id: AppId, kind: &str, new: bool) {
         let Some(egui) = &self.egui else { return };
-        let file = if props::custom_art(id, kind).is_some() {
+        let file = if !new {
             None
         } else {
-            let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file() else { return };
+            let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return };
             Some(file)
         };
         if let Err(e) = props::change_custom_art(egui, id, kind, file.as_deref()) {
@@ -737,7 +755,7 @@ impl Library {
     /// player's pictures and Proton version with it, and asks when there are any.
     pub(crate) fn steam_remove_custom(&mut self, index: usize) {
         let id = self.custom[index].id;
-        if ["capsule", "hero", "logo"].iter().any(|kind| props::custom_art(id, kind).is_some()) || client::app_proton(id).is_some() {
+        if props::ART_KINDS.iter().any(|kind| props::custom_art(id, kind).is_some()) || client::app_proton(id).is_some() {
             self.dialog = Some(Dialog::RemoveCustom(id));
         } else {
             self.remove_custom(index);

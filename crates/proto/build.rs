@@ -2,9 +2,9 @@
 //! so no `protoc` install is needed. To support a new message, drop its .proto
 //! file into ./protos (from github.com/SteamTracking/Protobufs, `steam/`) or
 //! ./protos/webui (from `webui/`) and add it below.
-//! service_accountprivateapps.proto, service_usernews.proto and
-//! service_userreviews.proto were written by hand, from the field tables in
-//! the interface files of the Steam client.
+//! service_accountprivateapps.proto, service_useraccount.proto,
+//! service_usernews.proto and service_userreviews.proto were written by hand,
+//! from the field tables in the interface files of the Steam client.
 
 /// Client/CM protocol (flat module at the crate root).
 const FILES: &[&str] = &[
@@ -33,7 +33,7 @@ const FILES: &[&str] = &[
 
 /// Web UI services (cart, wishlist, store query). Separate module because
 /// they redefine some client types.
-const WEBUI: &[&str] = &["service_accountcart.proto", "service_wishlist.proto", "service_storequery.proto", "service_steamnotification.proto", "service_cloudconfigstore.proto", "service_familygroups.proto", "service_accountprivateapps.proto", "service_usernews.proto", "service_userreviews.proto"];
+const WEBUI: &[&str] = &["service_accountcart.proto", "service_wishlist.proto", "service_storequery.proto", "service_steamnotification.proto", "service_cloudconfigstore.proto", "service_familygroups.proto", "service_accountprivateapps.proto", "service_useraccount.proto", "service_usernews.proto", "service_userreviews.proto"];
 
 fn main() {
     println!("cargo:rerun-if-changed=protos");
