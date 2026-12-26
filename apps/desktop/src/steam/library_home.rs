@@ -159,8 +159,8 @@ pub(in crate::builtin::library) struct State {
     news_settings: bool,
     /// The game whose news were just raised (true) or lowered, and when.
     changed: Option<(AppId, bool, f64)>,
-    /// The account for which the progress in all achievements was asked.
-    achievements_of: Option<SteamId>,
+    /// The account for which the progress in all achievements was asked, and when.
+    achievements_of: Option<(SteamId, std::time::Instant)>,
 }
 
 /// While shelves are put in order each one is only its title.
@@ -242,7 +242,8 @@ impl Game {
             Order::Released => date(self.released),
             Order::Added => date(self.added),
             Order::Size => self.installed.then(|| ui::bytes(self.size)),
-            Order::Achievements => Some(self.complete().map_or_else(|| t!("No Achievements").to_string(), |n| t!("{n}% Complete", n = n))),
+            // Nothing while Steam has not said how many there are.
+            Order::Achievements => self.achievements.map(|_| self.complete().map_or_else(|| t!("No Achievements").to_string(), |n| t!("{n}% Complete", n = n))),
             Order::Metacritic => {
                 let color = |n| if n >= 70 { hex(0x00ce7a) } else if n >= 50 { hex(0xffbd3f) } else { hex(0xff6874) };
                 return self.metacritic.map(|n| (n.to_string(), Some(color(n))));
@@ -1323,11 +1324,14 @@ impl Library {
         }
     }
 
-    /// Ask Steam for what an order needs, once for each account.
+    /// Ask Steam for what an order needs: once for each account, and again half
+    /// a minute after a request that failed.
     pub(super) fn steam_know(&mut self, order: Order, ctx: &Ctx) {
-        let me = Some(ctx.state.steam_id);
-        if order == Order::Achievements && self.steam.home.achievements_of != me && ctx.state.online() && let Some(apps) = &ctx.state.apps {
-            self.steam.home.achievements_of = me;
+        let me = ctx.state.steam_id;
+        let again = |since: std::time::Instant| ctx.state.achievement_progress_failed && since.elapsed().as_secs() >= 30;
+        let asked = self.steam.home.achievements_of.is_some_and(|(who, since)| who == me && !again(since));
+        if order == Order::Achievements && !asked && ctx.state.online() && let Some(apps) = &ctx.state.apps {
+            self.steam.home.achievements_of = Some((me, std::time::Instant::now()));
             ctx.send(Command::LoadAchievementProgress { app_ids: apps.values().filter(|a| is_game_kind(&a.kind)).map(|a| a.app_id).collect() });
         }
     }
@@ -2151,6 +2155,34 @@ mod tests {
         assert_eq!(names(Order::Name), "Abc");
         assert_eq!(names(Order::Hours), "cAb");
         assert_eq!(names(Order::Size), "cbA", "what is not installed takes no room, whatever is known about it");
+    }
+
+    #[test]
+    fn the_progress_is_asked_again_after_a_failure() {
+        let game = |achievements| Game { achievements, ..Default::default() }.note(Order::Achievements).map(|n| n.0);
+        assert_eq!(game(None), None, "not known is not none");
+        assert_eq!(game(Some((0, 0))).as_deref(), Some("No Achievements"));
+        assert_eq!(game(Some((1, 4))).as_deref(), Some("25% Complete"));
+
+        let mut bench = bench();
+        bench.state.link = client::Link::Online;
+        bench.library.steam.home.saved.shelves[1].order = Order::Achievements;
+        let asked = |bench: &mut Bench| {
+            bench.sent.clear();
+            bench.frame(vec![]);
+            bench.frame(vec![]);
+            bench.sent.iter().filter(|c| matches!(c, Command::LoadAchievementProgress { app_ids } if app_ids.len() == 12)).count()
+        };
+        assert_eq!(asked(&mut bench), 1);
+        bench.state.apply(&client::Event::AchievementProgress { steam_id: 0, result: Err("timeout".into()) });
+        assert_eq!(asked(&mut bench), 0, "not at once");
+        let past = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(31)).unwrap();
+        bench.library.steam.home.achievements_of = Some((0, past));
+        assert_eq!(asked(&mut bench), 1);
+        bench.state.apply(&client::Event::AchievementProgress { steam_id: 0, result: Ok(vec![(3, 1, 4)]) });
+        bench.library.steam.home.achievements_of = Some((0, past));
+        assert_eq!(asked(&mut bench), 0);
+        assert!(bench.frame(vec![]).has("25% Complete"));
     }
 
     #[test]
