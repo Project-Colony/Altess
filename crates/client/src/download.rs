@@ -41,6 +41,17 @@ pub struct InstallRequest {
     /// for another download.
     #[serde(default)]
     pub fetched: (u64, u64),
+    /// It took the place of a request for other files, which may have left some.
+    #[serde(default)]
+    pub recheck: bool,
+}
+
+impl InstallRequest {
+    /// Whether it asks for all that `before` did, and maybe for more DLC.
+    pub(crate) fn covers(&self, before: &Self) -> bool {
+        let of = |r: &Self| (r.branch.clone(), r.platform.clone(), r.language.clone(), r.language_chosen);
+        of(self) == of(before) && before.add_dlc.iter().all(|d| self.add_dlc.contains(d)) && self.skip_dlc.iter().all(|d| before.skip_dlc.contains(d))
+    }
 }
 
 /// The build an install or update downloads: the one asked for, else the
@@ -107,6 +118,12 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
         out.extend(extra);
     }
     out
+}
+
+/// The depots that `req` takes, with what is on the disk now.
+pub(crate) fn depots_of(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest) -> HashSet<u32> {
+    let on_disk = installed_manifests(req).into_iter().map(|d| d.0).collect();
+    pick_depots(app, owned, req, &on_disk).iter().map(|d| d.id).collect()
 }
 
 /// Depots installed before that should be removed on this update: DLC the user
@@ -373,10 +390,15 @@ pub async fn run(
     progress.fresh.store(fresh, Ordering::Relaxed);
     // Files of the language that goes may stand in place of the game's own.
     let other_language = dropped.iter().any(|(id, _)| app.depots.iter().any(|d| d.id == *id && !d.language.is_empty()));
-    progress.recheck.store(other_language, Ordering::Relaxed);
+    progress.recheck.store(req.recheck || other_language, Ordering::Relaxed);
     let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
-        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => return Err(SET_ASIDE.into()),
+        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => {
+            if let Some(next) = &*progress.next.lock().unwrap() {
+                remove_unwanted(&req, &dir, &manifests, &old, next);
+            }
+            return Err(SET_ASIDE.into());
+        }
         Err(depot::Error::Cancelled) => {
             // The official client may have installed the game in the meantime.
             let fresh = fresh && !recorded(&req);
@@ -432,6 +454,17 @@ fn remove_dropped(req: &InstallRequest, dir: &Path, dropped: &[(u32, u64)], kept
             removed += usize::from(depot::install::remove_entry(dir, f));
         }
         tracing::info!("depot {depot} no longer installed: removed {removed} files");
+    }
+}
+
+/// Another choice takes the place of a download: delete the files of depots it
+/// was adding that are not in `next`.
+/// shortcut: files that a new version adds to a depot that was installed before
+/// stay, as after a cancelled update.
+fn remove_unwanted(req: &InstallRequest, dir: &Path, manifests: &[depot::Manifest], before: &[(u32, u64)], next: &HashSet<u32>) {
+    let given_up: Vec<&depot::Manifest> = manifests.iter().filter(|m| !next.contains(&m.depot) && !before.iter().any(|(d, _)| *d == m.depot)).collect();
+    if !given_up.is_empty() {
+        remove_added(req, dir, &given_up, before);
     }
 }
 
@@ -963,6 +996,24 @@ mod cancel_tests {
         remove_added(&req, &game, &[&bad_manifest], &[]);
         assert!(victim.exists(), "remove_added deleted outside install dir!");
         assert!(!game.join("dlc.pak").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_dlc_that_is_given_up_goes() {
+        let root = std::env::temp_dir().join(format!("sir-unwanted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("steamapps/common/Game");
+        std::fs::create_dir_all(&game).unwrap();
+        let depot_of = |depot, name: &str| {
+            std::fs::write(game.join(name), b"x").unwrap();
+            let file = depot::manifest::FileEntry { name: name.into(), size: 1, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: None };
+            depot::Manifest { depot, gid: 1, files: vec![file], ..Default::default() }
+        };
+        let all = [depot_of(11, "game.exe"), depot_of(71, "first.pak"), depot_of(72, "second.pak")];
+        // The game was there before, the first DLC is still wanted.
+        remove_unwanted(&crate::tools::request(1, &root, vec![]), &game, &all, &[(11, 1)], &[71].into());
+        assert!(game.join("game.exe").exists() && game.join("first.pak").exists() && !game.join("second.pak").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -48,6 +48,9 @@ pub struct Progress {
     /// With `cancel`: another download goes first and this one goes on later,
     /// so what has arrived stays on the disk.
     pub set_aside: AtomicBool,
+    /// With `set_aside`: the depots of another choice for the same game, which
+    /// takes the place of this one. What was added beside them goes.
+    pub next: Mutex<Option<HashSet<u32>>>,
     /// Another version may have left files of the same size: read those that
     /// look installed, too.
     pub recheck: AtomicBool,
