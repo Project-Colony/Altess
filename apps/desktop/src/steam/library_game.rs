@@ -110,7 +110,7 @@ enum Press {
     /// End its start.
     Stop,
     CancelCheck,
-    /// To the front of the queue.
+    /// Out of the queue, at once.
     First,
     Buy,
 }
@@ -700,17 +700,7 @@ impl Library {
             Press::AskStop => self.dialog = Some(Dialog::Stop(id)),
             Press::Stop => ctx.send(Command::StopGame { app_id: id }),
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
-            // shortcut: Steam puts the running download back into the queue and starts this one; here it comes next.
-            // When the session can swap them, do that.
-            Press::First => {
-                let mut order = ctx.state.download_queue.clone();
-                if order.first() == Some(&id) {
-                    return ctx.navigate("downloads", None); // it is the next one already
-                }
-                order.retain(|other| *other != id);
-                order.insert(0, id);
-                ctx.send(Command::ReorderDownloads(order));
-            }
+            Press::First => ctx.send(Command::StartDownload { app_id: id }),
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
         }
     }
@@ -1988,7 +1978,7 @@ pub(super) mod tests {
             let mut of = |id| library.steam_primary(cx, id);
             let play = of(620);
             assert_eq!((play.label, play.look, play.press, play.dead), ("Play", s::Action::Play, Press::Main, false));
-            // A queued one starts next, or shows the queue when it does so already.
+            // A queued one starts at once.
             for (installed, label) in [(true, "Update"), (false, "Download")] {
                 let mut bench = Bench::new(installed);
                 let press = |bench: &mut Bench| bench.with(|library, cx| {
@@ -1996,9 +1986,7 @@ pub(super) mod tests {
                     library.steam_press(cx, 620);
                 });
                 bench.apply(client::Event::DownloadQueue(vec![570, 440, 620]));
-                assert_eq!(press(&mut bench), ["ReorderDownloads([620, 570, 440])"]);
-                bench.apply(client::Event::DownloadQueue(vec![620, 570]));
-                assert_eq!(press(&mut bench), ["open downloads"]);
+                assert_eq!(press(&mut bench), ["StartDownload { app_id: 620 }"]);
             }
             // Not in the account: only the store has it.
             assert_eq!((of(570).label, of(570).press), ("Purchase", Press::Buy));
