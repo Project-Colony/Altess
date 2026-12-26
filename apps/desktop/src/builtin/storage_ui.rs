@@ -102,6 +102,7 @@ impl MoveDialog {
             }
             if w::button(ui, t, Some(icons::FOLDER), t!("Choose another folder…"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    let p = local::library_root_of(&p);
                     if same_lib(&p, &self.game.library) {
                         ctx.toast(t!("Choose a different library folder."));
                     } else {
@@ -343,6 +344,7 @@ impl RestoreDialog {
             }
             if w::button(ui, t, Some(icons::FOLDER), t!("Choose another folder…"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    let p = local::library_root_of(&p);
                     if let Err(e) = local::add_library(&p) {
                         ctx.toast(format!("{}: {e}", p.display()));
                     } else {

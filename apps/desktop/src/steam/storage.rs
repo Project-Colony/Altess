@@ -218,7 +218,7 @@ fn folder_field(ui: &mut Ui, folders: &[Folder], chosen: &mut Option<PathBuf>, e
 /// Make a folder that the player picks a library. `None`: none was picked, or
 /// it cannot be one.
 fn new_folder(ctx: &mut Ctx) -> Option<PathBuf> {
-    let path = rfd::FileDialog::new().pick_folder()?;
+    let path = local::library_root_of(&rfd::FileDialog::new().pick_folder()?);
     match local::add_library(&path) {
         Ok(()) => {
             ctx.act(Action::ReloadLocal);

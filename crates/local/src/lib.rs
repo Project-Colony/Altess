@@ -157,8 +157,23 @@ pub fn extra_libraries() -> Vec<PathBuf> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).filter(|p| p.is_dir()).collect()
 }
 
-/// Remember a library folder (and give it a `steamapps` folder).
-pub fn add_library(path: &Path) -> std::io::Result<()> {
+/// The library folder for a folder the player picked: the picked folder
+/// itself, or, when they picked something inside a library (its
+/// `steamapps`, `steamapps/common` or a game's folder), that library.
+pub fn library_root_of(picked: &Path) -> PathBuf {
+    picked
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("steamapps")))
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(picked)
+        .to_path_buf()
+}
+
+/// Remember a library folder (and give it a `steamapps` folder). A folder
+/// inside a library stands for it, see [`library_root_of`].
+pub fn add_library(picked: &Path) -> std::io::Result<()> {
+    let path = &library_root_of(picked);
     fs::create_dir_all(path.join("steamapps"))?;
     let file = libraries_file().ok_or_else(|| std::io::Error::other("no settings folder"))?;
     let mut list: Vec<PathBuf> = fs::read_to_string(&file).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect();
@@ -171,7 +186,7 @@ pub fn add_library(path: &Path) -> std::io::Result<()> {
         fs::write(file, text)?;
     }
     if let Some(root) = find_steam_root() {
-        if let Err(e) = sync_steam_library_folders(&root, std::slice::from_ref(&path.to_path_buf())) {
+        if let Err(e) = sync_steam_library_folders(&root, std::slice::from_ref(path)) {
             tracing::warn!("couldn't sync {} into Steam's libraryfolders.vdf: {e}", path.display());
         }
     }
@@ -783,6 +798,15 @@ mod tests {
         assert_eq!(lf.obj("1").and_then(|e| e.str("path")), Some(existing_lib.to_string_lossy().as_ref()));
         assert_eq!(lf.obj("2").and_then(|e| e.str("path")), Some(new_lib.to_string_lossy().as_ref()));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_inside_a_library_means_the_library() {
+        let library = Path::new("/mnt/games/SteamLibrary");
+        for inside in ["steamapps", "steamapps/common", "steamapps/common/Besiege", "SteamApps", ""] {
+            assert_eq!(library_root_of(&library.join(inside)), library, "{inside:?}");
+        }
+        assert_eq!(library_root_of(Path::new("steamapps")), Path::new("steamapps"), "nothing above it is known");
     }
 
     #[test]
