@@ -6,20 +6,28 @@
 //! Most items are depot content: the item's `hcontent_file` is a manifest in
 //! the game's own depot (depot id = app id), fetched and installed like a
 //! game. Old ("legacy") items are a single file at `file_url`. Their
-//! `hcontent_file` is that file's handle, not a manifest. Games are given the
-//! file itself for those (see the steamclient's `GetItemInstallInfo`).
+//! `hcontent_file` is that file's handle, not a manifest. The file is stored as
+//! `<handle>_legacy.bin`, and the record has the handle as `ugchandle`, both as
+//! Steam does. Games are given the file itself for those (see the steamclient's
+//! `GetItemInstallInfo`).
 
 use model::{AppId, SteamId};
 use net::Connection;
 use proto::*;
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const LEGACY_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_LEGACY_ITEM_BYTES: usize = 512 * 1024 * 1024;
+/// For a legacy item whose size Steam doesn't say. The others may be as large
+/// as Steam says.
+const MAX_LEGACY_ITEM_BYTES: u64 = 512 * 1024 * 1024;
+/// What Steam writes as the manifest of a legacy item.
+const NO_MANIFEST: &str = "-1";
+/// The end of the name of a file that isn't complete.
+const PART: &str = ".sirpart";
 
 /// Download settings for a Workshop sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,23 +119,12 @@ pub async fn sync(
         };
         // A file link means a legacy item, whatever `hcontent_file` holds.
         let legacy = !d.file_url().is_empty();
-        if let Some(i) = record.installed.get_mut(&id).filter(|i| i.manifest == manifest && i.updated >= d.time_updated())
-            && dir.is_dir()
-        {
-            // Installed by somebody who doesn't write the mark: only that is missing.
-            if i.legacy != legacy {
-                i.legacy = legacy;
-                record.save(&ws, app).map_err(|e| e.to_string())?;
-            }
+        if record.installed.get(&id).is_some_and(|i| i.is_current(&dir, manifest, legacy, d.time_updated())) {
             continue;
         }
         let result = if legacy {
-            if d.file_size() > MAX_LEGACY_ITEM_BYTES as u64 {
-                Err("Workshop item exceeds 512 MiB limit".into())
-            } else {
-                let file_sha = ugc_file_sha(conn, app, manifest).await;
-                legacy_item(d.file_url(), d.filename(), file_sha.as_bytes(), &dir).await
-            }
+            let sha = ugc_file_sha(conn, app, manifest).await;
+            legacy_item(d.file_url(), d.file_size(), &sha, &dir, &legacy_file_name(manifest), options.limit_kbps).await
         } else if manifest != 0 {
             if cdn.is_none() {
                 let mut c = depot::Cdn::new(crate::download::content_servers(conn, cell_id).await?);
@@ -217,7 +214,9 @@ fn legacy_http() -> &'static reqwest::Client {
     static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     HTTP.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(LEGACY_TIMEOUT)
+            // None for the whole file: how long it takes depends on its size.
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(15))
             .https_only(true)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5 {
@@ -251,50 +250,6 @@ fn validate_https_url(url: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
-fn is_safe_filename(name: &str) -> bool {
-    if name.is_empty() || name == "." || name == ".." || name.ends_with(' ') || name.ends_with('.') {
-        return false;
-    }
-    if name.contains(['/', '\\', ':', '\0']) || name.chars().any(|c| (c as u32) < 0x20) {
-        return false;
-    }
-    let stem = name.split('.').next().unwrap_or("");
-    let upper = stem.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "CONIN$"
-            | "CONOUT$"
-            | "COM0"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT0"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    ) {
-        return false;
-    }
-    let mut comps = Path::new(name).components();
-    matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(s)), None) if !s.is_empty())
-}
-
 fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
@@ -310,13 +265,8 @@ fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     false
 }
 
-fn safe_legacy_filename(filename: &str) -> String {
-    let raw = filename.rsplit(['/', '\\']).next().unwrap_or("");
-    if is_safe_filename(raw) {
-        raw.to_string()
-    } else {
-        "item".to_string()
-    }
+fn legacy_file_name(handle: u64) -> String {
+    format!("{handle}_legacy.bin")
 }
 
 fn decode_hex_sha1(hex_str: &str) -> Option<[u8; 20]> {
@@ -346,32 +296,12 @@ fn parse_expected_sha1(file_sha: &[u8]) -> Result<Option<[u8; 20]>, String> {
     decode_hex_sha1(text).map(Some).ok_or_else(|| "invalid Workshop SHA-1 checksum".into())
 }
 
-fn verify_legacy_sha1(bytes: &[u8], file_sha: &[u8]) -> Result<(), String> {
-    if let Some(expected) = parse_expected_sha1(file_sha)? {
-        let actual: [u8; 20] = Sha1::digest(bytes).into();
-        if actual != expected {
-            return Err("Workshop item failed SHA-1 checksum verification".into());
-        }
-    }
-    Ok(())
-}
-
-fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> Result<(), String> {
-    let new_len = buf.len().checked_add(chunk.len()).ok_or("Workshop item size overflow")?;
-    if new_len > max_bytes {
-        return Err(format!("Workshop item exceeds {} MiB limit", max_bytes / (1024 * 1024)));
-    }
-    buf.extend_from_slice(chunk);
-    Ok(())
-}
-
-/// An old-style item: one file on Steam's UGC servers.
-async fn legacy_item(url: &str, filename: &str, file_sha: &[u8], dir: &Path) -> Result<u64, String> {
+/// An old-style item: one file on Steam's UGC servers. `size` is what Steam
+/// says it has, 0 when it doesn't.
+async fn legacy_item(url: &str, size: u64, file_sha: &str, dir: &Path, name: &str, limit_kbps: u64) -> Result<u64, String> {
     let parsed_url = validate_https_url(url)?;
-    let _ = parse_expected_sha1(file_sha)?;
-    let name = safe_legacy_filename(filename);
-
-    let mut resp = legacy_http()
+    let sha = parse_expected_sha1(file_sha.as_bytes())?;
+    let resp = legacy_http()
         .get(parsed_url)
         .send()
         .await
@@ -380,39 +310,54 @@ async fn legacy_item(url: &str, filename: &str, file_sha: &[u8], dir: &Path) -> 
     if resp.url().scheme() != "https" {
         return Err("refusing non-HTTPS Workshop redirect".into());
     }
-    if resp.content_length().is_some_and(|len| len > MAX_LEGACY_ITEM_BYTES as u64) {
-        return Err("Workshop item exceeds 512 MiB limit".into());
-    }
-    let init_cap = resp.content_length().unwrap_or(0).min(1024 * 1024) as usize;
-    let mut bytes = Vec::with_capacity(init_cap);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        append_capped(&mut bytes, &chunk, MAX_LEGACY_ITEM_BYTES)?;
-    }
-    verify_legacy_sha1(&bytes, file_sha)?;
+    save_legacy(resp, size, sha, dir, name, limit_kbps).await
+}
 
+/// Write the file of a legacy item. It gets its name once all of it is there.
+async fn save_legacy(mut resp: reqwest::Response, size: u64, sha: Option<[u8; 20]>, dir: &Path, name: &str, limit_kbps: u64) -> Result<u64, String> {
+    let max = if size == 0 { MAX_LEGACY_ITEM_BYTES } else { size };
+    let too_big = || format!("Workshop item is larger than {max} bytes");
+    if resp.content_length().is_some_and(|len| len > max) {
+        return Err(too_big());
+    }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let dir_meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
     if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
         return Err("refusing symlink Workshop directory".into());
     }
-    let target = dir.join(&name);
-    if let Ok(tm) = std::fs::symlink_metadata(&target)
-        && is_symlink_or_reparse(&tm)
-    {
-        return Err("refusing symlink Workshop file".into());
+    let mut part = tempfile::Builder::new();
+    part.prefix(name).suffix(PART);
+    // As any other file: a temporary one is for its owner only.
+    #[cfg(unix)]
+    part.permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o666));
+    let mut part = part.tempfile_in(dir).map_err(|e| e.to_string())?;
+    let progress = workshop_progress(1, limit_kbps);
+    let (started, mut hash, mut got) = (Instant::now(), Sha1::new(), 0);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        got += chunk.len() as u64;
+        if got > max {
+            return Err(too_big());
+        }
+        hash.update(&chunk);
+        part.write_all(&chunk).map_err(|e| e.to_string())?;
+        depot::install::throttle(&progress, got, started).await;
     }
-    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
-    remove_other_files(dir, &target);
-    Ok(bytes.len() as u64)
+    if sha.is_some_and(|sha| hash.finalize()[..] != sha) {
+        return Err("Workshop item failed SHA-1 checksum verification".into());
+    }
+    part.persist(dir.join(name)).map_err(|e| e.to_string())?;
+    remove_older(dir, name);
+    Ok(got)
 }
 
-/// A legacy item is one file. An older version's file with another name goes,
-/// or the game would be given the wrong one. Only plain files right inside the
-/// item's own folder: links and folders stay as they are.
-fn remove_other_files(dir: &Path, keep: &Path) {
+/// Remove the file of an older version of a legacy item, and what is left of a
+/// download that was interrupted.
+fn remove_older(dir: &Path, keep: &str) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
         // `file_type` doesn't follow a link.
-        if e.path() != keep && e.file_type().is_ok_and(|t| t.is_file()) {
+        if name != keep && (name.ends_with("_legacy.bin") || name.ends_with(PART)) && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -431,7 +376,7 @@ mod legacy_tests {
             let dir = std::env::temp_dir().join(format!("sir-ws-http-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let url = format!("http://{addr}/item.bin");
-            let res = legacy_item(&url, r"sub\mod.pak", &[], &dir).await;
+            let res = legacy_item(&url, 0, "", &dir, "1_legacy.bin", 0).await;
             let first = first.await.unwrap();
             let _ = std::fs::remove_dir_all(&dir);
 
@@ -441,46 +386,91 @@ mod legacy_tests {
     }
 
     #[test]
-    fn legacy_filename_cap_and_sha1_verification() {
-        assert_eq!(safe_legacy_filename(r"nested\folder\cool_map.bsp"), "cool_map.bsp");
-        assert_eq!(safe_legacy_filename("nested/folder/cool_map.bsp"), "cool_map.bsp");
-        assert_eq!(safe_legacy_filename(r"..\.."), "item");
-        assert_eq!(safe_legacy_filename(".."), "item");
-        assert_eq!(safe_legacy_filename("."), "item");
-        assert_eq!(safe_legacy_filename(""), "item");
-        assert_eq!(safe_legacy_filename("CON.zip"), "item");
-
+    fn legacy_url_and_checksum() {
         assert!(validate_https_url("https://steamuserimages-a.akamaihd.net/ugc/123/mod.zip").is_ok());
         assert_eq!(validate_https_url("http://steamuserimages-a.akamaihd.net/ugc/123/mod.zip").unwrap().as_str(), "https://steamuserimages-a.akamaihd.net/ugc/123/mod.zip");
         assert!(validate_https_url("file:///etc/passwd").is_err());
         assert!(validate_https_url("https://user:pass@example.com/mod.zip").is_err());
 
-        let payload = b"workshop-legacy-payload";
-        let digest: [u8; 20] = Sha1::digest(payload).into();
-        let hex_upper: String = digest.iter().map(|b| format!("{b:02X}")).collect();
-        let hex_lower: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        assert!(verify_legacy_sha1(payload, &[]).is_ok());
-        assert!(verify_legacy_sha1(payload, &digest).is_ok());
-        assert!(verify_legacy_sha1(payload, hex_upper.as_bytes()).is_ok());
-        assert!(verify_legacy_sha1(payload, hex_lower.as_bytes()).is_ok());
-        assert!(verify_legacy_sha1(b"tampered", &digest).is_err());
-        assert!(verify_legacy_sha1(b"tampered", hex_lower.as_bytes()).is_err());
-        assert!(verify_legacy_sha1(payload, b"not-a-valid-sha1").is_err());
+        let digest = [0xab; 20];
+        assert_eq!(parse_expected_sha1(b""), Ok(None));
+        assert_eq!(parse_expected_sha1(&digest), Ok(Some(digest)));
+        assert_eq!(parse_expected_sha1("AB".repeat(20).as_bytes()), Ok(Some(digest)));
+        assert_eq!(parse_expected_sha1("ab".repeat(20).as_bytes()), Ok(Some(digest)));
+        assert!(parse_expected_sha1(b"not-a-valid-sha1").is_err());
+    }
 
-        let mut buf = Vec::new();
-        assert!(append_capped(&mut buf, &[0u8; 1024], 2048).is_ok());
-        assert!(append_capped(&mut buf, &[0u8; 1024], 2048).is_ok());
-        assert!(append_capped(&mut buf, &[0u8; 1], 2048).is_err());
+    /// The answer of a server that sends exactly these bytes.
+    async fn answer(sent: Vec<u8>) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 1024]).await;
+            let _ = socket.write_all(&sent).await;
+        });
+        reqwest::Client::builder().no_proxy().build().unwrap().get(url).send().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_legacy_item_is_written_as_steam_does_or_not_at_all() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("42");
+        std::fs::create_dir_all(dir.join("sub_legacy.bin")).unwrap();
+        for old in ["1_legacy.bin", "2_legacy.binXy.sirpart", "readme.txt"] {
+            std::fs::write(dir.join(old), b"old").unwrap();
+        }
+        let left = || {
+            let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+            left.sort();
+            left
+        };
+        let before = left();
+        let body = vec![7u8; 100_000];
+        let sha: [u8; 20] = Sha1::digest(&body).into();
+        let with_length = |n: usize| [format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n").as_bytes(), &body].concat();
+        let no_length = [b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", body.as_slice()].concat();
+        let save = async |sent: Vec<u8>, size, sha| save_legacy(answer(sent).await, size, Some(sha), &dir, "3_legacy.bin", 400).await;
+
+        // Longer than Steam says, broken off, and with other bytes.
+        assert!(save(with_length(100_000), 99_999, sha).await.is_err());
+        assert!(save(no_length.clone(), 99_999, sha).await.is_err());
+        assert!(save(with_length(100_001), 0, sha).await.is_err());
+        assert!(save(with_length(100_000), 100_000, [0; 20]).await.is_err());
+        assert_eq!(left(), before);
+
+        let begun = Instant::now();
+        assert_eq!(save(no_length, 100_000, sha).await, Ok(100_000));
+        assert!(begun.elapsed() >= Duration::from_millis(240), "400 KB/s: {:?}", begun.elapsed());
+        assert_eq!(left(), ["3_legacy.bin", "readme.txt", "sub_legacy.bin"]);
+        assert!(std::fs::read(dir.join("3_legacy.bin")).unwrap() == body);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |name: &str| std::fs::metadata(dir.join(name)).unwrap().permissions().mode();
+            assert_eq!(mode("3_legacy.bin"), mode("readme.txt"));
+        }
     }
 }
 
 struct Installed {
     size: u64,
     updated: u32,
+    /// The item's `hcontent_file`: for a legacy item the handle of its file.
     manifest: u64,
     subscribed_by: SteamId,
-    /// A single file (see the module notes): `legacy` "1" in the record.
+    /// A single file (see the module notes).
     legacy: bool,
+}
+
+impl Installed {
+    /// Is it what Steam has now, and still in the item's folder?
+    fn is_current(&self, dir: &Path, manifest: u64, legacy: bool, updated: u32) -> bool {
+        (self.manifest, self.legacy) == (manifest, legacy)
+            && self.updated >= updated
+            && if legacy { dir.join(legacy_file_name(manifest)).is_file() } else { dir.is_dir() }
+    }
 }
 
 /// `appworkshop_<app>.acf`, the record Steam keeps of installed items.
@@ -499,10 +489,16 @@ impl Record {
                     let (Ok(id), Some(o)) = (id.parse::<u64>(), v.as_obj()) else { continue };
                     let detail = details.and_then(|d| d.obj(&id.to_string()));
                     let by = detail.and_then(|d| d.u64("subscribedby")).unwrap_or(0);
-                    let legacy = detail.and_then(|d| d.str("legacy")) == Some("1");
+                    let handle = o.u64("ugchandle");
                     installed.insert(
                         id,
-                        Installed { size: o.u64("size").unwrap_or(0), updated: o.u64("timeupdated").unwrap_or(0) as u32, manifest: o.u64("manifest").unwrap_or(0), subscribed_by: by, legacy },
+                        Installed {
+                            size: o.u64("size").unwrap_or(0),
+                            updated: o.u64("timeupdated").unwrap_or(0) as u32,
+                            manifest: handle.or(o.u64("manifest")).unwrap_or(0),
+                            subscribed_by: by,
+                            legacy: handle.is_some(),
+                        },
                     );
                 }
             }
@@ -515,19 +511,14 @@ impl Record {
         let mut installed = vdf::Obj::default();
         let mut details = vdf::Obj::default();
         for (id, i) in &self.installed {
-            installed = installed.with_obj(
-                &id.to_string(),
-                vdf::Obj::default().with("size", i.size.to_string()).with("timeupdated", i.updated.to_string()).with("manifest", i.manifest.to_string()),
-            );
-            let mut detail = vdf::Obj::default()
-                .with("manifest", i.manifest.to_string())
+            let id = id.to_string();
+            let manifest = |o: vdf::Obj| if i.legacy { o.with("manifest", NO_MANIFEST).with("ugchandle", i.manifest.to_string()) } else { o.with("manifest", i.manifest.to_string()) };
+            installed = installed.with_obj(&id, manifest(vdf::Obj::default().with("size", i.size.to_string()).with("timeupdated", i.updated.to_string())));
+            let detail = manifest(vdf::Obj::default())
                 .with("timeupdated", i.updated.to_string())
                 .with("timetouched", now.to_string())
                 .with("subscribedby", i.subscribed_by.to_string());
-            if i.legacy {
-                detail = detail.with("legacy", "1");
-            }
-            details = details.with_obj(&id.to_string(), detail);
+            details = details.with_obj(&id, detail);
         }
         let total: u64 = self.installed.values().map(|i| i.size).sum();
         let doc = vdf::Obj::default().with_obj(
@@ -577,38 +568,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Legacy items keep their mark in the record, which the steamclient in
-    /// the game reads.
+    /// A record in the form that Steam gives it, with a legacy item and one of a depot.
     #[test]
-    fn record_keeps_legacy_items() {
-        let ws = std::env::temp_dir().join(format!("sir-ws-legacy-{}", std::process::id()));
-        let mut r = Record { installed: BTreeMap::new() };
-        r.installed.insert(2018291283, Installed { size: 169095, updated: 1719616041, manifest: 2495639017700739042, subscribed_by: 76561197960265729, legacy: true });
-        r.installed.insert(7, Installed { size: 1, updated: 1, manifest: 9, subscribed_by: 76561197960265729, legacy: false });
-        r.save(&ws, 457140).unwrap();
-        let text = std::fs::read_to_string(ws.join("appworkshop_457140.acf")).unwrap();
-        assert_eq!(text.matches("\"legacy\"").count(), 1);
-        let back = Record::load(&ws, 457140);
-        assert!(back.installed[&2018291283].legacy);
-        assert!(!back.installed[&7].legacy);
-        let _ = std::fs::remove_dir_all(&ws);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_the_older_file_of_a_legacy_item_is_removed() {
-        let root = tempfile::tempdir().unwrap();
-        let (dir, outside) = (root.path().join("42"), root.path().join("save.dat"));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        for file in [&outside, &dir.join("new.zip"), &dir.join("old.zip"), &dir.join("sub/kept.txt")] {
-            std::fs::write(file, b"x").unwrap();
+    fn a_legacy_item_that_steam_installed_is_known() {
+        let ws = tempfile::tempdir().unwrap();
+        let acf = ws.path().join("appworkshop_322330.acf");
+        let item = r#""manifest" "-1" "ugchandle" "796488803078597442" "timeupdated" "1560219401""#;
+        let text = format!(r#""AppWorkshop" {{
+            "WorkshopItemsInstalled" {{ "42" {{ "size" "5" {item} }} "7" {{ "size" "1" "timeupdated" "1" "manifest" "9" }} }}
+            "WorkshopItemDetails" {{ "42" {{ {item} "timetouched" "1" "subscribedby" "3" }} "7" {{ "manifest" "9" "timeupdated" "1" }} }} }}"#);
+        std::fs::write(&acf, text).unwrap();
+        let handle = 796488803078597442;
+        let dir = ws.path().join("content/322330/42");
+        std::fs::create_dir_all(&dir).unwrap();
+        for _ in 0..2 {
+            let record = Record::load(ws.path(), 322330);
+            let (old, new) = (&record.installed[&42], &record.installed[&7]);
+            assert_eq!((old.size, old.updated, old.manifest, old.subscribed_by, old.legacy), (5, 1560219401, handle, 3, true));
+            assert_eq!((new.manifest, new.legacy), (9, false));
+            // Not without its file.
+            let _ = std::fs::remove_file(dir.join("796488803078597442_legacy.bin"));
+            assert!(!old.is_current(&dir, handle, true, 1560219401));
+            std::fs::write(dir.join("796488803078597442_legacy.bin"), b"file").unwrap();
+            assert!(old.is_current(&dir, handle, true, 1560219401));
+            assert!(!old.is_current(&dir, handle, true, 1560219402) && !old.is_current(&dir, 9, true, 1) && !old.is_current(&dir, handle, false, 1));
+            assert!(new.is_current(&dir, 9, false, 1));
+            // Ours has the same keys in both places.
+            record.save(ws.path(), 322330).unwrap();
+            let doc = vdf::parse(&std::fs::read_to_string(&acf).unwrap()).unwrap();
+            for part in ["WorkshopItemsInstalled", "WorkshopItemDetails"] {
+                let of = |id: &str| doc.path(&["AppWorkshop", part, id]).map(|o| (o.str("manifest").unwrap().to_string(), o.str("ugchandle").map(str::to_string))).unwrap();
+                assert_eq!(of("42"), ("-1".into(), Some("796488803078597442".into())));
+                assert_eq!(of("7"), ("9".into(), None));
+            }
         }
-        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
-        remove_other_files(&dir, &dir.join("new.zip"));
-        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-        left.sort();
-        assert_eq!(left, ["link", "new.zip", "sub"]);
-        assert!(outside.exists() && dir.join("sub/kept.txt").exists());
     }
 
     #[cfg(unix)]

@@ -750,7 +750,7 @@ async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant, en
 }
 
 /// Keep the average rate under the user's limit.
-async fn throttle(progress: &Progress, total: u64, started: Instant) {
+pub async fn throttle(progress: &Progress, total: u64, started: Instant) {
     let limit = progress.limit_kbps.load(Ordering::Relaxed);
     if limit == 0 {
         return;
