@@ -563,7 +563,7 @@ impl Extension for Library {
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
             // The prices of a game's page wait for these.
-            client::Event::AccountInfo { .. } | client::Event::Wallet { .. } => self.page_asked = None,
+            client::Event::AccountInfo { .. } | client::Event::Wallet { .. } | client::Event::WalletCountry(_) => self.page_asked = None,
             client::Event::LoggedOut { .. } => {
                 self.family_loading = false;
                 self.preferred_copy = None;
