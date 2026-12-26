@@ -1016,6 +1016,7 @@
 "Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam отправил запрос в мобильное приложение. Подтвердите его там, чтобы вступить в семью."
 "A confirmation request has already been sent. Approve it to join this family." = "Запрос на подтверждение уже отправлен. Подтвердите его, чтобы вступить в семью."
 "Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam требует ещё одно подтверждение, которое приложение показать не может. Завершите его на сайте Steam."
+"Steam didn't save your choice. Try again in a moment." = "Steam не сохранил ваш выбор. Попробуйте ещё раз немного позже."
 
 # --- Properties of a game ---
 "Backup software files" = "Создать резервную копию файлов программы"

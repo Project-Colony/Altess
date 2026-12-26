@@ -1016,6 +1016,7 @@
 "Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam 已向您的 Steam 手机应用发送请求。请在应用中批准以加入此家庭。"
 "A confirmation request has already been sent. Approve it to join this family." = "确认请求已发送。请批准后加入此家庭。"
 "Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam 需要此应用无法显示的其他确认。请在 Steam 网站上完成。"
+"Steam didn't save your choice. Try again in a moment." = "Steam 没有保存您的选择。请稍后重试。"
 
 # --- Properties of a game ---
 "Backup software files" = "备份软件文件"

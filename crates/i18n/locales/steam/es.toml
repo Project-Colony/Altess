@@ -1016,6 +1016,7 @@
 "Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam ha enviado una solicitud a tu app móvil. Apruébala allí para unirte a esta familia."
 "A confirmation request has already been sent. Approve it to join this family." = "Ya se ha enviado una solicitud de confirmación. Apruébala para unirte a esta familia."
 "Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam pide otra confirmación que esta app no puede mostrar. Termínala en el sitio de Steam."
+"Steam didn't save your choice. Try again in a moment." = "Steam no ha guardado tu elección. Inténtalo de nuevo en un momento."
 
 # --- Properties of a game ---
 "Backup software files" = "Realizar copia de seguridad de los archivos del software"

@@ -41,6 +41,7 @@ pub mod account;
 pub mod chat_groups;
 mod chat_attachments;
 mod notify;
+mod notify_prefs;
 pub mod pads;
 pub(crate) mod vpad;
 
@@ -303,6 +304,11 @@ pub enum Command {
     LoadNotifications,
     /// Mark notifications as read (empty = all).
     MarkNotificationsRead { ids: Vec<u64> },
+    /// Change where each kind of notification shows (the whole list).
+    SetNotifyPrefs(model::NotifyPrefs),
+    /// Which emails the account refuses.
+    LoadEmailOptOut,
+    SetEmailOptOut(model::EmailOptOut),
     /// Your Steam Support requests.
     LoadSupportTickets,
     /// The messages in one support request.
@@ -550,6 +556,9 @@ impl std::fmt::Debug for Command {
             Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
             Command::LoadNotifications => f.write_str("LoadNotifications"),
             Command::MarkNotificationsRead { ids } => f.debug_struct("MarkNotificationsRead").field("ids", ids).finish(),
+            Command::SetNotifyPrefs(prefs) => f.debug_tuple("SetNotifyPrefs").field(prefs).finish(),
+            Command::LoadEmailOptOut => f.write_str("LoadEmailOptOut"),
+            Command::SetEmailOptOut(out) => f.debug_tuple("SetEmailOptOut").field(out).finish(),
             Command::LoadSupportTickets => f.write_str("LoadSupportTickets"),
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
@@ -801,6 +810,9 @@ pub enum Event {
     Notifications(model::Notifications),
     /// New notifications just arrived (for a toast).
     NotificationsArrived(Vec<model::Notification>),
+    /// Where each kind of notification shows; `None` when Steam didn't say.
+    NotifyPrefs(Option<model::NotifyPrefs>),
+    EmailOptOut(Result<model::EmailOptOut, String>),
     SupportTickets(Result<Vec<model::SupportTicket>, String>),
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),

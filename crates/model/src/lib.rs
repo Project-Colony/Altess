@@ -861,6 +861,8 @@ pub struct Notification {
     /// Unix seconds.
     pub time: u64,
     pub read: bool,
+    /// Where Steam wants it to show, see [`NotifyPrefs`].
+    pub targets: u32,
     /// Details Steam attached, when present.
     pub app_id: Option<AppId>,
     pub from: Option<SteamId>,
@@ -883,6 +885,61 @@ pub struct Notifications {
     pub pending_friends: u32,
     /// Things waiting for confirmation in the Steam Mobile app.
     pub confirmations: u32,
+}
+
+/// Where the account wants each kind of notification: the kind of
+/// [`Notification`] and the sum of its places.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifyPrefs(pub Vec<(i32, u32)>);
+
+impl NotifyPrefs {
+    /// The list behind the bell.
+    pub const FEED: u32 = 1;
+    /// The Steam Mobile app.
+    pub const MOBILE: u32 = 2;
+    /// A pop-up of the client.
+    pub const TOAST: u32 = 8;
+
+    pub fn targets(&self, kind: i32) -> Option<u32> {
+        self.0.iter().find(|p| p.0 == kind).map(|p| p.1)
+    }
+
+    /// Turns one place on or off for a kind. As in Steam, what shows anywhere
+    /// is in the feed too. False when Steam has not named this kind.
+    pub fn toggle(&mut self, kind: i32, target: u32) -> bool {
+        let Some((_, targets)) = self.0.iter_mut().find(|p| p.0 == kind) else { return false };
+        *targets ^= target;
+        if *targets != 0 {
+            *targets |= Self::FEED;
+        }
+        true
+    }
+}
+
+/// The emails of Steam's store and community that the account refuses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailOptOut {
+    /// All of them.
+    pub all: bool,
+    pub kinds: std::collections::BTreeSet<EmailKind>,
+}
+
+/// What an email of Steam is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EmailKind {
+    WishlistSale,
+    SeasonalPromo,
+    WishlistRelease,
+    CuratorConnect,
+    CreatorRelease,
+    LibraryEvent,
+    Award,
+    PartnerMessage,
+    YearInReview,
+    WishlistDemo,
+    CreatorDemo,
+    SeasonPass,
+    Roadmap,
 }
 
 /// Who can see a part of your profile: 1 only you, 2 friends, 3 everyone.

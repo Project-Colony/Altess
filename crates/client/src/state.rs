@@ -83,6 +83,9 @@ pub struct State {
     /// Card collections by (profile, game, foil).
     pub card_sets: HashMap<(SteamId, AppId, bool), Result<model::CardSet, String>>,
     pub notifications: Option<model::Notifications>,
+    /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
+    pub notify_prefs: Option<model::NotifyPrefs>,
+    pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     /// Purchase history loaded so far (pages appended).
@@ -247,6 +250,8 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.notify_prefs = None;
+                    self.email_opt_out = None;
                     self.friend_categories.clear();
                     self.friends_loaded = false;
                     self.friend_apps.clear();
@@ -428,6 +433,8 @@ impl State {
                 self.notifications = Some(notifications);
             }
             Event::NotificationsArrived(_) => {}
+            Event::NotifyPrefs(prefs) => self.notify_prefs = prefs.clone(),
+            Event::EmailOptOut(r) => self.email_opt_out = Some(r.clone()),
             Event::SupportTickets(r) => self.support_tickets = Some(r.clone()),
             Event::AccountSecurity(r) => self.account_security = Some(r.clone()),
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
@@ -1068,6 +1075,15 @@ impl State {
         self.private_apps.as_ref().filter(|_| self.link == crate::Link::Online).map(|apps| apps.contains(&id))
     }
 
+    /// Whether the account wants a pop-up for this notification. Steam's word
+    /// for the single one counts where there is no choice for its kind.
+    pub fn wants_toast(&self, n: &model::Notification) -> bool {
+        match self.notify_prefs.as_ref().and_then(|prefs| prefs.targets(n.kind)) {
+            Some(targets) => targets & model::NotifyPrefs::TOAST != 0,
+            None => n.targets == 0 || n.targets & model::NotifyPrefs::TOAST != 0,
+        }
+    }
+
     pub fn app_name(&self, id: AppId) -> Option<&str> {
         self.apps.as_ref().and_then(|a| a.get(&id)).map(|a| a.name.as_str()).or_else(|| self.app_names.get(&id).map(|s| s.as_str()))
     }
@@ -1243,6 +1259,19 @@ mod family_tests {
         assert!(state.friends_loaded);
         state.apply(&login(30));
         assert!(!state.friends_loaded);
+    }
+
+    #[test]
+    fn a_pop_up_follows_the_choice_for_its_kind_and_then_what_steam_says() {
+        let mut state = State::default();
+        let n = |kind, targets| model::Notification { kind, targets, ..Default::default() };
+        assert!(state.wants_toast(&n(2, 9)) && !state.wants_toast(&n(2, 3)) && state.wants_toast(&n(2, 0)));
+        state.apply(&Event::NotifyPrefs(Some(model::NotifyPrefs(vec![(2, 1), (4, 9)]))));
+        assert!(!state.wants_toast(&n(2, 9)) && state.wants_toast(&n(4, 1)));
+        assert!(!state.wants_toast(&n(10, 1)), "a kind without a choice");
+        // The choices belong to the account.
+        state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
+        assert!(state.notify_prefs.is_none());
     }
 
     #[test]

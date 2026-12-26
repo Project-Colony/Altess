@@ -812,7 +812,8 @@ impl SteamApp {
                 }
             }
             if let (Event::NotificationsArrived(list), true) = (&e, self.prefs.toast_notifications) {
-                for n in list.iter().filter(|n| !n.read).take(3) {
+                let wanted: Vec<_> = list.iter().filter(|n| !n.read && self.state.wants_toast(n)).take(3).collect();
+                for n in wanted {
                     let (_, text) = crate::shell::notification_text(&self.state, n);
                     self.alert(now, hidden, i18n::tr_dyn("Notification"), text, TrayCmd::Show, News::Steam(Box::new(n.clone())));
                 }
