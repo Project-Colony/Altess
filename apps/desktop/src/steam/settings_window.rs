@@ -99,13 +99,70 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
     }
 }
 
+/// The wheel and the middle button in the windows of [`window`]. eframe calls
+/// `App::raw_input_hook` for the main window only, because these are drawn
+/// within its frame.
+pub struct Wheel {
+    flags: crate::builtin::settings::SharedFlags,
+    windows: std::collections::HashMap<ViewportId, crate::autoscroll::AutoScroll>,
+}
+
+impl Wheel {
+    pub fn new(flags: crate::builtin::settings::SharedFlags) -> Self {
+        Self { flags, windows: Default::default() }
+    }
+}
+
+impl egui::Plugin for Wheel {
+    fn debug_name(&self) -> &'static str {
+        "steam-wheel"
+    }
+
+    fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        if let Some(autoscroll) = self.windows.get_mut(&input.viewport_id) {
+            let (speed, smooth) = {
+                let flags = self.flags.lock().unwrap();
+                (flags.scroll_speed, flags.smooth_scroll)
+            };
+            crate::app::scroll_input(ctx, input, Some(autoscroll), speed, smooth);
+        }
+    }
+}
+
+/// What [`window`] remembers while a window is open.
+#[derive(Clone, Copy)]
+struct Place {
+    /// The size it opened with.
+    first: Vec2,
+    /// Its size now, in points of `zoom`.
+    size: Vec2,
+    zoom: f32,
+}
+
+fn place_id(id: ViewportId) -> egui::Id {
+    egui::Id::unique(("steam-window", id))
+}
+
+/// Lets a window that is not drawn in this frame open again with the size it has.
+fn reopen(ctx: &Context, id: ViewportId) {
+    ctx.data_mut(|d| {
+        if let Some(mut place) = d.get_temp::<Place>(place_id(id)) {
+            place.first = place.size;
+            d.insert_temp(place_id(id), place);
+        }
+    });
+    ctx.request_repaint();
+}
+
 /// A window of the Steam interface: the light at its top edge, the three
 /// buttons, the edges to resize it by. `size` is the first size and the
 /// smallest one. False once it has been closed.
 pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
+    let first = ctx.data(|d| d.get_temp::<Place>(place_id(id))).map_or(Vec2::from(size), |place| place.first);
+    ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(id).or_default());
     let builder = ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size(size)
+        .with_inner_size(first)
         .with_min_inner_size(size)
         .with_decorations(crate::chrome::system_frame(ctx))
         .with_icon(std::sync::Arc::new(ui::brand::window_icon(64)));
@@ -113,8 +170,10 @@ pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut ad
     ctx.show_viewport_immediate(id, builder, |ui, _| {
         open &= !ui.input(|i| i.viewport().close_requested());
         let all = ui.max_rect();
+        keep_size(ui.ctx(), place_id(id), Place { first, size: all.size(), zoom: ui.ctx().zoom_factor() }, size.into());
         crate::chrome::drag_area(ui, all.with_max_y(all.top() + 32.0), true);
         add(ui);
+        ui.ctx().with_plugin(|wheel: &mut Wheel| wheel.windows.get(&id).inspect(|scroll| scroll.paint(ui.ctx(), s::BLUE)).is_some());
         let p = ui.painter();
         // Steam has a shadow inside the window along its top edge.
         w::gradient(p, all.with_max_y(all.top() + 8.0), Color32::from_black_alpha(24), Color32::TRANSPARENT, false);
@@ -130,7 +189,27 @@ pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut ad
         }
         crate::chrome::resize_edges(ui);
     });
+    if !open {
+        ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
+        ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
+    }
     open
+}
+
+/// With another scale of the interface a window keeps its pixels, so the pages
+/// would get less room. It takes the size it had in points, as far as the
+/// monitor allows.
+fn keep_size(ctx: &Context, key: egui::Id, now: Place, least: Vec2) {
+    let last = ctx.data_mut(|d| {
+        let last = d.get_temp::<Place>(key);
+        d.insert_temp(key, now);
+        last
+    });
+    if let Some(last) = last.filter(|last| last.zoom != now.zoom) {
+        let most = ctx.input(|i| i.viewport().monitor_size).unwrap_or(Vec2::INFINITY);
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(least.min(most)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(last.size.min(most)));
+    }
 }
 
 /// One line of the list.
@@ -286,6 +365,28 @@ pub fn page(ui: &mut Ui, title: &str, back: Option<&str>, add: impl FnOnce(&mut 
 /// What `add` paints on a page of 602 points, as wide as in the smallest window: the texts and the filled rectangles.
 #[cfg(test)]
 pub fn painted(add: impl FnMut(&mut Ui)) -> (Vec<String>, Vec<(Rect, Color32)>) {
+    let shapes = shapes(add);
+    (texts(&shapes).into_iter().map(|t| t.0).collect(), rects(&shapes))
+}
+
+/// The texts of [`painted`] with their places.
+#[cfg(test)]
+pub fn placed(add: impl FnMut(&mut Ui)) -> Vec<(String, Rect)> {
+    texts(&shapes(add))
+}
+
+#[cfg(test)]
+pub fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+    shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect())) } else { None }).collect()
+}
+
+#[cfg(test)]
+fn rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
+    shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect()
+}
+
+#[cfg(test)]
+fn shapes(add: impl FnMut(&mut Ui)) -> Vec<egui::epaint::ClippedShape> {
     let ctx = Context::default();
     egui_extras::install_image_loaders(&ctx);
     ui::install_fonts(&ctx);
@@ -293,21 +394,22 @@ pub fn painted(add: impl FnMut(&mut Ui)) -> (Vec<String>, Vec<(Rect, Color32)>) 
     let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(602.0, 3000.0));
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, add);
     out.textures_delta.clear();
-    let (mut texts, mut rects) = (Vec::new(), Vec::new());
-    for shape in out.shapes {
-        match shape.shape {
-            egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
-            egui::Shape::Rect(r) => rects.push((r.rect, r.fill)),
-            _ => {}
-        }
-    }
-    (texts, rects)
+    out.shapes
+}
+
+/// The context of a page that needs one, without an account or games.
+#[cfg(test)]
+pub fn with_ctx<R>(add: impl FnOnce(&mut extensions::Ctx) -> R) -> R {
+    let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+    let (state, local, theme) = (client::State::default(), local::LocalState::default(), ui::Theme::default());
+    let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+    add(&mut extensions::Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Event, PointerButton, RawInput, Shape};
+    use egui::{Event, PointerButton, RawInput};
 
     #[test]
     fn a_window_asked_for_before_the_sign_in_waits_for_it() {
@@ -320,6 +422,48 @@ mod tests {
         state.signed_out();
         assert!(!state.open);
         assert!(!state.show(Some("family")), "a link names the page");
+    }
+
+    #[test]
+    fn a_window_keeps_its_size_in_points_when_the_scale_changes() {
+        let ctx = Context::default();
+        let mut sizes = |zoom: f32, pixels: Vec2| {
+            ctx.set_zoom_factor(zoom);
+            let mut out = Vec::new();
+            // A new scale counts from the next frame on.
+            for _ in 0..2 {
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, pixels / zoom)), ..Default::default() };
+                let mut frame = ctx.run_ui(input, |ui| {
+                    let now = Place { first: vec2(850.0, 722.0), size: ui.ctx().content_rect().size(), zoom: ui.ctx().zoom_factor() };
+                    keep_size(ui.ctx(), egui::Id::unique("place"), now, vec2(850.0, 722.0));
+                });
+                frame.textures_delta.clear();
+                out.extend(frame.viewport_output.into_values().flat_map(|v| v.commands));
+            }
+            out.into_iter().filter_map(|c| if let egui::ViewportCommand::InnerSize(size) = c { Some(size) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(1.0, vec2(900.0, 800.0)), []);
+        assert_eq!(sizes(1.6, vec2(900.0, 800.0)), [vec2(900.0, 800.0)]);
+        assert_eq!(sizes(1.6, vec2(1440.0, 1280.0)), []);
+        assert_eq!(sizes(1.0, vec2(1440.0, 1280.0)), [vec2(900.0, 800.0)]);
+    }
+
+    #[test]
+    fn the_wheel_follows_the_settings_in_a_window_of_its_own() {
+        let flags = crate::builtin::settings::SharedFlags::default();
+        (flags.lock().unwrap().scroll_speed, flags.lock().unwrap().smooth_scroll) = (3.0, true);
+        let ctx = Context::default();
+        ctx.add_plugin(Wheel::new(flags));
+        ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(window_id()).or_default());
+        for (id, turned) in [(window_id(), -30.0), (ViewportId::ROOT, -10.0)] {
+            let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -10.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+            let viewports = std::iter::once((id, Default::default())).collect();
+            let mut seen = Vec::new();
+            ctx.run_ui(RawInput { viewport_id: id, viewports, events: vec![wheel], ..Default::default() }, |ui| {
+                seen = ui.input(|i| i.events.iter().filter_map(|e| if let Event::MouseWheel { delta, .. } = e { Some(delta.y) } else { None }).collect());
+            }).textures_delta.clear();
+            assert_eq!(seen, [turned]);
+        }
     }
 
     const PAGES: [Entry<u8>; 4] = [
@@ -338,8 +482,7 @@ mod tests {
             page(ui, "Account", None, |ui| s::setting(ui, "A setting", "", |_| {}));
         });
         out.textures_delta.clear();
-        let rects = out.shapes.iter().filter_map(|s| if let Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect();
-        (rects, picked)
+        (rects(&out.shapes), picked)
     }
 
     fn steam() -> Context {

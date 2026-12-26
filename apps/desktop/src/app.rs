@@ -453,6 +453,7 @@ impl SteamApp {
             show_whats_new: prefs.show_whats_new,
             steam_profile_ui: prefs.steam_profile_ui,
         }));
+        cc.egui_ctx.add_plugin(crate::steam::settings_window::Wheel::new(flags.clone()));
         client::set_proton_override(prefs.proton_override.clone());
         client::set_app_protons(prefs.proton_per_app.clone());
         client::set_anti_cheat_acknowledged(prefs.anti_cheat_acknowledged.clone());
@@ -1536,6 +1537,26 @@ fn instant_wheel(raw_input: &mut egui::RawInput, line_points: f32) {
     }
 }
 
+/// The scroll settings, and scrolling with the middle button, for the input of one window.
+pub(crate) fn scroll_input(ctx: &egui::Context, raw_input: &mut egui::RawInput, autoscroll: Option<&mut crate::autoscroll::AutoScroll>, speed: f32, smooth: bool) {
+    if (speed - 1.0).abs() >= f32::EPSILON {
+        for event in &mut raw_input.events {
+            if let egui::Event::MouseWheel { delta, modifiers, .. } = event
+                && !modifiers.command
+            {
+                *delta *= speed;
+            }
+        }
+    }
+    // After the speed setting: autoscroll's speed follows the pointer.
+    if let Some(autoscroll) = autoscroll {
+        autoscroll.feed(raw_input);
+    }
+    if !smooth {
+        instant_wheel(raw_input, ctx.options(|o| o.input_options.line_scroll_speed));
+    }
+}
+
 impl eframe::App for SteamApp {
     /// Runs before every frame, and also while the window gets no frames
     /// (minimized or behind a fullscreen game on Wayland). This drives the
@@ -1589,29 +1610,16 @@ impl eframe::App for SteamApp {
 
     /// Scroll faster than egui's default (Settings → Accessibility → Scroll
     /// speed). Ctrl/Cmd + wheel zooms, so those events stay as they are.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.bigpicture.feed_input(raw_input);
-        let speed = self.prefs.scroll_speed;
-        let scale_scroll = (speed - 1.0).abs() >= f32::EPSILON;
-        for event in &mut raw_input.events {
-            if matches!(event, egui::Event::Touch { .. }) {
-                self.bigpicture.system.mark_touchscreen();
-            } else if scale_scroll
-                && let egui::Event::MouseWheel { delta, modifiers, .. } = event
-                && !modifiers.command
-            {
-                *delta *= speed;
-            }
+        if raw_input.events.iter().any(|event| matches!(event, egui::Event::Touch { .. })) {
+            self.bigpicture.system.mark_touchscreen();
         }
-        // After the speed setting: autoscroll's speed follows the pointer.
         if self.bigpicture.active {
             self.autoscroll.stop();
-        } else {
-            self.autoscroll.feed(raw_input);
         }
-        if !self.prefs.smooth_scroll {
-            instant_wheel(raw_input, _ctx.options(|o| o.input_options.line_scroll_speed));
-        }
+        let autoscroll = (!self.bigpicture.active).then_some(&mut self.autoscroll);
+        scroll_input(ctx, raw_input, autoscroll, self.prefs.scroll_speed, self.prefs.smooth_scroll);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
