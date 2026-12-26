@@ -11,6 +11,7 @@
 //! | | 2. `SignalAppLaunchIntent` | `TooManyPending`: another computer still plays or has saves to send. Nothing is fetched, the player is asked ("Cloud Out of Date"). "Play anyway" goes back to 1 with `ignore_pending_operations`. Any other error is logged and passed over. |
 //! | | 3. `ClientFileDownload`, one per newer save | A conflict or a failure: the player is asked, and Steam hears 7 at once. |
 //! | | 4. the game starts | It doesn't after all: 5 to 7 follow now. |
+//! | Cancel before the game runs | 7, once the call of the moment is through | |
 //! | Play without a sync, after such a question | 2 with `ignore_pending_operations`, then 4 | Not waited for. |
 //! | The game closed, or crashed | 5. `GetAppFileChangelist` | None: Steam is told nothing. 5 to 7 are for the next connection. |
 //! | | 6. `BeginAppUploadBatch`, the files, `CompleteAppUploadBatchBlocking` | Only saves that nobody else changed since the last sync. |

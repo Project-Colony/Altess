@@ -630,6 +630,8 @@ pub enum Event {
     AppNames(Vec<(AppId, String)>),
     /// A game has been asked to launch and is preparing (workshop/cloud/host startup).
     GameLaunching { app_id: AppId },
+    /// [`Command::StopGame`] called a start off that still waited for Steam Cloud.
+    LaunchCancelled { app_id: AppId },
     GameStarted { app_id: AppId },
     /// The `STEAMINRUST_IPC` value for a game started by hand ([`Command::AttachGame`]).
     GameAttached { app_id: AppId, env: String },

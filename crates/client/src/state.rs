@@ -782,7 +782,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -1360,6 +1360,11 @@ mod group_tests {
             args: crate::LaunchArgs::default(),
             skip_cloud: false,
         });
+        assert_eq!(s.launching, None);
+
+        // So does Cancel.
+        s.apply(&Event::GameLaunching { app_id: 570 });
+        s.apply(&Event::LaunchCancelled { app_id: 570 });
         assert_eq!(s.launching, None);
     }
 }

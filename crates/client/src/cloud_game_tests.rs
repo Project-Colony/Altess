@@ -47,6 +47,8 @@ struct Steam {
     calls: Vec<String>,
     /// How often it was asked for the size of the cloud.
     sizes: u32,
+    /// How long it thinks about each call.
+    slow: Duration,
     /// Methods that Steam answers with "busy".
     broken: Vec<&'static str>,
     /// What the other computer sends right after the list of files was read.
@@ -158,7 +160,13 @@ fn connect(steam: &Arc<Mutex<Steam>>) -> (Connection, net::connection::Events) {
             let (code, body) = match p.header.target_job_name() {
                 "" if p.emsg == emsg::CLIENT_PICS_CHANGES_SINCE_REQUEST => (1, CMsgClientPicsChangesSinceResponse { current_change_number: Some(2), ..Default::default() }.encode_to_vec()),
                 "" => continue,
-                method => steam.lock().unwrap().answer(method, &p.body),
+                method => {
+                    let slow = steam.lock().unwrap().slow;
+                    if !slow.is_zero() {
+                        tokio::time::sleep(slow).await;
+                    }
+                    steam.lock().unwrap().answer(method, &p.body)
+                }
             };
             if p.header.jobid_source.is_some() {
                 let header = CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
@@ -293,6 +301,21 @@ impl Pc {
         }
         found.sort();
         found
+    }
+
+    /// Sends a command that is refused, and returns why.
+    async fn refused(&mut self, command: Command) -> String {
+        self.commands.send(command).unwrap();
+        self.until("refusal", |e| match e {
+            Event::Error(e) => Some(e),
+            Event::GameStarted { .. } | Event::CloudReport { .. } => panic!("not refused: {e:?}"),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn stopped(&mut self) {
+        self.until("end of the game", |e| matches!(e, Event::GameStopped { .. }).then_some(())).await;
     }
 
     /// The game saves, and ends as it is told to.
@@ -519,6 +542,84 @@ async fn what_this_computer_left_behind_is_no_reason_to_ask() {
     pc.steam.lock().unwrap().pending.as_mut().unwrap().client_id = Some(client_id());
     assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
     assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "SignalAppLaunchIntent anyway"]);
+}
+
+#[tokio::test]
+async fn a_start_waits_for_the_saves_of_the_last_run() {
+    let mut pc = Pc::new(19, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.calls();
+    pc.steam.lock().unwrap().slow = Duration::from_millis(40);
+    let intents = ["SignalAppLaunchIntent", "SignalAppLaunchIntent anyway"];
+    let again = [pc.launch(Default::default()), Command::LaunchWithoutCloud { app_id: pc.app, install_dir: pc.game.clone(), args: Default::default() }];
+    for ((command, save), intent) in again.into_iter().zip(["one", "two"]).zip(intents) {
+        pc.end(save, "");
+        // As when Aurora starts a game again through Steam's engine.
+        pc.stopped().await;
+        assert!(matches!(pc.play(command).await, Start::Runs));
+        while !pc.steam.lock().unwrap().calls.iter().any(|c| c == intent) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let calls = pc.calls();
+        assert_eq!(calls[..6], UPLOADED, "the last run is settled first");
+        assert_eq!(calls.last().unwrap(), intent);
+        assert!(pc.cloud_has(save));
+        assert_eq!(offline::cloud_open(pc.me).len(), 1, "a crash of Aurora now doesn't lose the new run");
+    }
+    pc.end("three", "");
+}
+
+#[tokio::test]
+async fn a_start_can_be_called_off_during_the_sync() {
+    let mut pc = Pc::new(20, true).await;
+    pc.steam.lock().unwrap().put(b"one");
+    pc.steam.lock().unwrap().slow = Duration::from_millis(100);
+    pc.commands.send(pc.launch(Default::default())).unwrap();
+    pc.until("sync", |e| matches!(e, Event::CloudSyncing { .. }).then_some(())).await;
+    while !pc.steam.lock().unwrap().calls.iter().any(|c| c == "SignalAppLaunchIntent") {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    pc.commands.send(Command::StopGame { app_id: pc.app }).unwrap();
+    pc.until("end of the start", |e| matches!(e, Event::LaunchCancelled { .. }).then_some(())).await;
+    pc.until("end of the sync", |e| match e {
+        Event::CloudReport { held_launch, .. } => Some(assert!(held_launch.is_none(), "there is nothing left to ask")),
+        Event::GameStarted { .. } => panic!("it started"),
+        _ => None,
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let calls = pc.calls();
+    assert_eq!(calls.last().unwrap(), "SignalAppExitSyncDone required=false completed=true");
+    assert!(!pc.game.join("found").exists() && offline::cloud_open(pc.me).is_empty());
+    // The next press on Play is a new start.
+    assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
+    pc.end("two", "");
+}
+
+#[tokio::test]
+async fn the_saves_of_a_game_left_running_are_left_alone() {
+    let mut pc = Pc::new(21, true).await;
+    pc.steam.lock().unwrap().put(b"one");
+    pc.play(pc.launch(Default::default())).await;
+    pc.restart().await;
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    pc.steam.lock().unwrap().put(b"theirs");
+    pc.calls();
+    let app = pc.app;
+    for command in [
+        pc.launch(Default::default()),
+        Command::LaunchWithoutCloud { app_id: app, install_dir: pc.game.clone(), args: Default::default() },
+        pc.sync(cloud::Mode::Sync, None, None),
+        Command::CloudDelete { app_id: app, install_dir: pc.game.clone(), names: vec![SAVE.into()] },
+    ] {
+        let why = pc.refused(command).await;
+        assert!(why == "The game is already running" || why.starts_with("Close the game before "), "{why}");
+    }
+    assert_eq!((pc.calls(), pc.saved()), (vec![], "one".into()));
+    // To look is allowed.
+    pc.commands.send(pc.sync(cloud::Mode::Check, None, None)).unwrap();
+    assert_eq!(pc.report().await.downloaded, 0);
+    pc.end("one", "");
 }
 
 #[tokio::test]
