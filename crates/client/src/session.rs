@@ -2524,7 +2524,11 @@ impl Online {
                 let info: CMsgClientAccountInfo = p.body()?;
                 let name = info.persona_name().to_string();
                 store::update(&self.account, |a| a.persona_name = name.clone());
+                let before = self.store_country();
                 self.country = info.ip_country().to_string();
+                if self.store_country() != before {
+                    self.pages.forget_prices();
+                }
                 self.cache_dirty = true;
                 sink(Event::AccountInfo { persona_name: name, country: info.ip_country().into() });
                 // Ask for our own persona so the avatar shows up.
@@ -5964,6 +5968,24 @@ mod reorder_tests {
             assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
         }
         assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn another_sign_in_country_asks_for_the_prices_again() {
+        use crate::game_page::Block;
+        let (conn, _sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        st.country = "NL".into();
+        st.wallet_currency = Some(3);
+        st.load_game_page(440, "english".into(), &sink);
+        // The same network again, one in France, one in a country with other prices.
+        for (ip, cart, again) in [("NL", "NL", false), ("FR", "FR", true), ("CH", "DE", true), ("US", "DE", false)] {
+            let info = proto::CMsgClientAccountInfo { ip_country: Some(ip.into()), ..Default::default() };
+            receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &info, &sink);
+            assert_eq!(st.cart_country().as_deref(), Some(cart));
+            assert_eq!(st.pages.due(440, Block::Dlc, std::time::Instant::now()), again, "{ip}");
+        }
     }
 
     #[tokio::test]
