@@ -2069,7 +2069,7 @@ pub(super) mod tests {
     fn a_game_that_leaves_the_list_is_no_longer_picked() {
         let row = |line: usize| pos2(120.0, 220.0 + LINE * line as f32);
         // Games 1 and 2 of group A are picked; then something happens to the list.
-        let mut after = |change: &dyn Fn(&mut Bench)| {
+        let after = |change: &dyn Fn(&mut Bench)| {
             let mut bench = Bench::new(&[1, 2, 3, 4, 5]);
             bench.library.collections = vec![collection("A", &[1, 2, 3]), collection("B", &[4, 5])];
             bench.library.steam.kept.kinds.insert(Kind::Tools);

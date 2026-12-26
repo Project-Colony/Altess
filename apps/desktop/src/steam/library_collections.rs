@@ -895,7 +895,7 @@ mod tests {
         let mut bench = dynamic();
         bench.library.collections[0].dynamic.as_mut().unwrap().added.clear();
         bench.library.steam.collections.editing = true;
-        let mut asks = |bench: &mut Bench, group: usize, number: u32, version: u32| {
+        let asks = |bench: &mut Bench, group: usize, number: u32, version: u32| {
             let d = bench.library.collections[0].dynamic.as_mut().unwrap();
             d.steam.filter = filter::blank();
             d.steam.filter["nFormatVersion"] = version.into();
