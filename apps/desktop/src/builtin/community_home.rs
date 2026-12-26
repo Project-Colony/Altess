@@ -378,7 +378,7 @@ impl Extension for CommunityHome {
             (View::Home, Part::Explore, Section::Broadcasts) => BarTab::Broadcasts,
             _ => BarTab::Home,
         };
-        let mut scroll = egui::ScrollArea::vertical().id_salt(("community-home", self.view as u8)).auto_shrink([false, false]);
+        let mut scroll = w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(("community-home", self.view as u8)).auto_shrink([false, false]));
         if std::mem::take(&mut self.to_top) {
             scroll = scroll.vertical_scroll_offset(0.0);
         }

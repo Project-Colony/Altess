@@ -267,7 +267,7 @@ impl Extension for Profile {
         let is_game_profile = matches!(ctx.state.profile_pages.get(&id), Some(Ok(p)) if p.theme == "GameProfile");
         let bg_full = info.as_ref().is_some_and(|i| i.background_full);
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             // As on Steam, the background belongs to the page: its own size,
             // centered at the top ("Full Screen": as wide as the window), and
             // it scrolls away with the content.

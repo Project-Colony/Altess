@@ -1081,6 +1081,12 @@ pub fn menu_spacing(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = if steam_in(ui.ctx()) { 0.0 } else { 2.0 };
 }
 
+/// [`egui::ScrollArea`] for a whole page of the window: in Steam the bar keeps
+/// 4 points from the upper and the lower end of the page.
+pub fn page_scroll(ui: &Ui, area: egui::ScrollArea) -> egui::ScrollArea {
+    if steam_in(ui.ctx()) { area.scroll_bar_rect(ui.available_rect_before_wrap().shrink2(vec2(0.0, 4.0))) } else { area }
+}
+
 fn menu_row_impl(ui: &mut Ui, t: &Theme, icon: &str, label: &str, tint: Option<Color32>, sub: bool, selected: bool) -> Response {
     if steam(t) {
         // No glyphs and no colors, but the tick of a chosen entry stays.

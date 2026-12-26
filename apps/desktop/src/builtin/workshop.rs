@@ -149,7 +149,7 @@ impl Extension for Workshop {
         }
         let name = ctx.state.app_name(app).map(String::from).unwrap_or_default();
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             let full = ui.available_width();
             let (banner, _) = ui.allocate_exact_size(vec2(full, 180.0), Sense::hover());
             if !w::paint_cover(ui, banner, &art::hero(app), CornerRadius::ZERO) {

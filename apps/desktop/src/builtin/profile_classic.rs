@@ -37,7 +37,7 @@ impl Profile {
             w::fade_down(ui, Rect::from_min_size(full.min, vec2(full.width(), 340.0)), t.bg, 0.0);
         }
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             ui.add_space(40.0);
             w::centered(ui, 1180.0, 32.0, |ui| {
                 match self.section {

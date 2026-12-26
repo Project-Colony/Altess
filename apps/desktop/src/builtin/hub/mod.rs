@@ -415,7 +415,7 @@ impl HubView {
             ui.add_space(2.0);
         }
         let salt = format!("hub-scroll-{view:?}");
-        egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false])).show(ui, |ui| {
             let pad = if io.overlay { 4.0 } else { 24.0 };
             match &view {
                 View::Hub { app, tab } => {

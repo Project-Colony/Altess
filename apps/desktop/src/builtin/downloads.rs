@@ -159,7 +159,7 @@ impl Extension for Downloads {
         if ui::steam(&t) && self.steam_page(ui, &t, ctx) {
             return;
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             ui.add_space(26.0);
             w::centered(ui, 1100.0, 32.0, |ui| {
                 w::page_title(ui, &t, t!("Downloads"), None);

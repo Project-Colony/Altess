@@ -823,7 +823,7 @@ impl Extension for Store {
         }
         let url = self.page_url(ctx.state.steam_id);
         crate::links::page_url_menu(ui, &url);
-        egui::ScrollArea::vertical().id_salt(("store", view_key(&self.view))).auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(("store", view_key(&self.view))).auto_shrink([false, false])).show(ui, |ui| {
             // Paint game background art from the very top of the page so the
             // Store sub-bar and Discovery Queue bar merge seamlessly into it.
             let bg_app = match &self.view {

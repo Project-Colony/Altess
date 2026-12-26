@@ -1285,6 +1285,22 @@ mod tests {
             assert!(rects(&out).iter().any(|r| r.1 == grey && r.0.height() == 1.0), "{pad}");
         }
     }
+
+    #[test]
+    fn the_bar_of_a_page_keeps_away_from_its_ends() {
+        let (ctx, _) = steam();
+        let mut thumb = |to_end: bool| {
+            let area = |ui: &mut Ui| {
+                let area = egui::ScrollArea::vertical().auto_shrink(false).vertical_scroll_offset(if to_end { 9000.0 } else { 0.0 });
+                w::page_scroll(ui, area).show(ui, |ui| ui.allocate_space(vec2(100.0, 9000.0)));
+            };
+            frame(&ctx, 0.0, vec![], area);
+            let out = frame(&ctx, 1.0, vec![], area);
+            rects(&out).into_iter().find(|r| r.1 == hex(0x434953)).expect("a bar").0
+        };
+        assert_eq!((thumb(false).top(), thumb(true).bottom()), (4.0, 596.0));
+    }
+
     #[test]
     fn dialogs_and_tooltips_are_decorated_at_the_end_of_the_pass() {
         let (ctx, _) = steam();

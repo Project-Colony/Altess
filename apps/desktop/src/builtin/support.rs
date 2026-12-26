@@ -44,7 +44,7 @@ impl Extension for Support {
             self.requested = true;
             ctx.send(Command::LoadSupportTickets);
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             w::centered(ui, 1100.0, 28.0, |ui| {
                 ui.add_space(24.0);
                 ui.label(w::text_bold(t!("Steam Support"), 28.0, t.text));
