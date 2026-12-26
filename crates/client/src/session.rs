@@ -1825,6 +1825,15 @@ async fn online(
                 Some(Command::CancelListing { listing_id }) => st.cancel_listing(listing_id, sink),
                 Some(Command::CancelBuyOrder { order_id }) => st.cancel_buy_order(order_id, sink),
                 Some(Command::LoadPlayerGames { steam_id, language }) => st.load_player_games(steam_id, language, sink),
+                Some(Command::LoadFriendApps { steam_id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        // What the Steam client asks for when a friend is in a filter.
+                        let req = CPlayerGetOwnedGamesRequest { steamid: Some(steam_id), include_all_free_games: Some(true), skip_unvetted_apps: Some(false), ..Default::default() };
+                        let result = owned_games(&conn, &req).await.map(|games| games.iter().map(|g| g.appid() as AppId).collect());
+                        sink(Event::FriendApps { steam_id, result });
+                    });
+                }
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
@@ -3717,24 +3726,15 @@ impl Online {
                 language: Some(language),
                 ..Default::default()
             };
-            let result = match conn.call::<_, CPlayerGetOwnedGamesResponse>("Player.GetOwnedGames#1", &req).await {
-                // Steam answers a private profile with an empty reply.
-                Ok(r) if r.game_count.is_none() && r.games.is_empty() => Err("private".to_string()),
-                Ok(r) => Ok(r
-                    .games
-                    .iter()
-                    .map(|g| model::PlayerGame {
-                        app_id: g.appid() as AppId,
-                        name: g.name().to_string(),
-                        playtime_minutes: g.playtime_forever().max(0) as u64,
-                        playtime_2weeks: g.playtime_2weeks().max(0) as u64,
-                        last_played: Some(g.rtime_last_played() as u64).filter(|t| *t > 0),
-                        icon: Some(g.img_icon_url().to_string()).filter(|s| !s.is_empty()),
-                    })
-                    .collect()),
-                Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => Err("private".to_string()),
-                Err(e) => Err(e.to_string()),
+            let game = |g: &c_player_get_owned_games_response::Game| model::PlayerGame {
+                app_id: g.appid() as AppId,
+                name: g.name().to_string(),
+                playtime_minutes: g.playtime_forever().max(0) as u64,
+                playtime_2weeks: g.playtime_2weeks().max(0) as u64,
+                last_played: Some(g.rtime_last_played() as u64).filter(|t| *t > 0),
+                icon: Some(g.img_icon_url().to_string()).filter(|s| !s.is_empty()),
             };
+            let result = owned_games(&conn, &req).await.map(|games| games.iter().map(game).collect());
             sink(Event::PlayerGames { steam_id, result });
         });
     }
@@ -5972,6 +5972,17 @@ fn wishlist_in_order(items: &[proto::webui::CWishlistGetWishlistResponseWishlist
         items.iter().map(|i| crate::wishlist::Ranked { app_id: i.appid(), priority: i.priority(), added: i.date_added() as u64 }).collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+/// The games of an account, or why Steam does not tell them ("private").
+async fn owned_games(conn: &Connection, req: &CPlayerGetOwnedGamesRequest) -> Result<Vec<c_player_get_owned_games_response::Game>, String> {
+    match conn.call::<_, CPlayerGetOwnedGamesResponse>("Player.GetOwnedGames#1", req).await {
+        // Steam answers a private profile with an empty reply.
+        Ok(r) if r.game_count.is_none() && r.games.is_empty() => Err("private".to_string()),
+        Ok(r) => Ok(r.games),
+        Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => Err("private".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Fetch the signed-in user's Steam Points balance via `ILoyaltyRewardsService/GetSummary/v1/`.
