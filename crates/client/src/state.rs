@@ -88,6 +88,7 @@ pub struct State {
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
+    pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
     /// Purchase history loaded so far (pages appended).
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
@@ -252,6 +253,7 @@ impl State {
                     self.private_apps = None;
                     self.notify_prefs = None;
                     self.email_opt_out = None;
+                    self.devices = None;
                     self.friend_categories.clear();
                     self.friends_loaded = false;
                     self.friend_apps.clear();
@@ -437,6 +439,12 @@ impl State {
             Event::EmailOptOut(r) => self.email_opt_out = Some(r.clone()),
             Event::SupportTickets(r) => self.support_tickets = Some(r.clone()),
             Event::AccountSecurity(r) => self.account_security = Some(r.clone()),
+            Event::Devices(r) => self.devices = Some(r.clone()),
+            Event::DeviceSignedOut { id, result } => {
+                if let (Ok(()), Some(Ok(devices))) = (result, &mut self.devices) {
+                    devices.retain(|d| d.id != *id);
+                }
+            }
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
                     page.rows.extend(next.rows.iter().cloned());

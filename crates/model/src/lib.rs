@@ -1639,6 +1639,38 @@ pub struct GuardDevice {
     pub ip: String,
 }
 
+/// A computer, phone or browser that is signed in to your account: one of the
+/// sign-ins that Steam remembers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedInDevice {
+    /// Steam's number for this sign-in.
+    pub id: u64,
+    pub name: String,
+    pub kind: DeviceKind,
+    /// The sign-in that Aurora uses now.
+    pub this: bool,
+    pub first_seen: Option<DeviceUse>,
+    pub last_seen: Option<DeviceUse>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeviceKind {
+    #[default]
+    Unknown,
+    /// The official client, or Aurora.
+    Client,
+    Browser,
+    Mobile,
+}
+
+/// When and where a [`SignedInDevice`] was used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceUse {
+    pub time: u64,
+    /// City, region and country, as far as Steam knows them.
+    pub place: String,
+}
+
 /// One row of your purchase history (store purchases, gifts, wallet and
 /// Market transactions).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -1717,6 +1717,14 @@ async fn online(
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::AccountSecurity(crate::account::security(&conn).await)) });
                 }
+                Some(Command::LoadDevices) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
+                }
+                Some(Command::SignOutDevice { id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::DeviceSignedOut { id, result: crate::devices::sign_out(&conn, id).await }) });
+                }
                 Some(Command::LoadFamily { language }) => {
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move { reload_family(&family_gate, &conn, &sink, me, &language).await });
