@@ -1078,6 +1078,12 @@ impl Library {
                 ui.add(line(&words, 14.0, 0xdfe3e6));
             });
             ui.add_space(22.0);
+            if !saved.removed.is_empty() {
+                if s::button(ui, t!("Show All Updates Again"), s::Look::Grey).clicked() {
+                    saved.removed.clear();
+                }
+                ui.add_space(22.0);
+            }
             s::field_title(ui, t!("Priority Settings"));
             for (up, some, none) in [
                 (false, t!("You have asked to Show Less for the following games:"), t!("You haven't asked to Show Less for any games yet.")),
@@ -2259,6 +2265,20 @@ mod tests {
         raise(&mut interest, 620, false);
         raise(&mut interest, 620, false);
         assert!(interest.is_empty(), "in the middle it is like any other game");
+    }
+
+    #[test]
+    fn posts_that_were_removed_come_back_from_the_settings() {
+        let mut bench = bench();
+        bench.library.steam.home.news_settings = true;
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        assert!(page.has("What's New") && !page.has("Show All Updates Again"));
+        bench.library.steam.home.saved.removed.insert("9".into());
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        bench.click(page.text("Show All Updates Again").center());
+        assert!(bench.library.steam.home.saved.removed.is_empty());
     }
 
     #[test]
