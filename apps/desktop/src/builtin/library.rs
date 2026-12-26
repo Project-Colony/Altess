@@ -219,6 +219,7 @@ struct Saved {
 }
 
 pub(crate) use news::Reader;
+pub(crate) use steam::WaitingUpdate;
 
 #[derive(Clone, Copy)]
 enum MenuAct {
@@ -628,6 +629,8 @@ impl Extension for Library {
         if let client::Event::DownloadFinished { app_id, result } = event {
             {
                 self.seen_finished.insert(*app_id);
+                // Read again which build is installed: there may be another one now.
+                self.builds.remove(app_id);
                 match result {
                     Ok(_) => {
                         let name = ctx.state.app_name(*app_id).unwrap_or_default();
@@ -692,8 +695,8 @@ impl Extension for Library {
         self.paint_drag_preview(ui, &t, ctx);
         self.add_dialog(ui, &t, ctx);
         self.import_dialog(ui, &t, ctx);
-        self.reader(ui, &t, ctx);
         if !self.in_background(ui, &t) {
+            self.over_any_page(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
             self.steam_questions(ui, ctx);
         }
@@ -701,12 +704,6 @@ impl Extension for Library {
             self.properties_window(ui, &t, ctx);
         }
         self.run_pending(ctx);
-        self.naming_dialog(ui, &t);
-        if let Some(mut dlg) = self.storage_dialog.take()
-            && dlg.show(ui, &t, ctx, "library")
-        {
-            self.storage_dialog = Some(dlg);
-        }
         if let Some(r) = &mut self.reviews {
             if !r.show(ui, &t, ctx) {
                 self.reviews = None;
@@ -1402,9 +1399,13 @@ impl Library {
 
     /// Like Steam: queue games that need an update, unless auto-updates are
     /// off (globally, or "only when I launch it" for the game).
-    fn auto_update(&mut self, ctx: &mut Ctx) {
+    pub(crate) fn auto_update(&mut self, ctx: &mut Ctx) {
         let on = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().auto_updates);
         if !on || ctx.state.apps.is_none() {
+            return;
+        }
+        // Only in the hours that were chosen for it. The downloads ask again when these begin.
+        if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
         let due: Vec<(AppId, std::path::PathBuf)> = ctx
@@ -1412,14 +1413,21 @@ impl Library {
             .games
             .iter()
             .filter(|g| g.state == model::InstallState::UpdateRequired)
-            .filter(|g| self.games.get(&g.app_id).is_none_or(|s| s.auto_update != 1))
-            .filter(|g| !ctx.state.downloads.contains_key(&g.app_id) && !ctx.state.download_queue.contains(&g.app_id))
-            .filter(|g| self.auto_queued.insert(g.app_id))
+            .filter(|g| self.updates_by_itself(ctx, g.app_id))
             .map(|g| (g.app_id, g.library.clone()))
             .collect();
         for (id, lib) in due {
+            self.auto_queued.insert(id);
             self.queue_install(ctx, id, Some(lib));
         }
+    }
+
+    /// Not "only when I launch it", not in the downloads and not queued before.
+    fn updates_by_itself(&self, ctx: &Ctx, id: AppId) -> bool {
+        self.games.get(&id).is_none_or(|s| s.auto_update != 1)
+            && !ctx.state.downloads.contains_key(&id)
+            && !ctx.state.download_queue.contains(&id)
+            && !self.auto_queued.contains(&id)
     }
 
     fn filtered<'a>(&self, ctx: &'a Ctx) -> Vec<Entry<'a>> {
@@ -4023,6 +4031,18 @@ impl Library {
         ui::steam(t) && ui.ctx().viewport_id() == egui::ViewportId::ROOT && self.egui.as_ref() == Some(ui.ctx())
     }
 
+    /// What a menu or Properties of a game opens: a post, the name of a
+    /// collection, moving, backing up and restoring.
+    fn over_any_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        self.reader(ui, t, ctx);
+        self.naming_dialog(ui, t);
+        if let Some(mut dlg) = self.storage_dialog.take()
+            && dlg.show(ui, t, ctx, "library")
+        {
+            self.storage_dialog = Some(dlg);
+        }
+    }
+
     /// Questions the library may need answered whatever page is open (a
     /// Steam Cloud conflict before a game starts): the app draws these
     /// every frame, so a launch from a shortcut, a plugin or another page
@@ -4038,6 +4058,7 @@ impl Library {
         if ui::steam(&t) && !big_picture {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
+            self.over_any_page(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
             self.steam_questions(ui, ctx);
             if let Some(Dialog::Uninstall(id) | Dialog::Verify(id)) = self.dialog {

@@ -8,6 +8,8 @@ use super::*;
 mod collections;
 #[path = "library_dialogs.rs"]
 mod dialogs;
+#[path = "library_downloads.rs"]
+mod downloads;
 #[path = "library_filter.rs"]
 mod filter;
 #[path = "library_game.rs"]
@@ -23,6 +25,7 @@ mod settings;
 #[path = "library_small_mode.rs"]
 mod small_mode;
 
+pub(crate) use downloads::WaitingUpdate;
 pub(super) use game_menu::custom_menu;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
