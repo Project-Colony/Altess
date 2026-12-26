@@ -565,6 +565,10 @@ impl Extension for Library {
             return;
         }
         match arg.and_then(|a| a.split_once(':')) {
+            Some(("friend", id)) => {
+                self.selected = None;
+                self.steam_games_with(id.parse().ok());
+            }
             Some(("col" | "col-name", _)) => {
                 self.selected = None;
                 let index = self.collections.iter().position(|c| Some(collection_key(c).as_str()) == arg);

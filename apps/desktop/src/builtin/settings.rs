@@ -173,6 +173,7 @@ impl Extension for Settings {
                 self.section = Section::Account;
                 self.acct.open(AccountView::Home);
             }
+            Some("friends") => self.section = Section::Friends,
             Some("cloud") => self.section = Section::Cloud,
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,

@@ -8,6 +8,7 @@ use model::{
 };
 
 mod cloud;
+mod friends;
 mod game_page;
 mod profile_page;
 mod tools;
@@ -80,6 +81,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ("Juniper", PersonaState::Offline, None),
         ("Marlow", PersonaState::Offline, None),
     ];
+    let others = friends::others(now);
     let personas: Vec<Persona> = std::iter::once(Persona { steam_id: me, name: "You".into(), state: PersonaState::Online, ..Default::default() })
         .chain(friends.iter().enumerate().map(|(i, (name, state, game))| Persona {
             steam_id: BASE + 100 + i as u64,
@@ -93,10 +95,15 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
             nickname: (i == 2).then(|| "Pix".to_string()),
             ..Default::default()
         }))
+        .chain(others.iter().map(|(p, _)| p.clone()))
         .collect();
 
     let ferris = BASE + 100;
     let chat = [
+        (ferris, "did you finish the last chamber?", 3 * 86_400),
+        (me, "almost. The laser one got me", 3 * 86_400 - 70),
+        (ferris, "take the cube back to the start, it needs both", 3 * 86_400 - 40),
+        (me, "oh! thanks", 86_400 + 900),
         (ferris, "hey, portal 2 co-op tonight?", 600),
         (me, "sure, after dinner", 540),
         (ferris, "nice. I'll send an invite around 8", 500),
@@ -115,8 +122,9 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::PrivateApps(Some(vec![570])),
         // For "Play Next": those that are in the library show.
         Event::PlayNext(Ok(vec![1091500, 1203220, 413150, 367520, 730, 646570, 588650, 440])),
-        Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).collect()),
+        Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).chain(others.iter().map(|(p, r)| (p.steam_id, *r))).collect()),
         Event::Personas(personas),
+        friends::categories(),
     ];
     let mut history: Vec<ChatMessage> = chat
         .iter()
@@ -305,7 +313,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     server_msg: None,
                     reactions: vec![
                         MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 3, reacted: true },
-                        MessageReaction { reaction_type: 1, reaction: "🎉".into(), count: 2, reacted: false },
+                        MessageReaction { reaction_type: 1, reaction: "❤️".into(), count: 2, reacted: false },
                     ],
                     mentioned_me: true,
                     media: vec![],
@@ -321,7 +329,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     group_invite: None,
                     deleted: false,
                     server_msg: None,
-                    reactions: vec![MessageReaction { reaction_type: 1, reaction: "🔥".into(), count: 1, reacted: false }],
+                    reactions: vec![MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 1, reacted: false }],
                     mentioned_me: false,
                     media: vec![],
                 },
@@ -814,6 +822,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         })
         .unwrap_or_default();
     let mut demo_edit = demo_profile_edit();
+    let mut people = friends::People::new(&initial);
     for e in initial {
         sink(e);
     }
@@ -824,6 +833,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut opened = std::collections::HashSet::new();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         while let Some(cmd) = rx.recv().await {
+            people.answer(&cmd).into_iter().for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     let parsed = model::chat::parse_message(&text);

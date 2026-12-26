@@ -179,40 +179,58 @@ fn reopen(ctx: &Context, id: ViewportId) {
 /// buttons, the edges to resize it by. `size` is the first size and the
 /// smallest one. False once it has been closed.
 pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
-    let first = ctx.data(|d| d.get_temp::<Place>(place_id(id))).map_or(Vec2::from(size), |place| place.first);
     ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(id).or_default());
-    let builder = ViewportBuilder::default()
-        .with_title(title)
-        .with_inner_size(first)
-        .with_min_inner_size(size)
-        .with_decorations(crate::chrome::system_frame(ctx))
-        .with_icon(std::sync::Arc::new(ui::brand::window_icon(64)));
     let mut open = true;
-    ctx.show_viewport_immediate(id, builder, |ui, _| {
-        open &= !ui.input(|i| i.viewport().close_requested());
-        let all = ui.max_rect();
-        keep_size(ui.ctx(), place_id(id), Place { first, size: all.size(), zoom: ui.ctx().zoom_factor() }, size.into());
-        crate::chrome::drag_area(ui, all.with_max_y(all.top() + 32.0), true);
-        add(ui);
-        ui.ctx().with_plugin(|wheel: &mut Wheel| wheel.windows.get(&id).inspect(|scroll| scroll.paint(ui.ctx(), s::BLUE)).is_some());
-        let p = ui.painter();
-        // Steam has a shadow inside the window along its top edge.
-        w::gradient(p, all.with_max_y(all.top() + 8.0), Color32::from_black_alpha(24), Color32::TRANSPARENT, false);
-        if ui.input(|i| i.viewport().focused != Some(false)) {
-            w::gradient(p, all.with_max_y(all.top() + 1.0), hex(0x00b5e4), hex(0x2d5be4), true);
-        }
-        if crate::chrome::system_frame(ui.ctx()) {
-            return;
-        }
-        shell::window_buttons(ui, all.right_top());
-        if !crate::chrome::fills_screen(ui.ctx()) {
-            shell::grip(ui.painter(), all.right_bottom());
-        }
-        crate::chrome::resize_edges(ui);
+    ctx.show_viewport_immediate(id, builder(ctx, id, title, size, size), |ui, _| {
+        open &= framed(ui, id, size, 1.0, |ui| {
+            crate::chrome::drag_area(ui, ui.max_rect().with_max_y(32.0), true);
+            add(ui);
+        });
     });
     if !open {
         closed(ctx, id);
     }
+    open
+}
+
+/// What a window of the Steam interface asks the system for. `first` is its
+/// size when it opens, which does not follow it while it is open.
+pub fn builder(ctx: &Context, id: ViewportId, title: &str, first: [f32; 2], least: [f32; 2]) -> ViewportBuilder {
+    let new = Place { first: first.into(), size: first.into(), zoom: ctx.zoom_factor() };
+    let first = ctx.data_mut(|d| d.get_temp_mut_or(place_id(id), new).first);
+    ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(first)
+        .with_min_inner_size(least)
+        .with_decorations(crate::chrome::system_frame(ctx))
+        .with_icon(std::sync::Arc::new(ui::brand::window_icon(64)))
+}
+
+/// The inside of a window made with [`builder`]: `add`, and over it the light,
+/// the buttons and the edges. `light` is how strong the light of the top edge
+/// is, 0 to 1. False once it has been closed.
+pub fn framed(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let open = !ui.input(|i| i.viewport().close_requested());
+    let all = ui.max_rect();
+    let first = ui.data(|d| d.get_temp::<Place>(place_id(id))).map_or(all.size(), |place| place.first);
+    keep_size(ui.ctx(), place_id(id), Place { first, size: all.size(), zoom: ui.ctx().zoom_factor() }, least.into());
+    add(ui);
+    ui.ctx().with_plugin(|wheel: &mut Wheel| wheel.windows.get(&id).inspect(|scroll| scroll.paint(ui.ctx(), s::BLUE)).is_some());
+    let p = ui.painter();
+    // Steam has a shadow inside the window along its top edge.
+    w::gradient(p, all.with_max_y(all.top() + 8.0), Color32::from_black_alpha(24), Color32::TRANSPARENT, false);
+    if ui.input(|i| i.viewport().focused != Some(false)) {
+        let color = |c: u32| w::mix(Color32::BLACK, hex(c), light);
+        w::gradient(p, all.with_max_y(all.top() + 1.0), color(0x00b5e4), color(0x2d5be4), true);
+    }
+    if crate::chrome::system_frame(ui.ctx()) {
+        return open;
+    }
+    shell::window_buttons(ui, all.right_top());
+    if !crate::chrome::fills_screen(ui.ctx()) {
+        shell::grip(ui.painter(), all.right_bottom());
+    }
+    crate::chrome::resize_edges(ui);
     open
 }
 
