@@ -120,6 +120,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
+        // Invented choices for the kinds of notifications that Steam names.
+        Event::NotifyPrefs(Some(model::NotifyPrefs(vec![(6, 11), (5, 11), (3, 1), (4, 1), (2, 11), (9, 11), (11, 3), (12, 11), (28, 1), (8, 3), (16, 11), (17, 11), (15, 11), (18, 11)]))),
         // For "Play Next": those that are in the library show.
         Event::PlayNext(Ok(vec![1091500, 1203220, 413150, 367520, 730, 646570, 588650, 440])),
         Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).chain(others.iter().map(|(p, r)| (p.steam_id, *r))).collect()),
@@ -892,6 +894,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     password_changed: Some(1_720_000_000),
                     ..Default::default()
                 }))),
+                Command::SetNotifyPrefs(prefs) => sink(Event::NotifyPrefs(Some(prefs))),
+                Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
+                Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {

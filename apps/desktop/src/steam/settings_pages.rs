@@ -15,6 +15,8 @@ use crate::steam::settings_window::{self as window, Entry};
 use egui::{Color32, Rect, pos2};
 use ui::steam_style as s;
 
+#[path = "settings_notifications.rs"]
+mod notifications;
 #[path = "settings_storage.rs"]
 mod storage;
 
@@ -24,6 +26,7 @@ const STEAM_GUARD: &str = "https://store.steampowered.com/twofactor/manage";
 /// What this view remembers between frames.
 #[derive(Default)]
 pub(super) struct State {
+    notifications: notifications::State,
     storage: storage::State,
 }
 
@@ -68,6 +71,9 @@ impl Settings {
             self.section = section;
             self.acct.open(AccountView::Home);
         }
+        if self.section != Section::Notifications {
+            self.steam.notifications.left();
+        }
         let name = list.iter().find_map(|e| if let Entry::Page(section, name, _) = e { (*section == self.section).then_some(*name) } else { None });
         let (title, back) = match self.acct.view {
             _ if self.section != Section::Account => (name.unwrap_or_default(), None),
@@ -86,7 +92,7 @@ impl Settings {
             Section::Friends => friends(ui, ctx, &self.flags),
             Section::Family => self.acct.steam_family(ui, t, ctx),
             Section::Security => security(ui, ctx, &mut self.acct),
-            Section::Notifications => notifications(ui, &self.flags),
+            Section::Notifications => notifications::show(ui, ctx, &self.flags, &mut self.steam.notifications),
             Section::Interface => interface(ui, ctx, &self.flags, &mut self.handler),
             Section::Store => _ = ctx.settings_for("store", ui),
             Section::Library => _ = ctx.settings_for("library", ui),
@@ -303,21 +309,7 @@ fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {
     }
 }
 
-// ---------- notifications, interface ----------
-
-fn notifications(ui: &mut Ui, flags: &SharedFlags) {
-    // Only on Linux does the desktop show them.
-    let place = if cfg!(target_os = "linux") { t!("Aurora shows it in its window, and your desktop does while the window is hidden.") } else { "" };
-    edit(flags, |f| {
-        s::group_title(ui, t!("Client Notifications"));
-        s::setting_switch(ui, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
-        s::setting_switch(ui, t!("When a download finishes"), place, &mut f.notify_download);
-        s::group_title(ui, t!("Friend Notifications"));
-        s::setting_switch(ui, t!("When a friend joins a game"), place, &mut f.notify_friend_game);
-        s::setting_switch(ui, t!("When a friend comes online"), place, &mut f.notify_friend_online);
-        s::setting_switch(ui, t!("When I receive a direct chat message"), t!("Messages of group chats follow this switch too."), &mut f.toast_messages);
-    });
-}
+// ---------- interface ----------
 
 fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Option<bool>) {
     let mut language = i18n::language();
