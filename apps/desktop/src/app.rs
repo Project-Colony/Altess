@@ -21,8 +21,9 @@ pub struct ThemeState {
 pub type SharedThemeManager = Arc<Mutex<ThemeState>>;
 pub type SharedLibraryLayout = Arc<Mutex<Vec<themes::Node>>>;
 
-fn lcd_subpixel_enabled() -> bool {
-    cfg!(target_os = "linux") && std::env::var("STEAMRS_LCD").as_deref() != Ok("0")
+fn lcd_subpixel_enabled(theme: &Theme) -> bool {
+    // The text of the Steam client is plain grey, also on Linux.
+    cfg!(target_os = "linux") && !ui::steam(theme) && std::env::var("STEAMRS_LCD").as_deref() != Ok("0")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -310,7 +311,7 @@ impl SteamApp {
         // Subpixel text on Linux unless turned off (e.g. for a BGR or rotated
         // screen). Other systems keep grayscale text: only Linux gets the
         // per-channel blending (see vendor/egui_glow).
-        ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled());
+        ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled(&Theme::default()));
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
         let cfg_dir = client::store::config_dir();
         let mut theme_manager = themes::ThemeManager::new(cfg_dir.join("themes"), cfg_dir.join("theme-data"));
@@ -975,9 +976,10 @@ impl SteamApp {
             if let Some(res) = st.manager.resolved.as_ref() {
                 let theme = res.theme.clone();
                 let wp = theme.weight_preset;
+                let grey = if ui::steam(&theme) { ":grey" } else { "" };
                 let fonts_key = Some(match res.custom_fonts.as_ref() {
-                    Some(_) => format!("{wp:?}:{}:{rev}", res.meta.id),
-                    None => format!("{wp:?}"),
+                    Some(_) => format!("{wp:?}:{}:{rev}{grey}", res.meta.id),
+                    None => format!("{wp:?}{grey}"),
                 });
                 let custom_fonts = if self.applied_fonts_key != fonts_key { res.custom_fonts.clone() } else { None };
                 let snap = changed.then(|| Some(snapshot_resolved(res)));
@@ -1011,7 +1013,7 @@ impl SteamApp {
             self.applied_theme = Some(self.prefs.theme.clone());
         }
         if self.applied_fonts_key != fonts_key {
-            ui::install_fonts_for_theme(ctx, lcd_subpixel_enabled(), self.prefs.theme.weight_preset, custom_fonts.as_ref());
+            ui::install_fonts_for_theme(ctx, lcd_subpixel_enabled(&self.prefs.theme), self.prefs.theme.weight_preset, custom_fonts.as_ref());
             if let Some(session) = &self.overlay.ingame {
                 ui::install_fonts_for_theme(&session.ctx, false, self.prefs.theme.weight_preset, custom_fonts.as_ref());
             }
