@@ -38,6 +38,8 @@ pub struct State {
     /// Market prices by (app, market hash name).
     pub market_prices: crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 128>,
     pub my_listings: Option<Result<model::MyListings, String>>,
+    /// Why the last request for them failed. The list from before stays in `my_listings`.
+    pub my_listings_error: Option<String>,
     pub profile_edit: Option<Result<model::ProfileEdit, String>>,
     /// Location lists by (country, state).
     pub locations: HashMap<(Option<String>, Option<String>), Vec<(String, String)>>,
@@ -96,6 +98,8 @@ pub struct State {
     pub inventory_apps: HashMap<SteamId, Result<Vec<model::InventoryApp>, String>>,
     /// Games on profiles (yours and friends'), or why they're hidden.
     pub player_games: crate::read_cache::ReadCache<SteamId, Result<Vec<model::PlayerGame>, String>, 32>,
+    /// Every app in the library of the friends that a filter of the library asks for.
+    pub friend_apps: HashMap<SteamId, Result<std::collections::HashSet<AppId>, String>>,
     /// Your achievements per game: (unlocked, total).
     pub achievements: HashMap<AppId, (u32, u32)>,
     /// The last request for the progress in many games got no answer.
@@ -128,7 +132,11 @@ pub struct State {
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
+    /// Steam has sent the list of friends, which may be empty.
+    pub friends_loaded: bool,
     pub personas: HashMap<SteamId, Persona>,
+    /// Your categories of friends, by name.
+    pub friend_categories: Vec<model::FriendCategory>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -239,6 +247,9 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.friend_categories.clear();
+                    self.friends_loaded = false;
+                    self.friend_apps.clear();
                     self.wallet_country.clear();
                 }
                 self.phase = Phase::LoggedIn;
@@ -275,7 +286,13 @@ impl State {
                 }
                 self.market_prices.insert((*app_id, hash_name.clone()), result);
             }
-            Event::MyListings(r) => self.my_listings = Some(r.clone()),
+            Event::MyListings(r) => {
+                // A failed reload leaves the list from before.
+                self.my_listings_error = r.as_ref().err().cloned();
+                if r.is_ok() || !matches!(self.my_listings, Some(Ok(_))) {
+                    self.my_listings = Some(r.clone());
+                }
+            }
             Event::ProfileEdit(r) => self.profile_edit = Some(r.clone()),
             Event::Locations { country, state, result: Ok(l) } => {
                 self.locations.insert((country.clone(), state.clone()), l.clone());
@@ -375,7 +392,7 @@ impl State {
             Event::AppNames(list) => self.app_names.extend(list.iter().cloned()),
             Event::Email { address, validated } => self.email = Some((address.clone(), *validated)),
             Event::Regions(_) => {}
-            Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } => {}
+            Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } | Event::PlayNext(_) => {}
             Event::ShaderCompile { app_id, done, total } => {
                 self.shader_compiling.insert(*app_id, (*done, *total));
             }
@@ -466,7 +483,14 @@ impl State {
                 self.inventory_apps.insert(*steam_id, result.clone());
             }
             Event::PlayerGames { steam_id, result } => {
-                self.player_games.insert(*steam_id, result.clone());
+                if !failed_after(self.player_games.get(steam_id), result) {
+                    self.player_games.insert(*steam_id, result.clone());
+                }
+            }
+            Event::FriendApps { steam_id, result } => {
+                if !failed_after(self.friend_apps.get(steam_id), result) {
+                    self.friend_apps.insert(*steam_id, result.clone().map(|apps| apps.into_iter().collect()));
+                }
             }
             // Asked for by an account that has signed out since.
             Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
@@ -497,7 +521,29 @@ impl State {
                 }
                 self.apps = Some(apps.iter().map(|a| (a.app_id, a.clone())).collect());
             }
-            Event::Friends(list) => self.friends = list.iter().copied().collect(),
+            Event::Friends(list) => {
+                self.friends = list.iter().copied().collect();
+                self.friends_loaded = true;
+            }
+            Event::FriendCategories(list) => {
+                self.friend_categories = list.clone();
+                self.friend_categories.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+            }
+            Event::FriendCategoryChanged { id, name, add, remove } => {
+                let list = &mut self.friend_categories;
+                let at = list.iter().position(|c| c.id == *id).unwrap_or_else(|| {
+                    list.push(model::FriendCategory { id: *id, ..Default::default() });
+                    list.len() - 1
+                });
+                let category = &mut list[at];
+                if let Some(name) = name {
+                    category.name = name.clone();
+                }
+                category.members.retain(|m| !remove.contains(m) && !add.contains(m));
+                category.members.extend(add);
+                list.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+            }
+            Event::FriendCategoryDeleted(id) => self.friend_categories.retain(|c| c.id != *id),
             Event::Personas(list) => {
                 for p in list {
                     let mut p = p.clone();
@@ -894,7 +940,11 @@ impl State {
             | Event::ControllerLayouts { .. }
             | Event::ControllerLayoutDownloaded { .. }
             | Event::ControllerLayoutRoute { .. }
-            | Event::ControllerLayoutApplied { .. } => {}
+            | Event::ControllerLayoutApplied { .. }
+            | Event::WebLink(_)
+            | Event::WebPageFailed(_)
+            | Event::WebPageWaits
+            | Event::WebWindowToFront { .. } => {}
             Event::GameServerList { .. } | Event::LanServerList { .. } => {}
             Event::ServerPlayers { addr, result } => {
                 self.server_players.insert(addr.clone(), result.clone());
@@ -1037,6 +1087,12 @@ fn hide_game(p: &mut Persona) {
     p.connect = None;
 }
 
+/// Whether a library could not be read after it was read before: what is known
+/// stays then, unless the library is private now.
+fn failed_after<A, B>(known: Option<&Result<A, String>>, answer: &Result<B, String>) -> bool {
+    matches!(known, Some(Ok(_))) && answer.as_ref().is_err_and(|e| e != "private")
+}
+
 fn same_group_msg(a: &GroupMessage, b: &GroupMessage) -> bool {
     if a.ordinal != 0 && b.ordinal != 0 {
         a.time == b.time && a.ordinal == b.ordinal
@@ -1161,6 +1217,39 @@ mod family_tests {
     }
 
     #[test]
+    fn categories_of_friends_follow_steam() {
+        let mut state = State::default();
+        let change = |id, name: Option<&str>, add: &[SteamId], remove: &[SteamId]| Event::FriendCategoryChanged { id, name: name.map(String::from), add: add.into(), remove: remove.into() };
+        let seen = |state: &State| state.friend_categories.iter().map(|c| (c.id, c.name.clone(), c.members.clone())).collect::<Vec<_>>();
+        state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
+        state.apply(&Event::FriendCategories(vec![model::FriendCategory { id: 4, name: "raid".into(), members: vec![1, 2] }]));
+        state.apply(&change(7, Some("Chess"), &[2], &[]));
+        assert_eq!(seen(&state), [(7, "Chess".into(), vec![2]), (4, "raid".into(), vec![1, 2])]);
+        state.apply(&change(4, None, &[2, 3], &[1]));
+        state.apply(&change(7, Some("Zen"), &[], &[]));
+        assert_eq!(seen(&state), [(4, "raid".into(), vec![2, 3]), (7, "Zen".into(), vec![2])]);
+        state.apply(&Event::FriendCategoryDeleted(4));
+        assert_eq!(seen(&state), [(7, "Zen".into(), vec![2])]);
+        state.apply(&Event::LoggedIn { steam_id: 30, account: "other".into() });
+        assert!(state.friend_categories.is_empty());
+    }
+
+    #[test]
+    fn a_list_without_friends_is_not_one_that_has_yet_to_come() {
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        state.apply(&login(20));
+        assert!(!state.friends_loaded);
+        state.apply(&Event::Friends(vec![]));
+        assert!(state.friends_loaded);
+        // The connection came back, then somebody else signs in.
+        state.apply(&login(20));
+        assert!(state.friends_loaded);
+        state.apply(&login(30));
+        assert!(!state.friends_loaded);
+    }
+
+    #[test]
     fn private_games_are_known_only_from_steam_and_while_connected() {
         let mut state = State::default();
         state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
@@ -1205,6 +1294,27 @@ mod family_tests {
         }
         state.apply(&reply(20, 5, Ok(())));
         assert_eq!(preferred(&state), Some(30));
+    }
+}
+
+#[cfg(test)]
+mod market_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_reload_keeps_the_listings() {
+        let mut state = State::default();
+        state.apply(&Event::MyListings(Err("busy".into())));
+        assert!(matches!(&state.my_listings, Some(Err(_))));
+        let order = model::BuyOrder { order_id: 7, ..Default::default() };
+        let list = model::MyListings { buy_orders: vec![order], ..Default::default() };
+        state.apply(&Event::MyListings(Ok(list.clone())));
+        assert_eq!(state.my_listings_error, None);
+        state.apply(&Event::MyListings(Err("busy".into())));
+        assert_eq!(state.my_listings_error.as_deref(), Some("busy"));
+        assert!(matches!(&state.my_listings, Some(Ok(l)) if l.buy_orders.len() == 1));
+        state.apply(&Event::MyListings(Ok(list)));
+        assert_eq!(state.my_listings_error, None);
     }
 }
 
@@ -1392,6 +1502,21 @@ mod group_tests {
         s.apply(&Event::GameLaunching { app_id: 570 });
         s.apply(&Event::LaunchCancelled { app_id: 570 });
         assert_eq!(s.launching, None);
+    }
+
+    #[test]
+    fn a_library_that_was_read_stays_after_a_failure() {
+        let mut s = State::default();
+        s.apply(&Event::LoggedIn { steam_id: 1, account: "one".into() });
+        let games = |result: Result<(), &str>| Event::PlayerGames { steam_id: 1, result: result.map(|_| vec![model::PlayerGame::default()]).map_err(Into::into) };
+        let apps = |result: Result<(), &str>| Event::FriendApps { steam_id: 7, result: result.map(|_| vec![620]).map_err(Into::into) };
+        for (answer, known) in [(Err("timeout"), false), (Ok(()), true), (Err("timeout"), true), (Err("private"), false), (Err("timeout"), false)] {
+            s.apply(&games(answer));
+            s.apply(&apps(answer));
+            assert_eq!((s.player_games.get(&1).unwrap().is_ok(), s.friend_apps[&7].is_ok()), (known, known), "{answer:?}");
+        }
+        s.apply(&Event::LoggedIn { steam_id: 2, account: "two".into() });
+        assert!(s.friend_apps.is_empty(), "another account may see other libraries");
     }
 
     #[test]

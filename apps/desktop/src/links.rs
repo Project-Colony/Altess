@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 
 const PORT: u16 = 47_630;
 
@@ -42,10 +42,45 @@ pub fn validate_http_url(raw: &str) -> Option<reqwest::Url> {
     Some(parsed)
 }
 
-/// Open an external `https://` or `http://` URL in the user's browser.
+/// The session that shows Steam's own pages in a window of Aurora, while it is
+/// online and the setting allows it.
+static WEB_WINDOW: Mutex<Option<client::Client>> = Mutex::new(None);
+
+/// From now on [`open_http`] gives Steam's pages to this session, or to the browser.
+pub fn use_web_window(client: Option<&client::Client>) {
+    *WEB_WINDOW.lock().unwrap() = client.cloned();
+}
+
+/// Open an `https://` or `http://` URL: a page of Steam in Aurora's signed-in
+/// window, anything else in the user's browser.
 pub fn open_http(url: &str) -> bool {
+    let Some(mut parsed) = validate_http_url(url) else { return false };
+    if client::web_window::is_steam_page(&parsed)
+        && let Some(client) = &*WEB_WINDOW.lock().unwrap()
+    {
+        let _ = parsed.set_scheme("https");
+        let language = i18n::language();
+        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again."].map(i18n::tr);
+        client.send(client::Command::OpenWebPage(client::web_window::WebPage {
+            url: parsed.into(),
+            language: language.steam_name(),
+            code: language.code(),
+            words: words.join("\t"),
+        }));
+        return true;
+    }
+    open_in_browser(url)
+}
+
+/// Open an external `https://` or `http://` URL in the user's browser.
+pub fn open_in_browser(url: &str) -> bool {
     let Some(parsed) = validate_http_url(url) else { return false };
     open::that_detached(parsed.as_str()).is_ok()
+}
+
+/// The hint of a button that opens a page of Steam's website.
+pub fn where_it_opens() -> &'static str {
+    if WEB_WINDOW.lock().unwrap().is_some() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
 }
 
 /// The web page of a player's profile, from a Steam ID a game gave us.
@@ -111,7 +146,7 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
 }
 
 /// Where a link clicked in Steam text goes: a page in Aurora when it has one
-/// (see [`in_app`]), otherwise the browser.
+/// (see [`in_app`]), otherwise its page on the web.
 pub fn web_action(url: &str) -> Option<extensions::Action> {
     if let Some((page, arg)) = in_app(url) {
         return Some(extensions::Action::Navigate { page, arg });
@@ -160,6 +195,7 @@ pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<
     match (page, arg.split_once(':')) {
         // A collection. Everything else with a colon does something to a game.
         ("library", Some(("col" | "col-name", _))) => Some(arg),
+        ("library", Some(("friend", _))) => None,
         ("library", Some((_, id))) => Some(id),
         ("servers", Some(("connect", _))) => None,
         ("library", _) if matches!(arg, "restore" | "add") => None,
@@ -189,6 +225,8 @@ pub enum Link {
     Store(u32),
     Connect { addr: String, password: Option<String> },
     Page(&'static str),
+    /// The friends list: a window in the Steam interface, a page elsewhere.
+    Friends,
     Show,
     /// A command Aurora doesn't have, or one with a target it can't read.
     Unsupported,
@@ -258,7 +296,7 @@ fn parse_command(command: &str) -> Option<Link> {
         },
         "nav" | "open" => match parts.next().unwrap_or_default() {
             "downloads" => Link::Page("downloads"),
-            "friends" => Link::Page("community"),
+            "friends" => Link::Friends,
             "settings" => Link::Page("settings"),
             "games" | "library" => Link::Page("library"),
             "servers" => Link::Page("servers"),
@@ -266,7 +304,7 @@ fn parse_command(command: &str) -> Option<Link> {
             "" | "main" => Link::Show,
             _ => return None,
         },
-        "friends" => Link::Page("community"),
+        "friends" => Link::Friends,
         "" => Link::Show,
         _ => return None,
     })
@@ -908,6 +946,7 @@ mod tests {
         assert_eq!(parse("steam://install/440"), Some(Link::Install(440)));
         assert_eq!(parse("steam://store/620"), Some(Link::Store(620)));
         assert_eq!(parse("steam://open/downloads"), Some(Link::Page("downloads")));
+        assert_eq!((parse("steam://open/friends"), parse("steam://friends")), (Some(Link::Friends), Some(Link::Friends)));
         assert_eq!(
             parse("steam://connect/198.51.100.1:27015"),
             Some(Link::Connect { addr: "198.51.100.1:27015".into(), password: None })
@@ -973,6 +1012,19 @@ mod tests {
         assert_eq!(in_app("steam://openurl/https://steamcommunity.com/profiles/76561197999984396"), expected);
         assert!(!is_aurora_link("steam://url/SteamIDPage/not-an-id"));
         assert!(!is_aurora_link("steam://openurl/https://example.org/"));
+    }
+
+    #[test]
+    fn the_session_gets_the_pages_of_steam() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        use_web_window(Some(&client::Client::from_sender(tx)));
+        assert!(open_http("http://steamcommunity.com/market/search?q=a b"));
+        assert!(!open_http("steam://run/440"));
+        use_web_window(None);
+        let Some(client::Command::OpenWebPage(page)) = rx.try_recv().ok() else { panic!("no page") };
+        assert_eq!(page.url, "https://steamcommunity.com/market/search?q=a%20b");
+        assert_eq!(page.words.split('\t').count(), 11);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

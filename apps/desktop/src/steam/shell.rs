@@ -40,6 +40,8 @@ pub struct State {
     list: Option<List>,
     /// Where and when the address was copied.
     copied: Option<(Pos2, f64)>,
+    /// Since when the bell has something new.
+    rings: Option<f64>,
 }
 
 struct List {
@@ -51,20 +53,24 @@ struct List {
     held: bool,
 }
 
-/// The three parts of the window, inside its black border.
+/// The parts of the window, inside its black border.
 struct Places {
     header: Rect,
     page: Rect,
+    /// The notice of an update, most of the time without any height.
+    banner: Rect,
     footer: Rect,
 }
 
-/// `web`: with the address bar. `edge` is the width of the border.
-fn places(window: Rect, web: bool, edge: f32) -> Places {
+/// `web`: with the address bar. `edge` is the width of the border, `banner` the
+/// height of the notice of an update.
+fn places(window: Rect, web: bool, edge: f32, banner: f32) -> Places {
     let inside = Rect::from_min_max(window.min + vec2(edge, 0.0), window.max - Vec2::splat(edge));
     // The first line of a page that is not a web page belongs to the page.
     let (_, below) = inside.split_top_bottom_at_y(window.top() + if web { 92.0 } else { 78.0 });
-    let (page, footer) = below.split_top_bottom_at_y(inside.bottom() - 50.0);
-    Places { header: inside.with_max_y(page.top()), page, footer }
+    let (above, footer) = below.split_top_bottom_at_y(inside.bottom() - 50.0);
+    let (page, banner) = above.split_top_bottom_at_y(above.bottom() - banner);
+    Places { header: inside.with_max_y(page.top()), page, banner, footer }
 }
 
 /// The whole main window, in place of `shell::show_with_theme`.
@@ -91,18 +97,23 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     let maximized = crate::chrome::fills_screen(ui.ctx());
     let focused = ui.input(|i| i.viewport().focused != Some(false));
     let framed = !maximized && !crate::chrome::system_frame(ui.ctx());
-    let at = places(ui.max_rect(), address.is_some(), if framed { 1.0 } else { 0.0 });
+    let edge = if framed { 1.0 } else { 0.0 };
+    let update = crate::updater::steam_banner(ui, ui.max_rect().width() - 2.0 * edge, false);
+    let at = places(ui.max_rect(), address.is_some(), edge, update.as_ref().map_or(0.0, |u| u.shown));
     ui.painter().rect_filled(ui.max_rect(), SQUARE, Color32::BLACK);
     bars(ui.painter(), &at, t.chrome, maximized, focused, address.is_some());
 
     crate::chrome::drag_area(ui, at.header.with_max_y(66.0), true);
-    let start = titles(app, ui, &at, actions);
+    let start = titles(app, ui, at.header, actions);
     account_area(app, ui, &t, &at, start, actions);
     tabs(app, ui, &at, actions);
     if let Some(url) = &address {
         address_bar(&mut app.steam.shell, ui, &at, url);
     }
     footer(app, ui, &at, actions);
+    if let Some(update) = &update {
+        crate::updater::show_steam_banner(app, ui, at.banner, update);
+    }
     if framed {
         grip(ui.painter(), ui.max_rect().right_bottom());
     }
@@ -160,26 +171,34 @@ fn step(back: &mut Vec<(String, Option<String>)>, forward: &mut Vec<(String, Opt
 
 /// The fill of the two bars and the light on their edges.
 fn bars(p: &Painter, at: &Places, fill: Color32, maximized: bool, focused: bool, web: bool) {
-    let light = |alpha: f32| w::mix(fill, s::MENU, alpha);
-    let line = |rect: Rect, alpha: f32| {
-        p.rect_filled(rect, SQUARE, light(alpha));
-    };
     let (head, foot) = (at.header, at.footer);
-    p.rect_filled(head, SQUARE, fill);
+    header(p, head, fill, maximized, focused);
     p.rect_filled(foot, SQUARE, fill);
     if web {
-        line(head.with_min_y(head.bottom() - 1.0), 0.25);
+        edge(p, head.with_min_y(head.bottom() - 1.0).shrink2(vec2(if maximized { 0.0 } else { 1.0 }, 0.0)), fill, 0.25);
     }
     if !maximized {
-        for (bar, left, right) in [(head, 0.75, 0.25), (foot, 0.65, 0.45)] {
-            line(bar.with_max_x(bar.left() + 1.0), left);
-            line(bar.with_min_x(bar.right() - 1.0), right);
-        }
-        line(foot.with_min_y(foot.bottom() - 1.0), 0.45);
+        edge(p, foot.with_max_x(foot.left() + 1.0), fill, 0.65);
+        edge(p, foot.with_min_x(foot.right() - 1.0), fill, 0.45);
+        edge(p, foot.with_min_y(foot.bottom() - 1.0), fill, 0.45);
     }
-    line(foot.with_max_y(foot.top() + 1.0), 0.65);
+    edge(p, foot.with_max_y(foot.top() + 1.0), fill, 0.65);
+}
+
+/// A line of light at the edge of a bar.
+fn edge(p: &Painter, rect: Rect, fill: Color32, alpha: f32) {
+    p.rect_filled(rect, SQUARE, w::mix(fill, s::MENU, alpha));
+}
+
+/// The fill and the light of the bar at the top of the window.
+pub(super) fn header(p: &Painter, head: Rect, fill: Color32, maximized: bool, focused: bool) {
+    p.rect_filled(head, SQUARE, fill);
+    if !maximized {
+        edge(p, head.with_max_x(head.left() + 1.0), fill, 0.75);
+        edge(p, head.with_min_x(head.right() - 1.0), fill, 0.25);
+    }
     // The top of the window glows in the middle while it has the focus.
-    let rest = light(if maximized { 0.25 } else { 0.65 });
+    let rest = w::mix(fill, s::MENU, if maximized { 0.25 } else { 0.65 });
     let top = head.with_max_y(head.top() + 1.0);
     p.rect_filled(top, SQUARE, rest);
     if focused {
@@ -191,23 +210,23 @@ fn bars(p: &Painter, at: &Places, fill: Color32, maximized: bool, focused: bool,
 }
 
 /// Something to click on at `rect`, with its name for screen readers.
-fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
+pub(crate) fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(("steam", id)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     resp
 }
 
 /// 0 at rest, 1 under the pointer.
-fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
+pub(super) fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
     ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), seconds)
 }
 
-fn hand(resp: Response) -> Response {
+pub(crate) fn hand(resp: Response) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A line of text of at most `width`, as wide as whole points allow.
-fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std::sync::Arc<egui::Galley>, f32) {
+pub(super) fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std::sync::Arc<egui::Galley>, f32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     let galley = ui.painter().layout_job(job);
@@ -217,9 +236,9 @@ fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std::sync::Arc<
 
 // ---------- title row ----------
 
-/// The five menus. Returns where they end.
-fn titles(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) -> f32 {
-    let row = Rect::from_min_max(at.header.min + vec2(9.0, 2.0), pos2(at.header.right() - 99.0, at.header.top() + 34.0));
+/// The five menus in the bar `head`. Returns where they end.
+pub(super) fn titles(app: &mut SteamApp, ui: &mut Ui, head: Rect, actions: &mut Vec<Action>) -> f32 {
+    let row = Rect::from_min_max(head.min + vec2(9.0, 2.0), pos2(head.right() - 99.0, head.top() + 34.0));
     let mut ui = ui.new_child(UiBuilder::new().id_salt("steam-titles").max_rect(row).layout(egui::Layout::left_to_right(Align::Min)));
     let ui = &mut ui;
     ui.set_clip_rect(row.intersect(ui.clip_rect()));
@@ -235,7 +254,7 @@ fn titles(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action
 
 /// Aurora's own mark, where Steam has its logo. The mark fills 7/9 of the
 /// height of its picture; drawn 8/7 as large it is 16 points high, as Steam's.
-fn mark(ui: &Ui, rect: Rect, color: Color32) {
+pub(super) fn mark(ui: &Ui, rect: Rect, color: Color32) {
     let rect = Rect::from_center_size(rect.center(), rect.size() * (8.0 / 7.0));
     egui::Image::from_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG).tint(color).paint_at(ui, rect);
 }
@@ -246,14 +265,30 @@ struct Tint {
     glyph: [Color32; 2],
 }
 
-/// A button of the account area with a glyph of `size`.
-fn chip(ui: &Ui, name: &str, rect: Rect, glyph: glyphs::Glyph, size: f32, tint: Tint) -> Response {
+/// A button of the account area with a glyph of `size`, turned by `angle` degrees around its top.
+fn chip(ui: &Ui, name: &str, rect: Rect, glyph: glyphs::Glyph, size: f32, tint: Tint, angle: f32) -> Response {
     let resp = spot(ui, name, rect, name);
     let k = over(ui, &resp, 0.15);
     ui.painter().rect_filled(rect, ROUND, w::mix(tint.fill[0], tint.fill[1], k));
-    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, w::mix(tint.glyph[0], tint.glyph[1], k));
+    glyphs::paint_turned(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, w::mix(tint.glyph[0], tint.glyph[1], k), angle);
     s::focus(ui, &resp, rect, ROUND);
     s::tip_under(hand(resp), name)
+}
+
+/// Seconds from one ringing of the bell to the next, and how long it goes on.
+const RING: f64 = 5.0;
+const RINGS: f64 = 12.0 * RING;
+
+/// How far the bell is turned, in degrees, `time` seconds after it began: it
+/// swings for a third of every 5 seconds.
+fn swing(time: f64) -> f32 {
+    // Every 3 % of the time, as Steam has them.
+    const TURNS: [f32; 12] = [0.0, 16.0, -16.0, 15.0, -15.0, 14.0, -14.0, 8.0, -8.0, 3.0, -3.0, 0.0];
+    let at = (time.rem_euclid(RING) / RING / 0.03) as f32;
+    match TURNS.get(at as usize..at as usize + 2) {
+        Some([from, to]) => egui::lerp(*from..=*to, at.fract()),
+        _ => 0.0,
+    }
 }
 
 /// Window buttons, Big Picture, account, bell and news, from the right edge to
@@ -270,7 +305,7 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
 
     let rect = ending(right - 4.0, 32.0);
     let tint = Tint { fill: [t.chrome, s::MENU], glyph: [IDLE, Color32::WHITE] };
-    if chip(ui, t!("Enter Big Picture Mode"), rect, glyphs::SCREEN, 16.0, tint).clicked() {
+    if chip(ui, t!("Enter Big Picture Mode"), rect, glyphs::SCREEN, 16.0, tint, 0.0).clicked() {
         actions.push(Action::EnterBigPicture);
     }
 
@@ -294,13 +329,24 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
         Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, SOFT] }
     };
     let rect = ending(rect.left() - 8.0, 48.0);
-    let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint);
+    // It rings for a minute after something new came, and under the pointer.
+    let now = ui.input(|i| i.time);
+    let rings = &mut app.steam.shell.rings;
+    *rings = new.then(|| rings.unwrap_or(now));
+    let ringing = rings.map(|since| now - since).filter(|time| *time < RINGS || ui.rect_contains_pointer(rect));
+    let angle = ringing.map_or(0.0, swing);
+    if let Some(time) = ringing {
+        let rest = RING - time.rem_euclid(RING);
+        let wait = if rest > 0.67 * RING { 0.016 } else { rest };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+    let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint, angle);
     crate::shell::notifications_popup(app, &bell.with_new_rect(raised(rect)), t, data, actions);
 
     // Steam turns this one blue when there is news. Aurora does not ask for that.
     let tint = Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, Color32::WHITE] };
     let rect = ending(rect.left() - 8.0, 48.0);
-    if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint).clicked() {
+    if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint, 0.0).clicked() {
         crate::links::open_http("https://store.steampowered.com/news/collection/steam/");
     }
 }
@@ -340,30 +386,37 @@ fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color
     crate::shell::account_menu_popup(app, &resp.with_new_rect(raised(rect)), t, me, actions);
 }
 
+/// One of the window buttons, the `place`th from `corner`, the top right corner of the last one.
+/// `id` stays when the name of the button changes, or the button would lose the keyboard.
+fn window_button(ui: &Ui, corner: Pos2, place: f32, id: &str, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32) -> bool {
+    let rect = Rect::from_min_size(corner - vec2(32.0 * place, 0.0), Vec2::splat(32.0));
+    let resp = spot(ui, id, rect, i18n::tr(name));
+    let k = over(ui, &resp, 0.15);
+    if k > 0.0 {
+        ui.painter().rect_filled(rect, SQUARE, fill.gamma_multiply(k));
+    }
+    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyph, w::mix(rest, Color32::WHITE, k));
+    s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
+    resp.clicked()
+}
+
+/// The cross of a window of the Steam interface. True when it was clicked.
+pub fn close_button(ui: &Ui, corner: Pos2) -> bool {
+    window_button(ui, corner, 1.0, "close", "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27))
+}
+
 /// Minimise, maximise and close, 32 points each, with `corner` as the top
 /// right corner of the last one. For every window of the Steam interface.
 pub fn window_buttons(ui: &Ui, corner: Pos2) {
     let ctx = ui.ctx().clone();
-    // `id` stays when the name of the button changes, or the button would lose the keyboard.
-    let button = |place: f32, id: &str, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32| {
-        let rect = Rect::from_min_size(corner - vec2(32.0 * place, 0.0), Vec2::splat(32.0));
-        let resp = spot(ui, id, rect, i18n::tr(name));
-        let k = over(ui, &resp, 0.15);
-        if k > 0.0 {
-            ui.painter().rect_filled(rect, SQUARE, fill.gamma_multiply(k));
-        }
-        glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyph, w::mix(rest, Color32::WHITE, k));
-        s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
-        resp.clicked()
-    };
-    if button(1.0, "close", "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27)) {
+    if close_button(ui, corner) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let (name, glyph) = if crate::chrome::fills_screen(&ctx) { ("Restore", glyphs::RESTORE) } else { ("Maximize", glyphs::MAXIMISE) };
-    if button(2.0, "maximise", name, glyph, hex(0xacb2b8), s::MENU) {
+    if window_button(ui, corner, 2.0, "maximise", name, glyph, hex(0xacb2b8), s::MENU) {
         crate::chrome::toggle_maximized(&ctx);
     }
-    if button(3.0, "minimise", "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
+    if window_button(ui, corner, 3.0, "minimise", "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
         crate::chrome::minimize(&ctx);
     }
 }
@@ -650,7 +703,7 @@ fn footer(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action
     s::menu_under(&add, 4, |ui| menus::add_game(app, ui, actions));
     let chat = button(ui, t!("Friends & Chat|steam"), y, Item { id: "friends", glyph: glyphs::FRIENDS, glyph_first: false, gap: 8.0, sides: [10.0, 5.0] }, |w| bar.right() - w, bar.width() / 3.0);
     if chat.clicked() {
-        app.friends_window.open = !app.friends_window.open;
+        super::friends::open(app);
     }
 
     let middle = (add.rect.right() + chat.rect.left()) / 2.0;
@@ -737,7 +790,7 @@ mod tests {
     const ME: SteamId = 76561197960265729;
 
     fn at_1268(web: bool) -> Places {
-        places(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), web, 1.0)
+        places(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), web, 1.0, 0.0)
     }
 
     fn context() -> egui::Context {
@@ -857,8 +910,10 @@ mod tests {
         assert_eq!(library.footer, Rect::from_min_max(pos2(1.0, 1333.0), pos2(1267.0, 1383.0)));
         assert_eq!(at_1268(true).page.top(), 92.0);
         // Without a border, as a maximized window.
-        let whole = places(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)), false, 0.0);
+        let whole = places(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)), false, 0.0, 68.0);
         assert_eq!((whole.page.left(), whole.page.right(), whole.footer.bottom()), (0.0, 1920.0, 1080.0));
+        // The notice of an update takes its room from the page.
+        assert_eq!((whole.page.bottom(), whole.banner), (962.0, Rect::from_min_max(pos2(0.0, 962.0), pos2(1920.0, 1030.0))));
 
         let fill = hex(0x171d25);
         let out = frame(&context(), vec![], |ui| bars(ui.painter(), &at_1268(true), fill, false, false, true));
@@ -868,6 +923,12 @@ mod tests {
             out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.height() == 1.0 && r.rect.top() == y && near(r.fill, color)))
         };
         assert!(line(91.0) && line(1333.0), "under the address bar and over the bottom bar");
+    }
+
+    #[test]
+    fn the_bell_swings_for_a_third_of_every_five_seconds() {
+        assert_eq!([0.0, 0.15, 0.3, 5.15].map(|time| swing(time).round()), [0.0, 16.0, -16.0, 16.0]);
+        assert!([1.65, 2.0, 4.9, 6.7].iter().all(|time| swing(*time) == 0.0));
     }
 
     #[test]

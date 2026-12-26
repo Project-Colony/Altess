@@ -726,20 +726,22 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
     cmd.spawn().map_err(|e| format!("could not start {}: {e}", app.name))
 }
 
-/// Start a non-Steam game the player added (program path, launch options).
-/// A path pasted with quotes ("Copy as path") works too.
+/// Start a non-Steam game the player added (program path, launch options, the
+/// folder to start in). A path pasted with quotes ("Copy as path") works too.
+/// Without a folder, or when it is gone, that of the program is taken.
 ///
 /// Linux: Windows programs run with Proton (`proton`, the player's choice for
 /// this game, else the global choice, else Steam's default), in a prefix of their own like Steam's shortcuts; anything else
 /// runs directly (made executable first if it isn't). Windows: shortcuts,
 /// batch files and programs that need admin rights start through the shell,
 /// which gives no process to wait for (`None`).
-pub fn spawn_non_steam(exe: &str, args: &str, steam_app_id: Option<u32>, proton: Option<&str>) -> Result<Option<Child>, String> {
+pub fn spawn_non_steam(exe: &str, args: &str, start_dir: &str, steam_app_id: Option<u32>, proton: Option<&str>) -> Result<Option<Child>, String> {
     let exe = PathBuf::from(exe.trim().trim_matches('"'));
     if !exe.exists() {
         return Err(format!("{} doesn't exist", exe.display()));
     }
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let own = PathBuf::from(start_dir.trim().trim_matches('"'));
+    let dir = if own.is_dir() { own } else { exe.parent().map(Path::to_path_buf).unwrap_or_default() };
     let opts = UserOptions::parse(args);
     #[cfg(not(windows))]
     {
@@ -4419,15 +4421,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let game = dir.join("game.sh");
         let out = dir.join("out");
-        std::fs::write(&game, format!("#!/bin/sh\necho \"$AURORA_T $WRAPPED $*\" > '{}'\n", out.display())).unwrap();
+        std::fs::write(&game, format!("#!/bin/sh\necho \"$AURORA_T $WRAPPED $PWD $*\" > '{}'\n", out.display())).unwrap();
         let wrapper = dir.join("wrap.sh");
         std::fs::write(&wrapper, "#!/bin/sh\nWRAPPED=yes exec \"$@\"\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         let opts = format!("AURORA_T=on '{}' %command% -a \"b c\"", wrapper.display());
-        let mut child = spawn_non_steam(&game.to_string_lossy(), &opts, None, None).unwrap().unwrap();
-        assert!(child.wait().unwrap().success());
-        assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "on yes -a b c");
+        let dir = dir.canonicalize().unwrap();
+        for (start, there) in [("", dir.clone()), ("/", "/".into()), ("/no/such/folder", dir.clone())] {
+            let mut child = spawn_non_steam(&game.to_string_lossy(), &opts, start, None, None).unwrap().unwrap();
+            assert!(child.wait().unwrap().success());
+            assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), format!("on yes {} -a b c", there.display()));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

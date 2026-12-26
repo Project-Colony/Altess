@@ -25,6 +25,7 @@ glyph!(ADD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V
 glyph!(DOWNLOAD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM7 2.4v3.4H4.4L8 9.2l3.6-3.4H9V2.4zM2.2 9.6v4h11.6v-4H12v2.2H4V9.6z"/>"##);
 glyph!(FRIENDS, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM3.7 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM8.9 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM3 12V9.9C3 8.7 3.8 8 5 8h.8c1.2 0 1.8.7 1.8 1.9V12zM8.4 12V9.9C8.4 8.7 9 8 10.2 8h.8c1.2 0 2 .7 2 1.9V12z"/>"##);
 glyph!(LOCK, r##"<path d="M3.6 7.2h8.8c1 0 1.6.6 1.6 1.6v1.6c0 2.8-1.6 4.4-4.4 4.4H6.4C3.6 14.8 2 13.2 2 10.4V8.8c0-1 .6-1.6 1.6-1.6zM7.1 9.9v2.6h1.8V9.9z"/><path d="M5 7.6V5.4C5 3.7 6.2 2.6 8 2.6s3 1.1 3 2.8v2.2" fill="none" stroke="#fff" stroke-width="1.8"/>"##);
+glyph!(DYNAMIC, r##"<path fill-opacity=".2" d="M1.75 1.75h12.5v12.5H1.75zM5.9 0 2.9 9.7h2.7L3.2 16.4 13.6 5h-2.8L12.8 0z"/><path d="M6.8.8h4.5L9.3 6.2h2.5L5 15.2l1.7-6.3H4.4z"/>"##);
 glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
@@ -62,6 +63,17 @@ glyph!(SPHERE, r##"<path fill-rule="evenodd" d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 
 glyph!(RETRY, r##"<path d="M12.9 5.2A5.9 5.9 0 1 0 13.9 9" fill="none" stroke="#fff" stroke-width="2"/><path d="M14.6 1.2v5.4H9.2z"/>"##);
 glyph!(PAPER, r##"<path d="M2.6 1h7.6l3.2 3.2V15H2.6zM4.6 5v1.4h6.8V5zM4.6 7.8v1.4h6.8V7.8zM4.6 10.6V12h4.6v-1.4z"/>"##);
 glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
+glyph!(RELOAD, r##"<path d="M13.2 8.9A5.3 5.3 0 1 1 11.6 4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><path d="M9.2 5.5h5.3V.2z"/>"##);
+glyph!(PHONE, r##"<path d="M4.6.6h6.8c.8 0 1.4.6 1.4 1.4v12c0 .8-.6 1.4-1.4 1.4H4.6c-.8 0-1.4-.6-1.4-1.4V2c0-.8.6-1.4 1.4-1.4zM4.7 2.6v9.2h6.6V2.6zM8 12.7a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/><path d="m6 7.2 1.5 1.5L10.2 5.6" fill="none" stroke="#fff" stroke-width="1"/>"##);
+glyph!(MAIL, r##"<path d="M.6 3.4 8 8.9l7.4-5.5v9.2H.6z"/><path d="M1.2 2.6h13.6L8 7.6z"/>"##);
+
+// The kinds of notifications.
+glyph!(COMMENT, r##"<path d="M1.4 1.6h9.2v6.6H5.8L3.4 10.6V8.2h-2z"/><path d="M11.8 4.6h2.8v6.6h-1.4v2.6l-2.8-2.6H5.6l1.8-1.8h4.4z"/>"##);
+glyph!(MESSAGE, r##"<path d="M1 2h14v9.4H7.4L3.8 14.8v-3.4H1z"/>"##);
+glyph!(TAG, r##"<path d="M1 1h6.6l7.6 7.6-6.6 6.6L1 7.6zM4.2 2.8a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z"/>"##);
+glyph!(LAYERS, r##"<path d="M8 .8 15.4 4.6 8 8.4.6 4.6z"/><path d="M2.6 6.7 8 9.5l5.4-2.8 2 1.1L8 11.6.6 7.8z"/><path d="M2.6 9.9 8 12.7l5.4-2.8 2 1.1L8 14.8.6 11z"/>"##);
+glyph!(GIFT, r##"<path d="M.8 5h6.4v3H.8zM8.8 5h6.4v3H8.8zM1.8 9h5.4v6H1.8zM8.8 9h5.4v6H8.8z"/><path d="M7.8 4.6C5 4.6 3 4 3 2.6 3 1.4 4 .9 5 1.2c1.300.4 2.300 1.8 2.800 3.4zM8.200 4.600c2.800 0 4.800-.6 4.800-2 0-1.200-1-1.700-2-1.400-1.300.4-2.300 1.800-2.800 3.400z"/>"##);
+glyph!(SWAP, r##"<path d="M10 1.400 15 5l-5 3.600V6.200H1.400V3.800H10zM6 7.400v2.400h8.600v2.400H6v2.400L1 11z"/>"##);
 
 // On the pages of the web.
 glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
@@ -100,9 +112,35 @@ glyph!(CARD, r##"<path d="M.6 3.4h14.8v2.3H.6zM.6 7.1h14.8v6H.6zM1.7 9.3v.9h4.5v
 glyph!(PRIVACY, r##"<mask id="m"><path d="M0 0h16v16H0z"/><path d="M3.4 13.7 12.8 2.3" stroke="#000" stroke-width="3.2"/></mask><path mask="url(#m)" d="M0 8c2.2-3.3 4.9-5 8-5s5.8 1.7 8 5c-2.2 3.3-4.9 5-8 5s-5.8-1.7-8-5zM4.9 8a3.1 3.1 0 1 0 6.2 0 3.1 3.1 0 1 0-6.2 0z"/><path d="M3 14 13 2" stroke="#fff" stroke-width="1.3"/>"##);
 glyph!(DOTS, r##"<path d="M2 6.7h2.8v2.8H2zM6.6 6.7h2.8v2.8H6.6zM11.2 6.7H14v2.8h-2.8z"/>"##);
 
+// The friends list and the chats. The two people stand 20 points high.
+glyph!(FRIEND, r##"<circle cx="5.6" cy="3.6" r="3.2"/><path d="M3.4 7.6h4.4c1.6 0 2.7 1.1 2.7 2.7v4.4c0 .8-.4 1.2-1.2 1.2H1.9c-.8 0-1.2-.4-1.2-1.2v-4.4c0-1.6 1.1-2.7 2.7-2.7z"/>"##);
+glyph!(FRIEND_ASKS, r##"<circle cx="9.2" cy="3.6" r="3.2"/><path d="M7 7.6h4.4c1.6 0 2.7 1.1 2.7 2.7v4.4c0 .8-.4 1.2-1.2 1.2H5.6c-.8 0-1.2-.4-1.2-1.2v-4.4c0-1.6 1-2.7 2.6-2.7z"/><path d="M6.2 9.4 3.1 5.2" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>"##);
+glyph!(PLUS_ROUND, r##"<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zM7.3 3.2v4.1H3.2v1.4h4.1v4.1h1.4V8.7h4.1V7.3H8.7V3.2z"/>"##);
+glyph!(NEW_CHAT, r##"<path d="M8 0a8 8 0 0 1 6.9 12L16 15.8l-4.6-.6A8 8 0 1 1 8 0zM7.1 4v3.1H4v1.8h3.1V12h1.8V8.9H12V7.1H8.9V4z"/>"##);
+glyph!(LOOK, r##"<path d="M6.3.9a5.3 5.3 0 1 0 0 10.6A5.3 5.3 0 1 0 6.3.9zM10.2 10.1l4.7 4.8" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>"##);
+glyph!(SNOOZE, r##"<path d="M1 9h4.4L1.2 14h4.6M6 5.4h3.8L6.2 9.8H10M10.6 2h3.8l-3.6 4.2h3.8" fill="none" stroke="#fff" stroke-width="1.1"/>"##);
+glyph!(LETTERS_DOWN, r##"<path d="M1 7.4 3.6 1l2.6 6.4M1.9 5.4h3.4M1.4 9.2h4.4l-4.4 5.4h4.6M11.6 1.4V14M8.8 11.2l2.8 3 2.8-3" fill="none" stroke="#fff" stroke-width="1.3"/>"##);
+glyph!(CLOCK_DOWN, r##"<path d="M4.6 4.2a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 1 0 0-7.2zM4.6 5.8V8l1.6 1M12 1.4V14M9.2 11.2l2.8 3 2.8-3" fill="none" stroke="#fff" stroke-width="1.3"/>"##);
+glyph!(SEND, r##"<path d="M1 1.6 15.4 8 1 14.4l1.9-5.5L9.6 8 2.9 7.1z"/>"##);
+glyph!(CLIP, r##"<path d="M12.8 7.6 7.4 13a3.2 3.2 0 0 1-4.6-4.6L8.7 2.6a2.2 2.2 0 0 1 3.1 3.1l-5.7 5.7a1.1 1.1 0 0 1-1.6-1.6l5-5" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>"##);
+glyph!(CROWN, r##"<path d="M1 4l3.6 3L8 2l3.4 5L15 4l-1.4 8.6H2.4z"/>"##);
+glyph!(ADD_PERSON, r##"<path d="M6 1.4a2.9 2.9 0 1 1 0 5.8 2.9 2.9 0 0 1 0-5.8zM.8 14.6c0-3.8 1.8-6.2 5.2-6.2s5.2 2.4 5.2 6.2zM12 3h1.6v2h2v1.6h-2v2H12v-2h-2V5h2z"/>"##);
+glyph!(BELL_OFF, r##"<path d="M8 1.6c-3 0-4.4 2.1-4.4 4.8v3L1.7 11.6v.9h12.6v-.9l-1.9-2.2v-3C12.4 3.7 11 1.6 8 1.6z"/><path d="M5.9 13.4h4.2c0 1-.9 1.5-2.1 1.5s-2.1-.5-2.1-1.5z"/><path d="M1.4 14.8 14.6 1.6" stroke="#fff" stroke-width="1.8"/>"##);
+glyph!(CHANNEL, r##"<path d="M2 3.4h12v1.8H2zM2 7.1h12v1.8H2zM2 10.8h8v1.8H2z"/>"##);
+glyph!(SPEAKER, r##"<path d="M1 5.6h2.8L8 2v12l-4.2-3.6H1z"/><path d="M10.4 5.2c1.6 1.4 1.6 4.2 0 5.6M12.4 3.2c2.9 2.5 2.9 7.1 0 9.6" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
     egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color).paint_at(ui, rect);
+}
+
+/// [`paint`], turned by `angle` degrees around the middle of the upper edge.
+pub fn paint_turned(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32, angle: f32) {
+    if angle == 0.0 {
+        return paint(ui, rect, glyph, color);
+    }
+    let image = egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color);
+    image.rotate(angle.to_radians(), egui::vec2(0.5, 0.0)).paint_at(ui, rect);
 }
 
 #[cfg(test)]
@@ -114,10 +152,12 @@ mod tests {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         for (uri, svg) in [
-            BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
+            DYNAMIC, BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
+            RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
+            FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

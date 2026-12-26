@@ -651,6 +651,14 @@ impl Persona {
     }
 }
 
+/// A category of friends ("Raid team"), kept by Steam.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendCategory {
+    pub id: i32,
+    pub name: String,
+    pub members: Vec<SteamId>,
+}
+
 /// Safe `host` / `host:port` / `[ipv6]:port` token for `+connect`.
 pub fn is_safe_host_port(s: &str) -> bool {
     !s.is_empty()
@@ -1483,17 +1491,6 @@ pub struct Badges {
     pub items: Vec<Badge>,
 }
 
-/// A library collection from the official Steam client (synced by Steam).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SteamCollection {
-    /// "favorite", "hidden", or Steam's id for one you made ("uc-…").
-    pub id: String,
-    pub name: String,
-    pub games: Vec<AppId>,
-    /// Built from filters in Steam (its games aren't listed).
-    pub dynamic: bool,
-}
-
 /// A Steam download region with the download speed (and connection time)
 /// measured from this PC.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1755,6 +1752,22 @@ pub struct FamilyInvite {
     pub inviter: SteamId,
     pub role: FamilyRole,
     pub awaiting_2fa: bool,
+    /// Goes back to Steam with the code from its email.
+    pub invite_id: u64,
+}
+
+/// How far you are in a family once you have accepted its invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FamilyOutcome {
+    Done,
+    /// Waiting for approval in the Steam Mobile app.
+    ConfirmOnPhone,
+    /// Waiting for the code that Steam has sent by email.
+    ConfirmByEmail,
+    /// Accepted before: a confirmation request is waiting.
+    AlreadyAccepted,
+    /// Steam asked for a confirmation this app doesn't know.
+    ConfirmOther,
 }
 
 /// Outcome of a Steam Family management action.
@@ -1765,7 +1778,7 @@ pub enum FamilyActionDone {
     Invited { needs_2fa: bool },
     InviteCancelled,
     InviteResent,
-    Joined { needs_2fa: bool },
+    Joined(FamilyOutcome),
     Removed,
     Left,
     Deleted,

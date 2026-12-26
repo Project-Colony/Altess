@@ -87,6 +87,8 @@ pub struct AppFlags {
     pub close_to_tray: bool,
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
+    /// Steam's web pages open in Aurora's own window.
+    pub web_window: bool,
     pub ask_account: bool,
     /// Big Picture opens by itself after the sign-in.
     pub bigpicture_start: bool,
@@ -173,6 +175,7 @@ impl Extension for Settings {
                 self.section = Section::Account;
                 self.acct.open(AccountView::Home);
             }
+            Some("friends") => self.section = Section::Friends,
             Some("cloud") => self.section = Section::Cloud,
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,
@@ -196,6 +199,7 @@ impl Extension for Settings {
 
     fn on_event(&mut self, event: &client::Event, _ctx: &mut Ctx) {
         self.controller.on_event(event);
+        self.acct.on_event(event);
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
@@ -1130,6 +1134,8 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
+        #[cfg(target_os = "linux")]
+        row(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
         #[cfg(target_os = "linux")]
         if crate::desktop_entry::supported() {
             use crate::desktop_entry::{autostart, set_autostart};

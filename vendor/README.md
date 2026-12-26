@@ -32,10 +32,19 @@ the in-game overlay responsive on Wayland.
   release any pointer buttons egui still considers pressed when
   `WindowEvent::Focused(false)` arrives.
 
+- `native/glow_integration.rs`: `WindowEvent::Focused` also updates the
+  `ViewportInfo::focused` of that viewport. Upstream updates it when the window
+  is drawn, which does not happen while it is covered on Wayland.
 - `native/glow_integration.rs` `run_viewport`, `native/epi_integration.rs`
   `skip_first_show`: a root window that asks for `Visible(false)` in its first
   pass (`aurora --tray`) is neither painted nor shown. Upstream reveals the
   window after the first frame whatever the app asked for.
+
+- `native/glow_integration.rs` `run_viewport`: when egui threw a pass away and
+  another window was painted in the next one, the whole font atlas goes up
+  again. Upstream applies the glyphs of the discarded pass last, over newer
+  ones that the other window has uploaded: a window that opened together with
+  the main one (`--arg=props:620`) lost most of its letters.
 
 ## epaint
 
