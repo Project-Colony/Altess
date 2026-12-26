@@ -1408,7 +1408,7 @@ pub(super) fn reset_all_custom_art(app: AppId) {
     }
 }
 
-fn reset_custom_art(app: AppId, kind: &str) {
+pub(super) fn reset_custom_art(app: AppId, kind: &str) {
     if !matches!(kind, "capsule" | "hero" | "logo") {
         return;
     }
@@ -1429,7 +1429,7 @@ fn reset_custom_art(app: AppId, kind: &str) {
 /// directory: allowlists image extension & magic bytes, refuses symlinks and
 /// files larger than 16 MiB, stages via exclusive unique temp files, serializes
 /// against concurrent Change/Reset, and preserves old art until rename succeeds.
-fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(), String> {
+pub(super) fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);

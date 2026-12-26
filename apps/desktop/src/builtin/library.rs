@@ -210,6 +210,8 @@ pub(crate) use news::Reader;
 
 #[derive(Clone, Copy)]
 enum MenuAct {
+    /// What the main button of the game does now (the Steam interface).
+    Main,
     Play,
     Stop,
     Install,
@@ -233,6 +235,8 @@ enum MenuAct {
     Properties,
     ToggleCollection(usize),
     NewCollection,
+    /// A picture of the player's own: "capsule", "hero" or "logo".
+    Art(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -563,6 +567,7 @@ impl Extension for Library {
                 self.launch_or_notice(ctx, *app_id, g.install_dir, args);
             }
             client::Event::SteamCollections(Ok(list)) => self.merge_steam_collections(list),
+            client::Event::Hub(client::hub::Response::StatusPosted { result }) => self.steam_status_posted(ctx, result),
             client::Event::SteamCollectionsSaved { save, delete, result } => {
                 self.collections_saving = false;
                 match result {
@@ -1245,6 +1250,7 @@ impl Library {
         }
         let local = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
         match act {
+            MenuAct::Main => self.steam_press(ctx, id),
             MenuAct::Play => {
                 if let Some(g) = local {
                     let args = self.launch_args_for(id);
@@ -1316,6 +1322,7 @@ impl Library {
                 }
             }
             MenuAct::NewCollection => self.naming = Some((None, String::new(), Some(id))),
+            MenuAct::Art(kind) => self.steam_own_art(ctx, id, kind),
         }
     }
 
@@ -2660,8 +2667,12 @@ impl Library {
     fn apply_custom_menu(&mut self, ctx: &mut Ctx, i: usize, act: MenuAct) {
         let g = &self.custom[i];
         match act {
-            MenuAct::Play => {
+            MenuAct::Play | MenuAct::Main => {
                 self.launch_custom(ctx, i);
+            }
+            MenuAct::Art(kind) => {
+                let id = g.id;
+                self.steam_own_art(ctx, id, kind);
             }
             MenuAct::Browse => {
                 if let Some(dir) = std::path::Path::new(g.exe.trim().trim_matches('"')).parent() {
@@ -6019,7 +6030,7 @@ mod themed_library_tests {
     }
 
     /// Runs `f` with a context like that of a page, for games that are installed.
-    fn with_ctx<R>(theme: &Theme, installed: &[AppId], f: impl FnOnce(&mut Ctx) -> R) -> R {
+    pub(super) fn with_ctx<R>(theme: &Theme, installed: &[AppId], f: impl FnOnce(&mut Ctx) -> R) -> R {
         let game = |id: &AppId| InstalledGame {
             app_id: *id, name: format!("Game {id}"), install_dir: PathBuf::new(), library: PathBuf::new(), size_on_disk: 1, last_updated: None,
             last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,

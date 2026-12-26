@@ -1,24 +1,1443 @@
-//! The page of a game.
+//! The page of a game: picture, play bar, details, links. What is under them
+//! is in `library_game_feed.rs` (left) and `library_game_side.rs` (right).
+//! Places and colors were read off pictures of the Steam client at scale 1.
 
 use super::*;
+use crate::steam::glyphs::{self, Glyph};
+use egui::epaint::Vertex;
+use egui::{AsIdSalt, Mesh, Painter, Pos2, Response, Role, TextureHandle, UiBuilder, Vec2, WidgetInfo};
+use ui::steam_style::{self as s, hex};
+
+#[path = "library_game_feed.rs"]
+mod feed;
+#[path = "library_game_side.rs"]
+mod side;
+
+/// The right end of the page belongs to the scroll bar.
+const GUTTER: f32 = 12.0;
+/// The page area is called narrow up to this width, its scroll bar included,
+/// and very narrow up to the second one.
+const NARROW: f32 = 884.0;
+const VERY_NARROW: f32 = 600.0;
+/// Height of the play bar: normal, and small or stuck to the top.
+const BAR: [f32; 2] = [62.0, 48.0];
+/// Space at the left and right of the bar, the details and the links.
+const SIDE: f32 = 20.0;
+/// The button at the bottom shows once this much is scrolled away.
+const TO_TOP: f32 = 386.0;
+/// Titles of the sections.
+const TITLE: Color32 = hex(0x94a1a6);
+/// Links at the bottom of a box.
+const LINK: Color32 = hex(0x8c9193);
+/// Labels of the details.
+const LABEL: Color32 = hex(0x808486);
+const SQUARE: CornerRadius = CornerRadius::ZERO;
 
 /// What these views remember between frames.
 #[derive(Default)]
-pub(super) struct State {}
+pub(super) struct State {
+    /// Games whose details are open. Steam forgets it when it closes, too.
+    details: BTreeSet<AppId>,
+    /// Non-Steam games whose details were closed: theirs are open at first.
+    closed: BTreeSet<AppId>,
+    /// Height of the open details, as the last frame had it.
+    details_height: f32,
+    /// Go back to the top of the page.
+    jump: bool,
+    /// What the store says about the games opened so far.
+    store: HashMap<AppId, StoreSlot>,
+    /// The blurred picture behind the page, as it is and with stronger colors.
+    glow: Option<(String, [TextureHandle; 2])>,
+    /// The Proton line of the details: game, when it was worked out, text.
+    proton: Option<(AppId, std::time::Instant, String)>,
+    feed: feed::State,
+    side: side::State,
+}
+
+/// Filled in the background; stays empty without an answer.
+type StoreSlot = Arc<Mutex<Option<Arc<store::Details>>>>;
+
+/// The game on the page: one of the account or a non-Steam one.
+struct Shown {
+    id: AppId,
+    name: String,
+    icon: Option<String>,
+    installed: Option<InstalledGame>,
+    owned: Option<model::OwnedApp>,
+    /// A non-Steam game, `id` is Aurora's own for it.
+    custom: Option<CustomGame>,
+}
+
+impl Shown {
+    fn category(&self, ids: &[u32]) -> bool {
+        self.owned.as_ref().is_some_and(|o| ids.iter().any(|c| o.categories.contains(c)))
+    }
+}
+
+/// What the main button does now. The first line of the game's menu is the
+/// same button.
+pub(super) struct Primary {
+    pub label: &'static str,
+    pub look: s::Action,
+    /// Nothing can be done: the button is dead.
+    pub dead: bool,
+    press: Press,
+    /// What is going on, and how far it is: shown beside the button.
+    status: Option<(String, Option<f32>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Press {
+    /// [`Library::run_main_action`].
+    Main,
+    Install,
+    /// End the game, or its start.
+    Stop,
+    CancelCheck,
+    Dequeue,
+    Buy,
+}
+
+/// A title and a value beside the main button.
+struct Field {
+    glyph: Option<Glyph>,
+    title: String,
+    value: String,
+    color: Option<Color32>,
+    tip: String,
+    /// Achievements have a bar after their value.
+    part: Option<f32>,
+    click: Option<FieldClick>,
+}
+
+#[derive(Clone, Copy)]
+enum FieldClick {
+    SyncCloud,
+    Properties(props::PropTab),
+}
+
+fn white(alpha: u8) -> Color32 {
+    Color32::from_white_alpha(alpha)
+}
+
+/// 0 at rest, 1 under the pointer or with the keyboard.
+fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
+    ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || resp.has_focus(), seconds)
+}
+
+/// Something to click on at `rect`, with its name for screen readers.
+fn spot(ui: &Ui, id: impl AsIdSalt, rect: Rect, name: &str) -> Response {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A number as the language writes it, with at most `places` decimals.
+fn number(value: f64, places: usize) -> String {
+    use i18n::Lang::*;
+    let text = format!("{value:.places$}");
+    let (whole, part) = text.split_once('.').unwrap_or((&text, ""));
+    let (point, group) = match i18n::language() {
+        English | Chinese => (".", ","),
+        French => (",", "\u{202f}"),
+        Russian => (",", "\u{a0}"),
+        // Four digits stay together in Spanish.
+        Spanish => (",", if whole.len() > 4 { "." } else { "" }),
+    };
+    let whole = crate::builtin::store::thousands(whole.parse().unwrap_or(0)).replace(',', group);
+    let part = part.trim_end_matches('0');
+    if part.is_empty() { whole } else { format!("{whole}{point}{part}") }
+}
+
+/// Play time as the page has it: minutes up to two hours, then hours.
+fn played(minutes: u64) -> String {
+    if minutes < 120 { t!("{n} minutes", n = minutes) } else { t!("{n} hours", n = number(minutes as f64 / 60.0, 1)) }
+}
+
+/// A size with two decimals, as Steam writes it.
+fn size(bytes: u64) -> String {
+    let units = [t!("KB"), t!("MB"), t!("GB"), t!("TB")];
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < units.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{} {}", number(value, 2), units[unit])
+}
+
+/// Seconds since 1970.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The day of `time`: today, yesterday, or the date, without the year if it
+/// is this one. `long`: the month in full.
+/// shortcut: days begin at midnight UTC, as in `ui::date`; when that one
+/// learns the local time, use it here too.
+fn day(time: u64, now: u64, long: bool) -> String {
+    const DAY: u64 = 86_400;
+    match (now / DAY).checked_sub(time / DAY) {
+        Some(0) => return t!("Today|steam").to_owned(),
+        Some(1) => return t!("Yesterday|steam").to_owned(),
+        _ => {}
+    }
+    let (year, month, day) = ui::calendar_date(time);
+    if year != ui::calendar_date(now).0 {
+        return ui::date(time);
+    }
+    let months = if long {
+        [t!("January"), t!("February"), t!("March"), t!("April"), t!("May"), t!("June"), t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December")]
+    } else {
+        [t!("Jan"), t!("Feb"), t!("Mar"), t!("Apr"), t!("May"), t!("Jun"), t!("Jul"), t!("Aug"), t!("Sep"), t!("Oct"), t!("Nov"), t!("Dec")]
+    };
+    let month = months[month as usize - 1];
+    if i18n::language() == i18n::Lang::Chinese { format!("{month}{day}日") } else { format!("{day} {month}") }
+}
+
+/// Bands of color from top to bottom: each stop is a distance from the top of
+/// `rect` and the color there.
+fn bands(p: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
+    for pair in stops.windows(2) {
+        let band = Rect::from_min_max(pos2(rect.left(), rect.top() + pair[0].0), pos2(rect.right(), rect.top() + pair[1].0));
+        w::gradient(p, band, pair[0].1, pair[1].1, false);
+    }
+}
+
+fn rgba(rgb: u32, alpha: f32) -> Color32 {
+    hex(rgb).gamma_multiply(alpha)
+}
+
+/// `texture` over `rect`, at each point as strong as `alpha` says; `xs` and
+/// `ys` are where that changes, 0 to 1 over the rectangle.
+fn faded(p: &Painter, texture: egui::TextureId, rect: Rect, uv: Rect, xs: &[f32], ys: &[f32], alpha: impl Fn(f32, f32) -> f32) {
+    let mut mesh = Mesh::with_texture(texture);
+    for &y in ys {
+        for &x in xs {
+            let at = vec2(x, y);
+            let color = white((255.0 * alpha(x, y).clamp(0.0, 1.0)).round() as u8);
+            mesh.vertices.push(Vertex { pos: rect.lerp_inside(at), uv: uv.lerp_inside(at), color });
+        }
+    }
+    let row = xs.len() as u32;
+    for j in 0..ys.len() as u32 - 1 {
+        for i in 0..row - 1 {
+            let a = j * row + i;
+            mesh.add_triangle(a, a + 1, a + row);
+            mesh.add_triangle(a + 1, a + row, a + row + 1);
+        }
+    }
+    p.add(mesh);
+}
+
+/// The ground of the page: lit a little left of and over its middle. It does
+/// not move when the page is scrolled.
+fn ground(p: &Painter, area: Rect) {
+    let light = area.lerp_inside(vec2(0.45, 0.35));
+    p.add(s::shaded(area, 24, 24, 0.0, |at| {
+        let d = ((at - light) / area.size()).length();
+        w::mix(hex(0x2c323d), hex(0x151616), d)
+    }));
+}
+
+/// The fill of the boxes: light from their bottom edge, and a thin edge that
+/// shines at the top and at the right.
+fn glass(rect: Rect, stops: [Color32; 3]) -> egui::Shape {
+    let light = rect.lerp_inside(vec2(0.64, 0.95));
+    let fill = s::shaded(rect, 16, 16, 0.0, |at| {
+        let d = at - light;
+        let d = vec2(d.x / rect.width(), d.y / (0.8 * rect.height()).max(1.0)).length();
+        if d < 0.4 { w::mix(stops[0], stops[1], d / 0.4) } else { w::mix(stops[1], stops[2], (d - 0.4) / 0.6) }
+    });
+    let line = |rect: Rect, alpha: u8| egui::Shape::rect_filled(rect, SQUARE, white(alpha));
+    egui::Shape::Vec(vec![
+        fill.into(),
+        line(rect.with_max_y(rect.top() + 1.0), 26),
+        line(rect.with_min_x(rect.right() - 1.0), 18),
+        line(rect.with_max_x(rect.left() + 1.0), 8),
+        line(rect.with_min_y(rect.bottom() - 1.0), 6),
+    ])
+}
+
+/// [`glass`] of the boxes at the right.
+const BOX: [Color32; 3] = [
+    Color32::from_rgba_unmultiplied_const(0x99, 0xae, 0xcc, 0x4d),
+    Color32::from_rgba_unmultiplied_const(0x7d, 0x96, 0xb8, 0x21),
+    Color32::from_rgba_unmultiplied_const(0x53, 0x68, 0x68, 0x1a),
+];
+
+/// The title of a section, in lines 20 points high with 6 under them.
+fn title(ui: &mut Ui, text: &str) {
+    let format = egui::TextFormat { extra_letter_spacing: 1.0, line_height: Some(20.0), ..egui::TextFormat::simple(w::font(14.0), TITLE) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_uppercase(), format);
+    job.wrap.max_width = ui.available_width();
+    let text = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0 * text.rows.len() as f32), Sense::hover());
+    s::galley(ui.painter(), rect.min + vec2(0.0, 10.0), Align::Min, text, TITLE);
+    ui.add_space(6.0);
+}
+
+/// A link of 13 points with a fill under the pointer. `right`: its right edge
+/// is at `at`, otherwise its left one; `at.y` is its middle.
+fn link(ui: &Ui, id: impl AsIdSalt, at: Pos2, right: bool, label: &str, rest: Color32) -> Response {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), Color32::PLACEHOLDER);
+    let size = vec2(text.size().x.ceil() + 24.0, 24.0);
+    let left = if right { at.x - size.x } else { at.x };
+    let rect = Rect::from_min_size(pos2(left, at.y - 12.0), size);
+    let resp = spot(ui, id, rect, label);
+    let k = over(ui, &resp, 0.2);
+    ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x65, 0x71, 0x80, (0x5b as f32 * k) as u8));
+    s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(rest, Color32::WHITE, k));
+    s::focus(ui, &resp, rect, 2);
+    resp
+}
+
+/// Text of 13 or 14 points that wraps, its lines `height` apart. Returns where it ends.
+fn paragraph(p: &Painter, at: Pos2, width: f32, text: &str, font: egui::FontId, height: f32, color: Color32, most: usize) -> f32 {
+    let format = egui::TextFormat { line_height: Some(height), ..egui::TextFormat::simple(font, color) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(20.0), max_rows: most, ..Default::default() };
+    let galley = p.layout_job(job);
+    let end = at.y + galley.size().y;
+    p.galley(at, galley, color);
+    end
+}
+
+/// Where the logo stands in the `room` for it: at the place from the game's
+/// app info, else in the lower left quarter.
+fn logo_place(room: Rect, place: Option<&model::LogoPlace>) -> (Rect, Align2) {
+    let (pin, width, height) = place.map_or(("BottomLeft", 50.0, 50.0), |p| (p.pin.as_str(), p.width, p.height));
+    let align = match pin {
+        "UpperLeft" => Align2::LEFT_TOP,
+        "UpperCenter" => Align2::CENTER_TOP,
+        "CenterCenter" => Align2::CENTER_CENTER,
+        "BottomCenter" => Align2::CENTER_BOTTOM,
+        _ => Align2::LEFT_BOTTOM,
+    };
+    (align.align_size_within_rect(room.size() * vec2(width, height) / 100.0, room), align)
+}
+
+/// How much of the picture is left at `t` of the way over one of its edges.
+fn edge(t: f32) -> f32 {
+    1.0 - t.clamp(0.0, 1.0).powf(2.2)
+}
 
 impl Library {
     /// A game of the account, installed or not.
-    pub(crate) fn steam_game_page(&mut self, _id: AppId, _ui: &mut Ui, _t: &Theme, _ctx: &mut Ctx) -> bool {
-        false
+    pub(crate) fn steam_game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).filter(|app| !app.is_dlc());
+        let mut installs = ctx.local.games.iter().filter(|game| game.app_id == id);
+        // The same copy as `entries()` takes: see `Library::game_page`.
+        let installed = if owned.is_some() { installs.next_back() } else { installs.next() };
+        let Some(name) = owned.map(|app| &app.name).or_else(|| installed.map(|game| &game.name)) else {
+            self.selected = None;
+            return true;
+        };
+        let icon = owned.and_then(|o| o.icon.as_deref()).map(|hash| art::icon(id, hash));
+        let game = Shown { id, name: name.clone(), icon, installed: installed.cloned(), owned: owned.cloned(), custom: None };
+        self.steam_page_of(&game, ui, t, ctx);
+        if !self.in_background(ui, t) {
+            self.dialogs(ui, t, ctx, id, &game.name, game.installed.as_ref());
+        }
+        true
     }
 
     /// A non-Steam game, by its place in `Library::custom`.
-    pub(crate) fn steam_custom_page(&mut self, _index: usize, _ui: &mut Ui, _t: &Theme, _ctx: &mut Ctx) -> bool {
-        false
+    pub(crate) fn steam_custom_page(&mut self, index: usize, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        self.backfill_shortcuts(ctx);
+        let Some(custom) = self.custom.get(index).cloned() else {
+            self.custom_selected = None;
+            return true;
+        };
+        let icon = props::custom_art(custom.id, "capsule");
+        let game = Shown { id: custom.id, name: custom.name.clone(), icon, installed: None, owned: None, custom: Some(custom) };
+        self.steam_page_of(&game, ui, t, ctx);
+        true
     }
 
     /// A post of the activity feed, opened.
     pub(crate) fn steam_reader(&mut self, _ui: &mut Ui, _t: &Theme) -> bool {
-        false
+        false // no picture of Steam's to follow: the reader of the old page, with Steam's controls
+    }
+
+    fn steam_page_of(&mut self, game: &Shown, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        let area = ui.available_rect_before_wrap();
+        ground(ui.painter(), area);
+        ui.painter().rect_filled(area.with_min_x(area.right() - GUTTER), SQUARE, rgba(0x2d3440, 0.3));
+        s::library_scroll_bar(ui);
+        let scroll = egui::ScrollArea::vertical().id_salt(("steam-game", game.id)).auto_shrink([false, false]);
+        let jump = std::mem::take(&mut self.steam.game.jump);
+        let shown = scroll.show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            // The gutter stays free on a page that is too short to scroll.
+            let (top, width) = (ui.cursor().min, area.width() - GUTTER);
+            ui.set_max_width(width);
+            let narrow = width + GUTTER <= NARROW;
+            let hero = Rect::from_min_size(top, vec2(width, ((width + GUTTER) / 3.0).min(320.0).round()));
+            let bar = Rect::from_min_size(hero.left_bottom(), vec2(width, BAR[narrow as usize]));
+            self.steam_hero(ui, game, hero);
+            ui.allocate_space(vec2(width, hero.height() + bar.height()));
+            self.steam_details(ui, game, t, ctx);
+            if game.custom.is_none() {
+                self.family_line(ui, t, ctx, game.id);
+                self.steam_links(ui, game, ctx);
+            }
+            ui.add_space(20.0);
+            self.steam_body(ui, game, t, ctx);
+            ui.add_space(20.0);
+            // Last, so that it lies over what is scrolled under it.
+            self.steam_bar(ui, game, bar, narrow, ctx);
+            if jump {
+                ui.scroll_to_rect(hero, Some(Align::TOP));
+            }
+        });
+        self.steam.game.jump |= to_top(ui, area.with_max_x(area.right() - GUTTER), shown.state.offset().y > TO_TOP);
+    }
+
+    /// Two columns, or the right one over the left one when there is no room.
+    fn steam_body(&mut self, ui: &mut Ui, game: &Shown, t: &Theme, ctx: &mut Ctx) {
+        let row = ui.available_rect_before_wrap();
+        let inner = row.width() - 20.0;
+        let column = |ui: &mut Ui, id: &str, left: f32, top: f32, width: f32| {
+            let rect = Rect::from_min_size(pos2(left, top), vec2(width.max(100.0), f32::INFINITY));
+            let mut ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
+            ui.set_width(rect.width());
+            ui
+        };
+        // Only the right column is there for a non-Steam game.
+        let steam = game.custom.is_none();
+        let mut end = row.top();
+        if row.width() + GUTTER <= VERY_NARROW {
+            let mut side = column(ui, "side", row.left() + SIDE, end, row.width() - 2.0 * SIDE);
+            self.steam_side(&mut side, game, t, ctx);
+            end = side.min_rect().bottom();
+            if steam {
+                let mut feed = column(ui, "feed", row.left() + SIDE, end, row.width() - 2.0 * SIDE);
+                self.steam_feed(&mut feed, game, t, ctx);
+                end = feed.min_rect().bottom();
+            }
+        } else {
+            let right = (0.33 * inner).round();
+            let gap = if row.width() + GUTTER <= NARROW { 22.0 } else { 32.0 };
+            if steam {
+                let mut feed = column(ui, "feed", row.left() + SIDE, end, inner - right - gap - 10.0);
+                self.steam_feed(&mut feed, game, t, ctx);
+                end = feed.min_rect().bottom();
+            }
+            let mut side = column(ui, "side", row.right() - right, row.top(), right - 20.0);
+            self.steam_side(&mut side, game, t, ctx);
+            end = end.max(side.min_rect().bottom());
+        }
+        if steam {
+            let mut below = column(ui, "community", row.left() + SIDE, end + 40.0, row.width() - 2.0 * SIDE);
+            // Without it, room for the button at the bottom of the window.
+            end = if self.steam_community(&mut below, game, ctx) { below.min_rect().bottom() } else { end + 20.0 };
+        }
+        ui.allocate_space(vec2(row.width(), end - row.top()));
+    }
+
+    // ---------- picture ----------
+
+    /// The picture with the logo of the game, and its light on the page below.
+    fn steam_hero(&mut self, ui: &mut Ui, game: &Shown, rect: Rect) {
+        let web = |url: fn(AppId) -> String| game.custom.is_none().then(|| url(game.id));
+        let art = |kind: &str, url| props::custom_art(game.id, kind).or_else(|| web(url)).unwrap_or_default();
+        let (hero, logo, header) = (art("hero", art::hero), art("logo", art::logo), web(art::header).unwrap_or_default());
+        let urls = [hero.as_str(), header.as_str()];
+        let p = ui.painter().clone();
+        let has = |url: &str| !url.is_empty() && w::image_state(ui, url) != w::ImageState::Missing;
+        let everywhere: &[f32] = &[0.0, 1.0];
+
+        // The light: the blurred picture upside down under the bar, as it is behind the picture.
+        match urls.into_iter().find(|u| has(u)) {
+            Some(url) => self.steam_glow(ui, url),
+            None => self.steam.game.glow = None,
+        }
+        if let Some((_, [plain, strong])) = &self.steam.game.glow {
+            let below = Rect::from_min_size(rect.left_bottom(), vec2(rect.width(), 2.0 * rect.height()));
+            let upside_down = Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0));
+            faded(&p, strong.id(), below, upside_down, everywhere, everywhere, |_, y| 0.2 * (1.0 - y));
+            let behind = Rect::from_min_size(rect.min, vec2(rect.width(), 1.3 * rect.height()));
+            faded(&p, plain.id(), behind, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), everywhere, everywhere, |_, y| 1.0 - y);
+        }
+
+        // The picture goes on under the play bar and fades there. It is wider
+        // than the page, so that its sides fade in a very wide window only.
+        let place = Rect::from_center_size(pos2(rect.center().x, rect.top() + 0.6 * rect.height()), vec2((rect.width() + 128.0).min(1660.0), 1.2 * rect.height()));
+        if let Some(texture) = has(&hero).then(|| w::cover_texture(ui, &[&hero], place.size())).flatten() {
+            let (have, want) = (texture.size.x / texture.size.y, place.width() / place.height());
+            let shown = vec2((want / have).min(1.0), (have / want).min(1.0));
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+            let xs = [0.0, 0.025, 0.05, 0.075, 0.1, 0.125, 0.875, 0.9, 0.925, 0.95, 0.975, 1.0];
+            let ys = [0.0, 0.72, 0.76, 0.8, 0.84, 0.88, 0.92, 0.96, 1.0];
+            faded(&p, texture.id, place, uv, &xs, &ys, |x, y| edge(1.0 - x.min(1.0 - x) / 0.125) * edge((y - 0.72) / 0.28));
+        }
+        let veil = Rect::from_min_size(rect.left_bottom(), vec2(rect.width(), 450.0));
+        bands(&p, veil, &[(0.0, rgba(0x272c35, 0.1)), (82.0, rgba(0x272c35, 0.7)), (360.0, rgba(0x272c35, 0.3)), (450.0, Color32::TRANSPARENT)]);
+
+        let room = Rect::from_min_size(rect.min + vec2(26.0, 16.0), vec2(rect.width() - 52.0, 0.85 * (rect.height() - 32.0)));
+        let (place, align) = logo_place(room, game.owned.as_ref().and_then(|o| o.logo.as_ref()));
+        if !(has(&logo) && w::paint_contain(ui, place, &logo, align)) && !has(&logo) {
+            let text = p.layout(game.name.clone(), w::font_bold(36.0), Color32::WHITE, room.width());
+            p.galley(room.left_bottom() - vec2(0.0, text.size().y), text, Color32::WHITE);
+        }
+
+        // Only for its menu: the keyboard has nothing to do here.
+        let resp = ui.interact(rect, ui.scope_id().with("hero"), Sense::CLICK);
+        self.steam_collection_marks(ui, game, rect);
+        resp.context_menu(|ui| {
+            for (kind, set, clear) in [
+                ("hero", t!("Set Custom Background"), t!("Clear Custom Background")),
+                ("logo", t!("Set Custom Logo"), t!("Clear Custom Logo")),
+            ] {
+                let own = props::custom_art(game.id, kind).is_some();
+                if s::menu_item(ui, if own { clear } else { set }).clicked() {
+                    ui.close();
+                    self.menu_request = Some((game.id, MenuAct::Art(kind)));
+                }
+            }
+        });
+    }
+
+    /// Ask for a picture of the player's own, or take it away when there is one.
+    pub(crate) fn steam_own_art(&mut self, ctx: &mut Ctx, id: AppId, kind: &str) {
+        if props::custom_art(id, kind).is_some() {
+            props::reset_custom_art(id, kind);
+        } else if let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file()
+            && let Err(e) = props::install_custom_art(&file, id, kind)
+        {
+            ctx.toast(i18n::tr_dyn(&e));
+        }
+    }
+
+    /// Make the two blurred copies of `url`, once it is loaded.
+    /// A picture from the player's own files has none: only web pictures are
+    /// decoded small.
+    fn steam_glow(&mut self, ui: &Ui, url: &str) {
+        let mut uri = w::sized_url(url, vec2(128.0, 64.0), true);
+        if uri == url {
+            self.steam.game.glow = None;
+            return;
+        }
+        uri.push_str(w::BLUR_SUFFIX);
+        if self.steam.game.glow.as_ref().is_some_and(|(have, _)| *have == uri) {
+            return;
+        }
+        let Ok(egui::load::ImagePoll::Ready { image }) = ui.ctx().try_load_image(&uri, egui::load::SizeHint::default()) else {
+            self.steam.game.glow = None;
+            return;
+        };
+        let plain = egui::ColorImage::clone(&image);
+        let mut strong = plain.clone();
+        for c in &mut strong.pixels {
+            let grey = 0.213 * c.r() as f32 + 0.715 * c.g() as f32 + 0.072 * c.b() as f32;
+            let far = |v: u8| (2.0 * v as f32 - grey).clamp(0.0, 255.0) as u8;
+            *c = Color32::from_rgb(far(c.r()), far(c.g()), far(c.b()));
+        }
+        let textures = [("steam-glow", plain), ("steam-glow-strong", strong)].map(|(name, image)| ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR));
+        self.steam.game.glow = Some((uri, textures));
+    }
+
+    /// The collections of the game, at the top right of the picture.
+    fn steam_collection_marks(&mut self, ui: &mut Ui, game: &Shown, hero: Rect) {
+        if self.hide_collections {
+            return;
+        }
+        let mut at = hero.right_top() + vec2(-16.0, 16.0);
+        let mut open = None;
+        for (i, c) in self.collections.iter().enumerate().filter(|(_, c)| c.games.contains(&game.id)) {
+            let text = s::capitals(ui.painter(), &c.name, w::font(12.0), 0.0, Color32::PLACEHOLDER);
+            let size = vec2(text.size().x.ceil() + 14.0, 20.0);
+            if at.x - size.x < hero.right() - 16.0 - hero.width() / 3.0 && at.x < hero.right() - 16.0 {
+                at = pos2(hero.right() - 16.0, at.y + 24.0);
+            }
+            let rect = Rect::from_min_size(at - vec2(size.x, 0.0), size);
+            let resp = spot(ui, ("collection", i), rect, &c.name);
+            let k = over(ui, &resp, 0.16);
+            ui.painter().rect(rect, SQUARE, Color32::from_black_alpha((26.0 + 51.0 * k) as u8), Stroke::new(1.0, white((26.0 + 51.0 * k) as u8)), egui::StrokeKind::Inside);
+            s::galley(ui.painter(), rect.center(), Align::Center, text, white((153.0 + 102.0 * k) as u8));
+            if resp.on_hover_text(t!("View this collection")).clicked() {
+                open = Some(i);
+            }
+            at.x = rect.left() - 6.0;
+        }
+        if let Some(i) = open {
+            self.collections_view = Some(CollectionsView::Detail(i));
+        }
+    }
+
+    // ---------- play bar ----------
+
+    /// What the main button of a game does now.
+    pub(super) fn steam_primary(&mut self, ctx: &Ctx, id: AppId) -> Primary {
+        use s::Action as Look;
+        let make = |label, look, press| Primary { label, look, dead: false, press, status: None };
+        let dead = |label, look| Primary { dead: true, ..make(label, look, Press::Main) };
+        let with = |p: Primary, text: String, part: Option<f32>| Primary { status: Some((text, part)), ..p };
+        if self.custom_index(id).is_some() {
+            return make(t!("Play"), Look::Play, Press::Main);
+        }
+        let installed = ctx.local.games.iter().any(|g| g.app_id == id);
+        let of = |update: &'static str, download: &'static str| if installed { update } else { download }.to_owned();
+        match self.main_action(ctx, id) {
+            MainAction::Play => make(t!("Play"), Look::Play, Press::Main),
+            MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::Stop),
+            MainAction::Update => with(make(t!("Update|steam"), Look::Install, Press::Main), t!("Update Required").into(), None),
+            MainAction::Install => make(t!("Install|steam"), Look::Install, Press::Install),
+            MainAction::StorePage => make(t!("Purchase|steam"), Look::Install, Press::Buy),
+            MainAction::Syncing => with(dead(t!("Play"), Look::Play), t!("Synchronizing with Steam Cloud").into(), None),
+            MainAction::Preparing => {
+                if let Some(step) = ctx.state.install_script.get(&id) {
+                    let text = if step.is_empty() { t!("Running install script…").to_owned() } else { t!("Running install script: {step}", step = step) };
+                    with(dead(t!("Play"), Look::Play), text, None)
+                } else if let Some(&(done, total)) = ctx.state.shader_compiling.get(&id) {
+                    let part = done.min(total) as f32 / total.max(1) as f32;
+                    with(dead(t!("Play"), Look::Play), t!("Compiling shaders…").into(), (total > 0).then_some(part))
+                } else {
+                    with(make(t!("Cancel|steam"), Look::Stop, Press::Stop), t!("Launching").into(), None)
+                }
+            }
+            MainAction::Moving(part) => with(dead(t!("Play"), Look::Play), t!("Moving game…").into(), Some(part)),
+            MainAction::BackingUp(part) => with(dead(t!("Play"), Look::Play), t!("Backing up files…").into(), Some(part)),
+            MainAction::Uninstalling => {
+                let part = self.uninstalling.get(&id).map(|job| job.progress.fraction());
+                with(dead(t!("Uninstall|steam"), Look::Stop), t!("Uninstalling|steam").into(), part)
+            }
+            MainAction::Queued => with(make(t!("Cancel|steam"), Look::Stop, Press::Dequeue), of(t!("Update Queued"), t!("Download Queued")), None),
+            MainAction::Busy { fraction, verifying: true, .. } => with(make(t!("Cancel|steam"), Look::Stop, Press::CancelCheck), t!("Validating").into(), Some(fraction)),
+            MainAction::Busy { fraction, paused: true, .. } => with(make(t!("Resume|steam"), Look::Install, Press::Main), of(t!("Update Paused"), t!("Download Paused")), Some(fraction)),
+            MainAction::Busy { fraction, .. } => with(make(t!("Pause|steam"), Look::Pause, Press::Main), of(t!("Updating|steam"), t!("Downloading|steam")), Some(fraction)),
+        }
+    }
+
+    /// Do what the main button says.
+    pub(crate) fn steam_press(&mut self, ctx: &mut Ctx, id: AppId) {
+        if let Some(i) = self.custom_index(id) {
+            self.launch_custom(ctx, i);
+            return;
+        }
+        let primary = self.steam_primary(ctx, id);
+        if primary.dead {
+            return;
+        }
+        match primary.press {
+            Press::Main => self.run_main_action(ctx, id),
+            Press::Install => self.install_dialog = Some(InstallDialog::new(id, ctx)),
+            Press::Stop => ctx.send(Command::StopGame { app_id: id }),
+            Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
+            Press::Dequeue => ctx.send(Command::CancelDownload { app_id: id }),
+            Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
+        }
+    }
+
+    /// The bar with the main button, at `place` in the page or stuck to the
+    /// top of the window once that is scrolled away.
+    fn steam_bar(&mut self, ui: &mut Ui, game: &Shown, place: Rect, narrow: bool, ctx: &mut Ctx) {
+        let top = ui.clip_rect().top();
+        let stuck = top > place.top();
+        let small = stuck || narrow;
+        let rect = if stuck { Rect::from_min_size(pos2(place.left(), top), vec2(place.width(), BAR[1])) } else { place };
+        let p = ui.painter().clone();
+        if stuck {
+            // Nothing under the bar can be clicked.
+            ui.interact(rect, ui.scope_id().with("bar"), Sense::CLICK);
+            bands(&p, rect, &[(0.0, hex(0x29353e)), (22.0, hex(0x293139)), (32.0, hex(0x272e37)), (48.0, hex(0x262c35))]);
+            let shade = Rect::from_min_size(rect.left_bottom(), vec2(rect.width(), 12.0));
+            w::gradient(&p, shade, Color32::from_black_alpha(100), Color32::TRANSPARENT, false);
+        } else {
+            let ends = if small { 34.0 } else { 40.0 };
+            bands(
+                &p,
+                rect,
+                &[
+                    (0.0, rgba(0x1d1d1d, 0.3)),
+                    (1.0, rgba(0xc1cacf, 0.1)),
+                    (2.0, rgba(0x2b3942, 0.82)),
+                    (ends / 2.0, rgba(0x29363e, 0.67)),
+                    (ends, rgba(0x262d34, 0.62)),
+                    (rect.height(), rgba(0x24282f, 0.5)),
+                ],
+            );
+        }
+        let high = if small { 32.0 } else { 46.0 };
+        let row = Rect::from_min_size(rect.min + vec2(SIDE, 10.0), vec2(rect.width() - 2.0 * SIDE, high));
+        let primary = self.steam_primary(ctx, game.id);
+        let main = main_button(ui, row, &primary);
+        if main.clicked() {
+            self.steam_press(ctx, game.id);
+        }
+
+        // Buttons at the right, the last one first.
+        let round = |right: f32| Rect::from_min_size(pos2(right - 32.0, row.center().y - 16.0), Vec2::splat(32.0));
+        let mut right = row.right();
+        let fav = self.favorites.contains(&game.id);
+        if game.custom.is_none() {
+            let heart = round_button(ui, "heart", round(right), glyphs::HEART, if fav { t!("Is in Favorites") } else { t!("Add to Favorites|steam") }, false, fav.then_some(hex(0x67b3ff)));
+            if heart.clicked() {
+                self.menu_request = Some((game.id, MenuAct::Favorite));
+            }
+            right -= 42.0;
+        }
+        let open = self.steam_details_open(game);
+        let (glyph, tip) = match (stuck, open) {
+            (true, _) => (glyphs::TO_TOP, t!("Scroll to top")),
+            (false, true) => (glyphs::INFO, t!("Hide game details")),
+            (false, false) => (glyphs::INFO, t!("Show game details")),
+        };
+        if round_button(ui, "info", round(right), glyph, tip, open && !stuck, None).clicked() {
+            if stuck {
+                self.steam.game.jump = true;
+            } else {
+                self.steam_toggle_details(game);
+            }
+        }
+        right -= 42.0;
+        let private = ctx.state.app_private(game.id) == Some(true);
+        let cog = round_button(ui, "cog", round(right), glyphs::COG, t!("Manage|steam"), false, None);
+        if private {
+            let badge = Rect::from_min_size(cog.rect.min - Vec2::splat(8.0), Vec2::splat(17.0));
+            ui.painter().circle_filled(badge.center(), 8.5, hex(0xd94126));
+            glyphs::paint(ui, badge.shrink(2.5), glyphs::HIDDEN, Color32::WHITE);
+            let about = ui.interact(badge, ui.scope_id().with("private"), Sense::hover());
+            about.on_hover_text(t!("Marked Private - Your activity in this game is not visible to others."));
+        }
+        self.steam_cog_menu(ctx, &cog, game.id);
+        right -= 42.0;
+        // What plugins add to a game.
+        let extras = Rect::from_min_max(pos2(main.rect.right() + 26.0, row.top()), pos2(right, row.bottom()));
+        let mut child = ui.new_child(UiBuilder::new().id_salt("extras").max_rect(extras).layout(Layout::right_to_left(Align::Center)));
+        ctx.game_actions(game.id, &mut child);
+        right = right.min(child.min_rect().left());
+
+        // The fields fade into the name of the game when the bar sticks.
+        let k = ui.ctx().animate_bool_with_time(ui.scope_id().with("stuck"), stuck, 0.16);
+        let room = Rect::from_min_max(pos2(main.rect.right() + 10.0, row.top()), pos2(right - 10.0, row.bottom()));
+        let mut child = ui.new_child(UiBuilder::new().id_salt("fields").max_rect(room));
+        child.set_clip_rect(room.expand2(vec2(0.0, 10.0)).intersect(rect).intersect(ui.clip_rect()));
+        if k > 0.0 {
+            child.set_opacity(k);
+            let icon = Rect::from_min_size(room.min + vec2(16.0, 0.0), Vec2::splat(32.0));
+            let header = art::header(game.id);
+            let pictures: Vec<&str> = game.icon.as_deref().into_iter().chain(game.custom.is_none().then_some(header.as_str())).collect();
+            if !w::paint_cover_first(&child, icon, &pictures, CornerRadius::same(3)) {
+                child.painter().rect_filled(icon, CornerRadius::same(3), s::MENU);
+            }
+            let mut job = egui::text::LayoutJob::simple_singleline(game.name.clone(), w::font(16.0), hex(0xb8bcbf));
+            job.wrap = egui::text::TextWrapping::truncate_at_width((room.right() - icon.right() - 6.0).max(0.0));
+            let name = child.painter().layout_job(job);
+            s::galley(child.painter(), pos2(icon.right() + 6.0, icon.center().y), Align::Min, name, hex(0xb8bcbf));
+        }
+        if k < 1.0 {
+            child.set_opacity(1.0 - k);
+            self.steam_fields(&mut child, game, &primary, room.translate(vec2(0.0, -24.0 * k)), narrow, ctx);
+        }
+    }
+
+    /// What is going on, then the fields, as many as fit.
+    fn steam_fields(&mut self, ui: &mut Ui, game: &Shown, primary: &Primary, room: Rect, narrow: bool, ctx: &mut Ctx) {
+        // The lines of a field: middle of the title and of the value.
+        let lines = if narrow { [8.0, 23.0] } else { [14.0, 31.5] };
+        let fonts = if narrow { [13.0, 12.0] } else { [14.0, 13.0] };
+        let title = |ui: &Ui, text: &str| s::capitals(ui.painter(), text, w::font(fonts[0]), 1.0, white(0x85));
+        let mut x = room.left();
+        if let Some((text, part)) = &primary.status {
+            let head = title(ui, text);
+            let (bar, thick) = if narrow { (128.0, 2.0) } else { (170.0, 4.0) };
+            let width = head.size().x.max(if part.is_some() { bar } else { 0.0 });
+            let rect = Rect::from_min_size(pos2(x, room.top()), vec2(width + 10.0, room.height()));
+            if rect.right() <= room.right() {
+                let (at, p) = (rect.min + vec2(5.0, 0.0), ui.painter());
+                s::galley(p, at + vec2(0.0, lines[0]), Align::Min, head, white(0x85));
+                if let Some(part) = part {
+                    s::line(p, at + vec2(0.0, lines[1] - 1.0), Align::Min, &t!("{n}% Complete", n = (part * 100.0) as u32), w::font(fonts[1]), white(0x66));
+                    progress(p, Rect::from_min_size(at + vec2(0.0, room.height() - thick), vec2(bar, thick)), *part);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                }
+                let resp = spot(ui, "status", rect, text);
+                s::focus(ui, &resp, rect, 2);
+                if ctx.state.shader_compiling.contains_key(&game.id) {
+                    if resp.on_hover_text(t!("Start the game now; it compiles what's missing while you play")).clicked() {
+                        ctx.send(Command::SkipShaderCompile { app_id: game.id });
+                    }
+                } else if resp.clicked() && part.is_some() {
+                    ctx.navigate("downloads", None);
+                }
+            }
+            x = rect.right();
+            if ctx.state.shader_compiling.contains_key(&game.id) {
+                let at = Rect::from_min_size(pos2(x + 6.0, room.center().y - 16.0), vec2(120.0, 32.0));
+                let mut child = ui.new_child(UiBuilder::new().id_salt("skip").max_rect(at));
+                let skip = s::button(&mut child, t!("Skip"), s::Look::Grey).on_hover_text(t!("Start the game now; it compiles what's missing while you play"));
+                if skip.clicked() {
+                    ctx.send(Command::SkipShaderCompile { app_id: game.id });
+                }
+                x = skip.rect.right() + 6.0;
+            }
+        }
+        for (i, field) in self.steam_field_list(game, ctx).into_iter().enumerate() {
+            let head = title(ui, &field.title);
+            let value = ui.painter().layout_no_wrap(field.value.clone(), w::font(fonts[1]), Color32::PLACEHOLDER);
+            // Without its glyph in a narrow window.
+            let glyph = field.glyph.filter(|_| !narrow);
+            let bar = if field.part.is_some() { 170.0 } else { 0.0 };
+            let lead = 11.0 + 5.0 + if glyph.is_some() { 36.0 } else { 0.0 };
+            let text = head.size().x.max(value.size().x + if bar > 0.0 { 8.0 + bar } else { 0.0 });
+            let rect = Rect::from_min_size(pos2(x, room.top()), vec2(lead + text + 11.0, room.height()));
+            if rect.right() > room.right() {
+                break;
+            }
+            let resp = ui.interact(rect.shrink2(vec2(5.0, 0.0)), ui.scope_id().with(("field", i)), if field.click.is_some() { Sense::click() } else { Sense::hover() });
+            let p = ui.painter();
+            if let Some(glyph) = glyph {
+                let spot = Rect::from_min_size(pos2(rect.left() + 16.0, room.center().y - 11.5), Vec2::splat(24.0));
+                glyphs::paint(ui, spot, glyph, white(0x66));
+            }
+            let at = pos2(rect.left() + lead, rect.top());
+            s::galley(p, at + vec2(0.0, lines[0]), Align::Min, head, white(0x85));
+            let lit = field.click.is_some() && (resp.hovered() || resp.has_focus());
+            let drawn = s::galley(p, at + vec2(0.0, lines[1]), Align::Min, value, if lit { Color32::WHITE } else { field.color.unwrap_or(white(0x66)) });
+            if let Some(part) = field.part {
+                progress(p, Rect::from_min_size(pos2(drawn.right() + 8.0, at.y + lines[1] - 2.0), vec2(bar, 4.0)), part);
+            }
+            s::focus(ui, &resp, resp.rect, 2);
+            if !field.tip.is_empty() {
+                let mut tip = egui::Tooltip::for_enabled(&resp);
+                tip.popup = tip.popup.align(egui::RectAlign::RIGHT).gap(14.0);
+                tip.show(|ui| ui.label(&field.tip));
+            }
+            if let Some(click) = field.click
+                && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+            {
+                match (click, &game.installed) {
+                    (FieldClick::SyncCloud, Some(g)) => {
+                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+                    }
+                    (FieldClick::Properties(tab), _) => self.props = Some(props::Props { app: game.id, tab, ..Default::default() }),
+                    _ => {}
+                }
+            }
+            x = rect.right();
+        }
+    }
+
+    fn steam_field_list(&mut self, game: &Shown, ctx: &mut Ctx) -> Vec<Field> {
+        let mut out = Vec::new();
+        let plain = |title: &str, value: String| Field { glyph: None, title: title.into(), value, color: None, tip: String::new(), part: None, click: None };
+        let id = game.id;
+        if game.custom.is_some() {
+            return out;
+        }
+        if let Some(g) = &game.installed {
+            out.extend(self.steam_cloud_field(game, g, ctx));
+            let branch = self.games.get(&id).map(|s| s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| self.builds.get(&id).map(|b| b.2.clone())).unwrap_or_default();
+            if !branch.is_empty() && branch != "public" {
+                let tip = t!("Your selected game version : {branch}", branch = branch.clone());
+                out.push(Field { color: Some(hex(0x00bbff)), tip, click: Some(FieldClick::Properties(props::PropTab::Betas)), ..plain(t!("Version|steam"), branch) });
+            }
+        } else if let Some(o) = &game.owned {
+            let needed: u64 = o.depots.iter().filter(|d| d.dlc_app.is_none() && (d.os.is_empty() || d.os.contains("windows"))).filter_map(|d| d.manifest("public").map(|m| m.1)).sum();
+            if needed > 0 {
+                out.push(plain(t!("Space Required"), size(needed)));
+            }
+        }
+        let mine = match ctx.state.player_games.get(&ctx.state.steam_id) {
+            Some(Ok(list)) => list.iter().find(|g| g.app_id == id),
+            _ => None,
+        };
+        let (offline, tip) = crate::offline_ui::offline_play(ctx.state, id);
+        let minutes = game.installed.as_ref().and_then(|g| g.playtime_minutes).or(mine.map(|m| m.playtime_minutes)).unwrap_or(0) + offline;
+        let last = game.installed.as_ref().and_then(|g| g.last_played).max(mine.and_then(|m| m.last_played));
+        if let Some(last) = last.filter(|_| minutes > 0) {
+            out.push(plain(t!("Last Played|steam"), day(last, now(), false)));
+        }
+        if minutes > 0 {
+            out.push(Field { glyph: Some(glyphs::CLOCK), tip: tip.unwrap_or_default(), ..plain(t!("Play Time|steam"), played(minutes)) });
+        }
+        if let Some((got, all)) = side::progress_of(ctx.state, id) {
+            out.push(Field { glyph: Some(glyphs::TROPHY), part: Some(got as f32 / all as f32), ..plain(t!("Achievements|steam"), format!("{got}/{all}")) });
+        }
+        out
+    }
+
+    /// Whether the saves are in step with Steam Cloud, for games that use it.
+    fn steam_cloud_field(&mut self, game: &Shown, g: &InstalledGame, ctx: &mut Ctx) -> Option<Field> {
+        game.owned.as_ref()?.cloud.as_ref()?;
+        let id = game.id;
+        let everywhere = self.flags.as_ref().is_none_or(|f| f.lock().unwrap().cloud);
+        if !everywhere || self.games.get(&id).is_some_and(|s| s.cloud_off) {
+            return None;
+        }
+        let syncing = ctx.state.cloud_syncing.contains(&id);
+        let report = ctx.state.cloud.get(&id);
+        if report.is_none() && !syncing && ctx.state.online() && self.cloud_checked.insert(id) {
+            // Only a look, as the Properties do.
+            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+        }
+        let (glyph, value, tip, click) = if syncing {
+            (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
+        } else if ctx.state.cloud_pending.contains(&id) {
+            (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None)
+        } else {
+            match report? {
+                r if !r.conflicts.is_empty() => {
+                    let tip = t!("Some files conflict with versions in the Steam Cloud. Click to resolve.");
+                    (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
+                }
+                r if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
+            }
+        };
+        Some(Field { glyph: Some(glyph), title: t!("Cloud Status").into(), value: value.into(), color: None, tip: tip.into(), part: None, click })
+    }
+
+    // ---------- details ----------
+
+    fn steam_details_open(&self, game: &Shown) -> bool {
+        if game.custom.is_some() { !self.steam.game.closed.contains(&game.id) } else { self.steam.game.details.contains(&game.id) }
+    }
+
+    fn steam_toggle_details(&mut self, game: &Shown) {
+        let set = if game.custom.is_some() { &mut self.steam.game.closed } else { &mut self.steam.game.details };
+        if !set.remove(&game.id) {
+            set.insert(game.id);
+        }
+    }
+
+    /// What the store says about the game, asked for once.
+    fn steam_store(&mut self, id: AppId) -> Option<Arc<store::Details>> {
+        let slot = self.steam.game.store.entry(id).or_insert_with(|| {
+            let slot = StoreSlot::default();
+            if let (Some(rt), Some(egui)) = (&self.rt, &self.egui) {
+                let (out, egui) = (slot.clone(), egui.clone());
+                let api = store::StoreClient::new("us", i18n::language().steam_name());
+                rt.spawn(async move {
+                    match api.details(id).await {
+                        Ok(details) => *out.lock().unwrap() = Some(Arc::new(details)),
+                        Err(e) => tracing::debug!("store details of {id}: {e}"),
+                    }
+                    egui.request_repaint();
+                });
+            }
+            slot
+        });
+        slot.lock().unwrap().clone()
+    }
+
+    /// The panel of the "i" button. It opens downwards in 0.3 s.
+    fn steam_details(&mut self, ui: &mut Ui, game: &Shown, t: &Theme, ctx: &mut Ctx) {
+        let k = ui.ctx().animate_bool_with_time(ui.scope_id().with(("details", game.id)), self.steam_details_open(game), 0.3);
+        if k == 0.0 {
+            return;
+        }
+        let full = ui.available_rect_before_wrap().shrink2(vec2(SIDE, 0.0));
+        let shown = Rect::from_min_size(full.min, vec2(full.width(), (k * self.steam.game.details_height).round()));
+        let mut child = ui.new_child(UiBuilder::new().id_salt("details").max_rect(full));
+        child.set_clip_rect(shown.intersect(ui.clip_rect()));
+        child.painter().rect_filled(shown, SQUARE, Color32::from_black_alpha(0x55));
+        let end = self.steam_details_in(&mut child, game, full, t, ctx);
+        if end - full.top() != self.steam.game.details_height {
+            self.steam.game.details_height = end - full.top();
+            ui.ctx().request_repaint();
+        }
+        ui.allocate_space(vec2(full.width(), shown.height()));
+    }
+
+    fn steam_details_in(&mut self, ui: &mut Ui, game: &Shown, full: Rect, t: &Theme, ctx: &mut Ctx) -> f32 {
+        let p = ui.painter().clone();
+        let inner = full.shrink(9.0);
+        let cover = Rect::from_min_size(inner.min, vec2(107.0, 160.0));
+        let capsule = props::custom_art(game.id, "capsule").unwrap_or_else(|| if game.custom.is_some() { String::new() } else { art::capsule(game.id) });
+        p.add(egui::Shadow { offset: [1, 1], blur: 12, spread: 0, color: Color32::BLACK }.as_shape(cover, SQUARE));
+        w::image_or_title(ui, t, cover, &capsule, &game.name, SQUARE);
+        let mut end = cover.bottom();
+
+        let features = features(game);
+        let wide = features.iter().map(|(_, name)| p.layout_no_wrap((*name).to_owned(), w::font(13.0), LABEL).size().x).fold(0.0, f32::max);
+        let last = if features.is_empty() { inner.right() } else { inner.right() - wide - 34.0 - 12.0 };
+        for (i, (glyph, name)) in features.iter().enumerate() {
+            let y = inner.top() + 14.0 + 24.0 * i as f32;
+            match glyph {
+                Some(glyph) => glyphs::paint(ui, Rect::from_center_size(pos2(last + 16.0, y), Vec2::splat(18.0)), *glyph, white(0x80)),
+                None => {
+                    s::line(&p, pos2(last + 16.0, y), Align::Center, "HDR", w::font_bold(9.0), white(0x80));
+                }
+            }
+            s::line(&p, pos2(last + 37.0, y), Align::Min, name, w::font(13.0), hex(0x919191));
+            end = end.max(y + 13.0);
+        }
+
+        // The rest in two columns of the same width: the text and the facts.
+        let left = cover.right() + 9.0;
+        let half = (last - 8.0 - left - 8.0) / 2.0;
+        let store = if game.custom.is_some() { None } else { self.steam_store(game.id) };
+        let text = match (&game.custom, &store) {
+            (Some(g), _) => t!("Some detailed information on {name} is unavailable because it is a non-Steam game or mod. Aurora still starts it for you.", name = g.name),
+            (None, Some(d)) => d.short_description.clone(),
+            _ => String::new(),
+        };
+        let width = if game.custom.is_some() { inner.right() - left - 30.0 } else { half - 33.0 };
+        end = end.max(paragraph(&p, pos2(left + 8.0, inner.top() + 5.0), width, &text, w::font(14.0), 18.0, LABEL, usize::MAX) + 12.0);
+        if game.custom.is_none() {
+            let facts = Rect::from_min_max(pos2(left + half + 12.0, inner.top() + 6.0), pos2(last - 10.0, f32::INFINITY));
+            end = end.max(self.steam_facts(ui, game, store.as_deref(), facts, ctx));
+        }
+
+        let foot = self.steam_foot(game);
+        end += 7.0;
+        for (text, tip) in &foot {
+            let galley = p.layout(text.clone(), w::font(13.0), LABEL, inner.width());
+            let rect = Rect::from_min_size(pos2(inner.left(), end), galley.size());
+            p.galley(rect.min, galley, LABEL);
+            if !tip.is_empty() {
+                ui.interact(rect, ui.scope_id().with(text), Sense::hover()).on_hover_text(tip);
+            }
+            end = rect.bottom() + 2.0;
+        }
+        (end + 6.0).round()
+    }
+
+    /// Developer, publisher and release date, then what Aurora's own page of a
+    /// game shows: people playing, build, versions.
+    fn steam_facts(&mut self, ui: &Ui, game: &Shown, store: Option<&store::Details>, place: Rect, ctx: &mut Ctx) -> f32 {
+        let mut facts: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
+        if let Some(d) = store {
+            for (label, kind, names) in [(t!("Developer:"), "developer", &d.developers), (t!("Publisher:"), "publisher", &d.publishers)] {
+                if !names.is_empty() {
+                    facts.push((label.into(), names.iter().map(|n| (n.clone(), Some(format!("{kind}:{n}")))).collect()));
+                }
+            }
+            if !d.release_date.is_empty() {
+                facts.push((t!("Release Date:").into(), vec![(d.release_date.clone(), None)]));
+            }
+        }
+        let own = |label: &str, value: String| {
+            let colon = match i18n::language() {
+                i18n::Lang::French => " :",
+                i18n::Lang::Chinese => "：",
+                _ => ":",
+            };
+            (format!("{}{colon}", w::sentence_case(label)), vec![(value, None)])
+        };
+        if let Some(n) = self.current_players(game.id) {
+            facts.push(own(t!("PLAYING NOW"), number(n as f64, 0)));
+        }
+        facts.push(own(t!("APP ID"), game.id.to_string()));
+        if let Some(g) = &game.installed {
+            let (build, branch) = self.builds.get(&g.app_id).map(|b| (b.1, b.2.clone())).unwrap_or_else(|| local::manage::installed_build(g));
+            facts.push(own(t!("BUILD"), if branch == "public" { build.to_string() } else { format!("{build} ({branch})") }));
+            if let Some(time) = g.last_updated {
+                facts.push(own(t!("LAST UPDATED"), ui::date(time)));
+            }
+        }
+        if let Some(o) = game.owned.as_ref().filter(|o| !o.branches.is_empty()) {
+            facts.push(own(t!("VERSIONS"), o.branches.len().to_string()));
+        }
+        let p = ui.painter();
+        let mut y = place.top();
+        for (label, values) in facts {
+            let label = p.layout_no_wrap(label, w::font(13.0), LABEL);
+            let x = place.left() + label.size().x + 5.0;
+            p.galley(pos2(place.left(), y), label, LABEL);
+            for (value, search) in values {
+                let galley = p.layout(value, w::font(13.0), Color32::PLACEHOLDER, (place.right() - x).max(40.0));
+                let rect = Rect::from_min_size(pos2(x, y), galley.size());
+                let mut color = if search.is_some() { hex(0xd3d3d3) } else { Color32::WHITE };
+                if let Some(search) = search {
+                    let resp = spot(ui, &search, rect, &search);
+                    color = if resp.hovered() || resp.has_focus() { Color32::WHITE } else { color };
+                    if resp.clicked() {
+                        ctx.navigate("store", Some(search));
+                    }
+                }
+                p.galley(rect.min, galley, color);
+                y = rect.bottom();
+            }
+            y += 7.0;
+        }
+        y
+    }
+
+    /// The lines at the foot of the details, each with its tooltip: Proton,
+    /// and where the Steam features of the game come from.
+    fn steam_foot(&mut self, game: &Shown) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if let Some(g) = &game.custom {
+            out.push((g.exe.clone(), String::new()));
+        }
+        // It reads the install folder: at most every two seconds.
+        if self.steam.game.proton.as_ref().is_none_or(|(id, at, _)| *id != game.id || at.elapsed().as_secs() >= 2) {
+            self.steam.game.proton = Some((game.id, std::time::Instant::now(), proton_line(game)));
+        }
+        if let Some((_, _, line)) = self.steam.game.proton.as_ref().filter(|p| !p.2.is_empty()) {
+            out.push((line.clone(), String::new()));
+        }
+        // Worked out in the background, as on the old page.
+        if let (Some(o), Some(g)) = (&game.owned, &game.installed) {
+            match client::launch_mode_peek(o, &g.install_dir) {
+                Some(mode) => {
+                    let (label, why) = steam_features(&mode);
+                    out.push((format!("{} · {label}", t!("Steam features")), why));
+                }
+                None => {
+                    if let Some(egui) = &self.egui {
+                        egui.request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    // ---------- links ----------
+
+    /// The row of links. In a low window what does not fit in one line goes
+    /// behind a button with three dots.
+    fn steam_links(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
+        ui.add_space(10.0);
+        let id = game.id;
+        let dlc = self.steam_store(id).is_some_and(|d| !d.dlc.is_empty());
+        // Steam knows which games sell items; Aurora sees it in the inventory.
+        let market = matches!(ctx.state.inventory_apps.get(&ctx.state.steam_id), Some(Ok(apps)) if apps.iter().any(|a| a.app_id == id));
+        let game_arg = || Some(id.to_string());
+        let links: Vec<(&str, &str, Option<String>)> = [
+            (true, t!("Store Page"), "store", Some(format!("app:{id}"))),
+            (dlc, t!("DLC|steam"), "dlc", None),
+            (true, t!("Community Hub"), "hub", game_arg()),
+            (game.category(&[29]), t!("Points Shop|steam"), "store", Some(format!("points:{id}"))),
+            (true, t!("Discussions|steam"), "discussions", game_arg()),
+            (true, t!("Guides|steam"), "guides", game_arg()),
+            (game.category(&[30]), t!("Workshop|steam"), "workshop", game_arg()),
+            (market, t!("Market|steam"), "market", None),
+            (true, t!("Support|steam"), "support", Some(format!("game:{id}"))),
+            // Aurora's own.
+            (true, t!("Reviews"), "reviews", None),
+        ]
+        .into_iter()
+        .filter_map(|(show, label, page, arg)| show.then_some((label, page, arg)))
+        .collect();
+
+        let full = ui.available_rect_before_wrap().shrink2(vec2(SIDE, 0.0));
+        let widths: Vec<f32> = links.iter().map(|l| ui.painter().layout_no_wrap(l.0.to_owned(), w::font(13.0), LINK).size().x.ceil() + 24.0).collect();
+        let most = if ui.ctx().content_rect().height() >= 1200.0 { 3 } else { 1 };
+        let (places, rows) = flow(&widths, full.width() - 20.0, 44.0, most, 46.0);
+        let rect = Rect::from_min_size(full.min, vec2(full.width(), 33.0 * rows as f32 + 6.0));
+        let soft = Color32::from_rgba_unmultiplied(0x6c, 0x77, 0x86, 0x1a);
+        ui.painter().add(glass(rect, [soft, soft, BOX[2]]));
+        let mut go = None;
+        for (i, place) in places.iter().enumerate() {
+            if let Some((x, row)) = place {
+                let at = pos2(rect.left() + 10.0 + x, rect.top() + 19.0 + 33.0 * *row as f32);
+                if link(ui, ("link", i), at, false, links[i].0, white(0x52)).clicked() {
+                    go = Some(i);
+                }
+            }
+        }
+        if places.contains(&None) {
+            let dots = Rect::from_center_size(pos2(rect.right() - 33.0, rect.top() + 20.0), Vec2::splat(26.0));
+            let resp = spot(ui, "more", dots, t!("More"));
+            glyphs::paint(ui, dots.shrink(4.0), glyphs::MORE, if resp.hovered() || resp.has_focus() { Color32::WHITE } else { white(0x52) });
+            s::menu_under(&resp, 4, |ui| {
+                for i in (0..links.len()).filter(|i| places[*i].is_none()) {
+                    if s::menu_item(ui, links[i].0).clicked() {
+                        go = Some(i);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.allocate_space(vec2(full.width(), rect.height()));
+        match go.map(|i| links[i].clone()) {
+            Some((_, "dlc", _)) => {
+                crate::links::open_http(&format!("https://store.steampowered.com/dlc/{id}/"));
+            }
+            Some((_, "market", _)) => {
+                crate::links::open_http(&format!("https://steamcommunity.com/market/search?appid={id}"));
+            }
+            Some((_, "reviews", _)) => self.reviews = Some(crate::builtin::reviews::ReviewWindow::new(id, &game.name, true, false)),
+            Some((_, page, arg)) => ctx.navigate(page, arg),
+            None => {}
+        }
+    }
+}
+
+/// Where links of these `widths` stand in rows `room` wide, `gap` apart: left
+/// edge and row, or `None` for those that do not fit in `most` rows. `dots`
+/// is the space for the button that holds those. Also the number of rows.
+fn flow(widths: &[f32], room: f32, gap: f32, most: usize, dots: f32) -> (Vec<Option<(f32, usize)>>, usize) {
+    let run = |keep: f32| {
+        let (mut x, mut row, mut out) = (0.0, 0, Vec::new());
+        for &w in widths {
+            let room = if row + 1 == most { room - keep } else { room };
+            if x > 0.0 && x + w > room {
+                (x, row) = (0.0, row + 1);
+            }
+            out.push((row < most).then_some((x, row)));
+            x += w + gap;
+        }
+        out
+    };
+    let all = run(0.0);
+    let out = if all.contains(&None) { run(dots) } else { all };
+    let rows = out.iter().flatten().map(|p| p.1 + 1).max().unwrap_or(1);
+    (out, rows)
+}
+
+/// The large button at the left of the bar.
+fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
+    let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
+    let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
+    let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
+    let resp = ui.interact(rect, ui.scope_id().with("main"), if primary.dead { Sense::hover() } else { Sense::click() });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.label));
+    let k = over(ui, &resp, 0.2);
+    let round = CornerRadius::same(2);
+    let p = ui.painter();
+    let (color, glyph) = if primary.dead {
+        p.rect_filled(rect, round, hex(0x2e3136));
+        (white(0x80), white(0x80))
+    } else {
+        let at = if resp.is_pointer_button_down_on() { 0.4 } else { 0.25 * (1.0 - k) };
+        let (a, b, glyph) = if primary.look == s::Action::Play { (0x70d61d, 0x01a75b, 0xc1ffcb) } else { (0x47bfff, 0x1a44c2, 0xcbeeff) };
+        s::sliding(p, rect, hex(a), hex(b), at, round);
+        (Color32::WHITE, w::mix(hex(glyph), Color32::WHITE, k))
+    };
+    let left = rect.center().x - (28.0 + text.size().x) / 2.0;
+    let place = Rect::from_center_size(pos2(left + 10.0, rect.center().y), Vec2::splat(20.0));
+    match primary.look {
+        s::Action::Play => s::play_glyph(p, Rect::from_center_size(place.center(), Vec2::splat(15.0)), glyph),
+        s::Action::Install => glyphs::paint(ui, place.shrink(1.0), glyphs::INSTALL, glyph),
+        s::Action::Pause => {
+            for x in [-4.5, 4.5] {
+                p.rect_filled(Rect::from_center_size(place.center() + vec2(x, 0.0), vec2(5.0, 16.0)), SQUARE, glyph);
+            }
+        }
+        s::Action::Stop => glyphs::paint(ui, place, glyphs::CLOSE, glyph),
+    }
+    s::galley(ui.painter(), pos2(left + 28.0, rect.center().y), Align::Min, text, color);
+    s::focus(ui, &resp, rect, round);
+    if primary.dead { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
+}
+
+/// A button of 32 points at the right of the bar.
+fn round_button(ui: &Ui, id: &str, rect: Rect, glyph: Glyph, tip: &str, on: bool, color: Option<Color32>) -> Response {
+    let resp = spot(ui, id, rect, tip);
+    let k = over(ui, &resp, 0.12);
+    let rest = if on { 0x47 } else { 0x24 };
+    let fill = |alpha: u8, c: [u8; 3]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], alpha);
+    ui.painter().rect_filled(rect, CornerRadius::same(4), w::mix(fill(rest, [0xac, 0xb2, 0xc9]), fill(0x42, [0xcd, 0xd5, 0xe2]), k));
+    let size = if glyph == glyphs::INFO { 18.0 } else { 16.0 };
+    // The "i" and the heart keep their color under the pointer.
+    let lit = if glyph == glyphs::INFO || glyph == glyphs::HEART { 0.0 } else { k };
+    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, color.unwrap_or(w::mix(white(0x80), Color32::WHITE, lit)));
+    s::focus(ui, &resp, rect, 4);
+    s::tip_under(resp, tip)
+}
+
+/// The button at the bottom of a long page, which comes up when it is
+/// `needed`. True when it was clicked.
+fn to_top(ui: &Ui, page: Rect, needed: bool) -> bool {
+    let k = ui.ctx().animate_bool_with_time(ui.scope_id().with("to top"), needed, 0.3);
+    if k == 0.0 {
+        return false;
+    }
+    let label = t!("Scroll To Top");
+    let text = s::capitals(ui.painter(), label, w::font(12.0), 1.0, Color32::PLACEHOLDER);
+    let size = vec2(text.size().x.ceil() + 64.0, 24.0);
+    // In the middle of the window, not of the page.
+    let middle = ui.ctx().content_rect().center().x.max(page.left() + size.x / 2.0);
+    let rect = Rect::from_min_size(pos2((middle - size.x / 2.0).round(), page.bottom() - size.y * k), size);
+    let resp = spot(ui, "to top", rect, label);
+    let lit = over(ui, &resp, 0.12);
+    let p = ui.painter().with_clip_rect(page);
+    let bright = |c: Color32| w::mix(c, Color32::WHITE, 0.25 * lit);
+    p.add(egui::Shadow { offset: [0, 0], blur: 8, spread: 0, color: Color32::from_black_alpha(0x88) }.as_shape(rect, 5));
+    w::gradient_rounded(&p, rect, bright(hex(0x1757c4)), bright(hex(0x292d32)), false, CornerRadius { nw: 5, ne: 5, ..CornerRadius::ZERO });
+    s::galley(&p, rect.center(), Align::Center, text, w::mix(hex(0x7cc4ff), Color32::WHITE, lit));
+    resp.clicked()
+}
+
+/// A bar of how much is done.
+fn progress(p: &Painter, rect: Rect, part: f32) {
+    let round = CornerRadius::same((rect.height() / 2.0) as u8);
+    p.rect_filled(rect, round, hex(0x151619));
+    p.rect_filled(rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0)), round, hex(0x2d73ff));
+}
+
+/// The features of a game in Steam's order, by the categories of the store.
+fn features(game: &Shown) -> Vec<(Option<Glyph>, &'static str)> {
+    let partial = game.category(&[18]) && !game.category(&[28]);
+    [
+        (game.category(&[2]), Some(glyphs::PERSON), t!("Single-Player|steam")),
+        (game.category(&[1, 20, 24, 27, 36, 37]), Some(glyphs::PEOPLE), t!("Multi-Player|steam")),
+        (game.category(&[9, 38, 39]), Some(glyphs::PEOPLE), t!("Cooperative Play")),
+        (game.category(&[44]), Some(glyphs::SCREEN), t!("Remote Play Together")),
+        (game.category(&[22]), Some(glyphs::BURST), t!("Achievements|steam")),
+        (game.category(&[23]), Some(glyphs::CLOUD), t!("Cloud Saves")),
+        (game.category(&[30]), Some(glyphs::TOOLS), t!("Steam Workshop|steam")),
+        (game.category(&[62]), Some(glyphs::PEOPLE), t!("Family Sharing")),
+        (game.category(&[28]), Some(glyphs::PAD), t!("Full Controller Support")),
+        (partial, Some(glyphs::PAD), t!("Partial Controller Support")),
+        (game.category(&[55, 56]), Some(glyphs::PAD), t!("DualShock Support")),
+        (game.category(&[57, 58]), Some(glyphs::PAD), t!("DualSense Support")),
+        (game.category(&[59]), Some(glyphs::PAD), t!("Steam Input API")),
+        (game.category(&[31]), Some(glyphs::SCREEN), t!("VR Support")),
+        (game.category(&[61]), None, t!("HDR Support")),
+    ]
+    .into_iter()
+    .filter_map(|(has, glyph, name)| has.then_some((glyph, name)))
+    .collect()
+}
+
+/// "Runs on this computer via Steam Play", for what runs with Proton.
+fn proton_line(game: &Shown) -> String {
+    let (id, steam_id) = match (&game.custom, &game.installed, &game.owned) {
+        (Some(g), ..) if client::non_steam_uses_proton(&g.exe) => (g.id, g.steam_app_id.unwrap_or(g.id)),
+        (None, Some(g), Some(o)) if !cfg!(windows) => {
+            let native = client::native_build(o, &g.install_dir);
+            let choice = client::app_proton(game.id);
+            if matches!((native, choice.as_deref()), (Some((true, _)), None) | (Some(_), Some(client::NATIVE)) | (Some((_, false)), _)) {
+                return String::new();
+            }
+            (game.id, game.id)
+        }
+        _ => return String::new(),
+    };
+    let chosen = client::app_proton(id).filter(|c| c != client::DEFAULT_PROTON);
+    let tool = match chosen {
+        Some(name) => {
+            let shown = client::proton_builds().into_iter().find(|b| b.0.eq_ignore_ascii_case(&name)).map_or(name, |b| b.1);
+            t!("{tool} selected by you for this title.", tool = shown)
+        }
+        None => client::default_proton(steam_id).map(|d| t!("Default ({tool})", tool = d)).unwrap_or_default(),
+    };
+    format!("{} {tool}", t!("Runs on this computer via Steam Play.")).trim_end().to_owned()
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::builtin::library::themed_library_tests::with_ctx;
+    use egui::Shape;
+
+    /// Everything that `add` paints in a page area as wide as in a window of
+    /// 1268 points, in the second of two frames.
+    pub(in crate::builtin::library) fn painted(mut add: impl FnMut(&mut Ui)) -> Vec<Shape> {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        steam().apply(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1008.0, 1254.0));
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, &mut add);
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|s| s.shape).collect();
+        }
+        fn flat(shape: Shape, out: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(list) => list.into_iter().for_each(|s| flat(s, out)),
+                other => out.push(other),
+            }
+        }
+        let mut out = Vec::new();
+        shapes.into_iter().for_each(|s| flat(s, &mut out));
+        out
+    }
+
+    pub(in crate::builtin::library) fn steam() -> Theme {
+        Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }
+    }
+
+    /// The texts among `shapes`, in the order they were painted.
+    pub(in crate::builtin::library) fn texts(shapes: &[Shape]) -> Vec<(String, Pos2)> {
+        shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_owned(), t.pos)) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_page_has_steams_places() {
+        let theme = steam();
+        let shapes = with_ctx(&theme, &[620], |cx| {
+            let mut library = Library::default();
+            painted(|ui| assert!(library.steam_game_page(620, ui, &theme, cx)))
+        });
+        // The main button: 164 x 46, 10 under a picture of 320, 20 from the left. Its left end is #4fc830.
+        let button = shapes.iter().find_map(|s| match s {
+            Shape::Mesh(m) if m.calc_bounds() == Rect::from_min_size(pos2(20.0, 330.0), vec2(164.0, 46.0)) => Some(m.vertices.clone()),
+            _ => None,
+        });
+        let button = button.expect("the main button");
+        let left = button.iter().find(|v| v.pos.x == 20.0).unwrap().color;
+        assert!(left.r().abs_diff(0x4f) <= 4 && left.g().abs_diff(0xc8) <= 4 && left.b().abs_diff(0x30) <= 4, "{left:?}");
+        let words = texts(&shapes);
+        let at = |word: &str| words.iter().find(|w| w.0 == word).unwrap_or_else(|| panic!("no {word:?} in {words:?}")).1;
+        assert_eq!(at("PLAY").y.round(), at("PLAY").y, "on whole points");
+        assert!((at("Store Page").x - 42.0).abs() <= 1.0, "{:?}", at("Store Page"));
+        assert_eq!(at("ACTIVITY").x, 20.0);
+        assert_eq!(at("NOTES").x, 674.0, "the right column");
+    }
+
+    #[test]
+    fn tab_reaches_the_buttons_and_the_links() {
+        let theme = steam();
+        with_ctx(&theme, &[620], |cx| {
+            let ctx = egui::Context::default();
+            ui::install_fonts(&ctx);
+            theme.apply(&ctx);
+            let (mut library, mut reached) = (Library::default(), Vec::new());
+            for _ in 0..24 {
+                let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1008.0, 1254.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, events: vec![tab], ..Default::default() }, |ui| assert!(library.steam_game_page(620, ui, &theme, cx)));
+                out.textures_delta.clear();
+                reached.extend(ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect.center()));
+            }
+            let main = Rect::from_min_size(pos2(20.0, 330.0), vec2(164.0, 46.0));
+            for (what, place) in [("main button", main.center()), ("cog", pos2(876.0, 353.0)), ("details", pos2(918.0, 353.0)), ("heart", pos2(960.0, 353.0))] {
+                assert!(reached.iter().any(|at| at.distance(place) < 2.0), "{what} at {place:?}: {reached:?}");
+            }
+            assert!(reached.iter().any(|at| (at.y - 411.0).abs() < 3.0), "the links: {reached:?}");
+        });
+    }
+
+    #[test]
+    fn the_logo_stands_where_the_game_wants_it() {
+        let room = Rect::from_min_size(pos2(26.0, 16.0), vec2(944.0, 200.0));
+        assert_eq!(logo_place(room, None), (Rect::from_min_size(pos2(26.0, 116.0), vec2(472.0, 100.0)), Align2::LEFT_BOTTOM));
+        let place = model::LogoPlace { pin: "UpperCenter".into(), width: 25.0, height: 40.0 };
+        assert_eq!(logo_place(room, Some(&place)), (Rect::from_min_size(pos2(380.0, 16.0), vec2(236.0, 80.0)), Align2::CENTER_TOP));
+    }
+
+    #[test]
+    fn links_wrap_and_the_rest_goes_behind_the_dots() {
+        let widths = [100.0; 6];
+        let (places, rows) = flow(&widths, 936.0, 44.0, 3, 46.0);
+        assert_eq!((rows, places[5]), (1, Some((720.0, 0))));
+        let (places, rows) = flow(&widths, 500.0, 44.0, 3, 46.0);
+        assert_eq!((rows, places[3], places[4]), (2, Some((432.0, 0)).filter(|p: &(f32, usize)| p.0 + 100.0 <= 500.0).or(Some((0.0, 1))), Some((144.0, 1))));
+        // One line only: the last ones have no place, and the dots have one.
+        let (places, rows) = flow(&widths, 500.0, 44.0, 1, 46.0);
+        assert_eq!((rows, places), (1, vec![Some((0.0, 0)), Some((144.0, 0)), Some((288.0, 0)), None, None, None]));
+    }
+
+    #[test]
+    fn times_and_sizes_read_as_in_steam() {
+        assert_eq!((played(119), played(120), played(1410), played(72_270)), ("119 minutes".into(), "2 hours".into(), "23.5 hours".into(), "1,204.5 hours".into()));
+        assert_eq!((size(74_018_979), size(16 << 30)), ("70.59 MB".into(), "16 GB".into()));
+        let now = 1_798_243_200 + 3600; // 26 December 2026, 01:00
+        assert_eq!((day(now - 1800, now, false), day(now - 7200, now, false)), ("Today".into(), "Yesterday".into()));
+        assert_eq!((day(now - 86_400 * 21, now, false), day(now - 86_400 * 21, now, true)), ("5 Dec".into(), "5 December".into()));
+        assert_eq!(day(1_738_713_600, now, true), "5 Feb 2025", "with the year of another year");
+    }
+
+    #[test]
+    fn the_main_button_follows_the_state_of_the_game() {
+        let theme = steam();
+        with_ctx(&theme, &[620], |cx| {
+            let mut library = Library::default();
+            let mut of = |id| library.steam_primary(cx, id);
+            let play = of(620);
+            assert_eq!((play.label, play.look, play.press, play.dead), ("Play", s::Action::Play, Press::Main, false));
+            // Not in the account: only the store has it.
+            assert_eq!((of(570).label, of(570).press), ("Purchase", Press::Buy));
+        });
     }
 }
