@@ -1087,6 +1087,8 @@ fn menu_row_impl(ui: &mut Ui, t: &Theme, icon: &str, label: &str, tint: Option<C
         return match icon {
             _ if sub => steam_style::submenu_item(ui, label),
             crate::icons::CHECK => steam_style::menu_check(ui, label, true),
+            // A choice of the same list that is not the current one.
+            "" if !selected => steam_style::menu_check(ui, label, false),
             _ => steam_style::menu_choice(ui, label, selected),
         };
     }

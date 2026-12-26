@@ -29,7 +29,7 @@ pub use crate::theme::hex;
 pub const TEXT: Color32 = hex(0xdcdedf);
 /// Help under a label, titles at rest.
 pub const TEXT_DIM: Color32 = hex(0x8b929a);
-/// Text of dead entries, lines in menus.
+/// Text of dead entries, lines in the menus of the title row.
 pub const TEXT_DEAD: Color32 = hex(0x67707b);
 pub const BLUE: Color32 = hex(0x1a9fff);
 /// Menus, buttons, the current entry of a list at the left of a window.
@@ -664,20 +664,18 @@ fn full_row(ui: &mut Ui, natural: f32, height: f32) -> (Rect, Response) {
 
 // ---------- menus ----------
 
-/// The panel of a menu. `pad` is 4 for context menus, 0 for what opens under
-/// the title row, the tabs and the account button.
+/// The panel of a menu that hangs under a button. `pad` is 0 for the title
+/// row, the tabs and the account button, 4 for "Add a Game". In Steam each is a
+/// window of its own and throws no shadow. Right click menus do: egui paints
+/// their panel with the style that [`apply`] sets.
 pub fn menu_frame(pad: i8) -> Frame {
-    Frame::new().fill(MENU).inner_margin(pad).shadow(menu_shadow())
+    Frame::new().fill(MENU).inner_margin(pad)
 }
 
-fn menu_shadow() -> Shadow {
-    Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) }
-}
-
-/// The menu that a click on `button` opens under it. A right click menu is
-/// egui's own `Response::context_menu`, which already looks like Steam's.
+/// The menu that a click on `button` opens under its `rect`. A right click menu
+/// is egui's own `Response::context_menu`, which already looks like Steam's.
 pub fn menu_under<R>(button: &Response, pad: i8, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
-    Popup::menu(button).frame(menu_frame(pad)).width(button.rect.width()).show(add)
+    Popup::menu(button).anchor(button.rect).frame(menu_frame(pad)).width(button.rect.width()).show(add)
 }
 
 /// A title of the menu row at the top of the window, `height` high down to the
@@ -774,12 +772,14 @@ pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> O
     shown
 }
 
-/// The line between two groups of entries.
+/// The line between two groups of entries. Steam has one grey for it in right
+/// click menus and another in what hangs under the title row.
 pub fn menu_line(ui: &mut Ui) {
+    let padded = ui.stack().iter().find(|s| s.frame().fill == MENU).is_some_and(|s| s.frame().inner_margin != Margin::ZERO);
     ui.spacing_mut().item_spacing.y = 0.0;
     let width = if ui.is_sizing_pass() { 1.0 } else { ui.available_width() };
     let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, TEXT_DEAD);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, if padded { hex(0x696969) } else { TEXT_DEAD });
 }
 
 /// What the colored first line of a game's menu does. Play is green, the
@@ -1009,9 +1009,11 @@ pub(crate) fn apply(ctx: &Context) {
         v.window_stroke = Stroke::NONE;
         v.window_corner_radius = CornerRadius::ZERO;
         v.menu_corner_radius = CornerRadius::ZERO;
-        v.popup_shadow = menu_shadow();
+        v.popup_shadow = Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) };
         v.selection.bg_fill = hex(0x54a5d4);
-        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        // The color of selected text. egui also draws it around a focused
+        // field, where Steam has nothing: without a width it does not show.
+        v.selection.stroke = Stroke::new(0.0, Color32::WHITE);
         v.text_cursor.stroke = Stroke::new(1.0, TEXT);
         let w = &mut v.widgets;
         // `bg_fill` is the thumb of a scroll bar, `weak_bg_fill` a button.
@@ -1114,8 +1116,10 @@ fn tooltip(list: &mut egui::layers::PaintList) {
     list.mutate_shape(ShapeIdx(0), |s| {
         let Some((parts, rect)) = frame_of(&mut s.shape, MENU) else { return };
         framed = true;
-        // Menus have 4 points around their content, tooltips 5 and 8.
-        let rect = rect.expand2(vec2(4.0, 1.0));
+        // Menus have 4 points around their content, tooltips 5 and 8, and one
+        // line of help stands 1 point over the middle.
+        let mut rect = rect.expand2(vec2(4.0, 1.0));
+        rect.max.y += if plain { 1.0 } else { 0.0 };
         let shadow = Shadow { offset: [1, 1], blur: 10, spread: 0, color: Color32::from_black_alpha(0x80) };
         *parts = vec![shadow.as_shape(rect, RADIUS).into(), Shape::rect_filled(rect, RADIUS, if plain { hex(0xb3b8bc) } else { RICH_TIP })];
         if plain {
@@ -1259,6 +1263,28 @@ mod tests {
         assert!(rects(&out).iter().any(|r| r.1 == CARD));
         assert_eq!(theme.widget_style, WidgetStyle::Steam);
     }
+
+    #[test]
+    fn choices_with_and_without_a_tick_stay_in_line() {
+        let (ctx, theme) = steam();
+        let out = frame(&ctx, 0.0, vec![], |ui| {
+            w::menu_item(ui, &theme, crate::icons::CHECK, "Auto");
+            w::menu_item(ui, &theme, "", "Official Steam client");
+        });
+        let lefts: Vec<f32> = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t.pos.x) } else { None }).collect();
+        assert_eq!(lefts, [36.0, 36.0]);
+    }
+
+    #[test]
+    fn only_right_click_menus_throw_a_shadow_and_have_their_own_line() {
+        let (ctx, _) = steam();
+        assert_eq!(menu_frame(4).shadow, Shadow::NONE);
+        assert_ne!(ctx.global_style().visuals.popup_shadow, Shadow::NONE);
+        for (pad, grey) in [(0, TEXT_DEAD), (4, hex(0x696969))] {
+            let out = frame(&ctx, 0.0, vec![], |ui| _ = menu_frame(pad).show(ui, menu_line));
+            assert!(rects(&out).iter().any(|r| r.1 == grey && r.0.height() == 1.0), "{pad}");
+        }
+    }
     #[test]
     fn dialogs_and_tooltips_are_decorated_at_the_end_of_the_pass() {
         let (ctx, _) = steam();
@@ -1286,7 +1312,10 @@ mod tests {
 
         frame(&ctx, 2.0, vec![], tip);
         let out = frame(&ctx, 3.0, vec![], tip);
-        assert!(rects(&out).iter().any(|r| r.1 == hex(0xb3b8bc)) && !rects(&out).iter().any(|r| r.1 == MENU));
+        let light = rects(&out).into_iter().find(|r| r.1 == hex(0xb3b8bc)).expect("a light box").0;
+        let text = out.shapes.iter().find_map(|s| if let Shape::Text(t) = &s.shape { Some(Rect::from_min_size(t.pos, t.galley.size())) } else { None }).expect("its text");
+        assert_eq!((text.top() - light.top(), light.bottom() - text.bottom()), (5.0, 6.0));
+        assert!(!rects(&out).iter().any(|r| r.1 == MENU));
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.override_text_color == Some(hex(0x17181c)))));
     }
 
