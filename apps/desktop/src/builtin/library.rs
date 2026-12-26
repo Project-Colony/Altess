@@ -730,6 +730,10 @@ impl Extension for Library {
 
     fn settings(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         let t = ctx.theme.clone();
+        if ui::steam(&t) {
+            self.steam_settings(ui, ctx);
+            return true;
+        }
         let mut show = !self.hide_collections;
         super::settings::switch(ui, &t, t!("Show collections"), t!("Collection groups and the new collection button in the library sidebar, and the Add to collection menu on games."), &mut show);
         self.hide_collections = !show;
