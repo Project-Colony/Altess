@@ -24,7 +24,6 @@ glyph!(SCREEN, r##"<path d="M1 2h14v9.6H1zM2.9 3.9v5.8h10.2V3.9z"/><path d="M4.4
 glyph!(ADD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM6.8 4.2v2.6H4.2v2.4h2.6v2.6h2.4V9.2h2.6V6.8H9.2V4.2z"/>"##);
 glyph!(DOWNLOAD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM7 2.4v3.4H4.4L8 9.2l3.6-3.4H9V2.4zM2.2 9.6v4h11.6v-4H12v2.2H4V9.6z"/>"##);
 glyph!(FRIENDS, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM3.7 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM8.9 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM3 12V9.9C3 8.7 3.8 8 5 8h.8c1.2 0 1.8.7 1.8 1.9V12zM8.4 12V9.9C8.4 8.7 9 8 10.2 8h.8c1.2 0 2 .7 2 1.9V12z"/>"##);
-glyph!(RELOAD, r##"<path d="M6.6 2.6C4.4 3 3 4.7 3 7M9.4 13.2C11.6 12.8 13 11 13 8" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><path d="M.3 6.6h5.4L3 10.2zM10.3 8.6h5.4L13 5z"/>"##);
 glyph!(LOCK, r##"<path d="M3.6 7.2h8.8c1 0 1.6.6 1.6 1.6v1.6c0 2.8-1.6 4.4-4.4 4.4H6.4C3.6 14.8 2 13.2 2 10.4V8.8c0-1 .6-1.6 1.6-1.6zM7.1 9.9v2.6h1.8V9.9z"/><path d="M5 7.6V5.4C5 3.7 6.2 2.6 8 2.6s3 1.1 3 2.8v2.2" fill="none" stroke="#fff" stroke-width="1.8"/>"##);
 glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
@@ -44,7 +43,7 @@ mod tests {
     fn every_glyph_is_an_svg_that_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
-        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, RELOAD, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE] {
+        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
             match image {

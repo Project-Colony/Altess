@@ -99,12 +99,8 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     let start = titles(app, ui, &at, actions);
     account_area(app, ui, &t, &at, start, actions);
     tabs(app, ui, &at, actions);
-    if let Some(url) = &address
-        && address_bar(&mut app.steam.shell, ui, &at, url)
-    {
-        // shortcut: it opens the page again as if by a link, and pages keep
-        // what they have loaded. When they can fetch again on demand, ask them.
-        app.registry.navigate(&app.prefs.page, app.current_arg.as_deref());
+    if let Some(url) = &address {
+        address_bar(&mut app.steam.shell, ui, &at, url);
     }
     footer(app, ui, &at, actions);
     if framed {
@@ -574,26 +570,18 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
     Some(format!("https://steamcommunity.com/{path}"))
 }
 
-/// The address of the page. A click copies it. True: load the page again.
-fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
+/// The address of the page. A click copies it.
+/// Steam has a button before it that loads the page again. Its place stays
+/// empty: Aurora's pages keep what they have loaded and cannot be told to.
+fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
-    let pill = |ui: &Ui, rect: Rect, resp: &Response| {
-        let k = over(ui, resp, 0.15);
-        ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
-        s::focus(ui, resp, rect, CornerRadius::same(11));
-        w::mix(IDLE, SOFT, k)
-    };
-
-    let rect = row.with_max_x(row.left() + 30.0);
-    let resp = spot(ui, "reload", rect, t!("Reload|steam"));
-    let color = pill(ui, rect, &resp);
-    glyphs::paint(ui, Rect::from_min_size(rect.min + vec2(6.0, 2.0), Vec2::splat(18.0)), glyphs::RELOAD, color);
-    let reload = hand(resp).clicked();
-
     let (shown, width) = text(ui, url, w::font(11.0), row.width() - 30.0 - 33.0 - 16.0);
     let rect = Rect::from_min_size(row.min + vec2(30.0, 0.0), vec2(33.0 + width + 16.0, 22.0));
     let resp = spot(ui, "address", rect, url);
-    let color = pill(ui, rect, &resp);
+    let k = over(ui, &resp, 0.15);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
+    s::focus(ui, &resp, rect, CornerRadius::same(11));
+    let color = w::mix(IDLE, SOFT, k);
     glyphs::paint(ui, Rect::from_min_size(rect.min + vec2(10.0, 3.0), Vec2::splat(16.0)), glyphs::LOCK, color);
     s::galley(ui.painter(), pos2(rect.left() + 33.0, rect.center().y), Align::Min, shown, color);
     let resp = hand(resp);
@@ -610,7 +598,6 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
             state.copied = None;
         }
     }
-    reload
 }
 
 /// "Copied!" goes up from the pointer and fades, `k` from 0 to 1.
@@ -901,17 +888,12 @@ mod tests {
     #[test]
     fn a_click_on_the_address_copies_it() {
         let (ctx, mut state, url) = (context(), State::default(), "https://store.steampowered.com/");
-        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        let mut click = |x: f32| {
-            let (pos, mut again, mut copied) = (pos2(x, 77.0), false, false);
-            for events in [vec![egui::Event::PointerMoved(pos)], vec![press(pos, true)], vec![press(pos, false)]] {
-                let out = frame(&ctx, events, |ui| again |= address_bar(&mut state, ui, &at_1268(true), url));
-                copied |= out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == url));
-            }
-            (again, copied, state.copied.is_some())
-        };
-        assert_eq!(click(25.0), (true, false, false), "the arrows load the page again");
-        assert_eq!(click(120.0), (false, true, true));
+        let mut copied = false;
+        for events in click(pos2(120.0, 77.0)) {
+            let out = frame(&ctx, events, |ui| address_bar(&mut state, ui, &at_1268(true), url));
+            copied |= out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == url));
+        }
+        assert!(copied && state.copied.is_some());
     }
 
     #[test]
