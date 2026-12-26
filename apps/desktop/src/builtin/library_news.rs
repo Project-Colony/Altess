@@ -213,6 +213,9 @@ impl Library {
 
     /// Full-window post reader with up/down navigation, like Steam's.
     pub(super) fn reader(&mut self, ui: &mut Ui, t: &Theme, _ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_reader(ui, t) {
+            return;
+        }
         let Some((app, wanted)) = self.reader.as_ref().map(|r| (r.app, r.index)) else { return };
         let Some(events) = self.events(app) else { return };
         if events.is_empty() {

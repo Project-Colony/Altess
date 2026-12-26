@@ -28,6 +28,9 @@ impl LaunchPopup {
 }
 
 pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
+    if ui::steam(&app.prefs.theme) && crate::steam::launch::popup(app, ctx) {
+        return;
+    }
     let Some(p) = &app.launch_popup else { return };
     let now = ctx.input(|i| i.time);
     // Close a moment after the game is up, or if nothing happened for a while.

@@ -258,7 +258,7 @@ pub struct SteamApp {
     /// Items in the Steam cart last time we heard (for "added" toasts).
     cart_count: Option<usize>,
     /// "A download is in progress, exit anyway?" is showing.
-    confirm_exit: bool,
+    pub(crate) confirm_exit: bool,
     window_mode: Option<WindowMode>,
     pub(crate) bigpicture: crate::bigpicture::BigPicture,
     /// Middle-click autoscroll, like a browser.
@@ -278,6 +278,9 @@ pub struct SteamApp {
     taskbar: crate::taskbar::Taskbar,
     flags: crate::builtin::settings::SharedFlags,
     pub friends_window: crate::friends_window::FriendsWindow,
+    /// What the Steam interface remembers, outside of the built-in pages.
+    #[allow(dead_code)] // until a view uses it
+    pub steam: crate::steam::State,
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
     anti_cheat_notices: VecDeque<AntiCheatNotice>,
@@ -493,6 +496,7 @@ impl SteamApp {
             taskbar: crate::taskbar::Taskbar::new(cc),
             flags,
             friends_window: Default::default(),
+            steam: Default::default(),
             links: crate::links::listen(cc.egui_ctx.clone()),
             launch_popup: None,
             anti_cheat_notices: VecDeque::new(),
@@ -1307,6 +1311,9 @@ impl SteamApp {
     }
 
     fn exit_dialog(&mut self, ctx: &egui::Context) {
+        if ui::steam(&self.prefs.theme) && crate::steam::launch::exit_dialog(self, ctx) {
+            return;
+        }
         if !self.confirm_exit {
             return;
         }
@@ -1559,6 +1566,7 @@ impl eframe::App for SteamApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             }
             crate::friends_window::show(self, &ctx, &mut actions);
+            crate::steam::windows(self, &ctx, &mut actions);
             crate::overlay::show(self, &ctx, &mut actions);
             crate::launch_popup::show(self, &ctx);
             crate::tray::show(self, &ctx);
@@ -1759,6 +1767,7 @@ impl eframe::App for SteamApp {
         if big_picture && signed_in {
             crate::bigpicture::show(self, ui, &mut actions);
             crate::friends_window::show(self, &ctx, &mut actions);
+            crate::steam::windows(self, &ctx, &mut actions);
             crate::overlay::show(self, &ctx, &mut actions);
             if !launch_dialog {
                 crate::launch_popup::show(self, &ctx);
@@ -1823,6 +1832,7 @@ impl eframe::App for SteamApp {
             crate::shell::activate_dialog(self, &ctx);
             crate::shell::friend_dialogs(self, &ctx);
             crate::friends_window::show(self, &ctx, &mut actions);
+            crate::steam::windows(self, &ctx, &mut actions);
             crate::overlay::show(self, &ctx, &mut actions);
             if !launch_dialog {
                 crate::launch_popup::show(self, &ctx);

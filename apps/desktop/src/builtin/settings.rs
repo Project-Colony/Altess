@@ -6,6 +6,9 @@ use egui::{Align, Layout, Margin, Sense, Ui, vec2};
 use extensions::{Action, Ctx, Extension, Manifest, PageSpec};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/settings_pages.rs"]
+mod steam;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Section {
     #[default]
@@ -125,6 +128,9 @@ pub struct Settings {
     /// Cached "are we the steam:// handler?" (registry lookups are slow).
     handler: Option<bool>,
     restore: Option<super::storage_ui::StorageDialog>,
+    /// What the Steam view of the pages remembers.
+    #[allow(dead_code)] // until the view uses it
+    steam: steam::State,
 }
 
 impl Settings {
@@ -139,6 +145,7 @@ impl Settings {
             option_hex_bufs: Default::default(),
             handler: None,
             restore: None,
+            steam: Default::default(),
         }
     }
 }
@@ -180,6 +187,9 @@ impl Extension for Settings {
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         let t = ctx.theme.clone();
+        if ui::steam(&t) && self.steam_page(ui, &t, ctx) {
+            return;
+        }
         let round = crate::chrome::panel_rounding(ui, themes::PanelSide::Left);
         egui::Panel::left("settings-nav")
             .exact_size(240.0)

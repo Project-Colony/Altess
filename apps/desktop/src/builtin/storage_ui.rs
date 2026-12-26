@@ -9,6 +9,9 @@ use model::{AppId, InstalledGame, art};
 use std::path::{Path, PathBuf};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/storage.rs"]
+mod steam;
+
 /// Modal state for moving, backing up, or restoring a game.
 pub(super) enum StorageDialog {
     Move(MoveDialog),
@@ -18,6 +21,9 @@ pub(super) enum StorageDialog {
 
 impl StorageDialog {
     pub(super) fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
+        if ui::steam(t) && let Some(open) = self.steam_show(ui, t, ctx, salt) {
+            return open;
+        }
         match self {
             StorageDialog::Move(d) => d.show(ui, t, ctx, salt),
             StorageDialog::Backup(d) => d.show(ui, t, ctx, salt),

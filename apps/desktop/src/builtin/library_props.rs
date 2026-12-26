@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 use store::events::WorkshopItem as RemoteItem;
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/properties.rs"]
+mod steam;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum PropTab {
     #[default]
@@ -279,6 +282,9 @@ mod compatibility_tests {
 
 impl Library {
     pub(super) fn properties_window(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_properties(ui, t, ctx) {
+            return;
+        }
         let Some(app_id) = self.props.as_ref().map(|p| p.app) else { return };
         let custom = self.custom_index(app_id);
         let name = custom.map(|i| self.custom[i].name.clone()).or_else(|| ctx.state.app_name(app_id).map(String::from)).or_else(|| ctx.local.games.iter().find(|g| g.app_id == app_id).map(|g| g.name.clone())).unwrap_or_default();

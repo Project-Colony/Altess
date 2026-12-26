@@ -18,6 +18,7 @@ mod login;
 mod offline_ui;
 mod overlay;
 mod shell;
+mod steam;
 mod taskbar;
 mod theme_renderer;
 #[cfg(target_os = "linux")]

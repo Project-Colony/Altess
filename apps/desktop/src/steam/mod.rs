@@ -1,0 +1,52 @@
+//! The interface of the Steam desktop client. It is drawn when the active
+//! theme sets `widget_style = "steam"`; every other theme keeps Aurora's own.
+//!
+//! A drawing function that has a version here hands over in its first lines:
+//! `if ui::steam(t) && self.steam_home(ui, t, ctx) { return; }`. The new
+//! function returns `false` as long as it draws nothing, and the old one goes
+//! on. A new function must therefore never call the old one it stands for.
+//!
+//! The controls are in `ui::steam_style`. A view that needs the private state
+//! of a built-in page is a child module of that page and is declared there:
+//! `library.rs` with `library_*.rs`, `properties.rs`, `downloads.rs`,
+//! `settings_pages.rs`, `storage.rs` and `update.rs`. The others are declared
+//! below.
+
+use crate::app::SteamApp;
+use extensions::Action;
+
+pub mod chat;
+pub mod cover;
+pub mod friends;
+pub mod launch;
+pub mod login;
+pub mod menus;
+pub mod notifications;
+pub mod settings_window;
+pub mod shell;
+pub mod small_mode;
+pub mod web_style;
+
+/// What the views remember between frames, one structure per file.
+/// It is the field `steam` of [`SteamApp`].
+#[derive(Default)]
+#[allow(dead_code)] // each view reads its own part once it is written
+pub struct State {
+    pub shell: shell::State,
+    pub menus: menus::State,
+    pub notifications: notifications::State,
+    pub settings: settings_window::State,
+    pub friends: friends::State,
+    pub chat: chat::State,
+    pub login: login::State,
+    pub launch: launch::State,
+    pub small_mode: small_mode::State,
+}
+
+/// The views that have a window of their own. Called on every frame, also
+/// while the main window is hidden in the tray.
+pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    if ui::steam(&app.prefs.theme) {
+        settings_window::show(app, ctx, actions);
+    }
+}

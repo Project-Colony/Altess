@@ -14,6 +14,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "steam/update.rs"]
+mod steam;
+
 const REPO: &str = "mollie2999/Aurora";
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -594,6 +597,9 @@ fn restart_to_update(app: &mut SteamApp, ctx: &egui::Context, setup: &std::path:
 
 /// The update window: what's new, and install now or later.
 fn window(app: &mut SteamApp, ctx: &egui::Context) {
+    if ui::steam(&app.prefs.theme) && steam::window(app, ctx) {
+        return;
+    }
     let t = app.prefs.theme.clone();
     let status = STATE.lock().unwrap().status.clone();
     let (release, ready) = match &status {

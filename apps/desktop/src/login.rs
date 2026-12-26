@@ -108,6 +108,9 @@ pub fn wants_tall_window(app: &SteamApp) -> bool {
 const BAR: f32 = 34.0;
 
 pub fn show(app: &mut SteamApp, ui: &mut Ui) {
+    if ui::steam(&app.prefs.theme) && crate::steam::login::show(app, ui) {
+        return;
+    }
     let t = app.prefs.theme.clone();
     let show_form = shows_form(app);
     let phase = app.state.phase.clone();

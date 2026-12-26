@@ -30,6 +30,9 @@ impl AppPtr {
 }
 
 pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    if ui::steam(&app.prefs.theme) && crate::steam::friends::show(app, ctx, actions) {
+        return;
+    }
     actions.append(&mut app.friends_window.pending);
     if !app.friends_window.open {
         return;

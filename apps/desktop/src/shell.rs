@@ -29,6 +29,9 @@ pub fn show_with_theme(
     mut paint_bg: Option<&mut dyn FnMut(&egui::Painter, Rect)>,
     mut paint_chrome: Option<&mut dyn FnMut(&egui::Painter, Rect)>,
 ) {
+    if ui::steam(&app.prefs.theme) && crate::steam::shell::show(app, ui, actions) {
+        return;
+    }
     if let Some(res) = resolved {
         if !res.layout.shell.is_empty() {
             crate::theme_renderer::render_shell(app, ui, actions, res, bg_tex, logo_tex, paint_bg, paint_chrome);
@@ -80,6 +83,9 @@ pub fn show_with_theme(
 
 /// Compact single-column library view (`View -> Small Mode`).
 pub fn show_small_mode(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
+    if ui::steam(&app.prefs.theme) && crate::steam::small_mode::show(app, ui, actions) {
+        return;
+    }
     let t = app.prefs.theme.clone();
     let wr = crate::chrome::window_rounding(ui.ctx());
     let top_round = egui::CornerRadius { nw: wr.nw, ne: wr.ne, sw: 0, se: 0 };
@@ -699,6 +705,9 @@ fn notifications_button(app: &SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Ve
 }
 
 pub(crate) fn notifications_popup(app: &SteamApp, r: &egui::Response, t: &Theme, data: &model::Notifications, actions: &mut Vec<Action>) {
+    if ui::steam(t) && crate::steam::notifications::panel(app, r, t, data, actions) {
+        return;
+    }
     egui::Popup::from_toggle_button_response(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(380.0).show(|ui| {
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.horizontal(|ui| {
@@ -920,6 +929,9 @@ fn app_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action
 
 /// "Activate a product" dialog (product keys).
 pub fn activate_dialog(app: &mut SteamApp, ctx: &egui::Context) {
+    if ui::steam(&app.prefs.theme) && crate::steam::launch::activate_dialog(app, ctx) {
+        return;
+    }
     let t = app.prefs.theme.clone();
     let Some(dlg) = &mut app.activate else { return };
     let mut close = false;
@@ -991,6 +1003,9 @@ fn account_menu(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Ac
 }
 
 pub(crate) fn account_menu_popup(app: &mut SteamApp, resp: &egui::Response, t: &Theme, me: &Persona, actions: &mut Vec<Action>) {
+    if ui::steam(t) && crate::steam::menus::account(app, resp, t, me, actions) {
+        return;
+    }
     egui::Popup::menu(resp).width(250.0).show(|ui| {
         // Every row is a full-width menu row: icon column at 18 px, text at
         // 36 px, same height and hover, so nothing sits against the border.
@@ -1463,6 +1478,9 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, p: &Persona, actions: 
 }
 
 pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) {
+    if ui::steam(&app.prefs.theme) && crate::steam::notifications::toasts(app, ctx, keyboard_inset) {
+        return;
+    }
     let now = ctx.input(|i| i.time);
     app.toasts.retain(|t| t.until > now);
     if app.toasts.is_empty() {
@@ -1508,6 +1526,9 @@ pub enum FriendDialog {
 
 /// Draw the open friend dialog, in the window it was opened from.
 pub fn friend_dialogs(app: &mut SteamApp, ctx: &egui::Context) {
+    if ui::steam(&app.prefs.theme) && crate::steam::friends::dialogs(app, ctx) {
+        return;
+    }
     let Some((vp, dialog)) = app.friend_dialog.clone() else { return };
     if vp != ctx.viewport_id() {
         return;

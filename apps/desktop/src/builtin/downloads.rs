@@ -9,6 +9,9 @@ use model::{InstallState, art};
 use serde::{Deserialize, Serialize};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/downloads.rs"]
+mod steam;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DownloadSettings {
@@ -59,6 +62,9 @@ pub struct Downloads {
     dragging: Option<model::AppId>,
     /// Order just sent to the engine, shown until the engine reports it.
     pending_order: Option<Vec<model::AppId>>,
+    /// What the Steam view of the page remembers.
+    #[allow(dead_code)] // until the view uses it
+    steam: steam::State,
 }
 
 /// Seconds of speed history the graph shows.
@@ -71,7 +77,7 @@ fn running(state: &client::State) -> impl Iterator<Item = &model::DownloadStatus
 
 impl Downloads {
     pub fn new(flags: super::settings::SharedFlags) -> Self {
-        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None }
+        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
     }
 
     /// Record the current speeds once a second while anything runs; the
@@ -149,6 +155,9 @@ impl Extension for Downloads {
         if running(ctx.state).next().is_some() {
             // Keep the speed and graph moving while the page is open.
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if ui::steam(&t) && self.steam_page(ui, &t, ctx) {
+            return;
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(26.0);

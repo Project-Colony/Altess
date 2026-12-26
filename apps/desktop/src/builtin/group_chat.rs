@@ -267,6 +267,9 @@ pub fn group_view(
     in_overlay: bool,
     height: f32,
 ) {
+    if ui::steam(t) && crate::steam::chat::group(ui, t, state, client, group_id, ui_state, actions, in_overlay, height) {
+        return;
+    }
     let Some(g) = state.chat_groups.get(&group_id).cloned() else {
         w::empty(ui, t, icons::USERS_THREE, t!("Group chat closed"), t!("Pick a friend or group chat from the list."));
         return;

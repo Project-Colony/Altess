@@ -323,6 +323,9 @@ pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, client: &impl Sender,
 /// Message list plus composer. Used by Community, the Friends window and
 /// the overlay. Returns a game invite the user chose to join.
 pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Option<Action> {
+    if ui::steam(t) && let Some(join) = crate::steam::chat::body(ui, t, state, client, friend, input, height, in_overlay) {
+        return join;
+    }
     let empty = Vec::new();
     let msgs = state.chats.get(&friend).unwrap_or(&empty);
     let mut join = None;

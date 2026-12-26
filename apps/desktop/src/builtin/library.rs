@@ -8,6 +8,8 @@ use super::{Entry, entries};
 mod news;
 #[path = "library_props.rs"]
 mod props;
+#[path = "../steam/library.rs"]
+mod steam;
 use client::Command;
 use egui::containers::menu::SubMenu;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -378,6 +380,9 @@ pub struct Library {
     last_theme_grouping: themes::LibraryGrouping,
     /// Backfilled `steam_app_id` from `shortcuts.vdf` for legacy non-Steam games.
     shortcuts_backfilled: bool,
+    /// What the views of the Steam interface remember.
+    #[allow(dead_code)] // until a view uses it
+    steam: steam::State,
 }
 
 impl Extension for Library {
@@ -604,7 +609,9 @@ impl Extension for Library {
         if self.hide_collections {
             self.collections_view = None;
         }
-        if !custom_layout.is_empty() {
+        if ui::steam(&t) && self.steam_page(ui, &t, ctx) {
+            // Drawn: the column at the left and the page beside it.
+        } else if !custom_layout.is_empty() {
             crate::theme_renderer::render_library(self, &custom_layout, ui, &t, ctx);
         } else {
             let round = crate::chrome::panel_rounding(ui, themes::PanelSide::Left);
@@ -630,7 +637,9 @@ impl Extension for Library {
         self.import_dialog(ui, &t, ctx);
         self.reader(ui, &t, ctx);
         self.install_window(ui, &t, ctx);
-        self.properties_window(ui, &t, ctx);
+        if !ui::steam(&t) {
+            self.properties_window(ui, &t, ctx);
+        }
         self.run_pending(ctx);
         self.naming_dialog(ui, &t);
         if let Some(mut dlg) = self.storage_dialog.take()
@@ -907,6 +916,9 @@ impl Library {
 
     /// Name a new collection, or rename one.
     fn naming_dialog(&mut self, ui: &mut Ui, t: &Theme) {
+        if ui::steam(t) && self.steam_naming_dialog(ui, t) {
+            return;
+        }
         let Some((index, name, _)) = &mut self.naming else { return };
         let mut done = None;
         ui::widgets::modal(ui.ctx(), egui::Id::unique("collection-name")).show(ui.ctx(), |ui| {
@@ -963,6 +975,9 @@ impl Library {
 
     /// Saves changed both here and in the cloud: ask which to keep, like Steam.
     fn cloud_conflict_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_cloud_conflict_dialog(ui, t, ctx) {
+            return;
+        }
         let Some(hold) = &self.cloud_hold else { return };
         let app = hold.app;
         let name = ctx.state.app_name(app).unwrap_or_default().to_string();
@@ -1095,6 +1110,9 @@ impl Library {
 
     /// Right-click menu for a game anywhere in the library, like Steam's.
     fn game_menu(&mut self, t: &Theme, ctx: &Ctx, resp: &egui::Response, id: AppId, installed: bool, running: bool) {
+        if ui::steam(t) && self.steam_game_menu(t, ctx, resp, id, installed, running) {
+            return;
+        }
         let fav = self.favorites.contains(&id);
         let hid = self.hidden.contains(&id);
         let pick = std::cell::Cell::new(None);
@@ -1389,6 +1407,9 @@ impl Library {
 
     /// The filter popup, like Steam's library filters.
     fn adv_panel(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
+        if ui::steam(t) && self.steam_filter_panel(ui, t, ctx) {
+            return;
+        }
         // Only offer what this library has.
         let apps: Vec<&model::OwnedApp> = ctx.state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc()).collect()).unwrap_or_default();
         let has_genre = |g: u32| apps.iter().any(|a| a.genres.contains(&g));
@@ -1785,6 +1806,9 @@ impl Library {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_sidebar(ui, t, ctx) {
+            return;
+        }
         ui.horizontal(|ui| {
             let home = home_button(
                 ui,
@@ -2041,6 +2065,9 @@ impl Library {
     }
 
     fn add_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_add_dialog(ui, t, ctx) {
+            return;
+        }
         let Some(g) = &mut self.adding else { return };
         let mut close = false;
         let mut add = false;
@@ -2139,6 +2166,9 @@ impl Library {
 
     /// Pick which of Steam's non-Steam games to bring in.
     fn import_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_import_dialog(ui, t, ctx) {
+            return;
+        }
         let Some(list) = &mut self.importing else { return };
         let mut close = false;
         let mut go = false;
@@ -2192,6 +2222,9 @@ impl Library {
 
     /// Steam-style "Your Collections" overview: "+ Create a new collection" plus a card for each collection.
     fn collections_overview(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_collections(ui, t, ctx) {
+            return;
+        }
         let mut open_detail: Option<usize> = None;
         let mut rename_col: Option<(usize, String)> = None;
         let mut delete_col: Option<usize> = None;
@@ -2322,6 +2355,9 @@ impl Library {
 
     /// Steam-style single collection view with rename/delete and drag-and-drop from the sidebar.
     fn collection_detail(&mut self, i: usize, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_collection(i, ui, t, ctx) {
+            return;
+        }
         let Some((name, game_ids)) = self.collections.get(i).map(|c| (c.name.clone(), c.games.clone())) else {
             self.collections_view = Some(CollectionsView::Overview);
             return;
@@ -2592,6 +2628,9 @@ impl Library {
     }
 
     fn custom_page(&mut self, i: usize, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_custom_page(i, ui, t, ctx) {
+            return;
+        }
         self.backfill_shortcuts(ctx);
         let Some(g) = self.custom.get(i).cloned() else {
             self.custom_selected = None;
@@ -2653,6 +2692,9 @@ impl Library {
     }
 
     fn home(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_home(ui, t, ctx) {
+            return;
+        }
         let mut recent: Vec<_> = ctx.local.games.iter().filter(|g| g.last_played.is_some()).collect();
         recent.sort_by_key(|g| std::cmp::Reverse(g.last_played));
         // Recent games across the whole account (installed or not), like Steam.
@@ -2784,6 +2826,9 @@ impl Library {
     }
 
     fn game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_game_page(id, ui, t, ctx) {
+            return;
+        }
         let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).filter(|app| !app.is_dlc());
         let mut installs = ctx.local.games.iter().filter(|game| game.app_id == id);
         // Match entries(): use the last install for owned apps and the first
@@ -3272,6 +3317,9 @@ impl Library {
     }
 
     fn install_window(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_install_dialog(ui, t, ctx) {
+            return;
+        }
         let Some(dlg) = &mut self.install_dialog else { return };
         let id = dlg.app;
         let name = ctx.state.app_name(id).unwrap_or_default().to_string();
@@ -3377,6 +3425,9 @@ impl Library {
     }
 
     fn news_feed_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_news(ui, t, ctx) {
+            return;
+        }
         let mut local_recent: Vec<(u64, AppId)> = ctx
             .local
             .games
@@ -3471,6 +3522,9 @@ impl Library {
     }
 
     fn hidden_games_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_hidden_games(ui, t, ctx) {
+            return;
+        }
         let rows: Vec<(AppId, String, Option<String>, Option<InstalledGame>)> = entries(ctx.state, ctx.local)
             .into_iter()
             .filter(|e| self.hidden.contains(&e.app_id))
@@ -3551,6 +3605,9 @@ impl Library {
     }
 
     fn soundtracks_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_soundtracks(ui, t, ctx) {
+            return;
+        }
         let mut rows: Vec<(AppId, String, Option<String>, Option<InstalledGame>)> = entries(ctx.state, ctx.local)
             .into_iter()
             .filter(|e| e.owned.is_some_and(|o| o.kind.eq_ignore_ascii_case("music")))
@@ -3621,6 +3678,9 @@ impl Library {
 
     /// Compact single-column game list for `View -> Small Mode`.
     pub(crate) fn show_small_mode(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_small_mode(ui, t, ctx) {
+            return;
+        }
         self.finish_uninstalls(ctx);
         self.downloading = ctx
             .state
@@ -3722,7 +3782,9 @@ impl Library {
         self.import_dialog(ui, t, ctx);
         self.reader(ui, t, ctx);
         self.install_window(ui, t, ctx);
-        self.properties_window(ui, t, ctx);
+        if !ui::steam(t) {
+            self.properties_window(ui, t, ctx);
+        }
         self.run_pending(ctx);
         self.naming_dialog(ui, t);
         if let Some(mut dlg) = self.storage_dialog.take()
@@ -3808,6 +3870,11 @@ impl Library {
         let t = ctx.theme.clone();
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
+        // Steam keeps a game's Properties open whatever page the main window
+        // shows; the other themes draw them from the library.
+        if ui::steam(&t) {
+            self.properties_window(ui, &t, ctx);
+        }
     }
 
     /// Is a newer build of the installed version out? (Cached: it reads the
@@ -3883,6 +3950,9 @@ impl Library {
 
     /// One-time notice before a Steam-DRM game first launches.
     fn drm_notice(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_drm_notice(ui, t, ctx) {
+            return;
+        }
         let Some(Dialog::DrmNotice { id, install_dir, args }) = &self.dialog else { return };
         let (id, install_dir, args) = (*id, install_dir.clone(), args.clone());
         let name = ctx.state.app_name(id).unwrap_or_default().to_string();
@@ -3941,6 +4011,9 @@ impl Library {
     }
 
     fn dialogs(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, name: &str, installed: Option<&InstalledGame>) {
+        if ui::steam(t) && self.steam_uninstall_dialog(ui, t, ctx, id, name, installed) {
+            return;
+        }
         if !matches!(self.dialog, Some(Dialog::Uninstall)) {
             return;
         }
@@ -4164,6 +4237,9 @@ fn new_shortcuts<'a>(custom: &[CustomGame], all: impl Iterator<Item = &'a local:
 
 /// Right-click menu for a non-Steam game: what was picked, if anything.
 fn custom_menu(t: &Theme, ctx: &Ctx, resp: &egui::Response, g: &CustomGame) -> Option<MenuAct> {
+    if ui::steam(t) && let Some(pick) = steam::custom_menu(t, ctx, resp, g) {
+        return pick;
+    }
     let mut pick = None;
     resp.context_menu(|ui| pick = custom_menu_items(ui, t, ctx, g));
     pick
@@ -4769,6 +4845,9 @@ impl Library {
 
     /// Steam's "Change Preferred Copy": every family copy of the game with its DLC.
     fn preferred_copy_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        if ui::steam(t) && self.steam_preferred_copy_dialog(ui, t, ctx) {
+            return;
+        }
         let Some((app_id, mut pick)) = self.preferred_copy else { return };
         let Some(family) = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref()) else {
             self.preferred_copy = None;
