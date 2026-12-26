@@ -242,13 +242,14 @@ fn way() -> egui::Id {
     egui::Id::unique("steam-page-way")
 }
 
-/// The list at the left, under `heading`. Returns the page that was clicked.
+/// The list at the left, under `heading`. Returns the page that was clicked,
+/// also when it is the current one: it goes back to its beginning.
 pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>], current: T) -> Option<T> {
     let (all, _) = split(ui.max_rect());
     ui.painter().rect_filled(all, SQUARE, LIST);
     let format = egui::TextFormat { line_height: Some(24.0), ..egui::TextFormat::simple(w::font_bold(17.0), s::BLUE) };
     let mut job = egui::text::LayoutJob::single_section(heading.to_uppercase(), format);
-    job.wrap.max_width = all.width() - 38.0;
+    job.wrap.max_width = all.width() - 28.0;
     let text = ui.painter().layout_job(job);
     let top = all.top() + 36.0;
     let under = top + text.size().y + 20.0;
@@ -288,13 +289,12 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
                 glyphs::paint(ui, Rect::from_min_size(pos2(left, row.center().y - 10.0), Vec2::splat(20.0)), *glyph, color);
                 left += 32.0;
             }
-            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), w::font(14.0), color);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((row.right() - 8.0 - left).max(0.0));
-            s::galley(p, pos2(left, row.center().y), Align::Min, p.layout_job(job), color);
+            let name = s::cut(p, name, w::font(14.0), color, row.right() - 8.0 - left);
+            s::galley(p, pos2(left, row.center().y), Align::Min, name, color);
             s::focus(ui, &resp, row.shrink(3.0), SQUARE);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 picked = Some(*page);
-                let up = (i + 1..entries.len()).any(lit);
+                let up = on || (i + 1..entries.len()).any(lit);
                 ui.data_mut(|d| d.insert_temp(way(), if up { -1.0f32 } else { 1.0 }));
             }
         }
