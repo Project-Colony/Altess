@@ -290,7 +290,7 @@ impl State {
         };
         let Some(played) = game.last_played else { return name(y) };
         name(y - 11.0);
-        g::paint(ui, Rect::from_center_size(pos2(left + 8.0, y + 10.0), Vec2::splat(16.0)), g::CLOCK, s::TEXT_DIM);
+        g::paint(ui, Rect::from_center_size(pos2(left + 8.0, y + 10.0), Vec2::splat(14.7)), g::CLOCK, s::TEXT_DIM);
         let date = format!(" {}", ui::date(played));
         let line = caps(p, 12.0, &[(t!("Last Played|storage"), s::TEXT_DIM), (&date, s::TEXT_DEAD)], end - left - 20.0 - 12.0);
         s::galley(p, pos2(left + 20.0, y + 10.0), Align::Min, line, s::TEXT_DIM);

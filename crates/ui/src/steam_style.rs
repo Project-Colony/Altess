@@ -149,7 +149,7 @@ pub fn gap(ui: &mut Ui, height: f32) {
 
 /// `color` for every corner of a grid over `rect`: for gradients that are
 /// slanted, round or stop before the end.
-fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
+pub fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
     let mut mesh = Mesh::default();
     for i in 0..=columns {
         let x = rect.left() + rect.width() * i as f32 / columns as f32;
@@ -174,7 +174,7 @@ fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2)
 
 /// The main buttons: a gradient 3.3 times wider than the button, which `at`
 /// (0 to 1) slides along. At rest `at` is 0.25, hovered 0, pressed 0.4.
-fn sliding(p: &Painter, rect: Rect, a: Color32, b: Color32, at: f32, radius: CornerRadius) {
+pub fn sliding(p: &Painter, rect: Rect, a: Color32, b: Color32, at: f32, radius: CornerRadius) {
     let color = |x: f32| mix(a, b, (x + 2.3 * at) / 3.3 / 0.6);
     gradient_rounded(p, rect, color(0.0), color(1.0), true, radius);
 }
@@ -1184,7 +1184,11 @@ pub fn library_scroll_bar(ui: &mut Ui) {
 pub fn tip_under(resp: Response, text: &str) -> Response {
     let mut tip = egui::Tooltip::for_enabled(&resp);
     // [`tooltip`] paints the box 1 point higher than egui places it.
-    tip.popup = tip.popup.align(RectAlign::BOTTOM).gap(9.0);
+    // Near the side of the window it moves in until it fits, as in Steam.
+    let font = egui::TextStyle::Body.resolve(&resp.ctx.global_style());
+    let wide = resp.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, TEXT).size().x);
+    let out = resp.rect.center().x + (wide / 2.0).min(142.0) + 8.0 - resp.ctx.content_rect().right();
+    tip.popup = tip.popup.anchor(resp.rect.translate(vec2(-out.max(0.0), 0.0))).align(RectAlign::BOTTOM).gap(9.0);
     tip.show(|ui| ui.label(text));
     resp
 }

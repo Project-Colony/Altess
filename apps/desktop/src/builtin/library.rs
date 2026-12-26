@@ -85,6 +85,10 @@ enum Dialog {
     Uninstall(AppId),
     /// A `steam://validate` link: any web page can hold one.
     Verify(AppId),
+    /// End a running game (the Steam interface asks first).
+    Stop(AppId),
+    /// Take a non-Steam game off the list (the Steam interface asks when something is lost with it).
+    RemoveCustom(AppId),
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
@@ -99,6 +103,23 @@ fn is_steam_drm(mode: &client::LaunchMode) -> bool {
         client::LaunchMode::OfficialSteam { anti_cheat } => anti_cheat == client::STEAM_DRM,
         _ => false,
     }
+}
+
+/// Where a game's Steam features come from, in words: the name of the way and
+/// why it is taken (see docs/steam-compatibility.md).
+fn steam_features(mode: &client::LaunchMode) -> (&'static str, String) {
+    let (label, mut why) = match mode {
+        client::LaunchMode::Aurora => (t!("Aurora"), t!("Achievements, cloud saves and friends work through Aurora.").to_string()),
+        client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) && anti_cheat != "Steam" { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
+        client::LaunchMode::HeadlessHost { .. } => (t!("Your Steam (no window)"), t!("Starts a limited, windowless instance of your own installed Steam in the background, with no store or friends. It signs in and closes when the game does.").to_string()),
+        client::LaunchMode::NoSteam { reason } => (t!("Starts without Steam"), i18n::tr_dyn(reason)),
+    };
+    // These start on the host whenever it can run.
+    if client::steam_build_unknown() && (is_steam_drm(mode) || matches!(mode, client::LaunchMode::Aurora | client::LaunchMode::NoSteam { .. })) {
+        why.push_str("\n\n");
+        why.push_str(t!("Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself."));
+    }
+    (label, why)
 }
 
 /// Library filters like Steam's: any choice within a group, every group must match.
@@ -201,6 +222,8 @@ pub(crate) use news::Reader;
 
 #[derive(Clone, Copy)]
 enum MenuAct {
+    /// What the main button of the game does now (the Steam interface).
+    Main,
     Play,
     Stop,
     Install,
@@ -224,6 +247,8 @@ enum MenuAct {
     Properties,
     ToggleCollection(usize),
     NewCollection,
+    /// A picture of the player's own: "capsule", "hero" or "logo".
+    Art(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -518,6 +543,7 @@ impl Extension for Library {
                 self.pending_preferred_copy = None;
                 self.account = Some(*steam_id);
                 self.page_asked = None;
+                self.steam_signed_in();
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);
@@ -561,6 +587,7 @@ impl Extension for Library {
                 self.launch_or_notice(ctx, *app_id, g.install_dir, args);
             }
             client::Event::SteamCollections(Ok(list)) => self.merge_steam_collections(list),
+            client::Event::Hub(client::hub::Response::StatusPosted { result }) => self.steam_status_posted(ctx, result),
             client::Event::SteamCollectionsSaved { save, delete, result } => {
                 self.collections_saving = false;
                 match result {
@@ -668,6 +695,7 @@ impl Extension for Library {
         self.reader(ui, &t, ctx);
         if !self.in_background(ui, &t) {
             self.install_window(ui, &t, ctx);
+            self.steam_questions(ui, ctx);
         }
         if !ui::steam(&t) {
             self.properties_window(ui, &t, ctx);
@@ -1267,6 +1295,7 @@ impl Library {
         }
         let local = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
         match act {
+            MenuAct::Main => self.steam_press(ctx, id),
             MenuAct::Play => {
                 if let Some(g) = local {
                     let args = self.launch_args_for(id);
@@ -1338,6 +1367,7 @@ impl Library {
                 }
             }
             MenuAct::NewCollection => self.naming = Some((None, String::new(), Some(id))),
+            MenuAct::Art(kind) => self.steam_own_art(ctx, id, kind),
         }
     }
 
@@ -2686,8 +2716,12 @@ impl Library {
     fn apply_custom_menu(&mut self, ctx: &mut Ctx, i: usize, act: MenuAct) {
         let g = &self.custom[i];
         match act {
-            MenuAct::Play => {
+            MenuAct::Play | MenuAct::Main => {
                 self.launch_custom(ctx, i);
+            }
+            MenuAct::Art(kind) => {
+                let id = g.id;
+                self.steam_own_art(ctx, id, kind);
             }
             MenuAct::Browse => {
                 if let Some(dir) = std::path::Path::new(g.exe.trim().trim_matches('"')).parent() {
@@ -2701,6 +2735,7 @@ impl Library {
                 }
             }
             MenuAct::Properties => self.props = Some(props::Props { app: g.id, tab: props::PropTab::General, ..Default::default() }),
+            MenuAct::Uninstall if ui::steam(ctx.theme) => self.steam_remove_custom(i),
             MenuAct::Uninstall => self.remove_custom(i),
             _ => {}
         }
@@ -3046,19 +3081,7 @@ impl Library {
                                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                             }
                             if let Some(mode) = mode {
-                                // These start on the host whenever it can run.
-                                let no_host = client::steam_build_unknown()
-                                    && (is_steam_drm(&mode) || matches!(mode, client::LaunchMode::Aurora | client::LaunchMode::NoSteam { .. }));
-                                let (mode, mut why) = match mode {
-                                    client::LaunchMode::Aurora => (t!("Aurora"), t!("Achievements, cloud saves and friends work through Aurora.").to_string()),
-                                    client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) && anti_cheat != "Steam" { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
-                                    client::LaunchMode::HeadlessHost { .. } => (t!("Your Steam (no window)"), t!("Starts a limited, windowless instance of your own installed Steam in the background, with no store or friends. It signs in and closes when the game does.").to_string()),
-                                    client::LaunchMode::NoSteam { reason } => (t!("Starts without Steam"), i18n::tr_dyn(&reason)),
-                                };
-                                if no_host {
-                                    why.push_str("\n\n");
-                                    why.push_str(t!("Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself."));
-                                }
+                                let (mode, why) = steam_features(&mode);
                                 ui.add_space(20.0);
                                 ui.scope(|ui| w::stat(ui, t, t!("Steam features"), mode)).response.on_hover_text(why);
                             }
@@ -4015,6 +4038,7 @@ impl Library {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
+            self.steam_questions(ui, ctx);
             if let Some(Dialog::Uninstall(id) | Dialog::Verify(id)) = self.dialog {
                 let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
                 let name = ctx.state.app_name(id).map(String::from).or_else(|| installed.as_ref().map(|g| g.name.clone())).unwrap_or_default();
@@ -4959,6 +4983,10 @@ impl Library {
         if copies == 0 || (copy == Some(me) && copies == 1) {
             return;
         }
+        if ui::steam(t) {
+            let open = self.steam_family_row(ui, ctx, id, copy, copies);
+            return self.preferred_copy_choice(ui, t, ctx, (id, copy), open);
+        }
         let mut open = false;
         egui::Frame::new().outer_margin(Margin { left: 24, right: 24, top: 0, bottom: 10 }).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -5008,6 +5036,11 @@ impl Library {
                 }
             });
         });
+        self.preferred_copy_choice(ui, t, ctx, (id, copy), open);
+    }
+
+    /// The dialog behind "Change preferred copy" of the game on the page.
+    fn preferred_copy_choice(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, (id, copy): (AppId, Option<SteamId>), open: bool) {
         if open {
             self.preferred_copy = Some((id, copy));
         }
@@ -6068,7 +6101,7 @@ mod themed_library_tests {
     }
 
     /// Runs `f` with a context like that of a page, for games that are installed.
-    fn with_ctx<R>(theme: &Theme, installed: &[AppId], f: impl FnOnce(&mut Ctx) -> R) -> R {
+    pub(super) fn with_ctx<R>(theme: &Theme, installed: &[AppId], f: impl FnOnce(&mut Ctx) -> R) -> R {
         let game = |id: &AppId| InstalledGame {
             app_id: *id, name: format!("Game {id}"), install_dir: PathBuf::new(), library: PathBuf::new(), size_on_disk: 1, last_updated: None,
             last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,

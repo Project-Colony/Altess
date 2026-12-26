@@ -31,7 +31,7 @@ fn entries() -> Vec<Entry<'static, Section>> {
     let page = |section, name, glyph| Entry::Page(section, name, Some(glyph));
     let mut list = vec![
         page(Section::Account, t!("Account"), g::ACCOUNT),
-        page(Section::Friends, t!("Friends & Chat|steam"), g::PEOPLE),
+        page(Section::Friends, t!("Friends & Chat|steam"), g::CONTACTS),
         page(Section::Family, t!("Family"), g::FAMILY),
         page(Section::Security, t!("Security"), g::SHIELD),
         Entry::Line,
@@ -41,20 +41,20 @@ fn entries() -> Vec<Entry<'static, Section>> {
         page(Section::Library, t!("Library"), g::GRID),
         page(Section::Downloads, t!("Downloads"), g::SAVE),
         page(Section::Folders, t!("Storage"), g::DRIVE),
-        page(Section::Cloud, t!("Cloud"), g::CLOUD),
+        page(Section::Cloud, t!("Cloud"), g::CLOUD_SYNC),
         page(Section::Overlay, t!("In Game|steam"), g::PLAYING),
     ];
     if cfg!(not(windows)) {
         list.push(page(Section::Compatibility, t!("Compatibility"), g::WRENCH));
     }
     list.extend([
-        page(Section::Accessibility, t!("Accessibility"), g::PERSON),
+        page(Section::Accessibility, t!("Accessibility"), g::ACCESS),
         Entry::Line,
-        page(Section::Controller, t!("Controller|steam"), g::PAD),
+        page(Section::Controller, t!("Controller|steam"), g::CONTROLLER),
         Entry::Line,
         page(Section::Appearance, t!("Appearance"), g::PALETTE),
         page(Section::Plugins, t!("Plugins"), g::PLUG),
-        page(Section::About, t!("About"), g::INFO),
+        page(Section::About, t!("About"), g::ABOUT),
     ]);
     list
 }
@@ -161,7 +161,7 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut AccountPages) {
     let balance = state.wallet.map(|(b, c)| t!("Current Balance: {amount}|steam", amount = model::format_money(b, c))).unwrap_or_default();
     let clicked = tiles(ui, [
         (g::CARD, t!("Add Funds|steam"), &balance),
-        (g::HIDDEN, t!("Privacy Settings|steam"), t!("Profile, Games, Inventory, Etc")),
+        (g::PRIVACY, t!("Privacy Settings|steam"), t!("Profile, Games, Inventory, Etc")),
         (g::PENCIL, t!("Account Details|steam"), t!("Store, Security, Family, Devices")),
     ]);
     match clicked {

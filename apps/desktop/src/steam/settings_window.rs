@@ -487,7 +487,7 @@ mod tests {
 
     const PAGES: [Entry<u8>; 4] = [
         Entry::Page(1, "Account", Some(glyphs::ACCOUNT)),
-        Entry::Page(2, "Friends & Chat", Some(glyphs::PEOPLE)),
+        Entry::Page(2, "Friends & Chat", Some(glyphs::CONTACTS)),
         Entry::Line,
         Entry::Page(3, "Without a glyph", None),
     ];

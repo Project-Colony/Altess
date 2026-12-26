@@ -24,7 +24,7 @@ fn role_glyph(role: FamilyRole) -> glyphs::Glyph {
     match role {
         FamilyRole::Adult => glyphs::ADULT,
         FamilyRole::Child => glyphs::CHILD,
-        FamilyRole::Unknown => glyphs::PEOPLE,
+        FamilyRole::Unknown => glyphs::CONTACTS,
     }
 }
 

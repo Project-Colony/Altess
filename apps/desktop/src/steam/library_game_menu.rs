@@ -1,20 +1,281 @@
 //! The menu of a game: right click on a row or a cover, and the cog of its page.
 
 use super::*;
+use std::cell::Cell;
+use ui::steam_style as s;
+
+/// The rows of the list are lower than this, and covers higher: there the
+/// picture can be changed.
+const COVER: f32 = 64.0;
 
 /// What these views remember between frames.
 #[derive(Default)]
-pub(super) struct State {}
+pub(super) struct State {
+    /// What the last menu was opened on, and its game. Some lists number their
+    /// rows: when a game comes or goes above, the row is another game's.
+    opened: Option<(egui::Id, AppId)>,
+}
+
+/// Something else than a line of the menu that the player picked.
+#[derive(Clone, Copy)]
+enum Pick {
+    Act(MenuAct),
+    Route(client::LaunchRoute),
+}
 
 impl Library {
     /// Opens on a right click on `resp`. The choice goes to `Library::menu_request`.
-    pub(crate) fn steam_game_menu(&mut self, _t: &Theme, _ctx: &Ctx, _resp: &egui::Response, _id: AppId, _installed: bool, _running: bool) -> bool {
-        false
+    pub(crate) fn steam_game_menu(&mut self, _t: &Theme, ctx: &Ctx, resp: &egui::Response, id: AppId, _installed: bool, _running: bool) -> bool {
+        let cover = resp.rect.height() > COVER;
+        if resp.secondary_clicked() {
+            self.steam.game_menu.opened = Some((resp.id, id));
+        }
+        let id = self.steam.game_menu.opened.filter(|o| o.0 == resp.id).map_or(id, |o| o.1);
+        let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover)).and_then(|r| r.inner);
+        self.steam_pick(id, pick);
+        true
+    }
+
+    /// The menu of the cog: the same without its first line. Its right edge is
+    /// under that of the button.
+    pub(super) fn steam_cog_menu(&mut self, ctx: &Ctx, cog: &egui::Response, id: AppId) {
+        let menu = egui::Popup::menu(cog).align(egui::RectAlign::BOTTOM_END).gap(0.0);
+        let pick = menu.show(|ui| self.steam_menu_lines(ui, ctx, id, false, false)).and_then(|r| r.inner);
+        self.steam_pick(id, pick);
+    }
+
+    fn steam_pick(&mut self, id: AppId, pick: Option<Pick>) {
+        match pick {
+            Some(Pick::Act(act)) => self.menu_request = Some((id, act)),
+            Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
+            None => {}
+        }
+    }
+
+    /// The lines of the menu, with or without the first one, the main button.
+    fn steam_menu_lines(&mut self, ui: &mut Ui, ctx: &Ctx, id: AppId, main: bool, cover: bool) -> Option<Pick> {
+        if let Some(i) = self.custom_index(id) {
+            return custom_lines(ui, &self.custom[i], main, cover).map(Pick::Act);
+        }
+        let pick = Cell::new(None);
+        let line = |ui: &mut Ui, label: &str, act: MenuAct| entry(ui, label, Pick::Act(act), &pick);
+        // Dead lines are in a scope of their own, which would add its space.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if main {
+            let primary = self.steam_primary(ctx, id);
+            if ui.add_enabled_ui(!primary.dead, |ui| s::menu_action(ui, primary.label, primary.look)).inner.clicked() {
+                pick.set(Some(Pick::Act(MenuAct::Main)));
+                ui.close();
+            }
+        }
+        let fav = self.favorites.contains(&id);
+        line(ui, if fav { t!("Remove from Favorites|steam") } else { t!("Add to Favorites|steam") }, MenuAct::Favorite);
+        if !self.hide_collections {
+            s::submenu(ui, t!("Add to|steam"), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, c) in self.collections.iter().enumerate() {
+                    ui.add_enabled_ui(!c.games.contains(&id), |ui| line(ui, &c.name, MenuAct::ToggleCollection(i)));
+                }
+                if !self.collections.is_empty() {
+                    s::menu_line(ui);
+                }
+                line(ui, &format!("+  {}", t!("New collection…|steam")), MenuAct::NewCollection);
+            });
+            if self.collections.iter().any(|c| c.games.contains(&id)) {
+                s::submenu(ui, t!("Remove from|steam"), |ui| {
+                    for (i, c) in self.collections.iter().enumerate().filter(|(_, c)| c.games.contains(&id)) {
+                        line(ui, &c.name, MenuAct::ToggleCollection(i));
+                    }
+                });
+            }
+        }
+        s::submenu(ui, t!("Manage|steam"), |ui| self.steam_manage_lines(ui, ctx, id, cover, &pick));
+        s::menu_line(ui);
+        line(ui, t!("Properties…|steam"), MenuAct::Properties);
+        pick.get()
+    }
+
+    /// The submenu "Manage". Steam has no submenu for the way a game starts:
+    /// that one stands after its own entries.
+    fn steam_manage_lines(&self, ui: &mut Ui, ctx: &Ctx, id: AppId, cover: bool, pick: &Cell<Option<Pick>>) {
+        let line = |ui: &mut Ui, label: &str, act: MenuAct| entry(ui, label, Pick::Act(act), pick);
+        let installed = ctx.local.games.iter().find(|g| g.app_id == id);
+        let hidden = self.hidden.contains(&id);
+        if hidden {
+            line(ui, t!("Remove from Hidden"), MenuAct::Hide);
+        }
+        if installed.is_some() {
+            line(ui, t!("Add desktop shortcut|steam"), MenuAct::Shortcut);
+        }
+        if cover {
+            line(ui, artwork(id), MenuAct::Art("capsule"));
+        }
+        if installed.is_some() {
+            line(ui, t!("Browse local files|steam"), MenuAct::Browse);
+        }
+        if !hidden {
+            line(ui, t!("Hide this game|steam"), MenuAct::Hide);
+        }
+        if let Some(private) = ctx.state.app_private(id) {
+            line(ui, if private { t!("Unmark as Private") } else { t!("Mark as Private") }, MenuAct::Private(!private));
+        }
+        let Some(game) = installed else { return };
+        line(ui, t!("Back up game files…|steam"), MenuAct::Backup);
+        #[cfg(windows)]
+        let _ = game;
+        #[cfg(not(windows))]
+        if local::compat::prefix_dir(&game.install_dir, id).is_some() {
+            line(ui, t!("Browse Proton prefix"), MenuAct::BrowsePrefix);
+        }
+        s::submenu(ui, t!("Launch route"), |ui| {
+            let now = self.games.get(&id).map_or(client::LaunchRoute::Auto, |s| s.launch_route);
+            for (route, label) in [
+                (client::LaunchRoute::Auto, t!("Auto")),
+                (client::LaunchRoute::OfficialSteam, t!("Official Steam client")),
+                (client::LaunchRoute::WindowlessHost, t!("Windowless Steam host")),
+            ] {
+                if s::menu_check(ui, label, now == route).clicked() {
+                    pick.set(Some(Pick::Route(route)));
+                    ui.close();
+                }
+            }
+        });
+        s::menu_line(ui);
+        line(ui, t!("Uninstall|steam"), MenuAct::Uninstall);
     }
 }
 
-/// The menu of a non-Steam game. `None`: not drawn. `Some` holds the entry
-/// that was picked, if any.
-pub(crate) fn custom_menu(_t: &Theme, _ctx: &Ctx, _resp: &egui::Response, _game: &CustomGame) -> Option<Option<MenuAct>> {
-    None
+/// A line of the menu that leads to `what`.
+fn entry(ui: &mut Ui, label: &str, what: Pick, pick: &Cell<Option<Pick>>) {
+    if s::menu_item(ui, label).clicked() {
+        pick.set(Some(what));
+        ui.close();
+    }
+}
+
+/// The entry of a cover for a picture of the player's own.
+fn artwork(id: AppId) -> &'static str {
+    if props::custom_art(id, "capsule").is_some() { t!("Clear custom artwork") } else { t!("Set custom artwork") }
+}
+
+/// The lines for a non-Steam game. It has no favorites and no collections in Aurora.
+fn custom_lines(ui: &mut Ui, g: &CustomGame, main: bool, cover: bool) -> Option<MenuAct> {
+    let pick = Cell::new(None);
+    let line = |ui: &mut Ui, label: &str, act: MenuAct| {
+        if s::menu_item(ui, label).clicked() {
+            pick.set(Some(act));
+            ui.close();
+        }
+    };
+    if main && s::menu_action(ui, t!("Play"), s::Action::Play).clicked() {
+        pick.set(Some(MenuAct::Main));
+        ui.close();
+    }
+    s::submenu(ui, t!("Manage|steam"), |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if cover {
+            line(ui, artwork(g.id), MenuAct::Art("capsule"));
+        }
+        line(ui, t!("Browse local files|steam"), MenuAct::Browse);
+        let private = format!("{} {}", t!("Mark as Private"), t!("(Not available for non-Steam games)"));
+        ui.add_enabled_ui(false, |ui| s::menu_item(ui, &private));
+        line(ui, t!("Remove non-Steam game from your library"), MenuAct::Uninstall);
+        #[cfg(not(windows))]
+        if client::non_steam_compat_data(&g.exe, g.steam_app_id).is_some() {
+            line(ui, t!("Browse Proton prefix"), MenuAct::BrowsePrefix);
+        }
+    });
+    s::menu_line(ui);
+    line(ui, t!("Properties…|steam"), MenuAct::Properties);
+    pick.get()
+}
+
+/// The menu of a non-Steam game, on a right click on `resp`: the entry that
+/// was picked, if any.
+pub(crate) fn custom_menu(_t: &Theme, _ctx: &Ctx, resp: &egui::Response, game: &CustomGame) -> Option<Option<MenuAct>> {
+    let cover = resp.rect.height() > COVER;
+    Some(egui::Popup::context_menu(resp).show(|ui| custom_lines(ui, game, true, cover)).and_then(|r| r.inner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtin::library::steam::game::tests::{painted, steam, texts};
+    use crate::builtin::library::themed_library_tests::with_ctx;
+    use egui::{Pos2, Vec2};
+
+    fn lines(library: &mut Library, installed: &[AppId], mut add: impl FnMut(&mut Library, &mut Ui, &Ctx)) -> Vec<String> {
+        let shapes = with_ctx(&steam(), installed, |cx| painted(|ui| add(library, ui, cx)));
+        texts(&shapes).into_iter().map(|t| t.0).collect()
+    }
+
+    fn menu(library: &mut Library, installed: &[AppId], id: AppId, main: bool) -> Vec<String> {
+        lines(library, installed, |l, ui, cx| {
+            l.steam_menu_lines(ui, cx, id, main, false);
+        })
+    }
+
+    fn manage(library: &mut Library, installed: &[AppId], cover: bool) -> Vec<String> {
+        lines(library, installed, |l, ui, cx| l.steam_manage_lines(ui, cx, 620, cover, &Cell::new(None)))
+    }
+
+    #[test]
+    fn entries_stand_in_steams_order() {
+        let mut library = Library::default();
+        assert_eq!(menu(&mut library, &[620], 620, true), ["PLAY", "Add to Favorites", "Add to", "Manage", "Properties…"]);
+        assert_eq!(menu(&mut library, &[620], 620, false), ["Add to Favorites", "Add to", "Manage", "Properties…"], "the cog");
+        library.favorites.insert(620);
+        library.collections.push(Collection { name: "Co-op".into(), games: [620].into(), steam_id: None });
+        assert_eq!(menu(&mut library, &[], 620, false), ["Remove from Favorites", "Add to", "Remove from", "Manage", "Properties…"]);
+
+        // "Mark as Private" needs Steam's answer, which is not there.
+        let installed = ["Add desktop shortcut", "Browse local files", "Hide this game", "Back up game files…", "Launch route", "Uninstall"];
+        assert_eq!(manage(&mut library, &[620], false), installed);
+        assert_eq!(manage(&mut library, &[], true), ["Set custom artwork", "Hide this game"]);
+        library.hidden.insert(620);
+        assert_eq!(manage(&mut library, &[], false), ["Remove from Hidden"]);
+    }
+
+    #[test]
+    fn the_menu_stays_with_its_game_when_the_list_moves() {
+        let theme = steam();
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        theme.apply(&egui);
+        let mut library = Library::default();
+        let mut time = 0.0;
+        // Rows of 30 points that are known by their place, as in the small mode.
+        let mut frame = |games: &[AppId], events| {
+            time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))), time: Some(time), events, ..Default::default() };
+            with_ctx(&theme, &[], |cx| {
+                let mut out = egui.run_ui(input, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    for id in games {
+                        let row = ui.allocate_exact_size(vec2(300.0, 30.0), Sense::click()).1;
+                        library.steam_game_menu(&theme, cx, &row, *id, false, false);
+                    }
+                });
+                out.textures_delta.clear();
+            });
+            library.menu_request.take().map(|(id, _)| id)
+        };
+        let click = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let row = pos2(60.0, 45.0);
+        frame(&[100, 200, 300], vec![egui::Event::PointerMoved(row)]);
+        frame(&[100, 200, 300], vec![click(row, egui::PointerButton::Secondary, true)]);
+        frame(&[100, 200, 300], vec![click(row, egui::PointerButton::Secondary, false)]);
+        let now = [50, 100, 200, 300];
+        let entry = row + vec2(30.0, 49.0);
+        for events in [vec![], vec![], vec![egui::Event::PointerMoved(entry)], vec![], vec![click(entry, egui::PointerButton::Primary, true)]] {
+            frame(&now, events);
+        }
+        assert_eq!(frame(&now, vec![click(entry, egui::PointerButton::Primary, false)]), Some(200));
+    }
+
+    #[test]
+    fn a_non_steam_game_starts_and_has_its_own_entries() {
+        let mut library = Library { custom: vec![CustomGame { name: "Tool".into(), exe: "/bin/tool".into(), id: CUSTOM_ID_BIT | 7, ..Default::default() }], ..Default::default() };
+        assert_eq!(menu(&mut library, &[], CUSTOM_ID_BIT | 7, true), ["PLAY", "Manage", "Properties…"]);
+    }
 }
