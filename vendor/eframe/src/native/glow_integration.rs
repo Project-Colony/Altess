@@ -1338,6 +1338,11 @@ impl GlowWinitRunning<'_> {
 
                 lost_focus = !focused;
                 glutin.focused_viewport = focused.then_some(viewport_id).flatten();
+                // Aurora: a covered window gets no frame on Wayland, and its info would keep the
+                // focus it had in its last one.
+                if let Some(viewport) = viewport_id.and_then(|id| glutin.viewports.get_mut(&id)) {
+                    viewport.info.focused = Some(focused);
+                }
             }
 
             // The reply to `Frame::request_activation_token`. Hold it for the app

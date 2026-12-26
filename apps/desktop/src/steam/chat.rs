@@ -78,8 +78,9 @@ impl State {
     /// Whether new messages of the chat in front are seen when they come: the
     /// window has the keyboard and the chat is scrolled to its end. Steam also
     /// looks at how long the player has done nothing; Aurora does not know it.
-    pub fn reads(&self) -> bool {
-        self.read
+    pub fn reads(&self, ctx: &egui::Context) -> bool {
+        // A window that is covered draws no frame in which it could notice this.
+        self.read && ctx.input(|i| i.raw.viewports.get(&window_id()).is_none_or(|v| v.focused != Some(false)))
     }
 
     /// The window shows `title` from now on. If it was asked for while it was
@@ -1700,8 +1701,22 @@ mod tests {
         assert!(state.groups[&7].loaded_groups.is_empty() && state.groups[&7].loaded_channels.is_empty());
         assert_eq!((state.tabs.len(), &state.drafts[&2][..]), (2, "secret"));
         state.forget_account();
-        assert!(state.tabs.is_empty() && state.drafts.is_empty() && state.groups.is_empty() && state.allowed.is_empty() && !state.reads());
+        assert!(state.tabs.is_empty() && state.drafts.is_empty() && state.groups.is_empty() && state.allowed.is_empty() && !state.read);
         assert!(state.seen, "the window is still to be closed");
+    }
+
+    #[test]
+    fn a_window_that_lost_the_keyboard_reads_nothing_before_its_next_frame() {
+        let state = State { read: true, ..Default::default() };
+        let reads = |focused: Option<bool>| {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            raw.viewports.insert(window_id(), egui::ViewportInfo { focused, ..Default::default() });
+            let mut out = ctx.run_ui(raw, |_| {});
+            out.textures_delta.clear();
+            (state.reads(&ctx), State::default().reads(&ctx))
+        };
+        assert_eq!([Some(true), None, Some(false)].map(reads), [(true, false), (true, false), (false, false)]);
     }
 
     #[test]

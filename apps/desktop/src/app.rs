@@ -666,11 +666,11 @@ impl SteamApp {
     }
 
     /// Whether the friends window, or the one with the chats, has this chat in front.
-    fn chat_window_shows(&self, target: ChatTarget) -> bool {
+    fn chat_window_shows(&self, ctx: &egui::Context, target: ChatTarget) -> bool {
         // In the Steam interface the chats stay open in a window without the list,
         // so what counts is whether the player looks at it. It is not there while
         // Big Picture covers the screen.
-        let shown = if ui::steam(&self.prefs.theme) { !self.bigpicture.active && self.steam.chat.reads() } else { self.friends_window.open };
+        let shown = if ui::steam(&self.prefs.theme) { !self.bigpicture.active && self.steam.chat.reads(ctx) } else { self.friends_window.open };
         shown && self.friends_window.chat == Some(target)
     }
 
@@ -696,7 +696,7 @@ impl SteamApp {
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
-                    || self.chat_window_shows(ChatTarget::Friend(m.friend));
+                    || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
                     let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
@@ -710,7 +710,7 @@ impl SteamApp {
                         .as_deref()
                         .and_then(|s| s.strip_prefix("group:"))
                         .is_some_and(|rest| rest.split(':').next().and_then(|g| g.parse::<u64>().ok()) == Some(m.group_id));
-                let open_fw = self.chat_window_shows(ChatTarget::Group(m.group_id));
+                let open_fw = self.chat_window_shows(ctx, ChatTarget::Group(m.group_id));
                 if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.do_not_disturb() {
                     if let Some(g) = self.state.chat_groups.get(&m.group_id) {
                         let ch_muted = g.channel(m.chat_id).is_some_and(|c| c.unread_muted);
@@ -741,7 +741,7 @@ impl SteamApp {
                 self.friend_dialog = None;
             }
             self.state.apply(&e);
-            if let Event::Message(m) = &e && self.chat_window_shows(ChatTarget::Friend(m.friend)) {
+            if let Event::Message(m) = &e && self.chat_window_shows(ctx, ChatTarget::Friend(m.friend)) {
                 // Read as it comes, or the list would show it as unread for a frame.
                 self.state.unread.remove(&m.friend);
             }
