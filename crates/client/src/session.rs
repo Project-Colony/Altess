@@ -2449,7 +2449,9 @@ impl Online {
                 if w.has_wallet() {
                     let balance = w.balance64.unwrap_or(w.balance() as i64);
                     let pending = w.balance64_delayed.unwrap_or(w.balance_delayed() as i64);
-                    self.wallet_currency = Some(w.currency());
+                    if self.wallet_currency.replace(w.currency()) != Some(w.currency()) {
+                        self.pages.forget_prices();
+                    }
                     sink(Event::Wallet { balance, currency: w.currency(), pending });
                 }
             }
@@ -3284,9 +3286,12 @@ impl Online {
         }
         let c = conn.clone();
         self.page_block(app_id, Block::Friends, sink, async move { page::friends(&c, app_id).await });
-        let country = model::store_country(self.wallet_currency, &self.country);
-        let lang = language.clone();
-        self.page_block(app_id, Block::Dlc, sink, async move { page::dlc(country, app_id, &lang).await });
+        // Steam names the country and the wallet shortly after the sign-in.
+        // Prices of another country would stay for an hour.
+        if let Some(country) = model::store_country(self.wallet_currency, &self.country) {
+            let lang = language.clone();
+            self.page_block(app_id, Block::Dlc, sink, async move { page::dlc(&country, app_id, &lang).await });
+        }
         let (c, refresh, cache, lang) = (conn.clone(), self.refresh_token.clone(), self.web.clone(), language.clone());
         self.page_block(app_id, Block::Badge, sink, async move {
             let web = crate::market::web(&c, me, &refresh, &cache).await?;
@@ -4988,16 +4993,11 @@ mod reorder_tests {
         assert_eq!(super::rich_presence_broadcast_targets(&friends, &personas), vec![10, 30]);
     }
 
-    #[tokio::test]
-    async fn presence_resync_and_playing_session_state_unblock() {
+    /// `me` with one friend, in a game while another session is playing.
+    fn session(conn: &net::Connection, me: model::SteamId, friend: model::SteamId) -> super::Online {
         use std::collections::HashMap;
-        let me: model::SteamId = 76561198000000123;
-        let friend: model::SteamId = 76561198000000999;
-        let (conn, mut rx) = net::Connection::loopback();
-        conn.set_session(me, 77);
-        let (ipc, _ipc_rx) = crate::ipc::Server::start();
-
-        let mut st = super::Online {
+        let (ipc, _) = crate::ipc::Server::start();
+        super::Online {
             licenses: Vec::new(),
             library_load: Default::default(),
             conn: conn.clone(),
@@ -5056,7 +5056,37 @@ mod reorder_tests {
             pages: Default::default(),
             pages_language: String::new(),
             prefix_setups: Default::default(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn dlc_are_loaded_once_the_currency_is_known() {
+        use crate::game_page::Block;
+        let mut st = session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let due = |st: &super::Online, app_id, block| st.pages.due(app_id, block, std::time::Instant::now());
+        st.load_game_page(620, "english".into(), &sink);
+        assert!(!due(&st, 620, Block::Friends) && due(&st, 620, Block::Dlc), "the country isn't known yet");
+
+        st.country = "US".into();
+        st.load_game_page(440, "english".into(), &sink);
+        assert!(!due(&st, 440, Block::Dlc));
+        let wallet = proto::CMsgClientWalletInfoUpdate { has_wallet: Some(true), currency: Some(3), ..Default::default() };
+        let raw = net::Packet::encode(net::emsg::CLIENT_WALLET_INFO_UPDATE, &proto::CMsgProtoBufHeader::default(), &wallet);
+        let (apps_tx, _apps_rx) = tokio::sync::mpsc::unbounded_channel();
+        for (again, why) in [(true, "euros"), (false, "only the balance changed")] {
+            st.handle(net::Packet::decode(&raw).unwrap().unwrap(), &sink, &apps_tx).unwrap();
+            assert_eq!((due(&st, 440, Block::Dlc), due(&st, 440, Block::Friends)), (again, false), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn presence_resync_and_playing_session_state_unblock() {
+        let me: model::SteamId = 76561198000000123;
+        let friend: model::SteamId = 76561198000000999;
+        let (conn, mut rx) = net::Connection::loopback();
+        conn.set_session(me, 77);
+        let mut st = session(&conn, me, friend);
 
         // While blocked by another playing session, nothing is sent.
         st.sync_playing_presence();

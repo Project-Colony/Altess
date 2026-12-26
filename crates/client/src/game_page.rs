@@ -358,6 +358,11 @@ impl Asked {
         self.next.lock().unwrap().retain(|(app, _), _| *app != app_id);
     }
 
+    /// The currency changed: ask again for what has prices.
+    pub fn forget_prices(&self) {
+        self.next.lock().unwrap().retain(|(_, block), _| *block != Block::Dlc);
+    }
+
     pub fn clear(&self) {
         self.next.lock().unwrap().clear();
     }
@@ -476,8 +481,8 @@ fn parse_badge(v: &Value) -> Option<GameBadge> {
     })
 }
 
-pub(crate) async fn dlc(country: Option<String>, app_id: AppId, language: &str) -> Result<Part, String> {
-    let store = ::store::StoreClient::new(country.as_deref().unwrap_or("us"), language);
+pub(crate) async fn dlc(country: &str, app_id: AppId, language: &str) -> Result<Part, String> {
+    let store = ::store::StoreClient::new(country, language);
     let mut ids = store.details(app_id).await.map_err(|e| e.to_string())?.dlc;
     // shortcut: one request, so at most 100 DLC. The page shows a handful;
     // ask for the rest if a view ever lists them all.
