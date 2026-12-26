@@ -389,6 +389,16 @@ async fn without_a_connection_the_game_starts_and_steam_hears_of_it_later() {
 }
 
 #[tokio::test]
+async fn a_game_started_offline_that_outlives_aurora_is_settled_too() {
+    let mut pc = Pc::new(14, false).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.restart().await;
+    pc.end("one", "");
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert_eq!(pc.calls(), UPLOADED);
+}
+
+#[tokio::test]
 async fn a_connection_that_is_gone_at_the_end_leaves_the_save_for_the_next_one() {
     let mut pc = Pc::new(5, true).await;
     pc.play(pc.launch(Default::default())).await;
