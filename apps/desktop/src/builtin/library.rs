@@ -192,6 +192,8 @@ struct CustomGame {
     /// can reuse Steam's existing Proton prefix in `steamapps/compatdata/`.
     #[serde(default)]
     steam_app_id: Option<u32>,
+    /// The folder it starts in, "" = the one of its program.
+    start_dir: String,
     /// Aurora's own id for it (see `custom_id`), for its Proton choice and
     /// custom art. It never changes; 0 until given.
     id: AppId,
@@ -232,6 +234,7 @@ struct Saved {
 }
 
 pub(crate) use news::Reader;
+pub(crate) use props::custom_art;
 pub(crate) use steam::WaitingUpdate;
 
 #[derive(Clone, Copy)]
@@ -2375,6 +2378,7 @@ impl Library {
                 exe: s.exe,
                 args: s.launch_options,
                 steam_app_id: (s.app_id != 0).then_some(s.app_id),
+                start_dir: s.start_dir,
                 id: 0,
             });
         }
@@ -2764,7 +2768,7 @@ impl Library {
         let Some(g) = self.custom.get(i) else { return false };
         // Windows programs run with Proton on Linux; shortcuts and
         // admin-only programs go through the shell on Windows.
-        match client::spawn_non_steam(&g.exe, &g.args, g.steam_app_id, client::app_proton(g.id).as_deref()) {
+        match client::spawn_non_steam(&g.exe, &g.args, &g.start_dir, g.steam_app_id, client::app_proton(g.id).as_deref()) {
             Ok(Some(mut child)) => {
                 std::thread::spawn(move || child.wait());
             }
@@ -2837,6 +2841,7 @@ impl Library {
     /// Take a non-Steam game off the list, with its Proton choice and art.
     fn remove_custom(&mut self, i: usize) {
         let g = self.custom.remove(i);
+        self.games.remove(&g.id);
         client::set_app_proton(g.id, None);
         props::reset_all_custom_art(g.id);
         if self.props.as_ref().is_some_and(|p| p.app == g.id) {

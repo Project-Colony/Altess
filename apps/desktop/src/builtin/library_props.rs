@@ -74,13 +74,13 @@ pub enum WsSort {
     Size,
 }
 
+/// The pictures of a game that the player can replace: the portrait cover, the
+/// background and the logo of its page, the wide cover, and the icon (of a
+/// non-Steam game only).
+pub(super) const ART_KINDS: [&str; 5] = ["capsule", "hero", "logo", "header", "icon"];
+
 fn custom_art_kind_id(kind: &str) -> Option<u8> {
-    match kind {
-        "capsule" => Some(0),
-        "hero" => Some(1),
-        "logo" => Some(2),
-        _ => None,
-    }
+    ART_KINDS.iter().position(|k| *k == kind).map(|i| i as u8)
 }
 
 const CUSTOM_ART_REVALIDATE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -106,7 +106,7 @@ fn probe_custom_art(app: AppId, kind: &str) -> Option<String> {
         .map(|p| crate::local_art::uri(&p))
 }
 
-/// Custom art the user picked for a game (capsule, hero, logo).
+/// Custom art the user picked for a game (one of [`ART_KINDS`]).
 /// Cached in memory per `(AppId, kind)` with a short revalidation TTL and
 /// invalidated immediately on Change/Reset to eliminate per-frame `stat()` calls
 /// while still picking up edits made from another Aurora instance.
@@ -1429,7 +1429,7 @@ fn ensure_real_custom_art_dir(app: AppId) -> Result<std::path::PathBuf, String> 
 
 /// Forget all the art picked for a game.
 pub(super) fn reset_all_custom_art(app: AppId) {
-    for kind in ["capsule", "hero", "logo"] {
+    for kind in ART_KINDS {
         reset_custom_art(app, kind);
         invalidate_custom_art(app, kind);
     }
@@ -1449,7 +1449,7 @@ pub(super) fn change_custom_art(egui: &egui::Context, app: AppId, kind: &str, sr
 }
 
 fn reset_custom_art(app: AppId, kind: &str) {
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if custom_art_kind_id(kind).is_none() {
         return;
     }
     let _guard = CUSTOM_ART_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1474,7 +1474,7 @@ fn install_custom_art(src: &std::path::Path, app: AppId, kind: &str) -> Result<(
     use std::sync::atomic::{AtomicU64, Ordering};
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-    if !matches!(kind, "capsule" | "hero" | "logo") {
+    if custom_art_kind_id(kind).is_none() {
         return Err("invalid custom art kind".into());
     }
     let ext = src

@@ -401,7 +401,7 @@ impl Library {
             self.custom_selected = None;
             return true;
         };
-        let icon = props::custom_art(custom.id, "capsule");
+        let icon = props::custom_art(custom.id, "icon").or_else(|| props::custom_art(custom.id, "capsule"));
         let game = Shown { id: custom.id, name: custom.name.clone(), icon, installed: None, owned: None, custom: Some(custom) };
         self.steam_page_of(&game, ui, t, ctx);
         true
@@ -737,7 +737,7 @@ impl Library {
     /// player's pictures and Proton version with it, and asks when there are any.
     pub(crate) fn steam_remove_custom(&mut self, index: usize) {
         let id = self.custom[index].id;
-        if ["capsule", "hero", "logo"].iter().any(|kind| props::custom_art(id, kind).is_some()) || client::app_proton(id).is_some() {
+        if props::ART_KINDS.iter().any(|kind| props::custom_art(id, kind).is_some()) || client::app_proton(id).is_some() {
             self.dialog = Some(Dialog::RemoveCustom(id));
         } else {
             self.remove_custom(index);

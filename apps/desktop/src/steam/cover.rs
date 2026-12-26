@@ -388,10 +388,11 @@ pub fn wide(ui: &mut Ui, rect: Rect, c: &Cover, size: Size, big: Big, label: &st
     let p = &ui.painter_at(rect);
     let art_rect = Rect::from_min_size(rect.min, vec2(rect.width(), (rect.width() * 215.0 / 460.0).round()));
     ui.painter().add(Shadow { offset: [0, 4], blur: 8, spread: 0, color: Color32::from_black_alpha(128) }.as_shape(foot, SQUARE));
-    let (header, hero) = (art::header(c.id), art::hero(c.id));
     let custom = not_from_steam(c.id);
-    let urls = [header.as_str(), hero.as_str()];
-    match w::first_texture(ui, if custom { &[] } else { &urls }, art_rect.size()) {
+    let own = crate::builtin::library::custom_art(c.id, "header");
+    let urls: Vec<String> = own.into_iter().chain((!custom).then(|| [art::header(c.id), art::hero(c.id)]).into_iter().flatten()).collect();
+    let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+    match w::first_texture(ui, &urls, art_rect.size()) {
         (_, Some(texture)) => {
             // It grows inside its frame, and gets a little brighter.
             let grown = Rect::from_center_size(art_rect.center(), art_rect.size() * (1.0 + 0.06 * k));
@@ -415,7 +416,7 @@ pub fn wide(ui: &mut Ui, rect: Rect, c: &Cover, size: Size, big: Big, label: &st
     // half. Towards the edges the blur lets the grey through.
     p.rect_filled(foot, SQUARE, hex(0x686868));
     let copy = Rect::from_min_size(foot.min - vec2(246.0, 206.0), art_rect.size() * 2.0);
-    if !custom && let Some(soft) = w::blurred_texture(ui, &header, copy.size()) {
+    if !custom && let Some(soft) = w::blurred_texture(ui, &art::header(c.id), copy.size()) {
         let copy = Rect::from_center_size(copy.center(), copy.size() * (1.0 + 0.06 * k));
         let part = |q: Pos2| ((q - copy.min) / copy.size()).clamp(Vec2::ZERO, Vec2::splat(1.0)).to_pos2();
         let edge = |d: f32| egui::lerp(0.5..=1.0, (d / 24.0).clamp(0.0, 1.0));
