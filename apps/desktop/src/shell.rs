@@ -147,7 +147,7 @@ pub(crate) fn show_active_page(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actio
     let env = Env {
         state: &app.state,
         local: &app.local,
-        theme: &app.prefs.theme,
+        theme: t,
         zoom: app.prefs.zoom,
         client: &app.client,
         actions: &mut *actions,
