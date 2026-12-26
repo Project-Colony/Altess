@@ -6,7 +6,7 @@
 use super::side::Kind;
 use super::*;
 use crate::steam::cover::{self, Big, Cover, Facts, Size};
-use crate::steam::glyphs;
+use crate::steam::{clock_offset, glyphs};
 use egui::emath::easing::cubic_in_out;
 use egui::{Id, Mesh, Painter, Popup, Pos2, RectAlign, Role, Shape, Vec2, WidgetInfo};
 use store::events::{EventKind, GameEvent};
@@ -291,16 +291,6 @@ fn hours(minutes: u64) -> String {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// Seconds between the clock of this computer and UTC.
-fn clock_offset(now: u64) -> i64 {
-    let (clock, _) = crate::bigpicture::system::local_clock_hm();
-    let minutes = clock.split_once(':').and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?));
-    let ahead = minutes.map_or(0, |m| m - (now / 60 % 1440) as i64);
-    // Time zones go from 12 hours behind to 14 hours ahead, in quarters of an hour.
-    let ahead = if ahead <= -720 { ahead + 1440 } else if ahead > 840 { ahead - 1440 } else { ahead };
-    (ahead as f64 / 15.0).round() as i64 * 900
 }
 
 /// A day in Steam's words: today, yesterday, this week, some weeks ago, a month.

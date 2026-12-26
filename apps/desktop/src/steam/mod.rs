@@ -56,3 +56,13 @@ pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action
         actions.push(Action::Navigate { page: "settings".into(), arg: None });
     }
 }
+
+/// Seconds between the clock of this computer and UTC.
+pub fn clock_offset(now: u64) -> i64 {
+    let (clock, _) = crate::bigpicture::system::local_clock_hm();
+    let minutes = clock.split_once(':').and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?));
+    let ahead = minutes.map_or(0, |m| m - (now / 60 % 1440) as i64);
+    // Time zones go from 12 hours behind to 14 hours ahead, in quarters of an hour.
+    let ahead = if ahead <= -720 { ahead + 1440 } else if ahead > 840 { ahead - 1440 } else { ahead };
+    (ahead as f64 / 15.0).round() as i64 * 900
+}
