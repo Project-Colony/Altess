@@ -746,6 +746,10 @@ pub fn drop_row(ui: &mut Ui, list: List, label: &str, current: bool) -> Response
 pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
     let field = drop_field(ui, shown);
+    // A long list scrolls, ten rows at a time, or as many as fit over or under the field.
+    let window = ui.ctx().content_rect();
+    let room = (field.rect.top() - window.top()).max(window.bottom() - field.rect.bottom());
+    let most = (room - 4.0 - 2.0 * List::SETTINGS.pad[1] as f32).clamp(List::SETTINGS.row, 10.0 * List::SETTINGS.row);
     let mut picked = None;
     drop_list(&field, List::SETTINGS, |ui| {
         let mut rows = |ui: &mut Ui| {
@@ -761,9 +765,8 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
                 }
             }
         };
-        // A long list scrolls, ten rows at a time.
-        if options.len() > 10 {
-            egui::ScrollArea::vertical().max_height(10.0 * List::SETTINGS.row).show(ui, rows);
+        if options.len() as f32 * List::SETTINGS.row > most {
+            egui::ScrollArea::vertical().max_height(most).show(ui, rows);
         } else {
             rows(ui);
         }
@@ -1652,5 +1655,33 @@ mod tests {
         assert!(step(2.3, vec![press(second, false)]).0);
         step(2.4, vec![]);
         assert_eq!(step(4.0, vec![]), (false, 1, None));
+    }
+
+    #[test]
+    fn a_long_list_keeps_off_its_field_in_a_low_window() {
+        let options: Vec<_> = (0..24).map(|i| (i, "Hour")).collect();
+        for field_top in [40.0, 180.0, 340.0] {
+            let (ctx, _) = steam();
+            let mut value = 12;
+            let mut step = |time: f64, events: Vec<Event>| {
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))), time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.add_space(field_top);
+                    choose(ui, &mut value, &options);
+                });
+                out.textures_delta.clear();
+                rects(&out).into_iter().find(|r| r.1 == List::SETTINGS.fill).map(|r| r.0)
+            };
+            let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            let field = pos2(20.0, field_top + 17.0);
+            step(0.0, vec![]);
+            step(0.1, vec![Event::PointerMoved(field)]);
+            step(0.2, vec![press(field, true)]);
+            step(0.3, vec![press(field, false)]);
+            step(0.4, vec![]);
+            let list = step(2.0, vec![]).expect("the list is open");
+            assert!(list.top() >= field_top + 34.0 || list.bottom() <= field_top, "{field_top}: {list:?}");
+            assert!(list.top() >= 0.0 && list.bottom() <= 400.0 && list.height() >= 150.0, "{field_top}: {list:?}");
+        }
     }
 }
