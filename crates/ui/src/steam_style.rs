@@ -1129,14 +1129,22 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: &[(&str, Look, bool)]) -> Option<usi
     dialog_choice(ui, buttons, None)
 }
 
-/// [`dialog_buttons`] that opens with the keyboard on one of them.
+/// [`dialog_buttons`] that opens with the keyboard on one of them. Buttons that
+/// don't fit beside each other stand under each other.
 pub fn dialog_choice(ui: &mut Ui, buttons: &[(&str, Look, bool)], focus: Option<usize>) -> Option<usize> {
     gap(ui, 16.0);
     let mut clicked = None;
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Min), |ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
+    let wide = |label: &str| (ui.painter().layout_no_wrap(label.to_owned(), font(14.0), LABEL).size().x + 24.0).ceil().max(124.0);
+    let row = buttons.iter().map(|b| wide(b.0) + 14.0).sum::<f32>() - 14.0;
+    let (width, layout, least) = match ui.available_width() {
+        width if row <= width => (width, Layout::right_to_left(Align::Min), 124.0),
+        width => (width, Layout::bottom_up(Align::Min), width),
+    };
+    let height = if least == width { 32.0 * buttons.len() as f32 + 8.0 * (buttons.len() - 1) as f32 } else { 32.0 };
+    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+        ui.spacing_mut().item_spacing = vec2(14.0, 8.0);
         for (i, &(label, look, enabled)) in buttons.iter().enumerate().rev() {
-            let button = ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, 124.0)).inner;
+            let button = ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, least)).inner;
             crate::widgets::autofocus(&button, focus == Some(i));
             if button.clicked() {
                 clicked = Some(i);
@@ -1312,12 +1320,24 @@ fn corner_light(rect: Rect) -> Mesh {
     shaded(rect, 16, 12, 0.0, light)
 }
 
+/// The line at the top of a dialog, 1 point high.
+fn top_line(rect: Rect, danger: bool) -> Mesh {
+    let (a, b) = if danger { (0xc44848, 0xc44848) } else { (0x00ccff, 0x3366ff) };
+    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
+    shaded(top, 1, 1, 0.0, |p| mix(hex(a), hex(b), (p.x - rect.left()) / rect.width()))
+}
+
+/// The ground of a dialog that is a window of its own: `rect` is the whole window.
+pub fn dialog_ground(p: &Painter, rect: Rect) {
+    p.rect_filled(rect, CornerRadius::ZERO, DIALOG);
+    p.add(Shape::mesh(corner_light(rect)));
+    p.add(Shape::mesh(top_line(rect, false)));
+}
+
 fn dialog_frame(shape: &mut Shape, danger: bool) {
     let Some((parts, rect)) = frame_of(shape, DIALOG) else { return };
     parts.push(Shape::mesh(corner_light(rect)));
-    let (a, b) = if danger { (0xc44848, 0xc44848) } else { (0x00ccff, 0x3366ff) };
-    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
-    parts.push(Shape::mesh(shaded(top, 1, 1, 0.0, |p| mix(hex(a), hex(b), (p.x - rect.left()) / rect.width()))));
+    parts.push(Shape::mesh(top_line(rect, danger)));
 }
 
 /// One text alone is a line of help, on a light ground. Anything else keeps
