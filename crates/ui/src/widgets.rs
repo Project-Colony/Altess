@@ -302,17 +302,41 @@ fn paint_cover_state(ui: &Ui, rect: Rect, url: &str, radius: CornerRadius) -> Im
     state
 }
 
-fn paint_cover_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture, radius: CornerRadius) {
-    let tex = texture.size;
-    let (ta, ra) = (tex.x / tex.y, rect.width() / rect.height());
-    let uv = if ta > ra {
+/// The part of a picture of size `tex` that covers `slot`, cut evenly on both sides.
+pub fn cover_uv(tex: Vec2, slot: Vec2) -> Rect {
+    let (ta, ra) = (tex.x / tex.y, slot.x / slot.y);
+    if ta > ra {
         let w = ra / ta;
         Rect::from_min_max(pos2((1.0 - w) / 2.0, 0.0), pos2((1.0 + w) / 2.0, 1.0))
     } else {
         let h = ta / ra;
         Rect::from_min_max(pos2(0.0, (1.0 - h) / 2.0), pos2(1.0, (1.0 + h) / 2.0))
-    };
+    }
+}
+
+fn paint_cover_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture, radius: CornerRadius) {
+    let uv = cover_uv(texture.size, rect.size());
     egui::Image::from_texture(texture).uv(uv).corner_radius(radius).paint_at(ui, rect);
+}
+
+/// The first of `urls` that exists as a texture, for a shape that is not a
+/// plain rectangle. Like [`paint_cover_first`], it does not go on to the next
+/// one while one still loads.
+pub fn first_texture(ui: &Ui, urls: &[&str], size: Vec2) -> (ImageState, Option<egui::load::SizedTexture>) {
+    urls.iter().map(|url| load(ui, url, size, true)).find(|(state, _)| *state != ImageState::Missing).unwrap_or((ImageState::Missing, None))
+}
+
+/// [`first_texture`] of one picture, blurred all over. `None` until it is made.
+pub fn blurred_texture(ui: &Ui, url: &str, size: Vec2) -> Option<egui::load::SizedTexture> {
+    let mut uri = sized_url(url, (size * ui.ctx().pixels_per_point()).max(vec2(16.0, 16.0)), true);
+    if uri == url {
+        return None;
+    }
+    uri.push_str(BLUR_SUFFIX);
+    match ui.ctx().try_load_texture(&uri, egui::TextureOptions::LINEAR, egui::load::SizeHint::default()) {
+        Ok(TexturePoll::Ready { texture }) => Some(texture),
+        _ => None,
+    }
 }
 
 /// Whether a landscape image is being placed into a portrait slot (e.g. a
@@ -344,18 +368,7 @@ fn paint_capsule_texture(ui: &Ui, rect: Rect, url: &str, texture: egui::load::Si
     // Horizontal fallback (e.g. 460×215 header) inside a vertical capsule:
     // paint a blurred/darkened cropped backdrop filling the card, then center
     // the full aspect-preserved banner over it so artwork and title are never cropped.
-    let px = (rect.size() * ui.ctx().pixels_per_point() * 0.5).max(vec2(16.0, 16.0));
-    let mut blur_uri = sized_url(url, px, true);
-    let blurred = if blur_uri != url {
-        blur_uri.push_str(BLUR_SUFFIX);
-        match ui.ctx().try_load_texture(&blur_uri, egui::TextureOptions::LINEAR, egui::load::SizeHint::default()) {
-            Ok(TexturePoll::Ready { texture }) => Some(texture),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if let Some(bg) = blurred {
+    if let Some(bg) = blurred_texture(ui, url, rect.size() * 0.5) {
         paint_cover_texture(ui, rect, bg, radius);
         ui.painter().rect_filled(rect, radius, Color32::from_black_alpha(110));
     } else {
