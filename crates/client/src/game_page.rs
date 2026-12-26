@@ -456,6 +456,8 @@ pub(crate) async fn dlc(country: Option<String>, app_id: AppId, language: &str) 
 
 /// Entries of one answer, as many as Steam's client asks for.
 const ACTIVITY_COUNT: usize = 100;
+/// Each status is a request of its own.
+const STATUSES_AT_ONCE: usize = 8;
 
 /// A page of the activity: the newest, or what came up to `before`.
 pub(crate) async fn activity(conn: &Connection, app_id: AppId, language: &str, before: Option<u64>) -> Result<GameActivity, String> {
@@ -465,22 +467,17 @@ pub(crate) async fn activity(conn: &Connection, app_id: AppId, language: &str, b
     // Files, reviews and statuses come as numbers only.
     let files: Vec<u64> = entries.iter().flat_map(|e| files_of(&e.what)).map(|f| f.id).collect();
     let writers: Vec<SteamId> = entries.iter().filter(|e| matches!(e.what, Activity::Reviewed(_))).map(|e| e.person).collect();
-    let statuses = entries.iter().filter(|e| matches!(e.what, Activity::Status(_))).map(|e| async {
-        let req = CPlayerGetPostedStatusRequest { steamid: Some(e.person), postid: Some(e.time) };
-        let r: Result<CPlayerGetPostedStatusResponse, _> = conn.call("Player.GetPostedStatus#1", &req).await;
-        r.ok().filter(|s| !s.deleted()).map(|s| ((e.person, e.time), s.status_text().to_string()))
-    });
-    let (files, reviews, statuses) = tokio::join!(
+    let posted: Vec<(SteamId, u64)> = entries.iter().filter(|e| matches!(e.what, Activity::Status(_))).map(|e| (e.person, e.time)).collect();
+    // An answer without them would replace the entries known from before.
+    let (files, reviews, statuses) = tokio::try_join!(
         async { if files.is_empty() { Ok(Vec::new()) } else { crate::hub::file_entries(conn, files, language).await } },
         reviews(conn, app_id, writers),
-        futures_util::future::join_all(statuses),
-    );
-    // Without them, the other entries can still be shown.
-    let log = |e: &String| tracing::info!("details of the activity in {app_id}: {e}");
+        statuses(conn, &posted),
+    )?;
     let details = Details {
-        files: files.inspect_err(log).unwrap_or_default().into_iter().map(|f| (f.id, f)).collect(),
-        reviews: reviews.inspect_err(log).unwrap_or_default().into_iter().map(|r| (r.author, r)).collect(),
-        statuses: statuses.into_iter().flatten().collect(),
+        files: files.into_iter().map(|f| (f.id, f)).collect(),
+        reviews: reviews.into_iter().map(|r| (r.author, r)).collect(),
+        statuses,
     };
     entries.retain_mut(|e| details.fill(e));
 
@@ -590,6 +587,36 @@ async fn reviews(conn: &Connection, app_id: AppId, writers: Vec<SteamId>) -> Res
     Ok(r.recommendations.iter().map(review).collect())
 }
 
+/// The texts of statuses, by writer and time, a few at a time. One that was
+/// deleted, or that Steam refuses to show, is left out.
+async fn statuses(conn: &Connection, posted: &[(SteamId, u64)]) -> Result<HashMap<(SteamId, u64), String>, String> {
+    let mut out = HashMap::new();
+    for some in posted.chunks(STATUSES_AT_ONCE) {
+        let answers = some.iter().map(|&(steam_id, time)| async move {
+            let req = CPlayerGetPostedStatusRequest { steamid: Some(steam_id), postid: Some(time) };
+            conn.call::<_, CPlayerGetPostedStatusResponse>("Player.GetPostedStatus#1", &req).await
+        });
+        for (key, answer) in some.iter().zip(futures_util::future::join_all(answers).await) {
+            match answer {
+                Ok(s) if s.deleted() => {}
+                Ok(s) => {
+                    out.insert(*key, s.status_text().to_string());
+                }
+                Err(e) if is_refusal(&e) => tracing::info!("status {key:?}: {e}"),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Steam said no, as opposed to no answer or a busy server.
+fn is_refusal(e: &net::Error) -> bool {
+    use net::eresult::*;
+    // NoConnection, Busy and Timeout have no name there.
+    matches!(e, net::Error::EResult(code, _) if !matches!(*code, 3 | 10 | 16 | SERVICE_UNAVAILABLE | TRY_ANOTHER_CM | RATE_LIMIT_EXCEEDED))
+}
+
 fn review(r: &RecommendationDetails) -> AppReview {
     AppReview {
         id: r.recommendationid().to_string(),
@@ -687,6 +714,63 @@ mod tests {
             "7 FirstPlayed",
             r#"7 shots ["shot 3"]"#,
         ]);
+    }
+
+    /// Steam's side of a connection: `answer` turns a method into a result
+    /// code and a body. Also returns the most requests that waited at once.
+    fn steam(answer: impl Fn(&str) -> (i32, Vec<u8>) + Send + 'static) -> (Connection, Arc<Mutex<usize>>) {
+        let (conn, mut sent) = Connection::loopback();
+        let (steam, most) = (conn.clone(), Arc::new(Mutex::new(0)));
+        let seen = most.clone();
+        tokio::spawn(async move {
+            let mut asked = Vec::new();
+            while sent.recv_many(&mut asked, 1000).await > 0 {
+                let mut most = seen.lock().unwrap();
+                *most = asked.len().max(*most);
+                for bytes in asked.drain(..) {
+                    let mut p = net::Packet::decode(&bytes).unwrap().unwrap();
+                    let (code, body) = answer(p.header.target_job_name());
+                    p.header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+                    steam.receive(net::Packet { body, ..p });
+                }
+            }
+        });
+        (conn, most)
+    }
+
+    #[tokio::test]
+    async fn activity_without_its_details_is_a_failure() {
+        let load = async |refused: &'static str, code| {
+            let (conn, _) = steam(move |method| {
+                let shot = CUserNewsEvent { publishedfileid: Some(5), ..event(13, 7, NOON) };
+                let news = vec![shot, event(10, 8, NOON - 1), event(16, 9, NOON - 2), event(30, 9, NOON - 3)];
+                let body = match method {
+                    m if m.starts_with(refused) => return (code, Vec::new()),
+                    "UserNews.GetUserNews#1" => CUserNewsGetUserNewsResponse { news, ..Default::default() }.encode_to_vec(),
+                    "Player.GetPostedStatus#1" => CPlayerGetPostedStatusResponse { status_text: Some("gg".into()), ..Default::default() }.encode_to_vec(),
+                    "UserReviews.GetIndividualRecommendations#1" => {
+                        let recommendations = vec![RecommendationDetails { steamid: Some(8), ..Default::default() }];
+                        CUserReviewsGetIndividualRecommendationsResponse { recommendations }.encode_to_vec()
+                    }
+                    _ => Vec::new(), // the screenshot was deleted
+                };
+                (1, body)
+            });
+            activity(&conn, APP, "english", None).await.map(|a| a.entries.len())
+        };
+        assert_eq!(load("nothing", 1).await, Ok(3));
+        for method in ["UserNews.", "PublishedFile.", "UserReviews.", "Player."] {
+            assert!(load(method, 84).await.is_err(), "{method}");
+        }
+        assert_eq!(load("Player.", 15).await, Ok(2), "one status that Steam doesn't show");
+    }
+
+    #[tokio::test]
+    async fn statuses_are_asked_a_few_at_a_time() {
+        let (conn, most) = steam(|_| (1, CPlayerGetPostedStatusResponse { status_text: Some("gg".into()), ..Default::default() }.encode_to_vec()));
+        let posted: Vec<_> = (0..100).map(|i| (7, i)).collect();
+        assert_eq!(statuses(&conn, &posted).await.unwrap().len(), 100);
+        assert_eq!(*most.lock().unwrap(), STATUSES_AT_ONCE);
     }
 
     #[test]
