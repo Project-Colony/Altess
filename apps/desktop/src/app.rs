@@ -769,7 +769,7 @@ impl SteamApp {
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
                     }
-                    if self.login.forget {
+                    if self.login.not_kept() {
                         self.prefs.auto_login = None;
                         self.client.send(Command::ForgetAccount { account: account.clone() });
                     }

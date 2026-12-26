@@ -60,6 +60,20 @@ impl LoginForm {
         self.show_password = false;
     }
 
+    /// Whether the account that signed in is not to be kept. "Remember me" is
+    /// about the account of the form: a saved one stays saved.
+    pub(crate) fn not_kept(&self) -> bool {
+        self.forget && self.signing_in.is_none()
+    }
+
+    /// Back from the form to the saved accounts: nothing in it holds for them.
+    fn leave(&mut self) {
+        self.adding = false;
+        self.password_error = None;
+        self.password.clear();
+        self.forget = false;
+    }
+
     pub(crate) fn submit_password(&mut self) -> Command {
         self.submitted = true;
         self.password_error = None;
@@ -147,9 +161,7 @@ pub(crate) fn add_account(app: &mut SteamApp) {
 
 /// Back from the form to the saved accounts.
 pub(crate) fn to_saved(app: &mut SteamApp) {
-    app.login.adding = false;
-    app.login.password_error = None;
-    app.login.password.clear();
+    app.login.leave();
 }
 
 /// Give up the sign-in that is going on.
@@ -762,6 +774,17 @@ mod tests {
             }
         }
         assert_eq!(most, 6, "it was typed");
+    }
+
+    #[test]
+    fn remember_me_is_not_about_a_saved_account() {
+        let mut form = LoginForm { adding: true, forget: true, password: "half".into(), ..Default::default() };
+        assert!(form.not_kept(), "the account of the form");
+        // A saved account that signs in while the box is still off, from any of the windows.
+        form.signing_in = Some("demo".into());
+        assert!(!form.not_kept());
+        form.leave();
+        assert!(!form.forget && !form.adding && form.password.is_empty());
     }
 
     #[test]
