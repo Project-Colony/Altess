@@ -198,22 +198,30 @@ pub(crate) fn notice(app: &mut SteamApp, ctx: &egui::Context) {
     let Some(notice) = app.tools_notices.front() else { return };
     let app_id = notice.app_id;
     let name = app.state.app_name(app_id).unwrap_or_default();
-    let mut text = vec![t!("Steam's own files are missing for this game:").to_string()];
+    // Nothing is left to install: only the choice not to wait.
+    let coming = notice.missing.coming;
+    let mut text = vec![if coming { t!("What this game runs with is being downloaded. You can play when that finishes.") } else { t!("Steam's own files are missing for this game:") }.to_string()];
     let line = |i: &client::tools::Item| if i.size > 0 { format!("{} ({})", i.name, ui::bytes(i.size)) } else { i.name.clone() };
     text.push(notice.missing.items.iter().map(line).collect::<Vec<_>>().join("\n"));
-    text.push(t!("Aurora downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished.").to_string());
+    if !coming {
+        text.push(t!("Aurora downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished.").to_string());
+    }
     if notice.missing.optional {
         text.push(t!("The game may also start with what is there, but some of it may not work.").to_string());
     }
-    let mut buttons = vec![(t!("Install"), Look::Main), (t!("Cancel"), Look::Other)];
-    if notice.missing.optional {
-        buttons.insert(1, (t!("Start without them"), Look::Other));
+    let mut buttons = Vec::new();
+    if !coming {
+        buttons.push((t!("Install"), Look::Main));
     }
-    let title = t!("Install what {name} needs?", name = name);
+    if notice.missing.optional {
+        buttons.push((t!("Start without them"), Look::Other));
+    }
+    buttons.push((t!("Cancel"), Look::Other));
+    let title = if coming { name.to_string() } else { t!("Install what {name} needs?", name = name) };
     let Some(answer) = question(ctx, &app.prefs.theme, "missing-tools", &title, &text, &buttons) else { return };
 
     let Notice { app_id, install_dir, mut args, skip_cloud, missing } = app.tools_notices.pop_front().unwrap();
-    let start = answer == 1 && missing.optional;
+    let start = missing.optional && answer == usize::from(!coming);
     if let Some(popup) = app.launch_popup.as_mut().filter(|p| p.app_id == app_id) {
         if start {
             popup.since = ctx.input(|i| i.time);
@@ -224,7 +232,7 @@ pub(crate) fn notice(app: &mut SteamApp, ctx: &egui::Context) {
     if start {
         args.without_tools = true;
         app.client.send(if skip_cloud { Command::LaunchWithoutCloud { app_id, install_dir, args } } else { Command::Launch { app_id, install_dir, args } });
-    } else if answer == 0 {
+    } else if answer == 0 && !coming {
         for item in missing.items {
             app.client.send(Command::Install(client::tools::request(item.app_id, &app.local.steam_root, item.depots)));
         }

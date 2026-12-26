@@ -1359,6 +1359,11 @@ pub fn steam_exe() -> Option<PathBuf> {
     on_path.or_else(|| local::find_steam_root().map(|r| r.join("steam.sh")).filter(|p| p.is_file()))
 }
 
+/// Does a running process use files in `dir`?
+pub(crate) fn in_use(dir: &Path) -> bool {
+    win::in_use(dir)
+}
+
 pub(crate) fn steam_running() -> bool {
     win::reg_dword(ACTIVE, "pid").is_some_and(win::is_steam_process) || win::steam_pid_file().is_some_and(win::is_steam_process)
 }
@@ -3106,6 +3111,9 @@ mod linux {
             let (id, data) = resolve_non_steam_compat(exe, &root, &aurora_data, resolved_id);
             let tool = non_steam_tool(&root, id, proton)
                 .ok_or(NO_PROTON)?;
+            if let Some(why) = crate::tools::with_runtime(&tool, &root).into_iter().find_map(crate::tools::changing) {
+                return Err(why.into());
+            }
             std::fs::create_dir_all(&data).map_err(|e| format!("couldn't create the Proton prefix: {e}"))?;
             tracing::info!("launching non-Steam game {} with {}", exe.display(), tool.display);
             let mut c = proton_base(&tool, &root);
@@ -3509,6 +3517,10 @@ mod win {
         image(pid).is_some_and(|(alive, name)| alive && name.to_lowercase().ends_with("\\steam.exe"))
     }
 
+    pub fn in_use(dir: &Path) -> bool {
+        !processes_in(dir).is_empty()
+    }
+
     pub fn processes_in(dir: &Path) -> Vec<u32> {
         let want_trimmed = dir.to_string_lossy().to_lowercase();
         let want_trimmed = want_trimmed.trim_end_matches(['\\', '/']);
@@ -3642,6 +3654,22 @@ mod win {
             .filter(|&pid| pid != me)
             .filter(|pid| ["exe", "cwd"].iter().any(|l| std::fs::read_link(format!("/proc/{pid}/{l}")).is_ok_and(|p| p.starts_with(dir))))
             .collect()
+    }
+
+    /// Does a process run from `dir`, name something in it (Proton is a
+    /// script) or have a library of it loaded (scout's in a native game)?
+    pub fn in_use(dir: &Path) -> bool {
+        // The arguments may name it through a link, such as ~/.steam/root.
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let inside = [dir, &real].map(|d| format!("{}/", d.display()));
+        let me = std::process::id();
+        !processes_in(&real).is_empty()
+            || pids().filter(|&pid| pid != me).any(|pid| {
+                ["cmdline", "maps"].iter().filter_map(|f| std::fs::read(format!("/proc/{pid}/{f}")).ok()).any(|raw| {
+                    let raw = String::from_utf8_lossy(&raw);
+                    inside.iter().any(|d| raw.contains(d))
+                })
+            })
     }
 }
 

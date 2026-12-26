@@ -2615,7 +2615,7 @@ impl Library {
             }
             Ok(None) => {}
             Err(e) => {
-                ctx.toast(e);
+                ctx.toast(i18n::tr_dyn(&e));
                 return false;
             }
         }

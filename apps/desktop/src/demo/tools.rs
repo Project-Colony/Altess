@@ -47,5 +47,5 @@ pub fn play(app_id: AppId, install_dir: std::path::PathBuf, args: client::Launch
         return None;
     }
     let items = [TOOLS[1], TOOLS[4]].map(|(app_id, name, size, _)| Item { app_id, name: name.into(), size, depots: Vec::new() }).to_vec();
-    Some(Event::ToolsMissing { app_id, install_dir, args, skip_cloud: false, missing: Missing { items, optional: true } })
+    Some(Event::ToolsMissing { app_id, install_dir, args, skip_cloud: false, missing: Missing { items, optional: true, coming: false } })
 }

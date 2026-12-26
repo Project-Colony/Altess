@@ -70,19 +70,37 @@ pub fn pending(app: &OwnedApp, install_dir: &Path) -> Option<Pending> {
 
 /// What the scripts for `app` still have to do.
 fn steps(app: &OwnedApp, install_dir: &Path) -> Vec<Step> {
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut steps = Vec::new();
+    #[cfg(not(windows))]
+    if let Some(root) = local::find_steam_root() {
+        steps = shared_steps(app, install_dir, &root);
+    }
+    steps.extend(steps_of(find(app, install_dir), install_dir, app, install_dir));
+    steps
+}
+
+/// The part of [`steps`] that the installed redistributables have to do.
+#[cfg(not(windows))]
+fn shared_steps(app: &OwnedApp, install_dir: &Path, root: &Path) -> Vec<Step> {
+    crate::tools::redistributables(root).map(|shared| steps_of(shared_scripts(app, &shared), &shared.install_dir, app, install_dir)).unwrap_or_default()
+}
+
+/// Will the next start of `app` run a script of the redistributables?
+#[cfg(not(windows))]
+pub(crate) fn runs_shared(app: &OwnedApp, install_dir: &Path, root: &Path) -> bool {
+    !TRIED.lock().unwrap().contains(&app.app_id) && !shared_steps(app, install_dir, root).is_empty()
+}
+
+/// What these scripts still have to do. `files`: see [`plan`].
+fn steps_of(scripts: Vec<PathBuf>, files: &Path, app: &OwnedApp, install_dir: &Path) -> Vec<Step> {
     let done = load_done();
     let scope = scope(app.app_id);
     let mut steps = Vec::new();
-    let mut scripts: Vec<(PathBuf, PathBuf)> = Vec::new();
-    #[cfg(not(windows))]
-    if let Some(shared) = local::find_steam_root().and_then(|root| crate::tools::redistributables(&root)) {
-        scripts.extend(shared_scripts(app, &shared).into_iter().map(|s| (s, shared.install_dir.clone())));
-    }
-    scripts.extend(find(app, install_dir).into_iter().map(|s| (s, install_dir.to_path_buf())));
-    for (script, files) in scripts {
+    for script in scripts {
         let Some(kv) = std::fs::read_to_string(&script).ok().and_then(|t| vdf::parse(t.trim_start_matches('\u{feff}')).ok()) else { continue };
         let Some(root) = kv.obj("installscript") else { continue };
-        steps.extend(plan(root, &script, &files, install_dir, &scope, app, &done));
+        steps.extend(plan(root, &script, files, install_dir, &scope, app, &done));
     }
     steps
 }

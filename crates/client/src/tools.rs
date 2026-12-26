@@ -12,6 +12,7 @@ use model::{AppId, InstallState, InstalledGame, OwnedApp};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Mutex;
 
 use local::REDISTRIBUTABLES;
 
@@ -21,6 +22,33 @@ pub(crate) const MANIFESTS: AppId = 891390;
 /// Is it one of these? A game may have such a name too ("Proton Pulse").
 pub fn is_tool(app: &OwnedApp) -> bool {
     app.kind == "tool" && local::is_tool(app.app_id, &app.name)
+}
+
+/// The tools whose files Aurora changes now, with what to tell a player who
+/// starts a game that uses one. Non-Steam games start outside the session, so
+/// it can't keep this for itself.
+static CHANGING: Mutex<Vec<(AppId, &str)>> = Mutex::new(Vec::new());
+pub(crate) const DOWNLOADING: &str = "What this game runs with is being downloaded. You can play when that finishes.";
+pub(crate) const UNINSTALLING: &str = "What this game runs with is being uninstalled. Press Play again in a moment.";
+
+/// Keeps a tool in [`CHANGING`].
+pub(crate) struct Changing(AppId);
+
+impl Changing {
+    pub fn start(app_id: AppId, why: &'static str) -> Self {
+        CHANGING.lock().unwrap().push((app_id, why));
+        Self(app_id)
+    }
+}
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        CHANGING.lock().unwrap().retain(|c| c.0 != self.0);
+    }
+}
+
+pub(crate) fn changing(app_id: AppId) -> Option<&'static str> {
+    CHANGING.lock().unwrap().iter().find(|c| c.0 == app_id).map(|c| c.1)
 }
 
 /// A Proton or a runtime, as Steam lists it.
@@ -100,6 +128,8 @@ pub struct Missing {
     pub items: Vec<Item>,
     /// The game starts without them too, on what there is.
     pub optional: bool,
+    /// All of them are in the downloads already.
+    pub coming: bool,
 }
 
 /// What `app` needs and `root` (the Steam folder) lacks. `None`: nothing, or
@@ -147,17 +177,26 @@ pub(crate) fn missing(app: &OwnedApp, install_dir: &Path, root: &Path, apps: &Ha
             items.push(item(apps, REDISTRIBUTABLES, "Steamworks Common Redistributables", depots));
         }
     }
-    (!items.is_empty()).then_some(Missing { items, optional })
+    (!items.is_empty()).then_some(Missing { items, optional, coming: false })
 }
 
-/// The tools that `app` runs with now.
+/// The installed tools that a game uses when it starts with `tool`.
 #[cfg(not(windows))]
-pub(crate) fn used(app: &OwnedApp, install_dir: &Path, root: &Path) -> Vec<AppId> {
+pub(crate) fn with_runtime(tool: &compat::CompatTool, root: &Path) -> Vec<AppId> {
+    tool.app_id.into_iter().chain(tool.runtime_app).filter(|id| compat::app_dir(root, *id).is_some()).collect()
+}
+
+/// What to tell when Aurora is changing files that `app` runs with now.
+/// `shared`: the redistributables count too, if it has yet to set some up.
+#[cfg(not(windows))]
+pub(crate) fn busy(app: &OwnedApp, install_dir: &Path, root: &Path, shared: bool) -> Option<&'static str> {
     use crate::launch::{Runs, runs_on};
-    match runs_on(app, install_dir, root) {
-        Some(Runs::Windows(Some(tool))) => tool.app_id.into_iter().chain(tool.runtime_app).chain([REDISTRIBUTABLES]).collect(),
-        Some(Runs::Native { scout: true }) => vec![compat::SCOUT, compat::LEGACY_RUNTIME],
-        _ => Vec::new(),
+    match runs_on(app, install_dir, root)? {
+        Runs::Windows(tool) => {
+            let shared = changing(REDISTRIBUTABLES).filter(|_| shared && crate::installscript::runs_shared(app, install_dir, root));
+            shared.or_else(|| with_runtime(&tool?, root).into_iter().find_map(changing))
+        }
+        Runs::Native { scout } => [compat::SCOUT, compat::LEGACY_RUNTIME].into_iter().filter(|id| scout && compat::app_dir(root, *id).is_some()).find_map(changing),
     }
 }
 
@@ -222,7 +261,10 @@ pub(crate) fn complete(req: &mut InstallRequest) {
 
 /// Why a tool can't be changed now: a game may be using it, or the official
 /// client looks after the same files. One that isn't there yet only has to be
-/// left alone by the client.
+/// left alone by the client. `playing`: a game that the session started runs
+/// or is being prepared. Others, such as non-Steam games and those started
+/// before a restart of Aurora, are found by their processes, which takes a
+/// moment.
 pub(crate) fn may_change(library: &Path, app_id: AppId, steam_open: bool, playing: bool) -> Result<(), String> {
     if compat::steam_is_updating(library, app_id) {
         return Err("The official Steam client has started to update this tool. Let it finish there first.".into());
@@ -230,7 +272,8 @@ pub(crate) fn may_change(library: &Path, app_id: AppId, steam_open: bool, playin
     if !library.join("steamapps").join(format!("appmanifest_{app_id}.acf")).exists() {
         return Ok(());
     }
-    if playing {
+    let dir = local::installed_tools(&[library.to_path_buf()]).into_iter().find(|t| t.app_id == app_id).map(|t| t.install_dir);
+    if playing || dir.is_some_and(|d| crate::launch::in_use(&d)) {
         return Err("Close your game first: it may be using this tool.".into());
     }
     if steam_open {
@@ -528,6 +571,39 @@ mod tests {
         // Also while it installs the tool for the first time.
         std::fs::remove_file(steam.0.join("steamapps/appmanifest_4628710.acf")).unwrap();
         assert!(!may(false, false));
+    }
+
+    /// Non-Steam games and those started before a restart of Aurora: the
+    /// session knows nothing of them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tool_is_in_use_while_a_process_runs_with_it() {
+        use std::process::{Command, Stdio};
+        let steam = Steam::new("process");
+        steam.install_proton(PROTON_11, "Proton 11.0", RUNTIME_4);
+        steam.install(compat::LEGACY_RUNTIME, "Legacy Steam Runtime", "LegacySteamRuntime", 100, "");
+        let refused = |app_id| may_change(&steam.0, app_id, false, false).is_err();
+        let used_by = |app_id, other, cmd: &mut Command| {
+            let mut child = cmd.spawn().unwrap();
+            // The new process has its own program and arguments a moment later.
+            let seen = (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                refused(app_id)
+            });
+            assert!(seen && !refused(other), "{app_id} only");
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(!refused(app_id), "free again");
+        };
+        // Proton is a script: the program is its interpreter.
+        steam.file("steamapps/common/Proton 11.0/proton", "read line\n");
+        used_by(PROTON_11, compat::LEGACY_RUNTIME, Command::new("sh").arg(steam.0.join("steamapps/common/Proton 11.0/proton")).stdin(Stdio::piped()));
+        // A native game only has libraries of this one loaded. Any will do.
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let Some(any) = maps.lines().find_map(|l| l.split_whitespace().last().filter(|p| p.contains("/libgcc_s.so"))) else { return };
+        let lib = steam.0.join("steamapps/common/LegacySteamRuntime/libgcc_s.so.1");
+        std::fs::copy(any, &lib).unwrap();
+        used_by(compat::LEGACY_RUNTIME, PROTON_11, Command::new("sleep").arg("30").env("LD_PRELOAD", lib));
     }
 
     #[cfg(not(windows))]
