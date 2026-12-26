@@ -1085,27 +1085,14 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
     });
     *flags.lock().unwrap() = f;
     ui.add_space(12.0);
-    let mut on = *handler.get_or_insert_with(crate::links::is_default_handler);
-    w::card(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(w::text_semibold(t!("Open steam:// links with Aurora"), 14.5, t.text));
-                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links like steam://rungameid/570 will open here. Turning it off gives them back to the official Steam client."), 12.5, t.text_dim)).wrap());
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(toggle(&mut on)).changed() {
-                    let r = if on { crate::links::register() } else { crate::links::unregister() };
-                    match r {
-                        Ok(()) => ctx.toast(if on { t!("steam:// links now open in Aurora") } else { t!("steam:// links handed back") }),
-                        Err(e) => ctx.toast(e),
-                    }
-                    *handler = None;
-                }
-            });
-        });
-    });
-    ui.add_space(12.0);
+    #[cfg(target_os = "linux")]
+    let can_handle = crate::desktop_entry::supported();
+    #[cfg(not(target_os = "linux"))]
+    let can_handle = true;
+    if can_handle {
+        steam_links(ui, t, ctx, handler);
+        ui.add_space(12.0);
+    }
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(w::text_semibold(t!("Language"), 15.0, t.text));
@@ -1116,6 +1103,30 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
                     ctx.act(Action::SetLanguage(lang.code().into()));
                 }
             }
+        });
+    });
+}
+
+fn steam_links(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, handler: &mut Option<bool>) {
+    let mut on = *handler.get_or_insert_with(crate::links::is_default_handler);
+    w::card(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width() - 60.0); // the switch
+                ui.label(w::text_semibold(t!("Open steam:// links with Aurora"), 14.5, t.text));
+                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links like steam://rungameid/570 will open here. Turning it off gives them back to the official Steam client."), 12.5, t.text_dim)).wrap());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(toggle(&mut on)).changed() {
+                    let r = if on { crate::links::register() } else { crate::links::unregister() };
+                    match r {
+                        Ok(()) => ctx.toast(if on { t!("steam:// links now open in Aurora") } else { t!("steam:// links handed back") }),
+                        Err(e) => ctx.toast(i18n::tr_dyn(&e)),
+                    }
+                    *handler = None;
+                }
+            });
         });
     });
 }

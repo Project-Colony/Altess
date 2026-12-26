@@ -599,15 +599,18 @@ pub fn unregister() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::desktop_entry::{is_default_handler, register, unregister};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_default_handler() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn register() -> Result<(), String> {
-    Err("Only supported on Windows for now".into())
+    Err("Only supported on Windows and Linux for now".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn unregister() -> Result<(), String> {
     Ok(())
 }

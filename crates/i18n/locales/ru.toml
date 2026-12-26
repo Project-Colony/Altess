@@ -2869,3 +2869,6 @@
 "Nobody else sees that you play this game. It isn't shown on your profile or in your friends' activity either." = "Никто другой не видит, что вы играете в эту игру. Её нет ни в вашем профиле, ни в ленте активности друзей."
 "Unmark as private" = "Снять отметку «приватная»"
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam не изменил приватность игры. Попробуйте ещё раз чуть позже."
+"xdg-mime is missing. Install the xdg-utils package." = "Не найдена программа xdg-mime. Установите пакет xdg-utils."
+"Your desktop kept its own choice for steam:// links." = "Рабочий стол оставил свой выбор для ссылок steam://."
+"Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now." = "Aurora больше не открывает ссылки steam://. Официальный клиент Steam не найден, поэтому сейчас их ничто не открывает."

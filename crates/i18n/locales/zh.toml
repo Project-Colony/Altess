@@ -2758,3 +2758,6 @@
 "Nobody else sees that you play this game. It isn't shown on your profile or in your friends' activity either." = "其他人看不到您在玩此游戏，您的个人资料和好友的活动动态中也不会显示它。"
 "Unmark as private" = "取消标记为私密"
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam 未更改此游戏的隐私设置。请稍后再试。"
+"xdg-mime is missing. Install the xdg-utils package." = "找不到 xdg-mime。请安装 xdg-utils 软件包。"
+"Your desktop kept its own choice for steam:// links." = "您的桌面环境保留了它自己对 steam:// 链接的设置。"
+"Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now." = "Aurora 不再打开 steam:// 链接。未找到官方 Steam 客户端，因此目前没有程序会打开它们。"
