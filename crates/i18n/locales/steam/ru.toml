@@ -552,3 +552,30 @@
 # --- Sign-in and small windows ---
 
 # --- Store, community, profile, inventory ---
+
+# --- Proton, runtimes and redistributables ---
+"Proton and runtimes" = "Proton и среды выполнения"
+"Windows games run with Proton, which needs the folder of an installed Steam client. None was found on this computer." = "Игры для Windows запускаются через Proton, которому нужна папка установленного клиента Steam. На этом компьютере она не найдена."
+"What Steam uses to run games on Linux. Aurora and the official client share these files, so each one is installed once." = "То, с чем Steam запускает игры в Linux. Aurora и официальный клиент пользуются одними файлами, поэтому каждый инструмент устанавливается один раз."
+"The list of versions comes from Steam when you are online." = "Список версий приходит от Steam, когда вы в сети."
+"Show older versions ({n})" = "Показать старые версии ({n})"
+"Your games need more of these" = "Вашим играм нужны и другие"
+"Needed by {name}" = "Нужно для {name}"
+"This frees {size}. Games that use it ask for it again the next time you start them." = "Это освободит {size}. Игры, которым он нужен, снова попросят его при следующем запуске."
+"Install what {name} needs?" = "Установить то, что нужно для {name}?"
+"Steam's own files are missing for this game:" = "Для этой игры не хватает файлов Steam:"
+"Aurora downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished." = "Aurora загрузит их в вашу папку Steam, где ими пользуется и официальный клиент. Нажмите «Играть» снова, когда загрузки закончатся."
+"The game may also start with what is there, but some of it may not work." = "Игра может запуститься и с тем, что есть, но что-то в ней может не работать."
+"Start without them" = "Запустить без них"
+"{name} is installed" = "{name} установлен"
+"{name} is uninstalled" = "{name} удалён"
+"{name} wasn't uninstalled" = "{name} не удалён"
+"What this game runs with is being downloaded. You can play when that finishes." = "Загружается то, с чем запускается эта игра. Играть можно будет, когда загрузка закончится."
+"What this game runs with is being uninstalled. Press Play again in a moment." = "Удаляется то, с чем запускается эта игра. Нажмите «Играть» ещё раз чуть позже."
+"This tool is being downloaded." = "Этот инструмент загружается."
+"Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them." = "Не удалось создать некоторые символические ссылки этого инструмента, поэтому он установлен не полностью. Они перечислены в журнале."
+"The official Steam client has started to update this tool. Let it finish there first." = "Официальный клиент Steam начал обновлять этот инструмент. Сначала дайте ему закончить."
+"Close your game first: it may be using this tool." = "Сначала закройте игру: возможно, она использует этот инструмент."
+"Close the official Steam client first. While it is open, it updates this tool by itself." = "Сначала закройте официальный клиент Steam. Пока он открыт, он сам обновляет этот инструмент."
+"Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Aurora uses the same files." = "Steam не разрешает этому аккаунту загрузить этот инструмент. Установите его в официальном клиенте Steam (Библиотека, фильтр «Инструменты»): Aurora использует те же файлы."
+"No Proton is installed. The settings list the versions you can install." = "Proton не установлен. В настройках есть список версий, которые можно установить."

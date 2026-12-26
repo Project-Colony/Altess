@@ -13,7 +13,8 @@
 //! `steamhost serve <steam-root>`        sign in, then serve games until
 //!                                       stdin closes
 //! `steamhost check <engine-file>`       only read Valve's library: exit code 0
-//!                                       if this build of it is known, 3 if not
+//!                                       if the host can use this build of it,
+//!                                       3 if not
 
 #[cfg(any(target_os = "linux", windows))]
 mod engine;

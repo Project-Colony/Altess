@@ -114,6 +114,8 @@ pub struct State {
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
+    /// Proton versions and runtimes that Steam lists for Linux.
+    pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
     pub cart: Option<Vec<model::CartLine>>,
     pub license_count: usize,
@@ -778,7 +780,9 @@ impl State {
                     }
                 }
             }
-            Event::AntiCheatWarning { app_id, .. } => {
+            Event::SteamTools(list) => self.tools = list.clone(),
+            Event::ToolRemoved { .. } => {}
+            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }

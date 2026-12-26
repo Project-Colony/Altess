@@ -9,21 +9,18 @@ use std::path::Path;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
+#[cfg(target_os = "linux")]
+mod slots;
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-/// SHA-256 of the engine files whose slot numbers in `engine` were checked.
-/// Valve reorders the methods between builds without renaming the classes, so
-/// a build that isn't here is refused before it is loaded.
-///
-/// To add one, look up every slot number used in `engine` in the new file:
-/// each method of the `IClient…Map` classes passes its own interface and
-/// method name to the IPC code, `CreateGlobalUser` names itself, the export
-/// `Steam_CreateSteamPipe` calls `CREATE_STEAM_PIPE`, and the three getters
-/// only look an object up.
+/// SHA-256 of the engine files whose slot numbers in `engine` were checked by
+/// a person. Valve reorders the methods between builds without renaming the
+/// classes, so another build is refused before it is loaded, unless `slots`
+/// finds the expected methods in it (Linux only).
 const KNOWN_BUILDS: &[&str] = &[
     // linux64/steamclient.so, public beta 1798075442 (24 December 2026).
     // Checked by reading the file, not by a sign-in.
@@ -35,17 +32,34 @@ const KNOWN_BUILDS: &[&str] = &[
 /// How the errors about a build the host can't use begin.
 pub const UNSUPPORTED: &str = "unsupported Steam build";
 
-/// Refuse an engine file that isn't one of [`KNOWN_BUILDS`].
+/// Refuse an engine file that isn't one of [`KNOWN_BUILDS`] and whose slots
+/// can't be shown to hold the methods `engine` calls. The file is only read.
 pub fn check_build(engine: &Path) -> Result<(), String> {
-    let mut sha = Sha256::new();
-    std::fs::File::open(engine)
-        .and_then(|mut file| std::io::copy(&mut file, &mut sha))
-        .map_err(|e| format!("{}: {e}", engine.display()))?;
-    let hash: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let file = std::fs::read(engine).map_err(|e| format!("{}: {e}", engine.display()))?;
+    let hash = sha256(&file);
     if KNOWN_BUILDS.contains(&hash.as_str()) {
         return Ok(());
     }
-    Err(format!("{UNSUPPORTED}: {} has SHA-256 {hash}, which isn't a checked build", engine.display()))
+    #[cfg(target_os = "linux")]
+    let why = match slots::check(&file) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    #[cfg(windows)]
+    let why = "it isn't a checked build";
+    Err(format!("{UNSUPPORTED}: {} with SHA-256 {hash}: {why}", engine.display()))
+}
+
+/// Refuse an engine file that isn't one of [`KNOWN_BUILDS`], for `probe`,
+/// which calls more slots than the check of the methods covers.
+pub fn check_listed(engine: &Path) -> Result<(), String> {
+    let file = std::fs::read(engine).map_err(|e| format!("{}: {e}", engine.display()))?;
+    let hash = sha256(&file);
+    if KNOWN_BUILDS.contains(&hash.as_str()) { Ok(()) } else { Err(format!("{UNSUPPORTED}: SHA-256 {hash} isn't in the list")) }
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -53,7 +67,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_listed_builds_are_accepted() {
+    fn unknown_files_are_refused_with_their_hash() {
         let file = std::env::temp_dir().join(format!("steamhost-build-{}", std::process::id()));
         std::fs::write(&file, b"abc").unwrap();
         let err = check_build(&file).unwrap_err();

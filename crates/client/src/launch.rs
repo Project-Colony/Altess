@@ -569,15 +569,18 @@ pub struct LaunchArgs {
     /// Per-game Steam Input override (`0` = default, `1` = enable, `2` = disable).
     #[serde(default)]
     pub controller: u8,
+    /// Start without the tools the game misses (see [`crate::tools::Missing`]).
+    #[serde(default)]
+    pub without_tools: bool,
 }
 
 impl LaunchArgs {
     pub fn user(user: impl Into<String>) -> Self {
-        Self { user: user.into(), connect: String::new(), controller: 0 }
+        Self { user: user.into(), ..Self::default() }
     }
 
     pub fn connect(connect: impl Into<String>) -> Self {
-        Self { user: String::new(), connect: connect.into(), controller: 0 }
+        Self { connect: connect.into(), ..Self::default() }
     }
 
     pub fn with_controller(mut self, controller: u8) -> Self {
@@ -1356,7 +1359,12 @@ pub fn steam_exe() -> Option<PathBuf> {
     on_path.or_else(|| local::find_steam_root().map(|r| r.join("steam.sh")).filter(|p| p.is_file()))
 }
 
-fn steam_running() -> bool {
+/// Does a running process use files in `dir`?
+pub(crate) fn in_use(dir: &Path) -> bool {
+    win::in_use(dir)
+}
+
+pub(crate) fn steam_running() -> bool {
     win::reg_dword(ACTIVE, "pid").is_some_and(win::is_steam_process) || win::steam_pid_file().is_some_and(win::is_steam_process)
 }
 
@@ -1488,8 +1496,8 @@ fn headless_host_available() -> bool {
 /// whether it knows that build.
 static ENGINE_CHECK: Mutex<Option<((PathBuf, u64, Option<std::time::SystemTime>), bool)>> = Mutex::new(None);
 
-/// Ask `steamhost`, which has the list, about the engine file. Reading the
-/// file takes a moment, so it is asked again only once Steam replaced it.
+/// Ask `steamhost` whether it can use the engine file. Reading the file takes
+/// a moment, so it is asked again only once Steam replaced it.
 fn host_knows_engine(bin: &Path, engine: PathBuf) -> bool {
     let Some(meta) = std::fs::metadata(&engine).ok().filter(|m| m.is_file()) else { return false };
     let file = (engine, meta.len(), meta.modified().ok());
@@ -2922,6 +2930,26 @@ pub(crate) fn in_prefix(app: &OwnedApp, install_dir: &Path, program: &str, args:
     linux::plan(app, install_dir).ok()?.in_prefix(app, install_dir, program, args)
 }
 
+/// What starts a game here.
+#[cfg(not(windows))]
+pub(crate) enum Runs {
+    /// Its Linux build. `scout`: it expects the libraries of that runtime.
+    Native { scout: bool },
+    /// Its Windows build, with this Proton if one is installed.
+    Windows(Option<local::compat::CompatTool>),
+}
+
+/// What starts `app` with the tools in the Steam folder `root`. `None` if it
+/// can't start for a reason that isn't a tool.
+#[cfg(not(windows))]
+pub(crate) fn runs_on(app: &OwnedApp, install_dir: &Path, root: &Path) -> Option<Runs> {
+    let (option, windows) = linux::build(app, install_dir, Some(root)).ok()?;
+    if !install_dir.join(normalize(&option.executable)).is_file() {
+        return None;
+    }
+    Some(if windows { Runs::Windows(linux::tool_for_game(app.app_id, root)) } else { Runs::Native { scout: !app.newer_linux_runtime } })
+}
+
 #[cfg(target_os = "linux")]
 #[path = "launch_colon.rs"]
 mod colon;
@@ -2991,39 +3019,54 @@ mod linux {
         Some((use_native(steam_forced, native, windows), windows))
     }
 
-    pub fn plan(app: &OwnedApp, install_dir: &Path) -> Result<Plan, String> {
-        let root = local::find_steam_root();
+    /// The Proton build chosen for this game here, if it is still installed.
+    fn own_tool(app: model::AppId, root: &Path) -> Option<CompatTool> {
+        let name = super::app_proton(app).filter(|c| c != super::NATIVE && c != super::DEFAULT_PROTON)?;
+        compat::compat_tools(root).into_iter().find(|t| t.name.eq_ignore_ascii_case(&name))
+    }
+
+    /// The installed Proton for a game. The player's choice for it wins, then
+    /// their global choice in Aurora, then Steam's mapping, then the best one.
+    pub fn tool_for_game(app: model::AppId, root: &Path) -> Option<CompatTool> {
+        own_tool(app, root)
+            .or_else(|| super::proton_override().and_then(|name| compat::compat_tools(root).into_iter().find(|t| t.name.eq_ignore_ascii_case(&name))))
+            .or_else(|| compat::tool_for(root, app))
+    }
+
+    /// The build of a game that starts here, and whether it's the Windows one.
+    pub fn build(app: &OwnedApp, install_dir: &Path, root: Option<&Path>) -> Result<(LaunchOption, bool), String> {
         // The choice for this game here: the Linux build, Proton, or one
-        // Proton build (if that tool is still installed).
+        // Proton build.
         let choice = super::app_proton(app.app_id);
-        let want_native = choice.as_deref() == Some(super::NATIVE);
-        let own = choice
-            .clone()
-            .filter(|c| c != super::NATIVE && c != super::DEFAULT_PROTON)
-            .and_then(|name| root.as_deref().and_then(|r| compat::compat_tools(r).into_iter().find(|t| t.name.eq_ignore_ascii_case(&name))));
-        let forced = !want_native
-            && (choice.as_deref() == Some(super::DEFAULT_PROTON) || own.is_some() || root.as_deref().is_some_and(|r| compat::forced_tool(r, app.app_id)));
+        let forced = choice.as_deref() != Some(super::NATIVE)
+            && (choice.as_deref() == Some(super::DEFAULT_PROTON) || root.is_some_and(|r| own_tool(app.app_id, r).is_some() || compat::forced_tool(r, app.app_id)));
         // A Linux build, unless the player forced a compatibility tool.
         let (native, windows) = builds(app, install_dir);
         let installed = |o: &LaunchOption| install_dir.join(normalize(&o.executable)).is_file();
         if let Some(o) = native {
             if use_native(forced, installed(o), windows.is_some_and(installed)) {
-                return Ok(Plan { option: o.clone(), tool: None, steam_root: root });
+                return Ok((o.clone(), false));
             }
         }
         let windows = windows.ok_or_else(|| format!("{} has no launch option for this system", app.name))?;
+        Ok((windows.clone(), true))
+    }
+
+    pub fn plan(app: &OwnedApp, install_dir: &Path) -> Result<Plan, String> {
+        let root = local::find_steam_root();
+        let (option, windows) = build(app, install_dir, root.as_deref())?;
+        if !windows {
+            return Ok(Plan { option, tool: None, steam_root: root });
+        }
         let root = root.ok_or("Steam Play needs a Steam install for Proton")?;
-        // The player's choice for this game wins, then their global choice in
-        // Aurora, then Steam's mapping, then the best installed Proton.
-        let tool = own
-            .or_else(|| super::proton_override().and_then(|name| compat::compat_tools(&root).into_iter().find(|t| t.name.eq_ignore_ascii_case(&name))))
-            .or_else(|| compat::tool_for(&root, app.app_id))
-            .ok_or("No Proton is installed. Install one in Steam (Library → Tools → Proton).")?;
-        if !install_dir.join(normalize(&windows.executable)).exists() {
+        let tool = tool_for_game(app.app_id, &root).ok_or(NO_PROTON)?;
+        if !install_dir.join(normalize(&option.executable)).exists() {
             return Err(format!("{} isn't installed completely", app.name));
         }
-        Ok(Plan { option: windows.clone(), tool: Some(tool), steam_root: Some(root) })
+        Ok(Plan { option, tool: Some(tool), steam_root: Some(root) })
     }
+
+    const NO_PROTON: &str = "No Proton is installed. The settings list the versions you can install.";
 
     /// A Windows program (by extension, or a PE file's "MZ")?
     pub fn is_windows_program(exe: &Path) -> bool {
@@ -3067,7 +3110,10 @@ mod linux {
             let resolved_id = steam_app_id.filter(|&id| id != 0).or_else(|| local::shortcuts::app_id_for_exe(&root, None, exe));
             let (id, data) = resolve_non_steam_compat(exe, &root, &aurora_data, resolved_id);
             let tool = non_steam_tool(&root, id, proton)
-                .ok_or("No Proton is installed. Install one in Steam (Library → Tools → Proton).")?;
+                .ok_or(NO_PROTON)?;
+            if let Some(why) = crate::tools::with_runtime(&tool, &root).into_iter().find_map(crate::tools::changing) {
+                return Err(why.into());
+            }
             std::fs::create_dir_all(&data).map_err(|e| format!("couldn't create the Proton prefix: {e}"))?;
             tracing::info!("launching non-Steam game {} with {}", exe.display(), tool.display);
             let mut c = proton_base(&tool, &root);
@@ -3238,7 +3284,11 @@ mod linux {
                     // Like Steam: with the scout runtime's libraries, unless
                     // the game is made for a newer runtime. (A missing program
                     // is started directly, for a clear error.)
-                    let scout = self.steam_root.as_deref().filter(|_| !app.newer_linux_runtime && exe.is_file()).and_then(compat::scout_run_script);
+                    let needs_scout = !app.newer_linux_runtime && exe.is_file();
+                    let scout = self.steam_root.as_deref().filter(|_| needs_scout).and_then(compat::scout_run_script);
+                    if needs_scout && scout.is_none() {
+                        tracing::warn!("{} starts on the system's libraries: \"Legacy Steam Runtime\" isn't installed", app.name);
+                    }
                     let mut c = match scout {
                         Some(run) => {
                             let mut c = Command::new(run);
@@ -3467,6 +3517,10 @@ mod win {
         image(pid).is_some_and(|(alive, name)| alive && name.to_lowercase().ends_with("\\steam.exe"))
     }
 
+    pub fn in_use(dir: &Path) -> bool {
+        !processes_in(dir).is_empty()
+    }
+
     pub fn processes_in(dir: &Path) -> Vec<u32> {
         let want_trimmed = dir.to_string_lossy().to_lowercase();
         let want_trimmed = want_trimmed.trim_end_matches(['\\', '/']);
@@ -3600,6 +3654,22 @@ mod win {
             .filter(|&pid| pid != me)
             .filter(|pid| ["exe", "cwd"].iter().any(|l| std::fs::read_link(format!("/proc/{pid}/{l}")).is_ok_and(|p| p.starts_with(dir))))
             .collect()
+    }
+
+    /// Does a process run from `dir`, name something in it (Proton is a
+    /// script) or have a library of it loaded (scout's in a native game)?
+    pub fn in_use(dir: &Path) -> bool {
+        // The arguments may name it through a link, such as ~/.steam/root.
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let inside = [dir, &real].map(|d| format!("{}/", d.display()));
+        let me = std::process::id();
+        !processes_in(&real).is_empty()
+            || pids().filter(|&pid| pid != me).any(|pid| {
+                ["cmdline", "maps"].iter().filter_map(|f| std::fs::read(format!("/proc/{pid}/{f}")).ok()).any(|raw| {
+                    let raw = String::from_utf8_lossy(&raw);
+                    inside.iter().any(|d| raw.contains(d))
+                })
+            })
     }
 }
 
@@ -4531,7 +4601,7 @@ mod tests {
             "-mono-assembly-path=/tmp/evil".into(),
             "+exec autoexec.cfg".into(),
         ] {
-            let args = LaunchArgs { user: "-novid".into(), connect: payload.clone(), controller: 0 };
+            let args = LaunchArgs { user: "-novid".into(), connect: payload.clone(), ..Default::default() };
             assert!(spawn(&test_app, &dir, &args, None).is_err(), "spawn must fail closed for {payload}");
             assert!(spawn_with_steamclient(&test_app, &dir, &args, "127.0.0.1:1:tok", "acct", None, None, false).is_err());
             assert!(run_through_steam(480, &args, 1, false, || {}).unwrap_err().contains("refusing launch"));
@@ -4545,6 +4615,7 @@ mod tests {
             user: format!("SAFE_VAR=ok '{}' %command% -novid", good_wrap.display()),
             connect: "+connect 127.0.0.1:27015 +password pass123".into(),
             controller: 0,
+            without_tools: false,
         };
         let mut child = spawn(&test_app, &dir, &ok_args, None).unwrap();
         assert!(child.wait().unwrap().success());

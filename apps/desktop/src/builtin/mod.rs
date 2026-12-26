@@ -23,6 +23,8 @@ mod settings_account;
 mod settings_controller;
 mod storage_ui;
 pub mod store;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod tools;
 mod workshop;
 
 use extensions::Registry;
