@@ -370,8 +370,8 @@ pub enum Big {
 }
 
 /// The wide cover in `rect`: the picture, and under it a button with `head`
-/// and two `lines` beside it.
-pub fn wide(ui: &mut Ui, rect: Rect, c: &Cover, size: Size, big: Big, label: &str, head: &str, lines: [&str; 2]) -> Shown {
+/// and `lines` beside it. A single one goes on in a second line.
+pub fn wide(ui: &mut Ui, rect: Rect, c: &Cover, size: Size, big: Big, label: &str, head: &str, lines: &[&str]) -> Shown {
     let resp = ui.interact(rect, ui.scope_id().with(("cover", c.id)), Sense::click_and_drag());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, c.name));
     let foot = rect.with_min_y(rect.bottom() - size.foot());
@@ -427,8 +427,16 @@ pub fn wide(ui: &mut Ui, rect: Rect, c: &Cover, size: Size, big: Big, label: &st
     let words = p.with_clip_rect(foot.shrink2(vec2(8.0, 0.0)).intersect(p.clip_rect()));
     let heading = s::capitals(&words, head, w::font(12.0), 1.0, Color32::from_white_alpha(204));
     s::galley(&words, pos2(left, top), Align::Min, heading, Color32::from_white_alpha(204));
-    for (i, line) in lines.into_iter().enumerate() {
-        s::line(&words, pos2(left, top + 18.0 * (i + 1) as f32), Align::Min, line, w::font(12.0), Color32::from_white_alpha(130));
+    let soft = Color32::from_white_alpha(130);
+    if let [line] = lines {
+        let format = egui::TextFormat { line_height: Some(15.0), ..egui::TextFormat::simple(w::font(12.0), soft) };
+        let mut job = egui::text::LayoutJob::single_section((*line).to_owned(), format);
+        job.wrap.max_width = foot.right() - 8.0 - left;
+        s::galley(&words, pos2(left, top + 20.0), Align::Min, words.layout_job(job), soft);
+    } else {
+        for (i, line) in lines.iter().enumerate() {
+            s::line(&words, pos2(left, top + 18.0 * (i + 1) as f32), Align::Min, line, w::font(12.0), soft);
+        }
     }
     big_button(ui, &button, big);
     if let Some(done) = c.progress {

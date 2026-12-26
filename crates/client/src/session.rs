@@ -1448,6 +1448,14 @@ async fn online(
                         sink(Event::SteamCollectionsSaved { save, delete, result });
                     });
                 }
+                Some(Command::LoadPlayNext { ignore }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let req = proto::CPlayerGetPlayNextRequest { ignore_appids: ignore, ..Default::default() };
+                        let answer = conn.call::<_, proto::CPlayerGetPlayNextResponse>("Player.GetPlayNext#1", &req).await;
+                        sink(Event::PlayNext(answer.map(|r| r.appids).map_err(|e| e.to_string())));
+                    });
+                }
                 Some(Command::LoadComments { steam_id, start }) => st.with_web(sink, move |web, sink| async move {
                     let result = crate::social::comments(web.as_deref().ok(), steam_id, start).await;
                     sink(Event::Comments { steam_id, result });

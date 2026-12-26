@@ -245,6 +245,8 @@ pub enum Command {
     /// Write library collections to Steam: `save` are created or replaced
     /// (by Steam id), `delete` removed.
     SaveSteamCollections { save: Vec<collections::Change>, delete: Vec<String> },
+    /// Games of the library that people with the same taste like, without those in `ignore`.
+    LoadPlayNext { ignore: Vec<AppId> },
     /// Comments on a profile (newest first), from `start`.
     LoadComments { steam_id: SteamId, start: u32 },
     /// A profile's showcases (favorite game, group, artwork…). `language` is Steam's name.
@@ -501,6 +503,7 @@ impl std::fmt::Debug for Command {
             Command::SetProfileTheme(t) => f.debug_tuple("SetProfileTheme").field(t).finish(),
             Command::LoadLocations { country, state } => f.debug_struct("LoadLocations").field("country", country).field("state", state).finish(),
             Command::LoadSteamCollections => f.write_str("LoadSteamCollections"),
+            Command::LoadPlayNext { ignore } => f.debug_struct("LoadPlayNext").field("ignore", ignore).finish(),
             Command::SaveSteamCollections { save, delete } => f.debug_struct("SaveSteamCollections").field("save", save).field("delete", delete).finish(),
             Command::LoadComments { steam_id, start } => f.debug_struct("LoadComments").field("steam_id", steam_id).field("start", start).finish(),
             Command::LoadShowcases { steam_id, language } => f.debug_struct("LoadShowcases").field("steam_id", steam_id).field("language", language).finish(),
@@ -725,6 +728,8 @@ pub enum Event {
     /// A `SaveSteamCollections` finished (the same lists, so the library
     /// knows what Steam now has).
     SteamCollectionsSaved { save: Vec<collections::Change>, delete: Vec<String>, result: Result<(), String> },
+    /// The games of [`Command::LoadPlayNext`], the most popular one first.
+    PlayNext(Result<Vec<AppId>, String>),
     /// Comments on a profile, or why they can't be shown (private, turned off).
     Comments { steam_id: SteamId, result: Result<model::Comments, String> },
     Showcases { steam_id: SteamId, result: Result<Vec<model::Showcase>, String> },

@@ -100,6 +100,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
+        // For "Play Next": those that are in the library show.
+        Event::PlayNext(Ok(vec![1091500, 1203220, 413150, 367520, 730, 646570, 588650, 440])),
         Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).collect()),
         Event::Personas(personas),
     ];

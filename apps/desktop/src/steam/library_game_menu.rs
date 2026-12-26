@@ -14,6 +14,8 @@ pub(super) struct State {
     /// What the last menu was opened on, and its game. Some lists number their
     /// rows: when a game comes or goes above, the row is another game's.
     opened: Option<(egui::Id, AppId)>,
+    /// The covers that are being drawn are suggestions of "Play Next".
+    pub(super) suggested: bool,
 }
 
 /// Something else than a line of the menu that the player picked.
@@ -21,6 +23,8 @@ pub(super) struct State {
 enum Pick {
     Act(MenuAct),
     Route(client::LaunchRoute),
+    /// Not to be suggested any more.
+    Dismiss,
 }
 
 impl Library {
@@ -59,6 +63,7 @@ impl Library {
         match pick {
             Some(Pick::Act(act)) => self.menu_request = Some((id, act)),
             Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
+            Some(Pick::Dismiss) => self.steam.home.saved.dismissed.push(id),
             None => {}
         }
     }
@@ -119,6 +124,9 @@ impl Library {
         }
         if installed.is_some() {
             line(ui, t!("Add desktop shortcut|steam"), MenuAct::Shortcut);
+        }
+        if self.steam.game_menu.suggested {
+            entry(ui, t!("Dismiss from Play Next suggestions"), Pick::Dismiss, pick);
         }
         if cover {
             line(ui, artwork(id), MenuAct::Art("capsule"));
