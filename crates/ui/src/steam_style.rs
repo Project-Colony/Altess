@@ -159,7 +159,9 @@ fn sliding(p: &Painter, rect: Rect, a: Color32, b: Color32, at: f32, radius: Cor
     gradient_rounded(p, rect, color(0.0), color(1.0), true, radius);
 }
 
-fn focus(ui: &Ui, resp: &Response, rect: Rect, radius: impl Into<CornerRadius>) {
+/// The ring around a control that has the keyboard, for controls that a view
+/// paints by itself. The controls of this file have it.
+pub fn focus(ui: &Ui, resp: &Response, rect: Rect, radius: impl Into<CornerRadius>) {
     if resp.has_focus() && ui.is_enabled() {
         ui.painter().rect_stroke(rect.expand(1.0), radius, Stroke::new(2.0, Color32::from_white_alpha(200)), StrokeKind::Outside);
     }
@@ -672,10 +674,12 @@ pub fn menu_under<R>(button: &Response, pad: i8, add: impl FnOnce(&mut Ui) -> R)
 /// A title of the menu row at the top of the window, `height` high down to the
 /// edge where its menu opens. While one menu of the row is open, the pointer
 /// opens the others by passing over their titles. All titles have to be added
-/// to the same `ui`.
-pub fn title_menu<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+/// to the same `ui`. `mark` paints a picture of 18 points before the title, in
+/// the color of the title.
+pub fn title_menu<R>(ui: &mut Ui, title: &str, mark: Option<fn(&Ui, Rect, Color32)>, height: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
     let text = ui.painter().layout_no_wrap(title.to_owned(), font(12.0), Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 8.0, height), Sense::click());
+    let lead = if mark.is_some() { 22.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(lead + text.size().x + 8.0, height), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), title));
     let mut menu = Popup::menu(&resp).frame(menu_frame(0));
     let (id, key) = (menu.get_id(), ui.scope_id().with("steam-open-title"));
@@ -687,8 +691,12 @@ pub fn title_menu<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mu
     if shown.is_some() {
         ui.data_mut(|d| d.insert_temp(key, id));
     }
-    let lit = resp.hovered() || shown.is_some();
-    galley(ui.painter(), rect.center(), Align::Center, text, if lit { Color32::WHITE } else { TEXT_DIM });
+    let lit = ui.ctx().animate_bool_with_time(resp.id.with("steam-hover"), resp.hovered() || shown.is_some(), 0.15);
+    let color = mix(TEXT_DIM, Color32::WHITE, lit);
+    if let Some(mark) = mark {
+        mark(ui, Rect::from_center_size(rect.left_center() + vec2(13.0, 1.0), Vec2::splat(18.0)), color);
+    }
+    galley(ui.painter(), pos2(rect.left() + 4.0 + lead, rect.center().y + 0.5), Align::Min, text, color);
     focus(ui, &resp, rect.shrink2(vec2(0.0, 6.0)), RADIUS);
     shown
 }
@@ -941,16 +949,21 @@ pub fn close_cross(ui: &mut Ui, corner: Pos2) -> bool {
 pub fn avatar(ui: &mut Ui, url: &str, size: f32, status: Option<Color32>) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if ui.is_rect_visible(rect) {
-        if !paint_cover(ui, rect, url, CornerRadius::ZERO) {
-            ui.painter().rect_filled(rect, CornerRadius::ZERO, MENU);
-        }
-        ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, hex(0x383c43)), StrokeKind::Inside);
-        if let Some(color) = status {
-            let edge = Rect::from_min_max(pos2(rect.right() - 2.0, rect.top()), rect.max);
-            ui.painter().rect_filled(edge, CornerRadius::ZERO, color);
-        }
+        avatar_in(ui, rect, url, status);
     }
     resp
+}
+
+/// [`avatar`] painted inside a control of its own.
+pub fn avatar_in(ui: &Ui, rect: Rect, url: &str, status: Option<Color32>) {
+    if !paint_cover(ui, rect, url, CornerRadius::ZERO) {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, MENU);
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, hex(0x383c43)), StrokeKind::Inside);
+    if let Some(color) = status {
+        let edge = Rect::from_min_max(pos2(rect.right() - 2.0, rect.top()), rect.max);
+        ui.painter().rect_filled(edge, CornerRadius::ZERO, color);
+    }
 }
 
 // ---------- scroll bars, tooltips, everything of egui itself ----------
@@ -964,6 +977,16 @@ pub fn library_scroll_bar(ui: &mut Ui) {
     style.visuals.widgets.active.bg_fill = hex(0x7b8392);
     style.spacing.scroll.floating_allocated_width = 12.0;
     style.spacing.scroll.bar_outer_margin = 3.0;
+}
+
+/// A line of help under the middle of `resp`, 8 points away: the buttons of the
+/// title row have it there. `on_hover_text` starts at the left edge.
+pub fn tip_under(resp: Response, text: &str) -> Response {
+    let mut tip = egui::Tooltip::for_enabled(&resp);
+    // [`tooltip`] paints the box 1 point higher than egui places it.
+    tip.popup = tip.popup.align(RectAlign::BOTTOM).gap(9.0);
+    tip.show(|ui| ui.label(text));
+    resp
 }
 
 /// Steam's look for what egui draws by itself: menus, scroll bars, text
@@ -1236,7 +1259,7 @@ mod tests {
                 ui.horizontal(|ui| {
                     for (i, title) in ["View", "Friends"].into_iter().enumerate() {
                         at[i] = ui.next_widget_position() + vec2(10.0, 0.0);
-                        open[i] = title_menu(ui, title, 26.0, |ui| menu_item(ui, "Entry")).is_some();
+                        open[i] = title_menu(ui, title, None, 26.0, |ui| menu_item(ui, "Entry")).is_some();
                     }
                 });
             });

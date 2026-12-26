@@ -52,7 +52,7 @@ impl Controls {
     fn small(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             for title in ["Steam", "View", "Friends"] {
-                s::title_menu(ui, title, 26.0, |ui| {
+                s::title_menu(ui, title, None, 26.0, |ui| {
                     s::menu_item(ui, &format!("First entry of {title}"));
                     s::menu_line(ui);
                     s::menu_check(ui, "Online", true);
