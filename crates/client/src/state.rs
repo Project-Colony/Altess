@@ -96,6 +96,8 @@ pub struct State {
     pub player_games: crate::read_cache::ReadCache<SteamId, Result<Vec<model::PlayerGame>, String>, 32>,
     /// Your achievements per game: (unlocked, total).
     pub achievements: HashMap<AppId, (u32, u32)>,
+    /// The last request for the progress in many games got no answer.
+    pub achievement_progress_failed: bool,
     /// Game server details asked for with "View server info".
     pub servers: HashMap<String, Result<crate::a2s::ServerInfo, String>>,
     /// Cached A2S_PLAYER lists keyed by `"ip:port"`.
@@ -447,7 +449,7 @@ impl State {
                 self.player_games.insert(*steam_id, result.clone());
             }
             // Asked for by an account that has signed out since.
-            Event::Achievements { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
             Event::Achievements { app_id, result, .. } => {
                 if let Ok(list) = result {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
@@ -460,8 +462,9 @@ impl State {
             }
             Event::GamePage { app_id, part, .. } => self.game_pages.entry(*app_id).or_default().apply(part.clone()),
             Event::AchievementUnlocks { .. } | Event::GameAchievementsUnlocked { .. } => {}
-            Event::AchievementProgress(list) => {
-                for (app, unlocked, total) in list {
+            Event::AchievementProgress { result, .. } => {
+                self.achievement_progress_failed = result.is_err();
+                for (app, unlocked, total) in result.iter().flatten() {
                     self.achievements.insert(*app, (*unlocked, *total));
                 }
             }

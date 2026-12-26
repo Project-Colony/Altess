@@ -28,6 +28,26 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
             app.acquired_at = Some(now.saturating_sub(days_ago * 86_400));
         }
     }
+    // What the filters of the library look at, and something of each type.
+    for (id, name, kind) in [(431960, "Wallpaper Engine", "application"), (440820, "Stardew Valley Soundtrack", "music"), (243750, "Source SDK Base 2013 Multiplayer", "tool")] {
+        apps.push(OwnedApp { kind: kind.into(), ..app(id, name) });
+    }
+    let traits: [(_, &[u32], &[u32], &[u32]); 7] = [
+        (440, &[1, 22, 23, 28, 29, 30], &[1, 37], &[113, 1663, 19, 3859]),
+        (570, &[1, 9, 27, 29, 30], &[1, 2, 37], &[113, 1718, 3859, 9]),
+        (620, &[2, 9, 38, 39, 22, 23, 28, 29, 30, 44, 62, 65], &[1, 25], &[1664, 3839, 1685, 19]),
+        (730, &[1, 22, 29, 30], &[1, 37], &[1663, 1774, 3859, 19]),
+        (1145360, &[2, 22, 23, 28, 60, 62, 64, 65, 78], &[1, 23, 3], &[42804, 3959, 19, 492, 122]),
+        (413150, &[2, 1, 9, 22, 23, 28, 29, 44, 62, 79], &[23, 3, 28], &[87918, 492, 122, 599, 597]),
+        (292030, &[2, 22, 23, 28, 29, 62, 65], &[3], &[1695, 122, 4166, 21]),
+    ];
+    for (id, categories, genres, tags) in traits {
+        if let Some(app) = apps.iter_mut().find(|a| a.app_id == id) {
+            (app.categories, app.genres, app.tags) = (categories.into(), genres.into(), tags.into());
+            app.languages = ["english", "french", "spanish", "russian", "schinese"].map(String::from).into();
+            app.steam_os = if id == 730 { 1 } else { 2 };
+        }
+    }
     // Windows and Linux builds, so the install dialog offers the choice
     // (`--page=library --arg=install:413150`).
     if let Some(a) = apps.iter_mut().find(|a| a.app_id == 413150) {

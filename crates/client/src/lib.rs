@@ -774,7 +774,7 @@ pub enum Event {
     /// Games on a profile, or why they can't be shown ("private").
     PlayerGames { steam_id: SteamId, result: Result<Vec<model::PlayerGame>, String> },
     /// Your achievement progress: (game, unlocked, total).
-    AchievementProgress(Vec<(AppId, u32, u32)>),
+    AchievementProgress { steam_id: SteamId, result: Result<Vec<(AppId, u32, u32)>, String> },
     /// `steam_id`: whose they are. They may arrive after a sign-out.
     Achievements { steam_id: SteamId, app_id: AppId, result: Result<Vec<model::Achievement>, String> },
     /// A piece of a game's page arrived, as `steam_id` sees it.
