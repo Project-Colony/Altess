@@ -32,7 +32,7 @@ fn page(ui: &mut Ui, actions: &mut Vec<Action>, label: &str, page: &str, arg: Op
     }
 }
 
-/// An entry that opens a web page in the browser.
+/// An entry that opens a page of the web.
 fn web(ui: &mut Ui, label: &str, url: &str) {
     if item(ui, label) {
         crate::links::open_http(url);
@@ -213,7 +213,7 @@ fn account_entries(ui: &mut Ui, state: &client::State, client: &Client, actions:
     web(ui, t!("Store Preferences"), "https://store.steampowered.com/account/preferences/");
     // Steam opens the page that adds funds to it.
     if s::menu_value(ui, t!("View My Wallet"), &money(state)).clicked() {
-        crate::links::open_http("https://store.steampowered.com/steamaccount/addfunds");
+        crate::links::open_in_browser("https://store.steampowered.com/steamaccount/addfunds");
         ui.close();
     }
     s::menu_line(ui);

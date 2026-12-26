@@ -165,7 +165,7 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut AccountPages) {
         (g::PENCIL, t!("Account Details|steam"), t!("Store, Security, Family, Devices")),
     ]);
     match clicked {
-        Some(0) => _ = web("https://store.steampowered.com/steamaccount/addfunds"),
+        Some(0) => _ = crate::links::open_in_browser("https://store.steampowered.com/steamaccount/addfunds"),
         Some(1) => ctx.navigate("profile", Some("edit/privacy".into())),
         Some(_) => pages.open(AccountView::Details),
         None => {}
@@ -348,6 +348,8 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
         s::setting_switch(ui, t!("Ask which account to use each time Aurora starts"), "", &mut f.ask_account);
         s::setting_switch(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
         s::setting_switch(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
+        #[cfg(target_os = "linux")]
+        s::setting_switch(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do."), &mut f.web_window);
     });
     #[cfg(target_os = "linux")]
     let can_handle = crate::desktop_entry::supported();

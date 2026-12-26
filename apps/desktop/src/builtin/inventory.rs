@@ -549,15 +549,15 @@ impl Inventory {
                 ui.label(w::text(t!("{n} items in {games} games", n = total, games = games), 13.0, t.text_dim));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if w::button(ui, &t, Some(icons::STOREFRONT), t!("Community Market"), w::Kind::Secondary, w::Size::Sm).on_hover_text(t!("Opens in your browser")).clicked() {
+                if w::button(ui, &t, Some(icons::STOREFRONT), t!("Community Market"), w::Kind::Secondary, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {
                     crate::links::open_http("https://steamcommunity.com/market/");
                 }
                 if mine {
-                    if w::button(ui, &t, Some(icons::SWAP), t!("Trade offers"), w::Kind::Secondary, w::Size::Sm).on_hover_text(t!("Opens in your browser")).clicked() {
+                    if w::button(ui, &t, Some(icons::SWAP), t!("Trade offers"), w::Kind::Secondary, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {
                         crate::links::open_http(&format!("https://steamcommunity.com/profiles/{owner}/tradeoffers/"));
                     }
                 } else if ctx.state.friends.get(&owner) == Some(&Relationship::Friend)
-                    && w::button(ui, &t, Some(icons::SWAP), t!("Offer a trade"), w::Kind::Secondary, w::Size::Sm).on_hover_text(t!("Opens in your browser")).clicked()
+                    && w::button(ui, &t, Some(icons::SWAP), t!("Offer a trade"), w::Kind::Secondary, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked()
                 {
                     let account = owner & 0xFFFF_FFFF;
                     crate::links::open_http(&format!("https://steamcommunity.com/tradeoffer/new/?partner={account}"));

@@ -57,6 +57,9 @@ pub struct Prefs {
     /// The system's title bar and borders instead of our own (chrome.rs).
     #[serde(default)]
     pub system_title_bar: bool,
+    /// Steam's web pages open in Aurora's own window instead of the browser (Linux).
+    #[serde(default = "yes")]
+    pub web_window: bool,
     /// Show the account picker at startup instead of signing in automatically.
     pub ask_account: bool,
     #[serde(default = "yes")]
@@ -179,6 +182,7 @@ impl Default for Prefs {
             language_asked: false,
             close_to_tray: true,
             system_title_bar: false,
+            web_window: true,
             ask_account: false,
             auto_updates: true,
             cloud: true,
@@ -436,6 +440,7 @@ impl SteamApp {
         let flags = std::sync::Arc::new(std::sync::Mutex::new(crate::builtin::settings::AppFlags {
             close_to_tray: prefs.close_to_tray,
             system_title_bar: prefs.system_title_bar,
+            web_window: prefs.web_window,
             ask_account: prefs.ask_account,
             bigpicture_start: prefs.bigpicture_start,
             auto_updates: prefs.auto_updates,
@@ -830,6 +835,15 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
+                Event::WebLink(url) => {
+                    if url.starts_with("steam://") {
+                        self.pending_links.push(url.clone());
+                        self.steam.settings.to_main = true;
+                    } else {
+                        crate::links::open_in_browser(url);
+                    }
+                }
+                Event::WebPageFailed(url) => _ = crate::links::open_in_browser(url),
                 Event::ChatAttachmentFailed(msg) => {
                     self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
                 }
@@ -1359,7 +1373,7 @@ impl SteamApp {
             return;
         }
         if !accepts {
-            // No overlay to show a player in: their Steam page, in the browser.
+            // No overlay to show a player in: their page on the web.
             if let Some(url) = dialog.strip_prefix("user:").and_then(|_| crate::links::profile_url(target)) {
                 crate::links::open_http(&url);
             }
@@ -1709,6 +1723,9 @@ impl eframe::App for SteamApp {
             self.prefs.close_to_tray = f.close_to_tray;
             self.prefs.system_title_bar = f.system_title_bar;
             crate::chrome::set_system_frame(&ctx, f.system_title_bar);
+            self.prefs.web_window = f.web_window;
+            let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
+            crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_window && online));
             self.prefs.ask_account = f.ask_account;
             if self.prefs.bigpicture_start != f.bigpicture_start {
                 self.prefs.bigpicture_start = f.bigpicture_start;

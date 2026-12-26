@@ -3194,7 +3194,7 @@ impl Library {
                         ctx.navigate("support", Some(format!("game:{id}")));
                     }
                     // The Market has no native page yet.
-                    if w::button(ui, t, Some(icons::EXTERNAL), t!("Market"), w::Kind::Ghost, w::Size::Sm).on_hover_text(t!("Opens in your browser")).clicked() {
+                    if w::button(ui, t, Some(icons::EXTERNAL), t!("Market"), w::Kind::Ghost, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {
                         crate::links::open_http(&format!("https://steamcommunity.com/market/search?appid={id}"));
                     }
                 });

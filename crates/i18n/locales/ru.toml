@@ -297,6 +297,8 @@
 "Keep Aurora running in the system tray when you close the window." = "Оставлять Aurora в трее после закрытия окна."
 "Use the system title bar" = "Использовать системный заголовок окна"
 "Show your system's title bar and window borders instead of Aurora's own." = "Показывать заголовок и рамку окна вашей системы вместо собственных Aurora."
+"Open Steam's web pages in Aurora" = "Открывать веб-страницы Steam в Aurora"
+"The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do." = "Торговая площадка, предложения обмена, поддержка, ваш аккаунт и другие страницы, которые есть только на сайте Steam, открываются в окне, где вход уже выполнен. Если настройка выключена или на компьютере нет WebKitGTK, они открываются в браузере. Оплата корзины и пополнение счёта всегда открываются в браузере."
 "Start with the friends list open" = "Открывать список друзей при запуске"
 
 # --- Store ---
@@ -717,6 +719,9 @@
 "{n} items in {games} games" = "предметов: {n} · игр: {games}"
 "Community Market" = "Торговая площадка"
 "Opens in your browser" = "Откроется в браузере"
+"Opens in a window of Aurora" = "Откроется в окне Aurora"
+"Not secure" = "Не защищено"
+"This site did not show a valid certificate, so the page was not loaded." = "Сайт не предъявил действительный сертификат, поэтому страница не загружена."
 "Trade offers" = "Предложения обмена"
 "Offer a trade" = "Предложить обмен"
 "Not tradable" = "Нельзя обменять"
@@ -2288,7 +2293,7 @@
 "Startup movie" = "Заставка запуска"
 "Item" = "Предмет"
 "Make your profile and chats your own with Points Shop items." = "Украсьте свой профиль и чаты предметами из Магазина очков."
-"Your points balance is on Steam's Points Shop page (opens in your browser)." = "Ваш баланс очков отображается на странице Магазина очков Steam (откроется в браузере)."
+"Your points balance is on Steam's Points Shop page." = "Ваш баланс очков отображается на странице Магазина очков Steam."
 "No games found" = "Игры не найдены"
 "Sign in to browse Points Shop items from games you own." = "Войдите, чтобы просматривать предметы Магазина очков для ваших игр."
 "The Points Shop didn't load" = "Не удалось загрузить Магазин очков"

@@ -45,7 +45,8 @@ impl Store {
         p.galley(side.min + vec2(16.0, 44.0), help, web::GREY);
         let button = Rect::from_min_max(pos2(side.left() + 16.0, side.bottom() - 52.0), side.max - vec2(16.0, 16.0));
         if web::button_at(ui, "checkout", button, t!("Continue to payment"), Look::Main).clicked() {
-            crate::links::open_http("https://store.steampowered.com/cart");
+            // Some ways to pay go through another site, and that one returns to the browser.
+            crate::links::open_in_browser("https://store.steampowered.com/cart");
         }
         let on = Rect::from_min_size(pos2(side.left(), side.bottom() + 10.0), vec2(SIDE, 32.0));
         if web::button_at(ui, "shop", on, t!("Continue shopping"), Look::Tint).clicked() {
