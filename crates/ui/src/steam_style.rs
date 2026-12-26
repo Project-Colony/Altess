@@ -132,14 +132,6 @@ pub fn group_title(ui: &mut Ui, title: &str) {
     gap(ui, 8.0);
 }
 
-/// The label of a [`tray`] that stands on the page without a card.
-pub fn setting_heading(ui: &mut Ui, label: &str) {
-    ui.add_space(10.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-    line(ui.painter(), rect.left_center(), Align::Min, label, font(14.0), TEXT);
-    gap(ui, 10.0);
-}
-
 /// A text about a whole group, under its [`group_title`] and without a card.
 pub fn note(ui: &mut Ui, text: &str) {
     let text = paragraph(ui, text, font(13.0), 18.0, TEXT_DIM, ui.available_width());
@@ -384,56 +376,6 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, 
         });
     });
     changed
-}
-
-/// [`segments`] as settings have them: as wide as the page or the card, each
-/// choice as wide as the others, in as many lines as the longest one needs.
-/// True when the choice changed.
-pub fn tray<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    let step = (ui.available_width() - 6.0) / options.len().max(1) as f32;
-    let texts: Vec<_> = options.iter().map(|&(_, label)| {
-        let format = egui::TextFormat { line_height: Some(20.0), ..egui::TextFormat::simple(font(14.0), Color32::PLACEHOLDER) };
-        let mut job = egui::text::LayoutJob::single_section(label.to_owned(), format);
-        job.wrap.max_width = (step - 18.0).max(20.0);
-        job.halign = Align::Center;
-        ui.painter().layout_job(job)
-    }).collect();
-    let lines = texts.iter().map(|t| t.rows.len()).max().unwrap_or(1) as f32;
-    let (rect, ground) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0 + 20.0 * lines), Sense::hover());
-    ui.painter().rect_filled(rect, RADIUS, hex(0x2a2e36));
-    let mut picked = None;
-    for (i, (&(option, label), text)) in options.iter().zip(texts).enumerate() {
-        let spot = Rect::from_min_size(rect.min + vec2(6.0 + step * i as f32, 6.0), vec2(step - 6.0, rect.height() - 12.0));
-        let resp = ui.interact(spot, ground.id.with(i), Sense::click());
-        let on = *value == option;
-        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, label));
-        let (k, lit) = (hovered(ui, &resp), ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.18));
-        let p = ui.painter();
-        if k > 0.0 {
-            p.rect_filled(spot, RADIUS, HOVER.gamma_multiply(k * (1.0 - lit)));
-        }
-        if lit > 0.0 {
-            p.rect_filled(spot, RADIUS, BLUE.gamma_multiply(lit));
-            // Darker in the middle.
-            let half = spot.size() / 2.0;
-            p.add(shaded(spot.shrink2(vec2(2.0, 0.0)), 16, 4, 0.0, |at| {
-                let away = (at - spot.center()) / half;
-                mix(hex(0x1e81c9), BLUE, away.length() / std::f32::consts::SQRT_2).gamma_multiply(lit)
-            }));
-        }
-        // A line between two choices of which none is lit.
-        if options.get(i + 1).is_some_and(|next| !on && *value != next.0) {
-            p.vline((spot.right() + 3.0).round() - 0.5, spot.shrink2(vec2(0.0, 3.0)).y_range(), Stroke::new(1.0, MENU));
-        }
-        let color = mix(hex(0x8fb4cd), Color32::WHITE, lit.max(k));
-        let top = spot.center().y - 10.0 * text.rows.len() as f32;
-        p.galley(pos2(spot.center().x, top + top_of(&text, 10.0)), text, color);
-        focus(ui, &resp, spot, RADIUS);
-        if hand(resp).clicked() && !on {
-            picked = Some(option);
-        }
-    }
-    picked.map(|option| *value = option).is_some()
 }
 
 // ---------- slider ----------
@@ -1636,27 +1578,6 @@ mod tests {
         step(0.5, vec![], false);
         let key = Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         assert!((step(0.6, vec![key], false) - 1.9).abs() < 1e-5);
-    }
-
-    #[test]
-    fn a_tray_fills_the_page_and_grows_with_its_words() {
-        let (ctx, _) = steam();
-        let mut value = 0;
-        let mut step = |time: f64, events: Vec<Event>, long: &str| {
-            let mut changed = false;
-            let out = frame(&ctx, time, events, |ui| {
-                changed |= ui.allocate_ui(vec2(306.0, 100.0), |ui| tray(ui, &mut value, &[(0, "First"), (1, long), (2, "Third")])).inner;
-            });
-            (rects(&out).into_iter().find(|r| r.1 == hex(0x2a2e36)).expect("a tray").0.size(), changed)
-        };
-        assert_eq!(step(0.0, vec![], "Second").0, vec2(306.0, 44.0));
-        assert_eq!(step(0.1, vec![], "The second one").0.y, 64.0);
-        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
-        let at = pos2(150.0, 20.0);
-        step(0.2, vec![Event::PointerMoved(at)], "Second");
-        step(0.3, vec![press(at, true)], "Second");
-        assert!(step(0.4, vec![press(at, false)], "Second").1);
-        assert_eq!(value, 1);
     }
 
     #[test]

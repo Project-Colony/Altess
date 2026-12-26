@@ -153,8 +153,6 @@ impl Controls {
         ui.add_enabled_ui(false, |ui| s::setting_switch(ui, "Dead setting", "Its text is grey.", &mut true));
         let shown = format!("{:.0} %", self.size * 100.0);
         s::setting_slider(ui, "Size", "", &shown, &mut self.size, 0.0..=1.0, 0.05, Some(0.5), Some(["Smaller", "Larger"]));
-        s::setting_heading(ui, "One of three");
-        s::tray(ui, &mut self.pick, &[(0, "Small"), (1, "Default"), (2, "A long one that needs two lines of its choice")]);
         s::group_title(ui, "Advanced settings");
         s::note(ui, "A text about the whole group stands under its title.");
         s::setting_switch(ui, "Smooth scrolling", "", &mut self.on[4]);

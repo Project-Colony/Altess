@@ -6,19 +6,6 @@ use ui::steam_style as s;
 
 impl Library {
     pub(crate) fn steam_settings(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
-        let mut grouping = self.sidebar_grouping;
-        s::setting_heading(ui, t!("Sidebar grouping"));
-        let choices = [
-            (None, t!("Theme default")),
-            (Some(themes::LibraryGrouping::Installed), t!("Installed")),
-            (Some(themes::LibraryGrouping::LastPlayed), t!("Recent activity")),
-            (Some(themes::LibraryGrouping::None), t!("Alphabetical|storage")),
-        ];
-        if s::tray(ui, &mut grouping, &choices) {
-            self.set_sidebar_grouping(grouping);
-        }
-        s::gap(ui, 18.0);
-
         let mut show = !self.hide_collections;
         s::setting_switch(ui, t!("Show collections"), t!("Collection groups and the new collection button in the library sidebar, and the Add to collection menu on games."), &mut show);
         self.hide_collections = !show;
