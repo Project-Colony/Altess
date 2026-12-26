@@ -305,6 +305,9 @@ impl Library {
                 self.shortcut_after_install.insert(id, d.library.clone());
             }
             self.queue_install_as(ctx, id, Some(d.library), d.platform);
+            if d.now {
+                ctx.send(Command::StartDownload { app_id: id });
+            }
         } else if close || modal.should_close() {
             self.install_dialog = None;
         }
@@ -693,7 +696,7 @@ mod tests {
         bench.local.libraries = folders.to_vec();
         let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
         let open = |bench: &mut Bench| bench.library.install_dialog = Some(InstallDialog {
-            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false,
+            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false, now: true,
         });
         open(&mut bench);
         let painted = draw(&mut bench, vec![], install);
@@ -707,7 +710,8 @@ mod tests {
         assert_eq!(bench.library.install_dialog.as_ref().unwrap().library, folders[1]);
         click(&mut bench, painted.texts.iter().filter(|t| t.1 == "Install").map(|t| t.0.center()).fold(button, |a, b| if b.y > a.y { b } else { a }), install);
         assert!(bench.library.install_dialog.is_none());
-        assert!(bench.sent.iter().any(|c| matches!(c, Command::Install(r) if r.app_id == 1 && r.library == folders[1])));
+        // Only now that it is in the queue can it go before the others.
+        assert!(matches!(&bench.sent[..], [Command::Install(r), Command::StartDownload { app_id: 1 }] if r.app_id == 1 && r.library == folders[1]));
         let _ = std::fs::remove_dir_all(&top);
     }
 

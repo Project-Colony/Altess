@@ -120,8 +120,11 @@ enum Act {
     Start(AppId),
     /// Put an update into the queue at this place, or try a download again.
     Fetch(AppId, usize),
-    /// Take a game out of the downloads.
-    Remove(AppId),
+    /// Put these updates into the queue.
+    FetchAll(Vec<AppId>),
+    /// Take a game out of the downloads. The one in the block at the top was
+    /// paused, and as in Steam the pause ends with it.
+    Remove { id: AppId, top: bool },
     CancelCheck(AppId),
     /// Don't update it by itself.
     LeaveOut(AppId),
@@ -382,8 +385,16 @@ impl Downloads {
             Some(p) if *p != queue && p.len() == queue.len() && p.iter().all(|id| queue.contains(id)) => queue = p.clone(),
             _ => self.pending_order = None,
         }
-        let queued = queue.into_iter().map(|id| item(id, None));
+        let sizes = self.queued_sizes(ctx, &queue);
+        let queued = queue.into_iter().zip(sizes).map(|(id, size)| Item { size, ..item(id, None) });
         let mut next: Vec<Item> = going.into_iter().chain(queued).collect();
+        // The game that waits for the end of the pause goes before a check of files.
+        if out.paused
+            && next.first().is_some_and(|i| i.status.as_ref().is_some_and(DownloadStatus::verifying))
+            && let Some(first) = next.iter().position(|i| i.status.is_none())
+        {
+            next[..=first].rotate_right(1);
+        }
         if next.first().is_some_and(|i| i.status.is_some() || out.paused) {
             out.top = Some(next.remove(0));
         }
@@ -426,6 +437,24 @@ impl Downloads {
         out
     }
 
+    /// What each game of the queue has fetched and what it fetches in all.
+    fn queued_sizes(&self, ctx: &Ctx, queue: &[AppId]) -> Vec<Option<(u64, u64)>> {
+        let mut owned = None;
+        let mut size = |id: &AppId| {
+            let req = ctx.state.download_requests.iter().find(|r| r.app_id == *id);
+            if let Some(req) = req.filter(|r| r.fetched.1 > 0) {
+                return Some(req.fetched);
+            }
+            if let Some(game) = ctx.local.games.iter().find(|g| g.app_id == *id) {
+                return local::manage::pending_update(game);
+            }
+            let apps = ctx.state.apps.as_ref()?;
+            let owned = owned.get_or_insert_with(|| apps.keys().copied().collect());
+            Some((0, client::download::install_size(apps.get(id)?, owned, req?))).filter(|s| s.1 > 0)
+        };
+        queue.iter().map(&mut size).collect()
+    }
+
     fn act(&mut self, ctx: &mut Ctx, act: Act) {
         match act {
             Act::Hold(on) => ctx.send(Command::HoldDownloads(on)),
@@ -433,19 +462,24 @@ impl Downloads {
             Act::Fetch(id, place) => {
                 let mut order = ctx.state.download_queue.clone();
                 order.retain(|o| *o != id && !ctx.state.downloads.get(o).is_some_and(|d| !matches!(d.phase, DownloadPhase::Done | DownloadPhase::Failed)));
-                ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_fetch(cx, id));
-                if place == 0 {
+                // One that isn't installed asks for its place first.
+                let there = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_fetch(cx, id, place == 0)).unwrap_or(false);
+                if there && place == 0 {
                     ctx.send(Command::StartDownload { app_id: id });
-                } else if ctx.local.games.iter().any(|g| g.app_id == id) {
+                } else if there {
                     order.insert((place - 1).min(order.len()), id);
                     ctx.send(Command::ReorderDownloads(order));
                 }
             }
-            Act::Remove(app_id) => {
-                ctx.send(Command::CancelDownload { app_id });
-                // As in Steam: the pause was about this one.
-                if ctx.state.downloads.get(&app_id).is_some_and(|d| d.paused) || ctx.state.downloads_held && ctx.state.download_queue.first() == Some(&app_id) {
+            Act::FetchAll(ids) => _ = ctx.with_ext("library", |lib: &mut Library, cx| ids.iter().for_each(|id| _ = lib.steam_fetch(cx, *id, false))),
+            Act::Remove { id, top } => {
+                ctx.send(Command::CancelDownload { app_id: id });
+                if top {
                     ctx.send(Command::HoldDownloads(false));
+                }
+                // An update waits for the player from now on.
+                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                    self.act(ctx, Act::LeaveOut(id));
                 }
             }
             Act::CancelCheck(app_id) => ctx.send(Command::CancelVerify { app_id }),
@@ -596,7 +630,7 @@ impl Downloads {
 
     /// A speed in the unit of the settings, without needless zeros.
     fn speed(&self, bytes: u64) -> String {
-        if self.settings.show_bits { self.rate(bytes) } else { format!("{}/s", ui::bytes_short(bytes, 1)) }
+        if self.settings.show_bits { self.rate(bytes) } else { t!("{size}/s", size = ui::bytes_short(bytes, 1)) }
     }
 
     /// The three figures at the right end of the block.
@@ -608,11 +642,15 @@ impl Downloads {
             (t!("Disk Usage"), sum(|d| d.disk_speed), false),
         ];
         // They end where the cog begins.
-        let p = ui.painter_at(column.with_max_x(column.right() - 28.0));
-        let mut x = column.left();
-        for (title, value, bars) in figures {
-            let title = caps(&p, title, 10.0, SOFT, f32::INFINITY);
-            let value = s::cut_job(&p, LayoutJob::single_section(self.speed(value), bold(12.0, Color32::WHITE)), f32::INFINITY);
+        let column = column.with_max_x(column.right() - 28.0);
+        let p = ui.painter_at(column);
+        let texts = figures.map(|(title, value, bars)| {
+            let value = LayoutJob::single_section(self.speed(value), bold(12.0, Color32::WHITE));
+            (caps(&p, title, 10.0, SOFT, f32::INFINITY), s::cut_job(&p, value, f32::INFINITY), bars)
+        });
+        let wide = [0, 1, 2].map(|i| texts[i].0.size().x.max(texts[i].1.size().x) + 20.0);
+        for ((title, value, bars), x) in texts.into_iter().zip(figure_places(wide, column.width() - 8.0)) {
+            let x = column.left() + x;
             let y = column.top() + 7.0;
             if bars {
                 for (from, high) in [(2.0, 5.0), (6.0, 11.0), (10.0, 8.0)] {
@@ -621,10 +659,8 @@ impl Downloads {
             } else {
                 p.rect_filled(Rect::from_min_size(pos2(x, y - 1.0), vec2(14.0, 2.0)), SQUARE, GREEN);
             }
-            let wide = title.size().x.max(value.size().x) + 20.0;
             s::galley(&p, pos2(x + 20.0, y), Align::Min, title, SOFT);
             s::galley(&p, pos2(x + 20.0, column.top() + 23.0), Align::Min, value, Color32::WHITE);
-            x += wide.max(100.0) + 10.0;
         }
     }
 
@@ -670,7 +706,8 @@ impl Downloads {
             bar(&p, Rect::from_min_size(pos2(rect.left(), top + 22.0), vec2(rect.width(), 4.0)), part, fill, s::MENU);
         };
         let percent = |part: f32| LayoutJob::single_section(format!("{}%", (part * 100.0) as u32), bold(12.0, s::TEXT_DIM));
-        let part = status.map_or(0.0, DownloadStatus::fraction);
+        // One that waits for the end of the pause may have begun before.
+        let part = status.map_or(item.begun().unwrap_or(0.0), DownloadStatus::fraction);
         let blue = s::BLUE.gamma_multiply(0.5);
         match status {
             _ if paused => row(middle - 13.0, t!("Paused|downloads"), percent(part), part, s::TEXT_DEAD, true),
@@ -715,7 +752,7 @@ impl Downloads {
         if paused || checking {
             let cross = Rect::from_min_size(pos2(right - 28.0, foot.top() + 4.0), Vec2::splat(28.0));
             if button(ui, "remove", cross, g::CLOSE, if checking { t!("Cancel") } else { t!("Remove from Queue") }, s::TEXT_DEAD, LIT) {
-                acts.push(if checking { Act::CancelCheck(item.id) } else { Act::Remove(item.id) });
+                acts.push(self.removes(0, item));
             }
             right = cross.left() - 12.0;
         }
@@ -837,6 +874,14 @@ impl Downloads {
                 acts.push(Act::Clear(items.iter().map(|i| i.id).collect()));
             }
             end = rect.left() - 10.0;
+        } else if section == WAITING && items.iter().filter(|i| i.installed).count() > 1 {
+            // Steam has no such line: there each game is asked for by itself.
+            let text = |hover| LayoutJob::single_section(t!("Download all").into(), egui::TextFormat::simple(w::font(12.0), if hover { s::BLUE } else { s::TEXT_DIM }));
+            let (left, clicked) = end_line(ui, "download-all", pos2(end, y), t!("Download all"), text);
+            if clicked {
+                acts.push(Act::FetchAll(items.iter().filter(|i| i.installed).map(|i| i.id).collect()));
+            }
+            end = left - 10.0;
         }
         let rule = Rect::from_min_max(pos2(count.right() + 10.0, y - 1.0), pos2(end, y + 1.0));
         if rule.is_positive() {
@@ -859,15 +904,11 @@ impl Downloads {
                 LayoutJob::single_section(t!("Auto-updates enabled").into(), rest(if hover { s::BLUE } else { s::TEXT_DIM }))
             }
         };
-        let size = ui.painter().layout_job(text(false)).size();
-        let rect = Rect::from_min_max(pos2(at.x - size.x, at.y - 8.0), pos2(at.x, at.y + 8.0));
-        let resp = spot(ui, "hours", rect, t!("Open Download Settings"));
-        s::galley(ui.painter(), at, Align::Max, ui.painter().layout_job(text(resp.hovered())), s::TEXT_DIM);
-        s::focus(ui, &resp, rect, 2.0);
-        if resp.clicked() {
+        let (left, clicked) = end_line(ui, "hours", at, t!("Open Download Settings"), text);
+        if clicked {
             acts.push(Act::Open("settings", Some("downloads".into())));
         }
-        rect.left()
+        left
     }
 
     /// The rows of a section. `over`: where the held row would land. Returns
@@ -1011,8 +1052,11 @@ impl Downloads {
             several(&t!("Completed: {when}", when = when(at, clock)), s::TEXT_DIM);
         } else if section == SCHEDULED {
             several(&when(next(clock, self.settings.schedule_from), clock), s::TEXT_DIM);
-        } else if section == NEXT && index == 0 {
-            several(t!("Next|downloads"), s::TEXT_DIM);
+        } else if section == NEXT && items.iter().find(|i| i.status.is_none()).is_some_and(|i| i.id == item.id) {
+            match item.begun() {
+                Some(part) => percent(part, t!("Next|downloads")),
+                None => _ = several(t!("Next|downloads"), s::TEXT_DIM),
+            }
         } else if waits {
             let resp = several(t!("Update on Launch"), s::TEXT_DIM);
             if spot(ui, ("rule", item.id), resp, t!("Update on Launch")).clicked() {
@@ -1061,7 +1105,7 @@ impl Downloads {
             DONE | WAITING => Act::Clear(vec![item.id]),
             SCHEDULED => Act::LeaveOut(item.id),
             _ if item.status.as_ref().is_some_and(DownloadStatus::verifying) => Act::CancelCheck(item.id),
-            _ => Act::Remove(item.id),
+            _ => Act::Remove { id: item.id, top: section == 0 },
         }
     }
 
@@ -1167,6 +1211,27 @@ impl Downloads {
     }
 }
 
+/// Where the three figures of these widths begin: every 110 points, closer
+/// together when they need more than `room`.
+fn figure_places(wide: [f32; 3], room: f32) -> [f32; 3] {
+    let steps = [wide[0], wide[1]].map(|w| (w + 10.0).max(110.0));
+    let spare = [steps[0] - wide[0] - 4.0, steps[1] - wide[1] - 4.0];
+    let part = ((steps[0] + steps[1] + wide[2] - room) / (spare[0] + spare[1])).clamp(0.0, 1.0);
+    let second = steps[0] - part * spare[0];
+    [0.0, second, second + steps[1] - part * spare[1]]
+}
+
+/// A line that ends at `at` and can be clicked. `text` says how it looks, also
+/// under the pointer. Returns its left end and whether it was clicked.
+fn end_line(ui: &Ui, id: &str, at: Pos2, name: &str, text: impl Fn(bool) -> LayoutJob) -> (f32, bool) {
+    let size = ui.painter().layout_job(text(false)).size();
+    let rect = Rect::from_min_max(pos2(at.x - size.x, at.y - 8.0), pos2(at.x, at.y + 8.0));
+    let resp = spot(ui, id, rect, name);
+    s::galley(ui.painter(), at, Align::Max, ui.painter().layout_job(text(resp.hovered())), s::TEXT_DIM);
+    s::focus(ui, &resp, rect, 2.0);
+    (rect.left(), resp.clicked())
+}
+
 /// The player took it out of the queue: no failure.
 fn cancelled(d: &DownloadStatus) -> bool {
     d.error.as_deref() == Some("cancelled")
@@ -1189,18 +1254,18 @@ fn taking(rect: Rect) -> Shape {
 fn dropped(held: Held, section: usize, place: usize, shown: &Shown) -> Vec<Act> {
     let id = held.app;
     let queue: Vec<AppId> = shown.lists[NEXT].iter().filter(|i| i.status.is_none()).map(|i| i.id).collect();
+    // Rows of a running check stand before the queue.
+    let place = if section == NEXT { place.saturating_sub(shown.lists[NEXT].len() - queue.len()) } else { place };
     match (held.from, section) {
         (NEXT, 0) => vec![Act::Start(id)],
         (_, 0) => vec![Act::Fetch(id, 0)],
         (NEXT, NEXT) => {
-            // Rows of a running check stand before the queue.
-            let place = place.saturating_sub(shown.lists[NEXT].len() - queue.len());
             let mut order: Vec<AppId> = queue.iter().copied().filter(|i| *i != id).collect();
             order.insert(place.min(order.len()), id);
             if order == queue { Vec::new() } else { vec![Act::Order(order)] }
         }
         (_, NEXT) => vec![Act::Fetch(id, place + 1)],
-        (NEXT, WAITING) => vec![Act::Remove(id)],
+        (NEXT, WAITING) => vec![Act::Remove { id, top: false }],
         (SCHEDULED, WAITING) => vec![Act::LeaveOut(id)],
         _ => Vec::new(),
     }
@@ -1241,6 +1306,7 @@ fn skipped(ui: &Ui, at: Pos2, item: &Item) {
 mod tests {
     use super::*;
     use egui::Event;
+    use std::path::PathBuf;
 
     fn game(id: AppId) -> Item {
         Item { id, name: format!("Game {id}"), ..Default::default() }
@@ -1284,7 +1350,12 @@ mod tests {
         assert!(matches!(dropped(from(2, NEXT), 0, 0, &shown)[..], [Act::Start(2)]));
         assert!(matches!(dropped(from(4, WAITING), 0, 0, &shown)[..], [Act::Fetch(4, 0)]));
         assert!(matches!(dropped(from(4, WAITING), NEXT, 1, &shown)[..], [Act::Fetch(4, 2)]));
-        assert!(matches!(dropped(from(1, NEXT), WAITING, 0, &shown)[..], [Act::Remove(1)]));
+        assert!(matches!(dropped(from(1, NEXT), WAITING, 0, &shown)[..], [Act::Remove { id: 1, top: false }]));
+        // A check of files stands before the queue and is no part of it.
+        shown.lists[NEXT].insert(0, Item { status: Some(status(9, DownloadPhase::Verifying)), ..game(9) });
+        assert!(matches!(dropped(from(4, WAITING), NEXT, 1, &shown)[..], [Act::Fetch(4, 1)]), "before game 1");
+        assert_eq!(order(dropped(from(3, NEXT), NEXT, 1, &shown)), [3, 1, 2]);
+        shown.lists[NEXT].remove(0);
 
         // Only an update can wait: a new game would be gone from the page.
         let mut state = State { places: [None; 5], ..Default::default() };
@@ -1312,55 +1383,210 @@ mod tests {
         assert_eq!(state.trace.iter().map(|s| s.time - SPAN).collect::<Vec<_>>()[..], [1001, 1002, 1003], "without a gap");
     }
 
+    /// The page with what it is shown and what it sends.
+    struct Bench {
+        egui: egui::Context,
+        theme: Theme,
+        state: client::State,
+        local: local::LocalState,
+        registry: extensions::Registry,
+        page: Downloads,
+        sent: Vec<Command>,
+        size: Vec2,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        time: f64,
+    }
+
+    impl Bench {
+        fn new(state: client::State, local: local::LocalState) -> Self {
+            let egui = egui::Context::default();
+            ui::install_fonts(&egui);
+            let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+            theme.apply(&egui);
+            let mut registry = extensions::Registry::default();
+            registry.register(Library::default());
+            let mut bench = Self { egui, theme, state, local, registry, page: Downloads::new(Default::default()), sent: Vec::new(), size: vec2(1268.0, 1254.0), shapes: Vec::new(), time: 0.0 };
+            bench.frame(vec![]);
+            bench.frame(vec![]);
+            bench
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (client, mut actions) = (client::Client::from_sender(sender), Vec::new());
+            let Self { state, local, theme, registry, page, .. } = self;
+            let mut out = self.egui.clone().run_ui(input, |ui| {
+                let mut ctx = Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions);
+                assert!(page.steam_page(ui, theme, &mut ctx));
+            });
+            out.textures_delta.clear();
+            self.shapes = out.shapes;
+            self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
+        }
+
+        /// What a click sends, without the questions for news.
+        fn click(&mut self, at: Pos2) -> Vec<String> {
+            self.sent.clear();
+            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)]] {
+                self.frame(events);
+            }
+            let named = |c: &Command| match c {
+                Command::CancelDownload { app_id } => Some(format!("cancel {app_id}")),
+                Command::StartDownload { app_id } => Some(format!("start {app_id}")),
+                Command::HoldDownloads(on) => Some(format!("hold {on}")),
+                Command::Install(r) => Some(format!("install {}", r.app_id)),
+                _ => None,
+            };
+            self.sent.iter().filter_map(named).collect()
+        }
+
+        fn texts(&self) -> Vec<(String, Rect)> {
+            crate::steam::settings_window::texts(&self.shapes)
+        }
+
+        fn text(&self, text: &str) -> Rect {
+            let texts = self.texts();
+            texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1
+        }
+
+        /// The middle of the row of a game in a list.
+        fn row(&self, name: &str) -> f32 {
+            self.text(name).center().y + 11.5
+        }
+    }
+
+    fn status(app_id: AppId, phase: DownloadPhase) -> DownloadStatus {
+        DownloadStatus { app_id, phase, downloaded: 3 << 30, download_total: 4 << 30, disk_done: 1, disk_total: 2, speed: 1 << 20, ended: Some(now()), ..Default::default() }
+    }
+
+    /// The buttons of a row in a window of 1268 points.
+    const CROSS: f32 = 1229.0;
+    const MAIN: f32 = 1184.0;
+
     /// The page with a download, two games behind it and one that is done.
     #[test]
     fn the_page_has_the_places_of_steam() {
-        let egui = egui::Context::default();
-        ui::install_fonts(&egui);
-        let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
-        theme.apply(&egui);
-        let status = |app_id, phase| DownloadStatus { app_id, phase, downloaded: 3 << 30, download_total: 4 << 30, disk_done: 1, disk_total: 2, speed: 1 << 20, ended: Some(now()), ..Default::default() };
         let mut state = client::State { download_queue: vec![2, 3], ..Default::default() };
         for d in [status(1, DownloadPhase::Downloading), status(4, DownloadPhase::Done), DownloadStatus { error: Some("cancelled".into()), ..status(5, DownloadPhase::Failed) }] {
             state.downloads.insert(d.app_id, d);
         }
-        let local = local::LocalState::default();
-        let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
-        let client = client::Client::from_sender(sender);
-        let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
-        registry.register(Library::default());
-        let mut page = Downloads::new(Default::default());
-        let mut time = 0.0;
-        let mut frame = |events: Vec<Event>| {
-            time += 0.1;
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1254.0))), time: Some(time), events, ..Default::default() };
-            let mut out = egui.run_ui(input, |ui| {
-                let mut ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
-                assert!(page.steam_page(ui, &theme, &mut ctx));
-            });
-            out.textures_delta.clear();
-            out.shapes
-        };
-        frame(vec![]);
-        let shapes = frame(vec![]);
-        let fills: Vec<(Rect, Color32)> = shapes.iter().filter_map(|s| if let Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect();
+        let mut bench = Bench::new(state, Default::default());
+        let fills: Vec<(Rect, Color32)> = bench.shapes.iter().filter_map(|s| if let Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect();
         assert!(fills.contains(&(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 200.0)), hex(0x0e141b))));
-        let texts = crate::steam::settings_window::texts(&shapes);
-        let middle = |text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center().y;
-        assert!((middle("App 3") - middle("App 2") - 91.0).abs() < 1.0);
+        assert!((bench.row("App 3") - bench.row("App 2") - 91.0).abs() < 1.0);
+        let texts = bench.texts();
         assert!(texts.iter().any(|t| t.0 == "App 4") && !texts.iter().any(|t| t.0 == "App 5"), "a cancelled one is not listed");
 
         // The button of the download, then "Download now" of the second row in the queue.
-        let mut click = |at: Pos2| {
-            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-            for events in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
-                frame(events);
-            }
+        assert_eq!(bench.click(pos2(1268.0 - 24.0 - 18.0, 200.0 - 14.0 - 18.0)), ["hold true"]);
+        let row = bench.row("App 3");
+        assert_eq!(bench.click(pos2(MAIN, row)), ["start 3"]);
+    }
+
+    #[test]
+    fn the_pause_ends_only_with_the_game_it_is_about() {
+        let mut state = client::State { download_queue: vec![2, 3], downloads_held: true, ..Default::default() };
+        state.downloads.insert(1, DownloadStatus { paused: true, ..status(1, DownloadPhase::Downloading) });
+        let mut bench = Bench::new(state, Default::default());
+        let row = bench.row("App 2");
+        assert_eq!(bench.click(pos2(CROSS, row)), ["cancel 2"], "game 1 is paused, not this one");
+        // The cross beside the button that goes on.
+        let cross = pos2(1268.0 - 24.0 - 14.0, 200.0 - 14.0 - 18.0);
+        assert_eq!(bench.click(cross), ["cancel 1", "hold false"]);
+        // Nothing runs: the first game of the queue stands at the top.
+        let mut bench = Bench::new(client::State { download_queue: vec![2, 3], downloads_held: true, ..Default::default() }, Default::default());
+        assert_eq!(bench.click(cross), ["cancel 2", "hold false"]);
+    }
+
+    #[test]
+    fn a_check_of_files_does_not_hide_the_pause() {
+        let mut state = client::State { download_queue: vec![2, 3], downloads_held: true, ..Default::default() };
+        state.downloads.insert(9, DownloadStatus { download_total: 0, ..status(9, DownloadPhase::Verifying) });
+        let mut bench = Bench::new(state, Default::default());
+        assert!(bench.text("PAUSED").bottom() < HEAD);
+        assert!(bench.row("App 9") < bench.row("App 3") && bench.text("NEXT").center().y > bench.row("App 9") + 40.0);
+        assert_eq!(bench.click(pos2(1268.0 - 24.0 - 28.0 - 12.0 - 18.0, 200.0 - 14.0 - 18.0)), ["hold false", "start 2"]);
+        // Without a pause the check is at the top, as the only thing that goes on.
+        bench.state.downloads_held = false;
+        bench.frame(vec![]);
+        assert!(!bench.texts().iter().any(|t| t.0 == "PAUSED") && bench.row("App 2") > HEAD);
+    }
+
+    /// Games of an invented library, with the text of their records.
+    fn library(name: &str, games: &[(AppId, &str)]) -> (PathBuf, local::LocalState) {
+        let top = std::env::temp_dir().join(format!("sir-downloads-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("steamapps")).unwrap();
+        for (id, more) in games {
+            std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "name" "App {id}" "installdir" "{id}" {more} }}"#)).unwrap();
+        }
+        let local = local::LocalState { games: local::scan_library(&top), libraries: vec![top.clone()], ..Default::default() };
+        (top, local)
+    }
+
+    #[test]
+    fn a_game_in_the_queue_says_what_it_fetches() {
+        let update = r#""StateFlags" "6" "BytesToDownload" "4194304" "BytesDownloaded" "1048576""#;
+        let (top, local) = library("sizes", &[(2, update)]);
+        let depot = model::DepotInfo { id: 31, manifests: vec![("public".into(), 1, 3 << 20)], ..Default::default() };
+        let mut state = client::State { apps: Some([(3, model::OwnedApp { app_id: 3, name: "App 3".into(), depots: vec![depot], ..Default::default() })].into()), ..Default::default() };
+        let request = |app_id| client::download::InstallRequest { app_id, ..Default::default() };
+        let begun = client::download::InstallRequest { fetched: (3 << 30, 4 << 30), ..request(4) };
+        state.apply(&client::Event::DownloadQueue(vec![begun, request(2), request(3)]));
+        let mut bench = Bench::new(state, local);
+        let beside = |bench: &Bench, name: &str| {
+            let y = bench.row(name);
+            bench.texts().into_iter().filter(|t| (t.1.center().y - y).abs() < 30.0 && t.0 != name).map(|t| t.0).collect::<Vec<_>>()
         };
-        click(pos2(1268.0 - 24.0 - 18.0, 200.0 - 14.0 - 18.0));
-        assert!(matches!(sent.try_recv(), Ok(Command::HoldDownloads(true))));
-        click(pos2(1184.0, middle("App 3") + 11.5));
-        let asked = std::iter::from_fn(|| sent.try_recv().ok()).any(|c| matches!(c, Command::StartDownload { app_id: 3 }));
-        assert!(asked);
+        let has = |texts: Vec<String>, all: &[&str]| assert!(all.iter().all(|a| texts.iter().any(|t| t == a)), "{texts:?}");
+        has(beside(&bench, "App 4"), &["3.0 GB / 4.0 GB DOWNLOADED", "NEXT", "75%"]);
+        has(beside(&bench, "App 2"), &["1.0 MB / 4.0 MB DOWNLOADED", "25%"]);
+        has(beside(&bench, "App 3"), &["3.0 MB"]);
+        assert!(!beside(&bench, "App 3").iter().any(|t| t.ends_with('%')));
+        // At the top during a pause, before the engine has looked at its files again.
+        bench.state.downloads_held = true;
+        bench.frame(vec![]);
+        assert_eq!(bench.text("75%").center().y, bench.text("PAUSED").center().y);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_failed_install_asks_for_its_place_before_anything_starts() {
+        let mut state = client::State { downloads_held: true, ..Default::default() };
+        state.downloads.insert(1, DownloadStatus { paused: true, ..status(1, DownloadPhase::Downloading) });
+        state.downloads.insert(5, DownloadStatus { error: Some("no content servers available".into()), ..status(5, DownloadPhase::Failed) });
+        let mut bench = Bench::new(state, Default::default());
+        let row = bench.row("App 5");
+        assert!(bench.click(pos2(MAIN, row)).is_empty(), "the pause of game 1 stays");
+    }
+
+    #[test]
+    fn an_update_that_was_taken_out_waits_for_the_player() {
+        let (top, local) = library("out", &[(2, r#""StateFlags" "6""#), (3, r#""StateFlags" "6""#), (4, r#""StateFlags" "6""#)]);
+        let mut bench = Bench::new(client::State { download_queue: vec![2], ..Default::default() }, local);
+        // The line at the right end of "Unscheduled" takes the two that wait.
+        let all = bench.text("Download all").center();
+        assert_eq!(bench.click(all), ["install 3", "install 4"]);
+        let row = bench.row("App 2");
+        assert_eq!(bench.click(pos2(CROSS, row)), ["cancel 2"]);
+        bench.state.download_queue = Vec::new();
+        let (client, mut actions) = (client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0), Vec::new());
+        let Bench { state, local, theme, registry, .. } = &mut bench;
+        let mut ctx = Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions);
+        let waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap();
+        assert_eq!(waiting.iter().map(|u| (u.id, u.by_itself)).collect::<Vec<_>>(), [(2, false), (3, true), (4, true)]);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn figures_move_together_where_there_is_no_room() {
+        assert_eq!(figure_places([60.0, 70.0, 90.0], 400.0), [0.0, 110.0, 220.0]);
+        assert_eq!(figure_places([130.0, 70.0, 90.0], 400.0), [0.0, 140.0, 250.0]);
+        // The smallest window in Russian: the third one ends with the room.
+        let [_, second, third] = figure_places([91.0, 85.0, 86.0], 288.0);
+        assert!((third - 202.0).abs() < 0.1 && second >= 95.0 && third - second >= 89.0, "{second} {third}");
+        assert_eq!(figure_places([100.0, 100.0, 100.0], 200.0), [0.0, 104.0, 208.0], "never over each other");
     }
 }

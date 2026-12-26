@@ -44,17 +44,25 @@ impl Library {
         self.auto_queued.insert(id);
     }
 
-    /// When the game is updated, see [`WaitingUpdate::rule`].
-    pub(crate) fn steam_update_rule(&self, id: AppId) -> u8 {
-        self.games.get(&id).map_or(0, |s| s.auto_update)
+    /// When the game is updated, see [`WaitingUpdate::rule`]. With automatic
+    /// updates off, the usual choice is the next start too.
+    fn steam_update_rule(&self, id: AppId) -> u8 {
+        let off = self.flags.as_ref().is_some_and(|f| !f.lock().unwrap().auto_updates);
+        self.games.get(&id).map(|s| s.auto_update).filter(|rule| *rule != 0).unwrap_or(off.into())
     }
 
-    /// Download the update of an installed game, or ask where to install another one.
-    pub(crate) fn steam_fetch(&mut self, ctx: &mut Ctx, id: AppId) {
-        match ctx.local.games.iter().find(|g| g.app_id == id) {
-            Some(g) => self.queue_install(ctx, id, Some(g.library.clone())),
-            None => self.install_dialog = Some(InstallDialog::new(id, ctx)),
+    /// Download the update of an installed game. For another one the player is
+    /// asked where to install it; `now`: it then goes before the others.
+    /// Returns whether it is in the queue already.
+    pub(crate) fn steam_fetch(&mut self, ctx: &mut Ctx, id: AppId, now: bool) -> bool {
+        let library = ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.library.clone());
+        let there = library.is_some();
+        if there {
+            self.queue_install(ctx, id, library);
+        } else {
+            self.install_dialog = Some(InstallDialog { now, ..InstallDialog::new(id, ctx) });
         }
+        there
     }
 
     /// Start a game whose download has just ended. False while the library
@@ -140,11 +148,17 @@ mod tests {
         assert_eq!(list(&mut bench)[2], (4, 0, false));
 
         // Not twice, and a game that is not here asks where to go.
-        bench.with(|library, ctx| library.steam_fetch(ctx, 3));
+        assert!(bench.with(|library, ctx| library.steam_fetch(ctx, 3, true)));
         assert!(matches!(&bench.sent[..], [Command::Install(r)] if r.app_id == 3));
+        // With automatic updates off each of them waits for its start.
+        let flags = crate::builtin::settings::SharedFlags::default();
+        flags.lock().unwrap().auto_updates = false;
+        bench.library.flags = Some(flags);
+        assert_eq!(list(&mut bench).iter().map(|u| u.1).collect::<Vec<_>>(), [1, 2, 1]);
+
         bench.local.games.clear();
-        bench.with(|library, ctx| library.steam_fetch(ctx, 3));
-        assert!(bench.sent.len() == 1 && bench.library.install_dialog.is_some());
+        assert!(!bench.with(|library, ctx| library.steam_fetch(ctx, 3, true)));
+        assert!(bench.sent.len() == 1 && bench.library.install_dialog.as_ref().is_some_and(|d| d.now));
     }
 
     #[test]

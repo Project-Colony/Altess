@@ -1312,7 +1312,13 @@ impl Library {
             MenuAct::Stop => ctx.send(Command::StopGame { app_id: id }),
             MenuAct::PauseDownload => ctx.send(Command::PauseDownload { app_id: id }),
             MenuAct::ResumeDownload => ctx.send(Command::ResumeDownload { app_id: id }),
-            MenuAct::CancelDownload => ctx.send(Command::CancelDownload { app_id: id }),
+            MenuAct::CancelDownload => {
+                ctx.send(Command::CancelDownload { app_id: id });
+                // An update that was taken out doesn't come back by itself.
+                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                    self.auto_queued.insert(id);
+                }
+            }
             MenuAct::Install => self.install_dialog = Some(InstallDialog::new(id, ctx)),
             MenuAct::Favorite => {
                 if !self.favorites.remove(&id) {
@@ -4404,6 +4410,8 @@ pub(crate) struct InstallDialog {
     platform: String,
     /// Offer the choice: a Linux system and a game with both builds.
     choose_platform: bool,
+    /// It goes before the other downloads.
+    now: bool,
 }
 
 impl InstallDialog {
@@ -4417,7 +4425,7 @@ impl InstallDialog {
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
         let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
-        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform }
+        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false }
     }
 
     /// Download size of the chosen build (base game, no DLC).
