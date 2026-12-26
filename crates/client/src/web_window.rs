@@ -63,7 +63,8 @@ impl Window {
 
     fn open_with(&self, helper: &Path, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
-        let load = format!("LOAD {}\n", page.url);
+        let language: String = STEAM_WEB_HOSTS.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
+        let load = format!("{language}LANGUAGES {} en\nWORDS {}\nLOAD {}\n", page.code, page.words, page.url);
         if let Some(open) = slot.as_mut() {
             // A fresh token, but the first `sessionid`: pages that are still
             // open send it along with their forms.
@@ -75,8 +76,7 @@ impl Window {
         }
         let hosts: String = STEAM_WEB_HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
         let browser: String = PAYING.iter().map(|page| format!("BROWSER {page}\n")).collect();
-        let language: String = STEAM_WEB_HOSTS.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
-        let first = format!("{hosts}{browser}{}{language}LANGUAGES {} en\nWORDS {}\n{load}", cookies(web, true), page.code, page.words);
+        let first = hosts + &browser + &cookies(web, true) + &load;
 
         let mut child = Command::new(helper)
             .arg("--pages")
@@ -205,7 +205,8 @@ mod tests {
         window.open_with(&helper, &web, &page("https://steamcommunity.com/market/"), &sink).unwrap();
         assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebLink(url)) if url == "https://example.com/a b"));
         // The second page goes to the same helper.
-        window.open_with(Path::new("/nonexistent"), &web, &page("https://help.steampowered.com/"), &sink).unwrap();
+        let second = WebPage { language: "german", code: "de", words: "Zurück\tVor".into(), ..page("https://help.steampowered.com/") };
+        window.open_with(Path::new("/nonexistent"), &web, &second, &sink).unwrap();
         drop(window);
         let ended = std::time::Instant::now() + WAIT;
         while !dir.path().join("ended").exists() {
@@ -223,8 +224,9 @@ mod tests {
         }
         assert!(input.contains("HOST login.steampowered.com\n") && !input.contains("COOKIE login"));
         assert!(input.contains("BROWSER store.steampowered.com/cart\n"));
-        assert!(input.contains("WORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
-        assert!(input.ends_with("LOAD https://help.steampowered.com/\n"));
+        assert!(input.contains("LANGUAGES fr en\nWORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
+        assert!(input.contains("COOKIE steamcommunity.com Steam_Language german\n"));
+        assert!(input.ends_with("LANGUAGES de en\nWORDS Zurück\tVor\nLOAD https://help.steampowered.com/\n"));
         assert!(rx.try_recv().is_err(), "nothing has failed when Aurora closes the window itself");
     }
 

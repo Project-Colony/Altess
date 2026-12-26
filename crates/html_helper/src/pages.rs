@@ -293,6 +293,8 @@ struct Page {
     lock: Ptr,
     spinner: Ptr,
     text: Ptr,
+    /// Those with a name, in the order of [`name_buttons`].
+    buttons: [Ptr; 6],
     copied: Cell<bool>,
     /// The page of the last `LOAD`, until the app knows what became of it.
     asked: RefCell<Option<CString>>,
@@ -446,19 +448,28 @@ fn glyph(glyph: Glyph) -> Ptr {
     area
 }
 
-/// A button of a bar with its name as the hint and for screen readers. A click
-/// leaves the keyboard with the page.
-fn button(bar: Ptr, content: Ptr, name: Word, class: &CStr) -> Ptr {
-    let (api, name) = (api(), word(name));
+/// A button of a bar. A click leaves the keyboard with the page.
+fn button(bar: Ptr, content: Ptr, class: &CStr) -> Ptr {
+    let api = api();
     unsafe {
         let button = (api.gtk_button_new)();
         (api.gtk_widget_set_focus_on_click)(button, 0);
         (api.gtk_container_add)(button, content);
-        (api.gtk_widget_set_tooltip_text)(button, name.as_ptr());
-        (api.atk_object_set_name)((api.gtk_widget_get_accessible)(button), name.as_ptr());
         (api.gtk_style_context_add_class)((api.gtk_widget_get_style_context)(button), class.as_ptr());
         (api.gtk_box_pack_start)(bar, button, 0, 0, 0);
         button
+    }
+}
+
+/// Give the buttons their names, as the hint and for screen readers.
+fn name_buttons(page: &Page) {
+    let api = api();
+    let names = [Word::Minimize, Word::Maximize, Word::Close, Word::Back, Word::Forward, Word::Reload];
+    for (button, name) in page.buttons.into_iter().zip(names.map(word)) {
+        unsafe {
+            (api.gtk_widget_set_tooltip_text)(button, name.as_ptr());
+            (api.atk_object_set_name)((api.gtk_widget_get_accessible)(button), name.as_ptr());
+        }
     }
 }
 
@@ -483,16 +494,16 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         (api.gtk_label_set_ellipsize)(title, end);
         (api.gtk_label_set_xalign)(title, 0.0);
         (api.gtk_box_pack_start)(head, title, 1, 1, 0);
-        let minimize = button(head, glyph(Glyph::Minimize), Word::Minimize, c"minimize");
-        let maximize = button(head, glyph(Glyph::Maximize), Word::Maximize, c"maximize");
-        let close = button(head, glyph(Glyph::Close), Word::Close, c"close");
+        let minimize = button(head, glyph(Glyph::Minimize), c"minimize");
+        let maximize = button(head, glyph(Glyph::Maximize), c"maximize");
+        let close = button(head, glyph(Glyph::Close), c"close");
         (api.gtk_window_set_titlebar)(window, head);
 
         let bar = (api.gtk_box_new)(row, 0);
         (api.gtk_widget_set_name)(bar, c"aurora-bar".as_ptr());
-        let back = button(bar, glyph(Glyph::Back), Word::Back, c"arrow");
-        let forward = button(bar, glyph(Glyph::Forward), Word::Forward, c"arrow");
-        let reload = button(bar, glyph(Glyph::Reload), Word::Reload, c"pill");
+        let back = button(bar, glyph(Glyph::Back), c"arrow");
+        let forward = button(bar, glyph(Glyph::Forward), c"arrow");
+        let reload = button(bar, glyph(Glyph::Reload), c"pill");
         let content = (api.gtk_box_new)(row, 0);
         let (lock, spinner, text) = (glyph(Glyph::Lock), (api.gtk_spinner_new)(), (api.gtk_label_new)(c"".as_ptr()));
         for shown_by_turns in [lock, spinner] {
@@ -531,8 +542,9 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
 
         let [copied, acted, left, closed] = [const { Cell::new(false) }; 4];
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
+        let buttons = [minimize, maximize, close, back, forward, reload];
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, copied, asked, acted, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, buttons, copied, asked, acted, left, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -560,6 +572,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
             connect(object, signal, handler, data);
         }
         app.pages.borrow_mut().push(page);
+        name_buttons(page);
         refresh(page);
         page
     }
@@ -948,7 +961,10 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
             let list: Vec<Str> = languages.iter().map(|l| l.as_ptr()).chain([std::ptr::null()]).collect();
             unsafe { (api.webkit_web_context_set_preferred_languages)(app.context.get(), list.as_ptr()) };
         }
-        Line::Words(words) => *app.words.borrow_mut() = words,
+        Line::Words(words) => {
+            *app.words.borrow_mut() = words;
+            app.pages.borrow().iter().for_each(|page| name_buttons(page));
+        }
         Line::Load(url) => {
             *app.waiting.borrow_mut() = Some(url);
             show_waiting(app);
