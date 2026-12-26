@@ -334,6 +334,9 @@ pub enum Command {
     /// open: only what is no longer fresh goes to Steam.
     LoadGamePage { app_id: AppId, language: String },
     /// More of a game's activity (`before`: [`game_page::GameActivity::older`]).
+    /// Ignored while the same page is on its way. [`game_page::GamePage::more`]
+    /// says how it goes: a view that sends this by itself while the end of the
+    /// list is visible has to stop at `Failed`, or it asks on every frame.
     LoadGameActivity { app_id: AppId, language: String, before: u64 },
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
     /// Redeem a product key (CD key).

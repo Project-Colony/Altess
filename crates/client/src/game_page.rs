@@ -32,6 +32,18 @@ pub struct GamePage {
     /// Your screenshots of the game on this computer, newest first.
     pub screenshots: Option<Vec<LocalScreenshot>>,
     pub activity: Option<GameActivity>,
+    pub more: More,
+}
+
+/// How the last [`crate::Command::LoadGameActivity`] goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum More {
+    /// Nothing is on its way.
+    #[default]
+    Idle,
+    Loading,
+    /// Why nothing came. The entries stay, and it can be asked again.
+    Failed(String),
 }
 
 impl GamePage {
@@ -42,8 +54,13 @@ impl GamePage {
             Part::Badge(None) => {}
             Part::Dlc(d) => self.dlc = Some(d),
             Part::Screenshots(s) => self.screenshots = Some(s),
-            Part::Activity(a) => self.activity = Some(a),
+            Part::Activity(a) => {
+                self.activity = Some(a);
+                self.more = More::Idle;
+            }
+            Part::More(m) => self.more = m,
             Part::OlderActivity { before, page } => {
+                self.more = More::Idle;
                 // Asked twice: the second answer brings nothing new.
                 if let Some(have) = self.activity.as_mut().filter(|a| a.older == Some(before)) {
                     page.entries.into_iter().for_each(|e| have.push(e));
@@ -69,6 +86,8 @@ pub enum Part {
     /// The entries up to `before`, to put under the others.
     #[serde(skip)]
     OlderActivity { before: u64, page: GameActivity },
+    #[serde(skip)]
+    More(More),
 }
 
 /// Someone's time in a game.
@@ -302,14 +321,19 @@ impl Block {
 /// After a failure, when to ask again while the page is open.
 const RETRY: Duration = Duration::from_secs(5 * 60);
 
-/// When each block of each page may be asked again.
+/// What was asked for the pages of games.
 #[derive(Clone, Default)]
-pub(crate) struct Asked(Arc<Mutex<HashMap<(AppId, Block), Instant>>>);
+pub(crate) struct Asked {
+    /// When each block may be asked again.
+    next: Arc<Mutex<HashMap<(AppId, Block), Instant>>>,
+    /// The pages of older activity that are on their way.
+    older: Arc<Mutex<HashSet<(AppId, u64)>>>,
+}
 
 impl Asked {
     /// Whether to ask now. If so, not again while the answer is fresh.
     pub fn due(&self, app_id: AppId, block: Block, now: Instant) -> bool {
-        let mut next = self.0.lock().unwrap();
+        let mut next = self.next.lock().unwrap();
         let due = next.get(&(app_id, block)).is_none_or(|at| now >= *at);
         if due {
             next.insert((app_id, block), now + block.keep());
@@ -319,23 +343,40 @@ impl Asked {
 
     /// Achievements are asked for by other pages too: that leaves no mark here.
     pub fn failed(&self, app_id: AppId, block: Block, now: Instant) {
-        if let Some(next) = self.0.lock().unwrap().get_mut(&(app_id, block)) {
+        if let Some(next) = self.next.lock().unwrap().get_mut(&(app_id, block)) {
             *next = now + RETRY;
         }
     }
 
     /// Nothing was asked for this game yet.
     pub fn first(&self, app_id: AppId) -> bool {
-        !self.0.lock().unwrap().keys().any(|(app, _)| *app == app_id)
+        !self.next.lock().unwrap().keys().any(|(app, _)| *app == app_id)
     }
 
     /// Ask again for this game: it was just played.
     pub fn forget(&self, app_id: AppId) {
-        self.0.lock().unwrap().retain(|(app, _), _| *app != app_id);
+        self.next.lock().unwrap().retain(|(app, _), _| *app != app_id);
     }
 
     pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
+        self.next.lock().unwrap().clear();
+    }
+
+    /// Load the activity up to `before`, unless that is already running.
+    pub async fn older_activity(&self, conn: &Connection, me: SteamId, app_id: AppId, language: &str, before: u64, sink: &Sink) {
+        if !self.older.lock().unwrap().insert((app_id, before)) {
+            return;
+        }
+        sink(Event::GamePage { steam_id: me, app_id, part: Part::More(More::Loading) });
+        let part = match activity(conn, app_id, language, Some(before)).await {
+            Ok(page) => Part::OlderActivity { before, page },
+            Err(e) => {
+                tracing::info!("older activity in {app_id}: {e}");
+                Part::More(More::Failed(e))
+            }
+        };
+        self.older.lock().unwrap().remove(&(app_id, before));
+        sink(Event::GamePage { steam_id: me, app_id, part });
     }
 }
 
@@ -350,7 +391,7 @@ pub(crate) fn save(me: SteamId, app_id: AppId, part: &Part) {
         Part::Badge(Some(_)) => "badge",
         Part::Dlc(_) => "dlc",
         Part::Activity(_) => "activity",
-        Part::Badge(None) | Part::Screenshots(_) | Part::OlderActivity { .. } => return,
+        Part::Badge(None) | Part::Screenshots(_) | Part::OlderActivity { .. } | Part::More(_) => return,
     };
     offline::write(&saved_path(me, app_id, name), part);
 }
@@ -818,6 +859,38 @@ mod tests {
         state.apply(&more); // the button was pressed twice
         let have = state.game_pages[&APP].activity.as_ref().unwrap();
         assert_eq!((have.entries.len(), have.entries.last().unwrap().person, have.older), (ACTIVITY_COUNT + 1, 5, None));
+    }
+
+    #[tokio::test]
+    async fn older_activity_is_asked_once_at_a_time_and_says_how_it_went() {
+        let (busy, asked) = (Arc::new(Mutex::new(true)), Arc::new(Mutex::new(0)));
+        let (b, a) = (busy.clone(), asked.clone());
+        let (conn, _) = steam(move |_| {
+            *a.lock().unwrap() += 1;
+            let news = vec![event(30, 9, 50)];
+            (if *b.lock().unwrap() { 84 } else { 1 }, CUserNewsGetUserNewsResponse { news, ..Default::default() }.encode_to_vec())
+        });
+        let state = Arc::new(Mutex::new(State::default()));
+        state.lock().unwrap().apply(&page(APP, Part::Activity(GameActivity { entries: Vec::new(), older: Some(60) })));
+        let (s, went) = (state.clone(), Arc::new(Mutex::new(Vec::new())));
+        let w = went.clone();
+        let sink: Sink = Arc::new(move |e| {
+            let mut state = s.lock().unwrap();
+            state.apply(&e);
+            w.lock().unwrap().push(state.game_pages[&APP].more.clone());
+        });
+        let pages = Asked::default();
+        let load = || pages.older_activity(&conn, 0, APP, "english", 60, &sink);
+        tokio::join!(load(), load(), load());
+        assert_eq!(*asked.lock().unwrap(), 1, "three frames, one request");
+        assert!(matches!(went.lock().unwrap()[..], [More::Loading, More::Failed(_)]));
+
+        *busy.lock().unwrap() = false;
+        load().await;
+        assert!(matches!(went.lock().unwrap()[2..], [More::Loading, More::Idle]));
+        let state = state.lock().unwrap();
+        let have = state.game_pages[&APP].activity.as_ref().unwrap();
+        assert_eq!((have.entries.len(), have.older), (1, None));
     }
 
     #[test]

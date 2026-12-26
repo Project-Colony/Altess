@@ -1712,13 +1712,8 @@ async fn online(
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
                 Some(Command::LoadGameActivity { app_id, language, before }) => {
-                    let (conn, sink, steam_id) = (conn.clone(), sink.clone(), st.me);
-                    tokio::spawn(async move {
-                        match crate::game_page::activity(&conn, app_id, &language, Some(before)).await {
-                            Ok(page) => sink(Event::GamePage { steam_id, app_id, part: crate::game_page::Part::OlderActivity { before, page } }),
-                            Err(e) => tracing::info!("older activity in {app_id}: {e}"),
-                        }
-                    });
+                    let (conn, sink, me, pages) = (conn.clone(), sink.clone(), st.me, st.pages.clone());
+                    tokio::spawn(async move { pages.older_activity(&conn, me, app_id, &language, before, &sink).await });
                 }
                 Some(Command::CheckAchievementUnlocks { app_id, language, since, seen }) => {
                     if st.link == Link::Online && st.running.contains_key(&app_id) {
