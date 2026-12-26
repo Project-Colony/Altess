@@ -63,6 +63,7 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamUtils", "GetIPCountry") => f!(ut_country),
         ("ISteamUtils", "GetCurrentBatteryPower") => f!(ut_battery),
         ("ISteamUtils", "GetAppID") => f!(ut_app_id),
+        ("ISteamUtils", "CheckFileSignature") => f!(ut_check_file_signature),
         ("ISteamUtils", "IsAPICallCompleted") => f!(ut_call_completed),
         ("ISteamUtils", "GetAPICallFailureReason") => f!(ut_call_failure),
         ("ISteamUtils", "GetAPICallResult") => f!(ut_call_result),
@@ -83,6 +84,7 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamApps", "GetAppOwner") => f!(u_steam_id),
         ("ISteamApps", "GetLaunchQueryParam") => f!(empty_str),
         ("ISteamApps", "GetAppBuildId") => f!(a_build_id),
+        ("ISteamApps", "GetFileDetails") => f!(a_file_details),
         ("ISteamApps", "SetDlcContext") => f!(yes),
 
         // ISteamFriends
@@ -656,6 +658,25 @@ extern "C" fn ut_call_failure(_t: This, call: u64) -> i32 {
 extern "C" fn ut_call_result(_t: This, call: u64, buf: *mut u8, size: i32, expected: i32, failed: *mut bool) -> bool {
     call_result(call, buf, size, expected, failed)
 }
+/// A file the game names; a relative path starts in the game's folder.
+fn game_file(name: *const c_char) -> PathBuf {
+    let dir = with_session(|s| s.install_dir.clone()).unwrap_or_default();
+    PathBuf::from(dir).join(unsafe { text(name) })
+}
+
+/// ECheckFileSignature values.
+const SIGNATURE_FILE_NOT_FOUND: i32 = 2;
+const SIGNATURE_NONE_FOR_THIS_APP: i32 = 3;
+/// CheckFileSignature_t: ECheckFileSignature. Source games ask this for each
+/// of their DLLs and wait in a loop until the call is done, so it always
+/// finishes. We have no signatures to compare with and say so ("none for this
+/// app") instead of calling the file valid. Not tried with a real game.
+extern "C" fn ut_check_file_signature(_t: This, name: *const c_char) -> u64 {
+    let result = if game_file(name).is_file() { SIGNATURE_NONE_FOR_THIS_APP } else { SIGNATURE_FILE_NOT_FOUND };
+    let mut b = Bytes::new(4);
+    b.i32(0, result);
+    lock().call_now(cb::CHECK_FILE_SIGNATURE, b.0)
+}
 extern "C" fn ut_ui_language(_t: This) -> *const c_char {
     let mut g = lock();
     let l = g.session.as_ref().map(|s| s.ui_language.clone()).unwrap_or_else(|| "english".into());
@@ -729,6 +750,17 @@ extern "C" fn a_installed(_t: This, app: u32) -> bool {
 }
 extern "C" fn a_build_id(_t: This) -> i32 {
     with_session(|s| s.build_id as i32).unwrap_or(0)
+}
+/// FileDetailsResult_t: result, size, SHA-1, flags. The size is that of the
+/// file on the disk and the SHA-1 stays zero: Steam gives both from the
+/// depot's manifest, which this DLL doesn't have. Not tried with a real game.
+extern "C" fn a_file_details(_t: This, name: *const c_char) -> u64 {
+    let mut b = Bytes::new(40);
+    match std::fs::metadata(game_file(name)) {
+        Ok(m) if m.is_file() => b.i32(0, state::RESULT_OK).u64(8, m.len()),
+        _ => b.i32(0, state::RESULT_FILE_NOT_FOUND),
+    };
+    lock().call_now(cb::FILE_DETAILS_RESULT, b.0)
 }
 
 // ---------------------------------------------------------- ISteamFriends
@@ -1480,6 +1512,40 @@ mod tests {
         let mut buf = [1 as c_char; 4];
         assert_eq!(copy_out("hello", buf.as_mut_ptr(), 4), 4);
         assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "hel");
+    }
+
+    /// Runs `ask` for a name and takes its finished call: callback id and data.
+    fn answer(ask: extern "C" fn(This, *const c_char) -> u64, name: &str) -> (i32, Vec<u8>) {
+        let name = std::ffi::CString::new(name).unwrap();
+        let call = ask(std::ptr::null_mut(), name.as_ptr());
+        assert!(ut_call_completed(std::ptr::null_mut(), call, std::ptr::null_mut()), "a game waits for ever on this call");
+        let done = lock().calls.remove(&call).unwrap();
+        (done.callback, done.data)
+    }
+
+    #[test]
+    fn file_signature_and_details_calls_finish() {
+        let dir = std::env::temp_dir().join(format!("aurora-file-checks-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/client.dll"), b"12345").unwrap();
+        let found = dir.join("bin/client.dll").to_string_lossy().into_owned();
+        let missing = dir.join("bin/missing.dll").to_string_lossy().into_owned();
+
+        assert_eq!(answer(ut_check_file_signature, &found), (705, vec![3, 0, 0, 0]));
+        assert_eq!(answer(ut_check_file_signature, &missing), (705, vec![2, 0, 0, 0]));
+
+        let (id, details) = answer(a_file_details, &found);
+        assert_eq!((id, details.len()), (1023, 40));
+        assert_eq!(details[..4], state::RESULT_OK.to_le_bytes());
+        assert_eq!(details[8..16], 5u64.to_le_bytes());
+        assert_eq!(answer(a_file_details, &missing).1[..4], state::RESULT_FILE_NOT_FOUND.to_le_bytes());
+
+        // A relative path starts in the game's folder.
+        let before = lock().session.replace(Session { install_dir: dir.to_string_lossy().into_owned(), ..Default::default() });
+        let relative = answer(ut_check_file_signature, "bin/client.dll");
+        lock().session = before;
+        assert_eq!(relative.1, [3, 0, 0, 0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
