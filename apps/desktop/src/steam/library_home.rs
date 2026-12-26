@@ -99,6 +99,8 @@ enum Show {
     Uncategorized,
     All,
     Recent,
+    /// Games that Steam suggests.
+    PlayNext,
     /// The collections themselves.
     Collections,
     Soundtracks,
@@ -120,32 +122,31 @@ struct Shelf {
     open: bool,
 }
 
-/// What these views keep between two starts. A part that this version cannot
-/// read costs only that part.
+/// What these views keep between two starts. It is read with [`lenient`].
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(in crate::builtin::library) struct Saved {
     shelves: Vec<Shelf>,
     /// No events and announcements in "What's New".
-    #[serde(deserialize_with = "lenient")]
     updates_only: bool,
     /// How much news of a game the player wants, from -2 to 2. Not in the list: 0.
-    #[serde(deserialize_with = "lenient")]
     interest: BTreeMap<AppId, i8>,
     /// Posts the player took away, by their id.
-    #[serde(deserialize_with = "lenient")]
     removed: BTreeSet<String>,
     /// The order of the page of a collection. Steam has one for all of them.
-    #[serde(deserialize_with = "lenient")]
     pub(super) order: Order,
+    /// The last suggestions for "Play Next", for the time before the next answer.
+    play_next: Vec<AppId>,
+    /// Games that the player does not want to see there, the last one at the end.
+    pub(super) dismissed: Vec<AppId>,
 }
 
 impl Default for Saved {
-    /// Steam's own shelves, without "Play Next", for which Aurora has no data.
+    /// Steam's own shelves.
     fn default() -> Self {
-        let recent = Shelf { id: 1, show: Some(Show::Recent), ..Default::default() };
-        let all = Shelf { id: 2, show: Some(Show::All), open: true, ..Default::default() };
-        Self { shelves: vec![recent, all], updates_only: false, interest: BTreeMap::new(), removed: BTreeSet::new(), order: Order::Name }
+        let shelf = |id, show, open| Shelf { id, show: Some(show), open, ..Default::default() };
+        let shelves = vec![shelf(1, Show::Recent, false), shelf(3, Show::PlayNext, false), shelf(2, Show::All, true)];
+        Self { shelves, updates_only: false, interest: BTreeMap::new(), removed: BTreeSet::new(), order: Order::Name, play_next: Vec::new(), dismissed: Vec::new() }
     }
 }
 
@@ -179,6 +180,34 @@ pub(in crate::builtin::library) struct State {
     changed: Option<(AppId, bool, f64)>,
     /// The account for which the progress in all achievements was asked, and when.
     achievements_of: Option<(SteamId, std::time::Instant)>,
+    /// The last question for games of "Play Next".
+    asked: Option<Asked>,
+    /// The shelf that something was chosen for last: it shows also when it is empty.
+    chosen: Option<u32>,
+    /// The shelf that the keyboard has just moved, to be scrolled into view.
+    stepped: Option<u32>,
+}
+
+/// A question for the games of "Play Next".
+struct Asked {
+    who: SteamId,
+    /// The games that Steam was to leave out.
+    without: BTreeSet<AppId>,
+    since: std::time::Instant,
+    /// Whether Steam had an answer.
+    answered: Option<bool>,
+}
+
+impl State {
+    /// Steam's answer for "Play Next".
+    pub(super) fn suggest(&mut self, answer: &Result<Vec<AppId>, String>) {
+        if let Ok(games) = answer {
+            self.saved.play_next = games.clone();
+        }
+        if let Some(asked) = &mut self.asked {
+            asked.answered = Some(answer.is_ok());
+        }
+    }
 }
 
 /// While shelves are put in order each one is only its title.
@@ -623,6 +652,7 @@ impl Library {
         if ctx.state.online() && ctx.state.family.is_none() {
             self.load_family(ctx); // for the family's shelf and the number of copies
         }
+        self.steam_ask_play_next(ctx);
         let stock = self.steam_stock(ctx);
         ui.painter().add(down(page, &BEHIND));
         scroll_page(ui, "steam-home", 1000.0, |ui| {
@@ -668,7 +698,7 @@ impl Library {
         let mine: HashMap<AppId, &model::PlayerGame> =
             ctx.state.player_games.get(&ctx.state.steam_id).and_then(|r| r.as_ref().ok()).into_iter().flatten().map(|g| (g.app_id, g)).collect();
         let shared: HashMap<AppId, &[SteamId]> =
-            family(ctx).into_iter().flat_map(|f| &f.shared).filter(|a| !a.excluded).map(|a| (a.app_id, a.owners.as_slice())).collect();
+            family(ctx.state).into_iter().flat_map(|f| &f.shared).filter(|a| !a.excluded).map(|a| (a.app_id, a.owners.as_slice())).collect();
         let mut players: HashMap<AppId, Vec<(String, Color32)>> = HashMap::new();
         for p in ctx.state.friends.iter().filter(|f| *f.1 == model::Relationship::Friend).filter_map(|f| ctx.state.personas.get(f.0)) {
             if let Some(game) = p.game_app_id {
@@ -760,6 +790,7 @@ impl Library {
         // Collections go to Steam, which does not know a game added by hand.
         if !game.custom && resp.drag_started_by(egui::PointerButton::Primary) && !self.hide_collections {
             self.dragging_game = Some((game.id, game.name.clone()));
+            self.drag_alone();
         }
         if game.custom {
             let Some(i) = self.custom_index(game.id) else { return };
@@ -813,8 +844,8 @@ fn tracks(width: f32, cover: f32) -> (usize, f32) {
 }
 
 /// The player's family, if there is one that shares games.
-fn family<'a>(ctx: &Ctx<'a>) -> Option<&'a model::Family> {
-    ctx.state.family.as_ref()?.as_ref().ok()?.family.as_ref().filter(|f| f.shared_available)
+pub(super) fn family(state: &client::State) -> Option<&model::Family> {
+    state.family.as_ref()?.as_ref().ok()?.family.as_ref().filter(|f| f.shared_available)
 }
 
 /// The library of an account without any game.
@@ -1229,6 +1260,10 @@ enum HeadAct {
     /// The heading is held, with the pointer at this height: the shelves are to
     /// be put in order.
     Move(f32),
+    /// Suggest this game again, or all.
+    Unhide(Option<AppId>),
+    /// One place down (true) or up, by the keyboard.
+    Step(bool),
 }
 
 /// What stands at the end of a heading.
@@ -1253,6 +1288,8 @@ struct Head<'a> {
     show: &'a Option<Show>,
     /// The page of what it shows, as an entry of the menu, if Aurora has one.
     page: Option<&'static str>,
+    /// Games that are no longer suggested, with their names.
+    hidden: Vec<(AppId, String)>,
     /// With one shelf there is nothing to put in order.
     fixed: bool,
 }
@@ -1287,8 +1324,12 @@ impl Library {
                 add = add_shelf(ui, rect.shrink2(vec2(24.0, 0.0)), !empty);
             }
             let column = Rect::from_x_y_ranges(left + 16.0..=left + width - 16.0, 0.0..=0.0);
+            // Without a suggestion that shelf is away, unless it was just chosen.
+            let home = &self.steam.home;
+            let away = |s: &Shelf| s.show == Some(Show::PlayNext) && home.chosen != Some(s.id) && self.steam_shelf_games(&Show::PlayNext, stock).is_empty();
+            let seen: Vec<usize> = seen.into_iter().filter(|i| !away(&home.saved.shelves[*i])).collect();
             let mut act = None;
-            for i in seen {
+            for &i in &seen {
                 let shelf = self.steam.home.saved.shelves[i].clone();
                 // The same game can stand on several shelves.
                 let asked = ui.push_id(shelf.id, |ui| self.steam_shelf(ui, t, ctx, size, stock, &shelf, column, &ground)).inner;
@@ -1296,7 +1337,14 @@ impl Library {
                     act = Some((i, asked));
                 }
             }
-            if let Some((i, act)) = act {
+            if let Some((i, HeadAct::Step(down))) = act {
+                let place = seen.iter().position(|s| *s == i).unwrap_or(0);
+                if let Some(other) = if down { seen.get(place + 1) } else { place.checked_sub(1).and_then(|p| seen.get(p)) } {
+                    self.steam.home.saved.shelves.swap(i, *other);
+                    self.steam.home.stepped = Some(self.steam.home.saved.shelves[*other].id);
+                    ui.ctx().request_repaint();
+                }
+            } else if let Some((i, act)) = act {
                 self.steam_shelf_act(i, act, ctx, ui);
             }
             if add {
@@ -1319,13 +1367,17 @@ impl Library {
         ui.ctx().request_repaint();
         let shelf = &mut self.steam.home.saved.shelves[i];
         match act {
-            HeadAct::Show(show) => shelf.show = show,
+            HeadAct::Show(show) => {
+                shelf.show = show;
+                self.steam.home.chosen = Some(shelf.id);
+            }
+            HeadAct::Unhide(game) => self.steam.home.saved.dismissed.retain(|id| game.is_some_and(|game| *id != game)),
             HeadAct::Delete => {
                 self.steam.home.saved.shelves.remove(i);
             }
             HeadAct::Sort(order) => shelf.order = order,
             HeadAct::Fold => shelf.open = !shelf.open,
-            HeadAct::Page(_) => {} // the shelf has done it
+            HeadAct::Page(_) | HeadAct::Step(_) => {} // the shelf, and all of them, have done it
             HeadAct::Open => match shelf.show.clone() {
                 Some(Show::Collection(key)) => {
                     let index = self.collections.iter().position(|c| collection_key(c) == key);
@@ -1358,7 +1410,7 @@ impl Library {
     /// The name of what a shelf shows. `None`: it cannot be shown now.
     fn steam_shelf_title(&self, ctx: &Ctx, show: &Option<Show>) -> Option<String> {
         let Some(show) = show else { return Some(t!("Choose a shelf").into()) };
-        let shared = family(ctx).is_some();
+        let shared = family(ctx.state).is_some();
         Some(match show {
             Show::Favorites => t!("Favorites|steam").into(),
             Show::Collection(key) => self.collections.iter().find(|c| !self.hide_collections && collection_key(c) == *key)?.name.clone(),
@@ -1368,6 +1420,7 @@ impl Library {
             Show::Uncategorized => t!("Uncategorized|steam").into(),
             Show::All => t!("All Games|steam").into(),
             Show::Recent => t!("Recent Games|steam").into(),
+            Show::PlayNext => t!("Play Next").into(),
             Show::Collections if self.hide_collections => return None,
             Show::Collections => t!("Collections View").into(),
             Show::Soundtracks => t!("Soundtracks|steam").into(),
@@ -1380,7 +1433,7 @@ impl Library {
         let mut order: Vec<&Collection> = self.collections.iter().collect();
         order.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
         let own = order.into_iter().map(|c| Show::Collection(collection_key(c)));
-        let rest = [Show::Uncategorized, Show::All, Show::Recent, Show::Collections, Show::Soundtracks];
+        let rest = [Show::Uncategorized, Show::All, Show::Recent, Show::Collections, Show::PlayNext, Show::Soundtracks];
         [std::iter::once(Show::Favorites).chain(own).collect(), vec![Show::Mine, Show::Family], rest.into()]
             .map(|group| group.into_iter().filter(|show| self.steam_shelf_title(ctx, &Some(show.clone())).is_some()).collect())
     }
@@ -1402,7 +1455,34 @@ impl Library {
                 games.truncate(MOST_RECENT);
                 games
             }
+            Show::PlayNext => {
+                let (saved, fortnight) = (&self.steam.home.saved, now().saturating_sub(14 * DAY));
+                let wanted = saved.play_next.iter().filter(|id| !saved.dismissed.contains(id));
+                wanted.filter_map(|id| stock.iter().find(|g| g.id == *id)).filter(|g| g.played < fortnight).collect()
+            }
             Show::Collections | Show::Unknown(_) => Vec::new(),
+        }
+    }
+
+    /// Asks Steam for the games of "Play Next" once a day, at once when others
+    /// are to be left out, and an hour after a failure.
+    fn steam_ask_play_next(&mut self, ctx: &Ctx) {
+        let home = &self.steam.home;
+        if !ctx.state.online() || !home.saved.shelves.iter().any(|s| s.show == Some(Show::PlayNext)) {
+            return;
+        }
+        let without: BTreeSet<AppId> = home.saved.dismissed.iter().chain(&self.hidden).copied().collect();
+        let known = home.asked.as_ref().is_some_and(|asked| {
+            let wait = match asked.answered {
+                None => 60, // it may have been lost with the connection
+                Some(true) => DAY,
+                Some(false) => 3600,
+            };
+            asked.who == ctx.state.steam_id && asked.without == without && asked.since.elapsed().as_secs() < wait
+        });
+        if !known {
+            ctx.send(Command::LoadPlayNext { ignore: without.iter().copied().collect() });
+            self.steam.home.asked = Some(Asked { who: ctx.state.steam_id, without, since: std::time::Instant::now(), answered: None });
         }
     }
 
@@ -1414,13 +1494,16 @@ impl Library {
         let border = ui.painter().add(Shape::Noop);
         // The heading is 22 high, and one more with the list of orders. It has the
         // border and 5 points of space over it, and 5 under it.
-        let sorted = !matches!(shelf.show, None | Some(Show::Recent | Show::Collections));
+        let sorted = !matches!(shelf.show, None | Some(Show::Recent | Show::PlayNext | Show::Collections));
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), if sorted { 35.0 } else { 34.0 }), Sense::hover());
         let row = Rect::from_x_y_ranges(column.left()..=column.right(), head.top() + 7.0..=head.bottom() - 5.0);
         let content = Rect::from_x_y_ranges(column.left() + 8.0..=column.right() - 8.0, head.bottom()..=head.bottom());
         let fixed = self.steam.home.saved.shelves.len() < 2 || shelf.show.is_none();
+        if self.steam.home.stepped.take_if(|id| *id == shelf.id).is_some() {
+            ui.scroll_to_rect(head.expand2(vec2(0.0, 40.0)), None);
+        }
         let ready = self.steam.kept.ready;
-        let blank = Head { title, count: String::new(), hint: None, ready: false, order: None, tail: Tail::Nothing, show: &shelf.show, page: None, fixed };
+        let blank = Head { title, count: String::new(), hint: None, ready: false, order: None, tail: Tail::Nothing, show: &shelf.show, page: None, hidden: Vec::new(), fixed };
         let act;
         match &shelf.show {
             None => {
@@ -1428,35 +1511,50 @@ impl Library {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.cover().y + 24.0), Sense::hover());
                 empty_shelf(ui, rect.with_min_x(column.left()).with_max_x(column.right()));
             }
-            Some(Show::Recent) => {
-                let games = self.steam_shelf_games(&Show::Recent, stock);
+            Some(show @ (Show::Recent | Show::PlayNext)) => {
+                let suggested = *show == Show::PlayNext;
+                let games = self.steam_shelf_games(show, stock);
                 let (cover, wide) = (size.row(), size.wide());
-                let height = if games.is_empty() { 0.0 } else { cover.y + 58.0 };
+                // The covers stand under a line of text.
+                let (over, height) = if suggested { (25.0, cover.y + 94.0) } else { (21.0, if games.is_empty() { 0.0 } else { cover.y + 58.0 }) };
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
                 let view = content.with_max_y(rect.bottom());
                 let start = |i: usize| if i == 0 { 0.0 } else { wide.x + 16.0 + (i - 1) as f32 * (cover.x + 16.0) };
                 let spans = (0..games.len()).map(|i| (start(i), start(i) + if i == 0 { wide.x } else { cover.x })).collect();
                 let strip = Strip::new(ui, id.with("strip"), view, spans);
-                act = self.steam_shelf_head(ui, ctx, id, row, Head { tail: Tail::Arrows(strip.more()), ..blank });
+                let dismissed = if suggested { self.steam.home.saved.dismissed.as_slice() } else { &[] };
+                let hidden = dismissed.iter().rev().take(5).map(|id| (*id, ctx.state.app_name(*id).unwrap_or_default().to_owned())).collect();
+                act = self.steam_shelf_head(ui, ctx, id, row, Head { tail: Tail::Arrows(strip.more()), hidden, ..blank });
                 if let Some(HeadAct::Page(right)) = act {
                     strip.go(ui, right);
                 }
                 let (now, ahead) = (now(), crate::bigpicture::system::clock_offset(now()));
                 let day = |g: &Game| day_name(g.active().saturating_add_signed(ahead), now.saturating_add_signed(ahead));
+                if suggested {
+                    let soft = Color32::from_white_alpha(102);
+                    let format = egui::TextFormat { extra_letter_spacing: 1.0, ..egui::TextFormat::simple(s::font_light(12.0), soft) };
+                    let about = cut(ui.painter(), t!("Players like you love these unplayed games in your library"), format, view.width());
+                    s::galley(ui.painter(), pos2(content.left(), view.top() + 7.0), Align::Min, about, soft);
+                    if games.is_empty() {
+                        nothing_to_suggest(ui, rect, self.steam.home.asked.as_ref().is_some_and(|a| a.answered.is_none()));
+                    }
+                }
+                self.steam.game_menu.suggested = suggested;
                 strip.show(ui, ground, |ui, i, x| {
                     let game = games[i];
                     // The day stands over the first game of that day only.
                     let name = day(game);
-                    if i == 0 || day(games[i - 1]) != name {
+                    if !suggested && (i == 0 || day(games[i - 1]) != name) {
                         s::line(ui.painter(), pos2(x, view.top() + 7.0), Align::Min, &name, s::font_light(12.0), Color32::from_white_alpha(102));
                     }
-                    let rect = Rect::from_min_size(pos2(x, view.top() + 21.0), if i == 0 { wide } else { cover });
+                    let rect = Rect::from_min_size(pos2(x, view.top() + over), if i == 0 { wide } else { cover });
                     if i == 0 {
-                        self.steam_wide(ui, t, ctx, rect, game, size);
+                        self.steam_wide(ui, t, ctx, rect, game, size, suggested);
                     } else {
                         self.steam_cover(ui, t, ctx, rect, game, true, Order::Name);
                     }
                 });
+                self.steam.game_menu.suggested = false;
             }
             Some(Show::Collections) => {
                 let mut order: Vec<usize> = (0..self.collections.len()).collect();
@@ -1532,25 +1630,19 @@ impl Library {
             Some(Show::Collection(key)) => self.collections.iter().position(|c| collection_key(c) == *key),
             _ => return,
         };
-        let Some((game, _)) = self.dragging_game.clone() else { return };
-        let there = index.map_or(self.favorites.contains(&game), |i| self.collections[i].games.contains(&game));
-        if there {
+        if !self.takes_dragged(index) {
             return;
         }
         let (over, dropped) = self.check_drop_on_rect(ui, rect);
         ui.painter().set(border, cover::drop_frame(rect, over, 8.0));
         if let Some(game) = dropped {
-            match index {
-                Some(i) => self.add_game_to_collection(i, game, ctx),
-                None => {
-                    self.favorites.insert(game);
-                }
-            }
+            self.drop_into(index, game, ctx);
         }
     }
 
-    /// The wide cover of the game that was played last.
-    fn steam_wide(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, rect: Rect, game: &Game, size: Size) {
+    /// The wide cover of the game that was played last, or that is suggested first.
+    #[allow(clippy::too_many_arguments)]
+    fn steam_wide(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, rect: Rect, game: &Game, size: Size, suggested: bool) {
         let action = if game.custom { MainAction::Play } else { self.main_action(ctx, game.id) };
         let (big, label) = match action {
             MainAction::Play => (Big::Play, t!("Play")),
@@ -1573,7 +1665,11 @@ impl Library {
             progress: download.as_ref().map(|d| d.1),
             ..Default::default()
         };
-        let shown = cover::wide(ui, rect, &c, size, big, label, t!("Time played|steam"), [&lately, &total]);
+        let shown = if suggested {
+            cover::wide(ui, rect, &c, size, big, label, t!("Most popular|steam"), &[t!("among players like you")])
+        } else {
+            cover::wide(ui, rect, &c, size, big, label, t!("Time played|steam"), &[&lately, &total])
+        };
         if shown.button {
             match action {
                 MainAction::Play if game.custom => {
@@ -1624,6 +1720,16 @@ impl Library {
         s::galley(&p, pos2(end + 6.0, y), Align::Min, count, hex(0x999999));
         chevron(&p, pos2(name.right() - 6.0, y), hex(0x969696));
         s::focus(ui, &resp, name.expand2(vec2(3.0, 0.0)), CornerRadius::same(2));
+        // Steam moves shelves with the mouse only. Here Alt and an arrow do it as well.
+        if !head.fixed && resp.has_focus() && ui.input(|i| i.modifiers.alt) {
+            let arrows = egui::EventFilter { vertical_arrows: true, ..Default::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
+            for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key)) {
+                    act = Some(HeadAct::Step(down));
+                }
+            }
+        }
         let rows = s::List { indent: 15.0, ..s::List::SHELF };
         list_under(&resp, pos2(name.left() - 13.0, row.bottom()), row.top(), 200.0, |ui| {
             let mut first = true;
@@ -1693,12 +1799,25 @@ impl Library {
                 glyphs::paint(ui, Rect::from_center_size(row.center(), Vec2::splat(16.0)), glyphs::GRIP, Color32::from_white_alpha((128.0 * k) as u8));
             }
         }
-        if let Some(label) = head.page {
+        if head.page.is_some() || !head.hidden.is_empty() {
             for part in [&bar, &resp] {
-                part.context_menu(|ui| {
-                    if s::menu_item(ui, label).clicked() {
-                        act = Some(HeadAct::Open);
-                        ui.close();
+                // The list of the name has the id that egui would give to its menu.
+                Popup::context_menu(part).id(part.id.with("menu")).show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut line = |label: &str, what: HeadAct| {
+                        if s::menu_item(ui, label).clicked() {
+                            act = Some(what);
+                            ui.close();
+                        }
+                    };
+                    if let Some(label) = head.page {
+                        line(label, HeadAct::Open);
+                    }
+                    if !head.hidden.is_empty() {
+                        line(t!("Unhide all Play Next suggestions"), HeadAct::Unhide(None));
+                    }
+                    for (id, name) in &head.hidden {
+                        line(&t!("Unhide {game}", game = name), HeadAct::Unhide(Some(*id)));
                     }
                 });
             }
@@ -1756,7 +1875,7 @@ impl Library {
                 ui.ctx().request_repaint();
             }
             let title = self.steam_shelf_title(ctx, &shelf.show).unwrap_or_default();
-            let count = shelf.show.as_ref().filter(|show| !matches!(show, Show::Recent | Show::Soundtracks | Show::Collections));
+            let count = shelf.show.as_ref().filter(|show| !matches!(show, Show::Recent | Show::PlayNext | Show::Soundtracks | Show::Collections));
             let count = count.map(|show| format!("({})", self.steam_shelf_games(show, stock).len())).unwrap_or_default();
             let over = held.is_none() && resp.contains_pointer();
             if on_pointer {
@@ -1776,6 +1895,20 @@ impl Library {
         }
         self.steam.home.moving = (!done).then_some(Moving { held });
     }
+}
+
+/// In the place of the covers of "Play Next", when there are none.
+fn nothing_to_suggest(ui: &mut Ui, room: Rect, waiting: bool) {
+    let room = room.shrink2(vec2(room.width() / 4.0, 0.0));
+    if waiting {
+        ui.put(Rect::from_center_size(room.center(), Vec2::splat(32.0)), egui::Spinner::new().size(32.0));
+        return;
+    }
+    let color = Color32::from_white_alpha(204);
+    let mut job = egui::text::LayoutJob::simple(t!("You don't have any unplayed games in your library that are strongly recommended for you").into(), s::font_light(16.0), color, room.width());
+    job.halign = Align::Center;
+    let text = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(room.center().x, room.center().y - text.size().y / 2.0), text, color);
 }
 
 /// A shelf that is only its title. True when its cross was clicked.
@@ -1870,7 +2003,8 @@ mod tests {
         let now = now();
         let games: Vec<_> = (1..=12).map(|i| (i, 60 * u64::from(i), now - 40 * DAY * u64::from(i))).collect();
         let mut bench = Bench::new(&games, 12);
-        bench.library.steam.home.saved.shelves[1].open = true;
+        // Without "Play Next", which goes by what Steam says.
+        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::Recent), Shelf { open: true, ..shelf(2, Show::All) }];
         bench
     }
 
@@ -2076,10 +2210,42 @@ mod tests {
     }
 
     #[test]
+    fn alt_and_an_arrow_move_the_shelf_that_has_the_keyboard() {
+        let mut bench = three_shelves();
+        // The one that belongs to another account and one without games are not in the way.
+        bench.library.steam.home.saved.shelves.insert(2, shelf(9, Show::PlayNext));
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let name = page.text("Recent Games").center();
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let there = (0..40).any(|_| {
+            bench.frame(vec![tab(true)]);
+            bench.frame(vec![tab(false)]);
+            let resp = bench.egui.memory(|m| m.focused()).and_then(|id| bench.egui.read_response(id));
+            resp.is_some_and(|r| r.rect.contains(name) && r.rect.height() < 40.0)
+        });
+        assert!(there, "the keyboard reaches the name");
+        let before = order(&bench);
+        let alt = egui::Modifiers::ALT;
+        let mut step = |bench: &mut Bench, key| {
+            bench.frame(vec![egui::Event::ModifiersChanged(alt)]);
+            bench.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: alt }]);
+            bench.frame(vec![egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: alt }]);
+            order(bench)
+        };
+        let recent = |order: &[u32]| order.iter().filter(|id| ![2, 9].contains(id)).position(|id| *id == before[0]);
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowDown)), Some(1));
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowDown)), Some(2));
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowDown)), Some(2), "it is the last one");
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowUp)), Some(1), "the keyboard stays with the shelf");
+        assert_eq!(order(&bench)[1..3], [2, 9]);
+    }
+
+    #[test]
     fn a_slow_right_click_opens_the_menu_of_a_heading() {
         use egui::PointerButton::Secondary;
         let mut bench = three_shelves();
-        bench.library.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: Some("elsewhere".into()) });
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: Some("elsewhere".into()), ..Default::default() });
         bench.library.steam.home.saved.shelves[2].show = Some(Show::Uncategorized);
         bench.library.steam.home.saved.shelves[1].show = Some(Show::Collection("col:elsewhere".into()));
         bench.frame(vec![]);
@@ -2099,7 +2265,7 @@ mod tests {
     fn a_long_name_leaves_the_sort_list_and_the_arrow_in_the_heading() {
         let mut bench = bench();
         let name = "The games that I want to finish before the end of this year ".repeat(3);
-        bench.library.collections.push(Collection { name: name.clone(), games: (1..=12).collect(), steam_id: Some("uc-1".into()) });
+        bench.library.collections.push(Collection { name: name.clone(), games: (1..=12).collect(), steam_id: Some("uc-1".into()), ..Default::default() });
         bench.library.steam.home.saved.shelves = vec![shelf(1, Show::Collection("col:uc-1".into()))];
         bench.size = vec2(760.0, 700.0);
         bench.frame(vec![]);
@@ -2134,9 +2300,83 @@ mod tests {
     }
 
     #[test]
+    fn play_next_shows_what_steam_suggests() {
+        let mut bench = bench();
+        bench.library.steam.home.saved.shelves.insert(1, shelf(3, Show::PlayNext));
+        bench.library.hidden = [9].into();
+        bench.state.link = client::Link::Online;
+        let shown = |bench: &mut Bench| {
+            bench.frame(vec![]);
+            bench.frame(vec![])
+        };
+        assert!(!shown(&mut bench).has("Play Next"), "nothing is suggested yet");
+        let asked = |bench: &mut Bench| -> Vec<Vec<AppId>> {
+            std::mem::take(&mut bench.sent).into_iter().filter_map(|c| if let Command::LoadPlayNext { ignore } = c { Some(ignore) } else { None }).collect()
+        };
+        assert_eq!(asked(&mut bench), [[9]], "once");
+
+        // Game 1 was played 40 days ago, game 2 is said to be played today, 99 is not in the library.
+        bench.state.player_games.get_mut(&0).unwrap().as_mut().unwrap()[1].last_played = Some(now());
+        bench.library.steam.on_event(&client::Event::PlayNext(Ok(vec![5, 2, 9, 99, 4])));
+        let page = shown(&mut bench);
+        assert!(page.has("Most popular".to_uppercase().as_str()) && page.has("among players like you"));
+        let (recent, next, all) = (page.text("Recent Games").center().y, page.text("Play Next").center().y, page.text("All Games").center().y);
+        assert!((next - recent - 325.0).abs() < 1.5 && (all - next - 361.0).abs() < 1.5, "{recent} {next} {all}");
+        let games = |bench: &mut Bench| {
+            let stock = bench.with(|library, ctx| library.steam_stock(ctx));
+            bench.library.steam_shelf_games(&Show::PlayNext, &stock).iter().map(|g| g.id).collect::<Vec<_>>()
+        };
+        assert_eq!(games(&mut bench), [5, 4]);
+
+        // The menu of a cover takes the game away, and Steam is asked again without it.
+        let cover = pos2(page.text("Play Next").left() + 420.0, next + 150.0);
+        let menu = bench.click_with(egui::PointerButton::Secondary, cover);
+        let menu = bench.click(menu.text("Manage").center());
+        bench.click(menu.text("Dismiss from Play Next suggestions").center());
+        assert_eq!((bench.library.steam.home.saved.dismissed.clone(), games(&mut bench)), (vec![4], vec![5]));
+        assert_eq!(asked(&mut bench), [[4, 9]]);
+        // The menu of the heading brings it back.
+        let page = shown(&mut bench);
+        let menu = bench.click_with(egui::PointerButton::Secondary, page.text("Play Next").center());
+        assert!(menu.has("Unhide all Play Next suggestions") && menu.has("Unhide Game 4") && !menu.has("Go to collection"));
+        assert!(!menu.has("Delete this shelf"), "not the list of the name");
+        bench.click(menu.text("Unhide Game 4").center());
+        assert!(bench.library.steam.home.saved.dismissed.is_empty());
+    }
+
+    #[test]
+    fn play_next_is_asked_again_after_a_while() {
+        let mut bench = bench();
+        bench.library.steam.home.saved.shelves.push(shelf(3, Show::PlayNext));
+        bench.state.link = client::Link::Online;
+        let mut asked = |answer: Option<bool>, hours: u64| {
+            let past = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(hours * 3600)).unwrap();
+            bench.library.steam.home.asked = Some(Asked { who: 0, without: BTreeSet::new(), since: past, answered: answer });
+            bench.sent.clear();
+            bench.with(|library, ctx| library.steam_ask_play_next(ctx));
+            bench.sent.len()
+        };
+        assert_eq!((asked(Some(true), 0), asked(Some(false), 0), asked(None, 0)), (0, 0, 0));
+        assert_eq!((asked(Some(false), 2), asked(None, 1)), (1, 1));
+        assert_eq!(asked(Some(true), 2), 0, "good for a day");
+    }
+
+    #[test]
+    fn a_play_next_shelf_that_was_just_chosen_says_that_there_is_nothing() {
+        let mut bench = bench();
+        bench.library.steam.home.saved.shelves = vec![shelf(3, Show::PlayNext)];
+        let words = "You don't have any unplayed games in your library that are strongly recommended for you";
+        bench.frame(vec![]);
+        assert!(!bench.frame(vec![]).has(words));
+        bench.library.steam.home.chosen = Some(3);
+        bench.library.steam.on_event(&client::Event::PlayNext(Ok(vec![])));
+        bench.frame(vec![]).text(words);
+    }
+
+    #[test]
     fn a_shelf_of_a_collection_goes_with_it() {
         let mut bench = bench();
-        bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()) });
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()), ..Default::default() });
         let shelf = |key: &str| Shelf { id: 9, show: Some(Show::Collection(key.into())), ..Default::default() };
         bench.library.steam.home.saved.shelves = vec![shelf("col:uc-1"), shelf("col:uc-2")];
         bench.frame(vec![]);
@@ -2152,7 +2392,7 @@ mod tests {
     fn a_collection_from_before_the_synchronisation_keeps_its_shelf() {
         use extensions::Extension as _;
         let mut old = Library::default();
-        old.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: None });
+        old.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: None, ..Default::default() });
         old.collapsed_groups.insert("col-name:RPG".into());
         old.steam.home.saved.shelves = vec![shelf(9, Show::Collection("col-name:RPG".into()))];
         let mut bench = bench();
@@ -2278,16 +2518,16 @@ mod tests {
         assert_eq!(again.steam.home.saved, library.steam.home.saved);
         // A kind of shelf and an order that this version does not know cost
         // neither the other shelves nor the choices about news.
-        let newer = file.replace("\"Family\"", "\"PlayNext\"").replace("\"Hours\"", "\"Mood\"").replace("\"updates_only\":true", "\"updates_only\":\"some\"");
+        let newer = file.replace("\"Family\"", "\"Moods\"").replace("\"Hours\"", "\"Mood\"").replace("\"updates_only\":true", "\"updates_only\":\"some\"");
         again.load(&newer);
         let (saved, before) = (&again.steam.home.saved, &library.steam.home.saved);
         assert_eq!(saved.shelves[1], Shelf { order: Order::Name, ..before.shelves[1].clone() });
         assert_eq!((&saved.interest, &saved.removed, saved.updates_only), (&before.interest, &before.removed, false));
         assert!(again.favorites.contains(&620), "the rest is read");
         // The unknown shelf waits, unseen, for the version that knows it.
-        assert!(again.save().unwrap().contains("\"PlayNext\""));
+        assert!(again.save().unwrap().contains("\"Moods\""));
         assert_eq!(bench().with(|_, ctx| again.steam_shelf_title(ctx, &again.steam.home.saved.shelves[0].show)), None);
         again.load(r#"{"favorites":[7]}"#);
-        assert_eq!(again.steam.home.saved.shelves.len(), 2, "a file from before the Steam interface");
+        assert_eq!(again.steam.home.saved.shelves.len(), 3, "a file from before the Steam interface");
     }
 }

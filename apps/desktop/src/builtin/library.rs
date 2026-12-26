@@ -163,6 +163,66 @@ struct Collection {
     /// Set when it came from Steam (its id there), so it stays in step.
     #[serde(default)]
     steam_id: Option<String>,
+    /// Steam's dynamic collections: a filter finds the `games`, see `fill_dynamic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dynamic: Option<Dynamic>,
+}
+
+/// What fills a dynamic collection.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Dynamic {
+    /// Games the player put in, whatever the filter says.
+    added: BTreeSet<AppId>,
+    steam: client::collections::Dynamic,
+}
+
+impl Collection {
+    /// A collection as Steam has it. A dynamic one is to be filled.
+    fn of(steam_id: String, e: client::collections::Entry) -> Self {
+        let dynamic = e.dynamic.map(|steam| Dynamic { added: e.games.clone(), steam });
+        Self { name: e.name, games: e.games, steam_id: Some(steam_id), dynamic }
+    }
+
+    /// What Steam keeps of it.
+    fn entry(&self) -> client::collections::Entry {
+        let (games, dynamic) = match &self.dynamic {
+            Some(d) => (&d.added, Some(d.steam.clone())),
+            None => (&self.games, None),
+        };
+        client::collections::Entry { name: self.name.clone(), games: games.clone(), dynamic }
+    }
+
+    fn put(&mut self, id: AppId) {
+        self.games.insert(id);
+        if let Some(d) = &mut self.dynamic {
+            d.added.insert(id);
+            d.steam.removed.remove(&id);
+        }
+    }
+
+    fn take(&mut self, id: AppId) {
+        self.games.remove(&id);
+        if let Some(d) = &mut self.dynamic {
+            d.added.remove(&id);
+            d.steam.removed.insert(id);
+        }
+    }
+}
+
+/// The name of a collection while it is typed.
+#[derive(Default)]
+struct Naming {
+    /// The one that gets another name. `None`: a new one.
+    index: Option<usize>,
+    name: String,
+    /// What the new one starts with.
+    games: BTreeSet<AppId>,
+    /// The filter that fills the new one, if it is a dynamic collection.
+    filter: Option<serde_json::Value>,
+    /// The new one is a dynamic collection whose filter is chosen on its page.
+    dynamic: bool,
+    /// There is one with this name: whether it goes is asked.
+    taken: bool,
 }
 
 /// A launch held back because saves changed both here and in Steam Cloud.
@@ -197,6 +257,9 @@ struct Saved {
     hidden: BTreeSet<AppId>,
     custom: Vec<CustomGame>,
     collections: Vec<Collection>,
+    /// The dynamic ones, apart from the others: an Aurora that does not know
+    /// them would write them to Steam as simple ones, without their filter.
+    dynamic_collections: Vec<Collection>,
     /// Hides the collection groups, "+ Collection" and "Add to collection"
     /// (shown by default; Settings → Library).
     hide_collections: bool,
@@ -386,8 +449,8 @@ pub struct Library {
     collections_retry: Option<std::time::Instant>,
     through_steam: bool,
     adv: AdvFilters,
-    /// Naming a new collection (with a game to put in it), or renaming one.
-    naming: Option<(Option<usize>, String, Option<AppId>)>,
+    /// Naming a new collection, or renaming one.
+    naming: Option<Naming>,
     /// Launch waiting on a Steam Cloud conflict choice.
     cloud_hold: Option<CloudHold>,
     /// The other questions about saves, before a game starts.
@@ -510,6 +573,7 @@ impl Extension for Library {
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         // An uninstall can end while another page is open.
         self.finish_uninstalls(ctx);
+        self.steam.on_event(event);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
@@ -598,7 +662,7 @@ impl Extension for Library {
                 let args = self.launch_args_for(*app_id);
                 self.launch_or_notice(ctx, *app_id, g.install_dir, args);
             }
-            client::Event::SteamCollections(Ok(list)) => self.merge_steam_collections(list),
+            client::Event::SteamCollections(Ok(theirs)) => self.merge_steam_collections(theirs.clone()),
             client::Event::Hub(client::hub::Response::StatusPosted { result }) => self.steam_status_posted(ctx, result),
             client::Event::SteamCollectionsSaved { save, delete, result } => {
                 self.collections_saving = false;
@@ -606,8 +670,8 @@ impl Extension for Library {
                     Ok(()) => {
                         self.collections_retry = None;
                         if let Some((_, base)) = &mut self.collections_base {
-                            for (id, e) in save {
-                                base.insert(id.clone(), e.clone());
+                            for change in save {
+                                base.insert(change.id.clone(), change.now.clone());
                             }
                             for id in delete {
                                 base.remove(id);
@@ -817,7 +881,8 @@ impl Extension for Library {
             favorites: self.favorites.clone(),
             hidden: self.hidden.clone(),
             custom: self.custom.clone(),
-            collections: self.collections.clone(),
+            collections: self.collections.iter().filter(|c| c.dynamic.is_none()).cloned().collect(),
+            dynamic_collections: self.collections.iter().filter(|c| c.dynamic.is_some()).cloned().collect(),
             hide_collections: self.hide_collections,
             collapsed_groups: self.collapsed_groups.clone(),
             recent_order: self.recent_order,
@@ -833,6 +898,7 @@ impl Extension for Library {
 
     fn tick(&mut self, ctx: &mut Ctx) {
         self.finish_uninstalls(ctx);
+        self.fill_dynamic(ctx);
     }
 
     fn as_any(&mut self) -> Option<&mut dyn std::any::Any> {
@@ -853,6 +919,7 @@ impl Extension for Library {
         self.custom = saved.custom;
         self.give_custom_ids();
         self.collections = saved.collections;
+        self.collections.extend(saved.dynamic_collections);
         self.hide_collections = saved.hide_collections;
         self.collapsed_groups = saved.collapsed_groups;
         self.recent_order = saved.recent_order;
@@ -940,11 +1007,11 @@ impl Library {
     fn collections_local(&mut self) -> client::collections::Collections {
         use client::collections::{Entry, new_id};
         let mut m = client::collections::Collections::new();
-        m.insert("favorite".into(), Entry { name: String::new(), games: self.favorites.clone() });
-        m.insert("hidden".into(), Entry { name: String::new(), games: self.hidden.clone() });
+        m.insert("favorite".into(), Entry { games: self.favorites.clone(), ..Default::default() });
+        m.insert("hidden".into(), Entry { games: self.hidden.clone(), ..Default::default() });
         for c in &mut self.collections {
             let id = c.steam_id.get_or_insert_with(new_id).clone();
-            m.insert(id, Entry { name: c.name.clone(), games: c.games.clone() });
+            m.insert(id, c.entry());
         }
         m
     }
@@ -952,18 +1019,8 @@ impl Library {
     /// Bring the collections in step with Steam's at sign-in: a three-way
     /// merge with what both sides last agreed on, so changes made here
     /// (even offline) and in the official client both stay.
-    fn merge_steam_collections(&mut self, list: &[model::SteamCollection]) {
-        use client::collections::{Collections, Entry, merge};
+    fn merge_steam_collections(&mut self, remote: client::collections::Collections) {
         let Some(account) = self.account else { return };
-        // Dynamic collections are built from filters in Steam: not ours to change.
-        let remote: Collections = list
-            .iter()
-            .filter(|c| !c.dynamic)
-            .map(|c| {
-                let name = if matches!(c.id.as_str(), "favorite" | "hidden") { String::new() } else { c.name.clone() };
-                (c.id.clone(), Entry { name, games: c.games.iter().copied().collect() })
-            })
-            .collect();
         let local = self.collections_local();
         let base = match &self.collections_base {
             Some((who, base)) if *who == account => base.clone(),
@@ -972,7 +1029,7 @@ impl Library {
             // are joined with Steam's.
             _ => remote.iter().filter(|(id, _)| local.contains_key(*id) && !matches!(id.as_str(), "favorite" | "hidden")).map(|(k, v)| (k.clone(), v.clone())).collect(),
         };
-        let merged = merge(&base, &local, &remote);
+        let merged = client::collections::merge(&base, &local, &remote);
         self.favorites = merged.get("favorite").map(|e| e.games.clone()).unwrap_or_default();
         self.hidden = merged.get("hidden").map(|e| e.games.clone()).unwrap_or_default();
         // Keep the order on this PC; new ones from Steam go after, by name.
@@ -980,13 +1037,18 @@ impl Library {
         for c in std::mem::take(&mut self.collections) {
             let Some(id) = c.steam_id.clone() else { continue };
             if let Some(e) = merged.get(&id) {
-                kept.push(Collection { name: e.name.clone(), games: e.games.clone(), steam_id: Some(id) });
+                let mut new = Collection::of(id, e.clone());
+                // What the filter found last shows until it is filled again.
+                if new.dynamic.is_some() && c.dynamic.is_some() {
+                    new.games = c.games;
+                }
+                kept.push(new);
             }
         }
         let mut new: Vec<Collection> = merged
             .iter()
             .filter(|(id, _)| !matches!(id.as_str(), "favorite" | "hidden") && !kept.iter().any(|c| c.steam_id.as_deref() == Some(id.as_str())))
-            .map(|(id, e)| Collection { name: e.name.clone(), games: e.games.clone(), steam_id: Some(id.clone()) })
+            .map(|(id, e)| Collection::of(id.clone(), e.clone()))
             .collect();
         new.sort_by_key(|c| c.name.to_lowercase());
         kept.extend(new);
@@ -1002,6 +1064,7 @@ impl Library {
             }
         }
         self.collections_base = Some((account, remote));
+        self.steam.refill();
         self.collections_loaded = true;
         self.collections_retry = None;
     }
@@ -1026,11 +1089,11 @@ impl Library {
     }
 
     /// Name a new collection, or rename one.
-    fn naming_dialog(&mut self, ui: &mut Ui, t: &Theme) {
-        if ui::steam(t) && self.steam_naming_dialog(ui, t) {
+    fn naming_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
+        if ui::steam(t) && self.steam_naming_dialog(ui, t, ctx) {
             return;
         }
-        let Some((index, name, _)) = &mut self.naming else { return };
+        let Some(Naming { index, name, .. }) = &mut self.naming else { return };
         let mut done = None;
         ui::widgets::modal(ui.ctx(), egui::Id::unique("collection-name")).show(ui.ctx(), |ui| {
             ui.set_width(360.0);
@@ -1061,7 +1124,7 @@ impl Library {
 
     /// Give the collection the name that was typed, or make a new one with it.
     fn named(&mut self) {
-        let Some((index, name, game)) = self.naming.take() else { return };
+        let Some(Naming { index, name, games, filter, .. }) = self.naming.take() else { return };
         let name = name.trim().to_string();
         match index {
             Some(i) => {
@@ -1070,10 +1133,12 @@ impl Library {
                 }
             }
             None => {
-                let from_game = game.is_some();
-                let col = Collection { name, games: game.into_iter().collect(), steam_id: Some(client::collections::new_id()) };
+                let from_game = !games.is_empty();
+                let dynamic = filter.map(|filter| Dynamic { added: games.clone(), steam: client::collections::Dynamic { filter, ..Default::default() } });
+                let col = Collection { name, games, steam_id: Some(client::collections::new_id()), dynamic };
                 self.collapsed_groups.remove(&collection_key(&col));
                 self.collections.push(col);
+                self.steam.refill();
                 let new_idx = self.collections.len() - 1;
                 if matches!(self.filter, Filter::Collection(_)) {
                     self.filter = Filter::All;
@@ -1403,13 +1468,15 @@ impl Library {
             MenuAct::Properties => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             MenuAct::ToggleCollection(i) => {
                 if let Some(c) = self.collections.get_mut(i) {
-                    if !c.games.remove(&id) {
-                        c.games.insert(id);
+                    if c.games.contains(&id) {
+                        c.take(id);
+                    } else {
+                        c.put(id);
                         ctx.toast(t!("Added to {name}", name = c.name));
                     }
                 }
             }
-            MenuAct::NewCollection => self.naming = Some((None, String::new(), Some(id))),
+            MenuAct::NewCollection => self.naming = Some(Naming { games: [id].into(), ..Default::default() }),
             MenuAct::Art(kind) => self.steam_own_art(ctx, id, kind),
         }
     }
@@ -1908,7 +1975,8 @@ impl Library {
 
     fn add_game_to_collection(&mut self, index: usize, app_id: AppId, ctx: &mut Ctx) {
         let Some(c) = self.collections.get_mut(index) else { return };
-        if c.games.insert(app_id) {
+        if !c.games.contains(&app_id) {
+            c.put(app_id);
             ctx.toast(t!("Added to {name}", name = c.name));
         }
     }
@@ -1969,7 +2037,7 @@ impl Library {
         match act {
             Some(GroupMenuAct::Rename(i)) => {
                 if let Some(c) = self.collections.get(i) {
-                    self.naming = Some((Some(i), c.name.clone(), None));
+                    self.naming = Some(Naming { index: Some(i), name: c.name.clone(), ..Default::default() });
                 }
             }
             Some(GroupMenuAct::Delete(i)) => self.delete_collection(i),
@@ -2521,9 +2589,9 @@ impl Library {
             self.add_game_to_collection(col_idx, app_id, ctx);
         }
         if create_new {
-            self.naming = Some((None, String::new(), None));
+            self.naming = Some(Naming::default());
         } else if let Some((i, name)) = rename_col {
-            self.naming = Some((Some(i), name, None));
+            self.naming = Some(Naming { index: Some(i), name, ..Default::default() });
         } else if let Some(i) = delete_col {
             self.delete_collection(i);
         } else if let Some(i) = open_detail {
@@ -2687,13 +2755,13 @@ impl Library {
         }
         if let Some(app_id) = remove_game {
             if let Some(c) = self.collections.get_mut(i) {
-                c.games.remove(&app_id);
+                c.take(app_id);
             }
         }
         if back {
             self.collections_view = Some(CollectionsView::Overview);
         } else if rename {
-            self.naming = Some((Some(i), name, None));
+            self.naming = Some(Naming { index: Some(i), name, ..Default::default() });
         } else if delete_this {
             self.delete_collection(i);
         } else if let Some(id) = open_game {
@@ -3991,7 +4059,7 @@ impl Library {
             self.properties_window(ui, t, ctx);
         }
         self.run_pending(ctx);
-        self.naming_dialog(ui, t);
+        self.naming_dialog(ui, t, ctx);
         if let Some(mut dlg) = self.storage_dialog.take()
             && dlg.show(ui, t, ctx, "library")
         {
@@ -4088,7 +4156,7 @@ impl Library {
     /// collection, moving, backing up and restoring.
     fn over_any_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         self.reader(ui, t, ctx);
-        self.naming_dialog(ui, t);
+        self.naming_dialog(ui, t, ctx);
         if let Some(mut dlg) = self.storage_dialog.take()
             && dlg.show(ui, t, ctx, "library")
         {
@@ -4450,6 +4518,8 @@ pub(crate) struct InstallDialog {
     choose_platform: bool,
     /// It goes before the other downloads.
     now: bool,
+    /// More games that are installed in the same way.
+    also: Vec<AppId>,
 }
 
 impl InstallDialog {
@@ -4463,7 +4533,7 @@ impl InstallDialog {
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
         let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
-        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false }
+        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
     }
 
     /// Download size of the chosen build (base game, no DLC).
@@ -6145,7 +6215,7 @@ mod themed_library_tests {
         let ctx = egui::Context::default();
         let mut library = Library::default();
         library.selected = Some(42);
-        library.collections.push(Collection { name: "My collection".into(), games: BTreeSet::new(), steam_id: None });
+        library.collections.push(Collection { name: "My collection".into(), games: BTreeSet::new(), steam_id: None, ..Default::default() });
 
         // Clicking the Collections button opens the Your Collections view and clears game selection.
         library.toggle_collections_overview();
@@ -6194,7 +6264,7 @@ mod themed_library_tests {
 
     #[test]
     fn every_place_of_the_library_opens_again() {
-        let collection = |name: &str, id: Option<&str>| Collection { name: name.into(), games: BTreeSet::new(), steam_id: id.map(String::from) };
+        let collection = |name: &str, id: Option<&str>| Collection { name: name.into(), games: BTreeSet::new(), steam_id: id.map(String::from), ..Default::default() };
         let mut library = Library {
             custom: vec![CustomGame { id: CUSTOM_ID_BIT | 7, ..Default::default() }],
             collections: vec![collection("620", None), collection("Co-op", Some("uc-1"))],
@@ -6404,7 +6474,7 @@ mod themed_library_tests {
     fn recent_activity_mode_supersedes_collection_and_favorites_grouping() {
         let mut lib = Library::default();
         lib.favorites.insert(10);
-        lib.collections = vec![Collection { name: "Valve".into(), games: [10, 11].into_iter().collect(), steam_id: Some("uc-valve".into()) }];
+        lib.collections = vec![Collection { name: "Valve".into(), games: [10, 11].into_iter().collect(), steam_id: Some("uc-valve".into()), ..Default::default() }];
         let history = BTreeMap::from([(10, 1_733_011_200), (11, 1_704_067_200), (12, 1_685_577_600)]);
         let items = vec![
             Entry { app_id: 10, name: "Portal 2", installed: None, owned: None },
@@ -6472,9 +6542,9 @@ mod themed_library_tests {
         let mut lib = Library::default();
         lib.favorites.insert(10);
         lib.collections = vec![
-            Collection { name: "Valve".into(), games: [10, 20].into_iter().collect(), steam_id: Some("uc-valve".into()) },
-            Collection { name: "Capcom".into(), games: [30].into_iter().collect(), steam_id: Some("uc-capcom".into()) },
-            Collection { name: "Empty".into(), games: BTreeSet::new(), steam_id: Some("uc-empty".into()) },
+            Collection { name: "Valve".into(), games: [10, 20].into_iter().collect(), steam_id: Some("uc-valve".into()), ..Default::default() },
+            Collection { name: "Capcom".into(), games: [30].into_iter().collect(), steam_id: Some("uc-capcom".into()), ..Default::default() },
+            Collection { name: "Empty".into(), games: BTreeSet::new(), steam_id: Some("uc-empty".into()), ..Default::default() },
         ];
         let items = vec![
             Entry { app_id: 10, name: "Portal 2", installed: None, owned: None },
@@ -6586,8 +6656,8 @@ mod themed_library_tests {
         let theme = Theme::default();
         let mut lib = Library::default();
         lib.collections = vec![
-            Collection { name: "Capcom".into(), games: [1].into_iter().collect(), steam_id: Some("uc-1".into()) },
-            Collection { name: "Valve".into(), games: [2].into_iter().collect(), steam_id: Some("uc-2".into()) },
+            Collection { name: "Capcom".into(), games: [1].into_iter().collect(), steam_id: Some("uc-1".into()), ..Default::default() },
+            Collection { name: "Valve".into(), games: [2].into_iter().collect(), steam_id: Some("uc-2".into()), ..Default::default() },
         ];
         let key = collection_key(&lib.collections[0]);
         let header_center = std::cell::Cell::new(egui::Pos2::ZERO);
