@@ -180,9 +180,9 @@ fn missing_redistributables<'a>(games: impl Iterator<Item = &'a OwnedApp>, all: 
     depots
 }
 
-/// The installed redistributables. Steam keeps them in its own folder.
+/// The installed redistributables. Older clients put them in any library.
 pub(crate) fn redistributables(root: &Path) -> Option<InstalledGame> {
-    local::installed_tools(&[root.to_path_buf()]).into_iter().find(|g| g.app_id == REDISTRIBUTABLES)
+    local::installed_tools(&local::library_folders(root).unwrap_or_default()).into_iter().find(|g| g.app_id == REDISTRIBUTABLES)
 }
 
 /// The command to install or update a tool. [`complete`] fills in the rest.
@@ -524,6 +524,22 @@ mod tests {
         // Also while it installs the tool for the first time.
         std::fs::remove_file(steam.0.join("steamapps/appmanifest_4628710.acf")).unwrap();
         assert!(!may(false, false));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn redistributables_of_another_library_are_installed_too() {
+        let steam = Steam::new("elsewhere");
+        steam.install_proton(PROTON_11, "Proton 11.0", RUNTIME_4);
+        steam.install(RUNTIME_4, "Steam Linux Runtime 4.0", "SteamLinuxRuntime_4", 200, "");
+        let other = steam.0.join("Games");
+        steam.file("steamapps/libraryfolders.vdf", &format!(r#""libraryfolders" {{ "1" {{ "path" "{}" }} }}"#, other.display()));
+        steam.install(REDISTRIBUTABLES, "Steamworks Common Redistributables", "Steamworks Shared", 200, r#""InstalledDepots" { "228988" { "manifest" "7" } "228990" { "manifest" "7" } }"#);
+        std::fs::create_dir_all(other.join("steamapps/common/Steamworks Shared")).unwrap();
+        std::fs::rename(steam.0.join("steamapps/appmanifest_228980.acf"), other.join("steamapps/appmanifest_228980.acf")).unwrap();
+        let (game, dir) = steam.game(4_000_100_012, "windows");
+        assert_eq!(missing(&game, &dir, &steam.0, &apps(), &tools()), None);
+        assert_eq!(redistributables(&steam.0).unwrap().library, other);
     }
 
     #[test]

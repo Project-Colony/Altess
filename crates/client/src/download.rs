@@ -53,9 +53,9 @@ pub fn has_build(app: &OwnedApp, os: &str) -> bool {
 /// (plus any the user turned on), so owned-but-uninstalled DLC never turns
 /// an update into a multi-gigabyte download.
 pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest, installed: &HashSet<u32>) -> Vec<&'a model::DepotInfo> {
-    if app.app_id == local::REDISTRIBUTABLES {
+    if app.app_id == local::REDISTRIBUTABLES && !(req.depots.is_empty() && installed.is_empty()) {
         // Each depot is another one of them: those asked for, and the ones
-        // that are there.
+        // that are there. The library's Install names none and gets them all.
         return app.depots.iter().filter(|d| (req.depots.contains(&d.id) || installed.contains(&d.id)) && !d.manifests.is_empty()).collect();
     }
     let platform = platform_for(app, req, installed);
@@ -636,13 +636,14 @@ mod tests {
         let depot = |id| model::DepotInfo { id, os: "windows".into(), manifests: vec![("public".into(), 1, 1)], ..Default::default() };
         let app = OwnedApp { app_id: local::REDISTRIBUTABLES, depots: vec![depot(228988), depot(228989), depot(228990)], ..Default::default() };
         let pick = |asked: &[u32], installed: &[u32]| {
-            let req = crate::tools::request(app.app_id, Path::new("."), asked.to_vec());
+            let mut req = crate::tools::request(app.app_id, Path::new("."), asked.to_vec());
+            crate::tools::complete(&mut req);
             pick_depots(&app, &HashSet::new(), &req, &installed.iter().copied().collect()).iter().map(|d| d.id).collect::<Vec<_>>()
         };
         assert_eq!(pick(&[228990], &[]), [228990]);
         assert_eq!(pick(&[228990], &[228988]), [228988, 228990], "the ones that are there stay");
         assert_eq!(pick(&[], &[228988]), [228988], "an update");
-        assert!(pick(&[], &[]).is_empty());
+        assert_eq!(pick(&[], &[]), [228988, 228989, 228990], "installed from the library");
     }
 
     /// The official client reads these: no language, the build, the depots
