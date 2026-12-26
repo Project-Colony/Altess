@@ -61,6 +61,9 @@ struct GameSettings {
     /// The name that the lists sort the game by, "" = its own.
     #[serde(skip_serializing_if = "String::is_empty")]
     sort_name: String,
+    /// Where the player has put the logo on the picture of its page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logo: Option<model::LogoPlace>,
 }
 
 impl Default for GameSettings {
@@ -81,6 +84,7 @@ impl Default for GameSettings {
             cloud_off: false,
             launch_route: client::LaunchRoute::Auto,
             sort_name: String::new(),
+            logo: None,
         }
     }
 }
