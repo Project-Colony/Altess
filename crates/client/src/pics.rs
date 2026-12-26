@@ -56,6 +56,21 @@ fn cache_path(steam_id: model::SteamId) -> std::path::PathBuf {
     crate::offline::dir(steam_id).join("pics.json")
 }
 
+/// A saved library with one package, number 1, that holds these games.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn save_library(steam_id: model::SteamId, apps: Vec<OwnedApp>) {
+    let cache = Cache {
+        parse_version: PARSE_VERSION,
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        full_at: unix_now(),
+        change_number: 1,
+        packages: BTreeMap::from([(1, apps.iter().map(|a| a.app_id).collect())]),
+        apps,
+        others: BTreeSet::new(),
+    };
+    crate::offline::write(&cache_path(steam_id), &cache);
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

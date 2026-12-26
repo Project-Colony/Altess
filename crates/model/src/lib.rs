@@ -243,6 +243,32 @@ pub struct CloudReport {
     /// Every file in the cloud, for the file list in Properties.
     #[serde(default)]
     pub files: Vec<CloudFile>,
+    /// Computers that aren't done with their saves of this game. Steam only
+    /// tells when the game is about to start here.
+    #[serde(default)]
+    pub elsewhere: Vec<CloudElsewhere>,
+}
+
+/// A computer whose last save of a game isn't in Steam Cloud yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudElsewhere {
+    pub machine: String,
+    pub state: CloudSession,
+    /// Unix seconds.
+    pub time: u64,
+    /// Steam's number for the kind of device: 1 a PC, 544 a Steam Deck.
+    pub device: i32,
+}
+
+/// How far another computer is with its saves of a game.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloudSession {
+    #[default]
+    Unknown,
+    Running,
+    Uploading,
+    NotUploaded,
+    Suspended,
 }
 
 /// One file in a game's Steam Cloud.

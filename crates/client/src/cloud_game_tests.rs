@@ -1,0 +1,565 @@
+//! Whole runs of an invented game: a signed-in session, a made-up Steam that
+//! keeps its cloud, and a shell script that saves into a folder of its own.
+
+use super::*;
+use crate::{Command, Event, LaunchArgs, cloud, store};
+use model::{CloudConfig, LaunchOption, OwnedApp, SaveRule, SteamId};
+use net::{Packet, emsg};
+use prost::Message;
+use sha1::{Digest, Sha1};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const SAVE: &str = "%GameInstall%saves/slot1.sav";
+const STORAGE: &str = "files.invalid";
+/// The id of the other computer.
+const OTHER: u64 = 7;
+
+/// What the made-up storage serves, by path.
+static STORED: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Mutex::default);
+
+/// The body of a file in the made-up storage.
+pub(crate) fn stored(url: &reqwest::Url) -> Option<Vec<u8>> {
+    (url.host_str() == Some(STORAGE)).then(|| STORED.lock().unwrap().get(url.path()).cloned())?
+}
+
+fn sha(data: &[u8]) -> Vec<u8> {
+    Sha1::digest(data).to_vec()
+}
+
+fn path_of(sha: &[u8]) -> String {
+    sha.iter().fold("/".into(), |path, b| format!("{path}{b:02x}"))
+}
+
+/// Steam's side: the cloud of one game, and what its calls were.
+#[derive(Default)]
+struct Steam {
+    app: AppId,
+    /// Name to checksum.
+    files: BTreeMap<String, Vec<u8>>,
+    change: u64,
+    /// The other computer isn't done.
+    pending: Option<CCloudPendingRemoteOperation>,
+    calls: Vec<String>,
+    /// Methods that Steam answers with "busy".
+    broken: Vec<&'static str>,
+    /// What the other computer sends right after the list of files was read.
+    meanwhile: Option<&'static [u8]>,
+}
+
+impl Steam {
+    /// The other computer sends a save.
+    fn put(&mut self, data: &[u8]) {
+        STORED.lock().unwrap().insert(path_of(&sha(data)), data.to_vec());
+        self.files.insert(SAVE.into(), sha(data));
+        self.change += 1;
+    }
+
+    fn answer(&mut self, method: &str, body: &[u8]) -> (i32, Vec<u8>) {
+        let name = method.trim_start_matches("Cloud.").trim_end_matches("#1");
+        let mut note = |what: String| self.calls.push(what);
+        if self.broken.contains(&name) {
+            note(format!("{name} failed"));
+            return (net::eresult::SERVICE_UNAVAILABLE, Vec::new());
+        }
+        let ok = |m: Vec<u8>| (net::eresult::OK, m);
+        match name {
+            "GetAppFileChangelist" => {
+                note(name.into());
+                let files = self.files.iter().map(|(name, sha)| CCloudAppFileInfo { file_name: Some(name.clone()), sha_file: Some(sha.clone()), raw_file_size: Some(3), ..Default::default() }).collect();
+                let list = CCloudGetAppFileChangelistResponse { current_change_number: Some(self.change), files, ..Default::default() };
+                if let Some(data) = self.meanwhile.take() {
+                    self.put(data);
+                }
+                ok(list.encode_to_vec())
+            }
+            "SignalAppLaunchIntent" => {
+                let m = CCloudAppLaunchIntentRequest::decode(body).unwrap();
+                assert_eq!((m.appid(), m.client_id(), m.device_type()), (self.app, client_id(), 1));
+                assert!(!m.machine_name().is_empty());
+                note(format!("{name}{}", if m.ignore_pending_operations() { " anyway" } else { "" }));
+                let refused = self.pending.is_some() && !m.ignore_pending_operations();
+                let answer = CCloudAppLaunchIntentResponse { pending_remote_operations: self.pending.clone().into_iter().collect() };
+                (if refused { net::eresult::TOO_MANY_PENDING } else { net::eresult::OK }, answer.encode_to_vec())
+            }
+            "ClientFileDownload" => {
+                let m = CCloudClientFileDownloadRequest::decode(body).unwrap();
+                note(name.into());
+                let sha = &self.files[m.filename()];
+                let answer = CCloudClientFileDownloadResponse {
+                    sha_file: Some(sha.clone()),
+                    url_host: Some(STORAGE.into()),
+                    url_path: Some(path_of(sha)),
+                    use_https: Some(true),
+                    ..Default::default()
+                };
+                ok(answer.encode_to_vec())
+            }
+            "BeginAppUploadBatch" => {
+                let m = CCloudBeginAppUploadBatchRequest::decode(body).unwrap();
+                assert_eq!(m.client_id(), client_id(), "the computer that told of the start");
+                assert!(m.files_to_delete.is_empty());
+                note(name.into());
+                ok(CCloudBeginAppUploadBatchResponse { batch_id: Some(1), ..Default::default() }.encode_to_vec())
+            }
+            // The file itself has nowhere to go: Steam asks for no part of it.
+            "ClientBeginFileUpload" => ok(CCloudClientBeginFileUploadResponse::default().encode_to_vec()),
+            "ClientCommitFileUpload" => {
+                let m = CCloudClientCommitFileUploadRequest::decode(body).unwrap();
+                note(name.into());
+                self.files.insert(m.filename().into(), m.file_sha().to_vec());
+                self.change += 1;
+                ok(CCloudClientCommitFileUploadResponse { file_committed: Some(true) }.encode_to_vec())
+            }
+            "CompleteAppUploadBatchBlocking" => {
+                note(name.into());
+                ok(Vec::new())
+            }
+            "SignalAppExitSyncDone" => {
+                let m = CCloudAppExitSyncDoneNotification::decode(body).unwrap();
+                assert_eq!((m.appid(), m.client_id()), (self.app, client_id()));
+                note(format!("{name} required={} completed={}", m.uploads_required(), m.uploads_completed()));
+                ok(Vec::new())
+            }
+            "ClientDeleteFile" => panic!("no save is ever deleted here"),
+            _ => (net::eresult::FAIL, Vec::new()),
+        }
+    }
+}
+
+/// A connection to `steam`. It also names one owned package, so that the
+/// session loads its library.
+fn connect(steam: &Arc<Mutex<Steam>>) -> (Connection, net::connection::Events) {
+    let (conn, mut sent) = Connection::loopback();
+    conn.set_session(1, 1);
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let licenses = CMsgClientLicenseList { eresult: Some(1), licenses: vec![c_msg_client_license_list::License { package_id: Some(1), ..Default::default() }] };
+    let licenses = Packet::encode(emsg::CLIENT_LICENSE_LIST, &CMsgProtoBufHeader::default(), &licenses);
+    events_tx.send(Packet::decode(&licenses).unwrap().unwrap()).unwrap();
+    let (server, steam) = (conn.clone(), steam.clone());
+    tokio::spawn(async move {
+        let _open = events_tx;
+        while let Some(bytes) = sent.recv().await {
+            let p = Packet::decode(&bytes).unwrap().unwrap();
+            let (code, body) = match p.header.target_job_name() {
+                "" if p.emsg == emsg::CLIENT_PICS_CHANGES_SINCE_REQUEST => (1, CMsgClientPicsChangesSinceResponse { current_change_number: Some(2), ..Default::default() }.encode_to_vec()),
+                "" => continue,
+                method => steam.lock().unwrap().answer(method, &p.body),
+            };
+            if p.header.jobid_source.is_some() {
+                let header = CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+                server.receive(Packet { header, body, ..p });
+            }
+        }
+    });
+    (conn, events)
+}
+
+/// One computer with the game, and its account.
+struct Pc {
+    me: SteamId,
+    app: AppId,
+    game: PathBuf,
+    steam: Arc<Mutex<Steam>>,
+    commands: mpsc::UnboundedSender<Command>,
+    events: mpsc::UnboundedReceiver<Event>,
+    session: tokio::task::JoinHandle<()>,
+}
+
+/// What a start of the game led to.
+#[derive(Debug)]
+enum Start {
+    Runs,
+    Asked(Box<CloudReport>, LaunchArgs),
+}
+
+impl Pc {
+    /// `number` tells the accounts and games of the tests apart.
+    async fn new(number: u32, online: bool) -> Pc {
+        let me = 76561197960265728 + 900_000 + u64::from(number);
+        let id = 4_000_000_000 + number;
+        let game = store::config_dir().join(format!("games/{number}"));
+        std::fs::create_dir_all(game.join("saves")).unwrap();
+        // It runs until the file "end" is there, and leaves with what is in it.
+        let script = "#!/bin/sh\ncat saves/slot1.sav > look 2>/dev/null\nmv look found\nwhile [ ! -e end ]; do sleep 0.02; done\nhow=$(cat end)\nrm end\n[ \"$how\" = crash ] && kill -9 $$\nexit 0\n";
+        std::fs::write(game.join("game.sh"), script).unwrap();
+        std::fs::set_permissions(game.join("game.sh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let app = OwnedApp {
+            app_id: id,
+            name: "Invented".into(),
+            kind: "game".into(),
+            launch: vec![LaunchOption { executable: "game.sh".into(), os_list: "linux".into(), ..Default::default() }],
+            cloud: Some(CloudConfig { save_files: vec![SaveRule { root: "GameInstall".into(), path: "saves".into(), pattern: "*.sav".into(), recursive: false }], ..Default::default() }),
+            ..Default::default()
+        };
+        crate::pics::save_library(me, vec![app.clone()]);
+        offline::save_account(&offline::AccountCache { steam_id: me, apps: vec![app], ..Default::default() });
+        let steam = Arc::new(Mutex::new(Steam { app: id, change: 1, ..Default::default() }));
+        let (commands, events, session) = Self::sign_in(me, &steam, online);
+        Pc { me, app: id, game, steam, commands, events, session }
+    }
+
+    fn sign_in(me: SteamId, steam: &Arc<Mutex<Steam>>, online: bool) -> (mpsc::UnboundedSender<Command>, mpsc::UnboundedReceiver<Event>, tokio::task::JoinHandle<()>) {
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let (out, events) = mpsc::unbounded_channel();
+        let link = online.then(|| connect(steam));
+        let session = tokio::spawn(async move {
+            let sink: crate::Sink = Arc::new(move |e| _ = out.send(e));
+            let _ = crate::session::signed_in(link, inbox, sink, me).await;
+        });
+        commands.send(Command::CloudSettings { steam_root: Some(store::config_dir().join("steam")), disabled: vec![] }).unwrap();
+        (commands, events, session)
+    }
+
+    /// Aurora ends, however the game is doing, and starts again.
+    async fn restart(&mut self) {
+        self.session.abort();
+        let _ = (&mut self.session).await;
+        (self.commands, self.events, self.session) = Self::sign_in(self.me, &self.steam, true);
+    }
+
+    async fn until<T>(&mut self, what: &str, mut found: impl FnMut(Event) -> Option<T>) -> T {
+        let wait = async {
+            loop {
+                let event = self.events.recv().await.expect("the session goes on");
+                if let Some(found) = found(event) {
+                    return found;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait).await.unwrap_or_else(|_| panic!("no {what}"))
+    }
+
+    async fn play(&mut self, command: Command) -> Start {
+        self.commands.send(command).unwrap();
+        self.until("start", |e| match e {
+            Event::GameStarted { .. } => Some(Start::Runs),
+            Event::CloudReport { report, held_launch: Some(args) } => Some(Start::Asked(Box::new(report), args)),
+            Event::Error(e) => panic!("{e}"),
+            _ => None,
+        })
+        .await
+    }
+
+    fn launch(&self, args: LaunchArgs) -> Command {
+        Command::Launch { app_id: self.app, install_dir: self.game.clone(), args }
+    }
+
+    fn save(&self, data: &str) {
+        std::fs::write(self.game.join("saves/slot1.sav"), data).unwrap();
+    }
+
+    fn saved(&self) -> String {
+        std::fs::read_to_string(self.game.join("saves/slot1.sav")).unwrap_or_default()
+    }
+
+    /// The game saves, and ends as it is told to.
+    fn end(&self, data: &str, how: &str) {
+        self.save(data);
+        std::fs::write(self.game.join("end.new"), how).unwrap();
+        std::fs::rename(self.game.join("end.new"), self.game.join("end")).unwrap();
+    }
+
+    async fn report(&mut self) -> CloudReport {
+        self.until("report", |e| if let Event::CloudReport { report, .. } = e { Some(report) } else { None }).await
+    }
+
+    /// The game has closed, and its saves are for the next connection.
+    async fn waits(&mut self) {
+        let app = self.app;
+        self.until("list of waiting games", |e| matches!(e, Event::CloudPending(l) if l == [app]).then_some(())).await;
+    }
+
+    /// What the game found when it started.
+    async fn found(&self) -> String {
+        loop {
+            match std::fs::read_to_string(self.game.join("found")) {
+                Ok(found) => return found,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    }
+
+    /// The calls since the last time.
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.steam.lock().unwrap().calls)
+    }
+
+    fn cloud_has(&self, data: &str) -> bool {
+        self.steam.lock().unwrap().files.get(SAVE) == Some(&sha(data.as_bytes()))
+    }
+
+    fn other(&self, operation: ECloudPendingRemoteOperation) {
+        let operation = CCloudPendingRemoteOperation {
+            operation: Some(operation.into()),
+            machine_name: Some("attic".into()),
+            client_id: Some(OTHER),
+            time_last_updated: Some(1_700_000_000),
+            device_type: Some(544),
+            ..Default::default()
+        };
+        self.steam.lock().unwrap().pending = Some(operation);
+    }
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        self.session.abort();
+        // A script that still runs after a failed test.
+        let _ = std::fs::write(self.game.join("end"), "");
+    }
+}
+
+const BEFORE: [&str; 2] = ["GetAppFileChangelist", "SignalAppLaunchIntent"];
+/// The list is read twice: before the files here are, and just before they go up.
+const UPLOADED: [&str; 6] = [
+    "GetAppFileChangelist",
+    "GetAppFileChangelist",
+    "BeginAppUploadBatch",
+    "ClientCommitFileUpload",
+    "CompleteAppUploadBatchBlocking",
+    "SignalAppExitSyncDone required=true completed=true",
+];
+
+#[tokio::test]
+async fn a_save_comes_down_before_the_game_and_goes_up_after_it() {
+    let mut pc = Pc::new(1, true).await;
+    pc.steam.lock().unwrap().put(b"one");
+    assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "ClientFileDownload"]);
+    assert_eq!(pc.found().await, "one");
+    assert_eq!(offline::cloud_open(pc.me).len(), 1);
+    pc.end("two", "");
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert_eq!(pc.calls(), UPLOADED);
+    assert!(pc.cloud_has("two"));
+    assert!(offline::cloud_open(pc.me).is_empty() && offline::cloud_pending(pc.me).is_empty());
+
+    // A run that saves nothing new has nothing to send.
+    pc.play(pc.launch(Default::default())).await;
+    assert_eq!(pc.calls(), BEFORE);
+    pc.end("two", "");
+    pc.report().await;
+    assert_eq!(pc.calls(), [BEFORE[0], "SignalAppExitSyncDone required=false completed=true"]);
+}
+
+#[tokio::test]
+async fn a_game_that_crashes_is_settled_like_one_that_ends() {
+    let mut pc = Pc::new(2, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.calls();
+    pc.end("one", "crash");
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert_eq!(pc.calls(), UPLOADED);
+    assert!(pc.cloud_has("one"));
+}
+
+#[tokio::test]
+async fn a_game_that_outlives_aurora_is_settled_at_the_next_start() {
+    let mut pc = Pc::new(3, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    assert_eq!(pc.calls(), BEFORE);
+    pc.restart().await;
+    // Aurora is back and has its library, but the game still runs.
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    pc.save("half");
+    tokio::time::sleep(Duration::from_millis(5500)).await;
+    assert_eq!(pc.calls(), Vec::<String>::new(), "a save that is being written stays here");
+    pc.end("one", "");
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert_eq!(pc.calls(), UPLOADED);
+    assert!(pc.cloud_has("one") && offline::cloud_open(pc.me).is_empty());
+}
+
+#[tokio::test]
+async fn without_a_connection_the_game_starts_and_steam_hears_of_it_later() {
+    let mut pc = Pc::new(4, false).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.end("one", "");
+    pc.waits().await;
+    assert_eq!(pc.calls(), Vec::<String>::new());
+    assert!(offline::cloud_open(pc.me).is_empty(), "it waits in the other list now");
+    pc.restart().await;
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert_eq!(pc.calls(), UPLOADED);
+    assert!(pc.cloud_has("one") && offline::cloud_pending(pc.me).is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_that_is_gone_at_the_end_leaves_the_save_for_the_next_one() {
+    let mut pc = Pc::new(5, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    assert_eq!(pc.calls(), BEFORE);
+    pc.commands.send(Command::GoOffline).unwrap();
+    pc.until("the loss of the connection", |e| matches!(e, Event::Link(crate::Link::Offline)).then_some(())).await;
+    pc.end("one", "");
+    pc.waits().await;
+    assert_eq!(pc.calls(), Vec::<String>::new());
+
+    // Meanwhile the other computer has sent a save: both are kept.
+    pc.steam.lock().unwrap().put(b"theirs");
+    pc.restart().await;
+    let report = pc.report().await;
+    assert_eq!((report.conflicts.len(), report.uploaded, report.downloaded), (1, 0, 0));
+    assert_eq!(pc.calls(), [BEFORE[0], "SignalAppExitSyncDone required=true completed=false"]);
+    assert!(pc.cloud_has("theirs"));
+    assert_eq!(pc.saved(), "one");
+    assert_eq!(offline::cloud_pending(pc.me).len(), 1, "it still waits");
+}
+
+#[tokio::test]
+async fn steam_that_does_not_answer_at_the_end_is_not_told_that_all_is_done() {
+    let mut pc = Pc::new(6, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.calls();
+    pc.steam.lock().unwrap().broken = vec!["GetAppFileChangelist"];
+    pc.end("one", "");
+    assert!(!pc.report().await.errors.is_empty());
+    assert_eq!(pc.calls(), ["GetAppFileChangelist failed"]);
+    assert_eq!(offline::cloud_pending(pc.me).len(), 1);
+
+    // It answers, but takes no files.
+    pc.steam.lock().unwrap().broken = vec!["BeginAppUploadBatch"];
+    pc.play(pc.launch(Default::default())).await;
+    pc.calls();
+    pc.end("two", "");
+    pc.report().await;
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[0], "BeginAppUploadBatch failed", "SignalAppExitSyncDone required=true completed=false"]);
+    assert_eq!(offline::cloud_pending(pc.me).len(), 1);
+}
+
+#[tokio::test]
+async fn the_player_is_asked_when_another_computer_is_not_done() {
+    let mut pc = Pc::new(7, true).await;
+    pc.steam.lock().unwrap().put(b"old");
+    pc.other(ECloudPendingRemoteOperation::KECloudPendingRemoteOperationUploadPending);
+    let Start::Asked(report, args) = pc.play(pc.launch(LaunchArgs::user("-novid"))).await else { panic!("it started") };
+    let attic = CloudElsewhere { machine: "attic".into(), state: CloudSession::NotUploaded, time: 1_700_000_000, device: 544 };
+    assert_eq!(report.elsewhere, [attic]);
+    assert_eq!(pc.calls(), BEFORE, "nothing is fetched");
+    assert_eq!(pc.saved(), "");
+    // "Cancel" sends nothing: Steam never took the start.
+    assert!(offline::cloud_open(pc.me).is_empty());
+
+    // "Play anyway" goes through all of it again.
+    assert!(matches!(pc.play(pc.launch(LaunchArgs { cloud_anyway: true, ..args })).await, Start::Runs));
+    assert_eq!(pc.calls(), [BEFORE[0], "SignalAppLaunchIntent anyway", "ClientFileDownload"]);
+    assert_eq!(pc.saved(), "old");
+
+    // The save of the other computer arrives while the game runs.
+    pc.steam.lock().unwrap().put(b"theirs");
+    pc.end("mine", "");
+    let report = pc.report().await;
+    assert_eq!((report.conflicts.len(), report.uploaded), (1, 0));
+    assert!(pc.cloud_has("theirs"), "it is not written over");
+    assert_eq!(pc.saved(), "mine");
+}
+
+#[tokio::test]
+async fn what_this_computer_left_behind_is_no_reason_to_ask() {
+    let mut pc = Pc::new(8, true).await;
+    pc.other(ECloudPendingRemoteOperation::KECloudPendingRemoteOperationAppSessionActive);
+    pc.steam.lock().unwrap().pending.as_mut().unwrap().client_id = Some(client_id());
+    assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "SignalAppLaunchIntent anyway"]);
+}
+
+#[tokio::test]
+async fn a_start_that_steam_does_not_note_goes_on() {
+    let mut pc = Pc::new(9, true).await;
+    pc.steam.lock().unwrap().broken = vec!["SignalAppLaunchIntent"];
+    assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
+}
+
+#[tokio::test]
+async fn the_player_is_asked_when_the_saves_cannot_be_looked_at() {
+    let mut pc = Pc::new(10, true).await;
+    pc.steam.lock().unwrap().broken = vec!["GetAppFileChangelist"];
+    let Start::Asked(report, args) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    assert!(!report.errors.is_empty() && report.elsewhere.is_empty());
+    assert_eq!(pc.calls(), ["GetAppFileChangelist failed"], "Steam isn't told of a start");
+
+    // A save that doesn't arrive.
+    pc.steam.lock().unwrap().put(b"one");
+    pc.steam.lock().unwrap().broken = vec!["ClientFileDownload"];
+    assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Asked(..)));
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "ClientFileDownload failed", "SignalAppExitSyncDone required=true completed=false"]);
+
+    // "Play anyway" leaves the saves alone until the game has closed.
+    let play = Command::LaunchWithoutCloud { app_id: pc.app, install_dir: pc.game.clone(), args };
+    assert!(matches!(pc.play(play).await, Start::Runs));
+    pc.end("mine", "");
+    assert_eq!(pc.report().await.conflicts.len(), 1);
+    assert_eq!(pc.calls(), ["SignalAppLaunchIntent anyway", BEFORE[0], "SignalAppExitSyncDone required=true completed=false"]);
+    assert!(pc.cloud_has("one"));
+}
+
+#[tokio::test]
+async fn a_conflict_closes_the_session_and_its_answer_opens_it_again() {
+    let mut pc = Pc::new(11, true).await;
+    pc.save("mine");
+    pc.steam.lock().unwrap().put(b"theirs");
+    let done = "SignalAppExitSyncDone required=true completed=false";
+    let Start::Asked(report, args) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    assert_eq!(report.conflicts.len(), 1);
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], done]);
+
+    // While the question is open, the other computer sends yet another save.
+    pc.steam.lock().unwrap().put(b"newer");
+    // The page of the game looks at the cloud, which doesn't change the question.
+    pc.commands.send(Command::CloudSync { app_id: pc.app, install_dir: pc.game.clone(), mode: cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None }).unwrap();
+    assert_eq!(pc.report().await.conflicts.len(), 1);
+    let keep = |pc: &Pc, args| Command::CloudSync { app_id: pc.app, install_dir: pc.game.clone(), mode: cloud::Mode::Sync, keep_local: vec![SAVE.into()], keep_cloud: vec![], then_launch: Some(args) };
+    let Start::Asked(_, args) = pc.play(keep(&pc, args)).await else { panic!("a save went that nobody was asked about") };
+    assert!(pc.cloud_has("newer"));
+    pc.calls();
+    assert!(matches!(pc.play(keep(&pc, args)).await, Start::Runs));
+    assert_eq!(pc.calls(), [&BEFORE[..], &UPLOADED[1..5]].concat(), "the session stays open while the game runs");
+    assert!(pc.cloud_has("mine"));
+}
+
+#[tokio::test]
+async fn a_save_that_arrives_during_the_sync_is_not_written_over() {
+    let mut pc = Pc::new(12, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.calls();
+    pc.steam.lock().unwrap().meanwhile = Some(b"theirs");
+    pc.end("mine", "");
+    let report = pc.report().await;
+    assert_eq!((report.uploaded, report.errors.len()), (0, 1));
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[0], "SignalAppExitSyncDone required=true completed=false"]);
+    assert!(pc.cloud_has("theirs"));
+}
+
+#[tokio::test]
+async fn a_game_that_does_not_start_is_settled() {
+    let mut pc = Pc::new(13, true).await;
+    std::fs::remove_file(pc.game.join("game.sh")).unwrap();
+    pc.commands.send(pc.launch(Default::default())).unwrap();
+    pc.until("error", |e| matches!(e, Event::Error(_)).then_some(())).await;
+    pc.report().await;
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], BEFORE[0], "SignalAppExitSyncDone required=false completed=true"]);
+    assert!(offline::cloud_open(pc.me).is_empty());
+}
+
+#[tokio::test]
+async fn the_official_client_takes_over_without_a_session_of_ours() {
+    let steam = Arc::new(Mutex::new(Steam { app: 5, ..Default::default() }));
+    let (conn, _events) = connect(&steam);
+    hand_over(&conn, 5);
+    while steam.lock().unwrap().calls.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(steam.lock().unwrap().calls, ["SignalAppExitSyncDone required=false completed=true"]);
+}
+
+#[test]
+fn this_computer_keeps_its_id() {
+    let id = client_id();
+    assert_ne!(id, 0);
+    let kept = std::fs::read_to_string(store::config_dir().join("cloud/client-id")).unwrap();
+    assert_eq!(kept.parse(), Ok(id));
+}

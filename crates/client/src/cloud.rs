@@ -17,6 +17,7 @@ use proto::*;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What to do.
@@ -701,17 +702,37 @@ fn read_for_upload(path: &Path, expected: &str) -> Result<(Vec<u8>, Vec<u8>), St
 }
 
 /// Run a sync. `keep_local` / `keep_cloud` resolve earlier conflicts.
+/// Before and after a game, [`crate::cloud_game`] also tells Steam about it.
 pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[String], keep_cloud: &[String]) -> CloudReport {
-    let mut report = CloudReport { app_id: t.app_id, finished: now(), quota_bytes: t.config.as_ref().map(|c| c.quota).unwrap_or(0), ..Default::default() };
-    // What's in the cloud.
-    let list: CCloudGetAppFileChangelistResponse = match conn
-        .call("Cloud.GetAppFileChangelist#1", &CCloudGetAppFileChangelistRequest { appid: Some(t.app_id), synced_change_number: Some(0) })
-        .await
-    {
+    let mut report = report(t);
+    if let Some(list) = list(conn, t, &mut report).await {
+        apply(conn, t, mode, keep_local, keep_cloud, list, &mut report).await;
+    }
+    report
+}
+
+pub(crate) fn report(t: &Target) -> CloudReport {
+    CloudReport { app_id: t.app_id, finished: now(), quota_bytes: t.config.as_ref().map(|c| c.quota).unwrap_or(0), ..Default::default() }
+}
+
+/// The files in a game's cloud, by their clean names.
+pub(crate) struct Listing {
+    files: HashMap<String, RemoteFile>,
+    /// Steam's number for this state of them; every change has a new one.
+    change: u64,
+}
+
+async fn changelist(conn: &Connection, t: &Target) -> net::Result<CCloudGetAppFileChangelistResponse> {
+    conn.call("Cloud.GetAppFileChangelist#1", &CCloudGetAppFileChangelistRequest { appid: Some(t.app_id), synced_change_number: Some(0) }).await
+}
+
+/// What is in the cloud, or `None` with the error in the report.
+pub(crate) async fn list(conn: &Connection, t: &Target, report: &mut CloudReport) -> Option<Listing> {
+    let list = match changelist(conn, t).await {
         Ok(r) => r,
         Err(e) => {
             report.errors.push((String::new(), format!("Couldn't reach Steam Cloud: {e}")));
-            return report;
+            return None;
         }
     };
     let mut remote: HashMap<String, RemoteFile> = HashMap::new();
@@ -738,7 +759,20 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
         }
         report.cloud_bytes = report.cloud_bytes.max(q.existing_bytes());
     }
+    Some(Listing { files: remote, change: list.current_change_number() })
+}
 
+/// Bring this PC and the cloud, as `listing` has it, in step.
+pub(crate) async fn apply(
+    conn: &Connection,
+    t: &Target,
+    mode: Mode,
+    keep_local: &[String],
+    keep_cloud: &[String],
+    listing: Listing,
+    report: &mut CloudReport,
+) {
+    let remote = listing.files;
     // What's on this PC.
     let mut local: BTreeMap<String, PathBuf> = t.scan_local();
     for name in remote.keys() {
@@ -750,6 +784,11 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
     }
     let mut snap = load_snapshot(t);
     let stamp = now();
+    // The player keeps the saves of this PC over the ones the question showed.
+    // If the cloud has others by now, the question comes again.
+    let game = (t.steam_id, t.app_id);
+    let shown = SHOWN.lock().unwrap().get(&game).copied();
+    let keep_local = if shown == Some(listing.change) { keep_local } else { &[] };
     let mut uploads: Vec<(String, PathBuf, String)> = Vec::new();
 
     for (name, path) in &local {
@@ -800,6 +839,19 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
             Plan::Download | Plan::Upload => {}
         }
     }
+    // Another computer may have sent its saves while the ones here were read.
+    // Those are never written over: the next sync finds the conflict.
+    if !uploads.is_empty() {
+        let changed = match changelist(conn, t).await {
+            Ok(l) if l.current_change_number() == listing.change => None,
+            Ok(_) => Some("Steam Cloud changed during the sync. Try again.".to_string()),
+            Err(e) => Some(format!("Couldn't reach Steam Cloud: {e}")),
+        };
+        if let Some(why) = changed {
+            uploads.clear();
+            report.errors.push((String::new(), why));
+        }
+    }
     if !uploads.is_empty() {
         match upload(conn, t, &uploads).await {
             Ok(done) => {
@@ -814,9 +866,20 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
     if mode != Mode::Check {
         save_snapshot(t, &snap);
     }
+    let mut shown = SHOWN.lock().unwrap();
+    match mode {
+        _ if report.conflicts.is_empty() => _ = shown.remove(&game),
+        // A look doesn't change the question that may be open.
+        Mode::Check => _ = shown.entry(game).or_insert(listing.change),
+        _ => _ = shown.insert(game, listing.change),
+    }
+    drop(shown);
     report.finished = now();
-    report
 }
+
+/// For games with conflicts: the state of the cloud (see [`Listing::change`])
+/// that the player was asked about.
+static SHOWN: LazyLock<Mutex<HashMap<(u64, AppId), u64>>> = LazyLock::new(Mutex::default);
 
 async fn bounded_body(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
     if response.content_length().is_some_and(|length| length > limit) {
@@ -830,6 +893,27 @@ async fn bounded_body(mut response: reqwest::Response, limit: u64) -> Result<Vec
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+/// The body of a file, from where Steam says it is.
+async fn fetch(r: &CCloudClientFileDownloadResponse) -> Result<Vec<u8>, String> {
+    let url = cloud_https_url(r.use_https(), r.url_host(), r.url_path())?;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(body) = crate::cloud_game::tests::stored(&url) {
+        return Ok(body);
+    }
+    let mut req = http().get(url);
+    for h in &r.request_headers {
+        req = req.header(h.name(), h.value());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if resp.url().scheme() != "https" {
+        return Err("Refusing non-HTTPS Steam Cloud redirect".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Steam Cloud answered {}", resp.status()));
+    }
+    bounded_body(resp, MAX_CLOUD_UNCOMPRESSED_BYTES).await
 }
 
 /// Fetch one file from the cloud into place (backing up what was there).
@@ -850,20 +934,7 @@ async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp:
     if r.sha_file().len() != 20 {
         return Err("Steam Cloud file is missing a 20-byte SHA-1 checksum".into());
     }
-    let url = cloud_https_url(r.use_https(), r.url_host(), r.url_path())?;
-    let mut req = http().get(url);
-    for h in &r.request_headers {
-        req = req.header(h.name(), h.value());
-    }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    if resp.url().scheme() != "https" {
-        return Err("Refusing non-HTTPS Steam Cloud redirect".into());
-    }
-    if !resp.status().is_success() {
-        return Err(format!("Steam Cloud answered {}", resp.status()));
-    }
-    let raw = bounded_body(resp, MAX_CLOUD_UNCOMPRESSED_BYTES).await?;
-    let (data, sha) = verify_cloud_download_bytes(&r, raw)?;
+    let (data, sha) = verify_cloud_download_bytes(&r, fetch(&r).await?)?;
     backup(t, name, path, stamp)?;
     let verified = prepare_parent_under_root(&base, &segs)?;
     let mut tmp = cloud_temp(verified.parent().ok_or("missing cloud target parent")?).map_err(|e| e.to_string())?;
@@ -890,16 +961,15 @@ pub async fn delete(conn: &Connection, t: &Target, names: &[String]) -> Result<V
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let machine = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Aurora".into());
     let batch: CCloudBeginAppUploadBatchResponse = conn
         .call(
             "Cloud.BeginAppUploadBatch#1",
             &CCloudBeginAppUploadBatchRequest {
                 appid: Some(t.app_id),
-                machine_name: Some(machine),
+                machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: Vec::new(),
                 files_to_delete: names.to_vec(),
-                client_id: Some(now()),
+                client_id: Some(crate::cloud_game::client_id()),
                 app_build_id: Some(0),
             },
         )
@@ -937,16 +1007,15 @@ fn finish_batch<T>(done: Vec<T>, mut errors: Vec<String>, completion: Result<(),
 
 /// Send changed files up in one batch. Returns (name, sha) of each sent file.
 async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String)]) -> Result<Vec<(String, String)>, String> {
-    let machine = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Aurora".into());
     let batch: CCloudBeginAppUploadBatchResponse = conn
         .call(
             "Cloud.BeginAppUploadBatch#1",
             &CCloudBeginAppUploadBatchRequest {
                 appid: Some(t.app_id),
-                machine_name: Some(machine),
+                machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: files.iter().map(|f| f.0.clone()).collect(),
                 files_to_delete: Vec::new(),
-                client_id: Some(now()),
+                client_id: Some(crate::cloud_game::client_id()),
                 app_build_id: Some(0),
             },
         )

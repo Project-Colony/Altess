@@ -25,6 +25,7 @@ pub mod social;
 pub mod showcases;
 pub mod profile_page;
 pub mod cloud;
+mod cloud_game;
 pub mod reviews;
 pub mod discovery;
 pub mod store_recs;

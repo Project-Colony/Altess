@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 const PROTOCOL_VERSION: u32 = 65580;
-const OS_TYPE_WIN11: u32 = 20;
+pub(crate) const OS_TYPE_WIN11: u32 = 20;
 /// Status | PlayerName | Presence | LastSeen | GameExtraInfo | RichPresence
 const PERSONA_FLAGS: u32 = 1 | 2 | 16 | 64 | 256 | 4096;
 
@@ -414,6 +414,22 @@ async fn session(login: Login, cmds: &mut Cmds, sink: &Sink, next: &mut Option<C
     online(Some((conn, events, info)), cmds, sink, &account, storage).await
 }
 
+/// A session that is signed in on `link`, or in offline mode without one.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) async fn signed_in(link: Option<(Connection, net::connection::Events)>, mut cmds: Cmds, sink: Sink, steam_id: SteamId) -> Result<String, Error> {
+    let account = store::SavedAccount {
+        account_name: format!("tester{steam_id}"),
+        steam_id,
+        persona_name: String::new(),
+        avatar_hash: None,
+        persona_state: None,
+        refresh_token: String::new(),
+        guard_data: None,
+    };
+    let link = link.map(|(conn, events)| (conn, events, Logon { steam_id, heartbeat: 60, cell_id: 0, public_ip: 0 }));
+    online(link, &mut cmds, &sink, &account, &Default::default()).await
+}
+
 async fn guard_flow(
     conn: &Connection,
     pending: &mut PendingAuth,
@@ -498,6 +514,10 @@ fn cloud_lock(account: SteamId, app: AppId) -> std::sync::Arc<tokio::sync::Mutex
 /// How often to ask Steam for new game builds while signed in.
 const LIBRARY_REFRESH: Duration = Duration::from_secs(60 * 60);
 
+/// How often to look whether a game that an earlier Aurora left running has
+/// closed.
+const LEFTOVER_CHECK: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
+
 /// Data the online loop keeps between messages.
 struct Online {
     conn: Connection,
@@ -531,6 +551,9 @@ struct Online {
     cloud_off: std::collections::HashSet<AppId>,
     /// Install folders of games we started (for the upload after they close).
     launched_dirs: HashMap<AppId, std::path::PathBuf>,
+    /// Games that an earlier run of Aurora started and didn't see close. Their
+    /// saves go up once they have.
+    leftover: Vec<(AppId, std::path::PathBuf)>,
     queue: std::collections::VecDeque<crate::download::InstallRequest>,
     active: Option<(AppId, std::sync::Arc<depot::Progress>)>,
     /// The running download's request, kept so it can be saved and resumed.
@@ -695,6 +718,7 @@ async fn online(
         steam_root: None,
         cloud_off: Default::default(),
         launched_dirs: HashMap::new(),
+        leftover: offline::cloud_open(me),
         queue: Default::default(),
         active_req: None,
         downloads_restored: false,
@@ -754,7 +778,8 @@ async fn online(
     // Reconnect attempts, and checks of a connection that went quiet.
     let (rc_tx, mut rc_rx) = mpsc::unbounded_channel::<Result<(Connection, net::connection::Events, Logon), Error>>();
     let (probe_tx, mut probe_rx) = mpsc::unbounded_channel::<(u64, bool)>();
-    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<()>();
+    // Saves to send: `true` for all that wait, `false` for those of [`Online::leftover`].
+    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<bool>();
     let mut retry_at: Option<tokio::time::Instant> = None;
     let mut connecting = false;
     let mut hb = tokio::time::interval(Duration::from_secs(info.heartbeat.clamp(5, 60) as u64));
@@ -807,8 +832,10 @@ async fn online(
                 && app.zip(mode.as_ref()).is_some_and(|(app, mode)| launch::needs_anti_cheat_warning(app, &install_dir, mode))
             {
                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: true });
+                st.launch_given_up(app_id, sink);
             } else if let Some(why) = st.waits_for_tools(app_id, &install_dir, &args, true) {
                 sink(why);
+                st.launch_given_up(app_id, sink);
             } else {
             // Steam's download and shader settings as chosen in Aurora,
             // before anything of Steam's starts for this game.
@@ -881,29 +908,25 @@ async fn online(
                             let _ = tx.send((app_id, install_dir, args));
                         });
                     }
-                    None => {
-                        let _ = st.launch(app_id, &install_dir, &args, sink, &exit_tx);
-                    }
+                    None => st.launch_or_give_up(app_id, &install_dir, &args, sink, &exit_tx),
                 }
             }
             #[cfg(windows)]
-            {
-                let _ = st.launch(app_id, &install_dir, &args, sink, &exit_tx);
-            }
+            st.launch_or_give_up(app_id, &install_dir, &args, sink, &exit_tx);
             }
             }
         }};
     }
 
-    // Launch with Steam Cloud first, like Steam: bring down newer cloud
-    // saves (games the official client runs get its own cloud sync).
+    // Launch with Steam Cloud first, like Steam: say that the game is about to
+    // start and bring down newer saves (see `cloud_game`). Games the official
+    // client runs get its own cloud sync.
     macro_rules! launch_cloud {
         ($app_id:expr, $install_dir:expr, $args:expr) => {{
             let (app_id, install_dir, args): (AppId, std::path::PathBuf, crate::LaunchArgs) = ($app_id, $install_dir, $args);
             if let Err(e) = launch::safe_connect_args(&args.connect) {
                 sink(Event::Error(e));
             } else {
-                // Like Steam: bring down newer cloud saves first.
                 let sync = st.apps.get(&app_id).is_some_and(|app| st.game_launch_mode(app, &install_dir, args.controller).uses_aurora_sync());
                 match st.cloud_target(app_id, &install_dir).filter(|_| sync) {
                     // Offline: play with the saves on this PC; they go up once online.
@@ -920,10 +943,9 @@ async fn online(
                         let (conn, sink, tx) = (st.conn.clone(), sink.clone(), launch_tx.clone());
                         tokio::spawn(async move {
                             let _guard = guard;
-                            let report = crate::cloud::sync(&conn, &target, crate::cloud::Mode::Download, &[], &[]).await;
-                            let blocked = !report.conflicts.is_empty();
-                            sink(Event::CloudReport { report, held_launch: blocked.then(|| args.clone()) });
-                            if !blocked {
+                            let (report, ask) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, &[], &[], args.cloud_anyway).await;
+                            sink(Event::CloudReport { report, held_launch: ask.then(|| args.clone()) });
+                            if !ask {
                                 let _ = tx.send((app_id, install_dir, args));
                             }
                         });
@@ -1167,7 +1189,7 @@ async fn online(
                 Some(Command::CloudSync { app_id, install_dir, mode, keep_local, keep_cloud, then_launch }) => {
                     if let Some(Err(e)) = then_launch.as_ref().map(|a| launch::safe_connect_args(&a.connect)) {
                         sink(Event::Error(e));
-                    } else if mode != crate::cloud::Mode::Check && st.is_playing(app_id) {
+                    } else if mode != crate::cloud::Mode::Check && st.running.contains_key(&app_id) {
                         sink(Event::Error("Close the game before syncing Steam Cloud.".into()));
                     } else if let Some(target) = st.cloud_target_any(app_id, &install_dir) {
                         let Ok(guard) = cloud_lock(st.me, app_id).try_lock_owned() else {
@@ -1179,21 +1201,25 @@ async fn online(
                         let (conn, sink, tx, me) = (conn.clone(), sink.clone(), launch_tx.clone(), st.me);
                         tokio::spawn(async move {
                             let _guard = guard;
-                            let report = crate::cloud::sync(&conn, &target, mode, &keep_local, &keep_cloud).await;
-                            let blocked = !report.conflicts.is_empty();
-                            if matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync) && report.errors.is_empty() && !blocked {
+                            let sends = matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync);
+                            let (report, ask) = match &then_launch {
+                                Some(args) => crate::cloud_game::before(&conn, &target, mode, &keep_local, &keep_cloud, args.cloud_anyway).await,
+                                None if sends => (crate::cloud_game::after(&conn, &target, mode, &keep_local, &keep_cloud).await, false),
+                                None => (crate::cloud::sync(&conn, &target, mode, &keep_local, &keep_cloud).await, false),
+                            };
+                            if sends && !ask && crate::cloud_game::settled(&report) {
                                 offline::remove_cloud_pending(me, app_id);
                                 sink(Event::CloudPending(offline::cloud_pending(me).iter().map(|p| p.0).collect()));
                             }
-                            sink(Event::CloudReport { report, held_launch: then_launch.clone().filter(|_| blocked) });
-                            if let (Some(args), false) = (then_launch, blocked) {
+                            sink(Event::CloudReport { report, held_launch: then_launch.clone().filter(|_| ask) });
+                            if let (Some(args), false) = (then_launch, ask) {
                                 let _ = tx.send((app_id, install_dir, args));
                             }
                         });
                     }
                 }
                 Some(Command::CloudDelete { app_id, install_dir, names }) => {
-                    if st.is_playing(app_id) {
+                    if st.running.contains_key(&app_id) {
                         sink(Event::Error("Close the game before deleting Steam Cloud files.".into()));
                     } else if let Some(target) = st.cloud_target_any(app_id, &install_dir) {
                         let Ok(guard) = cloud_lock(st.me, app_id).try_lock_owned() else {
@@ -1930,14 +1956,14 @@ async fn online(
                 let tx = flush_tx.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    let _ = tx.send(());
+                    let _ = tx.send(true);
                 });
             }
             Some(list) = tools_rx.recv() => {
                 st.tools = list.clone();
                 sink(Event::SteamTools(list));
             }
-            Some(()) = flush_rx.recv() => st.flush_cloud(sink),
+            Some(all) = flush_rx.recv() => st.flush_cloud(all, sink, &flush_tx),
             Some((app_id, result)) = dl_rx.recv() => {
                 st.active = None;
                 st.active_req = None;
@@ -1952,7 +1978,7 @@ async fn online(
             }
             Some((app_id, dir, args)) = sh_rx.recv() => {
                 st.shader_jobs.remove(&app_id);
-                let _ = st.launch(app_id, &dir, &args, sink, &exit_tx);
+                st.launch_or_give_up(app_id, &dir, &args, sink, &exit_tx);
             }
             Some((app_id, dir, args)) = ws_rx.recv() => launch_cloud!(app_id, dir, args),
             Some((app_id, report)) = vf_rx.recv() => {
@@ -1983,15 +2009,9 @@ async fn online(
                 }
                 // Like Steam: send changed saves up after the game closes,
                 // or remember to once back online.
-                if let Some(dir) = st.launched_dirs.remove(&app_id).or(host_cloud_dir) {
-                    if let Some(target) = st.cloud_target(app_id, &dir) {
-                        if st.link == Link::Online {
-                            st.upload_saves(app_id, target, sink, false);
-                        } else {
-                            offline::add_cloud_pending(st.me, app_id, &dir);
-                            st.send_offline_lists(sink);
-                        }
-                    }
+                match st.launched_dirs.remove(&app_id).or(host_cloud_dir) {
+                    Some(dir) => st.settle_saves(app_id, &dir, sink),
+                    None => st.launch_given_up(app_id, sink),
                 }
                 let had_rp = st.rich_presence.remove(&app_id).is_some_and(|p| !p.is_empty());
                 // An empty list goes out even while blocked: the resync after a
@@ -2037,6 +2057,7 @@ async fn online(
                         hb = tokio::time::interval(Duration::from_secs(info.heartbeat.clamp(5, 60) as u64));
                         hb.tick().await;
                         st.reconnected(c, info, sink);
+                        let _ = flush_tx.send(true);
                         st.pump(sink, &dl_tx);
                     }
                     Err(e) if is_transient(&e) => {
@@ -3615,6 +3636,38 @@ impl Online {
         }
     }
 
+    fn launch_or_give_up(&mut self, app_id: AppId, dir: &std::path::Path, args: &crate::LaunchArgs, sink: &Sink, exit_tx: &mpsc::UnboundedSender<(AppId, Option<std::path::PathBuf>)>) {
+        let _ = self.launch(app_id, dir, args, sink, exit_tx);
+        self.launch_given_up(app_id, sink);
+    }
+
+    /// If the game doesn't run now, although Steam Cloud was told that it
+    /// would, its saves are settled as after a game.
+    fn launch_given_up(&self, app_id: AppId, sink: &Sink) {
+        if self.running.contains_key(&app_id) {
+            return;
+        }
+        if let Some((_, dir)) = offline::cloud_open(self.me).into_iter().find(|(open, _)| *open == app_id) {
+            self.settle_saves(app_id, &dir, sink);
+        }
+    }
+
+    /// The saves of a game that has closed go up now, or once there is a
+    /// connection.
+    fn settle_saves(&self, app_id: AppId, dir: &std::path::Path, sink: &Sink) {
+        match self.cloud_target(app_id, dir) {
+            Some(target) if self.link == Link::Online => self.upload_saves(app_id, target, sink, false),
+            Some(_) => {
+                offline::add_cloud_pending(self.me, app_id, dir);
+                offline::remove_cloud_open(self.me, app_id);
+                self.send_offline_lists(sink);
+            }
+            None => {
+                offline::remove_cloud_open(self.me, app_id);
+            }
+        }
+    }
+
     fn launch(
         &mut self,
         app_id: AppId,
@@ -3644,6 +3697,22 @@ impl Online {
         tracing::info!("{} starts as {mode:?}", app.name);
         sink(Event::LaunchMode { app_id, mode: mode.clone() });
         sink(Event::GameLaunching { app_id });
+        // If an earlier run left the game behind, this one settles its saves.
+        self.leftover.retain(|(app, _)| *app != app_id);
+        if mode.uses_aurora_sync() {
+            if self.cloud_target(app_id, dir).is_some() {
+                // After a question that ended in "play without a sync", Steam
+                // hasn't noted this start.
+                if self.link == Link::Online && !offline::cloud_open(self.me).iter().any(|(open, _)| *open == app_id) {
+                    let conn = self.conn.clone();
+                    tokio::spawn(async move { crate::cloud_game::unsynced(&conn, app_id).await });
+                }
+                // Kept on disk, in case Aurora ends before the game does.
+                offline::add_cloud_open(self.me, app_id, dir);
+            }
+        } else if offline::remove_cloud_open(self.me, app_id) {
+            crate::cloud_game::hand_over(&self.conn, app_id);
+        }
         let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         match mode {
             crate::LaunchMode::OfficialSteam { .. } => {
@@ -4491,12 +4560,7 @@ impl Online {
             }
         }
         self.flush_offline(sink);
-        self.flush_cloud(sink);
         self.send_offline_lists(sink);
-    }
-
-    fn is_playing(&self, app_id: AppId) -> bool {
-        self.playing.iter().any(|&(id, _)| id == app_id)
     }
 
     fn add_playing(&mut self, app_id: AppId, pid: u32) {
@@ -4619,26 +4683,41 @@ impl Online {
         tokio::spawn(async move {
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
             let dir = target.install_dir.clone();
-            let report = crate::cloud::sync(&conn, &target, crate::cloud::Mode::Upload, &[], &[]).await;
-            if report.errors.is_empty() && report.conflicts.is_empty() {
+            let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, &[], &[]).await;
+            if crate::cloud_game::settled(&report) {
                 offline::remove_cloud_pending(me, app_id);
             } else {
                 // Not reachable, or the player must pick a side first.
                 offline::add_cloud_pending(me, app_id, &dir);
             }
+            offline::remove_cloud_open(me, app_id);
             sink(Event::CloudPending(offline::cloud_pending(me).into_iter().map(|p| p.0).collect()));
             sink(Event::CloudReport { report, held_launch: None });
         });
     }
 
-    /// Upload the saves of games played while offline.
-    fn flush_cloud(&self, sink: &Sink) {
+    /// Upload the saves of games played while offline, or left running by an
+    /// earlier Aurora.
+    fn flush_cloud(&mut self, all: bool, sink: &Sink, again: &mpsc::UnboundedSender<bool>) {
         // Needs the cloud settings of the library (and where userdata is).
         if self.link != Link::Online || self.apps.is_empty() || self.steam_root.is_none() {
             return;
         }
-        for (app_id, dir) in offline::cloud_pending(self.me) {
-            if self.running.contains_key(&app_id) {
+        let mut due = if all { offline::cloud_pending(self.me) } else { Vec::new() };
+        let (running, closed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leftover).into_iter().partition(|(_, dir)| launch::in_use(dir));
+        due.retain(|(app, _)| !running.iter().chain(&closed).any(|(left, _)| left == app));
+        due.extend(closed);
+        if !running.is_empty() {
+            // A save that is still being written must not go up.
+            let again = again.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(LEFTOVER_CHECK).await;
+                let _ = again.send(false);
+            });
+        }
+        self.leftover = running;
+        for (app_id, dir) in due {
+            if self.running.contains_key(&app_id) || self.preparing.contains(&app_id) || self.shader_jobs.contains_key(&app_id) {
                 continue; // goes up when it closes
             }
             match self.cloud_target(app_id, &dir) {
@@ -4647,7 +4726,10 @@ impl Online {
                     self.upload_saves(app_id, t, sink, true);
                 }
                 // Cloud turned off for it, or no longer owned.
-                None => offline::remove_cloud_pending(self.me, app_id),
+                None => {
+                    offline::remove_cloud_pending(self.me, app_id);
+                    offline::remove_cloud_open(self.me, app_id);
+                }
             }
         }
     }
@@ -5147,6 +5229,7 @@ mod reorder_tests {
             steam_root: None,
             cloud_off: Default::default(),
             launched_dirs: HashMap::new(),
+            leftover: Vec::new(),
             queue: Default::default(),
             active_req: None,
             downloads_restored: false,
@@ -5466,12 +5549,13 @@ mod reorder_tests {
         assert_eq!(parsed.obj("RP").and_then(|o| o.str("steam_display")), Some("#Status_Playing"));
 
         // Multi-game tracking: removing one game keeps the other active.
+        let playing = |st: &super::Online, app| st.playing.iter().any(|&(id, _)| id == app);
         st.add_playing(440, 5678);
-        assert!(st.is_playing(730));
-        assert!(st.is_playing(440));
+        assert!(playing(&st, 730));
+        assert!(playing(&st, 440));
         assert!(st.remove_playing(440));
-        assert!(st.is_playing(730));
-        assert!(!st.is_playing(440));
+        assert!(playing(&st, 730));
+        assert!(!playing(&st, 440));
     }
 }
 

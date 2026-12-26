@@ -572,6 +572,9 @@ pub struct LaunchArgs {
     /// Start without the tools the game misses (see [`crate::tools::Missing`]).
     #[serde(default)]
     pub without_tools: bool,
+    /// Start although another computer isn't done with its saves of the game.
+    #[serde(default)]
+    pub cloud_anyway: bool,
 }
 
 impl LaunchArgs {
@@ -4614,8 +4617,7 @@ mod tests {
         let ok_args = LaunchArgs {
             user: format!("SAFE_VAR=ok '{}' %command% -novid", good_wrap.display()),
             connect: "+connect 127.0.0.1:27015 +password pass123".into(),
-            controller: 0,
-            without_tools: false,
+            ..Default::default()
         };
         let mut child = spawn(&test_app, &dir, &ok_args, None).unwrap();
         assert!(child.wait().unwrap().success());
