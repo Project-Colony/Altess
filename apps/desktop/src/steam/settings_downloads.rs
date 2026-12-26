@@ -16,7 +16,7 @@ const HOURS: [&str; 24] = [
 fn region_name(r: &model::DownloadRegion) -> String {
     match (r.speed_kbps, r.ping_ms) {
         (Some(0), _) => format!("{} ({})", r.name, t!("didn't download")),
-        (Some(kb), _) => format!("{} ({:.1} MB/s)", r.name, kb as f32 / 1024.0),
+        (Some(kb), _) => format!("{} ({}/s)", r.name, ui::bytes(kb as u64 * 1024)),
         (None, Some(ms)) => format!("{} ({ms} ms)", r.name),
         (None, None) => format!("{} ({})", r.name, t!("unreachable")),
     }

@@ -289,7 +289,7 @@ impl Downloads {
 
     fn rate(&self, bytes_per_sec: u64) -> String {
         if self.settings.show_bits {
-            format!("{:.1} Mbps", bytes_per_sec as f64 * 8.0 / 1_000_000.0)
+            format!("{} Mbps", i18n::decimal(bytes_per_sec as f64 * 8.0 / 1_000_000.0, 1))
         } else {
             format!("{}/s", ui::bytes(bytes_per_sec))
         }
@@ -632,7 +632,7 @@ impl Downloads {
                 }
                 let ping_text = match (speed, ping) {
                     (Some(0), _) => t!("didn't download").to_string(),
-                    (Some(kb), _) => format!("{:.1} MB/s", kb as f32 / 1024.0),
+                    (Some(kb), _) => format!("{}/s", ui::bytes(kb as u64 * 1024)),
                     (None, Some(ms)) => format!("{ms} ms"),
                     (None, None) if tier.is_some() => t!("unreachable").to_string(),
                     (None, None) => String::new(),

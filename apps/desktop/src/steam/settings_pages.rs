@@ -405,7 +405,7 @@ fn accessibility(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
         }
     }
     edit(flags, |f| {
-        let shown = format!("{:.2} ×", f.scroll_speed);
+        let shown = format!("{} ×", i18n::decimal(f.scroll_speed as f64, 2));
         s::setting_slider(ui, t!("Scroll speed"), t!("How far the mouse wheel and touchpad scroll."), &shown, &mut f.scroll_speed, 0.5..=5.0, 0.25, None, None);
         s::setting_switch(ui, t!("Smooth scrolling"), t!("Glide each mouse wheel step over a few frames. Off: the page jumps the whole step at once."), &mut f.smooth_scroll);
         s::setting_switch(ui, t!("Limit to 60 fps"), t!("Draw the window at most 60 times a second, even on faster monitors. Uses less CPU and GPU while scrolling or animating."), &mut f.cap_fps);

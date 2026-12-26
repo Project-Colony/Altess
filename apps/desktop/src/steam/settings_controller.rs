@@ -101,7 +101,7 @@ fn calibration(ui: &mut Ui, cal: &mut PadCalibration) {
     }
     s::setting_switch(ui, t!("Enable gyroscope & motion sensors"), t!("Forward controller gyro and accelerometer data to games that request motion."), &mut cal.gyro_enabled);
     ui.add_enabled_ui(cal.gyro_enabled, |ui| {
-        let shown = format!("{:.2} ×", cal.gyro_sensitivity);
+        let shown = format!("{} ×", i18n::decimal(cal.gyro_sensitivity as f64, 2));
         s::setting_slider(ui, t!("Gyro sensitivity"), "", &shown, &mut cal.gyro_sensitivity, 0.1..=4.0, 0.05, Some(usual.gyro_sensitivity), None);
     });
     s::setting_switch(ui, t!("Game rumble"), t!("Allow games and input tests to trigger controller vibration motors."), &mut cal.rumble_enabled);
