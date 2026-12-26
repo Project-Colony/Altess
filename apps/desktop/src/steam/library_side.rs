@@ -1012,11 +1012,9 @@ impl Library {
     }
 
     pub(super) fn put_into(&mut self, index: Option<usize>, games: &[AppId], ctx: &mut Ctx) {
-        // Not those added by hand: collections go to Steam, which does not know their numbers.
-        let games = games.iter().copied().filter(|id| self.custom_index(*id).is_none()).collect::<Vec<_>>();
         let Some(i) = index else { return self.favorites.extend(games) };
         let Some(c) = self.collections.get_mut(i) else { return };
-        let new: Vec<AppId> = games.into_iter().filter(|id| !c.games.contains(id)).collect();
+        let new: Vec<AppId> = games.iter().copied().filter(|id| !c.games.contains(id)).collect();
         new.iter().for_each(|id| c.put(*id));
         if !new.is_empty() {
             ctx.toast(t!("Added to {name}", name = c.name));
@@ -1537,7 +1535,7 @@ impl Library {
         // Not a non-Steam game: collections go to Steam, which does not know its number.
         if row.custom.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
             self.dragging_game = Some((row.id, row.name.to_string()));
-            self.steam.side.dragged = if several { picked } else { Vec::new() };
+            self.steam.side.dragged = if several { picked.into_iter().filter(|id| self.custom_index(*id).is_none()).collect() } else { Vec::new() };
         }
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {

@@ -1035,7 +1035,12 @@ impl Library {
         for c in std::mem::take(&mut self.collections) {
             let Some(id) = c.steam_id.clone() else { continue };
             if let Some(e) = merged.get(&id) {
-                kept.push(Collection::of(id, e.clone()));
+                let mut new = Collection::of(id, e.clone());
+                // What the filter found last shows until it is filled again.
+                if new.dynamic.is_some() && c.dynamic.is_some() {
+                    new.games = c.games;
+                }
+                kept.push(new);
             }
         }
         let mut new: Vec<Collection> = merged

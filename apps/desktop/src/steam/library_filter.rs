@@ -365,8 +365,15 @@ impl Rules {
         Some(rules)
     }
 
-    pub(super) fn choices(&self) -> impl Iterator<Item = Choice> {
+    fn choices(&self) -> impl Iterator<Item = Choice> {
         self.groups.iter().flat_map(|g| &g.1).copied()
+    }
+
+    /// In the order of the chips.
+    pub(super) fn sorted(&self) -> Vec<Choice> {
+        let mut choices: Vec<Choice> = self.choices().collect();
+        choices.sort_by_key(|c| c.rank());
+        choices
     }
 
     pub(super) fn text(&self) -> &str {
@@ -388,9 +395,13 @@ impl Rules {
     }
 }
 
+fn blank_group(i: usize) -> Value {
+    json!({ "rgOptions": [], "bAcceptUnion": i == 0 })
+}
+
 /// The filter of a new dynamic collection, as Steam writes it.
 pub(super) fn blank() -> Value {
-    let groups: Vec<Value> = (0..9).map(|i| json!({ "rgOptions": [], "bAcceptUnion": i == 0 })).collect();
+    let groups: Vec<Value> = (0..9).map(blank_group).collect();
     json!({ "nFormatVersion": 2, "strSearchText": "", "filterGroups": groups, "setSuggestions": {} })
 }
 
@@ -401,7 +412,13 @@ pub(super) fn store(filter: &mut Value, before: &[Choice], after: &[Choice]) -> 
     let mut changed = false;
     for (choice, on) in changes {
         let (group, number) = choice.stored();
-        let Some(options) = filter.pointer_mut(&format!("/filterGroups/{group}/rgOptions")).and_then(Value::as_array_mut) else { continue };
+        let Some(groups) = filter.get_mut("filterGroups").and_then(Value::as_array_mut) else { continue };
+        // Languages and accessibility came later: an old filter ends before them.
+        while groups.len() <= group {
+            groups.push(blank_group(groups.len()));
+        }
+        let Some(whole) = groups[group].as_object_mut() else { continue };
+        let Some(options) = whole.entry("rgOptions").or_insert_with(|| json!([])).as_array_mut() else { continue };
         options.retain(|n| *n != number);
         if on {
             options.push(number.into());
@@ -565,8 +582,8 @@ pub(super) struct State {
     /// The installed games and those added by hand that the dynamic collections
     /// were last filled from, as one number. `None`: they are to be filled again.
     pub(super) filled: Option<u64>,
-    /// The friends whose games a dynamic collection has asked for.
-    asked: HashSet<SteamId>,
+    /// The friends whose games a dynamic collection has asked for since the sign-in.
+    pub(super) asked: HashSet<SteamId>,
 }
 
 /// A line of text to write in, without a frame, in the middle of `rect`.
@@ -1184,7 +1201,10 @@ mod tests {
         bench.library = Library { account: Some(1), ..Default::default() };
         bench.library.load(&saved);
         assert_eq!(bench.library.collections_local()["uc-dyn"], theirs);
+        // What it held stays until it is filled again.
+        bench.library.collections[0].games = [1, 2].into();
         bench.library.merge_steam_collections(all);
+        assert_eq!(bench.library.collections[0].games, [1, 2].into());
         bench.with(|library, ctx| library.sync_collections(ctx));
         assert!(!bench.sent.iter().any(|c| matches!(c, Command::SaveSteamCollections { .. })), "nothing to write");
 
@@ -1217,6 +1237,12 @@ mod tests {
         store(&mut spec, &after, &before);
         assert_eq!(spec, was);
         assert!(!store(&mut spec, &before, &before));
+
+        // A filter from before there were languages gets the missing groups.
+        let mut old = json!({ "nFormatVersion": 2, "strSearchText": "", "filterGroups": [{ "rgOptions": [], "bAcceptUnion": true }, {}] });
+        assert!(store(&mut old, &[], &[Language(2), Played]));
+        assert_eq!(Rules::read(&old).unwrap().sorted(), [Played, Language(2)]);
+        assert_eq!((old["filterGroups"].as_array().unwrap().len(), &old["filterGroups"][1]["rgOptions"]), (8, &json!([3])));
     }
 
     #[test]

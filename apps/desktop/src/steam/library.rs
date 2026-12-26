@@ -54,8 +54,9 @@ impl State {
     }
 
     pub(super) fn on_event(&mut self, event: &client::Event) {
-        use client::Event::{Apps, PlayNext, PlayerGames, PrivateApps, PrivateAppsChanging};
+        use client::Event::{Apps, LoggedIn, PlayNext, PlayerGames, PrivateApps, PrivateAppsChanging};
         match event {
+            LoggedIn { .. } => self.filter.asked.clear(),
             Apps(_) | PlayerGames { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),
             PlayNext(answer) => self.home.suggest(answer),
             _ => {}

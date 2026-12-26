@@ -144,7 +144,7 @@ impl Library {
 
         let rename = naming.index.is_some();
         // The filters that are to be saved, if they were chosen before the name.
-        let chosen: Option<Vec<filter::Choice>> = naming.filter.as_ref().and_then(filter::Rules::read).map(|rules| rules.choices().collect());
+        let chosen: Option<Vec<filter::Choice>> = naming.filter.as_ref().and_then(filter::Rules::read).map(|rules| rules.sorted());
         let modal = w::modal(ui.ctx(), egui::Id::unique("steam-collection-name")).show(ui.ctx(), |ui| {
             ui.set_width(600.0f32.min(ui.ctx().content_rect().width() - 80.0));
             ui.spacing_mut().item_spacing.y = 0.0;

@@ -452,7 +452,7 @@ impl Library {
             let (chip, _) = row.add(&mut part, "steam-rules-later", t!("Unknown|filter"), &plain);
             s::tip_under(chip, t!("This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added."));
         }
-        let before: Vec<Choice> = rules.iter().flat_map(Rules::choices).collect();
+        let before: Vec<Choice> = rules.as_ref().map(Rules::sorted).unwrap_or_default();
         let mut choices = before.clone();
         if let Some(off) = self.choice_chips(&mut part, ctx, &mut row, &before, editing) {
             choices.retain(|c| *c != off);
