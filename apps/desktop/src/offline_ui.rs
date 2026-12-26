@@ -127,14 +127,25 @@ pub fn connection_error(app: &mut SteamApp, ui: &mut Ui, t: &Theme, err: &Connec
         }
     });
     if retry || offline {
-        app.login.connection_error = None;
-        app.login.signing_in = Some(err.account.clone());
-        app.client.send(if offline { Command::StartOffline { account: err.account.clone() } } else { Command::LoginSaved { account: err.account.clone() } });
+        try_again(app, &err.account, offline);
     }
     if cancel {
-        app.login.connection_error = None;
-        app.state.last_error = None;
+        give_up(app);
     }
+}
+
+/// Sign in once more after a connection error, or start offline.
+pub(crate) fn try_again(app: &mut SteamApp, account: &str, offline: bool) {
+    let account = account.to_owned();
+    app.login.connection_error = None;
+    app.login.signing_in = Some(account.clone());
+    app.client.send(if offline { Command::StartOffline { account } } else { Command::LoginSaved { account } });
+}
+
+/// Back from a connection error to the accounts.
+pub(crate) fn give_up(app: &mut SteamApp) {
+    app.login.connection_error = None;
+    app.state.last_error = None;
 }
 
 /// "Offline" / "Reconnecting…" in the top bar (nothing while online).

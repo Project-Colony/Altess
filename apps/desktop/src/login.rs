@@ -105,6 +105,55 @@ pub fn wants_tall_window(app: &SteamApp) -> bool {
     )
 }
 
+/// Ask Steam for a QR code as soon as the form is visible.
+pub(crate) fn ask_qr(app: &mut SteamApp) {
+    if shows_form(app) && app.state.phase == Phase::LoggedOut && !app.login.qr_requested && !app.login.qr_failed {
+        app.login.qr_requested = true;
+        app.client.send(Command::LoginQr);
+    }
+}
+
+/// Sign in with a saved account.
+pub(crate) fn sign_in_saved(app: &mut SteamApp, account: String) {
+    app.login.submitted = true;
+    app.login.signing_in = Some(account.clone());
+    app.client.send(Command::LoginSaved { account });
+}
+
+/// Remove a saved account from this computer.
+pub(crate) fn forget(app: &mut SteamApp, account: &str) {
+    client::store::remove(account);
+    app.saved = client::store::load();
+}
+
+/// The form, for an account that is not saved.
+pub(crate) fn add_account(app: &mut SteamApp) {
+    app.login.adding = true;
+    app.login.password_error = None;
+    app.state.last_error = None;
+}
+
+/// Back from the form to the saved accounts.
+pub(crate) fn to_saved(app: &mut SteamApp) {
+    app.login.adding = false;
+    app.login.password_error = None;
+}
+
+/// Give up the sign-in that is going on.
+pub(crate) fn cancel(app: &mut SteamApp) {
+    app.client.send(Command::CancelLogin);
+    app.login.submitted = false;
+    app.login.signing_in = None;
+}
+
+/// The language that the first start asked for.
+pub(crate) fn set_language(app: &mut SteamApp, lang: i18n::Lang) {
+    i18n::set_language(lang);
+    app.prefs.language = Some(lang.code().to_string());
+    app.prefs.language_asked = true;
+    app.ask_language = None;
+}
+
 const BAR: f32 = 34.0;
 
 pub fn show(app: &mut SteamApp, ui: &mut Ui) {
@@ -114,11 +163,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui) {
     let t = app.prefs.theme.clone();
     let show_form = shows_form(app);
     let phase = app.state.phase.clone();
-    // Ask Steam for a QR code as soon as the form is visible.
-    if show_form && phase == Phase::LoggedOut && !app.login.qr_requested && !app.login.qr_failed {
-        app.login.qr_requested = true;
-        app.client.send(Command::LoginQr);
-    }
+    ask_qr(app);
     let round = crate::chrome::panel_rounding(ui, themes::PanelSide::Center);
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.bg).corner_radius(round)).show(ui, |ui| {
         let full = ui.max_rect();
@@ -181,10 +226,7 @@ fn language(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
     ui.add_space(8.0);
     let go = w::button(ui, t, Some(icons::ARROW_RIGHT), t!("Continue"), w::Kind::Primary, w::Size::Md).clicked();
     if go || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        i18n::set_language(pick);
-        app.prefs.language = Some(pick.code().to_string());
-        app.prefs.language_asked = true;
-        app.ask_language = None;
+        set_language(app, pick);
     }
 }
 
@@ -224,9 +266,7 @@ fn signing_in(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
         ui.ctx().request_repaint();
         ui.add_space(14.0);
         if ui.link(w::text(t!("Cancel"), 12.5, t.text_dim)).clicked() {
-            app.client.send(Command::CancelLogin);
-            app.login.submitted = false;
-            app.login.signing_in = None;
+            cancel(app);
         }
     });
 }
@@ -249,7 +289,7 @@ fn saved(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
     let per_row = (((ui.available_width() + gap) / (tile.x + gap)).floor() as usize).max(1);
     let row_w = per_row.min(count) as f32 * (tile.x + gap) - gap;
     let mut login = None;
-    let mut forget = None;
+    let mut remove = None;
     let mut add = false;
     let accounts = app.saved.clone();
     egui::ScrollArea::vertical().max_height(ui.available_height() - 10.0).show(ui, |ui| {
@@ -279,7 +319,7 @@ fn saved(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
                             ui.painter().text(x.center(), Align2::CENTER_CENTER, icons::X, w::font(11.0), t.text);
                         }
                         if xr.on_hover_text(t!("Remove from this PC")).clicked() {
-                            forget = Some(acc.account_name.clone());
+                            remove = Some(acc.account_name.clone());
                         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             login = Some(acc.account_name.clone());
                         }
@@ -297,18 +337,13 @@ fn saved(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
         }
     });
     if let Some(account) = login {
-        app.login.submitted = true;
-        app.login.signing_in = Some(account.clone());
-        app.client.send(Command::LoginSaved { account });
+        sign_in_saved(app, account);
     }
-    if let Some(account) = forget {
-        client::store::remove(&account);
-        app.saved = client::store::load();
+    if let Some(account) = remove {
+        forget(app, &account);
     }
     if add {
-        app.login.adding = true;
-        app.login.password_error = None;
-        app.state.last_error = None;
+        add_account(app);
     }
 }
 
@@ -413,8 +448,7 @@ fn form_and_qr(app: &mut SteamApp, ui: &mut Ui, t: &Theme, phase: &Phase) {
                 if !app.saved.is_empty() {
                     ui.label(w::text("·", 12.5, t.text_faint));
                     if ui.link(w::text(t!("Saved accounts"), 12.5, t.text_dim)).clicked() {
-                        app.login.adding = false;
-                        app.login.password_error = None;
+                        to_saved(app);
                     }
                 }
             });
@@ -427,7 +461,7 @@ fn form_and_qr(app: &mut SteamApp, ui: &mut Ui, t: &Theme, phase: &Phase) {
             let qr_side = if osk_open { 164.0 } else { 190.0 };
             let (rect, _) = ui.allocate_exact_size(vec2(qr_side, qr_side), Sense::hover());
             match phase {
-                Phase::Qr(url) => draw_qr(ui, &mut app.login.qr_cache, url, rect),
+                Phase::Qr(url) => draw_qr(ui, &mut app.login.qr_cache, url, rect, 12.0),
                 _ if app.login.qr_failed => {
                     ui.painter().rect_filled(rect, t.corner(), t.raised);
                     ui.painter().text(rect.center() - vec2(0.0, 16.0), Align2::CENTER_CENTER, icons::QR, w::font(36.0), t.text_faint);
@@ -505,7 +539,8 @@ pub(crate) fn apply_guard_osk_key(
     }
 }
 
-pub(crate) fn draw_qr(ui: &Ui, cache: &mut Option<(String, Vec<bool>, usize)>, url: &str, rect: Rect) {
+/// `margin`: the white edge around the code.
+pub(crate) fn draw_qr(ui: &Ui, cache: &mut Option<(String, Vec<bool>, usize)>, url: &str, rect: Rect, margin: f32) {
     if cache.as_ref().is_none_or(|(u, _, _)| u != url) {
         *cache = qrcode::QrCode::new(url.as_bytes()).ok().map(|code| {
             let width = code.width();
@@ -516,7 +551,7 @@ pub(crate) fn draw_qr(ui: &Ui, cache: &mut Option<(String, Vec<bool>, usize)>, u
     let Some((_, dark, n)) = cache else { return };
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(10), Color32::WHITE);
-    let inner = rect.shrink(12.0);
+    let inner = rect.shrink(margin);
     let cell = inner.width() / *n as f32;
     for y in 0..*n {
         for x in 0..*n {
@@ -599,8 +634,7 @@ fn guard(app: &mut SteamApp, ui: &mut Ui, t: &Theme, guards: &[Guard]) {
 
     ui.add_space(8.0);
     if ui.link(w::text(t!("Cancel"), 13.0, t.text_dim)).clicked() {
-        app.client.send(Command::CancelLogin);
-        app.login.submitted = false;
+        cancel(app);
     }
 
     if code.is_some() && osk_open {
