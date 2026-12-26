@@ -79,6 +79,8 @@ fn yes() -> bool {
 
 enum Dialog {
     Uninstall,
+    /// A `steam://validate` link: any web page can hold one.
+    Verify,
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
@@ -427,7 +429,7 @@ impl Extension for Library {
             self.pending = Some("restore".into());
             return;
         }
-        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID".
+        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID".
         if arg == Some("add") {
             self.adding = Some(CustomGame::default());
             return;
@@ -783,6 +785,7 @@ impl Library {
             ("install", None) => self.install_dialog = Some(InstallDialog::new(id, ctx)),
             ("uninstall", Some(_)) => self.dialog = Some(Dialog::Uninstall),
             ("verify", Some(g)) => self.start_verify(ctx, &g),
+            ("ask-verify", Some(_)) => self.dialog = Some(Dialog::Verify),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
@@ -3959,7 +3962,34 @@ impl Library {
         }
     }
 
+    fn verify_question(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, g: &InstalledGame) {
+        let (mut go, mut cancel) = (false, false);
+        let modal = w::modal(ui.ctx(), egui::Id::unique(("verify", g.app_id))).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            ui.label(w::text(icons::SHIELD, 28.0, t.accent));
+            ui.label(w::text_bold(t!("Verify the files of {name}?", name = g.name), 20.0, t.text));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(w::text(t!("A steam:// link asked for this. Files that differ from Steam's copy are downloaded again, so mods and edits made to them are lost."), 14.0, t.text_dim)).wrap());
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                go = w::button(ui, t, Some(icons::SHIELD), t!("Verify game files"), w::Kind::Primary, w::Size::Md).clicked();
+                let button = w::button(ui, t, None, t!("Cancel"), w::Kind::Secondary, w::Size::Md);
+                w::autofocus(&button, true);
+                cancel = button.clicked();
+            });
+        });
+        if go {
+            self.start_verify(ctx, g);
+        }
+        if go || cancel || modal.should_close() {
+            self.dialog = None;
+        }
+    }
+
     fn dialogs(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, name: &str, installed: Option<&InstalledGame>) {
+        if let (Some(Dialog::Verify), Some(g)) = (&self.dialog, installed) {
+            return self.verify_question(ui, t, ctx, g);
+        }
         if !matches!(self.dialog, Some(Dialog::Uninstall)) {
             return;
         }
@@ -5695,6 +5725,44 @@ impl crate::theme_renderer::LibraryHost for Library {
 #[cfg(test)]
 mod themed_library_tests {
     use super::*;
+
+    #[test]
+    fn a_link_asks_before_it_checks_a_games_files() {
+        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let client = client::Client::from_sender(tx);
+        let game = InstalledGame {
+            app_id: 440, name: "Game".into(), install_dir: "/none/game".into(), library: "/none".into(), size_on_disk: 0,
+            last_updated: None, last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        };
+        let local = local::LocalState { games: vec![game.clone()], ..Default::default() };
+        let (theme, mut registry, state, mut actions) = (Theme::default(), extensions::Registry::default(), client::State::default(), Vec::new());
+        let mut ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+        let egui = egui::Context::default();
+        let mut library = Library::default();
+        let mut frame = |library: &mut Library, ctx: &mut Ctx, key: Option<egui::Key>| {
+            let event = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let input = egui::RawInput { events: key.map(event).into_iter().collect(), ..Default::default() };
+            let mut out = egui.run_ui(input, |ui| library.dialogs(ui, &theme, ctx, 440, "Game", Some(&game)));
+            out.textures_delta.clear();
+        };
+
+        library.on_navigate("library", Some("ask-verify:440"));
+        library.run_pending(&mut ctx);
+        for _ in 0..3 {
+            frame(&mut library, &mut ctx, None);
+        }
+        assert!(matches!(library.dialog, Some(Dialog::Verify)));
+        assert!(commands.try_recv().is_err(), "nothing starts before the answer");
+        // Enter presses the button that has the focus: Cancel.
+        frame(&mut library, &mut ctx, Some(egui::Key::Enter));
+        frame(&mut library, &mut ctx, None);
+        assert!(library.dialog.is_none() && commands.try_recv().is_err());
+
+        // Aurora's own buttons don't ask.
+        library.on_navigate("library", Some("verify:440"));
+        library.run_pending(&mut ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::VerifyGame { game, .. }) if game.app_id == 440));
+    }
 
     #[test]
     fn game_page_requests_family_again_after_account_switch() {

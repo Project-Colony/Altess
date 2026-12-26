@@ -1339,7 +1339,7 @@ impl SteamApp {
             },
             Some(Link::Install(id)) => actions.push(nav("library", Some(format!("install:{id}")))),
             Some(Link::Uninstall(id)) => actions.push(nav("library", Some(format!("uninstall:{id}")))),
-            Some(Link::Validate(id)) => actions.push(nav("library", Some(format!("verify:{id}")))),
+            Some(Link::Validate(id)) => actions.push(nav("library", Some(format!("ask-verify:{id}")))),
             Some(Link::Store(id)) => actions.push(nav("store", Some(format!("app:{id}")))),
             Some(Link::Connect { addr, password }) => {
                 let target = match password {

@@ -2760,6 +2760,8 @@
 "Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself." = "Aurora ne connaît pas encore la version installée de Steam : son hôte Steam sans fenêtre est donc désactivé. Cela arrive après une mise à jour de Steam."
 "Nobody else sees that you play this game. It isn't shown on your profile or in your friends' activity either." = "Personne d’autre ne voit que vous jouez à ce jeu. Il n’apparaît pas non plus sur votre profil ni dans l’activité de vos amis."
 "Unmark as private" = "Ne plus marquer comme privé"
+"Verify the files of {name}?" = "Vérifier les fichiers de {name} ?"
+"A steam:// link asked for this. Files that differ from Steam's copy are downloaded again, so mods and edits made to them are lost." = "Un lien steam:// l’a demandé. Les fichiers différents de ceux de Steam sont téléchargés de nouveau : les mods et les modifications qu’ils contiennent sont perdus."
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam n’a pas modifié la confidentialité du jeu. Réessayez dans un moment."
 "xdg-mime is missing. Install the xdg-utils package." = "xdg-mime est introuvable. Installez le paquet xdg-utils."
 "Your desktop kept its own choice for steam:// links." = "Votre bureau a gardé son propre choix pour les liens steam://."

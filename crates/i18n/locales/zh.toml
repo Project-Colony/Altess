@@ -2758,6 +2758,8 @@
 "Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself." = "Aurora 尚不认识已安装的 Steam 版本，因此其无窗口的 Steam 宿主已停用。Steam 自动更新后会出现这种情况。"
 "Nobody else sees that you play this game. It isn't shown on your profile or in your friends' activity either." = "其他人看不到您在玩此游戏，您的个人资料和好友的活动动态中也不会显示它。"
 "Unmark as private" = "取消标记为私密"
+"Verify the files of {name}?" = "要验证 {name} 的文件吗？"
+"A steam:// link asked for this. Files that differ from Steam's copy are downloaded again, so mods and edits made to them are lost." = "这是由一个 steam:// 链接请求的。与 Steam 版本不同的文件会重新下载，对这些文件所做的模组和修改将会丢失。"
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam 未更改此游戏的隐私设置。请稍后再试。"
 "xdg-mime is missing. Install the xdg-utils package." = "找不到 xdg-mime。请安装 xdg-utils 软件包。"
 "Your desktop kept its own choice for steam:// links." = "您的桌面环境保留了它自己对 steam:// 链接的设置。"

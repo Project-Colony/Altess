@@ -2869,6 +2869,8 @@
 "Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself." = "Aurora ещё не знает установленную версию Steam, поэтому её хост Steam без окна отключён. Так бывает после обновления Steam."
 "Nobody else sees that you play this game. It isn't shown on your profile or in your friends' activity either." = "Никто другой не видит, что вы играете в эту игру. Её нет ни в вашем профиле, ни в ленте активности друзей."
 "Unmark as private" = "Снять отметку «приватная»"
+"Verify the files of {name}?" = "Проверить файлы {name}?"
+"A steam:// link asked for this. Files that differ from Steam's copy are downloaded again, so mods and edits made to them are lost." = "Об этом попросила ссылка steam://. Файлы, которые отличаются от копии Steam, скачиваются заново, поэтому моды и правки в них пропадут."
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam не изменил приватность игры. Попробуйте ещё раз чуть позже."
 "xdg-mime is missing. Install the xdg-utils package." = "Не найдена программа xdg-mime. Установите пакет xdg-utils."
 "Your desktop kept its own choice for steam:// links." = "Рабочий стол оставил свой выбор для ссылок steam://."
