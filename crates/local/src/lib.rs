@@ -4,6 +4,7 @@
 //! handed to the official client through `steam://` URLs.
 
 pub mod shortcuts;
+pub mod libraries;
 pub mod manage;
 pub mod servers;
 
