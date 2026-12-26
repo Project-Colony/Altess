@@ -285,10 +285,13 @@ impl Store {
                     rows[0] -= 1;
                 }
             }
-            let foot = left.min_rect().bottom() - 77.0 - 22.0 * (rows.len() - 1) as f32;
+            let foot = left.min_rect().bottom() - 70.0 - 22.0 * (rows.len() - 1) as f32;
             r.add_space((foot - r.cursor().top()).max(12.0));
             let (line, _) = r.allocate_exact_size(vec2(r.available_width(), 17.0), Sense::hover());
             s::line(r.painter(), line.left_center(), Align::Min, t!("Popular user-defined tags for this product:"), w::font(12.0), FAINT);
+            r.add_space(1.0);
+            // The rows are as high as the tags, not as a button.
+            r.spacing_mut().interact_size.y = 0.0;
             let mut picked = None;
             let mut rest = &tags[..];
             for row in rows {
