@@ -93,6 +93,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
     let open = window(ctx, window_id(), title, SIZE, |ui| {
         let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut asked };
         app.registry.show_page("settings", ui, env);
+        super::menus::leaving(app, ui.ctx());
     });
     (app.steam.settings.open, app.steam.settings.seen) = (open, open);
     for action in asked {

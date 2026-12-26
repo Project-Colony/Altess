@@ -63,6 +63,17 @@ glyph!(SPHERE, r##"<path fill-rule="evenodd" d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 
 glyph!(RETRY, r##"<path d="M12.9 5.2A5.9 5.9 0 1 0 13.9 9" fill="none" stroke="#fff" stroke-width="2"/><path d="M14.6 1.2v5.4H9.2z"/>"##);
 glyph!(PAPER, r##"<path d="M2.6 1h7.6l3.2 3.2V15H2.6zM4.6 5v1.4h6.8V5zM4.6 7.8v1.4h6.8V7.8zM4.6 10.6V12h4.6v-1.4z"/>"##);
 glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
+glyph!(RELOAD, r##"<path d="M13.2 8.9A5.3 5.3 0 1 1 11.6 4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><path d="M9.2 5.5h5.3V.2z"/>"##);
+glyph!(PHONE, r##"<path d="M4.6.6h6.8c.8 0 1.4.6 1.4 1.4v12c0 .8-.6 1.4-1.4 1.4H4.6c-.8 0-1.4-.6-1.4-1.4V2c0-.8.6-1.4 1.4-1.4zM4.7 2.6v9.2h6.6V2.6zM8 12.7a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/><path d="m6 7.2 1.5 1.5L10.2 5.6" fill="none" stroke="#fff" stroke-width="1"/>"##);
+glyph!(MAIL, r##"<path d="M.6 3.4 8 8.9l7.4-5.5v9.2H.6z"/><path d="M1.2 2.6h13.6L8 7.6z"/>"##);
+
+// The kinds of notifications.
+glyph!(COMMENT, r##"<path d="M1.4 1.6h9.2v6.6H5.8L3.4 10.6V8.2h-2z"/><path d="M11.8 4.6h2.8v6.6h-1.4v2.6l-2.8-2.6H5.6l1.8-1.8h4.4z"/>"##);
+glyph!(MESSAGE, r##"<path d="M1 2h14v9.4H7.4L3.8 14.8v-3.4H1z"/>"##);
+glyph!(TAG, r##"<path d="M1 1h6.6l7.6 7.6-6.6 6.6L1 7.6zM4.2 2.8a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z"/>"##);
+glyph!(LAYERS, r##"<path d="M8 .8 15.4 4.6 8 8.4.6 4.6z"/><path d="M2.6 6.7 8 9.5l5.4-2.8 2 1.1L8 11.6.6 7.8z"/><path d="M2.6 9.9 8 12.7l5.4-2.8 2 1.1L8 14.8.6 11z"/>"##);
+glyph!(GIFT, r##"<path d="M.8 5h6.4v3H.8zM8.8 5h6.4v3H8.8zM1.8 9h5.4v6H1.8zM8.8 9h5.4v6H8.8z"/><path d="M7.8 4.6C5 4.6 3 4 3 2.6 3 1.4 4 .9 5 1.2c1.300.4 2.300 1.8 2.800 3.4zM8.200 4.600c2.800 0 4.800-.6 4.800-2 0-1.200-1-1.700-2-1.400-1.300.4-2.300 1.800-2.800 3.400z"/>"##);
+glyph!(SWAP, r##"<path d="M10 1.400 15 5l-5 3.600V6.200H1.400V3.800H10zM6 7.400v2.400h8.600v2.400H6v2.400L1 11z"/>"##);
 
 // On the pages of the web.
 glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
@@ -123,6 +134,15 @@ pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
     egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color).paint_at(ui, rect);
 }
 
+/// [`paint`], turned by `angle` degrees around the middle of the upper edge.
+pub fn paint_turned(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32, angle: f32) {
+    if angle == 0.0 {
+        return paint(ui, rect, glyph, color);
+    }
+    let image = egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color);
+    image.rotate(angle.to_radians(), egui::vec2(0.5, 0.0)).paint_at(ui, rect);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +156,7 @@ mod tests {
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
+            RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());

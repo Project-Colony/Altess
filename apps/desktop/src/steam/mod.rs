@@ -58,11 +58,13 @@ pub fn clock(time: u64) -> String {
     }
 }
 
-/// The views that have a window of their own. Called on every frame, also
-/// while the main window is hidden in the tray.
+/// The views that have a window of their own, and the questions that can come
+/// up over every page. Called on every frame, also while the main window is
+/// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     if ui::steam(&app.prefs.theme) {
         settings_window::show(app, ctx, actions);
+        menus::leaving(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.
         actions.push(Action::Navigate { page: "settings".into(), arg: None });

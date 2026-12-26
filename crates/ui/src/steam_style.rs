@@ -241,8 +241,19 @@ fn cross(p: &Painter, center: Pos2, size: f32, color: Color32) {
     polyline(p, r, 1.2, color, &[(1.0, 0.0), (0.0, 1.0)]);
 }
 
+/// The mark of something that goes on for an unknown time: a ring in which a
+/// brighter quarter turns once in 1.1 s.
+pub fn busy_ring(ui: &Ui, center: Pos2, radius: f32, width: f32) {
+    let p = ui.painter();
+    p.circle_stroke(center, radius, Stroke::new(width, Color32::from_white_alpha(0x33)));
+    let from = (ui.input(|i| i.time) / 1.1).fract() as f32 * std::f32::consts::TAU;
+    let arc = (0..=16).map(|i| center + radius * Vec2::angled(from + std::f32::consts::FRAC_PI_2 * i as f32 / 16.0)).collect();
+    p.add(Shape::line(arc, Stroke::new(width, Color32::WHITE)));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+}
+
 /// A tick inside `rect`, drawn up to `k` (0 to 1) of its length.
-fn tick(p: &Painter, rect: Rect, width: f32, color: Color32, k: f32) {
+pub fn tick(p: &Painter, rect: Rect, width: f32, color: Color32, k: f32) {
     let (a, b, c) = ((0.0, 0.55), (0.35, 1.0), (1.0, 0.0));
     let to = |a: (f32, f32), b: (f32, f32), k: f32| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
     if k < 0.3 {
@@ -593,7 +604,9 @@ pub fn check_mark(p: &Painter, rect: Rect, k: f32, hover: bool, enabled: bool) {
 
 fn choice(ui: &mut Ui, role: Role, on: bool, label: WidgetText, mark: f32, row: f32, size: f32, paint: impl FnOnce(&Ui, Rect, &Response)) -> Response {
     let name = label.text().to_owned();
-    let text = label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font(size));
+    // One line, unless the ui asks for more: a dialog can be narrower than the label.
+    let mode = ui.style().wrap_mode.unwrap_or(egui::TextWrapMode::Extend);
+    let text = label.into_galley(ui, Some(mode), ui.available_width() - mark - 8.0, font(size));
     let (rect, resp) = ui.allocate_exact_size(vec2(mark + 8.0 + text.size().x, row.max(text.size().y)), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), on, &name));
     if ui.is_rect_visible(rect) {
@@ -1112,6 +1125,27 @@ pub fn dialog_width(ctx: &Context, width: f32) -> f32 {
     width.min(ctx.content_rect().width() - 64.0).max(120.0)
 }
 
+/// The title and the text of a dialog. They scroll in a window that is too low
+/// for the whole dialog, so that what follows them stays in sight. Once per dialog.
+/// shortcut: they keep 60 points, so a window lower than that and what follows
+/// cuts the dialog. A dialog in a window of its own would not need it.
+pub fn dialog_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.layer_id().id.with("steam-body");
+    let window = ui.ctx().content_rect().size();
+    // What the last frame had around it, from the height of the whole dialog.
+    let last = ui.data(|d| d.get_temp::<(f32, Vec2)>(id));
+    let whole = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)).map(|r| r.height());
+    let room = last.zip(whole).map_or(window.y, |((body, _), whole)| (window.y - (whole - body)).max(60.0));
+    let out = egui::ScrollArea::vertical().id_salt("steam-body").max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, add);
+    let body = out.content_size.y.min(room);
+    if last.is_none_or(|(before, size)| (before - body).abs() > 0.5 || size != window) {
+        // What follows can have another height now, which only the next frame knows.
+        ui.data_mut(|d| d.insert_temp(id, (body, window)));
+        ui.ctx().request_repaint();
+    }
+    out.inner
+}
+
 /// The title of a dialog. `danger` for one that destroys something: its line
 /// at the top turns red.
 pub fn dialog_title(ui: &mut Ui, title: &str, danger: bool) {
@@ -1349,12 +1383,24 @@ fn corner_light(rect: Rect) -> Mesh {
     shaded(rect, 16, 12, 0.0, light)
 }
 
+/// The line at the top of a dialog, 1 point high.
+fn top_line(rect: Rect, danger: bool) -> Mesh {
+    let (a, b) = if danger { (0xc44848, 0xc44848) } else { (0x00ccff, 0x3366ff) };
+    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
+    shaded(top, 1, 1, 0.0, |p| mix(hex(a), hex(b), (p.x - rect.left()) / rect.width()))
+}
+
+/// The ground of a dialog that is a window of its own: `rect` is the whole window.
+pub fn dialog_ground(p: &Painter, rect: Rect) {
+    p.rect_filled(rect, CornerRadius::ZERO, DIALOG);
+    p.add(Shape::mesh(corner_light(rect)));
+    p.add(Shape::mesh(top_line(rect, false)));
+}
+
 fn dialog_frame(shape: &mut Shape, danger: bool) {
     let Some((parts, rect)) = frame_of(shape, DIALOG) else { return };
     parts.push(Shape::mesh(corner_light(rect)));
-    let (a, b) = if danger { (0xc44848, 0xc44848) } else { (0x00ccff, 0x3366ff) };
-    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
-    parts.push(Shape::mesh(shaded(top, 1, 1, 0.0, |p| mix(hex(a), hex(b), (p.x - rect.left()) / rect.width()))));
+    parts.push(Shape::mesh(top_line(rect, danger)));
 }
 
 /// One text alone is a line of help, on a light ground. Anything else keeps
@@ -1420,6 +1466,46 @@ mod tests {
         });
         out.textures_delta.clear();
         out
+    }
+
+    #[test]
+    fn a_dialog_keeps_its_buttons_in_a_low_window() {
+        let (ctx, _) = steam();
+        // The frames that egui asks for after the window got this size: the dialog, its text and its check box in the last one.
+        let dialog = |size: Vec2| {
+            let mut seen = (Rect::NOTHING, 0.0, Rect::NOTHING);
+            for i in 0..100 {
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(ctx.input(|i| i.time) + 0.1), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    w::modal(ui.ctx(), Id::unique("dialog")).show(ui.ctx(), |ui| {
+                        ui.set_width(dialog_width(ui.ctx(), 480.0));
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        let top = ui.cursor().top();
+                        dialog_body(ui, |ui| {
+                            dialog_title(ui, "Sign Out", false);
+                            dialog_text(ui, &"This will sign you out of Aurora. ".repeat(6));
+                        });
+                        seen.1 = ui.cursor().top() - top;
+                        seen.2 = check(ui, &mut true, "Forget this account on this computer").rect;
+                        dialog_buttons(ui, &[("Confirm", Look::Blue, true), ("Cancel", Look::Grey, true)]);
+                    });
+                });
+                out.textures_delta.clear();
+                seen.0 = ctx.memory(|m| m.area_rect(Id::unique("dialog"))).unwrap();
+                if out.viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_millis(50) {
+                    return seen;
+                }
+                assert!(i < 90, "it never rests");
+            }
+            seen
+        };
+        let (whole, body, _) = dialog(vec2(800.0, 600.0));
+        assert!(body > 80.0 && whole.height() < 300.0, "{body} of {whole:?}");
+        for size in [vec2(230.0, 300.0), vec2(800.0, 600.0), vec2(400.0, 300.0), vec2(230.0, 300.0)] {
+            let (whole, body, check) = dialog(size);
+            assert!(Rect::from_min_size(Pos2::ZERO, size).contains_rect(whole), "{whole:?} in {size:?}");
+            assert!(body > 50.0 && whole.shrink(23.0).contains_rect(check), "{body}, {check:?} in {whole:?}");
+        }
     }
 
     #[test]

@@ -743,7 +743,12 @@ impl Extension for Library {
                 match result {
                     Ok(_) => {
                         let name = ctx.state.app_name(*app_id).unwrap_or_default();
-                        ctx.toast(if ctx.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool) { t!("{name} is installed", name = name) } else { t!("{name} is ready to play", name = name) });
+                        if ctx.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool) {
+                            ctx.toast(t!("{name} is installed", name = name));
+                        } else if !ui::steam(ctx.theme) {
+                            // The Steam interface has a pop-up of its own for a game, see `SteamApp::notify`.
+                            ctx.toast(t!("{name} is ready to play", name = name));
+                        }
                         ctx.act(extensions::Action::ReloadLocal);
                         self.shortcut_for_finished(ctx, *app_id);
                     }
@@ -4013,9 +4018,6 @@ impl Library {
 
     /// Compact single-column game list for `View -> Small Mode`.
     pub(crate) fn show_small_mode(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
-        if ui::steam(t) && self.steam_small_mode(ui, t, ctx) {
-            return;
-        }
         self.finish_uninstalls(ctx);
         self.downloading = ctx
             .state
@@ -4025,7 +4027,13 @@ impl Library {
             .map(|d| (d.app_id, d.paused))
             .collect();
         self.queued = ctx.state.download_queue.iter().copied().collect();
+        if !(ui::steam(t) && self.steam_small_mode(ui, t, ctx)) {
+            self.small_mode_list(ui, t, ctx);
+        }
+        self.small_mode_dialogs(ui, t, ctx);
+    }
 
+    fn small_mode_list(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         ui.add_space(4.0);
         let width = ui.available_width();
         w::search(ui, t, &mut self.search, t!("Search games"), width);
@@ -4112,7 +4120,9 @@ impl Library {
                 }
             }
         });
+    }
 
+    fn small_mode_dialogs(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         self.add_dialog(ui, t, ctx);
         self.import_dialog(ui, t, ctx);
         self.reader(ui, t, ctx);
