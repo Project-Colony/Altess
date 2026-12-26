@@ -36,6 +36,13 @@ impl Question {
             CloudSession::NotUploaded => t!("upload not started"),
             CloudSession::Suspended => t!("app suspended"),
         };
+        if other.here {
+            return [
+                t!("Cloud Out of Date").into(),
+                t!("Steam on this computer isn't done with {name} yet. ({state})", name = name, state = state),
+                t!("Both would write to the same saves. Close the game in Steam and wait until its saves are in the cloud, or play anyway.").into(),
+            ];
+        }
         let machine = if other.machine.is_empty() { "?" } else { &other.machine };
         // shortcut: Steam gives the hour of the day here, which needs the local time; use it once `ui` has that.
         let when = if other.time == 0 { "?".into() } else { ui::ago(other.time) };
@@ -53,6 +60,14 @@ impl Question {
             t!("You can still play this game, but that may create a conflict when your previous game progress successfully uploads.").into(),
         ]
     }
+}
+
+/// Where the newest saves of a game still are, if Steam Cloud waits for them.
+pub(crate) fn waits_for(report: &CloudReport) -> Option<&'static str> {
+    report.elsewhere.first().map(|other| match other.here {
+        true => t!("Steam on this computer has not yet uploaded its changes to the Steam Cloud"),
+        false => t!("Changes from another device have not yet been uploaded to the Steam Cloud"),
+    })
 }
 
 impl Library {
@@ -194,7 +209,7 @@ mod tests {
     }
 
     fn elsewhere() -> CloudReport {
-        let other = CloudElsewhere { machine: "attic".into(), state: CloudSession::Running, time: 0, device: 544 };
+        let other = CloudElsewhere { machine: "attic".into(), state: CloudSession::Running, time: 0, device: 544, here: false };
         CloudReport { app_id: 292030, elsewhere: vec![other], ..Default::default() }
     }
 
@@ -260,6 +275,18 @@ mod tests {
             let sent = bench.with(|library, ctx| library.settle_saves(ctx, choice));
             assert!(matches!(&sent[..], [Command::CloudSync { keep: Some(answer), then_launch: Some(_), .. }] if *answer == keep), "{sent:?}");
         }
+    }
+
+    #[test]
+    fn steam_on_this_computer_is_not_called_another_one() {
+        let mut bench = Bench::new(steam());
+        let mut report = elsewhere();
+        report.elsewhere[0].here = true;
+        bench.hold(report);
+        bench.frame(vec![]);
+        let texts = bench.frame(vec![]).0;
+        assert!(texts.iter().any(|t| t.0 == "Steam on this computer isn't done with The Witcher 3 yet. (app running)"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.0.contains("attic")));
     }
 
     #[test]

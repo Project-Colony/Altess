@@ -1016,10 +1016,7 @@ impl Library {
                     (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
                 }
                 r if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
-                r if !r.elsewhere.is_empty() => {
-                    let tip = t!("Changes from another device have not yet been uploaded to the Steam Cloud");
-                    (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere))
-                }
+                r if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
         };

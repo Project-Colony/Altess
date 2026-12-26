@@ -514,7 +514,7 @@ async fn the_player_is_asked_when_another_computer_is_not_done() {
     pc.steam.lock().unwrap().put(b"old");
     pc.other(ECloudPendingRemoteOperation::KECloudPendingRemoteOperationUploadPending);
     let Start::Asked(report, args) = pc.play(pc.launch(LaunchArgs::user("-novid"))).await else { panic!("it started") };
-    let attic = CloudElsewhere { machine: "attic".into(), state: CloudSession::NotUploaded, time: 1_700_000_000, device: 544 };
+    let attic = CloudElsewhere { machine: "attic".into(), state: CloudSession::NotUploaded, time: 1_700_000_000, device: 544, here: false };
     assert_eq!(report.elsewhere, [attic]);
     assert_eq!(pc.calls(), BEFORE, "nothing is fetched");
     assert_eq!(pc.saved(), "");
@@ -542,6 +542,24 @@ async fn what_this_computer_left_behind_is_no_reason_to_ask() {
     pc.steam.lock().unwrap().pending.as_mut().unwrap().client_id = Some(client_id());
     assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
     assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "SignalAppLaunchIntent anyway"]);
+    pc.end("one", "");
+    pc.report().await;
+
+    // Steam's own client on this computer has saved into the same folder.
+    let here = |pc: &Pc, operation| {
+        pc.other(operation);
+        let mut steam = pc.steam.lock().unwrap();
+        let operation = steam.pending.as_mut().unwrap();
+        (operation.machine_name, operation.device_type) = (Some(machine_name()), Some(DEVICE_PC));
+    };
+    here(&pc, ECloudPendingRemoteOperation::KECloudPendingRemoteOperationUploadPending);
+    assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
+    pc.end("two", "");
+    pc.report().await;
+    // While it still writes there, the player is told so.
+    here(&pc, ECloudPendingRemoteOperation::KECloudPendingRemoteOperationAppSessionActive);
+    let Start::Asked(report, _) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    assert!(report.elsewhere[0].here);
 }
 
 #[tokio::test]

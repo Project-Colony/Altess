@@ -440,8 +440,8 @@ impl Library {
             if let Some(r) = &report {
                 let text = if !r.conflicts.is_empty() {
                     t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
-                } else if !r.elsewhere.is_empty() {
-                    t!("Changes from another device have not yet been uploaded to the Steam Cloud").into()
+                } else if let Some(waits) = super::cloud::waits_for(r) {
+                    waits.into()
                 } else if r.uploaded + r.downloaded > 0 {
                     t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
                 } else {

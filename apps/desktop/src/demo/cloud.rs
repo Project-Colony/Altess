@@ -19,7 +19,7 @@ pub fn play(app_id: AppId, args: client::LaunchArgs, now: u64) -> Option<Event> 
     }
     let mut report = CloudReport { app_id, finished: now, ..Default::default() };
     if app_id == WITCHER_3 {
-        report.elsewhere = vec![CloudElsewhere { machine: "steamdeck".into(), state: CloudSession::NotUploaded, time: now - 3 * 3600, device: 544 }];
+        report.elsewhere = vec![CloudElsewhere { machine: "steamdeck".into(), state: CloudSession::NotUploaded, time: now - 3 * 3600, device: 544, here: false }];
     } else {
         report.errors = vec![(String::new(), "Couldn't reach Steam Cloud: Steam is temporarily unavailable".into())];
     }

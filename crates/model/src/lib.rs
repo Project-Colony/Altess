@@ -265,6 +265,9 @@ pub struct CloudElsewhere {
     pub time: u64,
     /// Steam's number for the kind of device: 1 a PC, 544 a Steam Deck.
     pub device: i32,
+    /// It is Steam's own client on this computer.
+    #[serde(default)]
+    pub here: bool,
 }
 
 /// How far another computer is with its saves of a game.

@@ -146,7 +146,12 @@ async fn launch_intent(conn: &Connection, app_id: AppId, play_anyway: bool) -> (
         }
         Ok((!refused, reply.body::<CCloudAppLaunchIntentResponse>().unwrap_or_default().pending_remote_operations))
     };
-    let ours = |o: &CCloudPendingRemoteOperation| o.client_id() == client_id();
+    // Steam's own client on this computer has saved to the same folders, so what it hasn't sent is here already.
+    let ours = |o: &CCloudPendingRemoteOperation| {
+        use ECloudPendingRemoteOperation::*;
+        let over = matches!(o.operation(), KECloudPendingRemoteOperationNone | KECloudPendingRemoteOperationUploadPending);
+        o.client_id() == client_id() || over && on_this_computer(o)
+    };
     let answer = match ask(play_anyway).await {
         // What this computer left behind itself is no reason to ask.
         Ok((false, pending)) if !play_anyway && !pending.is_empty() && pending.iter().all(ours) => ask(true).await,
@@ -159,6 +164,12 @@ async fn launch_intent(conn: &Connection, app_id: AppId, play_anyway: bool) -> (
             (true, Vec::new())
         }
     }
+}
+
+/// Whether an operation is of this computer, by another client than Aurora.
+// shortcut: two PCs with the same name aren't told apart; compare Steam's own client id once Aurora can read it.
+fn on_this_computer(o: &CCloudPendingRemoteOperation) -> bool {
+    o.device_type() == DEVICE_PC && o.machine_name().eq_ignore_ascii_case(&machine_name())
 }
 
 fn elsewhere(o: &CCloudPendingRemoteOperation) -> CloudElsewhere {
@@ -174,6 +185,7 @@ fn elsewhere(o: &CCloudPendingRemoteOperation) -> CloudElsewhere {
         },
         time: o.time_last_updated().into(),
         device: o.device_type(),
+        here: on_this_computer(o),
     }
 }
 

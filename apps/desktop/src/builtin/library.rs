@@ -5,7 +5,7 @@ use i18n::t;
 use super::{Entry, entries};
 
 #[path = "library_cloud.rs"]
-mod cloud;
+pub(crate) mod cloud;
 #[path = "library_game_data.rs"]
 mod game_data;
 #[path = "library_news.rs"]
