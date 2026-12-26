@@ -594,7 +594,7 @@ impl Library {
         let file = if !new {
             None
         } else {
-            let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file() else { return };
+            let Some(file) = rfd::FileDialog::new().add_filter("PNG, JPEG, WebP", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return };
             Some(file)
         };
         if let Err(e) = props::change_custom_art(egui, id, kind, file.as_deref()) {
