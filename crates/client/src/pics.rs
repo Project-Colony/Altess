@@ -475,6 +475,19 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         categories: common.obj("category").map(|c| c.iter().filter_map(|(k, _)| k.strip_prefix("category_")?.parse().ok()).collect()).unwrap_or_default(),
         genres: common.obj("genres").map(|g| g.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default(),
         deck: common.obj("steam_deck_compatibility").and_then(|d| d.u64("category")).unwrap_or(0) as u8,
+        newer_linux_runtime: newer_linux_runtime(info),
+    })
+}
+
+/// Does Steam run the default branch's Linux build in a runtime newer than
+/// scout (soldier, sniper, …)?
+fn newer_linux_runtime(info: &vdf::Obj) -> bool {
+    info.path(&["config", "app_mappings"]).is_some_and(|m| {
+        m.iter().filter_map(|(_, v)| v.as_obj()).any(|o| {
+            o.str("platform") == Some("linux")
+                && o.str("branch").is_none_or(str::is_empty)
+                && o.str("tool").is_some_and(|t| t.starts_with("SteamLinuxRuntime_") && t != "SteamLinuxRuntime_scout")
+        })
     })
 }
 
@@ -682,6 +695,20 @@ mod tests {
         assert_eq!(app.launch[1].beta_key, "");
         assert_eq!(app.launch[2].executable, "start-tModLoader.sh");
         assert_eq!(app.launch[2].beta_key, "");
+    }
+
+    #[test]
+    fn reads_the_linux_runtime_of_the_default_branch() {
+        let newer = |mappings: &str| {
+            let text = format!(r#""appinfo" {{ "common" {{ "name" "Game" "type" "Game" }} "config" {{ {mappings} }} }}"#);
+            super::parse_app(1, &text).unwrap().newer_linux_runtime
+        };
+        assert!(!newer(""));
+        assert!(!newer(r#""app_mappings" { "0" { "platform" "linux" "tool" "SteamLinuxRuntime_scout" } }"#));
+        // Aseprite: only its "devel" branch.
+        assert!(!newer(r#""app_mappings" { "0" { "branch" "devel" "platform" "linux" "tool" "SteamLinuxRuntime_4" } }"#));
+        // tModLoader: scout for the old branches, sniper by default.
+        assert!(newer(r#""app_mappings" { "1" { "branch" "1.3-legacy" "platform" "linux" "tool" "SteamLinuxRuntime_scout" } "3" { "platform" "linux" "tool" "SteamLinuxRuntime_sniper" } }"#));
     }
 
     #[test]
