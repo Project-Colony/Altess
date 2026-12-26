@@ -1220,10 +1220,12 @@ mod tests {
     }
 
     #[test]
-    fn every_filter_of_the_panel_has_a_name() {
+    fn every_filter_of_the_panel_has_a_name_and_a_line_of_help() {
         let groups = [&PLAYERS[..], &STATES, &HARDWARE, &FEATURES, &GENRES, &PADS, &DECK, &GAMEPLAY, &VISUAL, &AUDIO, &INPUT];
         for choice in groups.into_iter().flatten() {
             assert!(!choice.label().is_empty(), "{choice:?}");
+            // Tags and accessibility have a text with their name.
+            assert!(!choice.help().is_empty() || matches!(choice, Tag(_) | Eased(_)), "{choice:?}");
         }
     }
 
