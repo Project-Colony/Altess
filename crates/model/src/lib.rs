@@ -2053,13 +2053,24 @@ pub fn currency_country(code: i32) -> Option<&'static str> {
     })
 }
 
-/// The `cc` to load the store with: your wallet's country, like Steam's own
-/// client, so a VPN doesn't change the currency. The IP country (from
-/// sign-in) is only a fallback for accounts without a wallet. `None` = not
-/// known yet.
-pub fn store_country(wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
-    let wallet = wallet_currency.and_then(currency_country).map(str::to_string);
-    wallet.or_else(|| Some(ip_country.to_lowercase()).filter(|c| !c.is_empty()))
+/// The countries where Steam's store prices are in euros, as the store itself
+/// answered for each country code in December 2026.
+const EURO_STORES: &str = "ad al at ax ba be bg cy cz de dk ee es fi fo fr gf gi gp gr hr hu ie it lt lu lv mc me mk mq mt nc nl pf pt re \
+    ro rs se si sj sk sm va";
+
+/// The `cc` to load the store with: the country Steam names for your wallet, so
+/// a VPN or a trip doesn't change the prices. Until Steam has named it (`""`),
+/// the wallet's currency decides. Many countries share the euro, and games and
+/// prices differ a little between them: there the IP country (from sign-in)
+/// counts when its store is in euros. The dollar is shared too, but a game can
+/// cost five times as much in one country as in another, so a dollar wallet
+/// gets the American store. Without a wallet the IP country is all there is.
+/// `None` = not known yet.
+pub fn store_country(wallet_country: &str, wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
+    let known = |c: &str| Some(c.to_lowercase()).filter(|c| !c.is_empty());
+    let ip = known(ip_country);
+    let euro = ip.clone().filter(|ip| wallet_currency == Some(3) && EURO_STORES.split(' ').any(|c| c == ip));
+    known(wallet_country).or(euro).or_else(|| wallet_currency.and_then(currency_country).map(str::to_string)).or(ip)
 }
 
 #[cfg(test)]
@@ -2104,13 +2115,37 @@ mod store_country_tests {
     #[test]
     fn wallet_beats_the_vpn_country() {
         // KZT wallet, signed in through a Dutch VPN.
-        assert_eq!(store_country(Some(37), "NL").as_deref(), Some("kz"));
+        assert_eq!(store_country("", Some(37), "NL").as_deref(), Some("kz"));
+        // Euro and dollar wallets whose country Steam has named, on a trip.
+        assert_eq!(store_country("FR", Some(3), "DE").as_deref(), Some("fr"));
+        assert_eq!(store_country("US", Some(1), "TR").as_deref(), Some("us"));
+        assert_eq!(store_country("AR", Some(1), "US").as_deref(), Some("ar"));
         // No wallet: the IP country.
-        assert_eq!(store_country(None, "NL").as_deref(), Some("nl"));
+        assert_eq!(store_country("", None, "NL").as_deref(), Some("nl"));
         // Unknown currency code: the IP country.
-        assert_eq!(store_country(Some(0), "DE").as_deref(), Some("de"));
+        assert_eq!(store_country("", Some(0), "DE").as_deref(), Some("de"));
         // Nothing yet: wait.
-        assert_eq!(store_country(None, ""), None);
+        assert_eq!(store_country("", None, ""), None);
+    }
+
+    #[test]
+    fn a_shared_currency_before_steam_names_the_country() {
+        // Dying Light (239140) is sold in France and missing in Germany.
+        assert_eq!(store_country("", Some(3), "FR").as_deref(), Some("fr"));
+        assert_eq!(store_country("", Some(3), "DE").as_deref(), Some("de"));
+        // Euro wallet in a country with other prices.
+        assert_eq!(store_country("", Some(3), "CH").as_deref(), Some("de"));
+        // Dollar prices differ too much to guess from the connection.
+        for ip in ["AR", "TR", "PK", "FR", "US", ""] {
+            assert_eq!(store_country("", Some(1), ip).as_deref(), Some("us"), "{ip}");
+        }
+        // The country isn't known yet, or isn't a code at all.
+        assert_eq!(store_country("", Some(3), "").as_deref(), Some("de"));
+        assert_eq!(store_country("", Some(3), "fr gf").as_deref(), Some("de"));
+        assert!(EURO_STORES.split(' ').all(|c| c.len() == 2));
+        for own in ["us", "gb", "ch", "pl", "no", "ua", "jp", "ca"] {
+            assert!(!EURO_STORES.contains(own), "{own}");
+        }
     }
 }
 
@@ -3263,10 +3298,13 @@ pub mod art {
         }
     }
 
+    fn known(id: AppId, file: &str) -> Option<String> {
+        PATHS.read().ok()?.as_ref()?.get(&(id, file.to_string())).cloned()
+    }
+
     /// The newer address when app info gave one, else the classic one.
     fn url(id: AppId, file: &str) -> String {
-        let known = PATHS.read().ok().and_then(|m| m.as_ref()?.get(&(id, file.to_string())).cloned());
-        match known {
+        match known(id, file) {
             Some(path) => format!("{ASSETS}/{id}/{path}"),
             None => format!("{CDN}/{id}/{file}"),
         }
@@ -3276,7 +3314,9 @@ pub mod art {
         url(id, "header.jpg")
     }
     pub fn capsule(id: AppId) -> String {
-        url(id, "library_600x900.jpg")
+        // The covers of the newest games have another name.
+        let newest = known(id, "library_600x900.jpg").is_none() && known(id, "library_capsule.jpg").is_some();
+        url(id, if newest { "library_capsule.jpg" } else { "library_600x900.jpg" })
     }
     pub fn hero(id: AppId) -> String {
         url(id, "library_hero.jpg")

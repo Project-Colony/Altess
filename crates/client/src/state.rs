@@ -30,6 +30,8 @@ pub struct State {
     pub wallet: Option<(i64, i32)>,
     /// Wallet money not released yet (recent Market sales, refunds), in cents.
     pub wallet_pending: i64,
+    /// The wallet's country; empty until Steam has named it.
+    pub wallet_country: String,
     pub profiles: crate::read_cache::ReadCache<SteamId, ProfileInfo, 64>,
     /// Loaded inventories by (account, app, context).
     pub inventories: crate::read_cache::ReadCache<(SteamId, AppId, u64), model::Inventory, 32>,
@@ -212,6 +214,11 @@ fn now() -> u64 {
 }
 
 impl State {
+    /// The `cc` of the store with this account's prices; `None` until known.
+    pub fn store_country(&self) -> Option<String> {
+        model::store_country(&self.wallet_country, self.wallet.map(|(_, currency)| currency), &self.country)
+    }
+
     pub fn apply(&mut self, e: &Event) {
         match e {
             Event::Connecting => {
@@ -232,6 +239,7 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.wallet_country.clear();
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -246,6 +254,7 @@ impl State {
                 self.wallet = Some((*balance, *currency));
                 self.wallet_pending = *pending;
             }
+            Event::WalletCountry(c) => self.wallet_country = c.clone(),
             Event::Profile(p) => {
                 self.profiles.insert(p.steam_id, p.clone());
             }
