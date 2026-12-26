@@ -158,7 +158,9 @@ pub(crate) fn is_aurora_link(url: &str) -> bool {
 pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<&'a str> {
     let arg = arg?;
     match (page, arg.split_once(':')) {
-        ("library", Some(("install" | "uninstall" | "verify", id))) => Some(id),
+        // A collection. Everything else with a colon does something to a game.
+        ("library", Some(("col" | "col-name", _))) => Some(arg),
+        ("library", Some((_, id))) => Some(id),
         ("servers", Some(("connect", _))) => None,
         ("library", _) if matches!(arg, "restore" | "add") => None,
         _ => Some(arg),
@@ -876,6 +878,8 @@ mod tests {
         assert_eq!(retained_page_arg("library", Some("install:440")), Some("440"));
         assert_eq!(retained_page_arg("library", Some("uninstall:440")), Some("440"));
         assert_eq!(retained_page_arg("library", Some("verify:440")), Some("440"));
+        assert_eq!(retained_page_arg("library", Some("resetargs:440")), Some("440"));
+        assert_eq!(retained_page_arg("library", Some("col:uc-1")), Some("col:uc-1"));
         assert_eq!(retained_page_arg("servers", Some("connect:play.example.com:27015")), None);
         assert_eq!(retained_page_arg("store", Some("app:440")), Some("app:440"));
     }

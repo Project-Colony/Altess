@@ -3,9 +3,10 @@
 
 use super::{glyphs, menus};
 use crate::app::SteamApp;
+use crate::builtin::library::Library;
 use client::Link;
 use egui::{Align, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2};
-use extensions::{Action, Placement};
+use extensions::{Action, Env, Placement};
 use i18n::t;
 use model::{Persona, PersonaState, SteamId, art};
 use std::collections::HashMap;
@@ -109,12 +110,42 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-page").max_rect(page));
     inner.set_clip_rect(page.intersect(ui.clip_rect()));
     crate::shell::show_active_page(app, &mut inner, &t, actions);
+    if place.0 == "library" {
+        follow_library(app, actions);
+    }
     let told = crate::links::take_page_url(ui.ctx()).map(|url| (place, url));
     if told.as_ref().is_some_and(|(_, url)| Some(url) != address.as_ref()) {
         ui.ctx().request_repaint();
     }
     app.steam.shell.told = told;
     true
+}
+
+/// The library opens games and collections by itself, without a link. Each one
+/// is a step for the arrows, and the place where its tab leads back to.
+fn follow_library(app: &mut SteamApp, actions: &mut Vec<Action>) {
+    let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions };
+    let arg = &app.current_arg;
+    let seen = app.registry.with_ext::<Library, _>("library", env, |lib, cx| (lib.place(), lib.has_place(arg.as_deref(), cx)));
+    if let Some((now, kept)) = seen {
+        step(&mut app.back, &mut app.forward, "library", &mut app.current_arg, now, kept);
+    }
+}
+
+/// `page` went from `arg` to `now`. `kept`: `arg` can still be shown.
+fn step(back: &mut Vec<(String, Option<String>)>, forward: &mut Vec<(String, Option<String>)>, page: &str, arg: &mut Option<String>, now: Option<String>, kept: bool) {
+    if *arg == now {
+        return;
+    }
+    let left = std::mem::replace(arg, now);
+    // An argument that does something, such as "install:620", is not a place.
+    let place = crate::links::retained_page_arg(page, left.as_deref()) == left.as_deref();
+    if place && kept {
+        back.push((page.to_owned(), left));
+        forward.clear();
+    } else if back.last().is_some_and(|(p, a)| p == page && a == arg) {
+        back.pop();
+    }
 }
 
 /// The fill of the two bars and the light on their edges.
@@ -689,6 +720,27 @@ mod tests {
         out
     }
 
+
+    #[test]
+    fn what_the_library_opens_is_a_step_of_the_history() {
+        let library = |arg: &str| ("library".to_owned(), (!arg.is_empty()).then(|| arg.to_owned()));
+        let (mut back, mut forward, mut arg) = (vec![], vec![library("440")], None);
+        let mut go = |back: &mut Vec<_>, to: &str, kept| step(back, &mut forward, "library", &mut arg, library(to).1, kept);
+        go(&mut back, "", true);
+        assert!(back.is_empty(), "still the home");
+        go(&mut back, "620", true);
+        go(&mut back, "col:uc-1", true);
+        assert_eq!(back, [library(""), library("620")]);
+        // The collection is deleted, and the list of all collections is there instead.
+        go(&mut back, "collections", false);
+        assert_eq!(back, [library(""), library("620")], "nothing to go back to");
+        assert!(forward.is_empty());
+
+        // "install:620" on the page of the game itself: the question is no step of its own.
+        let (mut back, mut arg) = (vec![library("620")], Some("install:620".to_owned()));
+        step(&mut back, &mut vec![], "library", &mut arg, Some("620".into()), true);
+        assert_eq!((back, arg.as_deref()), (vec![], Some("620")));
+    }
     #[test]
     fn the_bars_are_where_steam_has_them() {
         let library = at_1268(false);

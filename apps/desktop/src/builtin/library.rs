@@ -439,11 +439,24 @@ impl Extension for Library {
             return;
         }
         match arg.and_then(|a| a.split_once(':')) {
+            Some(("col" | "col-name", _)) => {
+                self.selected = None;
+                let index = self.collections.iter().position(|c| Some(collection_key(c).as_str()) == arg);
+                self.collections_view = Some(index.map_or(CollectionsView::Overview, CollectionsView::Detail));
+            }
             Some((action, id)) => {
                 self.selected = id.parse().ok();
                 self.pending = Some(action.to_string());
             }
-            None => self.selected = arg.and_then(|a| a.parse().ok()),
+            None if arg == Some("collections") => {
+                self.selected = None;
+                self.collections_view = Some(CollectionsView::Overview);
+            }
+            None => {
+                let id = arg.and_then(|a| a.parse().ok());
+                self.custom_selected = id.and_then(|id| self.custom_index(id));
+                self.selected = id.filter(|_| self.custom_selected.is_none());
+            }
         }
     }
 
@@ -1701,6 +1714,36 @@ impl Library {
             Some(CollectionsView::Detail(j)) if j == index => self.collections_view = Some(CollectionsView::Overview),
             Some(CollectionsView::Detail(j)) if j > index => self.collections_view = Some(CollectionsView::Detail(j - 1)),
             _ => {}
+        }
+    }
+
+    /// What the page shows, as the argument that opens it again.
+    pub(crate) fn place(&self) -> Option<String> {
+        match (self.collections_view, self.custom_selected, self.selected) {
+            (Some(CollectionsView::Overview), _, _) => Some("collections".into()),
+            (Some(CollectionsView::Detail(i)), _, _) => self.collections.get(i).map(collection_key),
+            (None, Some(i), _) => self.custom.get(i).map(|g| g.id.to_string()),
+            (None, None, Some(id)) => Some(id.to_string()),
+            _ if self.news_view => Some("news".into()),
+            _ if self.hidden_only => Some("hidden".into()),
+            _ if self.soundtracks_only => Some("soundtracks".into()),
+            _ => None,
+        }
+    }
+
+    /// Whether a [`Library::place`] can still be shown. A game may have left
+    /// the account, and a collection may have been deleted.
+    pub(crate) fn has_place(&self, place: Option<&str>, ctx: &Ctx) -> bool {
+        match place {
+            None | Some("news" | "hidden" | "soundtracks") => true,
+            Some("collections") => !self.hide_collections,
+            Some(place) => match place.parse::<AppId>() {
+                Ok(id) => {
+                    let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).is_some_and(|app| !app.is_dlc());
+                    owned || self.custom_index(id).is_some() || ctx.local.games.iter().any(|g| g.app_id == id)
+                }
+                Err(_) => !self.hide_collections && self.collections.iter().any(|c| collection_key(c) == place),
+            },
         }
     }
 
@@ -5894,6 +5937,36 @@ mod themed_library_tests {
     }
 
     #[test]
+    fn every_place_of_the_library_opens_again() {
+        let collection = |name: &str, id: Option<&str>| Collection { name: name.into(), games: BTreeSet::new(), steam_id: id.map(String::from) };
+        let mut library = Library {
+            custom: vec![CustomGame { id: CUSTOM_ID_BIT | 7, ..Default::default() }],
+            collections: vec![collection("620", None), collection("Co-op", Some("uc-1"))],
+            ..Default::default()
+        };
+        let own = (CUSTOM_ID_BIT | 7).to_string();
+        for place in ["620", "hidden", "soundtracks", "news", "collections", "col:uc-1", "col-name:620", &own] {
+            library.on_navigate("library", Some(place));
+            assert_eq!(library.place().as_deref(), Some(place));
+            assert!(library.pending.is_none(), "{place} does nothing to a game");
+        }
+        assert_eq!((library.custom_selected, library.selected), (Some(0), None));
+        library.on_navigate("library", Some("col:uc-1"));
+        assert_eq!(library.collections_view, Some(CollectionsView::Detail(1)));
+        library.on_navigate("library", None);
+        assert_eq!(library.place(), None);
+
+        with_ctx(&Theme::default(), &[620], |ctx| {
+            for (place, there) in [("620", true), ("440", false), ("col:uc-1", true), ("col:uc-2", false), ("collections", true), (own.as_str(), true)] {
+                assert_eq!(library.has_place(Some(place), ctx), there, "{place}");
+            }
+        });
+        // A collection that has been deleted: the page of all collections.
+        library.on_navigate("library", Some("col:uc-2"));
+        assert_eq!(library.place().as_deref(), Some("collections"));
+    }
+
+    #[test]
     fn steam_asks_before_an_uninstall_whatever_page_is_open() {
         let egui = egui::Context::default();
         ui::install_fonts(&egui);
@@ -5911,6 +5984,7 @@ mod themed_library_tests {
         assert!(!asked(true), "Big Picture asks by itself");
         assert_eq!(library.selected, None, "the page stays");
     }
+
     #[test]
     fn sidebar_filters_and_collections_align_with_installed_and_star() {
         let ctx = egui::Context::default();
