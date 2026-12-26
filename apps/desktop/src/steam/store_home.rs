@@ -166,3 +166,20 @@ fn waiting(ui: &mut Ui) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_of_one_page_has_no_arrows_and_no_dots() {
+        let row = Rect::from_min_size(pos2(50.0, 100.0), vec2(FRONT, 209.0));
+        let one = web::painted(|ui| assert_eq!(turn(ui, "one", row, 340.0, 1, 0), None));
+        assert!(one.iter().all(|f| f.1 == Color32::TRANSPARENT));
+        let dots = web::painted(|ui| assert_eq!(turn(ui, "three", row, 340.0, 3, 1), None));
+        let dots: Vec<Rect> = dots.iter().filter(|f| f.0.size() == vec2(15.0, 8.0)).map(|f| f.0).collect();
+        assert_eq!(dots.len(), 3);
+        // Whole points: at most a half beside the middle.
+        assert!((dots[1].center() - pos2(row.center().x, 340.0)).length() <= 0.5);
+    }
+}

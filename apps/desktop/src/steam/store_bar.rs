@@ -574,3 +574,33 @@ pub(super) fn suggestions(ctx: &egui::Context, anchor: Rect, items: &[(Item, Mar
     let outside = ctx.input(|i| i.pointer.any_click()) && !area.response.hovered() && !ctx.pointer_hover_pos().is_some_and(|p| anchor.contains(p));
     (clicked, outside)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_hang_under_the_field_in_rows_of_56() {
+        let price = store::Price { final_: Some(1739), currency: "EUR".into(), ..Default::default() };
+        let games: Vec<(Item, Mark)> = (1..=4).map(|id| (Item { app_id: id, name: format!("Game {id}"), header: String::new(), large: None, price: price.clone(), windows: true }, Mark::None)).collect();
+        // The field of a page 1252 wide, as on a picture of the client.
+        let field = Rect::from_min_size(pos2(562.0, 6.0), vec2(446.0, 34.0));
+        let found = web::painted(|ui| {
+            suggestions(ui.ctx(), field, &games, false, &mut None);
+        });
+        // The dark places of the missing pictures tell where the rows are.
+        let rows: Vec<Rect> = found.iter().filter(|f| f.1 == hex(0x0f1a26)).map(|f| f.0).collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!((rows[0].min, rows[0].size()), (pos2(545.0, 84.0), vec2(148.0, 56.0)));
+        assert_eq!(rows[1].top() - rows[0].top(), 62.0);
+    }
+
+    #[test]
+    fn the_field_is_34_high_with_a_thin_edge() {
+        let mut text = String::new();
+        let found = web::painted(|ui| {
+            field(ui, &mut text, 446.0);
+        });
+        assert!(found.iter().any(|f| f.0.size() == vec2(446.0, 34.0)));
+    }
+}

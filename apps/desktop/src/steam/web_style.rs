@@ -718,35 +718,46 @@ pub fn ground(ui: &Ui) {
     ui.painter().add(mesh);
 }
 
+/// For the tests of these pages: the rectangles that `add` paints in a frame
+/// of the Steam theme, on a page of the width of Steam's.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use ui::WidgetStyle;
-
-    fn steam() -> Theme {
-        Theme { widget_style: WidgetStyle::Steam, ..Theme::nevko() }
-    }
-
-    fn frame(mut add: impl FnMut(&mut Ui)) -> Vec<(Rect, Color32)> {
-        let ctx = egui::Context::default();
-        ui::install_fonts(&ctx);
-        steam().apply(&ctx);
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1252.0, 900.0));
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+pub(crate) fn painted(mut add: impl FnMut(&mut Ui)) -> Vec<(Rect, Color32)> {
+    let ctx = egui::Context::default();
+    ui::install_fonts(&ctx);
+    Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1252.0, 900.0));
+    // egui only measures an area in the first frame it is there, then it comes in slowly.
+    let mut frame = |time: f64| {
+        let input = egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, &mut add);
         });
         out.textures_delta.clear();
-        fn walk(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
-            match shape {
-                Shape::Rect(r) => found.push((r.rect, r.fill)),
-                Shape::Vec(parts) => parts.iter().for_each(|s| walk(s, found)),
-                _ => {}
-            }
+        out
+    };
+    frame(0.0);
+    frame(1.0);
+    let out = frame(2.0);
+    fn walk(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
+        match shape {
+            Shape::Rect(r) => found.push((r.rect, r.fill)),
+            Shape::Vec(parts) => parts.iter().for_each(|s| walk(s, found)),
+            _ => {}
         }
-        let mut found = Vec::new();
-        out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
-        found
+    }
+    let mut found = Vec::new();
+    out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::painted as frame;
+    use ui::WidgetStyle;
+
+    fn steam() -> Theme {
+        Theme { widget_style: WidgetStyle::Steam, ..Theme::nevko() }
     }
 
     fn sale() -> Price {

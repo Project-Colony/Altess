@@ -32,7 +32,7 @@ impl Store {
             let taken = lines.iter().any(|l| l.package_id == line.package_id && l.line_item_id != line.line_item_id && !l.is_gift);
             let mine = !(taken || app != 0 && self.owned.contains(&app));
             let (name, picture) = known.map_or(("", ""), |n| (n.1.as_str(), n.2.as_str()));
-            if let Some(act) = cart_line(&mut left, ctx, line, name, picture, mine) {
+            if let Some(act) = cart_line(&mut left, ctx.state, line, name, picture, mine) {
                 acts.push((act, app, line.package_id, name.to_owned()));
             }
             left.add_space(8.0);
@@ -59,7 +59,7 @@ impl Store {
 }
 
 /// One line: picture, name, whom it is for, price, and the links to add or remove.
-fn cart_line(ui: &mut Ui, ctx: &Ctx, line: &model::CartLine, name: &str, picture: &str, mine: bool) -> Option<CartAct> {
+fn cart_line(ui: &mut Ui, state: &client::State, line: &model::CartLine, name: &str, picture: &str, mine: bool) -> Option<CartAct> {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 118.0), Sense::hover());
     let mut act = None;
     ui.painter().rect_filled(row, CornerRadius::same(2), web::ROW);
@@ -92,8 +92,8 @@ fn cart_line(ui: &mut Ui, ctx: &Ctx, line: &model::CartLine, name: &str, picture
         }
     });
     if line.is_gift {
-        let to = line.gift_to.map(|account| ctx.state.steam_id & 0xFFFF_FFFF_0000_0000 | u64::from(account));
-        let words = to.map_or_else(|| t!("Choose a friend…").to_owned(), |to| t!("For {name}", name = ctx.state.persona(to).name));
+        let to = line.gift_to.map(|account| state.steam_id & 0xFFFF_FFFF_0000_0000 | u64::from(account));
+        let words = to.map_or_else(|| t!("Choose a friend…").to_owned(), |to| t!("For {name}", name = state.persona(to).name));
         if web::link_at(ui, ("friend", line.line_item_id), pos2(drop.right() + 14.0, drop.center().y), &words, w::font(12.0), web::LINK).clicked() {
             act = Some(CartAct::ChooseFriend(line.line_item_id, to));
         }
@@ -110,4 +110,19 @@ fn cart_line(ui: &mut Ui, ctx: &Ctx, line: &model::CartLine, name: &str, picture
         act = Some(CartAct::AddCopy);
     }
     act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_of_the_cart_is_a_dark_row_with_its_picture() {
+        let line = model::CartLine { line_item_id: 1, package_id: 2, price: "€1.99".into(), ..Default::default() };
+        let found = web::painted(|ui| {
+            assert!(cart_line(ui, &client::State::default(), &line, "Game", "", true).is_none());
+        });
+        assert!(found.iter().any(|f| f.1 == web::ROW && f.0.height() == 118.0));
+        assert!(found.iter().any(|f| f.0.size() == vec2(184.0, 86.0)));
+    }
 }
