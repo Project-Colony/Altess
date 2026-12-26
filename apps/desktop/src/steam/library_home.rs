@@ -1,6 +1,24 @@
 //! The home page of the library: what's new, the shelves and all games.
+//!
+//! Sizes and colors are Steam's at scale 1. The page is painted at fixed
+//! places inside blocks of a known height, so rows out of view cost nothing.
 
 use super::*;
+use crate::steam::cover::{self, Big, Cover, Facts, Size};
+use crate::steam::glyphs;
+use egui::emath::easing::cubic_in_out;
+use egui::{Id, Mesh, Painter, Popup, Pos2, RectAlign, Role, Shape, Vec2, WidgetInfo};
+use store::events::{EventKind, GameEvent};
+use ui::steam_style::{self as s, hex};
+
+const SQUARE: CornerRadius = CornerRadius::ZERO;
+const DAY: u64 = 86_400;
+/// Steam's own limit.
+const MOST_SHELVES: usize = 20;
+/// Games in "Recent Games". Steam's list ends too; where was not found out.
+const MOST_RECENT: usize = 30;
+/// Cards in "What's New", as in Steam.
+const MOST_NEWS: usize = 18;
 
 // ---------- what is kept ----------
 
@@ -18,6 +36,54 @@ pub(super) enum Order {
     Size,
     Metacritic,
     Reviews,
+}
+
+impl Order {
+    pub(super) const ALL: [Self; 10] = [
+        Self::Name,
+        Self::Friends,
+        Self::Achievements,
+        Self::Hours,
+        Self::Played,
+        Self::Released,
+        Self::Added,
+        Self::Size,
+        Self::Metacritic,
+        Self::Reviews,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Name => t!("Alphabetical"),
+            Self::Friends => t!("Friends Playing"),
+            Self::Achievements => t!("% of Achievements Complete"),
+            Self::Hours => t!("Hours Played"),
+            Self::Played => t!("Last Played"),
+            Self::Released => t!("Release Date|steam"),
+            Self::Added => t!("Date Added to Library"),
+            Self::Size => t!("Size on Disk"),
+            Self::Metacritic => t!("Metacritic Score"),
+            Self::Reviews => t!("Steam Review"),
+        }
+    }
+
+    /// Games that are equal in this order stay by name.
+    pub(super) fn sort(self, games: &mut [&Game]) {
+        use std::cmp::Reverse;
+        games.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        match self {
+            Self::Name => {}
+            Self::Friends => games.sort_by_key(|g| Reverse(g.friends.len())),
+            Self::Achievements => games.sort_by_key(|g| Reverse(g.complete().map_or(-1, |n| n as i32))),
+            Self::Hours => games.sort_by_key(|g| Reverse(g.minutes)),
+            Self::Played => games.sort_by_key(|g| Reverse(g.played)),
+            Self::Released => games.sort_by_key(|g| Reverse(g.released)),
+            Self::Added => games.sort_by_key(|g| Reverse(g.added)),
+            Self::Metacritic => games.sort_by_key(|g| Reverse(g.metacritic)),
+            Self::Reviews => games.sort_by_key(|g| Reverse(g.reviews)),
+            Self::Size => games.sort_by_key(|g| (!g.installed, Reverse(g.size))),
+        }
+    }
 }
 
 /// What a shelf shows.
@@ -84,23 +150,1851 @@ impl Saved {
 #[derive(Default)]
 pub(in crate::builtin::library) struct State {
     pub(in crate::builtin::library) saved: Saved,
+    /// Height of all shelves in the last frame: their gradient goes by it.
+    height: f32,
+    /// The shelves are being put in order.
+    moving: Option<Moving>,
+    /// The settings of "What's New" are open.
+    news_settings: bool,
+    /// The game whose news were just raised (true) or lowered, and when.
+    changed: Option<(AppId, bool, f64)>,
+    /// The account for which the progress in all achievements was asked.
+    achievements_of: Option<SteamId>,
 }
+
+/// While shelves are put in order each one is only its title.
+#[derive(Default)]
+struct Moving {
+    /// The shelf that hangs on the pointer: its place in the list, and how far
+    /// under its upper edge the pointer holds it.
+    held: Option<(usize, f32)>,
+}
+
+// ---------- the games ----------
+
+/// A game as the shelves and grids need it.
+#[derive(Default)]
+pub(super) struct Game {
+    pub(super) id: AppId,
+    pub(super) name: String,
+    /// Not from Steam.
+    custom: bool,
+    pub(super) installed: bool,
+    /// It passes the filters of the column.
+    pub(super) listed: bool,
+    /// In a family: whether the player owns it, and all copies.
+    borrowed: bool,
+    copies: usize,
+    pub(super) minutes: u64,
+    /// Minutes in the last two weeks.
+    lately: u64,
+    pub(super) played: u64,
+    added: u64,
+    pub(super) released: u64,
+    pub(super) metacritic: Option<u8>,
+    /// The class of its Steam reviews and the percentage of positive ones.
+    pub(super) reviews: (u8, u8),
+    pub(super) size: u64,
+    /// Unlocked and all achievements, where they are known.
+    achievements: Option<(u32, u32)>,
+    /// Avatars and state colors of the friends who play it now.
+    friends: Vec<(String, Color32)>,
+}
+
+impl Game {
+    /// When something last happened with it.
+    fn active(&self) -> u64 {
+        self.played.max(self.added)
+    }
+
+    /// Got in the last 30 days, never played and not installed.
+    fn is_new(&self, now: u64) -> bool {
+        self.played == 0 && self.minutes == 0 && !self.installed && self.added + 30 * DAY > now
+    }
+
+    fn complete(&self) -> Option<u32> {
+        self.achievements.filter(|a| a.1 > 0).map(|(done, all)| done * 100 / all)
+    }
+
+    /// The line under its cover in an order other than by name, and the color
+    /// of a score. Steam writes nothing for its own reviews.
+    fn note(&self, order: Order) -> Option<(String, Option<Color32>)> {
+        let date = |t: u64| (t > 0).then(|| ui::date(t));
+        let text = match order {
+            Order::Name | Order::Friends | Order::Reviews => None,
+            Order::Hours if self.minutes >= 120 => Some(t!("{n} hours|steam", n = hours(self.minutes))),
+            Order::Hours => (self.minutes > 0).then(|| t!("{n} minutes|steam", n = self.minutes)),
+            Order::Played => date(self.played),
+            Order::Released => date(self.released),
+            Order::Added => date(self.added),
+            Order::Size => self.installed.then(|| ui::bytes(self.size)),
+            Order::Achievements => Some(self.complete().map_or_else(|| t!("No Achievements").to_string(), |n| t!("{n}% Complete", n = n))),
+            Order::Metacritic => {
+                let color = |n| if n >= 70 { hex(0x00ce7a) } else if n >= 50 { hex(0xffbd3f) } else { hex(0xff6874) };
+                return self.metacritic.map(|n| (n.to_string(), Some(color(n))));
+            }
+        };
+        text.map(|text| (text, None))
+    }
+
+    /// The two lines under "Time played".
+    fn play_time(&self) -> [String; 2] {
+        [
+            if self.lately >= 120 { t!("Last two weeks: {n} hrs", n = hours(self.lately)) } else { t!("Last two weeks: {n} min", n = self.lately) },
+            if self.minutes >= 120 { t!("Total: {n} hrs", n = hours(self.minutes)) } else { t!("Total: {n} min", n = self.minutes) },
+        ]
+    }
+}
+
+/// Hours with at most one decimal: "7.8", "120".
+fn hours(minutes: u64) -> String {
+    let n = (minutes as f64 / 6.0).round() / 10.0;
+    let text = if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.1}") };
+    match i18n::language().code() {
+        "fr" | "es" | "ru" => text.replace('.', ","),
+        _ => text,
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Seconds between the clock of this computer and UTC.
+fn clock_offset(now: u64) -> i64 {
+    let (clock, _) = crate::bigpicture::system::local_clock_hm();
+    let minutes = clock.split_once(':').and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?));
+    let ahead = minutes.map_or(0, |m| m - (now / 60 % 1440) as i64);
+    // Time zones go from 12 hours behind to 14 hours ahead, in quarters of an hour.
+    let ahead = if ahead <= -720 { ahead + 1440 } else if ahead > 840 { ahead - 1440 } else { ahead };
+    (ahead as f64 / 15.0).round() as i64 * 900
+}
+
+/// A day in Steam's words: today, yesterday, this week, some weeks ago, a month.
+/// Both times are of the same clock.
+fn day_name(time: u64, now: u64) -> String {
+    let ((year, month, _), (this_year, this_month, _)) = (ui::calendar_date(time), ui::calendar_date(now));
+    match (now / DAY).saturating_sub(time / DAY) {
+        0 => t!("Today|steam").to_string(),
+        1 => t!("Yesterday|steam").to_string(),
+        2..=6 => t!("This week|steam").to_string(),
+        days if (year, month) == (this_year, this_month) => match (days - 7) / 7 + 1 {
+            1 => t!("1 week ago").to_string(),
+            n => t!("{n} weeks ago", n = n),
+        },
+        _ => {
+            let name = ActivityGroup::Month(std::cmp::Reverse((year, month))).label(this_year);
+            if i18n::language() == i18n::Lang::English { name } else { name.to_lowercase() }
+        }
+    }
+}
+
+/// The title over the games last played in the same month.
+pub(super) fn played_group(time: u64) -> String {
+    let now = now();
+    match (ui::calendar_date(now).0 - ui::calendar_date(time).0, time) {
+        (_, 0) => t!("Never|steam").into(),
+        (11.., _) => t!("10+ years ago").into(),
+        _ => {
+            let ahead = clock_offset(now);
+            day_name(time.saturating_add_signed(ahead), now.saturating_add_signed(ahead))
+        }
+    }
+}
+
+// ---------- rows that page sideways ----------
+
+/// A movement of half a second from one place to another.
+#[derive(Clone, Copy, Default)]
+struct Slide {
+    from: f32,
+    to: f32,
+    since: f64,
+}
+
+fn slide_to(ui: &Ui, id: Id, from: f32, to: f32) {
+    let since = ui.input(|i| i.time);
+    ui.data_mut(|d| d.insert_temp(id, Slide { from, to, since }));
+    ui.ctx().request_repaint();
+}
+
+/// Where a movement is now, until it has ended.
+fn sliding(ui: &Ui, id: Id) -> Option<f32> {
+    let slide = ui.data(|d| d.get_temp::<Slide>(id))?;
+    let k = (ui.input(|i| i.time) - slide.since) as f32 / 0.5;
+    if k >= 1.0 {
+        ui.data_mut(|d| d.remove_temp::<Slide>(id));
+        return Some(slide.to);
+    }
+    ui.ctx().request_repaint();
+    Some(egui::lerp(slide.from..=slide.to, cubic_in_out(k)))
+}
+
+/// Things side by side that only the arrows of their heading and a sideways
+/// wheel move. They show a little beyond their column, and fade there.
+struct Strip {
+    id: Id,
+    /// The column they stand in.
+    view: Rect,
+    /// Where each thing starts and ends, from the start of the first one.
+    spans: Vec<(f32, f32)>,
+    offset: f32,
+}
+
+impl Strip {
+    const BESIDE: f32 = 24.0;
+
+    fn new(ui: &Ui, id: Id, view: Rect, spans: Vec<(f32, f32)>) -> Self {
+        let mut offset = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        if ui.rect_contains_pointer(view) {
+            let by = ui.input(|i| i.smooth_scroll_delta().x);
+            if by != 0.0 {
+                offset -= by;
+                ui.data_mut(|d| d.remove_temp::<Slide>(id.with("slide")));
+            }
+        }
+        if let Some(at) = sliding(ui, id.with("slide")) {
+            offset = at;
+        }
+        let mut strip = Self { id, view, spans, offset };
+        strip.offset = offset.clamp(0.0, strip.last());
+        ui.data_mut(|d| d.insert_temp(id, strip.offset));
+        strip
+    }
+
+    /// The furthest it goes: the last thing ends with the column.
+    fn last(&self) -> f32 {
+        (self.spans.last().map_or(0.0, |s| s.1) - self.view.width()).max(0.0)
+    }
+
+    /// Whether there is more at the left and at the right.
+    fn more(&self) -> [bool; 2] {
+        [self.offset >= 1.0, self.offset < self.last() - 0.5]
+    }
+
+    /// Where an arrow leads. Right: the first thing that is cut comes to the
+    /// start. Left: what was first is the first one out of view.
+    fn page(&self, right: bool) -> f32 {
+        let room = self.view.width() + Self::BESIDE;
+        let first = self.spans.iter().position(|s| s.0 >= self.offset - 0.5).unwrap_or(0);
+        let to = if right {
+            self.spans[first..].iter().find(|s| s.1 > self.offset + room).map(|s| s.0)
+        } else {
+            let end = self.spans.get(first).map_or(0.0, |s| s.1);
+            self.spans[..first].iter().rev().find(|s| end - s.0 > room).map(|s| s.0)
+        };
+        to.unwrap_or(if right { self.last() } else { 0.0 }).min(self.last())
+    }
+
+    fn go(&self, ui: &Ui, right: bool) {
+        slide_to(ui, self.id.with("slide"), self.offset, self.page(right));
+    }
+
+    /// Call `add` with the place of every thing that shows, and fade the ends
+    /// into `ground`, the color of the page at a height.
+    fn show(&self, ui: &mut Ui, ground: impl Fn(f32) -> Color32, mut add: impl FnMut(&mut Ui, usize, f32)) {
+        let seen = self.view.expand2(vec2(Self::BESIDE, 0.0)).intersect(ui.clip_rect());
+        let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(self.id).max_rect(self.view));
+        inner.set_clip_rect(seen);
+        for (i, &(from, to)) in self.spans.iter().enumerate() {
+            let x = self.view.left() + from - self.offset;
+            if x < seen.right() && x + to - from > seen.left() {
+                add(&mut inner, i, x.round());
+            }
+        }
+        let [left, right] = self.more();
+        let (p, from, to) = (inner.painter(), self.view.left(), self.view.right());
+        let part = |a: f32, b: f32| Rect::from_x_y_ranges(a..=b, self.view.y_range());
+        if left {
+            veil(p, part(from - 24.0, from - 12.0), &ground, [1.0, 1.0]);
+            veil(p, part(from - 12.0, from), &ground, [1.0, 0.0]);
+        }
+        if right {
+            veil(p, part(to, to + 18.0), &ground, [0.0, 1.0]);
+            veil(p, part(to + 18.0, to + 24.0), &ground, [1.0, 1.0]);
+        }
+    }
+}
+
+/// `ground` over `rect`, as strong as `sides` says at its left and right edge.
+fn veil(p: &Painter, rect: Rect, ground: &impl Fn(f32) -> Color32, sides: [f32; 2]) {
+    const N: u32 = 16;
+    let mut mesh = Mesh::default();
+    for j in 0..=N {
+        let y = egui::lerp(rect.y_range(), j as f32 / N as f32);
+        for (x, strength) in [rect.left(), rect.right()].into_iter().zip(sides) {
+            mesh.colored_vertex(pos2(x, y), ground(y).gamma_multiply(strength));
+        }
+    }
+    for j in 0..N {
+        mesh.add_triangle(2 * j, 2 * j + 1, 2 * j + 2);
+        mesh.add_triangle(2 * j + 2, 2 * j + 1, 2 * j + 3);
+    }
+    p.add(mesh);
+}
+
+// ---------- small things of the page ----------
+
+/// A gradient from top to bottom through the colors of `stops`, which stand at
+/// 0 to 1 of the height. The last color goes on to the end.
+fn down(rect: Rect, stops: &[(f32, Color32)]) -> Mesh {
+    let mut mesh = Mesh::default();
+    let end = stops.last().filter(|s| s.0 < 1.0).map(|s| (1.0, s.1));
+    for (i, (k, color)) in stops.iter().copied().chain(end).enumerate() {
+        let (y, i) = (egui::lerp(rect.y_range(), k), 2 * i as u32);
+        mesh.colored_vertex(pos2(rect.left(), y), color);
+        mesh.colored_vertex(pos2(rect.right(), y), color);
+        if i > 0 {
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i, i - 1, i + 1);
+        }
+    }
+    mesh
+}
+
+/// The color of that gradient at `k` of its height.
+fn down_at(stops: &[(f32, Color32)], k: f32) -> Color32 {
+    match stops.windows(2).find(|p| k <= p[1].0) {
+        Some(p) => w::mix(p[0].1, p[1].1, (k - p[0].0) / (p[1].0 - p[0].0)),
+        None => stops.last().map_or(Color32::BLACK, |s| s.1),
+    }
+}
+
+/// A page of the library that scrolls: its bar in a gutter of its own and,
+/// once it is more than `far` down, the tab that leads back to the top.
+pub(super) fn scroll_page(ui: &mut Ui, id: &str, far: f32, add: impl FnOnce(&mut Ui)) {
+    let page = ui.max_rect();
+    let key = ui.scope_id().with((id, "to-top"));
+    let gutter = ui.painter().add(Shape::Noop);
+    s::library_scroll_bar(ui);
+    let mut area = w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]));
+    if let Some(y) = sliding(ui, key) {
+        area = area.vertical_scroll_offset(y);
+    }
+    let out = area.show(ui, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        add(ui);
+    });
+    if out.content_size.y > out.inner_rect.height() {
+        let rect = page.with_min_x(page.right() - 12.0);
+        ui.painter().set(gutter, Shape::rect_filled(rect, SQUARE, Color32::from_rgba_unmultiplied(0x20, 0x22, 0x24, 0x33)));
+    }
+    let at = out.state.clamped_offset().y;
+    let k = ui.ctx().animate_bool_with_time(key.with("tab"), at > far, 0.3);
+    if k == 0.0 {
+        return;
+    }
+    let p = ui.painter_at(page);
+    let text = s::capitals(&p, t!("Scroll To Top"), w::font(12.0), 1.0, hex(0x7cc4ff));
+    // Steam centers it in the window, not in the page.
+    let middle = ui.ctx().content_rect().center().x.max(page.left() + text.size().x / 2.0 + 40.0);
+    let tab = Rect::from_min_size(pos2((middle - text.size().x / 2.0 - 32.0).round(), page.bottom() - 24.0 + 30.0 * (1.0 - k)), vec2(text.size().x + 64.0, 24.0));
+    let resp = ui.interact(tab, key.with("button"), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Scroll To Top")));
+    let radius = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
+    let bright = if resp.hovered() { 2.0 } else { 1.0 };
+    let lit = |c: Color32| Color32::from_rgb((c.r() as f32 * bright) as u8, (c.g() as f32 * bright) as u8, (c.b() as f32 * bright) as u8);
+    p.add(egui::epaint::Shadow { offset: [0, 0], blur: 8, spread: 0, color: Color32::from_black_alpha(136) }.as_shape(tab, radius));
+    w::gradient_rounded(&p, tab, lit(hex(0x1657c7)), lit(hex(0x292d32)), false, radius);
+    s::galley(&p, tab.center(), Align::Center, text, lit(hex(0x7cc4ff)));
+    s::focus(ui, &resp, tab.shrink(2.0), SQUARE);
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        slide_to(ui, key, at, 0.0);
+    }
+}
+
+/// The two arrows of a row that pages, from `x` on. Which one was clicked.
+fn arrows(ui: &Ui, id: Id, x: f32, y: f32, more: [bool; 2]) -> Option<bool> {
+    let mut clicked = None;
+    for (i, on) in more.into_iter().enumerate() {
+        let right = i == 1;
+        let spot = Rect::from_center_size(pos2(x + 10.0 + 30.0 * i as f32, y), Vec2::splat(20.0));
+        let resp = ui.interact(spot, id.with(("arrow", i)), if on { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, if right { t!("Next") } else { t!("Previous") }));
+        let color = Color32::WHITE.gamma_multiply(if !on { 0.2 } else if resp.hovered() { 1.0 } else { 0.8 });
+        let (tip, back) = if right { (spot.right() - 2.0, -8.5) } else { (spot.left() + 2.5, 8.5) };
+        let points = vec![pos2(tip + back, y - 8.0), pos2(tip, y), pos2(tip + back, y + 8.0)];
+        ui.painter().add(Shape::line(points, Stroke::new(1.6, color)));
+        s::focus(ui, &resp, spot, CornerRadius::same(2));
+        if on && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            clicked = Some(right);
+        }
+    }
+    clicked
+}
+
+/// The frame of the two lists of a shelf heading, at `corner` or, without room
+/// below, over `above`.
+fn list_under<R>(resp: &egui::Response, corner: Pos2, above: f32, width: f32, add: impl FnOnce(&mut Ui) -> R) {
+    let shadow = resp.ctx.global_style().visuals.popup_shadow;
+    let frame = s::menu_frame(0).inner_margin(Margin::symmetric(0, 8)).shadow(shadow);
+    let anchor = Rect::from_min_max(pos2(corner.x, above), pos2(corner.x + width, corner.y));
+    Popup::menu(resp).anchor(anchor).align(RectAlign::BOTTOM_START).gap(0.0).frame(frame).width(width).show(|ui| {
+        ui.set_min_width(width);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui)
+    });
+}
+
+/// "SORT BY" and the list of orders, from `at` on. The end of it, and the choice.
+pub(super) fn sort_by(ui: &Ui, id: Id, at: Pos2, order: Order) -> (f32, Option<Order>) {
+    let p = ui.painter();
+    let color = hex(0xa0a1a5);
+    let title = s::capitals(p, t!("Sort By|steam"), s::font_light(14.0), 1.0, color);
+    let end = s::galley(p, at + vec2(0.0, 1.5), Align::Min, title, color).right();
+    let label = order.label();
+    let text = p.layout_no_wrap(label.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
+    let button = Rect::from_min_size(pos2((end + 8.0).round(), at.y - 10.0), vec2((text.size().x + 29.0).round(), 21.0));
+    let resp = ui.interact(button, id.with("sort"), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{} {label}", t!("Sort By|steam"))));
+    let lit = resp.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
+    p.rect_filled(button, CornerRadius::same(3), Color32::from_white_alpha(26));
+    s::galley(p, pos2(button.left() + 6.0, button.center().y - 0.5), Align::Min, text, if lit { Color32::WHITE } else { hex(0xcccccc) });
+    chevron(p, pos2(button.right() - 10.5, button.center().y + 0.5), hex(0x969696));
+    s::focus(ui, &resp, button, CornerRadius::same(3));
+    let mut picked = None;
+    list_under(&resp, pos2(button.left() - 70.0, button.bottom() + 2.0), button.top() + 2.0, 230.0, |ui| {
+        for choice in Order::ALL {
+            if s::drop_row(ui, s::List::SORT, choice.label(), choice == order).clicked() {
+                picked = Some(choice);
+                ui.close();
+            }
+        }
+    });
+    let _ = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (button.right(), picked)
+}
+
+// ---------- the page ----------
+
+/// Behind the page, where nothing covers it.
+const BEHIND: [(f32, Color32); 3] = [(0.0, hex(0x2d333c)), (0.2, hex(0x23272d)), (0.6, hex(0x171d25))];
+/// Behind "What's New".
+const NEWS: [(f32, Color32); 3] = [(0.0, hex(0x2d333c)), (0.2, hex(0x2d333c)), (1.0, hex(0x171d25))];
+/// Behind the shelves.
+const SHELVES: [(f32, Color32); 2] = [(0.0, hex(0x2d333c)), (0.2, hex(0x24282f))];
 
 impl Library {
     /// The home page.
-    pub(crate) fn steam_home(&mut self, _ui: &mut Ui, _t: &Theme, _ctx: &mut Ctx) -> bool {
-        false
+    pub(crate) fn steam_home(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        let page = ui.max_rect();
+        let size = Size::of(page.size());
+        if ctx.state.online() && ctx.state.family.is_none() {
+            self.load_family(ctx); // for the family's shelf and the number of copies
+        }
+        let stock = self.steam_stock(ctx);
+        ui.painter().add(down(page, &BEHIND));
+        scroll_page(ui, "steam-home", 1000.0, |ui| {
+            if self.whats_new_enabled() {
+                self.steam_whats_new(ui, ctx, size, &stock);
+            }
+            if stock.is_empty() {
+                if ctx.state.apps.is_none() {
+                    ui.add_space(60.0);
+                    w::loading(ui, t, t!("Loading your library…"));
+                } else {
+                    empty_library(ui, ctx);
+                }
+                return;
+            }
+            self.steam_shelves(ui, t, ctx, size, &stock);
+        });
+        self.steam_news_settings(ui, &stock);
+        true
     }
 
     /// "Update News" of the View menu.
     pub(crate) fn steam_news(&mut self, _ui: &mut Ui, _t: &Theme, _ctx: &mut Ctx) -> bool {
         false
     }
+
+    /// Every game of the page that is open: all that are not hidden on the home
+    /// page, the hidden ones, or the soundtracks.
+    pub(super) fn steam_stock(&mut self, ctx: &Ctx) -> Vec<Game> {
+        // The text in the search field is for the column only.
+        let search = std::mem::take(&mut self.search);
+        let filtered = self.filter != Filter::All || self.adv.count() > 0;
+        let listed: Option<HashSet<AppId>> = filtered.then(|| self.filtered(ctx).iter().map(|e| e.app_id).collect());
+        let (filter, adv) = (std::mem::take(&mut self.filter), std::mem::take(&mut self.adv));
+        let entries = self.filtered(ctx);
+        (self.search, self.filter, self.adv) = (search, filter, adv);
+
+        let mine: HashMap<AppId, &model::PlayerGame> =
+            ctx.state.player_games.get(&ctx.state.steam_id).and_then(|r| r.as_ref().ok()).into_iter().flatten().map(|g| (g.app_id, g)).collect();
+        let shared: HashMap<AppId, &[SteamId]> =
+            family(ctx).into_iter().flat_map(|f| &f.shared).filter(|a| !a.excluded).map(|a| (a.app_id, a.owners.as_slice())).collect();
+        let mut players: HashMap<AppId, Vec<(String, Color32)>> = HashMap::new();
+        for p in ctx.state.friends.iter().filter(|f| *f.1 == model::Relationship::Friend).filter_map(|f| ctx.state.personas.get(f.0)) {
+            if let Some(game) = p.game_app_id {
+                let away = matches!(p.state, model::PersonaState::Away | model::PersonaState::Snooze);
+                let color = if away { hex(0x7ab70e) } else { hex(0xa1f410) };
+                players.entry(game).or_default().push((art::avatar(p.avatar_hash.as_deref()), color));
+            }
+        }
+        let mut stock: Vec<Game> = entries
+            .iter()
+            .map(|e| {
+                let (own, here) = (mine.get(&e.app_id), e.installed);
+                let owners = shared.get(&e.app_id).copied().unwrap_or_default();
+                Game {
+                    id: e.app_id,
+                    name: e.name.to_owned(),
+                    custom: false,
+                    installed: here.is_some(),
+                    listed: listed.as_ref().is_none_or(|l| l.contains(&e.app_id)),
+                    borrowed: !owners.is_empty() && !owners.contains(&ctx.state.steam_id),
+                    copies: owners.len(),
+                    minutes: here.and_then(|g| g.playtime_minutes).max(own.map(|g| g.playtime_minutes)).unwrap_or(0),
+                    lately: own.map_or(0, |g| g.playtime_2weeks),
+                    played: here.and_then(|g| g.last_played).max(own.and_then(|g| g.last_played)).unwrap_or(0),
+                    added: e.owned.and_then(|o| o.acquired_at).unwrap_or(0),
+                    released: e.owned.and_then(|o| o.released).unwrap_or(0),
+                    metacritic: e.owned.and_then(|o| o.metacritic),
+                    reviews: e.owned.map_or((0, 0), |o| o.reviews),
+                    size: here.map_or(0, |g| g.size_on_disk),
+                    achievements: ctx.state.achievements.get(&e.app_id).copied(),
+                    friends: players.remove(&e.app_id).unwrap_or_default(),
+                }
+            })
+            .collect();
+        if !self.soundtracks_only {
+            // Games added by hand are always installed; the other filters know nothing about them.
+            let listed = self.adv.count() == 0 && matches!(self.filter, Filter::All | Filter::Installed);
+            let shown = self.custom.iter().filter(|g| self.hidden.contains(&g.id) == self.hidden_only);
+            stock.extend(shown.map(|g| Game { id: g.id, name: g.name.clone(), custom: true, installed: true, listed, ..Default::default() }));
+        }
+        stock
+    }
+
+    /// A cover in `rect` with everything the library does with one. `recent`:
+    /// it shows whether the game is installed. `order`: what its shelf is sorted by.
+    pub(super) fn steam_cover(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, rect: Rect, game: &Game, recent: bool, order: Order) {
+        let picture = self.steam_picture(ctx, game);
+        let small = rect.width() < 154.0;
+        let download = self.steam_download(ctx, game.id);
+        let friends: &[_] = if matches!(order, Order::Name | Order::Friends) { &game.friends } else { &[] };
+        let c = Cover {
+            id: game.id,
+            name: &game.name,
+            picture: &picture,
+            mark: game.is_new(now()).then(|| if small { t!("New|steam") } else { t!("New to library") }),
+            absent: recent && !game.installed,
+            friends,
+            copies: game.copies,
+            note: game.note(order),
+            progress: download.as_ref().map(|d| d.1),
+        };
+        let shown = cover::show(ui, rect, &c, self.dragging_game.is_none());
+        if shown.button {
+            self.install_dialog = Some(InstallDialog::new(game.id, ctx));
+        }
+        self.steam_cover_input(t, ctx, &shown.resp, game, &c, true, download);
+    }
+
+    /// The portrait picture of a game: the player's own, or the one of Steam.
+    fn steam_picture(&self, ctx: &Ctx, game: &Game) -> String {
+        match self.custom_index(game.id) {
+            Some(i) => self.custom_capsule(i).unwrap_or_default(),
+            None => props::capsule_for(game.id, &ctx.local.steam_root, ctx.state.steam_id, &ctx.local.accounts),
+        }
+    }
+
+    /// Clicks, drags, the menu and the card of a cover.
+    fn steam_cover_input(&mut self, t: &Theme, ctx: &mut Ctx, resp: &egui::Response, game: &Game, c: &Cover, leaning: bool, download: Option<(String, f32)>) {
+        if self.dragging_game.is_none() {
+            // Aurora does not count how long a game added by hand is played.
+            let lines = if game.custom { Vec::new() } else { game.play_time().into() };
+            cover::card(resp, c, leaning, || Facts { friends: &game.friends, download, lines });
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) && !self.hide_collections {
+            self.dragging_game = Some((game.id, game.name.clone()));
+        }
+        if game.custom {
+            let Some(i) = self.custom_index(game.id) else { return };
+            if let Some(act) = super::super::custom_menu(t, ctx, resp, &self.custom[i]) {
+                self.menu_request = Some((game.id, act));
+            }
+            if resp.clicked() {
+                (self.selected, self.custom_selected, self.collections_view) = (None, Some(i), None);
+            }
+        } else {
+            self.game_menu(t, ctx, resp, game.id, game.installed, ctx.state.playing == Some(game.id));
+            if resp.clicked() {
+                (self.selected, self.custom_selected, self.collections_view) = (Some(game.id), None, None);
+            }
+        }
+    }
+
+    /// A download in words and how far it is.
+    fn steam_download(&self, ctx: &Ctx, id: AppId) -> Option<(String, f32)> {
+        match setup_state(ctx, id, true) {
+            Setup::Downloading(d) => Some((t!("Downloading|steam").to_string(), d.fraction())),
+            _ => None,
+        }
+    }
+
+    /// Covers in rows over the width of `column`, at most `rows` of them, with 8
+    /// points over the first one. Steam does not count these 8 for the height.
+    pub(super) fn steam_grid(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, cell: Vec2, column: egui::Rangef, games: &[&Game], rows: usize, order: Order) {
+        let (columns, step) = tracks(column.span(), cell.x);
+        let rows = rows.min(games.len().div_ceil(columns));
+        ui.add_space(8.0);
+        for (i, row) in games.chunks(columns).take(rows).enumerate() {
+            let height = cell.y + if i + 1 == rows { 16.0 } else { 24.0 };
+            if w::skip_offscreen_row(ui, height) {
+                continue;
+            }
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            for (i, game) in row.iter().enumerate() {
+                let rect = Rect::from_min_size(pos2((column.min + step * i as f32).round(), line.top() + 1.0), cell);
+                self.steam_cover(ui, t, ctx, rect, game, false, order);
+            }
+        }
+    }
+}
+
+/// How many covers of a width stand beside each other with at least 16 points
+/// between them, and how far apart they start when they fill the whole width.
+fn tracks(width: f32, cover: f32) -> (usize, f32) {
+    let n = ((width + 16.0) / (cover + 16.0)).floor().max(1.0);
+    (n as usize, if n > 1.0 { (width - cover) / (n - 1.0) } else { cover })
+}
+
+/// The player's family, if there is one that shares games.
+fn family<'a>(ctx: &Ctx<'a>) -> Option<&'a model::Family> {
+    ctx.state.family.as_ref()?.as_ref().ok()?.family.as_ref().filter(|f| f.shared_available)
+}
+
+/// The library of an account without any game.
+fn empty_library(ui: &mut Ui, ctx: &mut Ctx) {
+    ui.add_space(100.0);
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 100.0), Sense::hover());
+    let p = ui.painter();
+    let soft = Color32::from_white_alpha(204);
+    s::line(p, pos2(rect.center().x, rect.top() + 14.0), Align::Center, t!("It doesn't look like there's anything in your game library."), w::font(24.0), soft);
+    let visit = t!("Visit the {store} to find games to add:", store = t!("Steam Store|steam"));
+    s::line(p, pos2(rect.center().x, rect.top() + 72.0), Align::Center, &visit, w::font(18.0), soft);
+    let row = |ui: &mut Ui, labels: &[&str]| {
+        let mut clicked = None;
+        let each = ((width.min(1200.0) - 80.0) / labels.len() as f32 - 20.0).min(340.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            ui.add_space(((width - (each + 20.0) * labels.len() as f32 + 20.0) / 2.0).max(0.0));
+            for (i, label) in labels.iter().enumerate() {
+                if s::button_sized(ui, &label.to_uppercase(), s::Look::Grey, 42.0, 16.0, each).clicked() {
+                    clicked = Some(i);
+                }
+            }
+        });
+        ui.add_space(20.0);
+        clicked
+    };
+    let web = |path: &str| {
+        crate::links::open_http(&format!("https://store.steampowered.com/{path}"));
+    };
+    match row(ui, &[t!("Free to Play Games"), t!("Games on Sale Now"), t!("New Releases|steam")]) {
+        Some(0) => web("genre/Free%20to%20Play/"),
+        Some(1) => ctx.navigate("store", Some("section:specials".into())),
+        Some(_) => ctx.navigate("store", Some("section:new_releases".into())),
+        None => {}
+    }
+    match row(ui, &[t!("Activate a Product"), t!("Redeem a Wallet Code")]) {
+        Some(0) => web("account/registerkey"),
+        Some(_) => web("account/redeemwalletcode"),
+        None => {}
+    }
+}
+
+// ---------- what's new ----------
+
+/// What a card of "What's New" was asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum NewsAct {
+    Read,
+    Game,
+    Remove,
+    Less,
+    More,
+}
+
+/// The word for the kind of a post, in Steam's words where it has one.
+fn kind_name(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::SmallUpdate => t!("Small update|steam"),
+        EventKind::Update => t!("Regular update|steam"),
+        EventKind::MajorUpdate => t!("Major update|steam"),
+        EventKind::News => t!("News|steam"),
+        EventKind::InGameEvent => t!("In-game event"),
+        EventKind::Other => t!("Announcement"),
+    }
+}
+
+/// A post: its game, the posts of that game, and which one it is.
+type Post = (AppId, Arc<Vec<GameEvent>>, usize);
+
+/// The posts of one game that the player wants to see: three of them, more or
+/// fewer after "Show More" and "Show Less", and only major updates after a
+/// second "Show Less".
+fn wanted<'a>(posts: &'a [GameEvent], saved: &'a Saved, interest: i8, now: u64) -> impl Iterator<Item = usize> + 'a {
+    let most = match interest {
+        ..=-1 => 1,
+        0 => 3,
+        1 => 6,
+        _ => 12,
+    };
+    let fits = move |e: &GameEvent| {
+        now.saturating_sub(e.time) < 45 * DAY && (!saved.updates_only || e.kind.is_update()) && (interest > -2 || e.kind == EventKind::MajorUpdate)
+    };
+    posts.iter().enumerate().filter(move |(_, e)| fits(e) && !saved.removed.contains(&e.gid)).map(|(i, _)| i).take(most)
+}
+
+impl Library {
+    /// The posts of "What's New", newest first, and whether some still load.
+    fn steam_posts(&mut self, stock: &[Game]) -> (Vec<Post>, bool) {
+        let mut played: Vec<&Game> = stock.iter().filter(|g| g.played > 0 && !g.custom).collect();
+        played.sort_by_key(|g| std::cmp::Reverse(g.played));
+        let mut ids: Vec<AppId> = played.iter().take(10).map(|g| g.id).collect();
+        // A game the player wants more of is asked for however long ago it was
+        // played. The library keeps the news of 16 games.
+        let raised = self.steam.home.saved.interest.iter().filter(|i| *i.1 > 0).map(|i| *i.0);
+        let more: Vec<AppId> = raised.filter(|id| !ids.contains(id) && stock.iter().any(|g| g.id == *id)).take(5).collect();
+        ids.extend(more);
+        let (mut posts, mut loading, now) = (Vec::new(), false, now());
+        for id in ids {
+            let Some(list) = self.events(id) else {
+                loading = true;
+                continue;
+            };
+            let saved = &self.steam.home.saved;
+            let interest = saved.interest.get(&id).copied().unwrap_or(0);
+            posts.extend(wanted(&list, saved, interest, now).map(|i| (id, list.clone(), i)));
+        }
+        posts.sort_by_key(|(_, list, i)| std::cmp::Reverse(list[*i].time));
+        posts.truncate(MOST_NEWS);
+        (posts, loading)
+    }
+
+    fn steam_whats_new(&mut self, ui: &mut Ui, ctx: &mut Ctx, size: Size, stock: &[Game]) {
+        let (posts, loading) = self.steam_posts(stock);
+        if posts.is_empty() && !loading {
+            return;
+        }
+        let (height, card) = match size {
+            Size::Small => (283.0, 240.0),
+            Size::Medium => (300.0, 280.0),
+            Size::Large => (324.0, 312.0),
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        ui.painter().add(down(rect, &NEWS));
+        let id = ui.scope_id().with("steam-whats-new");
+        let view = Rect::from_min_max(pos2(rect.left() + 24.0, rect.top() + 41.0), pos2(rect.right() - 16.0, rect.bottom()));
+        let many = if posts.is_empty() { 5 } else { posts.len() };
+        let strip = Strip::new(ui, id, view, (0..many).map(|i| i as f32 * (card + 16.0)).map(|x| (x, x + card)).collect());
+
+        let y = rect.top() + 27.0;
+        let title = s::line(ui.painter(), pos2(view.left(), y), Align::Min, t!("What's New|steam"), w::font(16.0), Color32::from_white_alpha(204));
+        let cog = Rect::from_min_size(pos2(title.right() + 5.0, y - 8.0), Vec2::splat(16.0));
+        let resp = ui.interact(cog.expand(2.0), id.with("settings"), Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("What's New Settings")));
+        let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+        glyphs::paint(ui, cog, glyphs::COG, Color32::from_white_alpha((128.0 + 127.0 * k) as u8));
+        s::focus(ui, &resp, cog, SQUARE);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.steam.home.news_settings = true;
+        }
+        self.steam_news_changed(ui, ctx, pos2(cog.right() + 14.0, y));
+        if let Some(right) = arrows(ui, id, rect.right() - 76.0, y + 1.0, strip.more()) {
+            strip.go(ui, right);
+        }
+
+        let (now, ahead) = (now(), clock_offset(now()));
+        let there = |t: u64| t.saturating_add_signed(ahead);
+        let mut act = None;
+        strip.show(ui, |y| down_at(&NEWS, (y - rect.top()) / rect.height()), |ui, i, x| {
+            let spot = Rect::from_min_size(pos2(x, view.top()), vec2(card, view.height()));
+            let Some((app, list, index)) = posts.get(i) else {
+                let picture = Rect::from_min_size(spot.min + vec2(0.0, 19.0), vec2(card, card * 9.0 / 16.0));
+                ui.painter().rect_filled(picture, CornerRadius::same(6), Color32::from_black_alpha(170));
+                return;
+            };
+            let event = &list[*index];
+            let Some(game) = stock.iter().find(|g| g.id == *app) else { return };
+            let icon = ctx.state.apps.as_ref().and_then(|a| a.get(app)).and_then(|o| o.icon.as_deref()).map(|h| art::icon(*app, h));
+            let interest = self.steam.home.saved.interest.get(app).copied().unwrap_or(0);
+            let day = day_name(there(event.time), there(now));
+            let header = art::header(*app);
+            let icons: Vec<&str> = icon.as_deref().into_iter().chain([header.as_str()]).collect();
+            if let Some(what) = news_card(ui, spot, event, &day, &game.name, &icons, interest, size) {
+                act = Some((*app, *index, what));
+            }
+        });
+        let Some((app, index, what)) = act else { return };
+        let home = &mut self.steam.home;
+        match what {
+            NewsAct::Read => self.reader = Some(Reader { app, index }),
+            NewsAct::Game => self.selected = Some(app),
+            NewsAct::Remove => {
+                if let Some((_, list, _)) = posts.iter().find(|p| p.0 == app && p.2 == index) {
+                    home.saved.removed.insert(list[index].gid.clone());
+                }
+            }
+            NewsAct::Less | NewsAct::More => {
+                let up = what == NewsAct::More;
+                raise(&mut home.saved.interest, app, up);
+                home.changed = Some((app, up, ui.input(|i| i.time)));
+            }
+        }
+    }
+
+    /// "Now showing more updates for ...", with a way back, for half a minute.
+    fn steam_news_changed(&mut self, ui: &mut Ui, ctx: &Ctx, at: Pos2) {
+        let Some((app, up, since)) = self.steam.home.changed else { return };
+        let left = since + 29.0 - ui.input(|i| i.time);
+        if left <= 0.0 {
+            self.steam.home.changed = None;
+            return;
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if left > 1.0 { left - 1.0 } else { 0.03 }));
+        let dim = (left as f32).min(1.0);
+        let game = ctx.state.app_name(app).unwrap_or_default().to_string();
+        let words = if up { t!("Now showing more updates for {game}.", game = game) } else { t!("Now showing fewer updates for {game}.", game = game) };
+        let color = Color32::from_white_alpha(128).gamma_multiply(dim);
+        let end = s::line(ui.painter(), at, Align::Min, &words, s::font_light(15.0), color).right();
+        let label = t!("Undo|steam");
+        let text = ui.painter().layout_no_wrap(label.to_owned(), s::font_light(15.0), Color32::PLACEHOLDER);
+        let button = Rect::from_min_size(pos2(end + 10.0, at.y - 13.0), vec2(text.size().x + 14.0, 26.0));
+        let resp = ui.interact(button, ui.scope_id().with("steam-news-undo"), Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        ui.painter().rect_filled(button, CornerRadius::same(4), Color32::from_rgba_unmultiplied(0xd3, 0xd8, 0xe0, if resp.hovered() { 66 } else { 36 }).gamma_multiply(dim));
+        s::galley(ui.painter(), button.center(), Align::Center, text, color);
+        s::focus(ui, &resp, button, CornerRadius::same(4));
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            raise(&mut self.steam.home.saved.interest, app, !up);
+            self.steam.home.changed = None;
+        }
+    }
+
+    /// The settings behind the cog. A window of its own in Steam.
+    fn steam_news_settings(&mut self, ui: &mut Ui, stock: &[Game]) {
+        if !self.steam.home.news_settings {
+            return;
+        }
+        let hidden = self.hidden.len();
+        let saved = &mut self.steam.home.saved;
+        let mut close = false;
+        let room = ui.ctx().content_rect().size() - vec2(48.0, 48.0);
+        let modal = w::modal(ui.ctx(), Id::unique("steam-news-settings")).show(ui.ctx(), |ui| {
+            let size = vec2(842.0, 720.0).min(room) - vec2(48.0, 48.0);
+            ui.set_width(size.x);
+            ui.set_min_height(size.y);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            close = s::close_cross(ui, ui.max_rect().right_top() + vec2(24.0, -24.0));
+            ui.set_max_width(size.x - 14.0); // where a scroll bar would be
+            s::dialog_title(ui, t!("What's New|steam"), false);
+            let dim = Color32::from_white_alpha(102);
+            let about = t!("Developers write here about updates, events and other news of your games. Aurora shows the posts of the last 45 days from the games you played last.");
+            ui.add(egui::Label::new(egui::RichText::new(about).font(s::font_light(13.0)).line_height(Some(19.0)).color(dim)).wrap());
+            ui.add_space(20.0);
+            s::field_title(ui, t!("Visibility Settings"));
+            let line = |words: &str, size: f32, color: u32| egui::Label::new(egui::RichText::new(words).font(w::font(size)).line_height(Some(18.0)).color(hex(color))).wrap();
+            let frame = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(0x3b, 0x3f, 0x48, 0x80)).corner_radius(3);
+            frame.inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 7 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let row = ui.available_rect_before_wrap();
+                ui.allocate_ui_with_layout(vec2(row.width() - 60.0, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.add(line(t!("Only show product updates not other types of events and news"), 14.0, 0xdfe3e6));
+                    ui.add_space(8.0);
+                    ui.add(line(t!("(Individual game frequency can be adjusted by right clicking a news item.)"), 13.0, 0xacb2b8));
+                });
+                let spot = Rect::from_min_size(pos2(row.right() - 34.0, row.top() + 4.0), vec2(38.0, 22.0));
+                s::switch(&mut ui.new_child(egui::UiBuilder::new().max_rect(spot)), &mut saved.updates_only);
+            });
+            ui.add_space(22.0);
+            frame.inner_margin(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let words = if hidden == 1 {
+                    t!("{n} game is hidden from your Library and as a result hidden from What's New.", n = hidden)
+                } else {
+                    t!("{n} games are hidden from your Library and as a result hidden from What's New.", n = hidden)
+                };
+                ui.add(line(&words, 14.0, 0xdfe3e6));
+            });
+            ui.add_space(22.0);
+            s::field_title(ui, t!("Priority Settings"));
+            for (up, some, none) in [
+                (false, t!("You have asked to Show Less for the following games:"), t!("You haven't asked to Show Less for any games yet.")),
+                (true, t!("You have asked to Show More for the following games:"), t!("You haven't asked to Show More for any games yet.")),
+            ] {
+                let games: Vec<&Game> = stock.iter().filter(|g| saved.interest.get(&g.id).is_some_and(|n| (*n > 0) == up)).collect();
+                egui::Frame::new().fill(Color32::from_black_alpha(68)).corner_radius(4).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new(if games.is_empty() { none } else { some }).font(s::font_light(13.0)).color(dim));
+                    if games.is_empty() {
+                        return;
+                    }
+                    egui::ScrollArea::vertical().id_salt(("steam-interest", up)).max_height(75.0).show(ui, |ui| {
+                        for game in games {
+                            ui.horizontal(|ui| {
+                                ui.label(w::text(&game.name, 13.0, hex(0xacb2b8)));
+                                if s::button_sized(ui, "×", s::Look::Grey, 19.0, 13.0, 18.0).on_hover_text(t!("Remove|steam")).clicked() {
+                                    saved.interest.remove(&game.id);
+                                }
+                            });
+                        }
+                    });
+                });
+                ui.add_space(22.0);
+            }
+        });
+        if close || modal.should_close() {
+            self.steam.home.news_settings = false;
+        }
+    }
+}
+
+/// One step more or less of a game's news. In the middle it leaves the list.
+fn raise(interest: &mut BTreeMap<AppId, i8>, app: AppId, up: bool) {
+    let n = (interest.get(&app).copied().unwrap_or(0) + if up { 1 } else { -1 }).clamp(-2, 2);
+    if n == 0 {
+        interest.remove(&app);
+    } else {
+        interest.insert(app, n);
+    }
+}
+
+/// A post as a card: the day, the picture, the title and the game. The last of
+/// `icons` is the wide picture of the game, for a post without one.
+fn news_card(ui: &mut Ui, spot: Rect, event: &GameEvent, day: &str, game: &str, icons: &[&str], interest: i8, size: Size) -> Option<NewsAct> {
+    let mut act = None;
+    let id = ui.scope_id().with(("news", &event.gid));
+    let small = size == Size::Small;
+    let p = ui.painter().clone();
+    s::line(&p, pos2(spot.left(), spot.top() + 8.5), Align::Min, day, s::font_light(12.0), Color32::from_white_alpha(102));
+
+    let picture = Rect::from_min_size(spot.min + vec2(0.0, 19.0), vec2(spot.width(), spot.width() * 9.0 / 16.0));
+    let radius = CornerRadius::same(6);
+    let mut job = egui::text::LayoutJob::simple(event.title.clone(), s::font_light(if small { 13.0 } else { 15.0 }), Color32::from_white_alpha(179), spot.width());
+    job.sections[0].format.line_height = Some(18.0);
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('…');
+    let title = p.layout_job(job);
+    let title_at = pos2(spot.left(), (picture.bottom() + 1.0).round());
+
+    let whole = picture.with_max_y(title_at.y + title.size().y);
+    let resp = ui.interact(whole, id, Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &event.title));
+    let corner = Rect::from_min_size(picture.right_top() + vec2(-25.0, 0.0), Vec2::splat(25.0));
+    let options = ui.interact(corner, id.with("options"), Sense::click());
+    options.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Options|steam")));
+    let menu_open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&options));
+    let over = ui.ctx().animate_bool_with_time(id.with("over"), picture.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::ZERO)) && resp.contains_pointer() || resp.has_focus() || menu_open, 0.24);
+
+    p.rect_filled(picture, radius, Color32::from_black_alpha(170));
+    let urls: Vec<&str> = [event.capsule.as_deref(), event.header.as_deref()].into_iter().flatten().chain(icons.last().copied()).collect();
+    w::paint_cover_first(ui, picture, &urls, radius);
+    if over > 0.0 {
+        // Steam darkens the picture by a third, then lays its blue over it.
+        p.rect_filled(picture, SQUARE, Color32::from_black_alpha((77.0 * over) as u8));
+        p.rect_filled(picture, SQUARE, Color32::from_rgba_unmultiplied(0, 0x22, 0x41, (179.0 * over) as u8));
+        let inside = p.with_clip_rect(picture.intersect(p.clip_rect()));
+        let blue = hex(0x289cff).gamma_multiply(over);
+        s::line(&inside, picture.min + vec2(20.0, 28.5), Align::Min, &kind_name(event.kind).to_uppercase(), w::font_medium(12.0), blue);
+        let (text, rows) = match size {
+            Size::Small => (13.0, 3),
+            Size::Medium => (14.0, 4),
+            Size::Large => (15.0, 4),
+        };
+        let mut job = egui::text::LayoutJob::simple(event.summary.clone(), s::font_light(text), Color32::WHITE, picture.width() - 40.0);
+        job.sections[0].format.line_height = Some(20.0);
+        job.wrap.max_rows = rows;
+        job.wrap.overflow_character = Some('…');
+        inside.galley(picture.min + vec2(20.0, 45.0), p.layout_job(job), Color32::WHITE.gamma_multiply(over));
+        let button = Rect::from_min_size(corner.min + vec2(5.0 + 5.0 * (1.0 - over), 5.0), Vec2::splat(15.0));
+        inside.rect_filled(button, CornerRadius::same(3), if options.hovered() { hex(0x67c1f5) } else { hex(0xe5e5e5) }.gamma_multiply(over));
+        glyphs::paint(ui, button.shrink(3.0), glyphs::UNFOLD, if options.hovered() { Color32::WHITE } else { hex(0x1d2228) }.gamma_multiply(over));
+    }
+    p.galley(title_at, title.clone(), Color32::WHITE);
+    s::focus(ui, &resp, picture.shrink(2.0), radius);
+
+    // The game, as a button under the title.
+    let name = p.layout_no_wrap(game.to_owned(), s::font_light(13.0), Color32::PLACEHOLDER);
+    let line = Rect::from_min_size(title_at + vec2(0.0, title.size().y + 5.0), vec2((name.size().x + 34.0).min(spot.width()), 20.0));
+    let to_game = ui.interact(line, id.with("game"), Sense::click());
+    to_game.widget_info(|| WidgetInfo::labeled(Role::Link, true, game));
+    let lit = to_game.hovered();
+    p.rect_filled(line, CornerRadius::same(2), if lit { hex(0x5f656b) } else { Color32::from_rgba_unmultiplied(0x5f, 0x65, 0x6b, 0x33) });
+    w::paint_cover_first(ui, Rect::from_min_size(line.min, Vec2::splat(20.0)), icons, CornerRadius::same(2));
+    let color = if lit { Color32::WHITE } else { Color32::from_white_alpha(102) };
+    s::galley(&p.with_clip_rect(line.intersect(p.clip_rect())), pos2(line.left() + 26.0, line.center().y), Align::Min, name, color);
+    s::focus(ui, &to_game, line, CornerRadius::same(2));
+
+    let mut choices = |ui: &mut Ui| {
+        let mut entry = |ui: &mut Ui, label: &str, what: NewsAct| {
+            if s::menu_item(ui, label).clicked() {
+                act = Some(what);
+                ui.close();
+            }
+        };
+        entry(ui, t!("Remove This Update"), NewsAct::Remove);
+        if interest > -2 {
+            entry(ui, &t!("Show Less From {game}", game = game), NewsAct::Less);
+        }
+        if interest < 2 {
+            entry(ui, &t!("Show More From {game}", game = game), NewsAct::More);
+        }
+    };
+    resp.context_menu(&mut choices);
+    Popup::menu(&options).frame(s::menu_frame(4)).show(&mut choices);
+    let hand = egui::CursorIcon::PointingHand;
+    let _ = options.on_hover_cursor(hand);
+    if to_game.on_hover_text(t!("View Game in Library")).on_hover_cursor(hand).clicked() {
+        act = Some(NewsAct::Game);
+    }
+    if resp.on_hover_cursor(hand).clicked() {
+        act = Some(NewsAct::Read);
+    }
+    act
+}
+
+// ---------- shelves ----------
+
+/// What the heading of a shelf was asked for.
+enum HeadAct {
+    Show(Option<Show>),
+    Delete,
+    Sort(Order),
+    Fold,
+    Page(bool),
+    /// The page of what the shelf shows.
+    Open,
+    /// The heading is held: the shelves are to be put in order.
+    Move(f32),
+}
+
+/// What stands at the end of a heading.
+#[derive(Clone, Copy)]
+enum Tail {
+    Nothing,
+    /// There is more at the left, at the right.
+    Arrows([bool; 2]),
+    /// All rows show.
+    Fold(bool),
+}
+
+struct Head<'a> {
+    title: String,
+    count: String,
+    /// About the games that the filters of the column hide.
+    hint: Option<String>,
+    /// Only games that are ready to play.
+    ready: bool,
+    order: Option<Order>,
+    tail: Tail,
+    show: &'a Option<Show>,
+    /// The page of what it shows, as an entry of the menu, if Aurora has one.
+    page: Option<&'static str>,
+    /// With one shelf there is nothing to put in order.
+    fixed: bool,
+}
+
+/// Height of a shelf while shelves are put in order.
+const FOLDED: f32 = 56.0;
+
+impl Library {
+    fn steam_shelves(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, size: Size, stock: &[Game]) {
+        let slot = ui.painter().add(Shape::Noop);
+        let top = ui.cursor().top();
+        let width = ui.available_width();
+        let left = ui.cursor().left();
+        // The gradient goes by the height of the whole, which is known at the end.
+        let height = self.steam.home.height.max(1.0);
+        let ground = move |y: f32| down_at(&SHELVES, (y - top) / height);
+
+        // Shelves of collections that are not here stay in the list, unseen:
+        // they may belong to another account.
+        let seen: Vec<usize> = (0..self.steam.home.saved.shelves.len()).filter(|i| self.steam_shelf_title(ctx, &self.steam.home.saved.shelves[*i].show).is_some()).collect();
+        ui.add_space(8.0);
+        if self.steam.home.moving.is_some() {
+            self.steam_move_shelves(ui, ctx, stock, &seen);
+        } else {
+            let mut add = false;
+            if seen.len() < MOST_SHELVES {
+                let empty = self.steam.home.saved.shelves.iter().any(|s| s.show.is_none());
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+                add = add_shelf(ui, rect.shrink2(vec2(24.0, 0.0)), !empty);
+            }
+            let column = Rect::from_x_y_ranges(left + 16.0..=left + width - 16.0, 0.0..=0.0);
+            let mut act = None;
+            for i in seen {
+                let shelf = self.steam.home.saved.shelves[i].clone();
+                // The same game can stand on several shelves.
+                let asked = ui.push_id(shelf.id, |ui| self.steam_shelf(ui, t, ctx, size, stock, &shelf, column, &ground)).inner;
+                if let Some(asked) = asked {
+                    act = Some((i, asked));
+                }
+            }
+            if let Some((i, act)) = act {
+                self.steam_shelf_act(i, act, ctx, ui);
+            }
+            if add {
+                let shelves = &mut self.steam.home.saved.shelves;
+                let id = shelves.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                shelves.insert(0, Shelf { id, ..Default::default() });
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.add_space(14.0);
+        let area = Rect::from_min_max(pos2(left, top), pos2(left + width, ui.cursor().top()));
+        if (area.height() - self.steam.home.height).abs() > 0.5 {
+            self.steam.home.height = area.height();
+            ui.ctx().request_repaint();
+        }
+        ui.painter().set(slot, down(area, &SHELVES));
+    }
+
+    fn steam_shelf_act(&mut self, i: usize, act: HeadAct, ctx: &Ctx, ui: &Ui) {
+        ui.ctx().request_repaint();
+        let shelf = &mut self.steam.home.saved.shelves[i];
+        match act {
+            HeadAct::Show(show) => shelf.show = show,
+            HeadAct::Delete => {
+                self.steam.home.saved.shelves.remove(i);
+            }
+            HeadAct::Sort(order) => shelf.order = order,
+            HeadAct::Fold => shelf.open = !shelf.open,
+            HeadAct::Page(_) => {} // the shelf has done it
+            HeadAct::Open => match shelf.show.clone() {
+                Some(Show::Collection(key)) => {
+                    let index = self.collections.iter().position(|c| collection_key(c) == key);
+                    self.collections_view = index.map(CollectionsView::Detail);
+                }
+                Some(Show::Collections) => self.collections_view = Some(CollectionsView::Overview),
+                Some(Show::Soundtracks) => self.soundtracks_only = true,
+                _ => {}
+            },
+            HeadAct::Move(grip) => {
+                // Among the shelves that show.
+                let place = self.steam.home.saved.shelves[..i].iter().filter(|s| self.steam_shelf_title(ctx, &s.show).is_some()).count();
+                self.steam.home.moving = Some(Moving { held: Some((place, grip)) });
+            }
+        }
+    }
+
+    /// Ask Steam for what an order needs, once for each account.
+    pub(super) fn steam_know(&mut self, order: Order, ctx: &Ctx) {
+        let me = Some(ctx.state.steam_id);
+        if order == Order::Achievements && self.steam.home.achievements_of != me && ctx.state.online() && let Some(apps) = &ctx.state.apps {
+            self.steam.home.achievements_of = me;
+            ctx.send(Command::LoadAchievementProgress { app_ids: apps.values().filter(|a| is_game_kind(&a.kind)).map(|a| a.app_id).collect() });
+        }
+    }
+
+    /// The name of what a shelf shows. `None`: it cannot be shown now.
+    fn steam_shelf_title(&self, ctx: &Ctx, show: &Option<Show>) -> Option<String> {
+        let Some(show) = show else { return Some(t!("Choose a shelf").into()) };
+        let shared = family(ctx).is_some();
+        Some(match show {
+            Show::Favorites => t!("Favorites|steam").into(),
+            Show::Collection(key) => self.collections.iter().find(|c| !self.hide_collections && collection_key(c) == *key)?.name.clone(),
+            Show::Mine if shared => t!("My games").into(),
+            Show::Family if shared => t!("Steam Family|steam").into(),
+            Show::Mine | Show::Family => return None,
+            Show::Uncategorized => t!("Uncategorized|steam").into(),
+            Show::All => t!("All Games|steam").into(),
+            Show::Recent => t!("Recent Games|steam").into(),
+            Show::Collections if self.hide_collections => return None,
+            Show::Collections => t!("Collections View").into(),
+            Show::Soundtracks => t!("Soundtracks|steam").into(),
+        })
+    }
+
+    /// Everything a shelf can show, in groups.
+    fn steam_shelf_choices(&self, ctx: &Ctx) -> [Vec<Show>; 3] {
+        let mut order: Vec<&Collection> = self.collections.iter().collect();
+        order.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        let own = order.into_iter().map(|c| Show::Collection(collection_key(c)));
+        let rest = [Show::Uncategorized, Show::All, Show::Recent, Show::Collections, Show::Soundtracks];
+        [std::iter::once(Show::Favorites).chain(own).collect(), vec![Show::Mine, Show::Family], rest.into()]
+            .map(|group| group.into_iter().filter(|show| self.steam_shelf_title(ctx, &Some(show.clone())).is_some()).collect())
+    }
+
+    /// The games of a shelf, before the filters of the column.
+    fn steam_shelf_games<'a>(&self, show: &Show, stock: &'a [Game]) -> Vec<&'a Game> {
+        let among = |games: &BTreeSet<AppId>| stock.iter().filter(|g| games.contains(&g.id)).collect();
+        match show {
+            Show::Favorites => among(&self.favorites),
+            Show::Collection(key) => self.collections.iter().find(|c| collection_key(c) == *key).map(|c| among(&c.games)).unwrap_or_default(),
+            Show::Mine => stock.iter().filter(|g| !g.borrowed).collect(),
+            Show::Family => stock.iter().filter(|g| g.borrowed).collect(),
+            Show::Uncategorized => stock.iter().filter(|g| !self.favorites.contains(&g.id) && !self.collections.iter().any(|c| c.games.contains(&g.id))).collect(),
+            Show::All | Show::Soundtracks => stock.iter().collect(),
+            Show::Recent => {
+                let mut games: Vec<&Game> = stock.iter().filter(|g| g.active() > 0).collect();
+                games.sort_by_key(|g| (std::cmp::Reverse(g.active()), g.id));
+                games.truncate(MOST_RECENT);
+                games
+            }
+            Show::Collections => Vec::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn steam_shelf(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, size: Size, stock: &[Game], shelf: &Shelf, column: Rect, ground: &impl Fn(f32) -> Color32) -> Option<HeadAct> {
+        let id = ui.scope_id().with(("steam-shelf", shelf.id));
+        let title = self.steam_shelf_title(ctx, &shelf.show)?;
+        // A game that is dragged can be dropped on a shelf that is a collection.
+        let border = ui.painter().add(Shape::Noop);
+        // The heading is 22 high, and one more with the list of orders. It has the
+        // border and 5 points of space over it, and 5 under it.
+        let sorted = !matches!(shelf.show, None | Some(Show::Recent | Show::Collections));
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), if sorted { 35.0 } else { 34.0 }), Sense::hover());
+        let row = Rect::from_x_y_ranges(column.left()..=column.right(), head.top() + 7.0..=head.bottom() - 5.0);
+        let content = Rect::from_x_y_ranges(column.left() + 8.0..=column.right() - 8.0, head.bottom()..=head.bottom());
+        let fixed = self.steam.home.saved.shelves.len() < 2 || shelf.show.is_none();
+        let ready = self.filter == Filter::Installed;
+        let blank = Head { title, count: String::new(), hint: None, ready: false, order: None, tail: Tail::Nothing, show: &shelf.show, page: None, fixed };
+        let act;
+        match &shelf.show {
+            None => {
+                act = self.steam_shelf_head(ui, ctx, id, row, blank);
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.cover().y + 24.0), Sense::hover());
+                empty_shelf(ui, rect.with_min_x(column.left()).with_max_x(column.right()));
+            }
+            Some(Show::Recent) => {
+                let games = self.steam_shelf_games(&Show::Recent, stock);
+                let (cover, wide) = (size.row(), size.wide());
+                let height = if games.is_empty() { 0.0 } else { cover.y + 58.0 };
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                let view = content.with_max_y(rect.bottom());
+                let start = |i: usize| if i == 0 { 0.0 } else { wide.x + 16.0 + (i - 1) as f32 * (cover.x + 16.0) };
+                let spans = (0..games.len()).map(|i| (start(i), start(i) + if i == 0 { wide.x } else { cover.x })).collect();
+                let strip = Strip::new(ui, id.with("strip"), view, spans);
+                act = self.steam_shelf_head(ui, ctx, id, row, Head { tail: Tail::Arrows(strip.more()), ..blank });
+                if let Some(HeadAct::Page(right)) = act {
+                    strip.go(ui, right);
+                }
+                let (now, ahead) = (now(), clock_offset(now()));
+                let day = |g: &Game| day_name(g.active().saturating_add_signed(ahead), now.saturating_add_signed(ahead));
+                strip.show(ui, ground, |ui, i, x| {
+                    let game = games[i];
+                    // The day stands over the first game of that day only.
+                    let name = day(game);
+                    if i == 0 || day(games[i - 1]) != name {
+                        s::line(ui.painter(), pos2(x, view.top() + 7.0), Align::Min, &name, s::font_light(12.0), Color32::from_white_alpha(102));
+                    }
+                    let rect = Rect::from_min_size(pos2(x, view.top() + 21.0), if i == 0 { wide } else { cover });
+                    if i == 0 {
+                        self.steam_wide(ui, t, ctx, rect, game, size);
+                    } else {
+                        self.steam_cover(ui, t, ctx, rect, game, true, Order::Name);
+                    }
+                });
+            }
+            Some(Show::Collections) => {
+                let mut order: Vec<usize> = (0..self.collections.len()).collect();
+                order.sort_by(|a, b| model::cmp_ignore_case(&self.collections[*a].name, &self.collections[*b].name));
+                let side = size.cover().x;
+                let (columns, step) = tracks(content.width(), side);
+                let rows = if shelf.open { usize::MAX } else { 1 };
+                let shown = order.len().min(columns.saturating_mul(rows));
+                let count = if shown == order.len() { format!("({shown})") } else { format!("({shown}/{})", order.len()) };
+                let tail = if shelf.open || shown < order.len() { Tail::Fold(shelf.open) } else { Tail::Nothing };
+                act = self.steam_shelf_head(ui, ctx, id, row, Head { count, tail, page: Some(t!("Go to all collections")), ..blank });
+                ui.add_space(8.0);
+                for (i, line) in order[..shown].chunks(columns).enumerate() {
+                    let last = (i + 1) * columns >= shown;
+                    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), side + if last { 16.0 } else { 24.0 }), Sense::hover());
+                    for (i, index) in line.iter().enumerate() {
+                        let rect = Rect::from_min_size(pos2((content.left() + step * i as f32).round(), space.top()), Vec2::splat(side));
+                        self.steam_collection_tile(ui, ctx, rect, *index, stock, size, true);
+                    }
+                }
+            }
+            Some(show) => {
+                let music = *show == Show::Soundtracks;
+                let own;
+                let stock = if music {
+                    let was = std::mem::replace(&mut self.soundtracks_only, true);
+                    own = self.steam_stock(ctx);
+                    self.soundtracks_only = was;
+                    &own
+                } else {
+                    stock
+                };
+                let games = self.steam_shelf_games(show, stock);
+                let all = games.len();
+                let mut games: Vec<&Game> = games.into_iter().filter(|g| g.listed || music).collect();
+                self.steam_know(shelf.order, ctx);
+                shelf.order.sort(&mut games);
+                let cover = size.cover();
+                let cell = if music { Vec2::splat(cover.x) } else { cover };
+                let (columns, _) = tracks(content.width(), cell.x);
+                let rows = if shelf.open { usize::MAX } else { 1 };
+                let shown = games.len().min(columns.saturating_mul(rows));
+                let count = if shown == all { format!("({shown})") } else { format!("({shown}/{all})") };
+                let hint = match all - games.len() {
+                    0 if shelf.open || shown == all => None,
+                    0 => Some(t!("Expand shelf to show more rows").to_string()),
+                    _ if games.is_empty() => Some(t!("Nothing listed due to your view filter").to_string()),
+                    n if shelf.open => Some(t!("{n} not listed due to your view filter", n = n)),
+                    n => Some(t!("Expand shelf to show more rows, {n} items not listed due to your view filter", n = n)),
+                };
+                let page = match show {
+                    Show::Collection(_) | Show::Soundtracks => Some(t!("Go to collection")),
+                    _ => None,
+                };
+                let tail = if shelf.open || shown < games.len() { Tail::Fold(shelf.open) } else { Tail::Nothing };
+                act = self.steam_shelf_head(ui, ctx, id, row, Head { count, hint, ready, order: Some(shelf.order), tail, page, ..blank });
+                if games.is_empty() {
+                    ui.add_space(cell.y + 24.0); // Steam keeps the room of one row
+                }
+                self.steam_grid(ui, t, ctx, cell, content.x_range(), &games, rows, shelf.order);
+            }
+        }
+        ui.add_space(2.0);
+        let whole = Rect::from_min_max(pos2(column.left() - 2.0, head.top()), pos2(column.right() + 2.0, ui.cursor().top()));
+        self.steam_drop(ui, border, whole, &shelf.show, ctx);
+        act
+    }
+
+    /// The frame that shows where a dragged game can go, and the drop itself.
+    fn steam_drop(&mut self, ui: &Ui, border: egui::layers::ShapeIdx, rect: Rect, show: &Option<Show>, ctx: &mut Ctx) {
+        let index = match show {
+            Some(Show::Favorites) => None,
+            Some(Show::Collection(key)) => self.collections.iter().position(|c| collection_key(c) == *key),
+            _ => return,
+        };
+        let Some((game, _)) = self.dragging_game.clone() else { return };
+        let there = index.map_or(self.favorites.contains(&game), |i| self.collections[i].games.contains(&game));
+        if there {
+            return;
+        }
+        let (over, dropped) = self.check_drop_on_rect(ui, rect);
+        ui.painter().set(border, drop_frame(rect, over, 8.0));
+        if let Some(game) = dropped {
+            match index {
+                Some(i) => self.add_game_to_collection(i, game, ctx),
+                None => {
+                    self.favorites.insert(game);
+                }
+            }
+        }
+    }
+
+    /// The wide cover of the game that was played last.
+    fn steam_wide(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, rect: Rect, game: &Game, size: Size) {
+        let action = if game.custom { MainAction::Play } else { self.main_action(ctx, game.id) };
+        let (big, label) = match action {
+            MainAction::Play => (Big::Play, t!("Play")),
+            MainAction::Running => (Big::Stop, t!("Stop")),
+            MainAction::Update => (Big::Install, t!("Update")),
+            MainAction::Install => (Big::Install, t!("Install")),
+            MainAction::StorePage => (Big::Install, t!("Store page")),
+            MainAction::Busy { paused: true, .. } => (Big::Install, t!("Resume download")),
+            MainAction::Busy { verifying: false, .. } => (Big::Pause, t!("Pause download")),
+            _ => (Big::Wait, t!("Play")),
+        };
+        let small = size == Size::Small;
+        let download = self.steam_download(ctx, game.id);
+        let [lately, total] = game.play_time();
+        let c = Cover {
+            id: game.id,
+            name: &game.name,
+            mark: game.is_new(now()).then(|| if small { t!("New|steam") } else { t!("New to library") }),
+            friends: &game.friends,
+            progress: download.as_ref().map(|d| d.1),
+            ..Default::default()
+        };
+        let shown = cover::wide(ui, rect, &c, size, big, label, t!("Time played|steam"), [&lately, &total]);
+        if shown.button {
+            match action {
+                MainAction::Play if game.custom => {
+                    if let Some(i) = self.custom_index(game.id) {
+                        self.launch_custom(ctx, i);
+                    }
+                }
+                MainAction::Install => self.install_dialog = Some(InstallDialog::new(game.id, ctx)),
+                MainAction::StorePage => ctx.navigate("store", Some(format!("app:{}", game.id))),
+                _ => self.run_main_action(ctx, game.id),
+            }
+        }
+        // The card shows the cover of the game, not its wide picture.
+        let picture = self.steam_picture(ctx, game);
+        let c = Cover { picture: &picture, ..c };
+        self.steam_cover_input(t, ctx, &shown.resp, game, &c, false, download);
+    }
+
+    /// The heading of a shelf in `row`: what it shows, how it is sorted, a line
+    /// to hold it by, and what moves its content.
+    fn steam_shelf_head(&self, ui: &mut Ui, ctx: &Ctx, id: Id, row: Rect, head: Head) -> Option<HeadAct> {
+        let mut act = None;
+        let y = row.center().y;
+        let p = ui.painter().clone();
+        let bar = ui.interact(row, id.with("bar"), if head.fixed { Sense::click() } else { Sense::click_and_drag() });
+        let over = !head.fixed && ui.rect_contains_pointer(row);
+        let k = ui.ctx().animate_bool_with_time(bar.id, over, 0.21);
+
+        // What it shows.
+        let text = p.layout_no_wrap(head.title.clone(), w::font(16.0), Color32::PLACEHOLDER);
+        let count = p.layout_no_wrap(head.count.clone(), w::font(14.0), Color32::PLACEHOLDER);
+        let x = row.left() + 10.0;
+        let words = text.size().x + if head.count.is_empty() { 0.0 } else { 6.0 + count.size().x };
+        let name = Rect::from_x_y_ranges(x..=x + words + 20.0, row.y_range());
+        let resp = ui.interact(name, id.with("show"), Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{} {}", head.title, head.count).trim_end()));
+        let lit = resp.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&resp));
+        let end = s::galley(&p, pos2(x, y), Align::Min, text, if lit { Color32::WHITE } else { hex(0xcccccc) }).right();
+        s::galley(&p, pos2(end + 6.0, y), Align::Min, count, hex(0x999999));
+        chevron(&p, pos2(name.right() - 6.0, y), hex(0x969696));
+        s::focus(ui, &resp, name.expand2(vec2(3.0, 0.0)), CornerRadius::same(2));
+        let rows = s::List { indent: 15.0, ..s::List::SHELF };
+        list_under(&resp, pos2(name.left() - 13.0, row.bottom()), row.top(), 200.0, |ui| {
+            let mut first = true;
+            for group in self.steam_shelf_choices(ctx).into_iter().filter(|g| !g.is_empty()) {
+                if !first {
+                    list_line(ui);
+                }
+                first = false;
+                for show in group {
+                    let current = head.show.as_ref() == Some(&show);
+                    let label = self.steam_shelf_title(ctx, &Some(show.clone())).unwrap_or_default();
+                    if s::drop_row(ui, rows, &label, current).clicked() {
+                        act = Some(HeadAct::Show(Some(show)));
+                        ui.close();
+                    }
+                }
+            }
+            list_line(ui);
+            if s::drop_row(ui, rows, t!("Delete this shelf"), false).clicked() {
+                act = Some(HeadAct::Delete);
+                ui.close();
+            }
+        });
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = match head.hint {
+            Some(hint) => resp.on_hover_text(hint),
+            None => resp,
+        };
+        let mut x = name.right() + 12.0;
+
+        if head.ready {
+            glyphs::paint(ui, Rect::from_center_size(pos2(x + 9.0, y), Vec2::splat(16.0)), glyphs::READY, hex(0x09b9ff));
+            x += 21.0;
+        }
+        if let Some(order) = head.order {
+            let (end, picked) = sort_by(ui, id, pos2(x + 15.0, y), order);
+            act = picked.map(HeadAct::Sort).or(act);
+            x = end + 7.0;
+        }
+
+        // What moves its content.
+        let right = match head.tail {
+            Tail::Nothing => row.right() - 1.0,
+            Tail::Arrows(more) => {
+                let from = row.right() - 61.0;
+                act = arrows(ui, id, from, y, more).map(HeadAct::Page).or(act);
+                from - 16.0
+            }
+            Tail::Fold(open) => {
+                let spot = Rect::from_center_size(pos2(row.right() - 12.0, y), Vec2::splat(22.0));
+                let resp = ui.interact(spot, id.with("fold"), Sense::click());
+                let hint = t!("Expand shelf to show more rows");
+                resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, hint));
+                let lit = resp.hovered();
+                p.circle_filled(spot.center(), 11.0, Color32::from_white_alpha(if lit { 34 } else { 17 }));
+                glyphs::paint(ui, spot.shrink(3.0), if open { glyphs::FOLD } else { glyphs::UNFOLD }, if lit { Color32::WHITE } else { hex(0x969696) });
+                s::focus(ui, &resp, spot, CornerRadius::same(11));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    act = Some(HeadAct::Fold);
+                }
+                spot.left() - 8.0
+            }
+        };
+
+        // The line. Under the pointer it grows, with a grip in the middle of the row.
+        if right > x {
+            let line = Rect::from_x_y_ranges(x..=right, y - 1.0 - 7.5 * k..=y + 1.0 + 7.5 * k);
+            p.rect_filled(line, SQUARE, Color32::from_white_alpha(13));
+            if k > 0.0 {
+                glyphs::paint(ui, Rect::from_center_size(row.center(), Vec2::splat(16.0)), glyphs::GRIP, Color32::from_white_alpha((128.0 * k) as u8));
+            }
+        }
+        if let Some(label) = head.page {
+            for part in [&bar, &resp] {
+                part.context_menu(|ui| {
+                    if s::menu_item(ui, label).clicked() {
+                        act = Some(HeadAct::Open);
+                        ui.close();
+                    }
+                });
+            }
+        }
+        if !head.fixed && bar.is_pointer_button_down_on() {
+            let (now, since, at) = ui.input(|i| (i.time, i.pointer.press_start_time(), i.pointer.latest_pos()));
+            match (since, at) {
+                (Some(since), Some(at)) if now - since >= 0.2 => act = Some(HeadAct::Move(at.y - row.top() + 10.0)),
+                _ => ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)),
+            }
+        }
+        act
+    }
+
+    /// The shelves as titles, to be put in order by hand.
+    fn steam_move_shelves(&mut self, ui: &mut Ui, ctx: &Ctx, stock: &[Game], seen: &[usize]) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+        let middle = Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), vec2(rect.width(), 32.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(middle).layout(Layout::top_down(Align::Center)));
+        let mut done = s::button_sized(&mut child, t!("Done|steam"), s::Look::Grey, 32.0, 14.0, 64.0).clicked();
+        done |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+        let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), FOLDED * seen.len() as f32), Sense::hover());
+        let mut held = self.steam.home.moving.as_ref().and_then(|m| m.held);
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        if !ui.input(|i| i.pointer.any_down()) {
+            held = None;
+        }
+        // The held shelf goes where the pointer is; the others make room.
+        if let (Some((from, grip)), Some(at)) = (held, pointer) {
+            let to = ((at.y - grip - list.top()) / FOLDED).round().clamp(0.0, seen.len() as f32 - 1.0) as usize;
+            // Step by step, so that shelves that are not seen keep their places.
+            let mut place = from;
+            while place != to {
+                let next = if to > place { place + 1 } else { place - 1 };
+                self.steam.home.saved.shelves.swap(seen[place], seen[next]);
+                place = next;
+            }
+            held = Some((to, grip));
+        }
+        let mut delete = None;
+        let mut late = None;
+        for (place, &i) in seen.iter().enumerate() {
+            let shelf = self.steam.home.saved.shelves[i].clone();
+            let id = ui.scope_id().with(("steam-shelf", shelf.id, "folded"));
+            let rest = list.top() + FOLDED * place as f32;
+            let on_pointer = held.filter(|h| h.0 == place).zip(pointer);
+            let top = match on_pointer {
+                Some(((_, grip), at)) => (at.y - grip).clamp(list.top(), list.bottom() - FOLDED),
+                None => list.top() + ui.ctx().animate_value_with_time(id, rest - list.top(), if held.is_some() { 0.2 } else { 0.0 }),
+            };
+            let row = Rect::from_x_y_ranges(list.left() + 24.0..=list.right() - 24.0, top + 7.0..=top + 49.0);
+            let resp = ui.interact(row, id.with("row"), Sense::click_and_drag());
+            if resp.is_pointer_button_down_on() && held.is_none() && let Some(at) = pointer {
+                held = Some((place, at.y - top));
+                ui.ctx().request_repaint();
+            }
+            let title = self.steam_shelf_title(ctx, &shelf.show).unwrap_or_default();
+            let count = shelf.show.as_ref().filter(|show| !matches!(show, Show::Recent | Show::Soundtracks | Show::Collections));
+            let count = count.map(|show| format!("({})", self.steam_shelf_games(show, stock).len())).unwrap_or_default();
+            let over = held.is_none() && resp.contains_pointer();
+            if on_pointer.is_some() {
+                late = Some((row, title, count));
+            } else if folded_shelf(ui, row, id, &title, &count, over, false) {
+                delete = Some(i);
+            }
+        }
+        // Over the others.
+        if let Some((row, title, count)) = late {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            folded_shelf(ui, row, ui.scope_id(), &title, &count, true, true);
+        }
+        if let Some(i) = delete {
+            self.steam.home.saved.shelves.remove(i);
+        }
+        self.steam.home.moving = (!done).then_some(Moving { held });
+    }
+}
+
+/// A shelf that is only its title. True when its cross was clicked.
+fn folded_shelf(ui: &Ui, row: Rect, id: Id, title: &str, count: &str, over: bool, held: bool) -> bool {
+    let p = ui.painter();
+    let radius = CornerRadius::same(2);
+    if held {
+        p.add(egui::epaint::Shadow { offset: [0, 4], blur: 8, spread: 0, color: Color32::from_black_alpha(128) }.as_shape(row, radius));
+        p.rect(row, radius, hex(0x64666e), Stroke::new(1.0, hex(0x1e90ff)), egui::StrokeKind::Inside);
+    } else {
+        p.rect_filled(row, radius, Color32::from_rgba_unmultiplied(0x3e, 0x40, 0x47, 0x66));
+    }
+    let end = s::line(p, pos2(row.left() + 11.0, row.center().y), Align::Min, title, w::font(16.0), hex(0xcccccc)).right();
+    s::line(p, pos2(end + 6.0, row.center().y), Align::Min, count, w::font(14.0), hex(0x999999));
+    if !over {
+        return false;
+    }
+    glyphs::paint(ui, Rect::from_center_size(row.center(), Vec2::splat(16.0)), glyphs::GRIP, Color32::from_white_alpha(128));
+    if held {
+        return false;
+    }
+    let spot = Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), Vec2::splat(18.0));
+    let resp = ui.interact(spot, id.with("delete"), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Delete this shelf")));
+    glyphs::paint(ui, spot, glyphs::CLOSE, if resp.hovered() { Color32::WHITE } else { hex(0xa0a1a5) });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// "Add shelf" with the two bars that grow beside it. True when it was clicked.
+fn add_shelf(ui: &Ui, rect: Rect, on: bool) -> bool {
+    let p = ui.painter();
+    let text = p.layout_no_wrap(t!("Add shelf").to_owned(), w::font(14.0), Color32::PLACEHOLDER);
+    let button = Rect::from_center_size(rect.center(), vec2(text.size().x + 42.0, 28.0));
+    let resp = ui.interact(button, ui.scope_id().with("steam-add-shelf"), if on { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, t!("Add shelf")));
+    let k = ui.ctx().animate_bool_with_time(resp.id, on && resp.hovered(), 0.21);
+    let dim = egui::lerp(if on { 0.5..=1.0 } else { 0.25..=0.25 }, k);
+    glyphs::paint(ui, Rect::from_center_size(pos2(button.left() + 18.0, button.center().y), Vec2::splat(17.0)), glyphs::ADD_ROUND, w::mix(hex(0xa9a9a9), hex(0xeeeeee), k).gamma_multiply(dim));
+    let color = w::mix(hex(0xa9a9a9), Color32::WHITE, k).gamma_multiply(dim);
+    s::galley(p, pos2(button.left() + 34.0, button.center().y), Align::Min, text, color);
+    if k > 0.0 {
+        let (y, half) = (rect.center().y, 8.5 * k);
+        let bar = Color32::from_white_alpha((13.0 * k) as u8);
+        w::gradient(p, Rect::from_x_y_ranges(rect.left()..=button.left() - 5.0, y - half..=y + half), Color32::TRANSPARENT, bar, true);
+        w::gradient(p, Rect::from_x_y_ranges(button.right() + 5.0..=rect.right(), y - half..=y + half), bar, Color32::TRANSPARENT, true);
+    }
+    s::focus(ui, &resp, button, CornerRadius::same(2));
+    on && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// What stands on a shelf before anything was chosen for it, with an arrow that
+/// leads up to its list.
+fn empty_shelf(ui: &Ui, rect: Rect) {
+    let mut job = egui::text::LayoutJob::simple(t!("Choose what to display on this shelf. You can change or delete the shelf from here too!").into(), s::font_light(16.0), Color32::from_white_alpha(204), 380.0);
+    job.halign = Align::Center;
+    let text = ui.painter().layout_job(job);
+    let y = rect.top() + rect.height() * 0.4;
+    ui.painter().galley(pos2(rect.left() + 247.0 + 190.0, y - text.size().y / 2.0), text, Color32::WHITE);
+    let stroke = Stroke::new(3.0, Color32::from_rgba_unmultiplied(0xc9, 0xc9, 0xc9, 0x50));
+    let (from, tip) = (pos2(rect.left() + 225.0, y), pos2(rect.left() + 60.0, rect.top() + 6.0));
+    let curve: Vec<Pos2> = (0..=24)
+        .map(|i| i as f32 / 24.0)
+        .map(|k| from + (pos2(tip.x, y) - from) * (2.0 * k * (1.0 - k)) + (tip - from) * (k * k))
+        .collect();
+    let mut shapes = Shape::dashed_line(&curve, stroke, 6.0, 6.0);
+    shapes.push(Shape::line(vec![tip + vec2(-12.0, 14.0), tip, tip + vec2(12.0, 14.0)], stroke));
+    ui.painter().extend(shapes);
+}
+
+/// The frame of a place where a dragged game can be dropped.
+pub(super) fn drop_frame(rect: Rect, over: bool, radius: f32) -> Shape {
+    if !over {
+        let blue = Stroke::new(2.0, hex(0x1e90ff));
+        let r = rect.shrink(1.0);
+        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        return Shape::Vec(Shape::dashed_line(&corners, blue, 6.0, 5.0));
+    }
+    let radius = CornerRadius::same(radius as u8);
+    Shape::Vec(vec![
+        Shape::rect_filled(rect, radius, w::mix(hex(0x115994), hex(0x08253d), 0.5)),
+        Shape::rect_stroke(rect, radius, Stroke::new(2.0, hex(0x6eb6ff)), egui::StrokeKind::Inside),
+    ])
+}
+
+/// The arrow of a list in a heading, 10 wide.
+fn chevron(p: &Painter, c: Pos2, color: Color32) {
+    p.add(Shape::line(vec![c + vec2(-4.5, -2.0), c + vec2(0.0, 2.7), c + vec2(4.5, -2.0)], Stroke::new(1.5, color)));
+}
+
+/// The line between two groups of the list of a shelf.
+fn list_line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+    ui.painter().rect_filled(rect.with_min_y(rect.bottom() - 1.0), SQUARE, hex(0x6e737c));
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::bench::Bench;
     use super::*;
+
+    /// Twelve games that were all played, the last one first, six of them here.
+    fn bench() -> Bench {
+        let now = now();
+        let games: Vec<_> = (1..=12).map(|i| (i, 60 * u64::from(i), now - 40 * DAY * u64::from(i))).collect();
+        let mut bench = Bench::new(&games, 12);
+        bench.library.steam.home.saved.shelves[1].open = true;
+        bench
+    }
+
+    #[test]
+    fn the_home_page_has_the_places_of_the_steam_client() {
+        let mut bench = bench();
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        // The news are 300 high, with pictures of 280 x 157.5 every 296 points.
+        for i in 0..3 {
+            let picture = Rect::from_min_size(pos2(24.0 + 296.0 * i as f32, 60.0), vec2(280.0, 157.5));
+            assert!(page.rects.iter().any(|r| r.0 == picture), "{:?}", page.rects);
+        }
+        let title = page.text("Recent Games");
+        assert!((title.center().y - 354.0).abs() < 2.0 && (title.left() - 26.0).abs() < 1.5, "{title:?}");
+        // A shelf of one row is 325 high.
+        let all = page.text("All Games");
+        assert!((all.center().y - title.center().y - 325.0).abs() < 1.5, "{all:?}");
+        assert!(page.has("(12)") && page.has("SORT BY") && page.has("Alphabetical"));
+        // Five covers in a row, 198.5 apart.
+        assert_eq!(tracks(948.0, 154.0), (5, 198.5));
+        assert_eq!(tracks(1500.0 - 48.0 - 12.0, 220.0).0, 6);
+        assert_eq!(tracks(100.0, 154.0).0, 1, "a cover that does not fit still shows");
+        assert_eq!(down_at(&SHELVES, 0.0), hex(0x2d333c));
+        assert_eq!(down_at(&SHELVES, 0.5), hex(0x24282f));
+    }
+
+    #[test]
+    fn an_arrow_pages_to_the_first_thing_that_is_cut() {
+        let spans: Vec<(f32, f32)> = std::iter::once((0.0, 325.0)).chain((0..11).map(|i| 341.0 + 170.0 * i as f32).map(|x| (x, x + 154.0))).collect();
+        let view = Rect::from_min_size(pos2(24.0, 0.0), vec2(948.0, 200.0));
+        let strip = |offset| Strip { id: Id::unique("strip"), view, spans: spans.clone(), offset };
+        assert_eq!(strip(0.0).more(), [false, true]);
+        assert_eq!(strip(0.0).page(true), 851.0, "the fifth game was cut");
+        assert_eq!(strip(851.0).page(true), strip(0.0).last(), "the last page ends with the last game");
+        assert_eq!(strip(strip(0.0).last()).more(), [true, false]);
+        assert_eq!(strip(851.0).page(false), 0.0);
+    }
+
+    #[test]
+    fn shelves_are_added_chosen_folded_and_deleted() {
+        let mut bench = bench();
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let page = bench.click(page.text("Add shelf").center());
+        assert_eq!(bench.library.steam.home.saved.shelves.len(), 3);
+        assert_eq!(bench.library.steam.home.saved.shelves[0].show, None);
+        // A second empty one is not added.
+        bench.click(page.text("Add shelf").center());
+        assert_eq!(bench.library.steam.home.saved.shelves.len(), 3);
+
+        let page = bench.frame(vec![]);
+        let list = bench.click(page.text("Choose a shelf").center());
+        assert!(!list.has("My games"), "there is no family");
+        bench.click(list.text("Favorites").center());
+        assert_eq!(bench.library.steam.home.saved.shelves[0].show, Some(Show::Favorites));
+
+        let page = bench.frame(vec![]);
+        let list = bench.click(page.text("Favorites").center());
+        bench.click(list.text("Delete this shelf").center());
+        let left: Vec<_> = bench.library.steam.home.saved.shelves.iter().map(|s| s.show.clone()).collect();
+        assert_eq!(left, [Some(Show::Recent), Some(Show::All)]);
+    }
+
+    #[test]
+    fn covers_open_install_and_can_be_dropped_on_a_shelf() {
+        use egui::{Event, PointerButton};
+        // Nothing is installed: the big button offers to do that.
+        let played = now() - DAY;
+        let mut bench = Bench::new(&[(1, 60, played), (2, 60, played - DAY)], 0);
+        bench.library.steam.home.saved.shelves[1].show = Some(Show::Favorites);
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let title = page.text("Recent Games").center().y;
+        bench.click(pos2(24.0 + 38.0, title + 37.0 + 231.0 - 38.0));
+        assert_eq!(bench.library.install_dialog.as_ref().map(|d| d.app), Some(1));
+        assert_eq!(bench.library.selected, None);
+
+        // The second game, pulled down to the favorites.
+        let (from, to) = (pos2(24.0 + 325.0 + 16.0 + 77.0, title + 140.0), pos2(400.0, title + 325.0 + 100.0));
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        for events in [vec![Event::PointerMoved(from)], vec![press(from, true)], vec![Event::PointerMoved(from + vec2(0.0, 40.0))], vec![Event::PointerMoved(to)]] {
+            bench.frame(events);
+        }
+        assert_eq!(bench.library.dragging_game.as_ref().map(|d| d.0), Some(2));
+        bench.frame(vec![press(to, false)]);
+        assert!(bench.library.favorites.contains(&2) && bench.library.dragging_game.is_none());
+
+        bench.click(from);
+        assert_eq!(bench.library.selected, Some(2));
+    }
+
+    #[test]
+    fn a_shelf_that_is_held_goes_where_the_pointer_goes() {
+        use egui::{Event, PointerButton};
+        let mut bench = bench();
+        let shelves = &mut bench.library.steam.home.saved.shelves;
+        shelves.insert(1, Shelf { id: 8, show: Some(Show::Collection("col:elsewhere".into())), ..Default::default() });
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let grip = pos2(600.0, page.text("Recent Games").center().y);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        bench.frame(vec![Event::PointerMoved(grip)]);
+        bench.frame(vec![press(grip, true)]);
+        for _ in 0..4 {
+            bench.frame(vec![]);
+        }
+        assert!(bench.library.steam.home.moving.is_some());
+        let below = grip + vec2(0.0, 200.0);
+        bench.frame(vec![Event::PointerMoved(below)]);
+        bench.frame(vec![press(below, false)]);
+        let order: Vec<_> = bench.library.steam.home.saved.shelves.iter().map(|s| s.show.clone().unwrap()).collect();
+        assert_eq!(order, [Show::All, Show::Collection("col:elsewhere".into()), Show::Recent]);
+        let page = bench.frame(vec![]);
+        assert!(page.has("(12)") && !page.has("SORT BY"), "only titles until the button is pressed");
+        bench.click(page.text("Done").center());
+        assert!(bench.library.steam.home.moving.is_none());
+    }
+
+    #[test]
+    fn a_shelf_of_a_collection_goes_with_it() {
+        let mut bench = bench();
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()) });
+        let shelf = |key: &str| Shelf { id: 9, show: Some(Show::Collection(key.into())), ..Default::default() };
+        bench.library.steam.home.saved.shelves = vec![shelf("col:uc-1"), shelf("col:uc-2")];
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        assert!(page.has("RPG") && page.has("(2)"));
+        // The one of another account is kept, but not shown.
+        assert_eq!(page.texts.iter().filter(|t| t.1 == "SORT BY").count(), 1);
+        bench.library.delete_collection(0);
+        assert_eq!(bench.library.steam.home.saved.shelves, [shelf("col:uc-2")]);
+    }
+
+    #[test]
+    fn orders_put_the_most_first_and_then_go_by_name() {
+        let game = |name: &str, minutes, size, installed| Game { name: name.into(), minutes, size, installed, ..Default::default() };
+        let stock = [game("b", 5, 0, true), game("A", 5, 9, false), game("c", 70, 1, true)];
+        let names = |order: Order| {
+            let mut games: Vec<&Game> = stock.iter().collect();
+            order.sort(&mut games);
+            games.iter().map(|g| g.name.as_str()).collect::<String>()
+        };
+        assert_eq!(names(Order::Name), "Abc");
+        assert_eq!(names(Order::Hours), "cAb");
+        assert_eq!(names(Order::Size), "cbA", "what is not installed takes no room, whatever is known about it");
+    }
+
+    #[test]
+    fn days_have_the_words_of_the_steam_client() {
+        let now = 1_798_243_200 + 7 * 3600; // 26 December 2026
+        let name = |days: u64| day_name(now - days * DAY, now);
+        assert_eq!([name(0), name(1), name(2), name(6)], ["Today", "Yesterday", "This week", "This week"]);
+        assert_eq!([name(7), name(13), name(14)], ["1 week ago", "1 week ago", "2 weeks ago"]);
+        assert_eq!([name(26), name(400)], ["November", "November 2025"]);
+        // Before midnight is yesterday, however short ago.
+        assert_eq!(day_name(now - 8 * 3600, now), "Yesterday");
+        assert_eq!([hours(468), hours(7200), hours(7203)], ["7.8", "120", "120.1"]);
+    }
+
+    #[test]
+    fn show_less_and_show_more_change_the_number_of_posts() {
+        let now = 100 * DAY;
+        let post = |i: u64, kind| GameEvent {
+            gid: i.to_string(), title: String::new(), kind, time: now - i * DAY, capsule: None, header: None, body: vec![], summary: String::new(), votes_up: 0, comments: 0,
+        };
+        let posts: Vec<GameEvent> = (0..60).map(|i| post(i, if i == 5 { EventKind::MajorUpdate } else { EventKind::News })).collect();
+        let count = |saved: &Saved, interest| wanted(&posts, saved, interest, now).collect::<Vec<_>>();
+        let mut saved = Saved::default();
+        assert_eq!(count(&saved, 0), [0, 1, 2]);
+        assert_eq!(count(&saved, 1).len(), 6);
+        assert_eq!(count(&saved, -1), [0]);
+        assert_eq!(count(&saved, -2), [5]);
+        saved.removed.insert("1".into());
+        assert_eq!(count(&saved, 0), [0, 2, 3]);
+        saved.updates_only = true;
+        assert_eq!(count(&saved, 0), [5]);
+        let mut interest = BTreeMap::new();
+        raise(&mut interest, 620, true);
+        raise(&mut interest, 620, true);
+        raise(&mut interest, 620, true);
+        assert_eq!(interest.get(&620), Some(&2));
+        raise(&mut interest, 620, false);
+        raise(&mut interest, 620, false);
+        assert!(interest.is_empty(), "in the middle it is like any other game");
+    }
 
     #[test]
     fn the_home_page_is_kept_and_a_file_of_another_version_does_no_harm() {
