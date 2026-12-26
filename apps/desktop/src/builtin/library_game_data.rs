@@ -70,6 +70,7 @@ pub(super) fn shot_uri(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use extensions::Extension;
 
     #[test]
     fn a_page_is_asked_for_when_it_opens_and_when_something_changed() {
@@ -96,6 +97,14 @@ mod tests {
         if let Some(before) = Instant::now().checked_sub(Duration::from_secs(61)) {
             library.page_asked.as_mut().unwrap().1 = before;
             assert_eq!(frame(&state, &mut library, 440), 1, "a minute later");
+        }
+        // The same account signs in again at once: the state was emptied.
+        let login = client::Event::LoggedIn { steam_id: 7, account: "a".into() };
+        let country = client::Event::AccountInfo { persona_name: "A".into(), country: "FR".into() };
+        let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+        for (event, why) in [(login, "signed in again"), (country, "the prices can be loaded")] {
+            library.on_event(&event, &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions));
+            assert_eq!(frame(&state, &mut library, 440), 1, "{why}");
         }
     }
 

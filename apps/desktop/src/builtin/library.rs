@@ -512,12 +512,15 @@ impl Extension for Library {
                 self.preferred_copy = None;
                 self.pending_preferred_copy = None;
                 self.account = Some(*steam_id);
+                self.page_asked = None;
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);
                 // Account-wide play history, for "Recent games".
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
+            // The prices of a game's page wait for these.
+            client::Event::AccountInfo { .. } | client::Event::Wallet { .. } => self.page_asked = None,
             client::Event::LoggedOut { .. } => {
                 self.family_loading = false;
                 self.preferred_copy = None;
