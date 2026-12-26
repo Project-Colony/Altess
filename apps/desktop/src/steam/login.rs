@@ -99,6 +99,23 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui) -> bool {
     true
 }
 
+/// Whether an account that could not sign in needs its password: its sign-in is
+/// gone from this computer, or Steam refused it and it was removed.
+fn needs_password(saved: &[SavedAccount], account: &str, error: &str) -> bool {
+    error.starts_with("The saved sign-in for") || !saved.iter().any(|s| s.account_name == account)
+}
+
+/// A saved account didn't get in. As in Steam, the form asks for its password
+/// if that helps; otherwise the list of accounts tells the error.
+pub fn saved_failed(app: &mut SteamApp, account: String, error: &str) {
+    if needs_password(&app.saved, &account, error) {
+        login::add_account(app);
+        app.login.account = account;
+        app.login.osk_field = Some(LoginField::Password);
+        app.login.password_error = Some("Your session expired".into());
+    }
+}
+
 // ---------- the window ----------
 
 /// The fill of the window, the pictures that drift over it and the lines at its edge.
@@ -324,6 +341,7 @@ fn name_and_password(app: &mut SteamApp, ui: &mut Ui, column: Rect, busy: bool) 
     }
     let free = !login::desktop_osk_visible(app) && !word.has_focus() && app.login.osk_field != Some(LoginField::Password);
     w::autofocus(&name, free && app.login.account.is_empty());
+    w::autofocus(&word, !app.login.account.is_empty() && app.login.osk_field == Some(LoginField::Password) && app.login.password.is_empty() && !name.has_focus() && !busy);
     let enter = (name.lost_focus() || word.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
 
     remember(app, ui, row(138.0, 20.0));
@@ -838,6 +856,14 @@ mod tests {
             let lines: Vec<_> = found.iter().filter(|(r, _)| r.height() == 2.0).map(|(r, _)| (r.left(), r.width())).collect();
             assert_eq!(lines, [(210.0, 40.0), (270.0, 40.0), (330.0, 40.0), (390.0, 40.0), (450.0, 40.0)]);
         }
+    }
+
+    #[test]
+    fn a_saved_account_without_a_sign_in_needs_its_password() {
+        let saved = [SavedAccount { account_name: "demo".into(), steam_id: 1, persona_name: String::new(), avatar_hash: None, persona_state: None, refresh_token: String::new(), guard_data: None }];
+        assert!(needs_password(&saved, "demo", "The saved sign-in for demo isn't available. Sign in with your password."));
+        assert!(needs_password(&[], "demo", "Access denied"));
+        assert!(!needs_password(&saved, "demo", "Steam is busy"));
     }
 
     #[test]

@@ -797,7 +797,11 @@ impl SteamApp {
                 Event::LoginFailed(msg) => {
                     self.prefs.auto_login = None;
                     self.saved = client::store::load();
+                    let account = self.login.signing_in.clone();
                     self.login.on_failed(msg);
+                    if ui::steam(&self.prefs.theme) && let Some(account) = account {
+                        crate::steam::login::saved_failed(self, account, msg);
+                    }
                 }
                 Event::AccountInfo { .. } => self.saved = client::store::load(),
                 Event::GroupJoined(gid) => {
