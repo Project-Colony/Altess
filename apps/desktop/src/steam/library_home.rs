@@ -3,6 +3,7 @@
 //! Sizes and colors are Steam's at scale 1. The page is painted at fixed
 //! places inside blocks of a known height, so rows out of view cost nothing.
 
+use super::side::Kind;
 use super::*;
 use crate::steam::cover::{self, Big, Cover, Facts, Size};
 use crate::steam::glyphs;
@@ -177,11 +178,14 @@ struct Moving {
 pub(super) struct Game {
     pub(super) id: AppId,
     pub(super) name: String,
+    pub(super) kind: Kind,
     /// Not from Steam.
     custom: bool,
     pub(super) installed: bool,
     /// It passes the filters of the column.
     pub(super) listed: bool,
+    /// The same without the list of types: "All Games" does not go by that.
+    fits: bool,
     /// In a family: whether the player owns it, and all copies.
     borrowed: bool,
     copies: usize,
@@ -611,13 +615,18 @@ impl Library {
     /// Every game of the page that is open: all that are not hidden on the home
     /// page, the hidden ones, or the soundtracks.
     pub(super) fn steam_stock(&mut self, ctx: &Ctx) -> Vec<Game> {
-        // The text in the search field is for the column only.
-        let search = std::mem::take(&mut self.search);
-        let filtered = self.filter != Filter::All || self.adv.count() > 0;
-        let listed: Option<HashSet<AppId>> = filtered.then(|| self.filtered(ctx).iter().map(|e| e.app_id).collect());
-        let (filter, adv) = (std::mem::take(&mut self.filter), std::mem::take(&mut self.adv));
-        let entries = self.filtered(ctx);
-        (self.search, self.filter, self.adv) = (search, filter, adv);
+        let kept = &self.steam.kept;
+        // A collection may have been opened from one of these two pages.
+        let page = self.collections_view.is_none();
+        let (hidden, music) = (page && self.hidden_only, page && self.soundtracks_only);
+        // The hidden page has all types, so that everything can be shown again there.
+        let kind_on = |kind| kept.kinds.is_empty() || kept.kinds.contains(&kind) || hidden || music;
+        let mut rows = self.rows(ctx);
+        rows.retain(|row| {
+            // Tools are only counted where they can be listed.
+            let tool = row.kind == Kind::Tools && !kind_on(Kind::Tools);
+            !tool && self.hidden.contains(&row.id) == hidden && (row.kind == Kind::Soundtracks || !music)
+        });
 
         let mine: HashMap<AppId, &model::PlayerGame> =
             ctx.state.player_games.get(&ctx.state.steam_id).and_then(|r| r.as_ref().ok()).into_iter().flatten().map(|g| (g.app_id, g)).collect();
@@ -631,17 +640,19 @@ impl Library {
                 players.entry(game).or_default().push((art::avatar(p.avatar_hash.as_deref()), color));
             }
         }
-        let mut stock: Vec<Game> = entries
-            .iter()
+        rows.iter()
             .map(|e| {
-                let (own, here) = (mine.get(&e.app_id), e.installed);
-                let owners = shared.get(&e.app_id).copied().unwrap_or_default();
+                let (own, here) = (mine.get(&e.id), e.installed);
+                let owners = shared.get(&e.id).copied().unwrap_or_default();
+                let fits = (!kept.linux || e.runs_on_linux()) && (!kept.ready || e.here());
                 Game {
-                    id: e.app_id,
-                    name: e.name.to_owned(),
-                    custom: false,
-                    installed: here.is_some(),
-                    listed: listed.as_ref().is_none_or(|l| l.contains(&e.app_id)),
+                    id: e.id,
+                    name: e.name.to_string(),
+                    kind: e.kind,
+                    custom: e.custom.is_some(),
+                    installed: e.here(),
+                    listed: fits && kind_on(e.kind),
+                    fits,
                     borrowed: !owners.is_empty() && !owners.contains(&ctx.state.steam_id),
                     copies: owners.len(),
                     minutes: here.and_then(|g| g.playtime_minutes).max(own.map(|g| g.playtime_minutes)).unwrap_or(0),
@@ -652,18 +663,11 @@ impl Library {
                     metacritic: e.owned.and_then(|o| o.metacritic),
                     reviews: e.owned.map_or((0, 0), |o| o.reviews),
                     size: here.map_or(0, |g| g.size_on_disk),
-                    achievements: ctx.state.achievements.get(&e.app_id).copied(),
-                    friends: players.remove(&e.app_id).unwrap_or_default(),
+                    achievements: ctx.state.achievements.get(&e.id).copied(),
+                    friends: players.remove(&e.id).unwrap_or_default(),
                 }
             })
-            .collect();
-        if !self.soundtracks_only {
-            // Games added by hand are always installed; the other filters know nothing about them.
-            let listed = self.adv.count() == 0 && matches!(self.filter, Filter::All | Filter::Installed);
-            let shown = self.custom.iter().filter(|g| self.hidden.contains(&g.id) == self.hidden_only);
-            stock.extend(shown.map(|g| Game { id: g.id, name: g.name.clone(), custom: true, installed: true, listed, ..Default::default() }));
-        }
-        stock
+            .collect()
     }
 
     /// A cover in `rect` with everything the library does with one. `recent`:
@@ -1325,10 +1329,11 @@ impl Library {
         match show {
             Show::Favorites => among(&self.favorites),
             Show::Collection(key) => self.collections.iter().find(|c| collection_key(c) == *key).map(|c| among(&c.games)).unwrap_or_default(),
-            Show::Mine => stock.iter().filter(|g| !g.borrowed).collect(),
+            Show::All => stock.iter().filter(|g| g.kind == Kind::Games).collect(),
+            Show::Soundtracks => stock.iter().collect(),
+            Show::Mine => stock.iter().filter(|g| g.kind == Kind::Games && !g.borrowed).collect(),
             Show::Family => stock.iter().filter(|g| g.borrowed).collect(),
-            Show::Uncategorized => stock.iter().filter(|g| !self.favorites.contains(&g.id) && !self.collections.iter().any(|c| c.games.contains(&g.id))).collect(),
-            Show::All | Show::Soundtracks => stock.iter().collect(),
+            Show::Uncategorized => stock.iter().filter(|g| g.kind != Kind::Soundtracks && !self.favorites.contains(&g.id) && !self.collections.iter().any(|c| c.games.contains(&g.id))).collect(),
             Show::Recent => {
                 let mut games: Vec<&Game> = stock.iter().filter(|g| g.active() > 0).collect();
                 games.sort_by_key(|g| (std::cmp::Reverse(g.active()), g.id));
@@ -1352,7 +1357,7 @@ impl Library {
         let row = Rect::from_x_y_ranges(column.left()..=column.right(), head.top() + 7.0..=head.bottom() - 5.0);
         let content = Rect::from_x_y_ranges(column.left() + 8.0..=column.right() - 8.0, head.bottom()..=head.bottom());
         let fixed = self.steam.home.saved.shelves.len() < 2 || shelf.show.is_none();
-        let ready = self.filter == Filter::Installed;
+        let ready = self.steam.kept.ready;
         let blank = Head { title, count: String::new(), hint: None, ready: false, order: None, tail: Tail::Nothing, show: &shelf.show, page: None, fixed };
         let act;
         match &shelf.show {
@@ -1424,7 +1429,7 @@ impl Library {
                 };
                 let games = self.steam_shelf_games(show, stock);
                 let all = games.len();
-                let mut games: Vec<&Game> = games.into_iter().filter(|g| g.listed || music).collect();
+                let mut games: Vec<&Game> = games.into_iter().filter(|g| if music || *show == Show::All { g.fits } else { g.listed }).collect();
                 self.steam_know(shelf.order, ctx);
                 shelf.order.sort(&mut games);
                 let cover = size.cover();

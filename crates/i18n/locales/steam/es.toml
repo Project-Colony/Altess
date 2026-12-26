@@ -295,7 +295,6 @@
 "Create a new collection|steam" = "Crear una nueva colección"
 "Drag here to create a new collection" = "Suelta aquí un juego para crear una colección"
 "Rename Collection|steam" = "Renombrar colección"
-"Remove Collection" = "Quitar colección"
 "Drag games here to build this collection.|steam" = "Arrastra juegos hasta aquí para llenar esta colección."
 "{n} game in this collection is currently not shown due to your selected view filter." = "El filtro elegido oculta {n} juego de esta colección."
 "{n} games in this collection are currently not shown due to your selected view filter." = "El filtro elegido oculta {n} juegos de esta colección."

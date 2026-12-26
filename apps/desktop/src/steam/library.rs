@@ -62,6 +62,8 @@ mod bench {
         pub local: local::LocalState,
         pub library: Library,
         pub size: egui::Vec2,
+        /// With the column beside the page.
+        pub column: bool,
         time: f64,
     }
 
@@ -90,6 +92,10 @@ mod bench {
         pub fn has(&self, text: &str) -> bool {
             self.texts.iter().any(|t| t.1 == text)
         }
+    }
+
+    pub(super) fn press(button: PointerButton, pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button, pressed, modifiers: Default::default() }
     }
 
     impl Bench {
@@ -125,7 +131,7 @@ mod bench {
                 state: model::InstallState::Installed,
             };
             let local = local::LocalState { games: games[..installed].iter().map(here).collect(), ..Default::default() };
-            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), time: 0.0 }
+            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), column: false, time: 0.0 }
         }
 
         pub fn with<R>(&mut self, f: impl FnOnce(&mut Library, &mut Ctx) -> R) -> R {
@@ -138,9 +144,10 @@ mod bench {
         pub fn frame(&mut self, events: Vec<Event>) -> Painted {
             self.time += 0.1;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
-            let (egui, theme) = (self.egui.clone(), self.theme.clone());
+            let (egui, theme, with_column) = (self.egui.clone(), self.theme.clone(), self.column);
             let mut out = self.with(|library, ctx| {
                 egui.run_ui(input, |ui| match (library.collections_view, library.hidden_only) {
+                    _ if with_column => assert!(library.steam_page(ui, &theme, ctx)),
                     (Some(CollectionsView::Overview), _) => library.collections_overview(ui, &theme, ctx),
                     (Some(CollectionsView::Detail(i)), _) => library.collection_detail(i, ui, &theme, ctx),
                     (None, true) => library.hidden_games_page(ui, &theme, ctx),
@@ -155,8 +162,11 @@ mod bench {
 
         /// The frames of a click, and the first one after it.
         pub fn click(&mut self, pos: Pos2) -> Painted {
-            let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
-            for events in [vec![Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]] {
+            self.click_with(PointerButton::Primary, pos)
+        }
+
+        pub fn click_with(&mut self, button: PointerButton, pos: Pos2) -> Painted {
+            for events in [vec![Event::PointerMoved(pos)], vec![press(button, pos, true)], vec![press(button, pos, false)]] {
                 self.frame(events);
             }
             self.frame(vec![])

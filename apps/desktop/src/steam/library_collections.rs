@@ -4,7 +4,7 @@ use super::home::{Game, Order, drop_frame, scroll_page, sort_by};
 use super::*;
 use crate::steam::cover::{self, Size};
 use crate::steam::glyphs;
-use egui::{Id, Mesh, Pos2, Role, Shape, Vec2, WidgetInfo};
+use egui::{Mesh, Pos2, Role, Shape, Vec2, WidgetInfo};
 use ui::steam_style::{self as s, hex};
 
 const SQUARE: CornerRadius = CornerRadius::ZERO;
@@ -14,8 +14,6 @@ const SQUARE: CornerRadius = CornerRadius::ZERO;
 pub(super) struct State {
     /// The name that is typed for a collection, and the collection.
     renaming: Option<(usize, String)>,
-    /// The collection that is to be removed, once the player has said yes.
-    removing: Option<usize>,
 }
 
 /// Behind these pages: light from the left, darker towards the corners.
@@ -90,7 +88,6 @@ impl Library {
                 }
             }
         });
-        self.steam_remove_question(ui);
         true
     }
 
@@ -172,7 +169,7 @@ impl Library {
         let mut rename = false;
         let mut remove = false;
         resp.context_menu(|ui| {
-            for (label, chosen) in [(t!("Rename Collection|steam"), &mut rename), (t!("Remove Collection"), &mut remove)] {
+            for (label, chosen) in [(t!("Rename Collection|steam"), &mut rename), (t!("Remove collection"), &mut remove)] {
                 if s::menu_item(ui, label).clicked() {
                     *chosen = true;
                     ui.close();
@@ -183,7 +180,7 @@ impl Library {
             self.add_game_to_collection(index, game, ctx);
         }
         if remove {
-            self.steam.collections.removing = Some(index);
+            self.steam.side.removing = self.collections.get(index).map(collection_key);
         } else if rename {
             // Steam goes to the page of the collection and changes the name there.
             self.steam.collections.renaming = Some((index, name));
@@ -191,31 +188,6 @@ impl Library {
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.steam.collections.renaming = None;
             self.collections_view = Some(CollectionsView::Detail(index));
-        }
-    }
-
-    /// "Remove Collection?". The games stay in the library.
-    pub(super) fn steam_remove_question(&mut self, ui: &Ui) {
-        let Some(name) = self.steam.collections.removing.and_then(|i| self.collections.get(i)).map(|c| c.name.clone()) else {
-            self.steam.collections.removing = None;
-            return;
-        };
-        let mut answer = None;
-        let modal = w::modal(ui.ctx(), Id::unique("steam-remove-collection")).show(ui.ctx(), |ui| {
-            ui.set_width(420.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            s::dialog_title(ui, t!("Remove Collection"), true);
-            ui.add_space(8.0);
-            s::dialog_text(ui, &t!("Are you sure you want to permanently remove this collection “{name}”?", name = name));
-            answer = s::dialog_buttons(ui, &[(t!("Remove|steam"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)]);
-        });
-        if answer == Some(0)
-            && let Some(i) = self.steam.collections.removing
-        {
-            self.delete_collection(i);
-        }
-        if answer.is_some() || modal.should_close() {
-            self.steam.collections.removing = None;
         }
     }
 
@@ -229,7 +201,6 @@ impl Library {
         let mut stock = self.steam_stock(ctx);
         stock.retain(|g| ids.contains(&g.id));
         self.steam_list(ui, t, ctx, &name, &stock, Some(index));
-        self.steam_remove_question(ui);
         true
     }
 
@@ -274,7 +245,7 @@ impl Library {
             if let Some(order) = picked {
                 self.steam.home.saved.order = order;
             }
-            if self.filter == Filter::Installed {
+            if self.steam.kept.ready {
                 let words = s::capitals(ui.painter(), t!("Showing ready to play only"), s::font_light(12.0), 1.0, hex(0x09b9ff));
                 s::galley(ui.painter(), pos2(right - 20.0, y), Align::Max, words, hex(0x09b9ff));
             }
@@ -548,13 +519,61 @@ mod tests {
         let page = bench.frame(vec![]);
         assert!(page.has("HIDDEN") && page.has("(1)"));
         // The filters of the column do not count for what a page is about.
-        bench.library.filter = Filter::Installed;
+        bench.library.steam.kept.ready = true;
         let page = bench.frame(vec![]);
         assert!(page.has("(0/1)"));
     }
 
     #[test]
-    fn a_collection_is_renamed_in_place_and_removed_after_a_question() {
+    fn programs_and_tools_have_a_place_in_their_collection_and_on_the_hidden_page() {
+        let mut bench = Bench::new(&[(1, 60, 0), (2, 60, 0), (3, 60, 0), (4, 60, 0)], 1);
+        for (id, kind) in [(2, "application"), (3, "tool"), (4, "music")] {
+            bench.state.apps.as_mut().unwrap().get_mut(&id).unwrap().kind = kind.into();
+        }
+        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3, 4].into(), steam_id: None }];
+        let counts = |bench: &mut Bench| {
+            bench.frame(vec![]);
+            bench.frame(vec![]).texts.into_iter().map(|t| t.1).filter(|t| t.starts_with('(')).collect::<Vec<_>>()
+        };
+        bench.library.collections_view = Some(CollectionsView::Detail(0));
+        assert_eq!(counts(&mut bench), ["(2/3)"], "the column lists games and programs, and counts tools only when it lists them");
+        bench.library.steam.kept.kinds.clear();
+        assert_eq!(counts(&mut bench), ["(4)"], "no choice of types is all of them");
+        bench.library.steam.kept.kinds.insert(side::Kind::Software);
+        assert_eq!(counts(&mut bench), ["(1/3)"]);
+
+        // The hidden page goes by no type.
+        bench.library.hidden = [2, 3, 4].into();
+        bench.library.collections_view = None;
+        bench.library.hidden_only = true;
+        assert_eq!(counts(&mut bench), ["(3)"]);
+        // A collection that is opened from there shows its own games.
+        bench.library.steam.kept.kinds.clear();
+        bench.library.collections_view = Some(CollectionsView::Detail(0));
+        assert_eq!(counts(&mut bench), ["(1)"]);
+    }
+
+    #[test]
+    fn a_collection_can_be_removed_from_its_tile_on_the_home_page() {
+        let mut bench = bench();
+        bench.library.collections = ["Co-op", "RPG"].map(|name| Collection { name: name.into(), games: [1].into(), steam_id: Some(format!("uc-{name}")) }).into();
+        bench.library.steam.home.saved = serde_json::from_str(r#"{"shelves":[{"id":1,"show":"Collections"}]}"#).unwrap();
+        bench.column = true;
+        bench.size = vec2(1266.0, 1256.0);
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let menu = bench.click_with(egui::PointerButton::Secondary, page.text("RPG").center());
+        bench.click(menu.text("Remove collection").center());
+        // The question goes by the collection, not by its place in the list.
+        bench.library.collections.swap(0, 1);
+        let page = bench.frame(vec![]);
+        assert_eq!(bench.library.collections.len(), 2, "nothing happens before the answer");
+        bench.click(page.text("Remove").center());
+        assert_eq!(bench.library.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Co-op"]);
+    }
+
+    #[test]
+    fn a_collection_is_renamed_in_place() {
         let mut bench = bench();
         bench.library.collections_view = Some(CollectionsView::Detail(0));
         bench.library.steam.collections.renaming = Some((0, "Couch".into()));
@@ -564,12 +583,5 @@ mod tests {
         bench.frame(vec![]);
         assert_eq!(bench.library.collections[0].name, "Couch");
         assert!(bench.library.steam.collections.renaming.is_none());
-
-        bench.library.steam.collections.removing = Some(0);
-        bench.frame(vec![]);
-        let page = bench.frame(vec![]);
-        assert_eq!(bench.library.collections.len(), 1, "nothing happens before the answer");
-        bench.click(page.text("Remove").center());
-        assert!(bench.library.collections.is_empty());
     }
 }

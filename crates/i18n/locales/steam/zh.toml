@@ -295,7 +295,6 @@
 "Create a new collection|steam" = "创建新收藏"
 "Drag here to create a new collection" = "将游戏拖到这里即可新建收藏"
 "Rename Collection|steam" = "重命名收藏"
-"Remove Collection" = "删除收藏"
 "Drag games here to build this collection.|steam" = "将游戏拖到这里，加入此收藏。"
 "{n} game in this collection is currently not shown due to your selected view filter." = "所选筛选条件隐藏了此收藏中的 {n} 款游戏。"
 "{n} games in this collection are currently not shown due to your selected view filter." = "所选筛选条件隐藏了此收藏中的 {n} 款游戏。"
