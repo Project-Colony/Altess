@@ -125,9 +125,13 @@ impl Library {
 
     /// The menu of several games at once. Each line is for those it fits.
     pub(super) fn steam_several_menu(&mut self, ctx: &mut Ctx, resp: &egui::Response, games: &[AppId]) {
-        let all = Several::of(self, ctx, games);
-        let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_several_lines(ui, &all)).and_then(|r| r.inner);
-        if let Some(what) = pick {
+        // The games are looked at only while the menu is open: there can be thousands.
+        let lines = |ui: &mut Ui| {
+            let all = Several::of(self, ctx, games);
+            self.steam_several_lines(ui, &all).map(|what| (all, what))
+        };
+        let pick = egui::Popup::context_menu(resp).show(lines).and_then(|r| r.inner);
+        if let Some((all, what)) = pick {
             self.steam_for_several(ctx, all, what);
         }
     }

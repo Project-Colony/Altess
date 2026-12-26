@@ -1141,6 +1141,7 @@ impl Library {
             scroll = scroll.vertical_scroll_offset(goal);
         }
         let friends = players(ctx.state);
+        let several = self.picked();
         let out = scroll.show_viewport(&mut area, |ui, view| {
             let origin = ui.max_rect().min;
             let width = ui.available_width();
@@ -1158,7 +1159,11 @@ impl Library {
             for i in first..last {
                 match lines[i] {
                     Line::Title(g) => self.title_line(ui, ctx, &groups, g, place(i, LINE), lit == Some(i)),
-                    Line::Game(g, r) => self.game_line(ui, t, ctx, &groups[g], groups[g].rows[r], place(i, LINE - 2.0), lit == Some(i) || picked.contains(&i), &friends),
+                    Line::Game(g, r) => {
+                        let picked = picked.contains(&i);
+                        let several = if picked && several.len() > 1 { &several[..] } else { &[] };
+                        self.game_line(ui, t, ctx, &groups[g], groups[g].rows[r], place(i, LINE - 2.0), lit == Some(i) || picked, several, &friends)
+                    }
                 }
             }
         });
@@ -1491,8 +1496,9 @@ impl Library {
         });
     }
 
+    /// The row of a game. `several`: all games that are picked, when it is one of them.
     #[allow(clippy::too_many_arguments)]
-    fn game_line(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, group: &Group, row: &Row, rect: Rect, open: bool, friends: &HashMap<AppId, Vec<&model::Persona>>) {
+    fn game_line(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, group: &Group, row: &Row, rect: Rect, open: bool, several: &[AppId], friends: &HashMap<AppId, Vec<&model::Persona>>) {
         let id = ui.scope_id().with(("steam-row", &group.key, row.id));
         // The list has the keyboard, not each row.
         let resp = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
@@ -1541,10 +1547,8 @@ impl Library {
         }
 
         let spot = (group.key.clone(), Some(row.id));
-        let picked = self.picked();
-        let several = picked.len() > 1 && self.steam.side.several.contains(&spot);
         match row.custom {
-            _ if several => self.steam_several_menu(ctx, &resp, &picked),
+            _ if !several.is_empty() => self.steam_several_menu(ctx, &resp, several),
             Some(i) => {
                 if let Some(act) = super::super::custom_menu(t, ctx, &resp, &self.custom[i]) {
                     self.menu_request = Some((row.id, act));
@@ -1555,7 +1559,7 @@ impl Library {
         // Not a non-Steam game: collections go to Steam, which does not know its number.
         if row.custom.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
             self.dragging_game = Some((row.id, row.name.to_string()));
-            self.steam.side.dragged = if several { picked.into_iter().filter(|id| self.custom_index(*id).is_none()).collect() } else { Vec::new() };
+            self.steam.side.dragged = several.iter().copied().filter(|id| self.custom_index(*id).is_none()).collect();
         }
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {
