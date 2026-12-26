@@ -87,12 +87,14 @@ impl State {
         if !ctx.state.moving.is_empty() || ctx.state.restoring.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        let at = self.drives.iter().position(|d| d.path == self.folder).unwrap_or(0);
+        let shown = |view: &Self| view.drives.iter().position(|d| d.path == view.folder).unwrap_or(0);
         let local = ctx.local;
         let mut games = Vec::new();
         if !self.drives.is_empty() {
-            self.choice(ui, ctx, at);
-            self.folder = self.drives[at].path.clone();
+            self.folder = self.drives[shown(self)].path.clone();
+            self.choice(ui, ctx, shown(self));
+            // The list may have chosen another one.
+            let at = shown(self);
             games = local.games.iter().filter(|g| g.library == self.folder).collect();
             self.space(ui, ctx, at, &games, dialog);
             self.heading(ui, games.len());

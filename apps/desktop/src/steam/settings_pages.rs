@@ -871,4 +871,20 @@ mod tests {
         stage.click(pos2(500.0, 400.0));
         assert!(window::texts(&stage.frame(vec![])).iter().any(|t| t.0 == "SELECTED 1 APP (50 GB)"));
     }
+
+    #[test]
+    fn another_drive_of_the_list_shows_its_games() {
+        let mut stage = Stage::new("");
+        stage.install(3);
+        let other = std::env::current_dir().unwrap();
+        stage.local.libraries.push(other.clone());
+        stage.local.games[2].library = other.clone();
+        stage.show(Section::Folders);
+        stage.click(pos2(400.0, 98.0));
+        let shapes = stage.frame(vec![]);
+        let row = window::texts(&shapes).into_iter().find(|t| t.0.starts_with(&format!("{}    ", other.display()))).expect("the row of the other folder").1;
+        stage.click(row.center());
+        let texts = window::texts(&stage.frame(vec![]));
+        assert!(texts.iter().any(|t| t.0.ends_with("Edition 3")) && !texts.iter().any(|t| t.0.ends_with("Edition 1")), "{texts:?}");
+    }
 }
