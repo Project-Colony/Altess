@@ -94,7 +94,11 @@ impl Settings {
             Section::Folders => {}
             Section::Cloud => cloud(ui, &self.flags),
             Section::Overlay => in_game(ui, ctx, &self.flags),
-            Section::Compatibility => compatibility(ui),
+            Section::Compatibility => {
+                compatibility(ui);
+                #[cfg(target_os = "linux")]
+                crate::builtin::tools::section(ui, t, ctx);
+            }
             Section::Accessibility => accessibility(ui, ctx, &self.flags),
             Section::Controller => self.controller.steam_show(ui, t, ctx),
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
