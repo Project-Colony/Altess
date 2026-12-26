@@ -465,6 +465,18 @@ pub fn blurred_background_shape(ui: &Ui, rect: Rect, area: Rect, url: &str) -> O
     Some(egui::Shape::image(texture.id, part, Rect::from_min_max(uv(part.min), uv(part.max)), Color32::WHITE))
 }
 
+/// The texture of the first of `urls` that exists, large enough to cover
+/// `size`: for a view that paints it by itself. `None` while it loads.
+pub fn cover_texture(ui: &Ui, urls: &[&str], size: Vec2) -> Option<egui::load::SizedTexture> {
+    for url in urls {
+        match load(ui, url, size, true) {
+            (ImageState::Missing, _) => continue,
+            (_, texture) => return texture,
+        }
+    }
+    None
+}
+
 /// Start loading the image [`paint_cover_first`] would show, without drawing.
 pub fn prefetch_first(ui: &Ui, urls: &[&str], size: Vec2) {
     for url in urls {

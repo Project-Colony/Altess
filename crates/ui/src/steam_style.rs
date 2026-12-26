@@ -129,7 +129,7 @@ pub fn gap(ui: &mut Ui, height: f32) {
 
 /// `color` for every corner of a grid over `rect`: for gradients that are
 /// slanted, round or stop before the end.
-fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
+pub fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
     let mut mesh = Mesh::default();
     for i in 0..=columns {
         let x = rect.left() + rect.width() * i as f32 / columns as f32;
@@ -154,7 +154,7 @@ fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2)
 
 /// The main buttons: a gradient 3.3 times wider than the button, which `at`
 /// (0 to 1) slides along. At rest `at` is 0.25, hovered 0, pressed 0.4.
-fn sliding(p: &Painter, rect: Rect, a: Color32, b: Color32, at: f32, radius: CornerRadius) {
+pub fn sliding(p: &Painter, rect: Rect, a: Color32, b: Color32, at: f32, radius: CornerRadius) {
     let color = |x: f32| mix(a, b, (x + 2.3 * at) / 3.3 / 0.6);
     gradient_rounded(p, rect, color(0.0), color(1.0), true, radius);
 }
