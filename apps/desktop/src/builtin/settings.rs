@@ -90,6 +90,10 @@ pub struct AppFlags {
     /// Pop-ups for new chat messages / Steam notifications.
     pub toast_messages: bool,
     pub toast_notifications: bool,
+    /// Desktop notifications while the window is hidden.
+    pub notify_friend_game: bool,
+    pub notify_friend_online: bool,
+    pub notify_download: bool,
     /// Multiple of egui's scroll distance per wheel notch / touchpad move.
     pub scroll_speed: f32,
     /// Glide each mouse-wheel notch over a few frames (off: jump at once).
@@ -451,6 +455,15 @@ fn notifications(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     let mut f = *flags.lock().unwrap();
     switch(ui, t, t!("New chat messages"), t!("Show a pop-up when a friend messages you."), &mut f.toast_messages);
     switch(ui, t, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
+    if cfg!(target_os = "linux") {
+        ui.add_space(12.0);
+        ui.label(w::text_semibold(t!("While the window is hidden"), 15.0, t.text));
+        ui.add(egui::Label::new(w::text(t!("Your desktop shows these while Aurora is in the tray, and on X11 also while it is minimized. Chat messages and Steam notifications go there too, if they are on above."), 12.5, t.text_dim)).wrap());
+        ui.add_space(6.0);
+        switch(ui, t, t!("A friend starts a game"), "", &mut f.notify_friend_game);
+        switch(ui, t, t!("A friend comes online"), "", &mut f.notify_friend_online);
+        switch(ui, t, t!("A download finishes"), "", &mut f.notify_download);
+    }
     *flags.lock().unwrap() = f;
 }
 

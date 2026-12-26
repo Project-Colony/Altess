@@ -25,6 +25,8 @@ pub enum TrayCmd {
     Menu(f64, f64),
     Page(&'static str),
     Friends,
+    /// A chat in the Friends window (a click on a notification).
+    Chat(crate::builtin::group_chat::ChatTarget),
     Status(PersonaState),
     Exit,
 }
@@ -153,6 +155,11 @@ impl Tray {
         {
             false
         }
+    }
+
+    /// Sends commands as if they were picked in the tray's menu.
+    pub fn sender(&self) -> mpsc::Sender<TrayEvent> {
+        self.tx.lock().unwrap().clone()
     }
 
     /// The main window is a Wayland window.

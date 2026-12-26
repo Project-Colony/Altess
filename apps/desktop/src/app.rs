@@ -1,5 +1,7 @@
 //! App root: owns the engine, the state snapshot, extensions, prefs and the overlay.
 
+use crate::builtin::group_chat::ChatTarget;
+use crate::tray::TrayCmd;
 use client::{Client, Command, Event, SavedAccount, State, state::Phase};
 use extensions::{Action, Env, Registry};
 use local::LocalState;
@@ -64,6 +66,14 @@ pub struct Prefs {
     pub toast_messages: bool,
     #[serde(default = "yes")]
     pub toast_notifications: bool,
+    /// Desktop notifications while the window is hidden. The friend kinds start
+    /// as in Steam.
+    #[serde(default = "yes")]
+    pub notify_friend_game: bool,
+    #[serde(default)]
+    pub notify_friend_online: bool,
+    #[serde(default = "yes")]
+    pub notify_download: bool,
     /// Offline mode was on at exit: start offline again, like Steam.
     pub wants_offline: bool,
     /// Start in offline mode by itself when Steam can't be reached.
@@ -173,6 +183,9 @@ impl Default for Prefs {
             cloud: true,
             toast_messages: true,
             toast_notifications: true,
+            notify_friend_game: true,
+            notify_friend_online: false,
+            notify_download: true,
             wants_offline: false,
             auto_offline: false,
             startup_status: None,
@@ -206,6 +219,9 @@ impl Default for Prefs {
         }
     }
 }
+
+/// How long friends' states keep coming in after a sign-in or a reconnection.
+const FRIENDS_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a start in the tray waits for the desktop to bring up its tray.
 const TRAY_HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -281,6 +297,10 @@ pub struct SteamApp {
     /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while Aurora's OSK is active.
     last_ime_allowed: Option<bool>,
     pub tray: crate::tray::Tray,
+    notifier: crate::notify::Notifier,
+    /// Friends' states that arrive before this belong to the sign-in, not to
+    /// something they just did.
+    friends_settle: Option<std::time::Instant>,
     taskbar: crate::taskbar::Taskbar,
     flags: crate::builtin::settings::SharedFlags,
     pub friends_window: crate::friends_window::FriendsWindow,
@@ -416,6 +436,9 @@ impl SteamApp {
             cloud: prefs.cloud,
             toast_messages: prefs.toast_messages,
             toast_notifications: prefs.toast_notifications,
+            notify_friend_game: prefs.notify_friend_game,
+            notify_friend_online: prefs.notify_friend_online,
+            notify_download: prefs.notify_download,
             scroll_speed: prefs.scroll_speed,
             smooth_scroll: prefs.smooth_scroll,
             cap_fps: prefs.cap_fps,
@@ -470,6 +493,7 @@ impl SteamApp {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         let (local_tx, local_rx) = mpsc::channel();
+        let tray = crate::tray::Tray::new(cc, start_in_tray);
         let mut app = Self {
             _rt: rt,
             client,
@@ -503,7 +527,9 @@ impl SteamApp {
             pending_size: None,
             monitor_clamped: false,
             last_ime_allowed: None,
-            tray: crate::tray::Tray::new(cc, start_in_tray),
+            notifier: crate::notify::Notifier::new(tray.sender(), cc.egui_ctx.clone()),
+            friends_settle: None,
+            tray,
             taskbar: crate::taskbar::Taskbar::new(cc),
             flags,
             friends_window: Default::default(),
@@ -558,6 +584,47 @@ impl SteamApp {
         self.toasts.push(Toast { title: title.into(), body: body.into(), until: now + 5.0 });
     }
 
+    /// A pop-up in the window, or one of the desktop while the window is hidden.
+    /// In a game with Aurora's overlay, the overlay shows the pop-up.
+    fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd) {
+        let notice = crate::notify::Notice { title: title.clone(), body: body.clone(), open };
+        if !(hidden && self.overlay.ingame.is_none() && self.notifier.send(notice)) {
+            self.toast(now, title, body);
+        }
+    }
+
+    /// What the window shows by itself, and is worth a notification without it.
+    /// Called before the event changes the state.
+    fn notify_hidden(&mut self, e: &Event) {
+        use crate::notify::{FriendNews, Notice, friend_news};
+        let mut notices = Vec::new();
+        match e {
+            Event::Personas(list) if self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
+                for p in list.iter().filter(|p| self.state.friends.get(&p.steam_id) == Some(&model::Relationship::Friend)) {
+                    let name = p.display_name();
+                    match friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game) {
+                        Some(FriendNews::CameOnline) => notices.push(Notice { title: i18n::t!("{name} came online", name = name), body: String::new(), open: TrayCmd::Friends }),
+                        Some(FriendNews::Plays(app)) => {
+                            let game = app.and_then(|id| self.state.app_name(id)).or(p.game_name.as_deref());
+                            // Its name may still be on the way from Steam.
+                            let body = game.map_or_else(|| i18n::t!("In game").to_string(), |game| i18n::t!("Playing {game}", game = game));
+                            notices.push(Notice { title: name, body, open: TrayCmd::Friends });
+                        }
+                        None => {}
+                    }
+                }
+            }
+            Event::DownloadFinished { app_id, result: Ok(_) } if self.prefs.notify_download => {
+                let title = self.state.app_name(*app_id).unwrap_or(i18n::BRAND).to_string();
+                notices.push(Notice { title, body: i18n::t!("Download finished").to_string(), open: TrayCmd::Page("downloads") });
+            }
+            _ => {}
+        }
+        for notice in notices.into_iter().filter(|_| self.overlay.ingame.is_none()) {
+            self.notifier.send(notice);
+        }
+    }
+
     fn reload_local_async(&self, ctx: &egui::Context) {
         let root = self.local.steam_root.clone();
         let tx = self.local_tx.clone();
@@ -575,19 +642,22 @@ impl SteamApp {
             self.local = l;
         }
         let now = ctx.input(|i| i.time);
+        // shortcut: Wayland doesn't say that a window is minimized or on another
+        // workspace, so the pop-ups stay in it there; when winit tells, add it here.
+        let hidden = self.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
         while let Ok(e) = self.events.try_recv() {
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
-                let open = (self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
+                let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
                     || (self.friends_window.open && self.friends_window.chat == Some(crate::builtin::group_chat::ChatTarget::Friend(m.friend)));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages {
                     let name = self.state.persona(m.from).name;
                     let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
-                    self.toast(now, name, body);
+                    self.alert(now, hidden, name, body, TrayCmd::Chat(ChatTarget::Friend(m.friend)));
                 }
             }
             if let Event::GroupMessage(m) = &e {
-                let open_main = self.prefs.page == "community"
+                let open_main = !hidden && self.prefs.page == "community"
                     && self
                         .current_arg
                         .as_deref()
@@ -603,7 +673,7 @@ impl SteamApp {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
                             let preview = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
-                            self.toast(now, group_name, format!("{sender}: {preview}"));
+                            self.alert(now, hidden, group_name, format!("{sender}: {preview}"), TrayCmd::Chat(ChatTarget::Group(m.group_id)));
                         }
                     }
                 }
@@ -611,13 +681,17 @@ impl SteamApp {
             if let (Event::NotificationsArrived(list), true) = (&e, self.prefs.toast_notifications) {
                 for n in list.iter().filter(|n| !n.read).take(3) {
                     let (_, text) = crate::shell::notification_text(&self.state, n);
-                    self.toast(now, i18n::tr_dyn("Notification"), text);
+                    self.alert(now, hidden, i18n::tr_dyn("Notification"), text, TrayCmd::Show);
                 }
+            }
+            if hidden {
+                self.notify_hidden(&e);
             }
             crate::offline_ui::on_event(self, &e, now);
             self.state.apply(&e);
             match &e {
                 Event::LoggedIn { account, .. } => {
+                    self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
                     }
@@ -1311,7 +1385,6 @@ impl SteamApp {
     }
 
     fn handle_tray(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, actions: &mut Vec<Action>) {
-        use crate::tray::TrayCmd;
         for event in self.tray.poll(ctx) {
             match event.command {
                 TrayCmd::Show => self.show_window(ctx, frame, event.activation_token),
@@ -1321,6 +1394,11 @@ impl SteamApp {
                     actions.push(Action::Navigate { page: page.into(), arg: None });
                 }
                 TrayCmd::Friends => self.friends_window.open = true,
+                TrayCmd::Chat(target) => {
+                    self.friends_window.open = true;
+                    self.friends_window.chat = Some(target);
+                    self.friends_window.group_ui.chat_id = None;
+                }
                 TrayCmd::Status(s) => self.client.send(Command::SetPersonaState(s)),
                 TrayCmd::Exit => {
                     if self.downloading() {
@@ -1561,6 +1639,9 @@ impl eframe::App for SteamApp {
             self.prefs.auto_updates = f.auto_updates;
             self.prefs.toast_messages = f.toast_messages;
             self.prefs.toast_notifications = f.toast_notifications;
+            self.prefs.notify_friend_game = f.notify_friend_game;
+            self.prefs.notify_friend_online = f.notify_friend_online;
+            self.prefs.notify_download = f.notify_download;
             self.prefs.scroll_speed = f.scroll_speed;
             self.prefs.smooth_scroll = f.smooth_scroll;
             self.prefs.cap_fps = f.cap_fps;
