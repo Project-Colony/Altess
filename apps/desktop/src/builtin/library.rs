@@ -799,6 +799,7 @@ impl Extension for Library {
         self.sidebar_grouping = saved.sidebar_grouping.or_else(|| saved.recent_order.then_some(themes::LibraryGrouping::LastPlayed));
         self.collections_base = saved.collections_base;
         self.steam.home.saved = saved.steam_home;
+        self.give_collection_ids();
         self.through_steam = saved.through_steam;
         client::launch_through_steam(self.through_steam);
         self.sync_controller_overrides();
@@ -811,6 +812,20 @@ impl Extension for Library {
 }
 
 impl Library {
+    /// The key of a collection without a Steam id is its name, which can change.
+    /// Give it an id, and the new key to what refers to it.
+    fn give_collection_ids(&mut self) {
+        for c in self.collections.iter_mut().filter(|c| c.steam_id.as_deref().is_none_or(str::is_empty)) {
+            let old = collection_key(c);
+            c.steam_id = Some(client::collections::new_id());
+            let key = collection_key(c);
+            if self.collapsed_groups.remove(&old) {
+                self.collapsed_groups.insert(key.clone());
+            }
+            self.steam.home.saved.rekey_collection(&old, &key);
+        }
+    }
+
     /// Act on a link request once the library knows the game.
     fn run_pending(&mut self, ctx: &mut Ctx) {
         if self.pending.as_deref() == Some("restore") {

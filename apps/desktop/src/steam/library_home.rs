@@ -154,6 +154,15 @@ impl Saved {
     pub(in crate::builtin::library) fn forget_collection(&mut self, key: &str) {
         self.shelves.retain(|s| !matches!(&s.show, Some(Show::Collection(k)) if k == key));
     }
+
+    /// The collection `old` goes by another key from now on.
+    pub(in crate::builtin::library) fn rekey_collection(&mut self, old: &str, key: &str) {
+        for shelf in &mut self.shelves {
+            if let Some(Show::Collection(k)) = &mut shelf.show && k == old {
+                *k = key.to_owned();
+            }
+        }
+    }
 }
 
 /// What these views remember between frames.
@@ -2151,6 +2160,24 @@ mod tests {
         assert_eq!(page.texts.iter().filter(|t| t.1 == "SORT BY").count(), 1);
         bench.library.delete_collection(0);
         assert_eq!(bench.library.steam.home.saved.shelves, [shelf("col:uc-2")]);
+    }
+
+    #[test]
+    fn a_collection_from_before_the_synchronisation_keeps_its_shelf() {
+        use extensions::Extension as _;
+        let mut old = Library::default();
+        old.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: None });
+        old.collapsed_groups.insert("col-name:RPG".into());
+        old.steam.home.saved.shelves = vec![shelf(9, Show::Collection("col-name:RPG".into()))];
+        let mut bench = bench();
+        bench.library.load(&old.save().unwrap());
+        bench.frame(vec![]);
+        assert!(bench.frame(vec![]).has("RPG"));
+        // Neither the first exchange with Steam nor a new name costs the shelf.
+        bench.library.collections_local();
+        bench.library.collections[0].name = "Role playing".into();
+        assert!(bench.frame(vec![]).has("Role playing"));
+        assert_eq!(bench.library.collapsed_groups, [collection_key(&bench.library.collections[0])].into());
     }
 
     #[test]
