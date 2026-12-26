@@ -30,6 +30,35 @@ pub type WebCache = Arc<tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>>;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
 const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
+const MARKET_BUSY: &str = "The Market is busy. Try again in a minute.";
+
+/// The address the Market's pages ask for their lists: `q` names the action,
+/// `qp` holds its arguments as JSON.
+fn action_url(action: &str, args: &[Value]) -> Result<reqwest::Url, String> {
+    let qp = serde_json::to_string(args).map_err(|e| e.to_string())?;
+    let mut url = reqwest::Url::parse(&format!("{COMMUNITY}/market/actions")).map_err(|e| e.to_string())?;
+    url.query_pairs_mut().append_pair("q", action).append_pair("qp", &qp);
+    Ok(url)
+}
+
+/// Ask the Market something. The answer comes wrapped in `data`.
+async fn query_action(http: &reqwest::Client, action: &str, args: &[Value]) -> Result<Value, String> {
+    let resp = http
+        .get(action_url(action, args)?)
+        .header("x-valve-request-type", "queryAction")
+        .header("Referer", format!("{COMMUNITY}/market/"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(MARKET_BUSY.into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Steam answered {}", resp.status()));
+    }
+    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(v.get("data").cloned().unwrap_or(v))
+}
 
 /// The signed-in web session, made on first use and renewed every 20 minutes.
 pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache) -> Result<Arc<Web>, String> {
@@ -498,86 +527,142 @@ pub async fn cancel_buy_order(web: &Web, order: u64) -> Result<(), String> {
     if num(v.get("success").unwrap_or(&Value::Null)) == Some(1) { Ok(()) } else { Err("Steam didn't cancel the order".into()) }
 }
 
-/// Your active listings, ones waiting for confirmation, and buy orders.
+/// Your active listings, ones on hold or waiting for confirmation, and buy orders.
 pub async fn my_listings(web: &Web) -> Result<model::MyListings, String> {
+    let all = |action: &'static str, which: Value| {
+        all_rows(move |start| {
+            let args = [start.into(), 100.into(), which.clone()];
+            async move {
+                query_action(&web.http, action, &args).await.map_err(|e| {
+                    tracing::warn!("market {action}: {e}");
+                    if e == MARKET_BUSY { e } else { "Couldn't read your listings. Is the market available on your account?".into() }
+                })
+            }
+        })
+    };
     let mut out = model::MyListings::default();
-    let mut start = 0u64;
-    loop {
-        let v: Value = web
-            .http
-            .get(format!("{COMMUNITY}/market/mylistings"))
-            .query(&[("norender", "1".to_string()), ("start", start.to_string()), ("count", "100".to_string())])
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|_| "Couldn't read your listings. Is the market available on your account?".to_string())?;
-        if v.get("success").and_then(|s| s.as_bool()) != Some(true) {
-            return Err("Steam didn't return your listings".into());
-        }
-        let page = |key: &str, status: model::ListingStatus| -> Vec<model::MyListing> {
-            v.get(key).and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|x| listing(x, status)).collect()).unwrap_or_default()
-        };
-        let active = page("listings", model::ListingStatus::Active);
-        let n = active.len() as u64;
-        out.listings.extend(active);
-        if start == 0 {
-            out.listings.extend(page("listings_to_confirm", model::ListingStatus::NeedsConfirmation));
-            out.listings.extend(page("listings_on_hold", model::ListingStatus::OnHold));
-            out.buy_orders = v.get("buy_orders").and_then(|l| l.as_array()).map(|l| l.iter().filter_map(buy_order).collect()).unwrap_or_default();
-        }
-        let total = v.get("total_count").and_then(num).unwrap_or(0);
-        start += 100;
-        if n < 100 || start >= total || start >= 2000 {
-            break;
-        }
+    for (category, status) in [
+        ("active", model::ListingStatus::Active),
+        ("pendingconfirmation", model::ListingStatus::NeedsConfirmation),
+        ("onhold", model::ListingStatus::OnHold),
+    ] {
+        let rows = all("QueryMyListings", serde_json::json!({ "category": category, "bGetAllData": true })).await?;
+        out.listings.extend(rows.iter().filter_map(|x| listing(x, status)));
     }
+    // `true` asks for the orders, `false` only for their number.
+    out.buy_orders = all("QueryMyBuyOrders", true.into()).await?.iter().filter_map(buy_order).collect();
     Ok(out)
 }
 
-fn listing(x: &Value, status: model::ListingStatus) -> Option<model::MyListing> {
-    let a = x.get("asset")?;
-    if tracing::enabled!(tracing::Level::DEBUG) {
-        let keys = ["price", "original_price", "fee", "steam_fee", "publisher_fee", "publisher_fee_percent", "converted_price", "converted_fee", "currencyid", "converted_currencyid", "original_amount_listed"];
-        tracing::debug!("listing fields: {:?}", keys.iter().map(|k| (*k, x.get(*k))).collect::<Vec<_>>());
+/// Every row of a list of the Market. `page` answers with the rows from an index on.
+async fn all_rows<F: Future<Output = Result<Value, String>>>(page: impl Fn(usize) -> F) -> Result<Vec<Value>, String> {
+    let mut rows = Vec::new();
+    loop {
+        let answer = page(rows.len()).await?;
+        let part = answer.get("rgItems").and_then(|l| l.as_array()).filter(|_| answer.get("eResult").and_then(num) == Some(1));
+        let part = part.ok_or("Steam didn't return your listings")?;
+        rows.extend(part.iter().cloned());
+        // Steam may send fewer rows than asked for, so only its total says where the list ends.
+        let total = answer.get("cTotal").and_then(num).unwrap_or(0) as usize;
+        if part.is_empty() || rows.len() >= total || rows.len() >= 2000 {
+            return Ok(rows);
+        }
     }
-    let receive = x.get("original_price").or_else(|| x.get("price")).and_then(num).unwrap_or(0);
-    let fee = x.get("fee").and_then(num).unwrap_or(0);
+}
+
+/// A row of `QueryMyListings`: the prices in `listing`, the item in `description`.
+fn listing(x: &Value, status: model::ListingStatus) -> Option<model::MyListing> {
+    let (l, d) = (x.get("listing")?, x.get("description")?);
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let keys = ["price", "original_price", "original_price_per_unit", "steam_fee", "steam_fee_per_unit", "publisher_fee", "publisher_fee_per_unit", "currencyid", "status"];
+        tracing::debug!("listing fields: {:?}", keys.iter().map(|k| (*k, l.get(*k))).collect::<Vec<_>>());
+    }
+    // Prices are shown for one piece; the others are for the whole stack.
+    let each = |one: &str, stack: &str| l.get(one).or_else(|| l.get(stack)).and_then(num).unwrap_or(0);
+    let receive = each("original_price_per_unit", "price");
+    // Status 17 waits for a confirmation by phone or email.
+    let status = if l.get("status").and_then(num) == Some(17) { model::ListingStatus::NeedsConfirmation } else { status };
     Some(model::MyListing {
-        listing_id: num(x.get("listingid")?)?,
-        app_id: a.get("appid").and_then(num).unwrap_or(0) as AppId,
-        name: str_of(a, "name"),
-        game: str_of(a, "type"),
-        icon: str_of(a, "icon_url"),
-        name_color: Some(str_of(a, "name_color")).filter(|c| !c.is_empty()),
+        listing_id: num(l.get("listingid")?)?,
+        app_id: d.get("appid").and_then(num).unwrap_or(0) as AppId,
+        name: str_of(d, "name"),
+        game: str_of(d, "type"),
+        icon: str_of(d, "icon_url"),
+        name_color: Some(str_of(d, "name_color")).filter(|c| !c.is_empty()),
         you_receive: receive,
-        buyer_pays: receive + fee,
-        currency: x.get("currencyid").and_then(num).map(|c| (c as i32) - 2000).unwrap_or(1),
-        amount: a.get("amount").and_then(num).unwrap_or(1).max(1),
-        created: x.get("time_created").and_then(num).unwrap_or(0),
+        buyer_pays: receive + each("steam_fee_per_unit", "steam_fee") + each("publisher_fee_per_unit", "publisher_fee"),
+        currency: l.get("currencyid").and_then(num).map(|c| (c as i32) - 2000).filter(|c| *c > 0).unwrap_or(1),
+        amount: l.get("asset").and_then(|a| a.get("amount")).and_then(num).unwrap_or(1).max(1),
+        created: l.get("time_created").and_then(num).unwrap_or(0),
         status,
-        market_hash_name: str_of(a, "market_hash_name"),
+        market_hash_name: str_of(d, "market_hash_name"),
     })
 }
 
+/// A row of `QueryMyBuyOrders`: the price in `order`, the item in `description`.
 fn buy_order(x: &Value) -> Option<model::BuyOrder> {
-    let d = x.get("description");
+    let (o, d) = (x.get("order")?, x.get("description")?);
     Some(model::BuyOrder {
-        order_id: num(x.get("buy_orderid")?)?,
-        app_id: x.get("appid").and_then(num).unwrap_or(0) as AppId,
-        name: d.map(|d| str_of(d, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| str_of(x, "hash_name")),
-        icon: d.map(|d| str_of(d, "icon_url")).unwrap_or_default(),
-        price: x.get("price").and_then(num).unwrap_or(0),
-        currency: x.get("wallet_currency").and_then(num).unwrap_or(1) as i32,
-        quantity: x.get("quantity").and_then(num).unwrap_or(0),
-        remaining: x.get("quantity_remaining").and_then(num).unwrap_or(0),
-        market_hash_name: str_of(x, "hash_name"),
+        order_id: num(o.get("buy_orderid")?)?,
+        app_id: d.get("appid").and_then(num).unwrap_or(0) as AppId,
+        name: str_of(d, "name"),
+        icon: str_of(d, "icon_url"),
+        price: o.get("price").and_then(num).unwrap_or(0),
+        currency: o.get("wallet_currency").and_then(num).unwrap_or(1) as i32,
+        quantity: o.get("quantity").and_then(num).unwrap_or(0),
+        remaining: o.get("quantity_remaining").and_then(num).unwrap_or(0),
+        market_hash_name: str_of(d, "market_hash_name"),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn reads_listings_and_buy_orders() {
+        let mut row = json!({
+            "listing": {"listingid": "123", "price": "100", "steam_fee": "5", "publisher_fee": "10", "currencyid": "2003", "time_created": 1_700_000_000, "status": 1},
+            "description": {"appid": 730, "name": "Case", "type": "Container", "icon_url": "abc", "name_color": "D2D2D2", "market_hash_name": "Case"},
+        });
+        let l = super::listing(&row, model::ListingStatus::Active).unwrap();
+        assert_eq!((l.listing_id, l.app_id, l.you_receive, l.buyer_pays, l.currency, l.amount), (123, 730, 100, 115, 3, 1));
+        assert_eq!((l.name.as_str(), l.market_hash_name.as_str(), l.status), ("Case", "Case", model::ListingStatus::Active));
+        // A stack of four has its prices for each piece too.
+        for (key, value) in [("asset", json!({"amount": "4"})), ("original_price_per_unit", json!("25")), ("steam_fee_per_unit", json!("1")), ("publisher_fee_per_unit", json!("2")), ("status", json!(17))] {
+            row["listing"][key] = value;
+        }
+        let l = super::listing(&row, model::ListingStatus::Active).unwrap();
+        assert_eq!((l.you_receive, l.buyer_pays, l.amount, l.status), (25, 28, 4, model::ListingStatus::NeedsConfirmation));
+
+        let order = json!({
+            "order": {"buy_orderid": 77, "price": "250", "wallet_currency": 1, "quantity": "5", "quantity_remaining": "3"},
+            "description": {"appid": 570, "name": "Item", "icon_url": "def", "market_hash_name": "Item"},
+        });
+        let o = super::buy_order(&order).unwrap();
+        assert_eq!((o.order_id, o.app_id, o.price, o.quantity, o.remaining), (77, 570, 250, 5, 3));
+        assert_eq!((o.name.as_str(), o.market_hash_name.as_str(), o.icon.as_str()), ("Item", "Item", "def"));
+        assert!(super::listing(&json!({}), model::ListingStatus::Active).is_none() && super::buy_order(&json!({})).is_none());
+    }
+
+    #[tokio::test]
+    async fn reads_a_list_of_the_market_to_its_end() {
+        let list = |total: usize| super::all_rows(move |start| async move { Ok(json!({"eResult": 1, "cTotal": total, "rgItems": (start..total.min(start + 50)).collect::<Vec<_>>()})) });
+        assert_eq!(list(0).await, Ok(vec![]));
+        assert_eq!(list(120).await.unwrap(), (0..120).map(|n| json!(n)).collect::<Vec<_>>());
+        // A total that is never reached doesn't ask for ever.
+        assert_eq!(super::all_rows(|start| async move { Ok(json!({"eResult": 1, "cTotal": 9, "rgItems": if start == 0 { vec![1] } else { vec![] }})) }).await, Ok(vec![json!(1)]));
+        // What a signed-out session gets.
+        let refused = super::all_rows(|_| async { Ok(json!({"eResult": 21, "cTotal": 0, "rgItems": []})) }).await;
+        assert_eq!(refused, Err("Steam didn't return your listings".into()));
+    }
+
+    #[test]
+    fn builds_the_address_of_an_action() {
+        let url = super::action_url("QueryMyBuyOrders", &[0.into(), 100.into(), true.into()]).unwrap();
+        assert_eq!(url.as_str(), "https://steamcommunity.com/market/actions?q=QueryMyBuyOrders&qp=%5B0%2C100%2Ctrue%5D");
+    }
+
     #[test]
     fn reads_trade_offer_results() {
         let ok = super::trade_result(&serde_json::json!({"tradeofferid": "123456", "needs_mobile_confirmation": true})).unwrap();
