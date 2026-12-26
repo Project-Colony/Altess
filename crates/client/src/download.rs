@@ -343,12 +343,7 @@ pub async fn run(
 
     // Make sure it fits (a rough upper bound: the full new size).
     let need: u64 = jobs.iter().map(|j| j.manifest.original_size).sum();
-    if let Ok(free) = fs4::available_space(&req.library) {
-        let have: u64 = dir_size(&dir);
-        if need > free + have {
-            return Err(format!("Not enough disk space: needs {} MB more", (need - free - have) / 1_048_576));
-        }
-    }
+    check_size(need, old.is_empty(), fs4::available_space(&req.library).ok().map(|free| free + dir_size(&dir)))?;
 
     let manifests: Vec<depot::Manifest> = jobs.iter().map(|j| j.manifest.clone()).collect();
     let dropped = dropped_depots(&app, &owned, &req, &old, &picked);
@@ -399,6 +394,18 @@ pub async fn run(
     let scripts = install_scripts(&req, &manifests, &kept);
     write_app_manifest(&req, &app, &folder, &installed, &scripts, need, owner).map_err(|e| e.to_string())?;
     Ok(report)
+}
+
+/// Whether `need` bytes are something to install, and fit into `room`. A new
+/// install of nothing would show the game as installed, and it wouldn't start.
+fn check_size(need: u64, new: bool, room: Option<u64>) -> Result<(), String> {
+    if need == 0 && new {
+        return Err("Steam has no files of this version of the game for your account. If the game has a version for the other system (Windows or Linux), install that one.".into());
+    }
+    match room {
+        Some(room) if need > room => Err(format!("Not enough disk space: needs {} MB more", (need - room) / 1_048_576)),
+        _ => Ok(()),
+    }
 }
 
 /// Delete the files of depots that are no longer installed (a DLC turned
@@ -748,6 +755,16 @@ mod tests {
         assert!(state.obj("UserConfig").unwrap().0.is_empty(), "a tool has no language");
         assert_eq!(crate::tools::redistributables(&root).unwrap().size_on_disk, 131);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_version_is_no_install() {
+        assert!(check_size(0, true, Some(9)).unwrap_err().starts_with("Steam has no files of this version"));
+        // An update may leave a game without files.
+        assert_eq!(check_size(0, false, Some(9)), Ok(()));
+        assert_eq!(check_size(9, true, Some(9)), Ok(()));
+        assert_eq!(check_size(9, true, None), Ok(()));
+        assert_eq!(check_size(5 << 20, true, Some(2 << 20)).unwrap_err(), "Not enough disk space: needs 3 MB more");
     }
 
     /// An update keeps what the player chose in Steam, and leaves nothing that
