@@ -1012,8 +1012,8 @@ impl Library {
         let label = t!("Save as {icon}Dynamic Collection", icon = "\0");
         let (before, after) = label.split_once('\0').unwrap_or((&label, ""));
         let [before, after] = [before.trim_end(), after.trim_start()].map(|part| ui.painter().layout_no_wrap(part.to_owned(), s::font_light(14.0), color));
-        // The glyph is 20 wide, with the space that the two parts have beside it.
-        let glyph = 28.0;
+        // The glyph is 20 wide, with a space before it.
+        let glyph = 25.0;
         let size = vec2((24.0 + before.size().x + glyph + after.size().x).ceil(), 32.0);
         let rect = Rect::from_min_size(pos2(at.x - size.x, at.y - 16.0), size);
         let resp = ui.interact(rect, ui.scope_id().with("steam-save"), if on { Sense::click() } else { Sense::hover() });
@@ -1025,8 +1025,8 @@ impl Library {
             ui.painter().rect_filled(rect, CornerRadius::same(2), hex(0x4b6ea3));
         }
         let end = s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, before, color).right();
-        let bolt = Rect::from_center_size(pos2(end + glyph / 2.0, rect.center().y), egui::Vec2::splat(20.0));
-        glyphs::paint(ui, bolt, glyphs::BOLT, color);
+        let mark = Rect::from_min_size(pos2(end + 4.0, rect.center().y - 10.0), egui::Vec2::splat(20.0));
+        glyphs::paint(ui, mark, glyphs::DYNAMIC, if on { color } else { Color32::from_white_alpha(27) });
         s::galley(ui.painter(), pos2(end + glyph, rect.center().y), Align::Min, after, color);
         s::focus(ui, &resp, rect, 2);
         let resp = s::tip_under(resp, t!("Dynamic collections use filters to create collections that update as your library grows."));

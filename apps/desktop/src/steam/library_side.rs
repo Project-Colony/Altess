@@ -1349,7 +1349,7 @@ impl Library {
         let count = s::galley(p, pos2(title.right() + 6.0, y), Align::Min, count, Color32::from_white_alpha(0x33));
         if dynamic {
             let mark = Rect::from_center_size(pos2(count.right() + 10.0, rect.center().y), Vec2::splat(16.0));
-            glyphs::paint(ui, mark, glyphs::BOLT, hex(0xa2a2a3));
+            glyphs::paint(ui, mark, glyphs::DYNAMIC, hex(0xa2a2a3));
             tip(ui.interact(mark, id.with("dynamic"), Sense::hover()), RectAlign::BOTTOM, t!("Dynamic Collection"));
         }
         if group.rows.len() < group.total {
