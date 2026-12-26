@@ -56,8 +56,10 @@ pub(super) struct State {
     side: side::State,
 }
 
-/// Filled in the background; stays empty without an answer.
-type StoreSlot = Arc<Mutex<Option<Arc<store::Details>>>>;
+/// Filled in the background: the answer, or when it failed.
+type StoreSlot = Arc<Mutex<Option<Result<Arc<store::Details>, std::time::Instant>>>>;
+/// How long after a failure the store is asked again.
+const STORE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The game on the page: one of the account or a non-Steam one.
 struct Shown {
@@ -196,16 +198,32 @@ fn day(time: u64, now: u64, long: bool) -> String {
         _ => {}
     }
     let (year, month, day) = ui::calendar_date(time);
-    if year != ui::calendar_date(now).0 {
-        return ui::date(time);
-    }
+    let this_year = year == ui::calendar_date(now).0;
+    let long = long && this_year;
     let months = if long {
-        [t!("January"), t!("February"), t!("March"), t!("April"), t!("May"), t!("June"), t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December")]
+        // As they stand after a day: Russian has another ending there.
+        [
+            t!("January|day"), t!("February|day"), t!("March|day"), t!("April|day"), t!("May|day"), t!("June|day"),
+            t!("July|day"), t!("August|day"), t!("September|day"), t!("October|day"), t!("November|day"), t!("December|day"),
+        ]
     } else {
         [t!("Jan"), t!("Feb"), t!("Mar"), t!("Apr"), t!("May"), t!("Jun"), t!("Jul"), t!("Aug"), t!("Sep"), t!("Oct"), t!("Nov"), t!("Dec")]
     };
-    let month = months[month as usize - 1];
-    if i18n::language() == i18n::Lang::Chinese { format!("{month}{day}日") } else { format!("{day} {month}") }
+    written(i18n::language(), months[month as usize - 1], day, (!this_year).then_some(year), long)
+}
+
+/// A day of the month as a language writes it; `long`: `month` is the full name.
+fn written(lang: i18n::Lang, month: &str, day: u32, year: Option<i64>, long: bool) -> String {
+    use i18n::Lang::*;
+    match (lang, year) {
+        (English, None) => format!("{month} {day}"),
+        (English, Some(year)) => format!("{month} {day}, {year}"),
+        (Chinese, None) => format!("{month}{day}日"),
+        (Chinese, Some(year)) => format!("{year}年{month}{day}日"),
+        (Spanish, None) if long => format!("{day} de {month}"),
+        (_, None) => format!("{day} {month}"),
+        (_, Some(year)) => format!("{day} {month} {year}"),
+    }
 }
 
 /// Bands of color from top to bottom: each stop is a distance from the top of
@@ -384,6 +402,7 @@ impl Library {
     /// An account signed in: what the session knew is gone, so the pages ask for it again.
     pub(crate) fn steam_signed_in(&mut self) {
         self.cloud_checked.clear();
+        self.steam.game.store.retain(|_, slot| !matches!(&*slot.lock().unwrap(), Some(Err(_))));
         self.steam.game.feed.asked.clear();
         self.steam.game.side.asked.clear();
     }
@@ -984,24 +1003,26 @@ impl Library {
         }
     }
 
-    /// What the store says about the game, asked for once.
+    /// What the store says about the game, asked for until it answers.
     fn steam_store(&mut self, id: AppId) -> Option<Arc<store::Details>> {
+        self.steam.game.store.retain(|_, slot| !matches!(&*slot.lock().unwrap(), Some(Err(at)) if at.elapsed() >= STORE_RETRY));
         let slot = self.steam.game.store.entry(id).or_insert_with(|| {
             let slot = StoreSlot::default();
             if let (Some(rt), Some(egui)) = (&self.rt, &self.egui) {
                 let (out, egui) = (slot.clone(), egui.clone());
                 let api = store::StoreClient::new("us", i18n::language().steam_name());
                 rt.spawn(async move {
-                    match api.details(id).await {
-                        Ok(details) => *out.lock().unwrap() = Some(Arc::new(details)),
-                        Err(e) => tracing::debug!("store details of {id}: {e}"),
-                    }
+                    let answer = api.details(id).await.map(Arc::new).map_err(|e| {
+                        tracing::debug!("store details of {id}: {e}");
+                        std::time::Instant::now()
+                    });
+                    *out.lock().unwrap() = Some(answer);
                     egui.request_repaint();
                 });
             }
             slot
         });
-        slot.lock().unwrap().clone()
+        slot.lock().unwrap().as_ref().and_then(|answer| answer.as_ref().ok().cloned())
     }
 
     /// The panel of the "i" button. It opens downwards in 0.3 s.
@@ -1677,6 +1698,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_store_is_asked_again_a_minute_after_a_failure() {
+        let mut library = Library::default();
+        let failed = |ago: u64| std::time::Instant::now().checked_sub(std::time::Duration::from_secs(ago)).map(|at| Arc::new(Mutex::new(Some(Err(at)))));
+        // `checked_sub`: the clock may start at boot.
+        let (Some(old), Some(young)) = (failed(61), failed(5)) else { return };
+        library.steam.game.store = [(620, old), (570, young)].into();
+        assert!(library.steam_store(620).is_none() && library.steam_store(570).is_none());
+        let slot = |library: &Library, id| library.steam.game.store[&id].lock().unwrap().is_none();
+        assert!(slot(&library, 620), "a new request");
+        assert!(!slot(&library, 570), "not yet");
+        *library.steam.game.store[&620].lock().unwrap() = Some(Ok(Default::default()));
+        assert!(library.steam_store(620).is_some());
+    }
+
+    #[test]
     fn what_is_going_on_is_shown_in_every_width() {
         let script = client::Event::InstallScript { app_id: 620, step: Some("Microsoft Visual C++ 2019 Redistributable (x64)".into()) };
         let shaders = client::Event::ShaderCompile { app_id: 620, done: 1, total: 2 };
@@ -1723,8 +1759,12 @@ pub(super) mod tests {
         assert_eq!((size(74_018_979), size(16 << 30)), ("70.59 MB".into(), "16 GB".into()));
         let now = 1_798_243_200 + 3600; // 26 December 2026, 01:00
         assert_eq!((day(now - 1800, now, false), day(now - 7200, now, false)), ("Today".into(), "Yesterday".into()));
-        assert_eq!((day(now - 86_400 * 21, now, false), day(now - 86_400 * 21, now, true)), ("5 Dec".into(), "5 December".into()));
-        assert_eq!(day(1_738_713_600, now, true), "5 Feb 2025", "with the year of another year");
+        assert_eq!((day(now - 86_400 * 21, now, false), day(now - 86_400 * 21, now, true)), ("Dec 5".into(), "December 5".into()));
+        assert_eq!(day(1_738_713_600, now, true), "Feb 5, 2025", "with the year of another year");
+        assert_eq!(written(i18n::Lang::French, "décembre", 5, None, true), "5 décembre");
+        assert_eq!(written(i18n::Lang::Spanish, "diciembre", 5, None, true), "5 de diciembre");
+        assert_eq!(written(i18n::Lang::Spanish, "dic", 5, None, false), "5 dic");
+        assert_eq!(written(i18n::Lang::Chinese, "12月", 5, Some(2025), false), "2025年12月5日");
     }
 
     #[test]

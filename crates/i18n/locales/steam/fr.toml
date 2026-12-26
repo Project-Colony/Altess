@@ -372,6 +372,18 @@
 "custom art exceeds 16 MiB limit" = "L'image dépasse 16 Mio."
 "custom art must be a regular file <= 16 MiB" = "L'image doit être un fichier ordinaire de 16 Mio au plus."
 "custom art must be a valid PNG, JPEG, or WebP image" = "Ce fichier n'est pas une image PNG, JPEG ou WebP."
+"January|day" = "janvier"
+"February|day" = "février"
+"March|day" = "mars"
+"April|day" = "avril"
+"May|day" = "mai"
+"June|day" = "juin"
+"July|day" = "juillet"
+"August|day" = "août"
+"September|day" = "septembre"
+"October|day" = "octobre"
+"November|day" = "novembre"
+"December|day" = "décembre"
 
 # --- Downloads ---
 

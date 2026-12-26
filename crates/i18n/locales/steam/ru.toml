@@ -372,6 +372,18 @@
 "custom art exceeds 16 MiB limit" = "Изображение больше 16 МиБ."
 "custom art must be a regular file <= 16 MiB" = "Изображение должно быть обычным файлом не больше 16 МиБ."
 "custom art must be a valid PNG, JPEG, or WebP image" = "Этот файл не является изображением PNG, JPEG или WebP."
+"January|day" = "января"
+"February|day" = "февраля"
+"March|day" = "марта"
+"April|day" = "апреля"
+"May|day" = "мая"
+"June|day" = "июня"
+"July|day" = "июля"
+"August|day" = "августа"
+"September|day" = "сентября"
+"October|day" = "октября"
+"November|day" = "ноября"
+"December|day" = "декабря"
 
 # --- Downloads ---
 

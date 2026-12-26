@@ -372,6 +372,18 @@
 "custom art exceeds 16 MiB limit" = "图片超过 16 MiB。"
 "custom art must be a regular file <= 16 MiB" = "图片必须是不超过 16 MiB 的普通文件。"
 "custom art must be a valid PNG, JPEG, or WebP image" = "此文件不是 PNG、JPEG 或 WebP 图片。"
+"January|day" = "1月"
+"February|day" = "2月"
+"March|day" = "3月"
+"April|day" = "4月"
+"May|day" = "5月"
+"June|day" = "6月"
+"July|day" = "7月"
+"August|day" = "8月"
+"September|day" = "9月"
+"October|day" = "10月"
+"November|day" = "11月"
+"December|day" = "12月"
 
 # --- Downloads ---
 
