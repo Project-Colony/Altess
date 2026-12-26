@@ -208,6 +208,16 @@ fn tick(p: &Painter, rect: Rect, width: f32, color: Color32, k: f32) {
     }
 }
 
+/// The painter of a control that has a dead color of its own. egui fades
+/// everything in a disabled ui, and would fade that color again.
+fn solid(ui: &Ui) -> Painter {
+    let mut p = ui.painter().clone();
+    if !ui.is_enabled() {
+        p.set_opacity(1.0);
+    }
+    p
+}
+
 // ---------- buttons ----------
 
 /// What a button is for.
@@ -249,7 +259,7 @@ pub fn button_sized(ui: &mut Ui, label: &str, look: Look, height: f32, text: f32
     if ui.is_rect_visible(rect) {
         let k = hovered(ui, &resp);
         let down = enabled && resp.is_pointer_button_down_on();
-        let p = ui.painter();
+        let p = &solid(ui);
         let at = if down { 0.4 } else { 0.25 * (1.0 - k) };
         let flat = |rest: Color32, hover: Color32, pressed: Color32| {
             if k > 0.0 && !down && look != Look::Bare {
@@ -286,7 +296,7 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, on: bool, badge: usiz
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, tooltip));
     let k = if on { 1.0 } else { hovered(ui, &resp) };
-    let p = ui.painter();
+    let p = &solid(ui);
     p.rect_filled(rect, RADIUS, if resp.is_pointer_button_down_on() { PRESSED } else { mix(MENU, HOVER, k) });
     let color = if enabled { mix(TEXT_DIM, Color32::WHITE, k) } else { TEXT_DEAD };
     p.text(rect.center(), egui::Align2::CENTER_CENTER, icon, font((size / 2.0).round()), color);
@@ -443,7 +453,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     resp.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, *on, ""));
     let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.2);
     let ring = ui.ctx().animate_bool_with_time(resp.id.with("ring"), enabled && resp.hovered(), 0.1);
-    let p = ui.painter();
+    let p = &solid(ui);
     let round = CornerRadius::same(11);
     if ring > 0.0 {
         p.rect_filled(rect.expand(4.0), CornerRadius::same(15), Color32::from_white_alpha((77.0 * ring) as u8));
@@ -492,7 +502,7 @@ fn choice(ui: &mut Ui, role: Role, on: bool, label: WidgetText, mark: f32, row: 
         // The label may have colors of its own; dead and hovered go over them.
         let mut shape = egui::epaint::TextShape::new(place, text, TEXT);
         shape.override_text_color = if !ui.is_enabled() { Some(TEXT_DEAD) } else { resp.hovered().then_some(Color32::WHITE) };
-        ui.painter().add(shape);
+        solid(ui).add(shape);
         focus(ui, &resp, spot, RADIUS);
     }
     hand(resp)
@@ -502,7 +512,7 @@ fn check_with(ui: &mut Ui, on: &mut bool, label: WidgetText, mark: f32, row: f32
     let state = *on;
     let mut resp = choice(ui, Role::CheckBox, state, label, mark, row, size, |ui, spot, resp| {
         let k = ui.ctx().animate_bool_with_time(resp.id.with("tick"), state, 0.18);
-        check_mark(ui.painter(), spot, k, resp.hovered() && ui.is_enabled(), ui.is_enabled());
+        check_mark(&solid(ui), spot, k, resp.hovered() && ui.is_enabled(), ui.is_enabled());
     });
     if resp.clicked() {
         *on = !*on;
@@ -525,7 +535,7 @@ pub fn check_small(ui: &mut Ui, on: &mut bool, label: impl Into<WidgetText>) -> 
 /// One of a list of choices, of which exactly one is `on`.
 pub fn radio(ui: &mut Ui, on: bool, label: impl Into<WidgetText>) -> Response {
     choice(ui, Role::RadioButton, on, label.into(), 24.0, 32.0, 14.0, |ui, spot, resp| {
-        let p = ui.painter();
+        let p = &solid(ui);
         let k = ui.ctx().animate_bool_with_time(resp.id.with("dot"), on, 0.18);
         let dim = if ui.is_enabled() { 1.0 } else { 0.5 };
         p.circle_filled(spot.center(), 12.0, if resp.hovered() { hex(0x1e1f23) } else { hex(0x24262b) }.gamma_multiply(dim));
@@ -576,11 +586,10 @@ pub fn drop_field(ui: &mut Ui, shown: &str) -> Response {
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, shown));
     let k = hovered(ui, &resp);
-    let dim = if enabled { 1.0 } else { 0.5 };
     let p = ui.painter();
-    p.rect_filled(rect, RADIUS, mix(sunken(), HOVER, k).gamma_multiply(dim));
-    galley(p, pos2(rect.left() + 14.0, rect.center().y), Align::Min, text, mix(TEXT, Color32::WHITE, k).gamma_multiply(dim));
-    arrow_down(p, pos2(rect.right() - 21.5, rect.center().y + 0.5), hex(0x189cff).gamma_multiply(dim));
+    p.rect_filled(rect, RADIUS, mix(sunken(), HOVER, k));
+    galley(p, pos2(rect.left() + 14.0, rect.center().y), Align::Min, text, mix(TEXT, Color32::WHITE, k));
+    arrow_down(p, pos2(rect.right() - 21.5, rect.center().y + 0.5), hex(0x189cff));
     focus(ui, &resp, rect, RADIUS);
     hand(resp)
 }
@@ -713,7 +722,7 @@ fn menu_row(ui: &mut Ui, label: &str, tick_on: Option<bool>, sub: bool, lit: boo
     if ui.is_rect_visible(rect) {
         let open = sub && MenuState::from_ui(ui, |state, _| state.open_item == Some(SubMenu::id_from_widget_id(resp.id)));
         let lit = enabled && (lit || open || resp.hovered() || resp.has_focus());
-        let p = ui.painter();
+        let p = &solid(ui);
         if lit {
             p.rect_filled(rect, CornerRadius::ZERO, LIT);
         }
@@ -805,7 +814,7 @@ pub fn menu_action(ui: &mut Ui, label: &str, action: Action) -> Response {
         let t = ((rect.right() - p.x) + (rect.bottom() - p.y)) / across;
         mix(hex(dark), hex(bright), (t - from) / (to - from)).gamma_multiply(dim)
     });
-    let p = ui.painter();
+    let p = &solid(ui);
     p.add(mesh);
     let white = TEXT.gamma_multiply(dim);
     let spot = Rect::from_center_size(pos2(rect.left() + 25.0, rect.center().y), Vec2::splat(12.0));
@@ -839,10 +848,12 @@ pub fn play_glyph(p: &Painter, rect: Rect, color: Color32) {
 /// lower. A scope around a card (`add_enabled_ui`) adds the spacing of the ui
 /// to that, so set `item_spacing.y` to 0 on a page made of cards.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner = Frame::new().fill(CARD).corner_radius(RADIUS).inner_margin(12).show(ui, |ui| {
+    let ground = solid(ui).add(Shape::Noop);
+    let inner = Frame::new().inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     });
+    solid(ui).set(ground, Shape::rect_filled(inner.response.rect, RADIUS, CARD));
     gap(ui, 6.0);
     inner.inner
 }
@@ -866,7 +877,7 @@ pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mu
         let mut top = row.top() + ((height - text) / 2.0).round();
         for text in std::iter::once(label).chain(help) {
             let next = top + text.size().y + 4.0;
-            ui.painter().galley(pos2(row.left(), top + top_of(&text, 9.0)), text, color);
+            solid(ui).galley(pos2(row.left(), top + top_of(&text, 9.0)), text, color);
             top = next;
         }
         ui.allocate_space(vec2(row.width(), height));
@@ -1002,8 +1013,6 @@ pub(crate) fn apply(ctx: &Context) {
         v.selection.bg_fill = hex(0x54a5d4);
         v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.text_cursor.stroke = Stroke::new(1.0, TEXT);
-        // Dead controls have colors of their own; egui would fade them again.
-        v.disabled_alpha = 1.0;
         let w = &mut v.widgets;
         // `bg_fill` is the thumb of a scroll bar, `weak_bg_fill` a button.
         for (state, thumb, fill, text) in [
@@ -1216,6 +1225,40 @@ mod tests {
         });
     }
 
+    #[test]
+    fn dead_controls_look_dead() {
+        let (ctx, theme) = steam();
+        let mut look = |enabled: bool, add: &mut dyn FnMut(&mut Ui)| {
+            let paint = |ui: &mut Ui| _ = ui.add_enabled_ui(enabled, |ui| add(ui));
+            let mut paint = paint;
+            frame(&ctx, 0.0, vec![], &mut paint);
+            format!("{:?}", frame(&ctx, 5.0, vec![], paint).shapes)
+        };
+        let (mut value, mut on, mut text) = (5.0, true, "Text".to_owned());
+        let controls: [(&str, &mut dyn FnMut(&mut Ui)); 8] = [
+            ("slider", &mut |ui| _ = ui.add(egui::Slider::new(&mut value, 0.0..=10.0))),
+            ("field", &mut |ui| _ = ui.add(egui::TextEdit::singleline(&mut text))),
+            ("button of egui", &mut |ui| _ = ui.button("Text")),
+            ("drop list of egui", &mut |ui| _ = egui::ComboBox::new("box", "").selected_text("Text").show_ui(ui, |_| {})),
+            ("button", &mut |ui| _ = button(ui, "Text", Look::Grey)),
+            ("switch", &mut |ui| _ = switch(ui, &mut on)),
+            ("drop list", &mut |ui| _ = drop_field(ui, "Text")),
+            ("entry", &mut |ui| _ = menu_item(ui, "Text")),
+        ];
+        for (name, control) in controls {
+            assert_ne!(look(true, control), look(false, control), "{name}");
+        }
+        // The dead colors of Steam come out as they are.
+        let out = frame(&ctx, 9.0, vec![], |ui| _ = ui.add_enabled_ui(false, |ui| {
+            menu_item(ui, "Text");
+            setting(ui, "Text", "", |_| {});
+        }));
+        let texts: Vec<_> = out.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t) } else { None }).collect();
+        assert_eq!(texts[0].fallback_color, TEXT_DEAD);
+        assert!(texts.iter().all(|t| t.opacity_factor == 1.0));
+        assert!(rects(&out).iter().any(|r| r.1 == CARD));
+        assert_eq!(theme.widget_style, WidgetStyle::Steam);
+    }
     #[test]
     fn dialogs_and_tooltips_are_decorated_at_the_end_of_the_pass() {
         let (ctx, _) = steam();
