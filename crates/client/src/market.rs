@@ -637,10 +637,10 @@ pub async fn my_listings(web: &Web) -> Result<model::MyListings, String> {
         ("onhold", model::ListingStatus::OnHold),
     ] {
         let rows = all("QueryMyListings", serde_json::json!({ "category": category, "bGetAllData": true })).await?;
-        out.listings.extend(rows.iter().filter_map(|x| listing(x, status)));
+        out.listings.extend(read_rows(&rows, |x| listing(x, status)));
     }
     // `true` asks for the orders, `false` only for their number.
-    out.buy_orders = all("QueryMyBuyOrders", true.into()).await?.iter().filter_map(buy_order).collect();
+    out.buy_orders = read_rows(&all("QueryMyBuyOrders", true.into()).await?, buy_order);
     Ok(out)
 }
 
@@ -660,42 +660,63 @@ async fn all_rows<F: Future<Output = Result<Value, String>>>(page: impl Fn(usize
     }
 }
 
-/// A row of `QueryMyListings`: the prices in `listing`, the item in `description`.
+/// The rows of a list. One without an id is left out: it could not be cancelled either.
+fn read_rows<T>(rows: &[Value], read: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+    let read: Vec<T> = rows.iter().filter_map(read).collect();
+    if read.len() < rows.len() {
+        tracing::warn!("market: {} of {} rows can't be read", rows.len() - read.len(), rows.len());
+    }
+    read
+}
+
+/// The first of `keys` that has a text.
+fn first_text(v: &Value, keys: &[&str]) -> String {
+    keys.iter().map(|key| str_of(v, key)).find(|text| !text.is_empty()).unwrap_or_default()
+}
+
+const ITEM_NAMES: [&str; 3] = ["name", "market_name", "market_hash_name"];
+
+/// A row of `QueryMyListings`: the prices in `listing`, the item in
+/// `description`, which may be missing.
 fn listing(x: &Value, status: model::ListingStatus) -> Option<model::MyListing> {
-    let (l, d) = (x.get("listing")?, x.get("description")?);
+    let (l, d) = (x.get("listing")?, x.get("description").unwrap_or(&Value::Null));
     if tracing::enabled!(tracing::Level::DEBUG) {
         let keys = ["price", "original_price", "original_price_per_unit", "steam_fee", "steam_fee_per_unit", "publisher_fee", "publisher_fee_per_unit", "currencyid", "status"];
         tracing::debug!("listing fields: {:?}", keys.iter().map(|k| (*k, l.get(*k))).collect::<Vec<_>>());
     }
     // Prices are shown for one piece; the others are for the whole stack.
-    let each = |one: &str, stack: &str| l.get(one).or_else(|| l.get(stack)).and_then(num).unwrap_or(0);
+    let price = |key: &str| l.get(key).and_then(num);
+    let amount = l.get("asset").and_then(|a| a.get("amount")).and_then(num).unwrap_or(1).max(1);
+    let each = |one: &str, stack: &str| price(one).or_else(|| Some(price(stack)? / amount)).unwrap_or(0);
     let receive = each("original_price_per_unit", "price");
     // Status 17 waits for a confirmation by phone or email.
     let status = if l.get("status").and_then(num) == Some(17) { model::ListingStatus::NeedsConfirmation } else { status };
     Some(model::MyListing {
         listing_id: num(l.get("listingid")?)?,
         app_id: d.get("appid").and_then(num).unwrap_or(0) as AppId,
-        name: str_of(d, "name"),
+        name: first_text(d, &ITEM_NAMES),
         game: str_of(d, "type"),
         icon: str_of(d, "icon_url"),
         name_color: Some(str_of(d, "name_color")).filter(|c| !c.is_empty()),
         you_receive: receive,
         buyer_pays: receive + each("steam_fee_per_unit", "steam_fee") + each("publisher_fee_per_unit", "publisher_fee"),
         currency: l.get("currencyid").and_then(num).map(|c| (c as i32) - 2000).filter(|c| *c > 0).unwrap_or(1),
-        amount: l.get("asset").and_then(|a| a.get("amount")).and_then(num).unwrap_or(1).max(1),
+        amount,
         created: l.get("time_created").and_then(num).unwrap_or(0),
         status,
         market_hash_name: str_of(d, "market_hash_name"),
     })
 }
 
-/// A row of `QueryMyBuyOrders`: the price in `order`, the item in `description`.
+/// A row of `QueryMyBuyOrders`: the price in `order`, the item in
+/// `description`, which may be missing.
 fn buy_order(x: &Value) -> Option<model::BuyOrder> {
-    let (o, d) = (x.get("order")?, x.get("description")?);
+    let (o, d) = (x.get("order")?, x.get("description").unwrap_or(&Value::Null));
+    let name = first_text(d, &ITEM_NAMES);
     Some(model::BuyOrder {
         order_id: num(o.get("buy_orderid")?)?,
         app_id: d.get("appid").and_then(num).unwrap_or(0) as AppId,
-        name: str_of(d, "name"),
+        name: if name.is_empty() { first_text(o, &["market_hash_name", "hash_name"]) } else { name },
         icon: str_of(d, "icon_url"),
         price: o.get("price").and_then(num).unwrap_or(0),
         currency: o.get("wallet_currency").and_then(num).unwrap_or(1) as i32,
@@ -741,6 +762,25 @@ mod tests {
         assert_eq!(list(0).await, Ok(vec![]));
         assert_eq!(list(120).await.unwrap(), (0..120).map(|n| json!(n)).collect::<Vec<_>>());
         // A total that is never reached doesn't ask for ever.
+    #[test]
+    fn a_row_of_the_market_is_shown_with_what_it_has() {
+        let listing = |listing, description| {
+            let l = super::listing(&json!({"listing": listing, "description": description}), model::ListingStatus::Active).unwrap();
+            (l.name, l.you_receive, l.buyer_pays, l.amount)
+        };
+        let case = || json!({"appid": 730, "name": "", "market_name": "Case", "market_hash_name": "Case (New)"});
+        let unknown = json!({"listingid": "1", "price": "100", "steam_fee": "5", "publisher_fee": "10", "original_price_per_unit": null, "steam_fee_per_unit": null, "publisher_fee_per_unit": null});
+        assert_eq!(listing(unknown.clone(), case()), ("Case".into(), 100, 115, 1));
+        assert_eq!(listing(unknown.clone(), json!(null)), (String::new(), 100, 115, 1));
+        assert!(super::listing(&json!({"listing": unknown}), model::ListingStatus::Active).is_some());
+        // The prices of a stack, when those for one piece are missing.
+        assert_eq!(listing(json!({"listingid": "1", "price": "400", "steam_fee": "20", "publisher_fee": "40", "asset": {"amount": "4"}}), case()), ("Case".into(), 100, 115, 4));
+
+        let rows = [json!({"order": {"buy_orderid": "77", "price": "250", "hash_name": "Item"}}), json!({"order": {"price": "250"}})];
+        let orders = super::read_rows(&rows, super::buy_order);
+        assert_eq!(orders.iter().map(|o| (o.order_id, o.name.as_str(), o.price)).collect::<Vec<_>>(), [(77, "Item", 250)]);
+    }
+
         assert_eq!(super::all_rows(|start| async move { Ok(json!({"eResult": 1, "cTotal": 9, "rgItems": if start == 0 { vec![1] } else { vec![] }})) }).await, Ok(vec![json!(1)]));
         // What a signed-out session gets.
         let refused = super::all_rows(|_| async { Ok(json!({"eResult": 21, "cTotal": 0, "rgItems": []})) }).await;
