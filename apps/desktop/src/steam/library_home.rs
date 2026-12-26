@@ -102,6 +102,9 @@ enum Show {
     /// The collections themselves.
     Collections,
     Soundtracks,
+    /// Of a newer version of Aurora. The shelf is kept, but not shown.
+    #[serde(untagged)]
+    Unknown(serde_json::Value),
 }
 
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
@@ -111,23 +114,29 @@ struct Shelf {
     id: u32,
     /// Nothing until the player has chosen.
     show: Option<Show>,
+    #[serde(deserialize_with = "lenient")]
     order: Order,
     /// All rows, not only the first one.
     open: bool,
 }
 
-/// What these views keep between two starts.
+/// What these views keep between two starts. A part that this version cannot
+/// read costs only that part.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(in crate::builtin::library) struct Saved {
     shelves: Vec<Shelf>,
     /// No events and announcements in "What's New".
+    #[serde(deserialize_with = "lenient")]
     updates_only: bool,
     /// How much news of a game the player wants, from -2 to 2. Not in the list: 0.
+    #[serde(deserialize_with = "lenient")]
     interest: BTreeMap<AppId, i8>,
     /// Posts the player took away, by their id.
+    #[serde(deserialize_with = "lenient")]
     removed: BTreeSet<String>,
     /// The order of the page of a collection. Steam has one for all of them.
+    #[serde(deserialize_with = "lenient")]
     pub(super) order: Order,
 }
 
@@ -1352,6 +1361,7 @@ impl Library {
             Show::Collections if self.hide_collections => return None,
             Show::Collections => t!("Collections View").into(),
             Show::Soundtracks => t!("Soundtracks|steam").into(),
+            Show::Unknown(_) => return None,
         })
     }
 
@@ -1382,7 +1392,7 @@ impl Library {
                 games.truncate(MOST_RECENT);
                 games
             }
-            Show::Collections => Vec::new(),
+            Show::Collections | Show::Unknown(_) => Vec::new(),
         }
     }
 
@@ -2229,15 +2239,27 @@ mod tests {
         use extensions::Extension as _;
         let mut library = Library::default();
         library.favorites.insert(620);
-        library.steam.home.saved.shelves[0].show = Some(Show::Family);
+        let saved = &mut library.steam.home.saved;
+        saved.shelves[0].show = Some(Show::Family);
+        saved.shelves[1].order = Order::Hours;
+        saved.updates_only = true;
+        saved.interest.insert(620, -2);
+        saved.removed.insert("9".into());
         let file = library.save().unwrap();
         let mut again = Library::default();
         again.load(&file);
         assert_eq!(again.steam.home.saved, library.steam.home.saved);
-        // A kind of shelf that this version does not know.
-        again.load(&file.replace("\"Family\"", "\"PlayNext\""));
-        assert_eq!(again.steam.home.saved, Saved::default());
+        // A kind of shelf and an order that this version does not know cost
+        // neither the other shelves nor the choices about news.
+        let newer = file.replace("\"Family\"", "\"PlayNext\"").replace("\"Hours\"", "\"Mood\"").replace("\"updates_only\":true", "\"updates_only\":\"some\"");
+        again.load(&newer);
+        let (saved, before) = (&again.steam.home.saved, &library.steam.home.saved);
+        assert_eq!(saved.shelves[1], Shelf { order: Order::Name, ..before.shelves[1].clone() });
+        assert_eq!((&saved.interest, &saved.removed, saved.updates_only), (&before.interest, &before.removed, false));
         assert!(again.favorites.contains(&620), "the rest is read");
+        // The unknown shelf waits, unseen, for the version that knows it.
+        assert!(again.save().unwrap().contains("\"PlayNext\""));
+        assert_eq!(bench().with(|_, ctx| again.steam_shelf_title(ctx, &again.steam.home.saved.shelves[0].show)), None);
         again.load(r#"{"favorites":[7]}"#);
         assert_eq!(again.steam.home.saved.shelves.len(), 2, "a file from before the Steam interface");
     }
