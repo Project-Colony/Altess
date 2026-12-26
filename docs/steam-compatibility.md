@@ -31,6 +31,8 @@ The engine doesn't sync saves on the host: in the official client `steamui` asks
 it to, and the host doesn't load that. Aurora downloads newer saves before the
 game starts and uploads changed ones after it closes, for games with Steam DRM
 as well. The calls and their order are in `crates/client/src/cloud_game.rs`.
+If one save of a game has a conflict, none of them moves until the player has
+chosen a side.
 
 **Manage › Launch route** picks the host or the official client for one game.
 Aurora asks for confirmation the first time it starts a detected anti-cheat
