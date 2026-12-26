@@ -40,6 +40,8 @@ pub struct State {
     list: Option<List>,
     /// Where and when the address was copied.
     copied: Option<(Pos2, f64)>,
+    /// Since when the bell has something new.
+    rings: Option<f64>,
 }
 
 struct List {
@@ -261,14 +263,30 @@ struct Tint {
     glyph: [Color32; 2],
 }
 
-/// A button of the account area with a glyph of `size`.
-fn chip(ui: &Ui, name: &str, rect: Rect, glyph: glyphs::Glyph, size: f32, tint: Tint) -> Response {
+/// A button of the account area with a glyph of `size`, turned by `angle` degrees around its top.
+fn chip(ui: &Ui, name: &str, rect: Rect, glyph: glyphs::Glyph, size: f32, tint: Tint, angle: f32) -> Response {
     let resp = spot(ui, name, rect, name);
     let k = over(ui, &resp, 0.15);
     ui.painter().rect_filled(rect, ROUND, w::mix(tint.fill[0], tint.fill[1], k));
-    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, w::mix(tint.glyph[0], tint.glyph[1], k));
+    glyphs::paint_turned(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, w::mix(tint.glyph[0], tint.glyph[1], k), angle);
     s::focus(ui, &resp, rect, ROUND);
     s::tip_under(hand(resp), name)
+}
+
+/// Seconds from one ringing of the bell to the next, and how long it goes on.
+const RING: f64 = 5.0;
+const RINGS: f64 = 12.0 * RING;
+
+/// How far the bell is turned, in degrees, `time` seconds after it began: it
+/// swings for a third of every 5 seconds.
+fn swing(time: f64) -> f32 {
+    // Every 3 % of the time, as Steam has them.
+    const TURNS: [f32; 12] = [0.0, 16.0, -16.0, 15.0, -15.0, 14.0, -14.0, 8.0, -8.0, 3.0, -3.0, 0.0];
+    let at = (time.rem_euclid(RING) / RING / 0.03) as f32;
+    match TURNS.get(at as usize..at as usize + 2) {
+        Some([from, to]) => egui::lerp(*from..=*to, at.fract()),
+        _ => 0.0,
+    }
 }
 
 /// Window buttons, Big Picture, account, bell and news, from the right edge to
@@ -285,7 +303,7 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
 
     let rect = ending(right - 4.0, 32.0);
     let tint = Tint { fill: [t.chrome, s::MENU], glyph: [IDLE, Color32::WHITE] };
-    if chip(ui, t!("Enter Big Picture Mode"), rect, glyphs::SCREEN, 16.0, tint).clicked() {
+    if chip(ui, t!("Enter Big Picture Mode"), rect, glyphs::SCREEN, 16.0, tint, 0.0).clicked() {
         actions.push(Action::EnterBigPicture);
     }
 
@@ -309,13 +327,24 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
         Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, SOFT] }
     };
     let rect = ending(rect.left() - 8.0, 48.0);
-    let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint);
+    // It rings for a minute after something new came, and under the pointer.
+    let now = ui.input(|i| i.time);
+    let rings = &mut app.steam.shell.rings;
+    *rings = new.then(|| rings.unwrap_or(now));
+    let ringing = rings.map(|since| now - since).filter(|time| *time < RINGS || ui.rect_contains_pointer(rect));
+    let angle = ringing.map_or(0.0, swing);
+    if let Some(time) = ringing {
+        let rest = RING - time.rem_euclid(RING);
+        let wait = if rest > 0.67 * RING { 0.016 } else { rest };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+    let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint, angle);
     crate::shell::notifications_popup(app, &bell.with_new_rect(raised(rect)), t, data, actions);
 
     // Steam turns this one blue when there is news. Aurora does not ask for that.
     let tint = Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, Color32::WHITE] };
     let rect = ending(rect.left() - 8.0, 48.0);
-    if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint).clicked() {
+    if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint, 0.0).clicked() {
         crate::links::open_http("https://store.steampowered.com/news/collection/steam/");
     }
 }
@@ -892,6 +921,12 @@ mod tests {
             out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.height() == 1.0 && r.rect.top() == y && near(r.fill, color)))
         };
         assert!(line(91.0) && line(1333.0), "under the address bar and over the bottom bar");
+    }
+
+    #[test]
+    fn the_bell_swings_for_a_third_of_every_five_seconds() {
+        assert_eq!([0.0, 0.15, 0.3, 5.15].map(|time| swing(time).round()), [0.0, 16.0, -16.0, 16.0]);
+        assert!([1.65, 2.0, 4.9, 6.7].iter().all(|time| swing(*time) == 0.0));
     }
 
     #[test]

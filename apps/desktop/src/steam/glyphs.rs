@@ -100,6 +100,15 @@ pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
     egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color).paint_at(ui, rect);
 }
 
+/// [`paint`], turned by `angle` degrees around the middle of the upper edge.
+pub fn paint_turned(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32, angle: f32) {
+    if angle == 0.0 {
+        return paint(ui, rect, glyph, color);
+    }
+    let image = egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color);
+    image.rotate(angle.to_radians(), egui::vec2(0.5, 0.0)).paint_at(ui, rect);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
