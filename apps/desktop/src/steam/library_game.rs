@@ -873,7 +873,7 @@ impl Library {
             let (bar, thick) = if narrow { (128.0, 2.0) } else { (170.0, 4.0) };
             let bar = if part.is_some() { most.min(bar) } else { 0.0 };
             let head = cut(ui.painter(), &text.to_uppercase(), w::font(fonts[0]), 1.0, most);
-            let about = part.map_or_else(|| about.clone(), |part| t!("{n}% Complete", n = (part * 100.0) as u32));
+            let about = part.map_or_else(|| about.clone(), |part| t!("{n}% Complete|page", n = (part * 100.0) as u32));
             let about = cut(ui.painter(), &about, w::font(fonts[1]), 0.0, most);
             let width = head.size().x.max(about.size().x).max(bar);
             let rect = Rect::from_min_size(pos2(x, room.top()), vec2(width + 10.0, room.height()));
@@ -1490,7 +1490,14 @@ fn round_button(ui: &Ui, id: &str, rect: Rect, glyph: Glyph, tip: &str, on: bool
     let rest = if on { 0x47 } else { 0x24 };
     let fill = |alpha: u8, c: [u8; 3]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], alpha);
     ui.painter().rect_filled(rect, CornerRadius::same(4), w::mix(fill(rest, [0xac, 0xb2, 0xc9]), fill(0x42, [0xcd, 0xd5, 0xe2]), k));
-    let size = if glyph == glyphs::INFO { 18.0 } else { 16.0 };
+    // The drawing of the cog leaves an edge free.
+    let size = if glyph == glyphs::INFO {
+        18.0
+    } else if glyph == glyphs::COG {
+        18.5
+    } else {
+        16.0
+    };
     // The "i" and the heart keep their color under the pointer.
     let lit = if glyph == glyphs::INFO || glyph == glyphs::HEART { 0.0 } else { k };
     glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)), glyph, color.unwrap_or(w::mix(white(0x80), Color32::WHITE, lit)));

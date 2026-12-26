@@ -28,8 +28,15 @@ glyph!(LOCK, r##"<path d="M3.6 7.2h8.8c1 0 1.6.6 1.6 1.6v1.6c0 2.8-1.6 4.4-4.4 4
 glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
+glyph!(COG, r##"<path d="M6.4 2.9L6.6 1.1L9.4 1.1L9.6 2.9L10.5 3.3L11.9 2.2L13.8 4.1L12.7 5.5L13.1 6.4L14.9 6.6L14.9 9.4L13.1 9.6L12.7 10.5L13.8 11.9L11.9 13.8L10.5 12.7L9.6 13.1L9.4 14.9L6.6 14.9L6.4 13.1L5.5 12.7L4.1 13.8L2.2 11.9L3.3 10.5L2.9 9.6L1.1 9.4L1.1 6.6L2.9 6.4L3.3 5.5L2.2 4.1L4.1 2.2L5.5 3.3zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4z"/>"##);
+glyph!(ADD_ROUND, r##"<path d="M8 .4a7.6 7.6 0 1 0 0 15.2A7.6 7.6 0 1 0 8 .4zm0 .9a6.7 6.7 0 1 1 0 13.4A6.7 6.7 0 1 1 8 1.3z"/><path d="M7.5 3.8h1v3.7h3.7v1H8.5v3.7h-1V8.5H3.8v-1h3.7z"/>"##);
+glyph!(READY, r##"<path d="M8 1.2a6.8 6.8 0 1 0 0 13.6A6.8 6.8 0 1 0 8 1.2zm0 1.7a5.1 5.1 0 1 1 0 10.2A5.1 5.1 0 1 1 8 2.9z"/><path d="M6.4 5v6l4.8-3z"/>"##);
+glyph!(GRIP, r##"<path d="M0 3h16v2H0zM0 7h16v2H0zM0 11h16v2H0z"/>"##);
+glyph!(UNFOLD, r##"<path d="m2.6 1.8 5.4 5 5.4-5M2.6 8.4l5.4 5 5.4-5" fill="none" stroke="#fff" stroke-width="1.6"/>"##);
+glyph!(FOLD, r##"<path d="m2.6 7.6 5.4-5 5.4 5M2.6 14.2l5.4-5 5.4 5" fill="none" stroke="#fff" stroke-width="1.6"/>"##);
+glyph!(PENCIL, r##"<path d="m10.9 1.6 3.5 3.5-8.8 8.8L1.2 15l1-4.5zM12 .7l.7-.6c.5-.4 1-.3 1.4.1l1.7 1.7c.4.4.5 1 .1 1.4l-.6.7z"/>"##);
+glyph!(INSTALL, r##"<path d="M7 1h2v5.6h3L8 10.8 4 6.6h3z"/><path d="M.6 8.8h2.2v4h10.4v-4h2.2V15H.6z"/>"##);
 glyph!(CLOSE, r##"<path d="m2.75 2.75 10.5 10.5m0-10.5-10.5 10.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
-glyph!(COG, r##"<path d="M6.7 0h2.6l.4 2.2 1.3.5L12.8 1.4l1.8 1.8-1.3 1.8.5 1.3 2.2.4v2.6l-2.2.4-.5 1.3 1.3 1.8-1.8 1.8-1.8-1.3-1.3.5-.4 2.2H6.7l-.4-2.2-1.3-.5-1.8 1.3-1.8-1.8 1.3-1.8-.5-1.3L0 9.3V6.7l2.2-.4.5-1.3L1.4 3.2l1.8-1.8L5 2.7l1.3-.5zM8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>"##);
 glyph!(INFO, r##"<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zM6.6 2.9v2.4h2.8V2.9zM6 6.6v1.7h.7v3.1H5.8v1.7h4.4v-1.7h-.8V6.6z"/>"##);
 glyph!(HEART, r##"<path d="M8 15 1.5 8.6C-.3 6.8-.2 4 1.4 2.4 3.1.8 5.8.9 7.4 2.6l.6.7.6-.7c1.6-1.7 4.3-1.8 6-.2 1.6 1.6 1.7 4.4-.1 6.2z"/>"##);
 glyph!(TO_TOP, r##"<path d="M8 15V1.6M4.2 5.4 8 1.5l3.8 3.9" fill="none" stroke="#fff" stroke-width="1.6"/>"##);
@@ -44,7 +51,6 @@ glyph!(PEOPLE, r##"<path d="M5 2.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8zM11.6
 glyph!(BURST, r##"<path d="m8 .4 1.5 2.9 3-1.5-.4 3.3 3.3.5L13.2 8l2.2 2.4-3.3.5.4 3.3-3-1.5L8 15.6l-1.5-2.9-3 1.5.4-3.3-3.3-.5L2.8 8 .6 5.6l3.3-.5-.4-3.3 3 1.5z"/>"##);
 glyph!(PAD, r##"<path d="M4.3 3.2h7.4c1.5 0 2.3.9 2.7 2.5l1.2 4.9c.4 1.7-.3 2.7-1.5 2.7-.9 0-1.5-.5-2-1.3l-.9-1.4H4.8l-.9 1.4c-.5.8-1.1 1.3-2 1.3C.7 13.3 0 12.3.4 10.6l1.2-4.9C2 4.1 2.8 3.2 4.3 3.2zM4.5 5v1.2H3.3v1.2h1.2v1.2h1.2V7.4h1.2V6.2H5.7V5zM11.2 5a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8zM11.2 7.5a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8z"/>"##);
 glyph!(HIDDEN, r##"<path d="M1 8c1.7-2.9 4-4.3 7-4.3S13.3 5.1 15 8c-1.7 2.9-4 4.3-7 4.3S2.7 10.9 1 8zM8 5.6a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 0 0 0-4.8z"/><path d="M2.6 13.4 13.4 2.6" stroke="#fff" stroke-width="1.8"/>"##);
-glyph!(INSTALL, r##"<path d="M7 1h2v5.4h2.6L8 10 4.4 6.4H7zM0 9.4h2v3.6h12V9.4h2V15H0z"/>"##);
 glyph!(MORE, r##"<path d="M2.2 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM8 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM13.8 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2z"/>"##);
 glyph!(PENGUIN, r##"<path d="M8 0C5.6 0 4.6 1.8 4.6 4.2c0 2-3 4.4-3 7.6C1.6 14.6 4.2 16 8 16s6.4-1.4 6.4-4.2c0-3.2-3-5.6-3-7.6C11.4 1.8 10.4 0 8 0zM8 5.4c1.6 0 4.6 3 4.6 6.2 0 2-1.8 2.9-4.6 2.9s-4.6-.9-4.6-2.9C3.4 8.4 6.4 5.4 8 5.4z"/><path d="M3.4 7.4 1 11l1.6 1zM12.6 7.4 15 11l-1.6 1z"/>"##);
 glyph!(PLAYER, r##"<path d="M4.7 4.3a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 1 0-6.6 0z"/><path d="M8 8.4c3.2 0 5.2 1.8 5.2 4.4 0 2-1.6 3-5.2 3s-5.2-1-5.2-3c0-2.6 2-4.4 5.2-4.4z"/>"##);
@@ -64,7 +70,7 @@ mod tests {
     fn every_glyph_is_an_svg_that_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
-        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE, COG, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, INSTALL, MORE, PENGUIN, PLAYER, TOOL, ALERT] {
+        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL, INSTALL, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
             match image {

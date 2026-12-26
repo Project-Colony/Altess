@@ -22,6 +22,7 @@ mod side;
 mod small_mode;
 
 pub(super) use game_menu::custom_menu;
+pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
 
 /// What the views remember between frames, one structure per file.
@@ -33,7 +34,7 @@ pub(super) struct State {
     pub(super) kept: Kept,
     side: side::State,
     filter: filter::State,
-    home: home::State,
+    pub(super) home: home::State,
     collections: collections::State,
     game: game::State,
     game_menu: game_menu::State,
@@ -46,4 +47,147 @@ pub(super) struct State {
 /// the library's file is kept.
 pub(super) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).unwrap_or_default())
+}
+
+/// A library without a window, for the tests of the views.
+#[cfg(test)]
+mod bench {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, Shape};
+
+    pub(super) struct Bench {
+        pub egui: egui::Context,
+        pub theme: Theme,
+        pub state: client::State,
+        pub local: local::LocalState,
+        pub library: Library,
+        pub size: egui::Vec2,
+        /// With the column beside the page.
+        pub column: bool,
+        /// What the client was asked for.
+        pub sent: Vec<Command>,
+        time: f64,
+    }
+
+    /// What a frame has painted: rectangles, and texts with where they are.
+    #[derive(Default)]
+    pub(super) struct Painted {
+        pub rects: Vec<(Rect, Color32)>,
+        pub texts: Vec<(Rect, String)>,
+    }
+
+    impl Painted {
+        fn walk(&mut self, shape: &Shape) {
+            match shape {
+                Shape::Rect(r) => self.rects.push((r.rect, r.fill)),
+                Shape::Text(t) => self.texts.push((t.visual_bounding_rect(), t.galley.job.text.clone())),
+                Shape::Vec(parts) => parts.iter().for_each(|s| self.walk(s)),
+                _ => {}
+            }
+        }
+
+        /// Where `text` stands.
+        pub fn text(&self, text: &str) -> Rect {
+            self.texts.iter().find(|t| t.1 == text).unwrap_or_else(|| panic!("no {text:?} in {:?}", self.texts.iter().map(|t| &t.1).collect::<Vec<_>>())).0
+        }
+
+        pub fn has(&self, text: &str) -> bool {
+            self.texts.iter().any(|t| t.1 == text)
+        }
+    }
+
+    pub(super) fn press(button: PointerButton, pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button, pressed, modifiers: Default::default() }
+    }
+
+    impl Bench {
+        /// Games are (id, minutes played, last played); the first ones are installed.
+        pub fn new(games: &[(AppId, u64, u64)], installed: usize) -> Self {
+            let egui = egui::Context::default();
+            ui::install_fonts(&egui);
+            let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+            theme.apply(&egui);
+            let mut state = client::State {
+                apps: Some(games.iter().map(|g| (g.0, model::OwnedApp { app_id: g.0, name: format!("Game {}", g.0), kind: "game".into(), ..Default::default() })).collect()),
+                ..Default::default()
+            };
+            let owned = |g: &(AppId, u64, u64)| model::PlayerGame {
+                app_id: g.0,
+                name: format!("Game {}", g.0),
+                playtime_minutes: g.1,
+                playtime_2weeks: 0,
+                last_played: Some(g.2).filter(|t| *t > 0),
+                icon: None,
+            };
+            state.player_games.insert(state.steam_id, Ok(games.iter().map(owned).collect()));
+            let here = |g: &(AppId, u64, u64)| InstalledGame {
+                app_id: g.0,
+                name: format!("Game {}", g.0),
+                install_dir: PathBuf::new(),
+                library: PathBuf::new(),
+                size_on_disk: u64::from(g.0) << 30,
+                last_updated: None,
+                last_update_bytes: None,
+                last_played: Some(g.2).filter(|t| *t > 0),
+                playtime_minutes: Some(g.1),
+                state: model::InstallState::Installed,
+            };
+            let local = local::LocalState { games: games[..installed].iter().map(here).collect(), ..Default::default() };
+            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), column: false, sent: Vec::new(), time: 0.0 }
+        }
+
+        pub fn with<R>(&mut self, f: impl FnOnce(&mut Library, &mut Ctx) -> R) -> R {
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(sender);
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let done = f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions));
+            self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
+            done
+        }
+
+        /// One frame of the page that is open, a tenth of a second after the last one.
+        pub fn frame(&mut self, events: Vec<Event>) -> Painted {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+            let (egui, theme, with_column) = (self.egui.clone(), self.theme.clone(), self.column);
+            let mut out = self.with(|library, ctx| {
+                egui.run_ui(input, |ui| {
+                    match (library.collections_view, library.hidden_only) {
+                        _ if with_column => assert!(library.steam_page(ui, &theme, ctx)),
+                        (Some(CollectionsView::Overview), _) => library.collections_overview(ui, &theme, ctx),
+                        (Some(CollectionsView::Detail(i)), _) => library.collection_detail(i, ui, &theme, ctx),
+                        (None, true) => library.hidden_games_page(ui, &theme, ctx),
+                        (None, false) => library.home(ui, &theme, ctx),
+                    }
+                    library.steam_end_renaming(ui);
+                })
+            });
+            out.textures_delta.clear();
+            let mut painted = Painted::default();
+            out.shapes.iter().for_each(|s| painted.walk(&s.shape));
+            painted
+        }
+
+        /// The frames of a click, and the first one after it.
+        pub fn click(&mut self, pos: Pos2) -> Painted {
+            self.click_with(PointerButton::Primary, pos)
+        }
+
+        pub fn click_with(&mut self, button: PointerButton, pos: Pos2) -> Painted {
+            for events in [vec![Event::PointerMoved(pos)], vec![press(button, pos, true)], vec![press(button, pos, false)]] {
+                self.frame(events);
+            }
+            self.frame(vec![])
+        }
+
+        /// The button goes down on `from` and up on `to`.
+        pub fn drag(&mut self, from: Pos2, to: Pos2) -> Painted {
+            let button = PointerButton::Primary;
+            for events in [vec![Event::PointerMoved(from)], vec![press(button, from, true)], vec![Event::PointerMoved(from.lerp(to, 0.5))], vec![Event::PointerMoved(to)]] {
+                self.frame(events);
+            }
+            self.frame(vec![press(button, to, false)]);
+            self.frame(vec![])
+        }
+    }
 }

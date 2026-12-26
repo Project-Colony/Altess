@@ -3254,10 +3254,12 @@ impl Online {
         let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         tokio::spawn(async move {
             let req = CPlayerGetAchievementsProgressRequest { steamid: Some(me), language: Some("english".into()), appids: app_ids, ..Default::default() };
-            match conn.call::<_, CPlayerGetAchievementsProgressResponse>("Player.GetAchievementsProgress#1", &req).await {
-                Ok(r) => sink(Event::AchievementProgress(r.achievement_progress.iter().map(|a| (a.appid() as AppId, a.unlocked(), a.total())).collect())),
-                Err(e) => tracing::debug!("achievement progress: {e}"),
-            }
+            let answer = conn.call::<_, CPlayerGetAchievementsProgressResponse>("Player.GetAchievementsProgress#1", &req).await;
+            let result = answer.map(|r| r.achievement_progress.iter().map(|a| (a.appid() as AppId, a.unlocked(), a.total())).collect()).map_err(|e| {
+                tracing::debug!("achievement progress: {e}");
+                e.to_string()
+            });
+            sink(Event::AchievementProgress { steam_id: me, result });
         });
     }
 
