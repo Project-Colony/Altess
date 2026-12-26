@@ -1084,7 +1084,7 @@ impl Library {
         let name = ctx.state.app_name(app).unwrap_or_default().to_string();
         let mut choice = ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(0);
         ui::widgets::modal(ui.ctx(), egui::Id::unique(("cloud-conflict", app))).show(ui.ctx(), |ui| {
-            ui.set_width(560.0);
+            ui.set_width(ui::steam_style::dialog_width(ui.ctx(), 560.0));
             ui.horizontal(|ui| {
                 ui.label(w::text(icons::CLOUD_CHECK, 28.0, t.away));
                 ui.vertical(|ui| {

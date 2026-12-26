@@ -86,7 +86,7 @@ impl Library {
         let mut answer = ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(false);
         w::modal(ui.ctx(), egui::Id::unique(("cloud-question", question.app))).show(ui.ctx(), |ui| {
             if ui::steam(t) {
-                ui.set_width(600.0);
+                ui.set_width(s::dialog_width(ui.ctx(), 600.0));
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), Sense::hover());
@@ -108,7 +108,7 @@ impl Library {
                     answer = Some(i + 1 < shown.len());
                 }
             } else {
-                ui.set_width(520.0);
+                ui.set_width(s::dialog_width(ui.ctx(), 520.0));
                 ui.horizontal(|ui| {
                     ui.label(w::text(icons::WARNING, 26.0, t.away));
                     ui.label(w::text_bold(&title, 19.0, t.text));
@@ -118,7 +118,7 @@ impl Library {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(w::text(&more, 13.5, t.text_dim)).wrap());
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if play && w::button(ui, t, Some(icons::PLAY), yes, w::Kind::Secondary, w::Size::Md).clicked() {
                         answer = Some(true);
                     }
@@ -154,6 +154,7 @@ mod tests {
         state: client::State,
         local: local::LocalState,
         library: Library,
+        size: egui::Vec2,
     }
 
     impl Bench {
@@ -168,7 +169,7 @@ mod tests {
                 last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
             };
             let local = local::LocalState { games: vec![game], ..Default::default() };
-            Self { library: Library { egui: Some(egui.clone()), ..Default::default() }, egui, theme, state, local }
+            Self { library: Library { egui: Some(egui.clone()), ..Default::default() }, egui, theme, state, local, size: vec2(1268.0, 1384.0) }
         }
 
         fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<Command> {
@@ -188,7 +189,7 @@ mod tests {
 
         /// A frame: its texts with their places, and what the client was asked for.
         fn frame(&mut self, events: Vec<Event>) -> (Vec<(String, egui::Rect)>, Vec<Command>) {
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0))), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)), events, ..Default::default() };
             let (egui, mut texts) = (self.egui.clone(), Vec::new());
             let sent = self.with(|library, ctx| {
                 let mut out = egui.run_ui(input, |ui| library.background_dialogs(ui, ctx, false));
@@ -292,6 +293,28 @@ mod tests {
         let texts = bench.frame(vec![]).0;
         assert!(texts.iter().any(|t| t.0 == "Steam on this computer isn't done with The Witcher 3 yet. (app running)"), "{texts:?}");
         assert!(!texts.iter().any(|t| t.0.contains("attic")));
+    }
+
+    #[test]
+    fn a_question_fits_into_a_small_window() {
+        for (theme, size) in [steam(), Theme::default()].into_iter().flat_map(|t| [vec2(400.0, 800.0), vec2(300.0, 460.0)].map(|size| (t.clone(), size))) {
+            for conflict in [false, true] {
+                let mut bench = Bench::new(theme.clone());
+                bench.size = size;
+                let mut report = elsewhere();
+                if conflict {
+                    report.conflicts = vec![model::CloudConflict { name: "a.sav".into(), ..Default::default() }];
+                }
+                bench.hold(report);
+                bench.frame(vec![]);
+                let texts = bench.frame(vec![]).0;
+                assert!(texts.iter().any(|t| t.0 == "Cancel"));
+                let window = egui::Rect::from_min_size(Pos2::ZERO, size);
+                for (text, place) in texts {
+                    assert!(window.contains_rect(place), "{text:?} at {place:?} in {size:?}");
+                }
+            }
+        }
     }
 
     #[test]
