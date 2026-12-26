@@ -12,7 +12,7 @@ Steam's website" still works; it just isn't native yet.
 | Sign-in and accounts | 0.75 | Tokens are in a per-user file, not the Windows credential store; changing email, password or phone opens Steam's website |
 | Offline mode and reconnecting | 1 | Whether Steam counts playtime recorded offline is unconfirmed |
 | Library | 0.75 | Collection edits aren't saved back to Steam; dynamic collections are skipped |
-| Downloads and installs | 0.75 | No drag to reorder the queue; no taskbar progress |
+| Downloads and installs | 1 | Local network game transfers are outside Aurora's scope |
 | Store | 0.75 | Checkout happens on Steam's website (Steam requires it); no discovery queue; can't write reviews |
 | Friends and chat | 0.75 | No group chats or voice chat |
 | Community | 0.5 | Reading only for discussions; badge pages, groups and someone's reviews open Steam's website |
@@ -81,7 +81,7 @@ Steam's website" still works; it just isn't native yet.
 | Ask before quitting during a download | Done |
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
 | Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Aurora only; names and the list are shared with Steam |
-| Reorder the queue by dragging, taskbar progress | Not yet |
+| Reorder the queue by dragging, taskbar progress | Done |
 | Workshop items | Downloaded when you subscribe (installed games) and before each launch, like Steam; legacy single-file items too |
 
 ## Store
