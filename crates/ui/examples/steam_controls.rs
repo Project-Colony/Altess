@@ -31,6 +31,7 @@ struct Controls {
     on: [bool; 6],
     pick: usize,
     text: [String; 4],
+    size: f32,
     dialog: Option<bool>,
 }
 
@@ -150,7 +151,12 @@ impl Controls {
         s::setting_switch(ui, "A setting of one line", "", &mut self.on[3]);
         s::setting(ui, "Friend code", "123456", |ui| s::card_button(ui, "Add Friends"));
         ui.add_enabled_ui(false, |ui| s::setting_switch(ui, "Dead setting", "Its text is grey.", &mut true));
+        let shown = format!("{:.0} %", self.size * 100.0);
+        s::setting_slider(ui, "Size", "", &shown, &mut self.size, 0.0..=1.0, 0.05, Some(0.5), Some(["Smaller", "Larger"]));
+        s::setting_heading(ui, "One of three");
+        s::tray(ui, &mut self.pick, &[(0, "Small"), (1, "Default"), (2, "A long one that needs two lines of its choice")]);
         s::group_title(ui, "Advanced settings");
+        s::note(ui, "A text about the whole group stands under its title.");
         s::setting_switch(ui, "Smooth scrolling", "", &mut self.on[4]);
         s::card(ui, |ui| s::field(ui, "Launch options", &mut self.text[3], false));
         egui::ScrollArea::vertical().max_height(100.0).auto_shrink([false, false]).show(ui, |ui| {

@@ -110,14 +110,31 @@ pub fn page_title(ui: &mut Ui, title: &str) {
     gap(ui, 20.0);
 }
 
-/// Title over a group of settings, with the space around it.
+/// Title over a group of settings, with the space around it: less of it when
+/// the page begins with the group.
 pub fn group_title(ui: &mut Ui, title: &str) {
-    ui.add_space(26.0);
+    ui.add_space(if ui.min_rect().height() > 0.0 { 26.0 } else { 8.0 });
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let format = egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(FontId::new(15.0, medium()), TEXT) };
     let text = ui.painter().layout_job(egui::text::LayoutJob::single_section(title.to_owned(), format));
     galley(ui.painter(), rect.left_center(), Align::Min, text, TEXT);
     gap(ui, 8.0);
+}
+
+/// The label of a [`tray`] that stands on the page without a card.
+pub fn setting_heading(ui: &mut Ui, label: &str) {
+    ui.add_space(10.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    line(ui.painter(), rect.left_center(), Align::Min, label, font(14.0), TEXT);
+    gap(ui, 10.0);
+}
+
+/// A text about a whole group, under its [`group_title`] and without a card.
+pub fn note(ui: &mut Ui, text: &str) {
+    let text = paragraph(ui, text, font(13.0), 18.0, TEXT_DIM, ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+    ui.painter().galley(pos2(rect.left(), rect.top() + top_of(&text, 9.0)), text, TEXT_DIM);
+    gap(ui, 12.0);
 }
 
 /// Space of exactly `height` before the next widget, whatever the spacing of the ui is.
@@ -356,6 +373,99 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, 
         });
     });
     changed
+}
+
+/// [`segments`] as settings have them: as wide as the page or the card, each
+/// choice as wide as the others, in as many lines as the longest one needs.
+/// True when the choice changed.
+pub fn tray<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let step = (ui.available_width() - 6.0) / options.len().max(1) as f32;
+    let texts: Vec<_> = options.iter().map(|&(_, label)| {
+        let format = egui::TextFormat { line_height: Some(20.0), ..egui::TextFormat::simple(font(14.0), Color32::PLACEHOLDER) };
+        let mut job = egui::text::LayoutJob::single_section(label.to_owned(), format);
+        job.wrap.max_width = (step - 18.0).max(20.0);
+        job.halign = Align::Center;
+        ui.painter().layout_job(job)
+    }).collect();
+    let lines = texts.iter().map(|t| t.rows.len()).max().unwrap_or(1) as f32;
+    let (rect, ground) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0 + 20.0 * lines), Sense::hover());
+    ui.painter().rect_filled(rect, RADIUS, hex(0x2a2e36));
+    let mut picked = None;
+    for (i, (&(option, label), text)) in options.iter().zip(texts).enumerate() {
+        let spot = Rect::from_min_size(rect.min + vec2(6.0 + step * i as f32, 6.0), vec2(step - 6.0, rect.height() - 12.0));
+        let resp = ui.interact(spot, ground.id.with(i), Sense::click());
+        let on = *value == option;
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, label));
+        let (k, lit) = (hovered(ui, &resp), ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.18));
+        let p = ui.painter();
+        if k > 0.0 {
+            p.rect_filled(spot, RADIUS, HOVER.gamma_multiply(k * (1.0 - lit)));
+        }
+        if lit > 0.0 {
+            p.rect_filled(spot, RADIUS, BLUE.gamma_multiply(lit));
+            // Darker in the middle.
+            let half = spot.size() / 2.0;
+            p.add(shaded(spot.shrink2(vec2(2.0, 0.0)), 16, 4, 0.0, |at| {
+                let away = (at - spot.center()) / half;
+                mix(hex(0x1e81c9), BLUE, away.length() / std::f32::consts::SQRT_2).gamma_multiply(lit)
+            }));
+        }
+        // A line between two choices of which none is lit.
+        if options.get(i + 1).is_some_and(|next| !on && *value != next.0) {
+            p.vline((spot.right() + 3.0).round() - 0.5, spot.shrink2(vec2(0.0, 3.0)).y_range(), Stroke::new(1.0, MENU));
+        }
+        let color = mix(hex(0x8fb4cd), Color32::WHITE, lit.max(k));
+        let top = spot.center().y - 10.0 * text.rows.len() as f32;
+        p.galley(pos2(spot.center().x, top + top_of(&text, 10.0)), text, color);
+        focus(ui, &resp, spot, RADIUS);
+        if hand(resp).clicked() && !on {
+            picked = Some(option);
+        }
+    }
+    picked.map(|option| *value = option).is_some()
+}
+
+// ---------- slider ----------
+
+/// The bar of a slider, 6 points high, as wide as the ui, with a grip of 24.
+/// `usual` is a value to mark with a small triangle over the bar.
+pub fn slider(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32, usual: Option<f32>) -> Response {
+    let (low, high) = (*range.start(), *range.end());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
+    let track = rect.x_range().shrink(12.0);
+    let was = *value;
+    if let Some(at) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() || resp.clicked()) {
+        *value = egui::remap_clamp(at.x, track, low..=high);
+    }
+    if resp.has_focus() {
+        // The arrows move the grip and not the keyboard to another control.
+        let filter = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
+        let keys = ui.input(|i| i.num_presses(Key::ArrowRight) as f32 - i.num_presses(Key::ArrowLeft) as f32);
+        *value += keys * step;
+    }
+    if *value != was {
+        *value = (low + ((*value - low) / step).round() * step).clamp(low, high);
+    }
+    if *value != was {
+        resp.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::slider(enabled, *value as f64, ""));
+    let p = &solid(ui);
+    let place = |v: f32| egui::remap_clamp(v, low..=high, track);
+    let grip = pos2(place(*value), rect.center().y);
+    let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
+    p.rect_filled(bar, CornerRadius::same(3), hex(0x42454c));
+    p.rect_filled(bar.with_max_x(grip.x), CornerRadius::same(3), if enabled { BLUE } else { TEXT_DEAD });
+    if let Some(usual) = usual {
+        let tip = pos2(place(usual), rect.top());
+        p.add(Shape::convex_polygon(vec![tip - vec2(7.0, 7.0), tip + vec2(7.0, -7.0), tip], TEXT_DIM, Stroke::NONE));
+    }
+    p.add(Shadow { offset: [0, 1], blur: 4, spread: 0, color: Color32::from_black_alpha(0x50) }.as_shape(Rect::from_center_size(grip, Vec2::splat(24.0)), CornerRadius::same(12)));
+    p.circle_filled(grip, 12.0, if enabled { Color32::WHITE } else { TEXT_DIM });
+    focus(ui, &resp, Rect::from_center_size(grip, Vec2::splat(24.0)), CornerRadius::same(13));
+    hand(resp)
 }
 
 // ---------- fields ----------
@@ -638,11 +748,24 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
     let field = drop_field(ui, shown);
     let mut picked = None;
     drop_list(&field, List::SETTINGS, |ui| {
-        for &(option, label) in options {
-            if drop_row(ui, List::SETTINGS, label, option == *value).clicked() {
-                picked = Some(option);
-                ui.close();
+        let mut rows = |ui: &mut Ui| {
+            for &(option, label) in options {
+                let on = option == *value;
+                let row = drop_row(ui, List::SETTINGS, label, on);
+                if on && field.clicked() {
+                    row.scroll_to_me(Some(Align::Center));
+                }
+                if row.clicked() {
+                    picked = Some(option);
+                    ui.close();
+                }
             }
+        };
+        // A long list scrolls, ten rows at a time.
+        if options.len() > 10 {
+            egui::ScrollArea::vertical().max_height(10.0 * List::SETTINGS.row).show(ui, rows);
+        } else {
+            rows(ui);
         }
     });
     match picked {
@@ -871,12 +994,17 @@ pub fn play_glyph(p: &Painter, rect: Rect, color: Color32) {
 
 // ---------- settings ----------
 
+/// Space at the left and right end of a card: more of it in a wide window.
+pub fn card_sides(ui: &Ui) -> i8 {
+    if ui.ctx().content_rect().width() < 1500.0 { 12 } else { 20 }
+}
+
 /// The card of a setting with your own content. The next card comes 6 points
 /// lower. A scope around a card (`add_enabled_ui`) adds the spacing of the ui
 /// to that, so set `item_spacing.y` to 0 on a page made of cards.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ground = solid(ui).add(Shape::Noop);
-    let inner = Frame::new().inner_margin(12).show(ui, |ui| {
+    let inner = Frame::new().inner_margin(Margin::symmetric(card_sides(ui), 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     });
@@ -888,6 +1016,16 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// One setting: label and help at the left, the controls that `control` adds at
 /// the right, the last one first. `help` may be empty.
 pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    setting_row(ui, label, "", help, control)
+}
+
+/// [`setting`] for something that has a value of its own: it stands beside the label.
+pub fn setting_value<R>(ui: &mut Ui, label: &str, value: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    setting_row(ui, label, value, "", control)
+}
+
+/// [`setting`] with a value beside the label and help under both.
+pub fn setting_row<R>(ui: &mut Ui, label: &str, value: &str, help: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     card(ui, |ui| {
         let row = ui.available_rect_before_wrap();
         // The controls first: the text gets the width they leave, at least one half.
@@ -897,7 +1035,15 @@ pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mu
         let used = side.min_rect();
         let width = if used.width() > 0.0 { used.left() - 12.0 - row.left() } else { row.width() };
         let (color, dim) = if ui.is_enabled() { (TEXT, TEXT_DIM) } else { (TEXT_DEAD, TEXT_DEAD) };
-        let label = paragraph(ui, label, font(14.0), 18.0, color, width);
+        let label = if value.is_empty() {
+            paragraph(ui, label, font(14.0), 18.0, color, width)
+        } else {
+            let format = |size, color| egui::TextFormat { line_height: Some(18.0), ..egui::TextFormat::simple(font(size), color) };
+            let mut job = egui::text::LayoutJob::single_section(label.to_owned(), format(14.0, color));
+            job.append(value, 10.0, format(12.0, dim));
+            job.wrap.max_width = width.max(40.0);
+            ui.painter().layout_job(job)
+        };
         let help = (!help.is_empty()).then(|| paragraph(ui, help, font(13.0), 18.0, dim, width));
         let text = label.size().y + help.as_ref().map_or(0.0, |h| 4.0 + h.size().y);
         let height = text.max(used.height());
@@ -915,6 +1061,40 @@ pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mu
 /// A setting that is a switch: [`setting`] with a [`switch`]. True when it changed.
 pub fn setting_switch(ui: &mut Ui, label: &str, help: &str, on: &mut bool) -> bool {
     setting(ui, label, help, |ui| switch(ui, on).changed())
+}
+
+/// A setting that is a [`slider`]: the label, `shown` at its right for the
+/// value in words, and the slider under them. `ends` are words under both ends
+/// of the slider.
+#[allow(clippy::too_many_arguments)]
+pub fn setting_slider(ui: &mut Ui, label: &str, help: &str, shown: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32, usual: Option<f32>, ends: Option<[&str; 2]>) -> Response {
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (color, dim) = if ui.is_enabled() { (TEXT, TEXT_DIM) } else { (TEXT_DEAD, TEXT_DEAD) };
+        let shown = ui.painter().layout_no_wrap(shown.to_owned(), font(14.0), color);
+        let label = paragraph(ui, label, font(14.0), 18.0, color, ui.available_width() - shown.size().x - 12.0);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), label.size().y), Sense::hover());
+        let p = solid(ui);
+        p.galley(pos2(row.left(), row.top() + top_of(&label, 9.0)), label, color);
+        galley(&p, pos2(row.right(), row.top() + 9.0), Align::Max, shown, color);
+        ui.add_space(if usual.is_some() { 10.0 } else { 6.0 });
+        let resp = slider(ui, value, range, step, usual);
+        if let Some([less, more]) = ends {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 15.0), Sense::hover());
+            let at = row.top() + 10.0;
+            for (word, x, align) in [(less, row.left(), Align::Min), (more, row.right(), Align::Max)] {
+                let word = capitals(&p, word, FontId::new(10.0, bold()), 0.5, dim);
+                galley(&p, pos2(x, at), align, word, dim);
+            }
+        }
+        if !help.is_empty() {
+            ui.add_space(6.0);
+            let help = paragraph(ui, help, font(13.0), 18.0, dim, ui.available_width());
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), help.size().y), Sense::hover());
+            p.galley(pos2(row.left(), row.top() + top_of(&help, 9.0)), help, dim);
+        }
+        resp
+    })
 }
 
 // ---------- dialogs ----------
@@ -1395,6 +1575,55 @@ mod tests {
         assert_eq!(step(vec![], &mut at), [true, false]);
         step(vec![Event::PointerMoved(at[1])], &mut at);
         assert_eq!(step(vec![], &mut at), [false, true]);
+    }
+
+    #[test]
+    fn a_slider_follows_the_pointer_and_the_arrow_keys() {
+        let (ctx, _) = steam();
+        let mut value = 1.0;
+        let mut id = Id::NULL;
+        let mut step = |time: f64, events: Vec<Event>, focus: bool| {
+            frame(&ctx, time, events, |ui| {
+                let resp = ui.allocate_ui(vec2(224.0, 100.0), |ui| slider(ui, &mut value, 0.0..=2.0, 0.1, Some(1.0))).inner;
+                id = resp.id;
+            });
+            if focus {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            value
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        // The grip goes from 12 to 212: 162 is three quarters of the way.
+        let at = pos2(162.0, 12.0);
+        step(0.0, vec![], false);
+        step(0.1, vec![Event::PointerMoved(at)], false);
+        assert_eq!(step(0.2, vec![press(at, true)], false), 1.5);
+        assert_eq!(step(0.3, vec![Event::PointerMoved(pos2(500.0, 12.0))], false), 2.0, "it stops at the end");
+        step(0.4, vec![press(pos2(500.0, 12.0), false)], true);
+        step(0.5, vec![], false);
+        let key = Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        assert!((step(0.6, vec![key], false) - 1.9).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_tray_fills_the_page_and_grows_with_its_words() {
+        let (ctx, _) = steam();
+        let mut value = 0;
+        let mut step = |time: f64, events: Vec<Event>, long: &str| {
+            let mut changed = false;
+            let out = frame(&ctx, time, events, |ui| {
+                changed |= ui.allocate_ui(vec2(306.0, 100.0), |ui| tray(ui, &mut value, &[(0, "First"), (1, long), (2, "Third")])).inner;
+            });
+            (rects(&out).into_iter().find(|r| r.1 == hex(0x2a2e36)).expect("a tray").0.size(), changed)
+        };
+        assert_eq!(step(0.0, vec![], "Second").0, vec2(306.0, 44.0));
+        assert_eq!(step(0.1, vec![], "The second one").0.y, 64.0);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let at = pos2(150.0, 20.0);
+        step(0.2, vec![Event::PointerMoved(at)], "Second");
+        step(0.3, vec![press(at, true)], "Second");
+        assert!(step(0.4, vec![press(at, false)], "Second").1);
+        assert_eq!(value, 1);
     }
 
     #[test]
