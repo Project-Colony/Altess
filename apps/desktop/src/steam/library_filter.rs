@@ -621,7 +621,7 @@ impl Library {
             return;
         }
         self.steam.filter.filled = from;
-        let rows = self.rows(ctx);
+        let rows = self.unsorted_rows(ctx);
         for c in &mut self.collections {
             let Some(d) = &c.dynamic else { continue };
             let rules = Rules::read(&d.steam.filter).unwrap_or_default();

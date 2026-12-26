@@ -114,6 +114,8 @@ fn known_kinds<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeSet<Kin
 #[derive(Default)]
 pub(super) struct State {
     search: String,
+    /// The order of [`Library::rows`] the last time.
+    order: std::cell::RefCell<Vec<AppId>>,
     /// The key of the one group that is listed.
     only: Option<String>,
     /// The page of the hidden games was open in the last frame.
@@ -731,10 +733,21 @@ impl Library {
 
     /// Everything that can be listed, by name.
     pub(super) fn rows<'a>(&self, ctx: &Ctx<'a>) -> Vec<Row<'a>> {
+        let mut rows = self.unsorted_rows(ctx);
+        // The column and the page ask for them for every picture. Put in the
+        // order of the last time first, nearly every name is in its place.
+        let mut order = self.steam.side.order.borrow_mut();
+        let place: HashMap<AppId, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        rows.sort_by_cached_key(|r| place.get(&r.id).copied().unwrap_or(usize::MAX));
+        rows.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        *order = rows.iter().map(|r| r.id).collect();
+        rows
+    }
+
+    pub(super) fn unsorted_rows<'a>(&self, ctx: &Ctx<'a>) -> Vec<Row<'a>> {
         let owned = super::super::entries(ctx.state, ctx.local).into_iter();
         let mut rows: Vec<Row> = owned.map(|e| Row { id: e.app_id, name: Cow::Borrowed(e.name), owned: e.owned, installed: e.installed, custom: None, kind: Kind::of(e.owned) }).collect();
         rows.extend(self.custom.iter().enumerate().map(|(i, g)| Row { id: g.id, name: Cow::Owned(g.name.clone()), owned: None, installed: None, custom: Some(i), kind: Kind::Games }));
-        rows.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
         rows
     }
 
@@ -1980,6 +1993,19 @@ pub(super) mod tests {
         has(1.0, 260.0, 256.0, 24.0, OPEN);
         has(1.0, 286.0, 256.0, 24.0, LIT);
         assert_eq!(bench.library.selected, Some(2));
+    }
+
+    #[test]
+    fn the_rows_follow_a_new_name_and_a_new_game() {
+        let mut bench = Bench::new(&[1, 2, 3]);
+        let ids = |bench: &mut Bench| bench.with_ctx(|library, ctx| library.rows(ctx).iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids(&mut bench), [1, 2, 3]);
+        let apps = bench.state.apps.as_mut().unwrap();
+        apps.get_mut(&1).unwrap().name = "Zelda".into();
+        apps.insert(4, model::OwnedApp { app_id: 4, name: "Étoile".into(), kind: "game".into(), ..Default::default() });
+        assert_eq!(ids(&mut bench), [4, 2, 3, 1]);
+        bench.state.apps.as_mut().unwrap().remove(&2);
+        assert_eq!(ids(&mut bench), [4, 3, 1]);
     }
 
     #[test]
