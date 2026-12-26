@@ -809,6 +809,22 @@
 "Select a user or sign in with new credentials" = "Выберите пользователя или войдите в новый аккаунт"
 "This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password." = "Вы выйдете из Aurora. Аккаунт останется в списке, и вы сможете вернуться без пароля."
 "Forget this account on this computer" = "Забыть этот аккаунт на этом компьютере"
+"Starting game" = "Запуск игры"
+"Open Aurora" = "Открыть Aurora"
+"Activation Successful!" = "Активация завершена!"
+"Invalid Product Code" = "Неверный ключ активации"
+"Duplicate Product Code" = "Ключ активации уже использован"
+"Product Already In Library" = "Продукт уже в библиотеке"
+"Not Available|steam" = "Недоступно"
+"Please First Activate the Original Game" = "Пожалуйста, сначала активируйте основную игру"
+"Too Many Activation Attempts" = "Слишком много попыток активации"
+"Purchase Error" = "Ошибка при покупке"
+"Activate a product on Steam|title" = "Активация продукта в Steam"
+"The product code you've entered is not valid. Please double check to see if you've mistyped your key. I, L, and 1 can look alike, as can V and Y, and 0 and O." = "Вы ввели неверный ключ активации. Проверьте, не опечатались ли вы. Легко спутать символы I, L и 1; V и Y; 0 и O."
+"Your product activation code has successfully been activated. This product or products are now permanently associated with your Steam account." = "Ключ активирован. Теперь он навсегда привязан к вашему аккаунту Steam."
+"Activating…" = "Активация…"
+"Continue in the tray" = "Продолжить в фоне"
+"Minimize and continue" = "Свернуть и продолжить"
 
 # --- Store, community, profile, inventory ---
 

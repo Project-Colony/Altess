@@ -809,6 +809,22 @@
 "Select a user or sign in with new credentials" = "Sélectionnez un compte ou utilisez-en un nouveau"
 "This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password." = "Cette action vous déconnecte d'Aurora. Le compte reste dans la liste des comptes et vous pourrez revenir sans mot de passe."
 "Forget this account on this computer" = "Oublier ce compte sur cet ordinateur"
+"Starting game" = "Démarrage du jeu"
+"Open Aurora" = "Ouvrir Aurora"
+"Activation Successful!" = "Activation réussie !"
+"Invalid Product Code" = "Code produit non valide"
+"Duplicate Product Code" = "Code produit dupliqué"
+"Product Already In Library" = "Produit présent dans la bibliothèque"
+"Not Available|steam" = "Non disponible"
+"Please First Activate the Original Game" = "Veuillez tout d'abord activer le jeu original"
+"Too Many Activation Attempts" = "Trop de tentatives d'activation"
+"Purchase Error" = "Erreur lors de l'achat"
+"Activate a product on Steam|title" = "Activer un produit sur Steam"
+"The product code you've entered is not valid. Please double check to see if you've mistyped your key. I, L, and 1 can look alike, as can V and Y, and 0 and O." = "Le code produit que vous avez saisi n'est pas valide. Vérifiez que vous n'avez pas fait d'erreur en saisissant votre clé. Par exemple, I, L, et 1 peuvent facilement être confondus, tout comme V et Y ou encore 0 et O."
+"Your product activation code has successfully been activated. This product or products are now permanently associated with your Steam account." = "Votre code produit a bien été activé. Ce ou ces produits sont désormais associés de façon permanente à votre compte Steam."
+"Activating…" = "Activation…"
+"Continue in the tray" = "Continuer en arrière-plan"
+"Minimize and continue" = "Réduire et continuer"
 
 # --- Store, community, profile, inventory ---
 

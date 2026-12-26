@@ -809,6 +809,22 @@
 "Select a user or sign in with new credentials" = "选择一名用户，或使用新凭据登录"
 "This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password." = "此操作将使您退出 Aurora。该帐户会保留在帐户列表中，您无需密码即可重新登录。"
 "Forget this account on this computer" = "在此电脑上移除此帐户"
+"Starting game" = "开始游戏"
+"Open Aurora" = "打开 Aurora"
+"Activation Successful!" = "激活成功！"
+"Invalid Product Code" = "无效的产品代码"
+"Duplicate Product Code" = "重复的产品代码"
+"Product Already In Library" = "产品已在库中"
+"Not Available|steam" = "不可用"
+"Please First Activate the Original Game" = "请先激活基础游戏"
+"Too Many Activation Attempts" = "激活尝试次数过多"
+"Purchase Error" = "购买出错"
+"Activate a product on Steam|title" = "在 Steam 上激活产品"
+"The product code you've entered is not valid. Please double check to see if you've mistyped your key. I, L, and 1 can look alike, as can V and Y, and 0 and O." = "您输入的产品代码无效。请反复检查是否输错了序列号。I、L 和 1 看上去很相似，V 和 Y、0 和 O 亦是如此。"
+"Your product activation code has successfully been activated. This product or products are now permanently associated with your Steam account." = "您的产品激活码已被成功激活。相关产品现在已与您的 Steam 帐户永久关联。"
+"Activating…" = "正在激活…"
+"Continue in the tray" = "在托盘中继续"
+"Minimize and continue" = "最小化并继续"
 
 # --- Store, community, profile, inventory ---
 

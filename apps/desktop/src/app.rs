@@ -248,6 +248,14 @@ impl Toast {
     pub const TIME: f64 = 5.0;
 }
 
+/// What to do about a download when the app is to exit.
+pub(crate) enum ExitAnswer {
+    Exit,
+    /// Go on without the window.
+    Tray,
+    Stay,
+}
+
 /// What a pop-up is about. The Steam interface has a picture for it, and a
 /// click opens it.
 #[derive(Debug, Clone)]
@@ -1544,15 +1552,7 @@ impl SteamApp {
             return;
         }
         let t = self.prefs.theme.clone();
-        let name = self
-            .state
-            .downloads
-            .values()
-            .find(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
-            .map(|d| d.app_id)
-            .or_else(|| self.state.download_queue.first().copied())
-            .and_then(|id| self.state.app_name(id).map(String::from))
-            .unwrap_or_default();
+        let name = self.downloading_name();
         let (mut exit, mut tray, mut cancel) = (false, false, false);
         ui::widgets::modal(ctx, egui::Id::unique("confirm-exit")).show(ctx, |ui| {
             ui.set_width(500.0);
@@ -1571,14 +1571,36 @@ impl SteamApp {
             });
         });
         if exit {
-            self.confirm_exit = false;
-            self.exiting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.answer_exit(ctx, ExitAnswer::Exit);
         } else if tray {
-            self.confirm_exit = false;
-            self.hide_to_tray(&ctx);
+            self.answer_exit(ctx, ExitAnswer::Tray);
         } else if cancel {
-            self.confirm_exit = false;
+            self.answer_exit(ctx, ExitAnswer::Stay);
+        }
+    }
+
+    /// The game that the question before exiting is about.
+    pub(crate) fn downloading_name(&self) -> String {
+        self.state
+            .downloads
+            .values()
+            .find(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
+            .map(|d| d.app_id)
+            .or_else(|| self.state.download_queue.first().copied())
+            .and_then(|id| self.state.app_name(id).map(String::from))
+            .unwrap_or_default()
+    }
+
+    /// The question before exiting is answered.
+    pub(crate) fn answer_exit(&mut self, ctx: &egui::Context, answer: ExitAnswer) {
+        self.confirm_exit = false;
+        match answer {
+            ExitAnswer::Exit => {
+                self.exiting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ExitAnswer::Tray => self.hide_to_tray(ctx),
+            ExitAnswer::Stay => {}
         }
     }
 }
