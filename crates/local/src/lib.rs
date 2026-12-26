@@ -6,6 +6,7 @@
 pub mod shortcuts;
 pub mod libraries;
 pub mod manage;
+pub mod programs;
 pub mod servers;
 
 pub mod compat;
