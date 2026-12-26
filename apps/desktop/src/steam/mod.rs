@@ -9,8 +9,8 @@
 //! The controls are in `ui::steam_style`. A view that needs the private state
 //! of a built-in page is a child module of that page and is declared there:
 //! `library.rs` with `library_*.rs`, `properties.rs`, `downloads.rs`,
-//! `settings_pages.rs`, `storage.rs` and `update.rs`. The others are declared
-//! below.
+//! `settings_pages.rs` with the pages beside it, `storage.rs` and `update.rs`.
+//! The others are declared below.
 
 use crate::app::SteamApp;
 use extensions::Action;
@@ -51,5 +51,8 @@ pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action
     if ui::steam(&app.prefs.theme) {
         settings_window::show(app, ctx, actions);
         menus::leaving(app, ctx);
+    } else if std::mem::take(&mut app.steam.settings.open) {
+        // Another theme was chosen in the window: the settings go on as a page.
+        actions.push(Action::Navigate { page: "settings".into(), arg: None });
     }
 }

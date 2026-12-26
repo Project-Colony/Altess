@@ -64,25 +64,33 @@ fn leaving_id() -> egui::Id {
 }
 
 /// Opens the question before "Sign Out", or the list of accounts for "Change
-/// Account". It is kept in egui's memory, so every page can ask for it.
+/// Account", in the window that asks. It is kept in egui's memory, so every
+/// page can call this.
 pub fn ask_to_leave(ctx: &egui::Context, change: bool) {
     let question = if change { Leaving::Change } else { Leaving::SignOut { forget: true } };
-    ctx.data_mut(|d| d.insert_temp(leaving_id(), question));
+    let window = ctx.viewport_id();
+    ctx.data_mut(|d| d.insert_temp(leaving_id(), (window, question)));
 }
 
-/// The open question of [`ask_to_leave`], over the main window.
+/// The open question of [`ask_to_leave`], over the window that asked.
 pub fn leaving(app: &mut SteamApp, ctx: &egui::Context) {
-    let Some(mut question) = ctx.data(|d| d.get_temp::<Leaving>(leaving_id())) else { return };
+    let Some((window, mut question)) = ctx.data(|d| d.get_temp::<(egui::ViewportId, Leaving)>(leaving_id())) else { return };
+    if window != ctx.viewport_id() {
+        // The settings asked and are closed now: nobody waits for the answer.
+        if window == super::settings_window::window_id() && !app.steam.settings.open {
+            ctx.data_mut(|d| d.remove::<(egui::ViewportId, Leaving)>(leaving_id()));
+        }
+        return;
+    }
     let others: Vec<_> = app.saved.iter().filter(|a| a.account_name != app.state.account).cloned().collect();
-    let mut open = true;
-    match &mut question {
+    let open = match &mut question {
         // Nobody to choose: Steam goes to the form at once.
         Leaving::Change if others.is_empty() => {
             app.client.send(Command::LogOut);
             login::add_account(app);
-            open = false;
+            false
         }
-        Leaving::Change => open = change_account(app, ctx, &others),
+        Leaving::Change => change_account(app, ctx, &others),
         Leaving::SignOut { forget } => {
             let modal = w::modal(ctx, egui::Id::unique("steam-sign-out")).show(ctx, |ui| sign_out_question(ui, forget));
             match modal.inner {
@@ -91,17 +99,17 @@ pub fn leaving(app: &mut SteamApp, ctx: &egui::Context) {
                         app.client.send(Command::ForgetAccount { account: app.state.account.clone() });
                     }
                     app.client.send(Command::LogOut);
-                    open = false;
+                    false
                 }
-                Some(false) => open = false,
-                None => open = !modal.should_close(),
+                Some(false) => false,
+                None => !modal.should_close(),
             }
         }
-    }
+    };
     ctx.data_mut(|d| {
-        d.remove::<Leaving>(leaving_id());
+        d.remove::<(egui::ViewportId, Leaving)>(leaving_id());
         if open {
-            d.insert_temp(leaving_id(), question);
+            d.insert_temp(leaving_id(), (window, question));
         }
     });
 }
@@ -388,7 +396,7 @@ mod tests {
     #[test]
     fn a_question_before_leaving_forgets_the_account_as_steam_does() {
         let ctx = egui::Context::default();
-        let asked = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<Leaving>(leaving_id()));
+        let asked = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<(egui::ViewportId, Leaving)>(leaving_id())).map(|q| q.1);
         assert_eq!(asked(&ctx), None);
         ask_to_leave(&ctx, false);
         assert_eq!(asked(&ctx), Some(Leaving::SignOut { forget: true }));
