@@ -197,8 +197,19 @@ fn cross(p: &Painter, center: Pos2, size: f32, color: Color32) {
     polyline(p, r, 1.2, color, &[(1.0, 0.0), (0.0, 1.0)]);
 }
 
+/// The mark of something that goes on for an unknown time: a ring in which a
+/// brighter quarter turns once in 1.1 s.
+pub fn busy_ring(ui: &Ui, center: Pos2, radius: f32, width: f32) {
+    let p = ui.painter();
+    p.circle_stroke(center, radius, Stroke::new(width, Color32::from_white_alpha(0x33)));
+    let from = (ui.input(|i| i.time) / 1.1).fract() as f32 * std::f32::consts::TAU;
+    let arc = (0..=16).map(|i| center + radius * Vec2::angled(from + std::f32::consts::FRAC_PI_2 * i as f32 / 16.0)).collect();
+    p.add(Shape::line(arc, Stroke::new(width, Color32::WHITE)));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+}
+
 /// A tick inside `rect`, drawn up to `k` (0 to 1) of its length.
-fn tick(p: &Painter, rect: Rect, width: f32, color: Color32, k: f32) {
+pub fn tick(p: &Painter, rect: Rect, width: f32, color: Color32, k: f32) {
     let (a, b, c) = ((0.0, 0.55), (0.35, 1.0), (1.0, 0.0));
     let to = |a: (f32, f32), b: (f32, f32), k: f32| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
     if k < 0.3 {

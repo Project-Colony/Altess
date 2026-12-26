@@ -189,23 +189,23 @@ fn bars(p: &Painter, at: &Places, fill: Color32, maximized: bool, focused: bool,
 }
 
 /// Something to click on at `rect`, with its name for screen readers.
-fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
+pub(super) fn spot(ui: &Ui, id: &str, rect: Rect, name: &str) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(("steam", id)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     resp
 }
 
 /// 0 at rest, 1 under the pointer.
-fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
+pub(super) fn over(ui: &Ui, resp: &Response, seconds: f32) -> f32 {
     ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), seconds)
 }
 
-fn hand(resp: Response) -> Response {
+pub(super) fn hand(resp: Response) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A line of text of at most `width`, as wide as whole points allow.
-fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std::sync::Arc<egui::Galley>, f32) {
+pub(super) fn text(ui: &Ui, text: &str, font: egui::FontId, width: f32) -> (std::sync::Arc<egui::Galley>, f32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     let galley = ui.painter().layout_job(job);
@@ -233,7 +233,7 @@ fn titles(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action
 
 /// Aurora's own mark, where Steam has its logo. The mark fills 7/9 of the
 /// height of its picture; drawn 8/7 as large it is 16 points high, as Steam's.
-fn mark(ui: &Ui, rect: Rect, color: Color32) {
+pub(super) fn mark(ui: &Ui, rect: Rect, color: Color32) {
     let rect = Rect::from_center_size(rect.center(), rect.size() * (8.0 / 7.0));
     egui::Image::from_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG).tint(color).paint_at(ui, rect);
 }
@@ -338,30 +338,37 @@ fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color
     crate::shell::account_menu_popup(app, &resp.with_new_rect(raised(rect)), t, me, actions);
 }
 
+/// One of the window buttons, the `place`th from `corner`, the top right corner of the last one.
+/// `id` stays when the name of the button changes, or the button would lose the keyboard.
+fn window_button(ui: &Ui, corner: Pos2, place: f32, id: &str, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32) -> bool {
+    let rect = Rect::from_min_size(corner - vec2(32.0 * place, 0.0), Vec2::splat(32.0));
+    let resp = spot(ui, id, rect, i18n::tr(name));
+    let k = over(ui, &resp, 0.15);
+    if k > 0.0 {
+        ui.painter().rect_filled(rect, SQUARE, fill.gamma_multiply(k));
+    }
+    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyph, w::mix(rest, Color32::WHITE, k));
+    s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
+    resp.clicked()
+}
+
+/// The cross of a window of the Steam interface. True when it was clicked.
+pub fn close_button(ui: &Ui, corner: Pos2) -> bool {
+    window_button(ui, corner, 1.0, "close", "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27))
+}
+
 /// Minimise, maximise and close, 32 points each, with `corner` as the top
 /// right corner of the last one. For every window of the Steam interface.
 pub fn window_buttons(ui: &Ui, corner: Pos2) {
     let ctx = ui.ctx().clone();
-    // `id` stays when the name of the button changes, or the button would lose the keyboard.
-    let button = |place: f32, id: &str, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32| {
-        let rect = Rect::from_min_size(corner - vec2(32.0 * place, 0.0), Vec2::splat(32.0));
-        let resp = spot(ui, id, rect, i18n::tr(name));
-        let k = over(ui, &resp, 0.15);
-        if k > 0.0 {
-            ui.painter().rect_filled(rect, SQUARE, fill.gamma_multiply(k));
-        }
-        glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyph, w::mix(rest, Color32::WHITE, k));
-        s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
-        resp.clicked()
-    };
-    if button(1.0, "close", "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27)) {
+    if close_button(ui, corner) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let (name, glyph) = if crate::chrome::fills_screen(&ctx) { ("Restore", glyphs::RESTORE) } else { ("Maximize", glyphs::MAXIMISE) };
-    if button(2.0, "maximise", name, glyph, hex(0xacb2b8), s::MENU) {
+    if window_button(ui, corner, 2.0, "maximise", name, glyph, hex(0xacb2b8), s::MENU) {
         crate::chrome::toggle_maximized(&ctx);
     }
-    if button(3.0, "minimise", "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
+    if window_button(ui, corner, 3.0, "minimise", "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
         crate::chrome::minimize(&ctx);
     }
 }
