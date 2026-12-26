@@ -48,7 +48,7 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
             let (named, chosen) = (!name.trim().is_empty(), !selected.is_empty());
             let label = match (named, chosen) {
                 (true, true) => t!("Create chat with friends"),
-                (false, true) => t!("Invite Friends|steam"),
+                (false, true) if with.is_none() => t!("Invite Friends|steam"),
                 _ => t!("Create chat"),
             };
             let ready = chosen || named;
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(click(new.clone(), 372.0, &["Cancel"]), (vec![], true));
         assert_eq!(click(new, 372.0, &["Pixel (Pix)", "Invite Friends"]), (vec!["CreateChatGroup { name: None, invitees: [3] }".to_owned()], true));
         // Out of a chat with a friend, who is not in the list but in the group.
-        assert_eq!(click(GroupModal::with_friend(3), 372.0, &["Wren", "Invite Friends"]).0, ["CreateChatGroup { name: None, invitees: [2, 3] }"]);
+        assert_eq!(click(GroupModal::with_friend(3), 372.0, &["Wren", "Create chat"]).0, ["CreateChatGroup { name: None, invitees: [2, 3] }"]);
     }
 
     #[test]

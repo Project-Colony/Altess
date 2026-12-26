@@ -353,7 +353,7 @@ fn add_another(ui: &Ui, messages: Rect) -> bool {
 fn stranger(ui: &mut Ui) -> Option<bool> {
     let all = ui.available_rect_before_wrap();
     let labels = [t!("Block Communications"), t!("Allow Communications")];
-    let wide = labels.map(|l| ui.painter().layout_no_wrap(l.to_owned(), w::font(13.0), TEXT).size().x + 18.0).into_iter().fold(0.0, f32::max).ceil();
+    let wide = labels.map(|l| ui.painter().layout_no_wrap(l.to_owned(), w::font(13.0), TEXT).size().x + 24.0).into_iter().fold(0.0, f32::max).ceil();
     let left = all.left() + 80.0;
     let room = (all.right() - 15.0 - wide - 12.0 - left).max(80.0);
     let words = |text: &str, size: f32, color: u32| {
@@ -1327,6 +1327,7 @@ fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, front: ChatRoomId,
             }
             if hand(resp).clicked() {
                 ui_state.chat_id = Some(room.id);
+                ui.data_mut(|d| d.insert_temp(wants_field(), true));
             }
         }
         if rooms.iter().any(|r| r.voice_allowed) {
@@ -1384,6 +1385,7 @@ fn channel_row(ui: &mut Ui, g: &ChatGroup, front: ChatRoomId, ui_state: &mut Gro
                 let label = if unread > 0 { format!("{name} ({unread})") } else { name.to_owned() };
                 if s::chip(ui, &label, None, room.id == front, None).clicked() {
                     ui_state.chat_id = Some(room.id);
+                    ui.data_mut(|d| d.insert_temp(wants_field(), true));
                 }
             }
         });
