@@ -309,6 +309,8 @@ pub struct SteamApp {
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
     anti_cheat_notices: VecDeque<AntiCheatNotice>,
+    /// Games that wait for Proton, a runtime or redistributables.
+    pub(crate) tools_notices: VecDeque<crate::builtin::tools::Notice>,
     /// Links waiting for sign-in to finish.
     pending_links: Vec<String>,
     /// Main window is hidden in the tray.
@@ -540,6 +542,7 @@ impl SteamApp {
             links: crate::links::listen(cc.egui_ctx.clone()),
             launch_popup: None,
             anti_cheat_notices: VecDeque::new(),
+            tools_notices: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
@@ -708,6 +711,7 @@ impl SteamApp {
                 }
                 Event::LoggedOut { reason } => {
                     self.anti_cheat_notices.clear();
+                    self.tools_notices.clear();
                     if !self.bigpicture.system.is_steam_deck() {
                         self.bigpicture.leave(ctx);
                     }
@@ -752,6 +756,24 @@ impl SteamApp {
                             args: args.clone(),
                             skip_cloud: *skip_cloud,
                         });
+                    }
+                }
+                Event::ToolsMissing { app_id, install_dir, args, skip_cloud, missing } => {
+                    if !self.tools_notices.iter().any(|notice| notice.app_id == *app_id) {
+                        self.tools_notices.push_back(crate::builtin::tools::Notice {
+                            app_id: *app_id,
+                            install_dir: install_dir.clone(),
+                            args: args.clone(),
+                            skip_cloud: *skip_cloud,
+                            missing: missing.clone(),
+                        });
+                    }
+                }
+                Event::ToolRemoved { app_id, result } => {
+                    let name = self.state.app_name(*app_id).unwrap_or_default().to_string();
+                    match result {
+                        Ok(()) => self.toast(now, i18n::t!("{name} is uninstalled", name = name), ""),
+                        Err(e) => self.toast(now, i18n::t!("{name} wasn't uninstalled", name = name), i18n::tr_dyn(e)),
                     }
                 }
                 Event::GameStarted { app_id } => {
@@ -1115,6 +1137,11 @@ impl SteamApp {
         }
         sync_texture(ctx, &mut self.bg_tex, bg_path.as_deref(), bg_wrap, "theme-bg");
         sync_texture(ctx, &mut self.logo_tex, logo_path.as_deref(), egui::TextureWrapMode::ClampToEdge, "theme-logo");
+    }
+
+    /// A game waits for an answer before it starts.
+    fn launch_question(&self) -> bool {
+        !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
     }
 
     fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
@@ -1526,7 +1553,7 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
-        if !self.anti_cheat_notices.is_empty() && (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) {
+        if self.launch_question() && (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) {
             self.show_window(ctx, frame, None);
         }
         self.settle_in_tray(ctx, frame);
@@ -1718,7 +1745,7 @@ impl eframe::App for SteamApp {
         let launch_dialog = signed_in_now && self.registry.with_ext::<crate::builtin::library::Library, _>(
             "library", env, |lib, _| lib.launch_dialog_pending(),
         ).unwrap_or(false);
-        let launch_dialog = launch_dialog || !self.anti_cheat_notices.is_empty();
+        let launch_dialog = launch_dialog || self.launch_question();
         self.bigpicture.launch_dialog = launch_dialog;
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
@@ -1995,6 +2022,7 @@ impl eframe::App for SteamApp {
         if signed_in {
             self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.background_dialogs(ui, cx, big_picture));
             self.anti_cheat_notice(&ctx, &mut actions);
+            crate::builtin::tools::notice(self, &ctx);
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

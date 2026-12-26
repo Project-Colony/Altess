@@ -598,11 +598,12 @@ impl Extension for Library {
                 self.seen_finished.insert(*app_id);
                 match result {
                     Ok(_) => {
-                        ctx.toast(t!("{name} is ready to play", name = ctx.state.app_name(*app_id).unwrap_or_default()));
+                        let name = ctx.state.app_name(*app_id).unwrap_or_default();
+                        ctx.toast(if local::is_tool(*app_id, name) { t!("{name} is installed", name = name) } else { t!("{name} is ready to play", name = name) });
                         ctx.act(extensions::Action::ReloadLocal);
                         self.shortcut_for_finished(ctx, *app_id);
                     }
-                    Err(e) => ctx.toast(t!("Download failed: {error}", error = e)),
+                    Err(e) => ctx.toast(t!("Download failed: {error}", error = i18n::tr_dyn(e))),
                 }
             }
         }
@@ -3388,6 +3389,7 @@ impl Library {
             skip_dlc: s.disabled_dlc.iter().copied().collect(),
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
+            depots: Vec::new(),
         }));
         ctx.toast(t!("Added to downloads"));
     }

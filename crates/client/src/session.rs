@@ -541,6 +541,10 @@ struct Online {
     /// shown at start-up). Installs wait for it: the saved depot info may be
     /// out of date.
     apps_fresh: bool,
+    /// The tools that Steam lists for Linux, once it has told.
+    tools: Vec<crate::tools::Tool>,
+    /// Games that start on what there is, until the next sign-in.
+    without_tools: HashSet<AppId>,
     /// Owned packages and their access tokens, as Steam last sent them.
     licenses: Vec<pics::License>,
     /// The library being asked from Steam (again after a failure), stopped
@@ -693,6 +697,8 @@ async fn online(
         active_req: None,
         downloads_restored: false,
         apps_fresh: false,
+        tools: Vec::new(),
+        without_tools: HashSet::new(),
         licenses: Vec::new(),
         library_load: Default::default(),
         verifying: HashMap::new(),
@@ -732,6 +738,7 @@ async fn online(
     };
     let (dl_tx, mut dl_rx) = mpsc::unbounded_channel::<(AppId, Result<String, String>)>();
     let (apps_tx, mut apps_rx) = mpsc::unbounded_channel::<Vec<OwnedApp>>();
+    let (tools_tx, mut tools_rx) = mpsc::unbounded_channel::<Vec<crate::tools::Tool>>();
     let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<(AppId, Option<std::path::PathBuf>)>();
     // Launches that waited for a Steam Cloud download.
     let (launch_tx, mut launch_rx) = mpsc::unbounded_channel::<(AppId, std::path::PathBuf, crate::LaunchArgs)>();
@@ -797,6 +804,8 @@ async fn online(
                 && app.zip(mode.as_ref()).is_some_and(|(app, mode)| launch::needs_anti_cheat_warning(app, &install_dir, mode))
             {
                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: true });
+            } else if let Some(why) = st.waits_for_tools(app_id, &install_dir, &args, true) {
+                sink(why);
             } else {
             // Steam's download and shader settings as chosen in Aurora,
             // before anything of Steam's starts for this game.
@@ -1043,6 +1052,13 @@ async fn online(
                                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: false });
                                 continue;
                             }
+                            if args.without_tools {
+                                st.without_tools.insert(app_id);
+                            }
+                            if let Some(why) = st.waits_for_tools(app_id, &install_dir, &args, false) {
+                                sink(why);
+                                continue;
+                            }
                             mode.uses_aurora_sync()
                         } else {
                             false
@@ -1116,6 +1132,9 @@ async fn online(
                     });
                 }
                 Some(Command::LaunchWithoutCloud { app_id, install_dir, args }) => {
+                    if args.without_tools {
+                        st.without_tools.insert(app_id);
+                    }
                     if !st.running.contains_key(&app_id) {
                         sink(Event::GameLaunching { app_id });
                     }
@@ -1756,6 +1775,19 @@ async fn online(
                     st.save_downloads();
                     sink(Event::DownloadQueue(st.queue.iter().map(|q| q.app_id).collect()));
                 }
+                Some(Command::RemoveTool { tool }) => {
+                    let app_id = tool.app_id;
+                    let allowed = if st.is_downloading(app_id) {
+                        Err("This tool is being downloaded.".into())
+                    } else {
+                        crate::tools::may_change(&tool.library, app_id, launch::steam_running(), !st.running.is_empty())
+                    };
+                    let sink = sink.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let result = allowed.and_then(|()| local::manage::uninstall(&tool));
+                        sink(Event::ToolRemoved { app_id, result });
+                    });
+                }
                 Some(Command::ReorderDownloads(order)) => {
                     st.queue = reorder(std::mem::take(&mut st.queue), &order);
                     st.save_downloads();
@@ -1889,6 +1921,17 @@ async fn online(
                 }
                 st.cache_dirty = true;
                 st.save_cache();
+                if cfg!(target_os = "linux") {
+                    let (conn, tx) = (st.conn.clone(), tools_tx.clone());
+                    tokio::spawn(async move {
+                        let list = pics::raw_app_info(&conn, crate::tools::MANIFESTS).await.map(|info| crate::tools::parse_list(&info)).unwrap_or_default();
+                        if list.is_empty() {
+                            tracing::warn!("Steam didn't send its list of Proton versions");
+                        } else {
+                            let _ = tx.send(list);
+                        }
+                    });
+                }
                 // Saves changed offline go up once the library has sent its
                 // cloud settings for these games (a moment later).
                 let tx = flush_tx.clone();
@@ -1896,6 +1939,10 @@ async fn online(
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     let _ = tx.send(());
                 });
+            }
+            Some(list) = tools_rx.recv() => {
+                st.tools = list.clone();
+                sink(Event::SteamTools(list));
             }
             Some(()) = flush_rx.recv() => st.flush_cloud(sink),
             Some((app_id, result)) = dl_rx.recv() => {
@@ -2572,9 +2619,20 @@ impl Online {
         let Some(req) = next else { return };
         let app_id = req.app_id;
         let Some(app) = self.apps.get(&app_id).cloned() else {
-            let _ = done.send((app_id, Err("Your library is still loading. Try again in a moment.".into())));
+            // The library is there: this account's licenses don't have it.
+            let tool = app_id == local::REDISTRIBUTABLES || self.tools.iter().any(|t| t.app_id == app_id);
+            let why = if tool { crate::tools::REFUSED } else { "Your library is still loading. Try again in a moment." };
+            let _ = done.send((app_id, Err(why.into())));
             return;
         };
+        let mut req = req;
+        if local::is_tool(app_id, &app.name) {
+            crate::tools::complete(&mut req);
+            if let Err(why) = crate::tools::may_change(&req.library, app_id, launch::steam_running(), !self.running.is_empty()) {
+                let _ = done.send((app_id, Err(why)));
+                return;
+            }
+        }
         self.active_req = Some(req.clone());
         let dest = req.library.join("steamapps").join("common").join(if app.install_dir.is_empty() { &app.name } else { &app.install_dir });
         let progress = std::sync::Arc::new(depot::Progress::default());
@@ -2639,6 +2697,35 @@ impl Online {
             let _ = sink2;
             let _ = done.send((app_id, msg));
         });
+    }
+
+    fn is_downloading(&self, app_id: AppId) -> bool {
+        self.active.as_ref().is_some_and(|a| a.0 == app_id) || self.queue.iter().any(|q| q.app_id == app_id)
+    }
+
+    /// Why a game that starts here has to wait for its Proton, its runtime or
+    /// its redistributables: an event for the player. `None`: it can start.
+    #[cfg(not(windows))]
+    fn waits_for_tools(&self, app_id: AppId, install_dir: &std::path::Path, args: &crate::LaunchArgs, skip_cloud: bool) -> Option<Event> {
+        let app = self.apps.get(&app_id).filter(|_| !self.running.contains_key(&app_id))?;
+        // The official client brings its own.
+        if matches!(self.game_launch_mode(app, install_dir, args.controller), crate::LaunchMode::OfficialSteam { .. }) {
+            return None;
+        }
+        let root = local::find_steam_root()?;
+        let changing = crate::tools::used(app, install_dir, &root).into_iter().any(|id| self.active.as_ref().is_some_and(|a| a.0 == id));
+        // Offline nothing can be installed: start, or say what is missing.
+        let missing = crate::tools::missing(app, install_dir, &root, &self.apps, &self.tools).filter(|_| self.link == Link::Online);
+        if changing || missing.iter().flat_map(|m| &m.items).any(|i| self.is_downloading(i.app_id)) {
+            return Some(Event::StoreError("What this game runs with is being downloaded. You can play when that finishes.".into()));
+        }
+        let missing = missing.filter(|m| !(m.optional && self.without_tools.contains(&app_id)))?;
+        Some(Event::ToolsMissing { app_id, install_dir: install_dir.to_path_buf(), args: args.clone(), skip_cloud, missing })
+    }
+
+    #[cfg(windows)]
+    fn waits_for_tools(&self, _: AppId, _: &std::path::Path, _: &crate::LaunchArgs, _: bool) -> Option<Event> {
+        None
     }
 
     /// Unfinished downloads (running first, then the queue), per account.
@@ -4890,7 +4977,7 @@ mod reorder_tests {
     use super::reorder;
 
     fn q(ids: &[u32]) -> std::collections::VecDeque<crate::download::InstallRequest> {
-        ids.iter().map(|&app_id| crate::download::InstallRequest { app_id, library: Default::default(), steam_root: Default::default(), branch: String::new(), language: String::new(), skip_dlc: Vec::new(), add_dlc: Vec::new(), platform: String::new() }).collect()
+        ids.iter().map(|&app_id| crate::download::InstallRequest { app_id, library: Default::default(), steam_root: Default::default(), branch: String::new(), language: String::new(), skip_dlc: Vec::new(), add_dlc: Vec::new(), platform: String::new(), depots: Vec::new() }).collect()
     }
     fn ids(q: &std::collections::VecDeque<crate::download::InstallRequest>) -> Vec<u32> {
         q.iter().map(|r| r.app_id).collect()
@@ -5023,6 +5110,8 @@ mod reorder_tests {
             active_req: None,
             downloads_restored: false,
             apps_fresh: false,
+            tools: Vec::new(),
+            without_tools: Default::default(),
             verifying: HashMap::new(),
             active: None,
             limit_kbps: 0,

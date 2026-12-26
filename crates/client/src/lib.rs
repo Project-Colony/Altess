@@ -55,6 +55,8 @@ mod private_apps;
 pub mod support;
 mod pics;
 mod session;
+#[cfg_attr(windows, allow(dead_code))]
+pub mod tools;
 pub mod state;
 pub mod store;
 
@@ -346,6 +348,8 @@ pub enum Command {
     PauseDownload { app_id: AppId },
     ResumeDownload { app_id: AppId },
     CancelDownload { app_id: AppId },
+    /// Delete an installed Proton, runtime or the redistributables.
+    RemoveTool { tool: model::InstalledGame },
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
     ReorderDownloads(Vec<AppId>),
@@ -552,6 +556,7 @@ impl std::fmt::Debug for Command {
             Command::PauseDownload { app_id } => f.debug_struct("PauseDownload").field("app_id", app_id).finish(),
             Command::ResumeDownload { app_id } => f.debug_struct("ResumeDownload").field("app_id", app_id).finish(),
             Command::CancelDownload { app_id } => f.debug_struct("CancelDownload").field("app_id", app_id).finish(),
+            Command::RemoveTool { tool } => f.debug_struct("RemoveTool").field("app_id", &tool.app_id).finish(),
             Command::ReorderDownloads(ids) => f.debug_tuple("ReorderDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
@@ -632,6 +637,13 @@ pub enum Event {
     GameOverlay { app_id: AppId, dialog: String, target: String },
     /// Launch paused before a detected anti-cheat game uses the headless host.
     AntiCheatWarning { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool },
+    /// Launch paused because the game's Proton, its runtime or its
+    /// redistributables aren't installed. Send the launch again with
+    /// [`LaunchArgs::without_tools`] to start on what there is.
+    ToolsMissing { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool, missing: tools::Missing },
+    /// The tools that Steam lists for Linux.
+    SteamTools(Vec<tools::Tool>),
+    ToolRemoved { app_id: AppId, result: Result<(), String> },
     /// How a game is being started.
     LaunchMode { app_id: AppId, mode: LaunchMode },
     /// A game's shaders are compiling before it starts (`done` of `total`
