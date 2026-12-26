@@ -405,17 +405,19 @@ impl Store {
 
     /// The results at the left and the filters at the right.
     fn columns(&mut self, ui: &mut Ui, main: impl FnOnce(&mut Self, &mut Ui), side: impl FnOnce(&mut Self, &mut Ui)) {
-        w::centered(ui, WIDE, 26.0, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let all = ui.available_rect_before_wrap();
-            let build = |rect: Rect| egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
-            let mut right = ui.new_child(build(all.with_min_x(all.right() - SIDE)));
-            side(self, &mut right);
-            let mut left = ui.new_child(build(all.with_max_x(all.right() - SIDE - GAP)));
-            main(self, &mut left);
-            let bottom = right.min_rect().bottom().max(left.min_rect().bottom());
-            ui.allocate_rect(all.with_max_y(bottom), Sense::hover());
-        });
+        w::centered(ui, WIDE, 26.0, |ui| self.split(ui, main, side));
+    }
+
+    fn split(&mut self, ui: &mut Ui, main: impl FnOnce(&mut Self, &mut Ui), side: impl FnOnce(&mut Self, &mut Ui)) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let all = ui.available_rect_before_wrap();
+        let build = |rect: Rect| egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
+        let mut right = ui.new_child(build(all.with_min_x(all.right() - SIDE)));
+        side(self, &mut right);
+        let mut left = ui.new_child(build(all.with_max_x(all.right() - SIDE - GAP)));
+        main(self, &mut left);
+        let bottom = right.min_rect().bottom().max(left.min_rect().bottom());
+        ui.allocate_rect(all.with_max_y(bottom), Sense::hover());
     }
 
     /// The field and the order over the results. Returns another order.
@@ -524,9 +526,8 @@ impl Store {
     /// The bar and the rows of the wishlist, once `wishlist_page` has its games. `order`: Steam's ranks.
     pub(in super::super) fn steam_wishes(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, items: &[QueryItem], order: &[AppId]) {
         let rank: HashMap<AppId, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-        self.wish_bar(ui, items.len());
-        let query = self.wish.query.trim().to_lowercase();
-        let mut shown: Vec<&QueryItem> = items.iter().filter(|i| model::contains_ignore_case(&i.name, &query) && !(self.wish.on_sale && i.price.discount == 0)).collect();
+        self.wish_bar(ui, items.len(), items.iter().filter(|i| i.price.discount > 0).count());
+        let mut shown: Vec<&QueryItem> = items.iter().filter(|i| self.wish.keeps(i)).collect();
         shown.sort_by_key(|i| rank.get(&i.app_id).copied().unwrap_or(usize::MAX));
         match self.wish.sort {
             WishSort::Rank => {}
@@ -537,27 +538,70 @@ impl Store {
             WishSort::Released => shown.sort_by_key(|i| Reverse(i.released)),
             WishSort::Reviews => shown.sort_by_key(|i| Reverse((i.review_percent, i.review_count))),
         }
-        if shown.is_empty() {
-            return note(ui, t!("No results"), t!("Try changing or clearing your filters."));
-        }
-        let movable = self.wish.sort == WishSort::Rank && query.is_empty() && !self.wish.on_sale;
+        let movable = self.wish.sort == WishSort::Rank && !self.wish.grid && more::wishlist_filter_count(&self.wish) == 0;
         self.wish.start_rows(movable);
-        for item in &shown {
-            let place = if movable { rank.get(&item.app_id).map(|at| (*at, order.len())) } else { None };
-            self.wish_row(ui, t, ctx, item, place);
-            ui.add_space(8.0);
-        }
-        self.wish_drag(ui, t, ctx, order, &shown);
+        self.split(
+            ui,
+            |store, ui| {
+                if shown.is_empty() {
+                    return note(ui, t!("No results"), t!("Try changing or clearing your filters."));
+                }
+                if store.wish.grid {
+                    return store.wish_grid(ui, &shown);
+                }
+                for item in &shown {
+                    let place = if movable { rank.get(&item.app_id).map(|at| (*at, order.len())) } else { None };
+                    store.wish_row(ui, t, ctx, item, place);
+                    ui.add_space(8.0);
+                }
+                store.wish_drag(ui, t, ctx, order, &shown);
+            },
+            |store, ui| store.wish_blocks(ui),
+        );
     }
 
-    fn wish_bar(&mut self, ui: &mut Ui, count: usize) {
+    fn wish_grid(&mut self, ui: &mut Ui, shown: &[&QueryItem]) {
+        let size = card_size(ui.available_width(), 3);
+        for row in shown.chunks(3) {
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y + 12.0), Sense::hover());
+            if !ui.is_rect_visible(line) {
+                continue;
+            }
+            for (i, item) in row.iter().enumerate() {
+                let rect = Rect::from_min_size(line.min + vec2(i as f32 * (size.x + 12.0), 0.0), size);
+                self.steam_card(ui, ("wish", item.app_id), rect, &query_card((*item).clone()));
+            }
+        }
+    }
+
+    /// The filters over the wishlist, in the form of those over a search.
+    fn wish_blocks(&mut self, ui: &mut Ui) {
+        let currency = self.currency();
+        let v = &mut self.wish;
+        web::filter_block(ui, t!("Narrow by price"), true, |ui| {
+            let mut max = v.max_price.and_then(|max| max.try_into().ok());
+            price_slider(ui, &mut max, &currency);
+            v.max_price = max.map(u64::from);
+            flip(ui, t!("Special offers"), None, &mut v.on_sale);
+        });
+        web::filter_block(ui, t!("Narrow by OS"), true, |ui| {
+            for (i, name) in (1..).zip(SYSTEMS) {
+                let mut on = v.platform == i;
+                if flip(ui, name, None, &mut on) {
+                    v.platform = if on { i } else { 0 };
+                }
+            }
+        });
+    }
+
+    fn wish_bar(&mut self, ui: &mut Ui, count: usize, on_sale: usize) {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
         let bar = bar.with_max_y(bar.bottom() - 12.0);
         ui.painter().rect_filled(bar, CornerRadius::same(2), hex(0x101822));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(bar.min + vec2(10.0, 9.0), vec2(300.0, 30.0))));
         web::field(&mut child, Id::unique("steam-wishlist-search"), &mut self.wish.query, t!("Search by name"), vec2(300.0, 30.0));
         let y = bar.center().y;
-        s::line(ui.painter(), pos2(bar.left() + 326.0, y), Align::Min, &t!("{n} games", n = count), w::font(12.0), web::GREY);
+        s::line(ui.painter(), pos2(bar.left() + 326.0, y), Align::Min, &t!("{n} games · {sale} on sale now", n = web::count(count as u64), sale = web::count(on_sale as u64)), w::font(12.0), web::GREY);
 
         let shown = i18n::tr_dyn(self.wish.sort.label());
         let text = web::cut(ui.painter(), &shown, w::font(12.0), web::LINK, 200.0);
@@ -576,11 +620,15 @@ impl Store {
                 }
             }
         });
-        let label = t!("Special offers");
-        let wide = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), web::LABEL).size().x + 96.0;
-        let place = Rect::from_min_size(pos2(by.left() - 16.0 - wide, y - 15.0), vec2(wide, 30.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
-        flip(&mut child, label, None, &mut self.wish.on_sale);
+        for (i, (grid, glyph, name)) in [(false, glyphs::LINES, t!("List")), (true, glyphs::TILES, t!("Grid"))].into_iter().enumerate() {
+            let place = Rect::from_center_size(pos2(by.left() - 32.0 - 30.0 * i as f32, y), Vec2::splat(24.0));
+            let resp = web::spot(ui, ("wish-view", grid), place, name).on_hover_text(name);
+            let rest = if self.wish.grid == grid { web::LINK } else { web::GREY };
+            glyphs::paint(ui, place.shrink(5.0), glyph, w::mix(rest, Color32::WHITE, web::over(ui, &resp)));
+            if resp.clicked() {
+                self.wish.grid = grid;
+            }
+        }
     }
 
     /// A game of the wishlist: its place, the picture, what is known of it and the price.
@@ -601,7 +649,9 @@ impl Store {
             self.rank_column(ui, t, ctx, item.app_id, at, total, column);
             x = column.right();
         }
-        let picture = Rect::from_min_size(pos2(x, row.top() + 8.0), vec2(292.0, 136.0));
+        // Smaller in a narrow window, so that the price and its button fit beside it.
+        let wide = (row.width() * 0.34).min(292.0).round();
+        let picture = Rect::from_min_size(pos2(x, row.top() + 8.0), vec2(wide, (wide * 136.0 / 292.0).round()));
         if !w::paint_cover(ui, picture, &item.header, web::SQUARE) {
             ui.painter().rect_filled(picture, web::SQUARE, hex(0x0f1a26));
         }
@@ -611,7 +661,7 @@ impl Store {
         s::galley(&p, pos2(left, row.top() + 24.0), Align::Min, web::cut(&p, &item.name, w::font(18.0), Color32::WHITE, right - left - 40.0), Color32::WHITE);
         let fact = |y: f32, label: &str, value: &str, color: Color32| {
             let end = s::line(&p, pos2(left, row.top() + y), Align::Min, &format!("{} ", label.to_uppercase()), w::font(11.0), hex(0x56707f)).right();
-            s::line(&p, pos2(end + 4.0, row.top() + y), Align::Min, value, w::font(12.0), color);
+            s::galley(&p, pos2(end + 4.0, row.top() + y), Align::Min, web::cut(&p, value, w::font(12.0), color, right - end - 4.0), color);
         };
         if item.review_count > 0 {
             let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_else(|| format!("{} %", item.review_percent));
@@ -621,9 +671,12 @@ impl Store {
         if !date.is_empty() {
             fact(72.0, t!("Release date:"), &date, web::GREY);
         }
-        web::platforms(ui, pos2(left, row.top() + 94.0), item.platforms, 14.0, hex(0x5c636c));
+        let end = web::platforms(ui, pos2(left, row.top() + 94.0), item.platforms, 14.0, hex(0x5c636c));
+        if item.demo.is_some() {
+            s::line(&p, pos2(end + 6.0, row.top() + 94.0), Align::Min, t!("Demo available"), w::font(12.0), web::LINK);
+        }
         let names: Vec<(u32, String)> = item.tags.iter().take(6).filter_map(|tag| Some((*tag, self.tag_name(*tag)?))).collect();
-        let area = Rect::from_min_max(pos2(left, row.bottom() - 32.0), pos2(right - 330.0, row.bottom() - 10.0));
+        let area = Rect::from_min_max(pos2(left, row.bottom() - 32.0), pos2(right - 300.0, row.bottom() - 10.0));
         let mut tags = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Min)));
         tags.spacing_mut().item_spacing.x = 3.0;
         let mut picked = None;
@@ -834,5 +887,24 @@ mod tests {
         assert_eq!(price_steps("JPY")[1..3], [50_000, 100_000]);
         assert_eq!((price_steps("GBP")[1], price_steps("GBP").last()), (400, Some(&4000)));
         assert_eq!(price_steps("VND").last(), Some(&120_000_000));
+    }
+
+    #[test]
+    fn the_wishlist_is_narrowed_by_price_system_and_offer() {
+        let game = |id, cents, discount, linux| {
+            let price = store::Price { final_: Some(cents), discount, ..Default::default() };
+            QueryItem { app_id: id, name: format!("Game {id}"), price, platforms: (true, false, linux), ..Default::default() }
+        };
+        let items = [game(1, 0, 0, false), game(2, 900, 50, true), game(3, 2500, 0, true)];
+        let kept = |set: fn(&mut more::WishView)| {
+            let mut view = more::WishView::default();
+            set(&mut view);
+            items.iter().filter(|i| view.keeps(i)).map(|i| i.app_id).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(|_| {}), [1, 2, 3]);
+        assert_eq!(kept(|v| v.max_price = Some(1000)), [1, 2]);
+        assert_eq!(kept(|v| v.max_price = Some(0)), [1]);
+        assert_eq!(kept(|v| v.on_sale = true), [2]);
+        assert_eq!(kept(|v| (v.platform, v.query) = (3, "GAME 3 ".into())), [3]);
     }
 }

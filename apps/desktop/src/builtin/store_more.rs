@@ -74,6 +74,20 @@ pub struct WishView {
 }
 
 impl WishView {
+    /// Whether the filters let `item` through.
+    pub(super) fn keeps(&self, item: &QueryItem) -> bool {
+        let (windows, mac, linux) = item.platforms;
+        model::contains_ignore_case(&item.name, &self.query.trim().to_lowercase())
+            && match self.platform {
+                1 => windows,
+                2 => mac,
+                3 => linux,
+                _ => true,
+            }
+            && !(self.on_sale && item.price.discount == 0)
+            && self.max_price.is_none_or(|max| item.is_free || item.price.final_.is_some_and(|p| p <= max))
+    }
+
     /// Forget last frame's rows. `movable`: they can be dragged to another place.
     pub(super) fn start_rows(&mut self, movable: bool) {
         self.rows.clear();
@@ -673,23 +687,7 @@ impl Store {
         });
         ui.add_space(10.0);
 
-        let q = self.wish.query.trim().to_lowercase();
-        let mut shown: Vec<_> = items
-            .iter()
-            .filter(|i| model::contains_ignore_case(&i.name, &q))
-            .filter(|i| match self.wish.platform {
-                1 => i.platforms.0,
-                2 => i.platforms.1,
-                3 => i.platforms.2,
-                _ => true,
-            })
-            .filter(|i| !self.wish.on_sale || i.price.discount > 0)
-            .filter(|i| match self.wish.max_price {
-                Some(0) => i.is_free || i.price.final_ == Some(0),
-                Some(max) => i.is_free || i.price.final_.is_some_and(|p| p <= max),
-                None => true,
-            })
-            .collect();
+        let mut shown: Vec<_> = items.iter().filter(|i| self.wish.keeps(i)).collect();
         match self.wish.sort {
             WishSort::Rank => shown.sort_by_key(|i| rank_of.get(&i.app_id).copied().unwrap_or(usize::MAX)),
             WishSort::Discount => shown.sort_by(|a, b| (std::cmp::Reverse(a.price.discount)).cmp(&(std::cmp::Reverse(b.price.discount))).then_with(|| model::cmp_ignore_case(&a.name, &b.name))),
@@ -1354,7 +1352,7 @@ fn browse_filter_count(f: &store::query::Filters, hide_owned: bool) -> usize {
         + usize::from(hide_owned)
 }
 
-fn wishlist_filter_count(v: &WishView) -> usize {
+pub(super) fn wishlist_filter_count(v: &WishView) -> usize {
     usize::from(v.platform != 0) + usize::from(v.max_price.is_some()) + usize::from(v.on_sale) + usize::from(!v.query.trim().is_empty())
 }
 
