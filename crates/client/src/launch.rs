@@ -1488,8 +1488,8 @@ fn headless_host_available() -> bool {
 /// whether it knows that build.
 static ENGINE_CHECK: Mutex<Option<((PathBuf, u64, Option<std::time::SystemTime>), bool)>> = Mutex::new(None);
 
-/// Ask `steamhost`, which has the list, about the engine file. Reading the
-/// file takes a moment, so it is asked again only once Steam replaced it.
+/// Ask `steamhost` whether it can use the engine file. Reading the file takes
+/// a moment, so it is asked again only once Steam replaced it.
 fn host_knows_engine(bin: &Path, engine: PathBuf) -> bool {
     let Some(meta) = std::fs::metadata(&engine).ok().filter(|m| m.is_file()) else { return false };
     let file = (engine, meta.len(), meta.modified().ok());

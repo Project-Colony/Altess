@@ -18,11 +18,14 @@ game.
 | Plain start for compatible games | None |
 
 The host calls Valve's engine by method number, and those numbers change
-between builds. It compares the SHA-256 of the installed engine with the builds
-listed in `crates/steamhost/src/sys/mod.rs` before loading it. With any other
-build the host stays off: Aurora asks it with `steamhost check` before it picks a
-route, and games start the way they do without a host. The game page says so
-under **Steam features**.
+between builds. It therefore looks at the installed engine before loading it. On
+Linux it reads from the file which method each number stands for: the methods
+carry their names in the code (`crates/steamhost/src/sys/slots.rs`). A Steam
+update that keeps the numbers is accepted without a new Aurora. Builds whose
+SHA-256 is listed in `crates/steamhost/src/sys/mod.rs` skip this, and on Windows
+only those are accepted. With any other build the host stays off: Aurora asks it
+with `steamhost check` before it picks a route, and games start the way they do
+without a host. The game page says so under **Steam features**.
 
 **Manage › Launch route** picks the host or the official client for one game.
 Aurora asks for confirmation the first time it starts a detected anti-cheat
