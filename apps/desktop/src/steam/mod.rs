@@ -44,6 +44,16 @@ pub struct State {
     pub small_mode: small_mode::State,
 }
 
+/// A time of the day in seconds: "2:44", in English "2:44 AM".
+pub fn clock(time: u64) -> String {
+    let (h, m) = (time / 3600 % 24, time / 60 % 60);
+    if i18n::language() == i18n::Lang::English {
+        format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+    } else {
+        format!("{h}:{m:02}")
+    }
+}
+
 /// The views that have a window of their own, and the questions that can come
 /// up over every page. Called on every frame, also while the main window is
 /// hidden in the tray.

@@ -86,9 +86,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         return;
     }
     let title = t!("Aurora Settings");
-    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), title) {
-        // A new window opens in front: this one is closed for the length of a frame.
-        reopen(ctx, window_id());
+    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && raise(ctx, app.tray.wayland(), window_id(), title) {
         return;
     }
     let mut asked = Vec::new();
@@ -156,6 +154,17 @@ fn place_id(id: ViewportId) -> egui::Id {
     egui::Id::unique(("steam-window", id))
 }
 
+/// Brings an open window to the front. Where the desktop does not let a program
+/// do that, the window has to close for the length of a frame, because a new one
+/// opens in front: then this is true, and it is not to be drawn now.
+pub fn raise(ctx: &Context, wayland: bool, id: ViewportId, title: &str) -> bool {
+    let close = !crate::chrome::to_front(ctx, wayland, id, title);
+    if close {
+        reopen(ctx, id);
+    }
+    close
+}
+
 /// Lets a window that is not drawn in this frame open again with the size it has.
 fn reopen(ctx: &Context, id: ViewportId) {
     ctx.data_mut(|d| {
@@ -203,10 +212,15 @@ pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut ad
         crate::chrome::resize_edges(ui);
     });
     if !open {
-        ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
-        ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
+        closed(ctx, id);
     }
     open
+}
+
+/// Forgets a window that is not drawn any more. The next one opens anew.
+pub fn closed(ctx: &Context, id: ViewportId) {
+    ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
+    ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
 }
 
 /// With another scale of the interface a window keeps its pixels, so the pages
@@ -309,16 +323,33 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
 /// With `back` there is an arrow before the title, named by it; true when it
 /// was clicked.
 pub fn page(ui: &mut Ui, title: &str, back: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
-    page_with(ui, title, back, true, add)
+    page_with(ui, title, back, Body::Faded, add)
+}
+
+/// The page of a game's properties. It begins 2 points higher than one of the
+/// settings, and what scrolls away is cut off there.
+pub fn plain_page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    page_with(ui, title, None, Body::Plain, add);
 }
 
 /// A page that does not scroll as a whole: `add` gets the space from under the
 /// title to the edge of the window and scrolls a part of it.
 pub fn fixed_page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    page_with(ui, title, None, false, add);
+    page_with(ui, title, None, Body::Fixed, add);
 }
 
-fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: impl FnOnce(&mut Ui)) -> bool {
+/// What is under the title of a page.
+#[derive(PartialEq)]
+enum Body {
+    /// It scrolls, and fades out under the title.
+    Faded,
+    /// It scrolls.
+    Plain,
+    /// It scrolls a part of itself.
+    Fixed,
+}
+
+fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, kind: Body, add: impl FnOnce(&mut Ui)) -> bool {
     let (_, all) = split(ui.max_rect());
     ui.painter().rect_filled(all, SQUARE, PAGE);
     let key = egui::Id::unique(title);
@@ -339,7 +370,8 @@ fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: i
     ui.set_opacity(k);
     let from = ui.data(|d| d.get_temp::<f32>(way())).unwrap_or(1.0);
     let shift = vec2(0.0, (from * 0.12 * all.height() * (1.0 - k)).round());
-    let body = all.with_min_y(all.top() + SCROLL_TOP).translate(shift);
+    let scrolls = kind != Body::Fixed;
+    let body = all.with_min_y(all.top() + if kind == Body::Plain { SCROLL_TOP + 10.0 } else { SCROLL_TOP }).translate(shift);
     // The cards keep the place of the scroll bar free, also without one.
     let sides = (all.left() + 24.0)..=(all.right() - 26.0);
     let inside = body.with_min_y(body.top() + if scrolls { 0.0 } else { 10.0 });
@@ -354,7 +386,9 @@ fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: i
             area = area.vertical_scroll_offset(0.0);
         }
         w::page_scroll(&inner, area).show(&mut inner, |ui| {
-            ui.add_space(12.0);
+            if kind == Body::Faded {
+                ui.add_space(12.0);
+            }
             let content = Rect::from_x_y_ranges(sides, ui.cursor().top()..=f32::INFINITY);
             let cards = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
                 add(ui);
@@ -362,9 +396,10 @@ fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: i
             ui.advance_cursor_after_rect(cards.response.rect);
             ui.add_space(24.0);
         });
-        // What scrolls away fades out under the title.
-        let fade = Rect::from_min_max(body.min, pos2(all.right() - 14.0, body.top() + 24.0));
-        w::gradient(ui.painter(), fade, PAGE, Color32::TRANSPARENT, false);
+        if kind == Body::Faded {
+            let fade = Rect::from_min_max(body.min, pos2(all.right() - 14.0, body.top() + 24.0));
+            w::gradient(ui.painter(), fade, PAGE, Color32::TRANSPARENT, false);
+        }
     }
 
     let mut at = pos2(all.left() + 24.0, all.top() + 46.0) + shift;

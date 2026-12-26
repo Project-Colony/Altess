@@ -26,6 +26,7 @@ mod settings;
 mod small_mode;
 
 pub(crate) use downloads::WaitingUpdate;
+pub(super) use filter::languages;
 pub(super) use game_menu::custom_menu;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
@@ -45,6 +46,10 @@ pub(super) struct State {
     game_menu: game_menu::State,
     dialogs: dialogs::State,
     small_mode: small_mode::State,
+    /// The game whose properties are on screen.
+    pub(super) properties: Option<AppId>,
+    /// A window of its own opened something in the main window, which has to come to the front.
+    pub(super) to_main: bool,
 }
 
 impl State {

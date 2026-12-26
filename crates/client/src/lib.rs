@@ -320,6 +320,8 @@ pub enum Command {
     ResendFamilyInvite { family_id: u64, steam_id: SteamId },
     /// Accept a pending invitation and join a Steam Family.
     JoinFamily { family_id: u64, language: String },
+    /// Finish joining with the code that Steam has sent by email.
+    ConfirmJoinFamily { family_id: u64, invite_id: u64, code: u64, language: String },
     /// Remove a member from the family, or leave the family (`steam_id == me`).
     RemoveFromFamily { family_id: u64, steam_id: SteamId, language: String },
     /// Delete a Steam Family (adult role required).
@@ -552,6 +554,7 @@ impl std::fmt::Debug for Command {
             }
             Command::ResendFamilyInvite { family_id, steam_id } => f.debug_struct("ResendFamilyInvite").field("family_id", family_id).field("steam_id", steam_id).finish(),
             Command::JoinFamily { family_id, language } => f.debug_struct("JoinFamily").field("family_id", family_id).field("language", language).finish(),
+            Command::ConfirmJoinFamily { family_id, invite_id, .. } => f.debug_struct("ConfirmJoinFamily").field("family_id", family_id).field("invite_id", invite_id).finish_non_exhaustive(),
             Command::RemoveFromFamily { family_id, steam_id, language } => {
                 f.debug_struct("RemoveFromFamily").field("family_id", family_id).field("steam_id", steam_id).field("language", language).finish()
             }

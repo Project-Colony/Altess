@@ -597,6 +597,7 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
+    inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
     /// Each running game's token on that pipe.
@@ -756,6 +757,7 @@ async fn online(
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
+        inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
         launch_layouts: HashMap::new(),
@@ -1590,15 +1592,15 @@ async fn online(
                     });
                 }
                 Some(Command::PostComment { steam_id, text }) => st.with_web(sink, move |web, sink| async move {
-                    let result = match web {
-                        Ok(w) => crate::social::post_comment(&w, steam_id, &text).await,
-                        Err(e) => Err(e),
+                    let result = match &web {
+                        Ok(w) => crate::social::post_comment(w, steam_id, &text).await,
+                        Err(e) => Err(e.clone()),
                     };
                     let ok = result.is_ok();
                     sink(Event::CommentPosted { steam_id, result: result.map(|_| ()) });
                     if ok {
-                        let w = crate::market::Web::anonymous();
-                        sink(Event::Comments { steam_id, result: crate::social::comments(Some(&w), steam_id, 0).await });
+                        // Signed in: a profile for friends only shows nobody else its comments.
+                        sink(Event::Comments { steam_id, result: crate::social::comments(web.as_deref().ok(), steam_id, 0).await });
                     }
                 }),
                 Some(Command::DeleteComment { steam_id, comment_id }) => {
@@ -1607,24 +1609,18 @@ async fn online(
                     // Steam's comment service first (what its web pages use
                     // now), the old form endpoint if that fails.
                     let result = match crate::social::delete_comment_service(&conn, steam_id, comment_id).await {
-                        Ok(()) => {
-                            let anon = crate::market::Web::anonymous();
-                            let w: &crate::market::Web = match &web {
-                                Ok(w) => w,
-                                Err(_) => &anon,
-                            };
-                            crate::social::comments(Some(w), steam_id, 0).await
-                        }
+                        // It is gone, even if the others can't be read again.
+                        Ok(()) => Ok(crate::social::comments(web.as_deref().ok(), steam_id, 0).await),
                         Err(service) => {
                             tracing::warn!("Community.DeleteCommentFromThread: {service}");
                             match web {
-                                Ok(w) => crate::social::delete_comment(&w, steam_id, comment_id).await,
+                                Ok(w) => crate::social::delete_comment(&w, steam_id, comment_id).await.map(Ok),
                                 Err(e) => Err(e),
                             }
                         }
                     };
                     match result {
-                        Ok(page) => sink(Event::Comments { steam_id, result: Ok(page) }),
+                        Ok(result) => sink(Event::Comments { steam_id, result }),
                         Err(e) => sink(Event::Error(format!("Couldn't delete the comment: {e}"))),
                     }
                     });
@@ -1768,8 +1764,20 @@ async fn online(
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move {
                         match crate::account::join_family(&conn, family_id).await {
-                            Ok(needs_2fa) => {
-                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined { needs_2fa })));
+                            Ok(outcome) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(outcome))));
+                                reload_family(&family_gate, &conn, &sink, me, &language).await;
+                            }
+                            Err(e) => sink(Event::FamilyAction(Err(e))),
+                        }
+                    });
+                }
+                Some(Command::ConfirmJoinFamily { family_id, invite_id, code, language }) => {
+                    let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
+                    tokio::spawn(async move {
+                        match crate::account::confirm_join_family(&conn, family_id, invite_id, code).await {
+                            Ok(()) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::Done))));
                                 reload_family(&family_gate, &conn, &sink, me, &language).await;
                             }
                             Err(e) => sink(Event::FamilyAction(Err(e))),
@@ -1854,11 +1862,7 @@ async fn online(
                     if storage_busy(storage, req.app_id) || crate::tools::changing(req.app_id) == Some(crate::tools::UNINSTALLING) {
                         sink(Event::DownloadFinished { app_id: req.app_id, result: Err("Wait for the file operation to finish before updating this game.".into()) });
                     } else {
-                        // A download being cancelled doesn't count: "Apply now" restarts it.
-                        let running = st.active.as_ref().is_some_and(|(a, p)| *a == req.app_id && !p.cancel.load(std::sync::atomic::Ordering::Relaxed));
-                        if !running && !st.queue.iter().any(|q| q.app_id == req.app_id) {
-                            st.queue.push_back(req);
-                        }
+                        st.add_download(req);
                         st.pump(sink, &dl_tx);
                         st.save_downloads();
                     }
@@ -2729,6 +2733,42 @@ impl Online {
         sink(Event::DownloadQueue(self.queue.iter().cloned().collect()));
     }
 
+    /// Put a game into the queue. If it waits there or downloads already,
+    /// another version, language or DLC that was chosen since counts from now
+    /// on, and what is fetched already stays.
+    fn add_download(&mut self, mut req: crate::download::InstallRequest) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let app_id = req.app_id;
+        let waits = self.queue.iter().position(|q| q.app_id == app_id);
+        let Some(before) = waits.map(|i| &self.queue[i]).or(self.active_req.as_ref().filter(|r| r.app_id == app_id)) else {
+            self.queue.push_back(req);
+            return;
+        };
+        if req.platform.is_empty() {
+            req.platform = before.platform.clone();
+        }
+        // There is nothing to choose for a tool.
+        let app = self.apps.get(&app_id).filter(|a| !crate::tools::is_tool(a) && !(req.covers(before) && before.covers(&req)));
+        let Some(app) = app else { return };
+        req.recheck = before.recheck || !req.covers(before);
+        // It goes on where it began.
+        (req.library, req.steam_root) = (before.library.clone(), before.steam_root.clone());
+        (req.fresh, req.fetched) = (before.fresh, before.fetched);
+        if let Some((_, p)) = self.active.as_ref().filter(|(id, p)| *id == app_id && (!p.cancel.load(Relaxed) || p.set_aside.load(Relaxed))) {
+            let owned = self.apps.keys().copied().collect();
+            *p.next.lock().unwrap() = Some(crate::download::depots_of(app, &owned, &req));
+            p.set_aside.store(true, Relaxed);
+            p.cancel.store(true, Relaxed);
+        }
+        match waits {
+            Some(i) => self.queue[i] = req,
+            None => {
+                self.active_req = None;
+                self.queue.push_front(req);
+            }
+        }
+    }
+
     /// Stop a download, or take it out of the queue with what it has fetched.
     fn cancel_download(&mut self, app_id: AppId, sink: &Sink) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -2793,7 +2833,8 @@ impl Online {
 
     /// The running download has stopped: what that means for the player.
     fn download_ended(&mut self, app_id: AppId, result: Result<String, String>) -> Event {
-        let made_room = self.active.take().is_some_and(|(_, p)| p.set_aside.load(std::sync::atomic::Ordering::Relaxed));
+        // With another choice for the same game it has to run once more.
+        let made_room = self.active.take().is_some_and(|(_, p)| p.set_aside.load(std::sync::atomic::Ordering::Relaxed) && p.next.lock().unwrap().is_none());
         self.active_req = None;
         self.auto_paused = false;
         if result.as_ref().is_err_and(|e| e == crate::download::SET_ASIDE) {
@@ -3416,13 +3457,21 @@ impl Online {
         });
     }
 
+    /// Your own inventory comes over the connection, everybody else's from Steam's website.
     fn load_inventory(&self, steam_id: SteamId, app_id: AppId, context_id: u64, language: String, sink: &Sink) {
+        let reads = self.inventory_reads.clone();
+        let Some((inv, start)) = reads.begin((steam_id, app_id, context_id)) else { return };
+        if steam_id != self.me {
+            return self.with_web(sink, move |web, sink| async move {
+                let web = web.ok();
+                let (inv, rest) = read_inventory(inv, start, |start| crate::market::others_inventory(web.as_deref(), steam_id, app_id, context_id, &language, start)).await;
+                reads.end(&inv, rest);
+                sink(Event::Inventory(inv));
+            });
+        }
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let mut inv = model::Inventory { steam_id, app_id, context_id, ..Default::default() };
-            let mut start = None;
-            // Steam caps a page at 2000 items; stop at a sane total.
-            while inv.items.len() < 20_000 {
+            let (inv, _) = read_inventory(inv, start, |start| {
                 let req = CEconGetInventoryItemsWithDescriptionsRequest {
                     steamid: Some(steam_id),
                     appid: Some(app_id),
@@ -3433,33 +3482,17 @@ impl Online {
                     count: Some(2000),
                     ..Default::default()
                 };
-                match conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await {
-                    Ok(r) => {
-                        inv.total = r.total_inventory_count();
-                        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
-                        for a in &r.assets {
-                            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
-                            inv.items.push(econ_item(steam_id, a, d));
-                        }
-                        if r.more_items() && r.last_assetid() != 0 {
-                            start = Some(r.last_assetid());
-                        } else {
-                            break;
-                        }
-                    }
-                    Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => {
-                        inv.error = Some("private".into());
-                        break;
-                    }
-                    Err(e) => {
-                        inv.error = Some(e.to_string());
-                        break;
-                    }
+                let conn = conn.clone();
+                async move {
+                    conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await.map_err(|e| match e {
+                        net::Error::EResult(code, _) if code == eresult::ACCESS_DENIED => "private".into(),
+                        e => e.to_string(),
+                    })
                 }
-            }
-            if inv.total == 0 {
-                inv.total = inv.items.len() as u32;
-            }
+            })
+            .await;
+            // It starts again at the first page: an item may have been sold since.
+            reads.end(&inv, None);
             sink(Event::Inventory(inv));
         });
     }
@@ -5134,6 +5167,62 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
     .unwrap_or_default()
 }
 
+/// The inventories that are being read (`None`), and those that broke off
+/// after some pages: what there is, and the asset after which it goes on.
+/// Steam's website soon refuses an account that asks for much, so two pages of
+/// Aurora share one answer, and another try does not start from the beginning.
+#[derive(Clone, Default)]
+struct InventoryReads(std::sync::Arc<std::sync::Mutex<HashMap<(SteamId, AppId, u64), Option<(model::Inventory, u64)>>>>);
+
+impl InventoryReads {
+    /// What to start with, or `None` while this inventory is being read.
+    fn begin(&self, key: (SteamId, AppId, u64)) -> Option<(model::Inventory, Option<u64>)> {
+        match self.0.lock().unwrap().insert(key, None) {
+            Some(None) => None,
+            Some(Some((inv, after))) => Some((model::Inventory { error: None, ..inv }, Some(after))),
+            None => Some((model::Inventory { steam_id: key.0, app_id: key.1, context_id: key.2, ..Default::default() }, None)),
+        }
+    }
+
+    fn end(&self, inv: &model::Inventory, rest: Option<u64>) {
+        let (key, mut reads) = ((inv.steam_id, inv.app_id, inv.context_id), self.0.lock().unwrap());
+        match rest {
+            Some(after) => reads.insert(key, Some((inv.clone(), after))),
+            None => reads.remove(&key),
+        };
+    }
+}
+
+/// Fill an inventory page by page. `page` answers with the items after an
+/// asset. If that fails after the first page, the asset to go on from comes back.
+async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDescriptionsResponse, String>>>(mut inv: model::Inventory, mut start: Option<u64>, page: impl Fn(Option<u64>) -> F) -> (model::Inventory, Option<u64>) {
+    // Steam caps a page at 2000 items; stop at a sane total.
+    while inv.items.len() < 20_000 {
+        let r = match page(start).await {
+            Ok(r) => r,
+            Err(e) => {
+                inv.error = Some(e);
+                return (inv, start);
+            }
+        };
+        inv.total = r.total_inventory_count();
+        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
+        for a in &r.assets {
+            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
+            inv.items.push(econ_item(inv.steam_id, a, d));
+        }
+        // The same last item again would ask for the same page for ever.
+        if !r.more_items() || r.last_assetid() == 0 || start == Some(r.last_assetid()) {
+            break;
+        }
+        start = Some(r.last_assetid());
+    }
+    if inv.total == 0 {
+        inv.total = inv.items.len() as u32;
+    }
+    (inv, None)
+}
+
 fn econ_item(owner: SteamId, a: &CEconAsset, d: &CEconItemDescription) -> model::InventoryItem {
     let color = |c: &str| Some(c.trim_start_matches('#').to_string()).filter(|c| !c.is_empty());
     model::InventoryItem {
@@ -5293,6 +5382,44 @@ mod tests {
         assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_inventory_is_read_to_its_last_page() {
+        use proto::{CEconAsset, CEconGetInventoryItemsWithDescriptionsResponse as Page, CEconItemAction, CEconItemDescription};
+        let page = |asset: u64, more: bool| Page {
+            assets: vec![CEconAsset { assetid: Some(asset), classid: Some(9), ..Default::default() }],
+            descriptions: vec![CEconItemDescription {
+                classid: Some(9),
+                name: Some("Blue pen".into()),
+                actions: vec![CEconItemAction { link: Some("steam://S%owner_steamid%A%assetid%".into()), name: Some("Look at it".into()) }],
+                ..Default::default()
+            }],
+            more_items: Some(more),
+            last_assetid: Some(asset),
+            total_inventory_count: Some(2),
+            ..Default::default()
+        };
+        let theirs = || model::Inventory { steam_id: 5, ..Default::default() };
+        let ids = |inv: &model::Inventory| inv.items.iter().map(|i| i.asset_id).collect::<Vec<_>>();
+        let (whole, rest) = super::read_inventory(theirs(), None, |start| std::future::ready(Ok(if start.is_none() { page(11, true) } else { page(12, false) }))).await;
+        assert_eq!((ids(&whole), whole.total, whole.error, rest), (vec![11, 12], 2, None, None));
+        assert_eq!(whole.items[1].actions[0].1, "steam://S5A12");
+        // Steam that keeps sending the same page is asked twice, not for ever.
+        assert_eq!(super::read_inventory(theirs(), None, |_| std::future::ready(Ok(page(11, true)))).await.0.items.len(), 2);
+
+        // The second page fails: the first one is kept, and the next try goes on after it.
+        let (reads, key) = (super::InventoryReads::default(), (5, 0, 0));
+        let (inv, start) = reads.begin(key).unwrap();
+        assert!(start.is_none() && reads.begin(key).is_none(), "it is being read");
+        let (broken, rest) = super::read_inventory(inv, start, |start| std::future::ready(if start.is_none() { Ok(page(11, true)) } else { Err("busy".into()) })).await;
+        assert_eq!((ids(&broken), broken.error.as_deref(), rest), (vec![11], Some("busy"), Some(11)));
+        reads.end(&broken, rest);
+        let (inv, start) = reads.begin(key).unwrap();
+        let (whole, rest) = super::read_inventory(inv, start, |start| std::future::ready(Ok(page(start.unwrap() + 1, false)))).await;
+        assert_eq!((ids(&whole), whole.error.as_deref(), rest), (vec![11, 12], None, None));
+        reads.end(&whole, rest);
+        assert_eq!(reads.begin(key).map(|(inv, start)| (inv.items.len(), start)), Some((0, None)), "a finished one is read anew");
     }
 
     #[test]
@@ -5513,6 +5640,7 @@ mod reorder_tests {
             concurrency: 16,
             refresh_token: String::new(),
             web: Default::default(),
+            inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
             launch_layouts: HashMap::new(),
@@ -5605,6 +5733,62 @@ mod reorder_tests {
         assert!(st.held, "one that isn't there ends no pause");
         assert!(st.start_download(5, &sink), "nothing is in its way");
         assert!(!st.held);
+    }
+
+    /// The player chooses another version, or one more DLC, while the game
+    /// waits in the queue or downloads.
+    #[tokio::test]
+    async fn a_new_choice_takes_the_place_of_the_old_one() {
+        use crate::download::{InstallRequest, SET_ASIDE};
+        use std::sync::atomic::Ordering::Relaxed;
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let depot = |id, dlc_app| model::DepotInfo { id, dlc_app, manifests: vec![("public".into(), 1, 1)], ..Default::default() };
+        let ask = |branch: &str, add: &[u32], skip: &[u32]| InstallRequest { app_id: 9, library: "/no/such".into(), branch: branch.into(), add_dlc: add.into(), skip_dlc: skip.into(), ..Default::default() };
+        let mut st = session(&net::Connection::loopback().0, 76561198000000126, 76561198000000999);
+        st.apps.insert(9, model::OwnedApp { depots: vec![depot(10, None), depot(71, Some(71)), depot(72, Some(72))], ..app(9, "Nine") });
+        st.apps.extend([71, 72].map(|id| (id, app(id, "Pack"))));
+
+        // It waits behind another game, after it had begun.
+        st.add_download(InstallRequest { fetched: (6, 10), fresh: true, ..ask("beta", &[71], &[]) });
+        st.queue.push_front(InstallRequest { app_id: 5, ..Default::default() });
+        st.add_download(InstallRequest { library: "/elsewhere".into(), ..ask("beta", &[71, 72], &[]) });
+        let now = &st.queue[1];
+        assert_eq!((ids(&st.queue), &now.add_dlc[..]), (vec![5, 9], &[71, 72][..]));
+        assert_eq!((now.fetched, now.fresh, now.library.to_str(), now.recheck), ((6, 10), true, Some("/no/such"), false));
+        st.add_download(ask("public", &[71, 72], &[]));
+        assert_eq!((st.queue.len(), st.queue[1].branch.as_str(), st.queue[1].recheck), (2, "public", true), "files of the beta may be there");
+
+        // It downloads: the same again is nothing new.
+        let run = |st: &mut super::Online, req: InstallRequest| {
+            let progress = std::sync::Arc::new(depot::Progress::default());
+            (st.active, st.active_req, st.queue) = (Some((9, progress.clone())), Some(req), q(&[5]));
+            progress
+        };
+        let p = run(&mut st, ask("public", &[71], &[]));
+        st.add_download(ask("public", &[71], &[]));
+        assert!(!p.cancel.load(Relaxed) && ids(&st.queue) == [5]);
+        // One more DLC: it stops, keeps its files and goes on first.
+        st.add_download(ask("public", &[71, 72], &[]));
+        assert!(p.cancel.load(Relaxed) && p.set_aside.load(Relaxed) && st.active_req.is_none());
+        assert_eq!((ids(&st.queue), st.queue[0].recheck), (vec![9, 5], false));
+        assert_eq!(p.next.lock().unwrap().clone(), Some([10, 71, 72].into()));
+        // The first one is turned off before that has stopped.
+        st.add_download(ask("public", &[72], &[71]));
+        assert_eq!((ids(&st.queue), st.queue[0].recheck), (vec![9, 5], true));
+        assert_eq!(p.next.lock().unwrap().clone(), Some([10, 72].into()));
+        st.download_ended(9, Err(SET_ASIDE.into()));
+        assert_eq!(ids(&st.queue), [9, 5]);
+        // Also when the old choice got to its end before it could stop.
+        run(&mut st, ask("beta", &[], &[]));
+        st.add_download(ask("public", &[], &[]));
+        st.download_ended(9, Ok(String::new()));
+        assert_eq!(ids(&st.queue), [9, 5]);
+        // One that the player has cancelled is cleaned up, not kept.
+        let p = run(&mut st, ask("beta", &[], &[]));
+        st.cancel_download(9, &sink);
+        st.add_download(ask("beta", &[], &[]));
+        st.add_download(ask("public", &[], &[]));
+        assert!(!p.set_aside.load(Relaxed) && ids(&st.queue) == [5, 9]);
     }
 
     /// A library folder with the unfinished files of game 9.

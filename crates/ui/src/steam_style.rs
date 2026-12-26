@@ -119,6 +119,19 @@ pub fn capitals(p: &Painter, text: &str, font: FontId, spacing: f32, color: Colo
     p.layout_job(egui::text::LayoutJob::single_section(text.to_uppercase(), format))
 }
 
+/// `text` as [`text`] lays it out in this ui, to know its height before it is painted.
+pub fn lines(ui: &Ui, text: &str, size: f32, height: f32, color: Color32) -> Arc<Galley> {
+    paragraph(ui, text, font(size), height, color, ui.available_width())
+}
+
+/// Text of a page that wraps, with lines `height` apart, placed like [`line`].
+pub fn text(ui: &mut Ui, text: &str, size: f32, height: f32, color: Color32) -> Rect {
+    let text = lines(ui, text, size, height, color);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+    ui.painter().galley(pos2(rect.left(), rect.top() + top_of(&text, height / 2.0)), text, color);
+    rect
+}
+
 /// Text that wraps at `width`, with lines `height` apart.
 fn paragraph(ui: &Ui, text: &str, font: FontId, height: f32, color: Color32, width: f32) -> Arc<Galley> {
     let format = egui::TextFormat { line_height: Some(height), ..egui::TextFormat::simple(font, color) };
@@ -146,10 +159,8 @@ pub fn group_title(ui: &mut Ui, title: &str) {
 }
 
 /// A text about a whole group, under its [`group_title`] and without a card.
-pub fn note(ui: &mut Ui, text: &str) {
-    let text = paragraph(ui, text, font(13.0), 18.0, TEXT_DIM, ui.available_width());
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
-    ui.painter().galley(pos2(rect.left(), rect.top() + top_of(&text, 9.0)), text, TEXT_DIM);
+pub fn note(ui: &mut Ui, note: &str) {
+    text(ui, note, 13.0, 18.0, TEXT_DIM);
     gap(ui, 12.0);
 }
 

@@ -37,6 +37,12 @@ the in-game overlay responsive on Wayland.
   pass (`aurora --tray`) is neither painted nor shown. Upstream reveals the
   window after the first frame whatever the app asked for.
 
+- `native/glow_integration.rs` `run_viewport`: when egui threw a pass away and
+  another window was painted in the next one, the whole font atlas goes up
+  again. Upstream applies the glyphs of the discarded pass last, over newer
+  ones that the other window has uploaded: a window that opened together with
+  the main one (`--arg=props:620`) lost most of its letters.
+
 ## epaint
 
 - `FontData::lcd` (+ `FontData::lcd(bool)` builder): rasterize this font per

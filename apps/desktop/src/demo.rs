@@ -56,6 +56,18 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         let depot = |id, os: &str, size| model::DepotInfo { id, os: os.into(), manifests: vec![("public".into(), 1, size)], ..Default::default() };
         a.depots = vec![depot(413151, "windows", 640_000_000), depot(413153, "linux", 655_000_000)];
     }
+    // Versions and content of its own for DLC, for the Properties (`--page=library --arg=props:620`).
+    if let Some(a) = apps.iter_mut().find(|a| a.app_id == 620) {
+        let version = |name: &str, description: &str, days_ago: u64| model::Branch { name: name.into(), description: description.into(), build_id: 1, updated: now - days_ago * 86_400, password: false };
+        a.branches = vec![
+            version("public", "", 51),
+            version("beta", "What comes next, with the newest changes. Saves made with it may not load in the public version.", 3),
+            version("legacy", "Before the rework of the menus", 720),
+            model::Branch { password: true, ..version("internal", "Testers only", 1) },
+        ];
+        let depot = |id, language: &str, dlc_app, size| model::DepotInfo { id, language: language.into(), dlc_app, manifests: vec![("public".into(), 1, size)], ..Default::default() };
+        a.depots = vec![depot(621, "", None, 11 << 30), depot(622, "french", None, 640 << 20), depot(623, "german", None, 655 << 20), depot(624, "", Some(6202), 267_900_000)];
+    }
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
     apps.extend(tools::apps());
@@ -729,6 +741,13 @@ fn demo_family(me: model::SteamId) -> model::FamilyStatus {
     model::FamilyStatus { family: Some(family), role: Adult, ..Default::default() }
 }
 
+/// After leaving that family: an invitation as an adult and one as a child.
+fn demo_family_invites(me: model::SteamId) -> model::FamilyStatus {
+    let invite = |inviter, role| model::FamilyInvite { family_id: 1, inviter, role, invite_id: 1, awaiting_2fa: false };
+    let invites = vec![invite(me + 99, model::FamilyRole::Adult), invite(me + 100, model::FamilyRole::Child)];
+    model::FamilyStatus { invites, ..Default::default() }
+}
+
 fn demo_purchases() -> model::PurchasePage {
     let row = |date: &str, item: &str, kind: &str, total: &str| model::Purchase {
         date: date.into(),
@@ -847,6 +866,15 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadFriendApps { steam_id } => sink(Event::FriendApps { steam_id, result: Ok(vec![440, 570, 620, 730, 1145360]) }),
                 Command::LoadFamily { .. } => sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) }),
+                Command::RemoveFromFamily { steam_id, .. } if steam_id == me => {
+                    sink(Event::FamilyAction(Ok(model::FamilyActionDone::Left)));
+                    sink(Event::Family { steam_id: me, result: Ok(demo_family_invites(me)) });
+                }
+                Command::JoinFamily { .. } => sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::ConfirmByEmail)))),
+                Command::ConfirmJoinFamily { .. } => {
+                    sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::Done))));
+                    sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) });
+                }
                 Command::LoadAccountSecurity => sink(Event::AccountSecurity(Ok(model::AccountSecurity {
                     steam_guard: true,
                     authenticator: true,
@@ -854,6 +882,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     password_changed: Some(1_720_000_000),
                     ..Default::default()
                 }))),
+                Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {
                     let license = |date: &str, name: &str, method: &str| model::License { date: date.into(), name: name.into(), method: method.into(), package_id: None };

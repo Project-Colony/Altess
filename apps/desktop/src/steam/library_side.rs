@@ -749,7 +749,8 @@ impl Library {
         let mut order = self.steam.side.order.borrow_mut();
         let place: HashMap<AppId, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         rows.sort_by_cached_key(|r| place.get(&r.id).copied().unwrap_or(usize::MAX));
-        rows.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        let names = self.sort_names();
+        rows.sort_by(|a, b| model::cmp_ignore_case(sort_name(&names, a.id, &a.name), sort_name(&names, b.id, &b.name)));
         *order = rows.iter().map(|r| r.id).collect();
         rows
     }
@@ -1603,7 +1604,10 @@ impl Library {
 
         let icon = Rect::from_min_size(rect.min + vec2(25.0, 2.0), Vec2::splat(20.0));
         let round = CornerRadius::same(if standing.ring.is_some() { 10 } else { 2 });
-        let url = row.owned.and_then(|o| o.icon.as_deref()).map(|h| art::icon(row.id, h));
+        let url = match row.custom {
+            Some(_) => props::custom_art(row.id, "icon"),
+            None => row.owned.and_then(|o| o.icon.as_deref()).map(|h| art::icon(row.id, h)),
+        };
         // The big header only when the game has no icon at all.
         let header = row.custom.is_none().then(|| art::header(row.id));
         let urls: Vec<&str> = url.as_deref().into_iter().chain(header.as_deref()).collect();
