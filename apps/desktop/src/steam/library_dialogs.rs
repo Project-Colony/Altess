@@ -325,13 +325,18 @@ impl Library {
     pub(crate) fn steam_install_dialog(&mut self, ui: &mut Ui, _t: &Theme, ctx: &mut Ctx) -> bool {
         let Some(dlg) = &mut self.install_dialog else { return true };
         let id = dlg.app;
-        let name = ctx.state.app_name(id).unwrap_or_default().to_string();
+        // Several games go through one dialog, as in Steam.
+        let all: Vec<AppId> = std::iter::once(id).chain(dlg.also.iter().copied()).collect();
+        let names: Vec<&str> = all.iter().map(|id| ctx.state.app_name(*id).unwrap_or_default()).collect();
+        let name = side::listing(&names);
+        let platforms: Vec<(String, bool)> = all.iter().map(|id| InstallDialog::new(*id, ctx)).map(|d| (d.platform, d.choose_platform)).collect();
+        dlg.choose_platform = platforms.iter().any(|p| p.1);
         // Folders that were added while this is open show up too.
         let mut folders = self.steam.dialogs.folders.get(ctx).to_vec();
         for path in dlg.libraries.iter().filter(|p| !ctx.local.libraries.contains(p)) {
             folders.push(Folder { path: path.clone(), name: path.display().to_string(), free: fs4_free(path).unwrap_or(0), total: 0, usual: false });
         }
-        let size = dlg.size(ctx);
+        let size = dlg.size(ctx) + dlg.also.iter().map(|id| InstallDialog { platform: dlg.platform.clone(), ..InstallDialog::new(*id, ctx) }.size(ctx)).sum::<u64>();
         let fits = |folder: &Folder| size < folder.free;
         let room = folders.iter().find(|f| f.path == dlg.library).is_some_and(fits);
         let (mut manage, mut go, mut close) = (false, false, false);
@@ -393,10 +398,12 @@ impl Library {
         }
         if go {
             let d = self.install_dialog.take().expect("open");
-            if d.desktop {
-                self.shortcut_after_install.insert(id, d.library.clone());
+            for (id, (usual, choice)) in all.into_iter().zip(platforms) {
+                if d.desktop {
+                    self.shortcut_after_install.insert(id, d.library.clone());
+                }
+                self.queue_install_as(ctx, id, Some(d.library.clone()), if choice { d.platform.clone() } else { usual });
             }
-            self.queue_install_as(ctx, id, Some(d.library), d.platform);
             if d.now {
                 ctx.send(Command::StartDownload { app_id: id });
             }
@@ -445,6 +452,47 @@ impl Library {
             self.dialog = None;
         }
         true
+    }
+
+    /// "Uninstall" for the games that were picked in the column.
+    pub(super) fn steam_uninstall_several(&mut self, ui: &Ui, ctx: &mut Ctx) {
+        let asked = &self.steam.side.uninstalling;
+        let games: Vec<InstalledGame> = ctx.local.games.iter().filter(|g| asked.contains(&g.app_id) && !self.uninstalling.contains_key(&g.app_id)).cloned().collect();
+        if games.is_empty() {
+            return self.steam.side.uninstalling.clear();
+        }
+        let wait = games.iter().find_map(|g| match g.app_id {
+            id if ctx.state.playing == Some(id) => Some(t!("Close the game first.")),
+            id => self.is_app_busy(ctx, id).then_some(t!("Wait for the file operation to finish first.")),
+        });
+        let names: Vec<String> = games.iter().map(|g| ctx.state.app_name(g.app_id).unwrap_or(&g.name).to_owned()).collect();
+        let modal = w::modal(ui.ctx(), egui::Id::unique("steam-uninstall-several")).show(ui.ctx(), |ui| {
+            ui.set_width(600.0f32.min(ui.ctx().content_rect().width() - 80.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            s::dialog_title(ui, t!("Uninstall|steam"), false);
+            s::dialog_text(ui, t!("Would you like to uninstall these selected titles from your device? These titles will remain in your Games Library, but to play them in the future, you will need to first redownload their content."));
+            ui.add_space(16.0);
+            // Steam does not name them.
+            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| s::dialog_text(ui, &names.join("\n")));
+            ui.add_space(16.0);
+            s::dialog_text(ui, t!("Saves kept inside the game folder are deleted too. Steam Cloud saves aren't affected."));
+            if let Some(wait) = wait {
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new(wait).font(w::font(14.0)).color(YELLOW));
+            }
+            ui.add_space(16.0);
+            let button = s::dialog_buttons(ui, &[(t!("Uninstall|steam"), Look::Blue, wait.is_none()), (t!("Cancel"), Look::Grey, true)]);
+            let button = button.or((wait.is_none() && enter(ui)).then_some(0));
+            if cross(ui) { Some(1) } else { button }
+        });
+        if modal.inner == Some(0) {
+            for (game, name) in games.into_iter().zip(names) {
+                self.start_uninstall_bg(ctx, ui.ctx().clone(), game, name);
+            }
+        }
+        if modal.inner.is_some() || modal.should_close() {
+            self.steam.side.uninstalling.clear();
+        }
     }
 
     /// A link asks for a check of a game's files.
@@ -822,7 +870,7 @@ mod tests {
         bench.local.libraries = folders.to_vec();
         let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
         let open = |bench: &mut Bench| bench.library.install_dialog = Some(InstallDialog {
-            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false, now: true,
+            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false, now: true, also: Vec::new(),
         });
         open(&mut bench);
         let painted = draw(&mut bench, vec![], install);
@@ -838,6 +886,36 @@ mod tests {
         assert!(bench.library.install_dialog.is_none());
         // Only now that it is in the queue can it go before the others.
         assert!(matches!(&bench.sent[..], [Command::Install(r), Command::StartDownload { app_id: 1 }] if r.app_id == 1 && r.library == folders[1]));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn several_games_go_through_one_dialog() {
+        let mut bench = Bench::new(&[(1, 0, 0), (2, 0, 0), (3, 0, 0)], 2);
+        let top = std::env::temp_dir().join(format!("sir-installs-{}", std::process::id()));
+        std::fs::create_dir_all(&top).unwrap();
+        bench.local.libraries = vec![top.clone()];
+        let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
+        let dialog = bench.with(|_, ctx| InstallDialog { also: vec![2, 3], desktop: false, ..InstallDialog::new(1, ctx) });
+        bench.library.install_dialog = Some(dialog);
+        let painted = draw(&mut bench, vec![], install);
+        assert!(painted.has("Game 1, Game 2, and Game 3"));
+        let button = painted.texts.iter().filter(|t| t.1 == "Install").map(|t| t.0.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        click(&mut bench, button, install);
+        let asked: Vec<AppId> = bench.sent.iter().filter_map(|c| if let Command::Install(r) = c { Some(r.app_id) } else { None }).collect();
+        assert_eq!(asked, [1, 2, 3]);
+
+        // Uninstalling names them all and waits for the answer.
+        let uninstall: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, _, cx| {
+            l.steam_uninstall_several(ui, cx);
+            true
+        };
+        bench.library.steam.side.uninstalling = vec![1, 2, 3];
+        let painted = draw(&mut bench, vec![], uninstall);
+        assert!(painted.has("Game 1\nGame 2"), "game 3 is not installed");
+        assert!(bench.library.uninstalling.is_empty());
+        click(&mut bench, painted.text("Cancel").center(), uninstall);
+        assert!(bench.library.uninstalling.is_empty() && bench.library.steam.side.uninstalling.is_empty());
         let _ = std::fs::remove_dir_all(&top);
     }
 

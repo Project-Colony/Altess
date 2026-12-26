@@ -4511,6 +4511,8 @@ pub(crate) struct InstallDialog {
     choose_platform: bool,
     /// It goes before the other downloads.
     now: bool,
+    /// More games that are installed in the same way.
+    also: Vec<AppId>,
 }
 
 impl InstallDialog {
@@ -4524,7 +4526,7 @@ impl InstallDialog {
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
         let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
-        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false }
+        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
     }
 
     /// Download size of the chosen build (base game, no DLC).

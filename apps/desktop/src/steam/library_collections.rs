@@ -141,7 +141,7 @@ impl Library {
             self.naming = Some(Naming::default());
         }
         if let Some(game) = dropped {
-            self.naming = Some(Naming { games: [game].into(), ..Default::default() });
+            self.naming = Some(Naming { games: self.dropped(game).into_iter().collect(), ..Default::default() });
         }
     }
 
@@ -159,7 +159,7 @@ impl Library {
         let count = if listed == games.len() { format!("( {listed} )") } else { format!("( {listed}/{} )", games.len()) };
         let resp = ui.interact(rect, ui.scope_id().with(("steam-collection", index)), Sense::click());
         resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &name));
-        let held = self.dragging_game.as_ref().is_some_and(|(id, _)| !self.collections[index].games.contains(id));
+        let held = self.takes_dragged(Some(index));
         let (over, dropped) = if held { self.check_drop_on_rect(ui, rect) } else { (false, None) };
 
         let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), 0.2);
@@ -206,7 +206,7 @@ impl Library {
             }
         });
         if let Some(game) = dropped {
-            self.add_game_to_collection(index, game, ctx);
+            self.drop_into(Some(index), game, ctx);
         }
         if edit {
             self.steam.collections.editing = true;
@@ -257,7 +257,7 @@ impl Library {
         let page = ui.max_rect();
         let size = Size::of(page.size());
         backdrop(ui, page);
-        let held = index.is_some_and(|i| self.dragging_game.as_ref().is_some_and(|(id, _)| !self.collections[i].games.contains(id)));
+        let held = index.is_some_and(|i| self.takes_dragged(Some(i)));
         let (over, dropped) = if held { self.check_drop_on_rect(ui, page) } else { (false, None) };
         if held {
             ui.painter().add(cover::drop_frame(page.with_max_x(page.right() - 12.0), over, 10.0));
@@ -318,7 +318,7 @@ impl Library {
             }
         });
         if let (Some(i), Some(game)) = (index, dropped) {
-            self.add_game_to_collection(i, game, ctx);
+            self.drop_into(Some(i), game, ctx);
         }
     }
 

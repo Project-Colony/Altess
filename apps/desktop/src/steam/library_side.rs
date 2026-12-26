@@ -141,6 +141,19 @@ pub(super) struct State {
     held: Option<f64>,
     /// It holds one over a group that takes it.
     on_target: bool,
+    /// The games that were picked with Ctrl or Shift, by their lines.
+    several: Vec<Spot>,
+    /// The line that was picked last: a range begins there.
+    anchor: Option<Spot>,
+    /// The end of a range that is to be picked, and that of the last one.
+    range: Option<Spot>,
+    range_end: Option<Spot>,
+    /// The games that are dragged together. Empty: only the one under the pointer.
+    dragged: Vec<AppId>,
+    /// The picked games that are about to be uninstalled, and those added by
+    /// hand that are about to leave the library.
+    pub(super) uninstalling: Vec<AppId>,
+    pub(super) leaving: Vec<AppId>,
 }
 
 /// A line of the list: the key of its group, and the game if it is one.
@@ -407,6 +420,14 @@ impl Library {
         }
         self.list(ui, t, ctx, column.with_min_y(y));
         self.remove_collection_dialog(ui, t);
+        self.steam_uninstall_several(ui, ctx);
+        // One after the other: a game with pictures or a Proton of its own is asked about.
+        if self.dialog.is_none()
+            && let Some(id) = self.steam.side.leaving.pop()
+            && let Some(i) = self.custom_index(id)
+        {
+            self.steam_remove_custom(i);
+        }
         self.tools_dialog(ui);
         true
     }
@@ -856,6 +877,7 @@ impl Library {
     }
 
     fn open_row(&mut self, key: &str, row: &Row) {
+        self.pick_none();
         self.steam.side.from = Some((key.to_owned(), Some(row.id)));
         self.steam.side.cursor = None;
         self.custom_selected = row.custom;
@@ -880,6 +902,111 @@ impl Library {
             MainAction::Install => self.menu_request = Some((row.id, MenuAct::Install)),
             MainAction::Play | MainAction::Update | MainAction::Busy { paused: true, .. } => self.run_main_action(ctx, row.id),
             _ => {}
+        }
+    }
+
+    // ---------- several games ----------
+
+    /// The games that were picked, each once.
+    pub(super) fn picked(&self) -> Vec<AppId> {
+        let mut seen = HashSet::new();
+        self.steam.side.several.iter().filter_map(|s| s.1).filter(|id| seen.insert(*id)).collect()
+    }
+
+    fn pick_none(&mut self) {
+        let side = &mut self.steam.side;
+        side.several.clear();
+        (side.anchor, side.range, side.range_end) = (None, None, None);
+    }
+
+    /// The line of the game whose page is open: the first one that is picked goes with it.
+    fn open_spot(&self) -> Option<Spot> {
+        let open = self.open_game()?;
+        self.steam.side.from.clone().filter(|f| f.1 == Some(open))
+    }
+
+    /// Ctrl and a click: one more game, or one less.
+    fn pick_one(&mut self, spot: Spot) {
+        let open = self.open_spot();
+        let side = &mut self.steam.side;
+        if let Some(i) = side.several.iter().position(|s| *s == spot) {
+            side.several.remove(i);
+        } else {
+            if side.several.is_empty() && side.anchor.is_none() {
+                side.several.extend(open.filter(|o| *o != spot));
+            }
+            side.several.push(spot.clone());
+        }
+        (side.anchor, side.range_end) = (Some(spot.clone()), Some(spot));
+        self.leave_page_of_one();
+    }
+
+    /// Shift and a click: every game from the last one that was picked to `end`.
+    /// `lines`: those that the list shows.
+    fn pick_range(&mut self, end: Spot, lines: &[Spot]) {
+        let from = self.steam.side.anchor.clone().or_else(|| self.open_spot());
+        let at = |spot: &Spot| lines.iter().position(|l| l == spot);
+        let ends = from.as_ref().and_then(at).zip(at(&end));
+        let side = &mut self.steam.side;
+        match ends {
+            Some((a, b)) => {
+                side.several = lines[a.min(b)..=a.max(b)].iter().filter(|l| l.1.is_some()).cloned().collect();
+                side.anchor = from;
+            }
+            None => (side.several, side.anchor) = (vec![end.clone()], Some(end.clone())),
+        }
+        side.range_end = Some(end);
+        self.leave_page_of_one();
+    }
+
+    /// Steam leaves the page of a game when another one is picked too, for the
+    /// page of the collections: the games can be dragged there.
+    fn leave_page_of_one(&mut self) {
+        let Some(open) = self.open_game() else { return };
+        if self.steam.side.several.iter().any(|s| s.1 != Some(open)) {
+            (self.selected, self.custom_selected) = (None, None);
+            self.collections_view = (!self.hide_collections).then_some(CollectionsView::Overview);
+        }
+    }
+
+    /// The game that is dragged now goes without those that were picked.
+    pub(super) fn drag_alone(&mut self) {
+        self.steam.side.dragged.clear();
+    }
+
+    /// The games that are being dragged.
+    pub(super) fn dragged(&self) -> Vec<AppId> {
+        let Some((id, _)) = &self.dragging_game else { return Vec::new() };
+        self.dropped(*id)
+    }
+
+    /// The games that were dropped with `id`.
+    pub(super) fn dropped(&self, id: AppId) -> Vec<AppId> {
+        let all = &self.steam.side.dragged;
+        if all.contains(&id) { all.clone() } else { vec![id] }
+    }
+
+    /// Whether one of the games that are being dragged is not yet in the
+    /// collection at `index`, or in the favorites.
+    pub(super) fn takes_dragged(&self, index: Option<usize>) -> bool {
+        let there = index.map_or(&self.favorites, |i| &self.collections[i].games);
+        self.dragged().iter().any(|id| !there.contains(id))
+    }
+
+    /// Puts the games that were dropped with `id` into a collection, or into the favorites.
+    pub(super) fn drop_into(&mut self, index: Option<usize>, id: AppId, ctx: &mut Ctx) {
+        self.put_into(index, &self.dropped(id), ctx);
+    }
+
+    pub(super) fn put_into(&mut self, index: Option<usize>, games: &[AppId], ctx: &mut Ctx) {
+        // Not those added by hand: collections go to Steam, which does not know their numbers.
+        let games = games.iter().copied().filter(|id| self.custom_index(*id).is_none()).collect::<Vec<_>>();
+        let Some(i) = index else { return self.favorites.extend(games) };
+        let Some(c) = self.collections.get_mut(i) else { return };
+        let new: Vec<AppId> = games.into_iter().filter(|id| !c.games.contains(id)).collect();
+        new.iter().for_each(|id| c.put(*id));
+        if !new.is_empty() {
+            ctx.toast(t!("Added to {name}", name = c.name));
         }
     }
 
@@ -912,6 +1039,9 @@ impl Library {
         let (open, place) = (self.open_game(), self.place());
         let arrived = self.steam.side.followed != place;
         self.steam.side.followed = place;
+        if moved || arrived && open.is_some() {
+            self.pick_none();
+        }
         if (arrived || moved) && !top && open.is_some() {
             // The group it was picked in, or the first one that has it.
             let from = self.steam.side.from.as_ref().filter(|f| f.1 == open).map(|f| f.0.clone());
@@ -994,10 +1124,17 @@ impl Library {
             for i in first..last {
                 match lines[i] {
                     Line::Title(g) => self.title_line(ui, ctx, &groups, g, place(i, LINE), lit == Some(i)),
-                    Line::Game(g, r) => self.game_line(ui, t, ctx, &groups[g], groups[g].rows[r], place(i, LINE - 2.0), lit == Some(i), &friends),
+                    Line::Game(g, r) => {
+                        let picked = self.steam.side.several.iter().any(|s| s.1 == Some(groups[g].rows[r].id) && s.0 == groups[g].key);
+                        self.game_line(ui, t, ctx, &groups[g], groups[g].rows[r], place(i, LINE - 2.0), lit == Some(i) || picked, &friends)
+                    }
                 }
             }
         });
+        if let Some(end) = self.steam.side.range.take() {
+            self.pick_range(end, &lines.iter().map(|l| spot(*l)).collect::<Vec<_>>());
+            ui.ctx().request_repaint();
+        }
         self.steam.side.offset = out.state.clamped_offset().y;
         if list.has_focus() && self.steam.side.tabbed {
             ui.painter().rect_stroke(room.shrink(1.0), 0, Stroke::new(2.0, Color32::from_white_alpha(200)), egui::StrokeKind::Inside);
@@ -1052,6 +1189,23 @@ impl Library {
         let end = lines.len() as isize - 1;
         let now = lit.map_or(-1, |i| i as isize);
         for event in ui.input(|i| i.events.clone()) {
+            // With Shift the arrows pick a range. Titles are passed over.
+            if let egui::Event::Key { key: key @ (Key::ArrowUp | Key::ArrowDown), pressed: true, modifiers, .. } = event
+                && modifiers.shift_only()
+            {
+                let side = &self.steam.side;
+                let last = side.range_end.clone().or_else(|| side.anchor.clone()).or_else(|| self.open_spot());
+                let last = last.and_then(|spot| line(&spot));
+                let game = |i: &usize| matches!(lines[*i], Line::Game(..));
+                let next = if key == Key::ArrowUp { (0..last.unwrap_or(lines.len())).rev().find(game) } else { (last.map_or(0, |i| i + 1)..lines.len()).find(game) };
+                if let Some(i) = next
+                    && let Line::Game(g, r) = lines[i]
+                {
+                    self.steam.side.range = Some((groups[g].key.clone(), Some(groups[g].rows[r].id)));
+                    self.reveal(i, height);
+                }
+                continue;
+            }
             let goal = match event {
                 egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => match key {
                     Key::ArrowUp => now - 1,
@@ -1203,6 +1357,9 @@ impl Library {
         if resp.clicked() {
             ui.memory_mut(|m| m.request_focus(Id::unique("steam-library-list")));
             self.steam.side.cursor = None;
+            if !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                self.pick_none();
+            }
             // Without a page to open, the whole title folds the group.
             if at || !paged {
                 // The second click of a double click would undo the first.
@@ -1320,7 +1477,7 @@ impl Library {
             (_, _, true) => LIT,
             _ => Color32::TRANSPARENT,
         };
-        let dragged = self.dragging_game.as_ref().is_some_and(|d| d.0 == row.id);
+        let dragged = self.dragged().contains(&row.id);
         let opacity = ui.opacity();
         ui.set_opacity(if dragged { 0.5 * opacity } else { opacity });
         let needs = self.paint_row(ui, row, rect, fill, open, hover, &standing, playing.is_some());
@@ -1352,7 +1509,11 @@ impl Library {
             ui.interact(mark, id.with("mark"), Sense::hover()).on_hover_text(t!("This is a Tool, a free application associated with another game on Steam. You are seeing it in your games list because you have selected Tools in the dropdown above."));
         }
 
+        let spot = (group.key.clone(), Some(row.id));
+        let picked = self.picked();
+        let several = picked.len() > 1 && self.steam.side.several.contains(&spot);
         match row.custom {
+            _ if several => self.steam_several_menu(ctx, &resp, &picked),
             Some(i) => {
                 if let Some(act) = super::super::custom_menu(t, ctx, &resp, &self.custom[i]) {
                     self.menu_request = Some((row.id, act));
@@ -1363,13 +1524,21 @@ impl Library {
         // Not a non-Steam game: collections go to Steam, which does not know its number.
         if row.custom.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
             self.dragging_game = Some((row.id, row.name.to_string()));
+            self.steam.side.dragged = if several { picked } else { Vec::new() };
         }
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {
             ui.memory_mut(|m| m.request_focus(Id::unique("steam-library-list")));
-            self.open_row(&group.key, row);
-            if resp.double_clicked() {
-                self.start_row(ctx, row);
+            let keys = ui.input(|i| i.modifiers);
+            if keys.shift {
+                self.steam.side.range = Some(spot);
+            } else if keys.command {
+                self.pick_one(spot);
+            } else {
+                self.open_row(&group.key, row);
+                if resp.double_clicked() {
+                    self.start_row(ctx, row);
+                }
             }
         }
     }
@@ -1494,10 +1663,9 @@ impl Library {
 
     /// Whether the game that is being dragged can go into this group.
     fn takes(&self, group: &Group) -> bool {
-        let Some((id, _)) = &self.dragging_game else { return false };
         match group.of {
-            Of::Favorites => !self.favorites.contains(id),
-            Of::Collection(i) => !self.collections[i].games.contains(id),
+            Of::Favorites => self.takes_dragged(None),
+            Of::Collection(i) => self.takes_dragged(Some(i)),
             _ => false,
         }
     }
@@ -1532,8 +1700,8 @@ impl Library {
             }
             if let Some(id) = dropped {
                 match groups[g].of {
-                    Of::Favorites => _ = self.favorites.insert(id),
-                    Of::Collection(index) => self.add_game_to_collection(index, id, ctx),
+                    Of::Favorites => self.drop_into(None, id, ctx),
+                    Of::Collection(index) => self.drop_into(Some(index), id, ctx),
                     _ => {}
                 }
             }
@@ -1543,14 +1711,24 @@ impl Library {
     /// The cover of the dragged game under the pointer, smaller over a group that takes it.
     pub(crate) fn steam_drag_preview(&self, ui: &Ui, id: AppId, at: Pos2) {
         let k = ui.ctx().animate_bool_with_time(Id::unique("steam-drag-small"), self.steam.side.on_target, 0.16);
-        let rect = Rect::from_min_size(at - vec2(40.0, 40.0), vec2(80.0, 120.0));
-        let rect = Rect::from_center_size(rect.center(), rect.size() * (1.0 - 0.2 * k));
+        // Up to twelve games in a fan, the first one in front.
+        let games: Vec<AppId> = self.dropped(id).into_iter().take(12).collect();
+        let beside = games.len() as f32 - 1.0;
+        let rect = Rect::from_min_size(at - vec2(40.0 + 11.0 * beside, 40.0), vec2(80.0 + 22.0 * beside, 120.0));
+        let small = 1.0 - 0.2 * k;
+        let rect = Rect::from_center_size(rect.center(), rect.size() * small);
         let area = egui::Area::new(Id::unique("steam-drag")).order(egui::Order::Tooltip).interactable(false).constrain(false).fixed_pos(rect.min);
         area.show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
-            ui.painter().add(egui::Shadow { offset: [1, 2], blur: 9, spread: 1, color: Color32::BLACK }.as_shape(rect, 0));
-            if !w::paint_capsule_first(ui, rect, &[&art::capsule(id), &art::header(id)], CornerRadius::ZERO) {
-                ui.painter().rect_filled(rect, 0, hex(0x2f3239));
+            for (i, id) in games.iter().enumerate().rev() {
+                let i = i as f32;
+                let cover = Rect::from_min_size(rect.min + vec2(22.0 * i, -6.0 * (beside - i)) * small, vec2(80.0, 120.0) * small);
+                let ui = &mut ui.new_child(UiBuilder::new().max_rect(cover));
+                ui.set_clip_rect(ui.ctx().content_rect());
+                ui.painter().add(egui::Shadow { offset: [1, 2], blur: 9, spread: 1, color: Color32::BLACK }.as_shape(cover, 0));
+                if !w::paint_capsule_first(ui, cover, &[&art::capsule(*id), &art::header(*id)], CornerRadius::ZERO) {
+                    ui.painter().rect_filled(cover, 0, hex(0x2f3239));
+                }
             }
         });
     }
@@ -1764,6 +1942,12 @@ pub(super) mod tests {
             }
         }
 
+        fn click_with(&mut self, keys: Modifiers, at: Pos2) {
+            self.frame(0.3, vec![Event::ModifiersChanged(keys)]);
+            self.click(at);
+            self.frame(0.3, vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        }
+
         fn group_names(&mut self) -> Vec<(String, usize, usize)> {
             self.with_ctx(|library, ctx| {
                 let rows = library.rows(ctx);
@@ -1796,6 +1980,66 @@ pub(super) mod tests {
         has(1.0, 260.0, 256.0, 24.0, OPEN);
         has(1.0, 286.0, 256.0, 24.0, LIT);
         assert_eq!(bench.library.selected, Some(2));
+    }
+
+    #[test]
+    fn several_games_are_picked_with_ctrl_and_shift() {
+        let mut bench = Bench::new(&[1, 2, 3, 4, 5, 6]);
+        bench.library.collections = vec![collection("A", &[1, 2, 3]), collection("B", &[4, 5])];
+        bench.frame(0.0, vec![]);
+        // The title of A at 208 and its games from 234 on, B at 312 and 338, game 6 at 416.
+        let row = |line: usize| pos2(120.0, 220.0 + LINE * line as f32);
+        bench.click(row(1));
+        assert_eq!((bench.library.selected, bench.library.picked()), (Some(1), vec![]));
+        // The game whose page is open goes with the next one, and its page makes room for the collections.
+        bench.click_with(Modifiers::COMMAND, row(3));
+        assert_eq!((bench.library.selected, bench.library.picked()), (None, vec![1, 3]));
+        assert_eq!(bench.library.collections_view, Some(CollectionsView::Overview));
+        assert_eq!(bench.lit(), [234.0, 286.0]);
+        bench.click_with(Modifiers::COMMAND, row(1));
+        assert_eq!(bench.library.picked(), [3], "a second time takes it out");
+
+        // A range goes from the line that was picked last over the titles.
+        bench.click_with(Modifiers::SHIFT, row(6));
+        assert_eq!(bench.library.picked(), [1, 2, 3, 4, 5]);
+        bench.click_with(Modifiers::SHIFT, row(2));
+        assert_eq!(bench.library.picked(), [1, 2], "the other end moves");
+        for (key, wanted) in [(Key::ArrowDown, vec![1, 2, 3]), (Key::ArrowDown, vec![1, 2, 3, 4]), (Key::ArrowUp, vec![1, 2, 3])] {
+            bench.frame(0.1, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT }]);
+            assert_eq!(bench.library.picked(), wanted);
+        }
+
+        // All of them go into a collection, a click without a key lets them go.
+        let games = bench.library.picked();
+        bench.with_ctx(|library, ctx| library.put_into(Some(1), &games, ctx));
+        assert_eq!(bench.library.collections[1].games, [1, 2, 3, 4, 5].into());
+        bench.click(row(1));
+        assert_eq!((bench.library.selected, bench.library.picked()), (Some(1), vec![]));
+    }
+
+    #[test]
+    fn games_that_were_picked_are_dragged_together() {
+        let mut bench = Bench::new(&[1, 2, 3, 4]);
+        bench.library.collections = vec![collection("A", &[1, 2, 3]), collection("B", &[4])];
+        bench.frame(0.0, vec![]);
+        let row = |line: usize| pos2(120.0, 220.0 + LINE * line as f32);
+        bench.click_with(Modifiers::COMMAND, row(1));
+        bench.click_with(Modifiers::COMMAND, row(3));
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut drag = |bench: &mut Bench, from: Pos2| {
+            for events in [vec![Event::PointerMoved(from)], vec![press(from, true)], vec![Event::PointerMoved(from + vec2(0.0, 20.0))], vec![Event::PointerMoved(row(4))]] {
+                bench.frame(0.1, events);
+            }
+            let dragged = bench.library.dragged();
+            bench.frame(0.1, vec![press(row(4), false)]);
+            bench.frame(0.1, vec![]);
+            dragged
+        };
+        assert_eq!(drag(&mut bench, row(1)), [1, 3]);
+        assert_eq!(bench.library.collections[1].games, [1, 3, 4].into());
+        // One that was not picked goes alone.
+        assert_eq!(drag(&mut bench, row(2)), [2]);
+        assert_eq!(bench.library.collections[1].games, [1, 2, 3, 4].into());
     }
 
     #[test]

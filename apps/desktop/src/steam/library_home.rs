@@ -788,6 +788,7 @@ impl Library {
         // Collections go to Steam, which does not know a game added by hand.
         if !game.custom && resp.drag_started_by(egui::PointerButton::Primary) && !self.hide_collections {
             self.dragging_game = Some((game.id, game.name.clone()));
+            self.drag_alone();
         }
         if game.custom {
             let Some(i) = self.custom_index(game.id) else { return };
@@ -1615,20 +1616,13 @@ impl Library {
             Some(Show::Collection(key)) => self.collections.iter().position(|c| collection_key(c) == *key),
             _ => return,
         };
-        let Some((game, _)) = self.dragging_game.clone() else { return };
-        let there = index.map_or(self.favorites.contains(&game), |i| self.collections[i].games.contains(&game));
-        if there {
+        if !self.takes_dragged(index) {
             return;
         }
         let (over, dropped) = self.check_drop_on_rect(ui, rect);
         ui.painter().set(border, cover::drop_frame(rect, over, 8.0));
         if let Some(game) = dropped {
-            match index {
-                Some(i) => self.add_game_to_collection(i, game, ctx),
-                None => {
-                    self.favorites.insert(game);
-                }
-            }
+            self.drop_into(index, game, ctx);
         }
     }
 
