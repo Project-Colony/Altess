@@ -46,7 +46,6 @@ pub fn popup(app: &mut SteamApp, ctx: &Context) -> bool {
     let Some(p) = &app.launch_popup else { return true };
     let id = p.app_id;
     let status = progress(&app.state, id, &p.stage);
-    let failed = matches!(p.stage, Stage::Failed(_));
     let builder = ViewportBuilder::default()
         .with_title(t!("Launching…"))
         .with_inner_size(SIZE)
@@ -59,7 +58,7 @@ pub fn popup(app: &mut SteamApp, ctx: &Context) -> bool {
         let all = ui.max_rect();
         s::dialog_ground(ui.painter(), all);
         crate::chrome::drag_area(ui, all, false);
-        pick = starting(ui, all, id, &p.name, &status, failed);
+        pick = starting(ui, all, id, &p.name, &status, &p.stage);
         let crossed = !crate::chrome::system_frame(ui.ctx()) && shell::close_button(ui, all.right_top());
         if crossed || ui.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) {
             pick = Some(Pick::Close);
@@ -87,7 +86,8 @@ enum Pick {
 }
 
 /// What is in the window: the cover at the left, the words and the buttons beside it.
-fn starting(ui: &mut Ui, all: Rect, id: AppId, name: &str, status: &(String, Option<f32>), failed: bool) -> Option<Pick> {
+fn starting(ui: &mut Ui, all: Rect, id: AppId, name: &str, status: &(String, Option<f32>), stage: &Stage) -> Option<Pick> {
+    let failed = matches!(stage, Stage::Failed(_));
     let picture = Rect::from_min_size(all.min + vec2(28.0, 42.0), vec2(148.0, 222.0));
     let capsule = art::capsule(id);
     cover::show(ui, picture, &Cover { id, name, picture: &capsule, ..Default::default() }, false);
@@ -98,34 +98,31 @@ fn starting(ui: &mut Ui, all: Rect, id: AppId, name: &str, status: &(String, Opt
     let (title, _) = shell::text(ui, name, w::font_bold(28.0), room.width());
     s::galley(ui.painter(), pos2(room.left(), room.top() + 38.0), Align::Min, title, Color32::WHITE);
 
-    let mut job = egui::text::LayoutJob::simple(status.0.clone(), w::font(14.0), if failed { hex(0xd75a5a) } else { s::TEXT_DIM }, room.width());
-    job.wrap.max_rows = 4;
-    let text = ui.painter().layout_job(job);
-    let mut x = room.left();
+    let row = room.with_min_y(room.bottom() - 32.0);
+    let mut words = room.with_min_y(room.top() + 70.0).with_max_y(row.top() - 8.0);
     if !failed && status.1.is_none() {
-        s::busy_ring(ui, pos2(x + 8.0, room.top() + 79.0), 6.5, 2.0);
-        x += 24.0;
+        s::busy_ring(ui, pos2(words.left() + 8.0, words.top() + 9.0), 6.5, 2.0);
+        words.min.x += 24.0;
     }
-    ui.painter().galley(pos2(x, room.top() + 70.0), text, Color32::WHITE);
+    // An error can be longer than the room for it.
+    let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-launch-words").max_rect(words));
+    egui::ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
+        ui.add(egui::Label::new(w::text(&status.0, 14.0, if failed { hex(0xd75a5a) } else { s::TEXT_DIM })).wrap());
+    });
     if let Some(part) = status.1 {
         let bar = Rect::from_min_size(pos2(room.left(), room.top() + 98.0), vec2(room.width(), 6.0));
         ui.painter().rect_filled(bar, 3, s::MENU);
         ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * part.clamp(0.0, 1.0)), 3, s::BLUE);
     }
 
-    let row = room.with_min_y(room.bottom() - 32.0);
     let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-launch-buttons").max_rect(row).layout(egui::Layout::left_to_right(Align::Min)));
     inner.spacing_mut().item_spacing.x = 14.0;
     let open = s::button_sized(&mut inner, t!("Open Aurora"), s::Look::Grey, 32.0, 14.0, 140.0).clicked();
-    // Steam has no way to stop the start here.
-    let other = if failed { t!("Close") } else { t!("Cancel") };
+    // Steam has no way to stop the start here. A game that is up is not ended
+    // from this window: its page asks first.
+    let (other, does) = if matches!(stage, Stage::Launching) { (t!("Cancel"), Pick::Stop) } else { (t!("Close"), Pick::Close) };
     let left = s::button_sized(&mut inner, other, s::Look::Grey, 32.0, 14.0, 100.0).clicked();
-    match (open, left) {
-        (true, _) => Some(Pick::Open),
-        (_, true) if failed => Some(Pick::Close),
-        (_, true) => Some(Pick::Stop),
-        _ => None,
-    }
+    if open { Some(Pick::Open) } else { left.then_some(does) }
 }
 
 // ---------- a product key ----------
@@ -286,11 +283,43 @@ mod tests {
         let all = Rect::from_min_size(egui::Pos2::ZERO, SIZE.into());
         let (texts, rects) = painted(SIZE, |ui| {
             s::dialog_ground(ui.painter(), all);
-            assert_eq!(starting(ui, all, 620, "Portal 2", &("Preparing to launch…".into(), None), false), None);
+            assert_eq!(starting(ui, all, 620, "Portal 2", &("Preparing to launch…".into(), None), &Stage::Launching), None);
         });
         assert!(["Starting game", "Portal 2", "Preparing to launch…", "Open Aurora", "Cancel"].iter().all(|t| texts.iter().any(|s| s == t)), "{texts:?}");
         assert!(rects.contains(&all));
         assert!(rects.iter().any(|r| r.left_bottom() == pos2(196.0, 244.0) && r.height() == 32.0), "{rects:?}");
+    }
+
+    #[test]
+    fn a_game_that_runs_is_not_ended_from_here() {
+        let all = Rect::from_min_size(egui::Pos2::ZERO, SIZE.into());
+        let at = pos2(390.0, 228.0);
+        for (stage, label, pick) in [(Stage::Launching, "Cancel", Pick::Stop), (Stage::Running(0.0), "Close", Pick::Close), (Stage::Failed("No".into()), "Close", Pick::Close)] {
+            let ctx = Context::default();
+            ui::install_fonts(&ctx);
+            ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() }.apply(&ctx);
+            let status = progress(&client::State::default(), 620, &stage);
+            let mut got = None;
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for (i, events) in [vec![], vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)]].into_iter().enumerate() {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(all), time: Some(i as f64 * 0.1), events, ..Default::default() }, |ui| {
+                    got = got.or(starting(ui, all, 620, "Portal 2", &status, &stage));
+                });
+                out.textures_delta.clear();
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label)), "{label}");
+            }
+            assert_eq!(got, Some(pick), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_long_error_can_be_read_to_its_end() {
+        let all = Rect::from_min_size(egui::Pos2::ZERO, SIZE.into());
+        let error = "Steam Cloud couldn't be reached and the saves of this game may be older. ".repeat(6) + "The end.";
+        let (texts, rects) = painted(SIZE, |ui| _ = starting(ui, all, 620, "Portal 2", &(error.clone(), None), &Stage::Failed(error.clone())));
+        assert!(texts.contains(&error), "not cut: {texts:?}");
+        // The bar beside it, over the buttons.
+        assert!(rects.iter().any(|r| r.right() > 555.0 && r.top() >= 120.0 && r.bottom() <= 205.0 && r.height() > 20.0 && r.width() < 15.0), "{rects:?}");
     }
 
     #[test]

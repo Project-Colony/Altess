@@ -31,7 +31,8 @@ pub fn drag_area(ui: &mut Ui, rect: Rect, can_maximize: bool) {
         return;
     }
     // One id per drag area (a window can have several, e.g. Friends & Chat).
-    let resp = ui.interact(rect, Id::unique(("window-drag", rect.min.x as i32, rect.min.y as i32)), Sense::click_and_drag());
+    // The Tab key passes it by: there is nothing to do or to see on it.
+    let resp = ui.interact(rect, Id::unique(("window-drag", rect.min.x as i32, rect.min.y as i32)), Sense::CLICK | Sense::DRAG);
     if resp.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
