@@ -209,7 +209,7 @@ fn field(ui: &mut Ui, id: &str, min: egui::Pos2, width: f32, value: &mut String,
     ui.painter().rect_filled(rect, CornerRadius::same(2), hex(0x0f1c2b));
     ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(2), hex(0x2a3f5a));
     glyphs::paint(ui, Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(16.0)), glyphs::SEARCH, hex(0xd6d7d8));
-    web::entry(ui, Id::unique(id), rect.shrink2(vec2(6.0, 1.0)).with_max_x(rect.right() - 34.0), value, hint, 13.0)
+    web::entry(ui, Id::unique(id), rect.shrink2(vec2(6.0, 1.0)).with_max_x(rect.right() - 34.0), value, (hint, web::HINT))
 }
 
 /// The button at the lower right corner that leads back to the top. `top`: where the page begins.

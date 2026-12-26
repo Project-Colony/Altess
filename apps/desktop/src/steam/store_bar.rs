@@ -473,7 +473,7 @@ fn more_menu(p: Panel) -> Option<Go> {
         }
     }
     let links = vec![
-        (t!("LAN"), Go::Web("category/lan")),
+        (t!("LAN"), Go::Web("category/multiplayer_lan")),
         (t!("Local & Party"), Go::Tag(7368)),
         ("MMO", Go::Tag(128)),
         (t!("Multiplayer|store"), Go::Tag(3859)),
@@ -497,7 +497,7 @@ pub(in super::super) fn field(ui: &mut Ui, value: &mut String, width: f32) -> Re
         w::gradient(p, rect, hex(0x353f4d), hex(0x35414f), false);
     }
     p.rect_stroke(rect, web::SQUARE, Stroke::new(1.0, if focused { s::BLUE } else { hex(0x525c67) }), egui::StrokeKind::Inside);
-    let mut resp = web::entry(ui, id, rect.shrink2(vec2(11.0, 1.0)).with_max_x(rect.right() - 32.0), value, t!("Search the store|steam"), 13.0);
+    let mut resp = web::entry(ui, id, rect.shrink2(vec2(11.0, 1.0)).with_max_x(rect.right() - 32.0), value, (t!("Search the store|steam"), hex(0xdcdedf)));
     if !value.is_empty() {
         let cross = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), Vec2::splat(20.0));
         let clear = web::spot(ui, "clear", cross, t!("Clear"));
@@ -507,6 +507,8 @@ pub(in super::super) fn field(ui: &mut Ui, value: &mut String, width: f32) -> Re
             resp.mark_changed();
         }
     }
+    // What hangs under the field starts at its edge, not at its text.
+    resp.rect = rect;
     resp
 }
 

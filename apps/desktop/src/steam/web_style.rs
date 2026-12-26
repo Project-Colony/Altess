@@ -182,13 +182,18 @@ pub fn button_width(ui: &Ui, label: &str, look: Look) -> f32 {
 }
 
 pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(button_width(ui, label, look), look.size().0), Sense::hover());
-    button_at(ui, (label, rect.min.x as i32, rect.min.y as i32), rect, label, look)
+    // egui's own id: it stays when the page is scrolled and when the label changes.
+    let (_, resp) = ui.allocate_exact_size(vec2(button_width(ui, label, look), look.size().0), Sense::click());
+    dress(ui, named(ui, resp, Role::Button, label), label, look)
 }
 
 /// A button painted over `rect`.
 pub fn button_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, label: &str, look: Look) -> Response {
-    let resp = spot(ui, id, rect, label);
+    dress(ui, spot(ui, id, rect, label), label, look)
+}
+
+fn dress(ui: &Ui, resp: Response, label: &str, look: Look) -> Response {
+    let rect = resp.rect;
     let k = over(ui, &resp) * if ui.is_enabled() { 1.0 } else { 0.0 };
     let p = ui.painter();
     let color = match look {
@@ -234,7 +239,7 @@ pub fn price_text(price: &Price) -> String {
 /// Paint a price that is struck out, its right edge and middle at `at`. Returns its left edge.
 fn old_price(p: &Painter, at: Pos2, text: &str, size: f32, color: Color32) -> f32 {
     let rect = s::line(p, at, Align::Max, text, w::font(size), color);
-    p.hline(rect.x_range().expand(1.0), at.y + 0.5, Stroke::new(1.0, color));
+    p.hline(rect.x_range(), at.y + 0.5, Stroke::new(1.0, color));
     rect.left()
 }
 
@@ -586,18 +591,25 @@ pub fn field(ui: &mut Ui, id: Id, value: &mut String, hint: &str, size: Vec2) ->
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, ROUND, hex(0x010203));
     ui.painter().rect_filled(rect.shrink(1.0), ROUND, TINT);
-    entry(ui, id, rect.shrink2(vec2(6.0, 1.0)), value, hint, 13.0)
+    entry(ui, id, rect.shrink2(vec2(6.0, 1.0)), value, (hint, HINT))
 }
 
+/// The words in an empty field.
+pub const HINT: Color32 = hex(0x979fa4);
+
 /// Only the text of a field, over a ground that the caller has painted.
-pub fn entry(ui: &mut Ui, id: Id, rect: Rect, value: &mut String, hint: &str, size: f32) -> Response {
+/// `hint`: the words that stand in it while it is empty, and their color.
+pub fn entry(ui: &mut Ui, id: Id, rect: Rect, value: &mut String, hint: (&str, Color32)) -> Response {
     use w::EditMenu;
-    let hint = egui::RichText::new(hint).font(w::font(size)).italics().color(hex(0xacb1b4).gamma_multiply(0.85));
-    let edit = egui::TextEdit::singleline(value).id(id).hint_text(hint).font(w::font(size)).text_color(Color32::WHITE);
+    let size = 13.0;
+    let words = egui::RichText::new(hint.0).font(w::font(size)).italics();
+    let edit = egui::TextEdit::singleline(value).id(id).hint_text(words).font(w::font(size)).text_color(Color32::WHITE);
     let edit = edit.frame(egui::Frame::NONE).margin(egui::Margin::ZERO).align(Align2::LEFT_CENTER).desired_width(rect.width());
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     // Without this the field is at least as high as a button and hangs down.
     child.spacing_mut().interact_size.y = 0.0;
+    // egui paints a hint in this color, whatever its text says.
+    child.visuals_mut().weak_text_color = Some(hint.1);
     child.put(rect, edit).with_edit_menu()
 }
 
@@ -803,5 +815,36 @@ mod tests {
         let black = found.iter().find(|f| f.1 == Color32::BLACK).expect("the frame").0;
         assert_eq!((black.right_bottom(), black.height()), (pos2(796.0, 300.0), 36.0));
         assert_eq!(found.iter().find(|f| f.1 == OFFER).expect("the discount").0.height(), 32.0);
+    }
+
+    #[test]
+    fn a_button_keeps_focus_and_clicks_while_the_page_moves() {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        steam().apply(&ctx);
+        let mut time = 0.0;
+        // The button starts `down` points from the top, as on a page that is scrolled.
+        let mut frame = |down: f32, label: &str, events: Vec<egui::Event>| {
+            time += 0.02;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), time: Some(time), events, ..Default::default() };
+            let mut got = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                    ui.add_space(down);
+                    got = Some(button(ui, label, Look::Tint));
+                });
+            });
+            out.textures_delta.clear();
+            got.unwrap()
+        };
+        let press = |pressed| egui::Event::PointerButton { pos: pos2(20.0, 100.0), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(90.0, "Follow", vec![egui::Event::PointerMoved(pos2(20.0, 100.0))]).request_focus();
+        assert!(frame(60.0, "Follow", vec![]).has_focus());
+        assert!(frame(60.0, "Following", vec![]).has_focus());
+        // Pressed, moved by the end of a smooth scroll, released.
+        frame(90.0, "Follow", vec![]);
+        frame(88.0, "Follow", vec![press(true)]);
+        frame(86.0, "Follow", vec![]);
+        assert!(frame(85.0, "Follow", vec![press(false)]).clicked());
     }
 }

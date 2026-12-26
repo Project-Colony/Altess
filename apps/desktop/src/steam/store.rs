@@ -151,6 +151,56 @@ fn note(ui: &mut Ui, title: &str, body: &str) {
     ui.add_space(40.0);
 }
 
+/// A store for tests, on a page of the width of Steam's.
+#[cfg(test)]
+struct Bench {
+    store: Store,
+    state: client::State,
+    egui: egui::Context,
+    theme: Theme,
+    time: f64,
+    // Nothing drives it: what the store asks for is never sent.
+    _rt: tokio::runtime::Runtime,
+}
+
+#[cfg(test)]
+impl Bench {
+    fn new() -> Self {
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        theme.apply(&egui);
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let store = Store::new(rt.handle().clone(), egui.clone());
+        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, _rt: rt }
+    }
+
+    /// One picture of what `add` draws: its rectangles with their colors, and its texts.
+    fn frame(&mut self, mut add: impl FnMut(&mut Store, &mut Ui, &Theme, &mut Ctx)) -> (Vec<(Rect, Color32)>, Vec<(Rect, String)>) {
+        fn walk(shape: &egui::Shape, rects: &mut Vec<(Rect, Color32)>, texts: &mut Vec<(Rect, String)>) {
+            match shape {
+                egui::Shape::Rect(r) => rects.push((r.rect, r.fill)),
+                egui::Shape::Text(t) => texts.push((t.visual_bounding_rect(), t.galley.text().to_owned())),
+                egui::Shape::Vec(parts) => parts.iter().for_each(|s| walk(s, rects, texts)),
+                _ => {}
+            }
+        }
+        self.time += 1.0;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1252.0, 1240.0))), time: Some(self.time), ..Default::default() };
+        let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+        let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
+        let mut ctx = Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions);
+        let (store, theme) = (&mut self.store, &self.theme);
+        let mut out = self.egui.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| add(store, ui, theme, &mut ctx));
+        });
+        out.textures_delta.clear();
+        let (mut rects, mut texts) = (Vec::new(), Vec::new());
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut rects, &mut texts));
+        (rects, texts)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +211,20 @@ mod tests {
         // In a panel, which takes 16 at each side.
         assert_eq!(card_size(FRONT - 32.0, 3), vec2(365.0, 237.0));
         assert_eq!(card_size(FRONT - 32.0, 5), vec2(214.0, 151.0));
+    }
+
+    #[test]
+    fn suggestions_begin_27_before_the_field_and_end_with_the_button() {
+        let mut bench = Bench::new();
+        bench.store.bar_query = "hades".into();
+        bench.store.suggest.open = true;
+        // egui only measures the panel in its first frame.
+        bench.frame(|store, ui, t, ctx| store.steam_bar(ui, t, ctx));
+        let (rects, _) = bench.frame(|store, ui, t, ctx| store.steam_bar(ui, t, ctx));
+        let button = rects.iter().find(|r| r.1 == s::BLUE && r.0.height() == 34.0).expect("the button of the field").0;
+        let field = rects.iter().find(|r| r.0.height() == 34.0 && r.0.right() == button.left()).expect("the field").0;
+        // The entry for the whole search has the width of the panel but for 10 at each side.
+        let all = rects.iter().find(|r| r.1 == hex(0x414854)).expect("the last entry").0;
+        assert_eq!((all.left() - 10.0, all.right() + 10.0), (field.left() - 27.0, button.right()));
     }
 }
