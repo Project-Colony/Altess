@@ -2053,13 +2053,32 @@ pub fn currency_country(code: i32) -> Option<&'static str> {
     })
 }
 
+/// The countries where Steam's store prices are in euros and in US dollars, as
+/// the store itself answered for each country code in December 2026.
+const EURO_STORES: &str = "ad al at ax ba be bg cy cz de dk ee es fi fo fr gf gi gp gr hr hu ie it lt lu lv mc me mk mq mt nc nl pf pt re \
+    ro rs se si sj sk sm va";
+const DOLLAR_STORES: &str = "af ag ai am ao aq ar as aw az bb bd bf bh bi bj bl bm bn bo bq bs bt bv bw by bz cc cd cf cg ci ck cm cu cv cw \
+    cx dj dm do dz ec eg eh er et fj fk fm ga gd ge gh gl gm gn gq gt gu gw gy hm hn ht io iq ir is jm jo ke kg kh \
+    ki km kn kp ky la lb lc lk lr ls ly ma md mf mg mh ml mm mn mo mp mr ms mu mv mw mz na ne nf ng ni np nr nu om \
+    pa pg pk pm pn pr ps pw py rw sb sc sd sh sl sn so sr ss st sv sx sy sz tc td tf tg tj tk tl tm tn to tr tt tv \
+    tz ug um us uz vc ve vg vi vu wf ws xk ye yt zm zw";
+
 /// The `cc` to load the store with: your wallet's country, like Steam's own
-/// client, so a VPN doesn't change the currency. The IP country (from
-/// sign-in) is only a fallback for accounts without a wallet. `None` = not
-/// known yet.
+/// client, so a VPN doesn't change the currency. Many countries share the euro
+/// and the dollar, and games and prices differ between them: there the IP
+/// country (from sign-in) decides when it has the wallet's currency. (Through a
+/// VPN to another country with that currency you see that country's store.)
+/// Else the IP country is only a fallback for accounts without a wallet.
+/// `None` = not known yet.
 pub fn store_country(wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
-    let wallet = wallet_currency.and_then(currency_country).map(str::to_string);
-    wallet.or_else(|| Some(ip_country.to_lowercase()).filter(|c| !c.is_empty()))
+    let ip = Some(ip_country.to_lowercase()).filter(|c| !c.is_empty());
+    let shared = match wallet_currency {
+        Some(1) => DOLLAR_STORES,
+        Some(3) => EURO_STORES,
+        _ => "",
+    };
+    let here = ip.clone().filter(|ip| shared.split(' ').any(|c| c == ip));
+    here.or_else(|| wallet_currency.and_then(currency_country).map(str::to_string)).or(ip)
 }
 
 #[cfg(test)]
@@ -2111,6 +2130,28 @@ mod store_country_tests {
         assert_eq!(store_country(Some(0), "DE").as_deref(), Some("de"));
         // Nothing yet: wait.
         assert_eq!(store_country(None, ""), None);
+    }
+
+    #[test]
+    fn countries_that_share_a_currency_keep_their_own_store() {
+        // Dying Light (239140) is sold in France and missing in Germany.
+        assert_eq!(store_country(Some(3), "FR").as_deref(), Some("fr"));
+        assert_eq!(store_country(Some(3), "DE").as_deref(), Some("de"));
+        assert_eq!(store_country(Some(1), "AR").as_deref(), Some("ar"));
+        // Euro wallet in a country with other prices, dollar wallet in France.
+        assert_eq!(store_country(Some(3), "CH").as_deref(), Some("de"));
+        assert_eq!(store_country(Some(1), "FR").as_deref(), Some("us"));
+        // The country isn't known yet, or isn't a code at all.
+        assert_eq!(store_country(Some(3), "").as_deref(), Some("de"));
+        assert_eq!(store_country(Some(1), "ar as").as_deref(), Some("us"));
+        // No country has both, and the lists agree with the other currencies.
+        for c in EURO_STORES.split(' ').chain(DOLLAR_STORES.split(' ')) {
+            assert_eq!(c.len(), 2, "{c}");
+        }
+        assert!(!EURO_STORES.split(' ').any(|c| DOLLAR_STORES.contains(c)));
+        for own in ["gb", "ch", "pl", "no", "ua", "jp", "ca"] {
+            assert!(!EURO_STORES.contains(own) && !DOLLAR_STORES.contains(own), "{own}");
+        }
     }
 }
 
