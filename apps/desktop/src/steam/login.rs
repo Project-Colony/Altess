@@ -34,6 +34,8 @@ const DRIFT: f64 = 60.0;
 pub struct State {
     /// A code is typed although the app on the phone could confirm the sign-in.
     code: bool,
+    /// A code is on its way to Steam.
+    sent: bool,
 }
 
 /// The whole sign-in window, in place of `login::show`.
@@ -68,7 +70,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui) -> bool {
         }
     }
     if !matches!(phase, Phase::Guard(_)) {
-        app.steam.login.code = false;
+        app.steam.login = State::default();
     }
     if !splash {
         if brand(ui, room, back.is_some()) && let Some(back) = back {
@@ -551,7 +553,14 @@ fn code_box(app: &mut SteamApp, ui: &mut Ui, top: Pos2, code: &Guard) -> f32 {
     let tray = Rect::from_min_size(rect.min + vec2(41.0, 20.0 + shift), vec2(338.0, 68.0));
     if squares(ui, tray, &mut app.login.code, wrong.is_some()) {
         app.state.guard_error = None;
+        app.steam.login.sent = true;
         app.client.send(Command::SubmitCode(std::mem::take(&mut app.login.code)));
+    }
+    // Until Steam has answered. Another code can be typed all the same.
+    app.steam.login.sent &= wrong.is_none() && app.login.code.is_empty();
+    if app.steam.login.sent {
+        ui.painter().rect_filled(tray, ROUND, Color32::from_black_alpha(0x77));
+        s::busy_ring(ui, tray.center(), 10.5, 3.0);
     }
     let y = tray.bottom() + 41.5;
     let mark = if mail { glyphs::MAIL } else { glyphs::PHONE };
