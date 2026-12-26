@@ -155,12 +155,14 @@ library! {
     webkit_navigation_action_get_request(Ptr) -> Ptr;
     webkit_navigation_action_get_navigation_type(Ptr) -> c_int;
     webkit_navigation_action_is_user_gesture(Ptr) -> c_int;
+    webkit_navigation_action_is_redirect(Ptr) -> c_int;
     webkit_response_policy_decision_get_request(Ptr) -> Ptr;
     webkit_response_policy_decision_is_mime_type_supported(Ptr) -> c_int;
     webkit_response_policy_decision_is_main_frame_main_resource(Ptr) -> c_int;
     webkit_policy_decision_ignore(Ptr);
     webkit_uri_request_get_uri(Ptr) -> Str;
     webkit_download_get_request(Ptr) -> Ptr;
+    webkit_download_get_web_view(Ptr) -> Ptr;
     webkit_download_cancel(Ptr);
 }
 
@@ -255,7 +257,7 @@ struct App {
     words: RefCell<Vec<CString>>,
     /// The window that `LOAD` uses, as Steam has one. The others were opened by pages.
     main: Cell<Option<&'static Page>>,
-    windows: Cell<usize>,
+    pages: RefCell<Vec<&'static Page>>,
     /// Cookies on their way to WebKit, and the page that waits for them.
     cookies: Cell<usize>,
     waiting: RefCell<Option<CString>>,
@@ -288,6 +290,8 @@ struct Page {
     copied: Cell<bool>,
     /// The page of the last `LOAD`, until the app knows what became of it.
     asked: RefCell<Option<CString>>,
+    /// The player did something since an address was last given to the app.
+    acted: Cell<bool>,
     /// The address that loads was given away already.
     left: Cell<bool>,
     /// What loads next is a [`notice`] of ours, and what is shown now is one.
@@ -519,10 +523,10 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         (api.gtk_box_pack_start)(all, view, 1, 1, 0);
         (api.gtk_container_add)(window, all);
 
-        let [copied, left, closed] = [const { Cell::new(false) }; 3];
+        let [copied, acted, left, closed] = [const { Cell::new(false) }; 4];
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, copied, asked, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, copied, asked, acted, left, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -535,6 +539,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
             (window, c"key-press-event", on_key as *const c_void),
             (window, c"destroy", on_destroy as *const c_void),
             (view, c"button-press-event", on_mouse as *const c_void),
+            (view, c"touch-event", on_mouse as *const c_void),
             (view, c"decide-policy", on_decide as *const c_void),
             (view, c"create", on_create as *const c_void),
             (view, c"ready-to-show", on_ready as *const c_void),
@@ -548,7 +553,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         ] {
             connect(object, signal, handler, data);
         }
-        app.windows.set(app.windows.get() + 1);
+        app.pages.borrow_mut().push(page);
         refresh(page);
         page
     }
@@ -589,11 +594,6 @@ fn set_unsafe(page: &Page, on: bool) {
     }
 }
 
-/// Give an address to the app, which opens it or refuses it.
-fn hand_over(url: &str) {
-    emit(&format!("LINK {url}"));
-}
-
 unsafe fn request_url(request: Ptr) -> Option<String> {
     if request.is_null() { None } else { uri_to_string(unsafe { (api().webkit_uri_request_get_uri)(request) }) }
 }
@@ -620,14 +620,17 @@ unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
 }
 
 unsafe extern "C" fn on_back(_: Ptr, page: &Page) {
+    page.acted.set(true);
     unsafe { (api().webkit_web_view_go_back)(page.view) };
 }
 
 unsafe extern "C" fn on_forward(_: Ptr, page: &Page) {
+    page.acted.set(true);
     unsafe { (api().webkit_web_view_go_forward)(page.view) };
 }
 
 unsafe extern "C" fn on_reload(_: Ptr, page: &Page) {
+    page.acted.set(true);
     unsafe { (api().webkit_web_view_reload)(page.view) };
 }
 
@@ -655,6 +658,7 @@ unsafe extern "C" fn on_copy(_: Ptr, page: &Page) {
 
 /// The keys of a browser: F5 or Ctrl+R, Alt with the arrows, Ctrl+W.
 unsafe extern "C" fn on_key(from: Ptr, event: Ptr, page: &Page) -> c_int {
+    page.acted.set(true);
     let (mut key, mut held) = (0, 0);
     unsafe {
         (api().gdk_event_get_keyval)(event, &mut key);
@@ -672,8 +676,9 @@ unsafe extern "C" fn on_key(from: Ptr, event: Ptr, page: &Page) -> c_int {
     1
 }
 
-/// The two buttons at the side of a mouse.
+/// The two buttons at the side of a mouse. The page gets every other press and touch.
 unsafe extern "C" fn on_mouse(from: Ptr, event: Ptr, page: &Page) -> c_int {
+    page.acted.set(true);
     let mut button = 0;
     unsafe { (api().gdk_event_get_button)(event, &mut button) };
     match button {
@@ -691,8 +696,8 @@ unsafe extern "C" fn on_destroy(_: Ptr, page: &Page) {
         if app.main.get().is_some_and(|main| std::ptr::eq(main, page)) {
             app.main.set(None);
         }
-        app.windows.set(app.windows.get() - 1);
-        if app.windows.get() == 0 {
+        app.pages.borrow_mut().retain(|open| !std::ptr::eq(*open, page));
+        if app.pages.borrow().is_empty() {
             unsafe { (api().gtk_main_quit)() };
         }
     });
@@ -702,9 +707,12 @@ unsafe extern "C" fn on_notify(_: Ptr, _: Ptr, page: &Page) {
     refresh(page);
 }
 
-/// A window that a page opens. It is shown once its size is known.
-unsafe extern "C" fn on_create(view: Ptr, _action: Ptr, _: &Page) -> Ptr {
-    APP.with(|app| new_page(app, view).view)
+/// A window that a page opens. It is shown once its size is known. The click
+/// that opened it goes along: it may lead to an address for the app.
+unsafe extern "C" fn on_create(view: Ptr, action: Ptr, opener: &Page) -> Ptr {
+    let page = APP.with(|app| new_page(app, view));
+    page.acted.set(unsafe { (api().webkit_navigation_action_is_user_gesture)(action) } != 0 && opener.acted.take());
+    page.view
 }
 
 unsafe extern "C" fn on_ready(view: Ptr, page: &Page) {
@@ -736,32 +744,41 @@ fn shown(page: &Page) -> Ptr {
     unsafe { (api.webkit_back_forward_list_get_current_item)((api.webkit_web_view_get_back_forward_list)(page.view)) }
 }
 
+/// The window does not follow an address. One that has not shown anything yet
+/// would stay empty.
+fn stay(page: &Page) {
+    settle(page, "SHOWN");
+    if shown(page).is_null() {
+        unsafe { on_close(page.view, page) };
+    }
+}
+
+/// Give an address to the app, which opens it or refuses it. Only one for each
+/// click or key: a script must not fill the desktop with windows of the browser.
+fn give(page: &Page, url: &str) {
+    if page.acted.take() {
+        emit(&format!("LINK {url}"));
+    }
+    stay(page);
+}
+
 /// Go to `url`, which this window does not show as it is.
 fn leave(page: &Page, url: &str) {
-    let api = api();
-    unsafe {
-        match place_of(url) {
-            Place::Secure(url) => {
-                if let Ok(url) = CString::new(url) {
-                    (api.webkit_web_view_load_uri)(page.view, url.as_ptr());
-                }
-            }
-            _ => {
-                hand_over(url);
-                settle(page, "SHOWN");
-                // A window that has not shown anything yet would stay empty.
-                if shown(page).is_null() {
-                    on_close(page.view, page);
-                }
+    match place_of(url) {
+        Place::Secure(url) => {
+            if let Ok(url) = CString::new(url) {
+                unsafe { (api().webkit_web_view_load_uri)(page.view, url.as_ptr()) };
             }
         }
+        _ => give(page, url),
     }
 }
 
 /// Decide about an address: before WebKit asks for it, and again when the
 /// answer comes. Only then does WebKit say whether a script or a form meant
 /// the whole page or a frame in it, such as a video or the check of a payment
-/// card. So the other site gets such a request, without anything of Steam's.
+/// card. So the other site gets such a request, without anything of Steam's,
+/// and the browser opens its address a second time, without the data of a form.
 unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) -> c_int {
     let (navigation, new_window) = (0, 1);
     let api = api();
@@ -779,30 +796,32 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
             return ignore();
         }
         if unsafe { (api.webkit_response_policy_decision_is_mime_type_supported)(decision) } == 0 {
-            hand_over(&url); // A file.
-            settle(page, "SHOWN");
+            give(page, &url); // A file.
             return ignore();
         }
         return 0;
     }
     let action = unsafe { (api.webkit_navigation_policy_decision_get_navigation_action)(decision) };
     let Some(url) = (unsafe { request_url((api.webkit_navigation_action_get_request)(action)) }) else { return 0 };
+    let clicked = unsafe { (api.webkit_navigation_action_is_user_gesture)(action) } != 0;
     match place_of(&url) {
         Place::Here => 0,
         Place::Secure(_) if kind == new_window => 0,
         Place::Secure(_) | Place::Elsewhere => {
-            let link_clicked = 0;
-            if kind == new_window || unsafe { (api.webkit_navigation_action_get_navigation_type)(action) } == link_clicked {
+            // Without a click a script has followed the link, maybe only in its own frame.
+            let link = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) } == 0;
+            if clicked && (link || kind == new_window) {
                 leave(page, &url);
                 return ignore();
             }
-            0
+            if kind == new_window { ignore() } else { 0 }
         }
         Place::OtherProtocol => {
-            // A page cannot start a game by itself.
-            if unsafe { (api.webkit_navigation_action_is_user_gesture)(action) } != 0 {
-                hand_over(&url);
-            }
+            // A page cannot start a game by itself. But a click may have opened
+            // the window or asked for the page, and Steam then sent it on.
+            let nothing_yet = page.asked.borrow().is_some() || shown(page).is_null();
+            let sent_on = nothing_yet && unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
+            if clicked || sent_on { give(page, &url) } else { stay(page) }
             ignore()
         }
     }
@@ -860,11 +879,14 @@ unsafe extern "C" fn on_crash(view: Ptr, _why: c_int, page: &Page) {
 
 /// The browser of the desktop downloads files.
 unsafe extern "C" fn on_download(_: Ptr, download: Ptr, _: Ptr) {
+    let api = api();
     unsafe {
-        if let Some(url) = request_url((api().webkit_download_get_request)(download)) {
-            hand_over(&url);
+        let view = (api.webkit_download_get_web_view)(download);
+        let page = APP.with(|app| app.pages.borrow().iter().copied().find(|page| page.view == view));
+        if let Some((page, url)) = page.zip(request_url((api.webkit_download_get_request)(download))) {
+            give(page, &url);
         }
-        (api().webkit_download_cancel)(download);
+        (api.webkit_download_cancel)(download);
     }
 }
 
@@ -884,6 +906,7 @@ fn show_waiting(app: &App) {
     let Some(url) = app.waiting.take() else { return };
     let page = app.main.get().unwrap_or_else(|| new_page(app, std::ptr::null_mut()));
     app.main.set(Some(page));
+    page.acted.set(true);
     let api = api();
     unsafe {
         page.asked.replace(Some(url.clone()));
