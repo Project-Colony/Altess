@@ -8,7 +8,7 @@ use store::query::{Filters, QueryItem, Sort};
 
 /// Steam's column of filters, and the space before it.
 const SIDE: f32 = 310.0;
-const GAP: f32 = 13.0;
+const GAP: f32 = 12.0;
 /// A row of results, and from one to the next.
 const ROW: f32 = 72.0;
 const STEP: f32 = 77.0;

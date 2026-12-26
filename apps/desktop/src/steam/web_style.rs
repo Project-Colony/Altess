@@ -602,9 +602,9 @@ pub fn entry(ui: &mut Ui, id: Id, rect: Rect, value: &mut String, hint: &str, si
 }
 
 /// Titles of the parts of a page, with a thin line under them that fades out.
-/// 32 high. `action` is a button with an outline at the right.
+/// 34 high. `action` is a button with an outline at the right.
 pub fn section(ui: &mut Ui, title: &str, action: Option<&str>) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let p = ui.painter();
     s::line(p, pos2(rect.left(), rect.top() + 11.0), Align::Min, title, w::font_medium(14.0), Color32::WHITE);
     let line = Rect::from_min_size(pos2(rect.left(), rect.top() + 23.0), vec2(rect.width(), 1.0));
@@ -620,10 +620,10 @@ pub fn section(ui: &mut Ui, title: &str, action: Option<&str>) -> bool {
 /// blue bar under it. Returns the one that was clicked.
 pub fn word_tabs<T: PartialEq + Copy>(ui: &mut Ui, current: T, tabs: &[(T, String)]) -> Option<T> {
     let mut picked = None;
+    // The row is as high as the words, not as a button.
+    let button = std::mem::take(&mut ui.spacing_mut().interact_size.y);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(18.0, 4.0);
-        // The row is as high as the words, not as a button.
-        ui.spacing_mut().interact_size.y = 0.0;
         for (value, label) in tabs {
             let on = *value == current;
             let text = laid(ui.painter(), label, w::font_medium(14.0), Color32::PLACEHOLDER);
@@ -640,6 +640,7 @@ pub fn word_tabs<T: PartialEq + Copy>(ui: &mut Ui, current: T, tabs: &[(T, Strin
             }
         }
     });
+    ui.spacing_mut().interact_size.y = button;
     picked
 }
 

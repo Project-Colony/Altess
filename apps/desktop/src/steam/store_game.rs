@@ -162,7 +162,7 @@ impl Store {
         let k = all.width() / WIDE;
         let ground = ui.painter().add(egui::Shape::Noop);
         let build = |rect: Rect| egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
-        let mut left = ui.new_child(build(Rect::from_min_size(all.min + vec2(1.0, 0.0), vec2((809.0 * k).round(), all.height()))));
+        let mut left = ui.new_child(build(Rect::from_min_size(all.min + vec2(1.0, 0.0), vec2((808.0 * k).round(), all.height()))));
         left.spacing_mut().item_spacing = Vec2::ZERO;
         let info = self.browse_info(id);
         let trailers = info.as_ref().map(|b| b.trailers.clone()).unwrap_or_default();
@@ -183,7 +183,10 @@ impl Store {
             let color = if reviews.score >= 7 { web::LINK } else if reviews.score >= 5 { hex(0xb9a074) } else { hex(0xa34c25) };
             let resp = fact(r, t!("All reviews:"), |ui, at| {
                 let end = s::line(ui.painter(), at, Align::Min, &words, w::font(13.0), color).right();
-                s::line(ui.painter(), pos2(end + 4.0, at.y), Align::Min, &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT);
+                let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT, 200.0);
+                if end + 4.0 + count.size().x <= ui.max_rect().right() {
+                    s::galley(ui.painter(), pos2(end + 4.0, at.y), Align::Min, count, FAINT);
+                }
             });
             resp.on_hover_text(t!("{percent}% of the {count} user reviews for this game are positive.", percent = reviews.percent_positive, count = web::count(reviews.count)));
         }
@@ -201,7 +204,7 @@ impl Store {
         let names: Vec<(u32, String)> = info.iter().flat_map(|i| i.tags.iter()).filter_map(|tag| Some((*tag, self.tag_name(*tag)?))).take(12).collect();
         if !names.is_empty() {
             // The tags stand at the foot of the column.
-            let foot = left.min_rect().bottom() - 71.0;
+            let foot = left.min_rect().bottom() - 77.0;
             r.add_space((foot - r.cursor().top()).max(12.0));
             let (line, _) = r.allocate_exact_size(vec2(r.available_width(), 17.0), Sense::hover());
             s::line(r.painter(), line.left_center(), Align::Min, t!("Popular user-defined tags for this product:"), w::font(12.0), FAINT);
@@ -222,7 +225,7 @@ impl Store {
                 self.open_tag(tag);
             }
         }
-        let bottom = left.min_rect().bottom().max(right.min_rect().bottom()) + 12.0;
+        let bottom = left.min_rect().bottom().max(right.min_rect().bottom()) + 13.0;
         let area = all.with_max_y(bottom);
         ui.painter().set(ground, egui::Shape::rect_filled(area, web::SQUARE, Color32::from_black_alpha(100)));
         ui.allocate_rect(area, Sense::hover());
@@ -489,6 +492,8 @@ impl Store {
         }
         ui.add_space(20.0);
         web::section(ui, t!("Content for this game"), None);
+        // Its rows begin right under the line.
+        ui.add_space(-9.0);
         for item in list.iter().take(8) {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
             let row = row.with_max_y(row.bottom() - 3.0);

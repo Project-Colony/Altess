@@ -85,6 +85,20 @@ pub(super) fn end(ui: &mut Ui, t: &Theme) {
     }
 }
 
+/// The level in its ring of 32 points, from 100 on in a hexagon.
+/// shortcut: Steam has another shape for every hundred; they are its pictures.
+pub(super) fn level(ui: &Ui, center: egui::Pos2, level: u32, color: Color32) {
+    let p = ui.painter();
+    let edge = Stroke::new(2.0, color);
+    if level < 100 {
+        p.circle_stroke(center, 15.0, edge);
+    } else {
+        let corner = |i: i32| center + 16.0 * Vec2::angled(std::f32::consts::FRAC_PI_3 * i as f32 + std::f32::consts::FRAC_PI_6);
+        p.add(Shape::closed_line((0..6).map(corner).collect(), edge));
+    }
+    s::line(p, center, Align::Center, &level.to_string(), s::font_light(if level < 1000 { 16.0 } else { 13.0 }), hex(0xe5e5e5));
+}
+
 /// A button in the color of the profile's theme.
 fn button(ui: &mut Ui, label: &str, theme: Option<themes::SteamTheme>) -> Response {
     let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(14.0), Color32::PLACEHOLDER);

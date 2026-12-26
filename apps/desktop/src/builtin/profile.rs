@@ -417,7 +417,7 @@ impl Extension for Profile {
                 let since = info.as_ref().and_then(|i| i.member_since);
                 self.header_side(&mut side_ui, &t, ctx, id, mine, since);
                 // Steam's header is at least 230 px tall; taller when its text runs longer.
-                let header_bottom = (header_top + if ui::steam(&t) { 228.0 } else { HEADER_H }).max(name_ui.min_rect().bottom() + 24.0).max(side_ui.min_rect().bottom() + 24.0);
+                let header_bottom = (header_top + if ui::steam(&t) { 228.0 } else { HEADER_H }).max(name_ui.min_rect().bottom().max(side_ui.min_rect().bottom()) + if ui::steam(&t) { 18.0 } else { 24.0 });
                 ui.allocate_rect(Rect::from_min_max(col.min, pos2(col.right(), header_bottom)), Sense::hover());
 
                 // ---- the two columns ----
@@ -1068,6 +1068,9 @@ fn level_badge(ui: &mut Ui, t: &Theme, level: u32) {
     let c = colors[(level as usize / 10) % colors.len()];
     let color = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
     let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+    if ui::steam(t) {
+        return steam::level(ui, r.center(), level, color);
+    }
     ui.painter().circle_stroke(r.center(), 16.0, Stroke::new(2.5, color));
     ui.painter().text(r.center(), Align2::CENTER_CENTER, level.to_string(), w::font_bold(13.5), t.text);
 }
