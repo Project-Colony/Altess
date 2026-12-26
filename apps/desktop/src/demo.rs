@@ -729,6 +729,13 @@ fn demo_family(me: model::SteamId) -> model::FamilyStatus {
     model::FamilyStatus { family: Some(family), role: Adult, ..Default::default() }
 }
 
+/// After leaving that family: an invitation as an adult and one as a child.
+fn demo_family_invites(me: model::SteamId) -> model::FamilyStatus {
+    let invite = |inviter, role| model::FamilyInvite { family_id: 1, inviter, role, invite_id: 1, awaiting_2fa: false };
+    let invites = vec![invite(me + 99, model::FamilyRole::Adult), invite(me + 100, model::FamilyRole::Child)];
+    model::FamilyStatus { invites, ..Default::default() }
+}
+
 fn demo_purchases() -> model::PurchasePage {
     let row = |date: &str, item: &str, kind: &str, total: &str| model::Purchase {
         date: date.into(),
@@ -847,6 +854,15 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadFriendApps { steam_id } => sink(Event::FriendApps { steam_id, result: Ok(vec![440, 570, 620, 730, 1145360]) }),
                 Command::LoadFamily { .. } => sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) }),
+                Command::RemoveFromFamily { steam_id, .. } if steam_id == me => {
+                    sink(Event::FamilyAction(Ok(model::FamilyActionDone::Left)));
+                    sink(Event::Family { steam_id: me, result: Ok(demo_family_invites(me)) });
+                }
+                Command::JoinFamily { .. } => sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::ConfirmByEmail)))),
+                Command::ConfirmJoinFamily { .. } => {
+                    sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::Done))));
+                    sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) });
+                }
                 Command::LoadAccountSecurity => sink(Event::AccountSecurity(Ok(model::AccountSecurity {
                     steam_guard: true,
                     authenticator: true,
@@ -854,6 +870,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     password_changed: Some(1_720_000_000),
                     ..Default::default()
                 }))),
+                Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {
                     let license = |date: &str, name: &str, method: &str| model::License { date: date.into(), name: name.into(), method: method.into(), package_id: None };

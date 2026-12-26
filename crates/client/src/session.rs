@@ -597,6 +597,7 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
+    inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
     /// Each running game's token on that pipe.
@@ -756,6 +757,7 @@ async fn online(
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
+        inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
         launch_layouts: HashMap::new(),
@@ -1590,15 +1592,15 @@ async fn online(
                     });
                 }
                 Some(Command::PostComment { steam_id, text }) => st.with_web(sink, move |web, sink| async move {
-                    let result = match web {
-                        Ok(w) => crate::social::post_comment(&w, steam_id, &text).await,
-                        Err(e) => Err(e),
+                    let result = match &web {
+                        Ok(w) => crate::social::post_comment(w, steam_id, &text).await,
+                        Err(e) => Err(e.clone()),
                     };
                     let ok = result.is_ok();
                     sink(Event::CommentPosted { steam_id, result: result.map(|_| ()) });
                     if ok {
-                        let w = crate::market::Web::anonymous();
-                        sink(Event::Comments { steam_id, result: crate::social::comments(Some(&w), steam_id, 0).await });
+                        // Signed in: a profile for friends only shows nobody else its comments.
+                        sink(Event::Comments { steam_id, result: crate::social::comments(web.as_deref().ok(), steam_id, 0).await });
                     }
                 }),
                 Some(Command::DeleteComment { steam_id, comment_id }) => {
@@ -1607,24 +1609,18 @@ async fn online(
                     // Steam's comment service first (what its web pages use
                     // now), the old form endpoint if that fails.
                     let result = match crate::social::delete_comment_service(&conn, steam_id, comment_id).await {
-                        Ok(()) => {
-                            let anon = crate::market::Web::anonymous();
-                            let w: &crate::market::Web = match &web {
-                                Ok(w) => w,
-                                Err(_) => &anon,
-                            };
-                            crate::social::comments(Some(w), steam_id, 0).await
-                        }
+                        // It is gone, even if the others can't be read again.
+                        Ok(()) => Ok(crate::social::comments(web.as_deref().ok(), steam_id, 0).await),
                         Err(service) => {
                             tracing::warn!("Community.DeleteCommentFromThread: {service}");
                             match web {
-                                Ok(w) => crate::social::delete_comment(&w, steam_id, comment_id).await,
+                                Ok(w) => crate::social::delete_comment(&w, steam_id, comment_id).await.map(Ok),
                                 Err(e) => Err(e),
                             }
                         }
                     };
                     match result {
-                        Ok(page) => sink(Event::Comments { steam_id, result: Ok(page) }),
+                        Ok(result) => sink(Event::Comments { steam_id, result }),
                         Err(e) => sink(Event::Error(format!("Couldn't delete the comment: {e}"))),
                     }
                     });
@@ -1768,8 +1764,20 @@ async fn online(
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move {
                         match crate::account::join_family(&conn, family_id).await {
-                            Ok(needs_2fa) => {
-                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined { needs_2fa })));
+                            Ok(outcome) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(outcome))));
+                                reload_family(&family_gate, &conn, &sink, me, &language).await;
+                            }
+                            Err(e) => sink(Event::FamilyAction(Err(e))),
+                        }
+                    });
+                }
+                Some(Command::ConfirmJoinFamily { family_id, invite_id, code, language }) => {
+                    let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
+                    tokio::spawn(async move {
+                        match crate::account::confirm_join_family(&conn, family_id, invite_id, code).await {
+                            Ok(()) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::Done))));
                                 reload_family(&family_gate, &conn, &sink, me, &language).await;
                             }
                             Err(e) => sink(Event::FamilyAction(Err(e))),
@@ -3416,13 +3424,21 @@ impl Online {
         });
     }
 
+    /// Your own inventory comes over the connection, everybody else's from Steam's website.
     fn load_inventory(&self, steam_id: SteamId, app_id: AppId, context_id: u64, language: String, sink: &Sink) {
+        let reads = self.inventory_reads.clone();
+        let Some((inv, start)) = reads.begin((steam_id, app_id, context_id)) else { return };
+        if steam_id != self.me {
+            return self.with_web(sink, move |web, sink| async move {
+                let web = web.ok();
+                let (inv, rest) = read_inventory(inv, start, |start| crate::market::others_inventory(web.as_deref(), steam_id, app_id, context_id, &language, start)).await;
+                reads.end(&inv, rest);
+                sink(Event::Inventory(inv));
+            });
+        }
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let mut inv = model::Inventory { steam_id, app_id, context_id, ..Default::default() };
-            let mut start = None;
-            // Steam caps a page at 2000 items; stop at a sane total.
-            while inv.items.len() < 20_000 {
+            let (inv, _) = read_inventory(inv, start, |start| {
                 let req = CEconGetInventoryItemsWithDescriptionsRequest {
                     steamid: Some(steam_id),
                     appid: Some(app_id),
@@ -3433,33 +3449,17 @@ impl Online {
                     count: Some(2000),
                     ..Default::default()
                 };
-                match conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await {
-                    Ok(r) => {
-                        inv.total = r.total_inventory_count();
-                        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
-                        for a in &r.assets {
-                            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
-                            inv.items.push(econ_item(steam_id, a, d));
-                        }
-                        if r.more_items() && r.last_assetid() != 0 {
-                            start = Some(r.last_assetid());
-                        } else {
-                            break;
-                        }
-                    }
-                    Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => {
-                        inv.error = Some("private".into());
-                        break;
-                    }
-                    Err(e) => {
-                        inv.error = Some(e.to_string());
-                        break;
-                    }
+                let conn = conn.clone();
+                async move {
+                    conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await.map_err(|e| match e {
+                        net::Error::EResult(code, _) if code == eresult::ACCESS_DENIED => "private".into(),
+                        e => e.to_string(),
+                    })
                 }
-            }
-            if inv.total == 0 {
-                inv.total = inv.items.len() as u32;
-            }
+            })
+            .await;
+            // It starts again at the first page: an item may have been sold since.
+            reads.end(&inv, None);
             sink(Event::Inventory(inv));
         });
     }
@@ -5134,6 +5134,62 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
     .unwrap_or_default()
 }
 
+/// The inventories that are being read (`None`), and those that broke off
+/// after some pages: what there is, and the asset after which it goes on.
+/// Steam's website soon refuses an account that asks for much, so two pages of
+/// Aurora share one answer, and another try does not start from the beginning.
+#[derive(Clone, Default)]
+struct InventoryReads(std::sync::Arc<std::sync::Mutex<HashMap<(SteamId, AppId, u64), Option<(model::Inventory, u64)>>>>);
+
+impl InventoryReads {
+    /// What to start with, or `None` while this inventory is being read.
+    fn begin(&self, key: (SteamId, AppId, u64)) -> Option<(model::Inventory, Option<u64>)> {
+        match self.0.lock().unwrap().insert(key, None) {
+            Some(None) => None,
+            Some(Some((inv, after))) => Some((model::Inventory { error: None, ..inv }, Some(after))),
+            None => Some((model::Inventory { steam_id: key.0, app_id: key.1, context_id: key.2, ..Default::default() }, None)),
+        }
+    }
+
+    fn end(&self, inv: &model::Inventory, rest: Option<u64>) {
+        let (key, mut reads) = ((inv.steam_id, inv.app_id, inv.context_id), self.0.lock().unwrap());
+        match rest {
+            Some(after) => reads.insert(key, Some((inv.clone(), after))),
+            None => reads.remove(&key),
+        };
+    }
+}
+
+/// Fill an inventory page by page. `page` answers with the items after an
+/// asset. If that fails after the first page, the asset to go on from comes back.
+async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDescriptionsResponse, String>>>(mut inv: model::Inventory, mut start: Option<u64>, page: impl Fn(Option<u64>) -> F) -> (model::Inventory, Option<u64>) {
+    // Steam caps a page at 2000 items; stop at a sane total.
+    while inv.items.len() < 20_000 {
+        let r = match page(start).await {
+            Ok(r) => r,
+            Err(e) => {
+                inv.error = Some(e);
+                return (inv, start);
+            }
+        };
+        inv.total = r.total_inventory_count();
+        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
+        for a in &r.assets {
+            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
+            inv.items.push(econ_item(inv.steam_id, a, d));
+        }
+        // The same last item again would ask for the same page for ever.
+        if !r.more_items() || r.last_assetid() == 0 || start == Some(r.last_assetid()) {
+            break;
+        }
+        start = Some(r.last_assetid());
+    }
+    if inv.total == 0 {
+        inv.total = inv.items.len() as u32;
+    }
+    (inv, None)
+}
+
 fn econ_item(owner: SteamId, a: &CEconAsset, d: &CEconItemDescription) -> model::InventoryItem {
     let color = |c: &str| Some(c.trim_start_matches('#').to_string()).filter(|c| !c.is_empty());
     model::InventoryItem {
@@ -5293,6 +5349,44 @@ mod tests {
         assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_inventory_is_read_to_its_last_page() {
+        use proto::{CEconAsset, CEconGetInventoryItemsWithDescriptionsResponse as Page, CEconItemAction, CEconItemDescription};
+        let page = |asset: u64, more: bool| Page {
+            assets: vec![CEconAsset { assetid: Some(asset), classid: Some(9), ..Default::default() }],
+            descriptions: vec![CEconItemDescription {
+                classid: Some(9),
+                name: Some("Blue pen".into()),
+                actions: vec![CEconItemAction { link: Some("steam://S%owner_steamid%A%assetid%".into()), name: Some("Look at it".into()) }],
+                ..Default::default()
+            }],
+            more_items: Some(more),
+            last_assetid: Some(asset),
+            total_inventory_count: Some(2),
+            ..Default::default()
+        };
+        let theirs = || model::Inventory { steam_id: 5, ..Default::default() };
+        let ids = |inv: &model::Inventory| inv.items.iter().map(|i| i.asset_id).collect::<Vec<_>>();
+        let (whole, rest) = super::read_inventory(theirs(), None, |start| std::future::ready(Ok(if start.is_none() { page(11, true) } else { page(12, false) }))).await;
+        assert_eq!((ids(&whole), whole.total, whole.error, rest), (vec![11, 12], 2, None, None));
+        assert_eq!(whole.items[1].actions[0].1, "steam://S5A12");
+        // Steam that keeps sending the same page is asked twice, not for ever.
+        assert_eq!(super::read_inventory(theirs(), None, |_| std::future::ready(Ok(page(11, true)))).await.0.items.len(), 2);
+
+        // The second page fails: the first one is kept, and the next try goes on after it.
+        let (reads, key) = (super::InventoryReads::default(), (5, 0, 0));
+        let (inv, start) = reads.begin(key).unwrap();
+        assert!(start.is_none() && reads.begin(key).is_none(), "it is being read");
+        let (broken, rest) = super::read_inventory(inv, start, |start| std::future::ready(if start.is_none() { Ok(page(11, true)) } else { Err("busy".into()) })).await;
+        assert_eq!((ids(&broken), broken.error.as_deref(), rest), (vec![11], Some("busy"), Some(11)));
+        reads.end(&broken, rest);
+        let (inv, start) = reads.begin(key).unwrap();
+        let (whole, rest) = super::read_inventory(inv, start, |start| std::future::ready(Ok(page(start.unwrap() + 1, false)))).await;
+        assert_eq!((ids(&whole), whole.error.as_deref(), rest), (vec![11, 12], None, None));
+        reads.end(&whole, rest);
+        assert_eq!(reads.begin(key).map(|(inv, start)| (inv.items.len(), start)), Some((0, None)), "a finished one is read anew");
     }
 
     #[test]
@@ -5513,6 +5607,7 @@ mod reorder_tests {
             concurrency: 16,
             refresh_token: String::new(),
             web: Default::default(),
+            inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
             launch_layouts: HashMap::new(),

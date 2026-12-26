@@ -926,6 +926,22 @@
 "own layout|theme" = "disposition propre"
 "script|theme" = "script"
 "Show all compatibility tools" = "Afficher tous les outils de compatibilité"
+"Join {name}'s family?" = "Rejoindre la famille de {name} ?"
+"You'd join as: {role}" = "Vous rejoindriez en tant que : {role}"
+"Once you accept, you can't join a different Steam Family for one year, even if you leave." = "Une fois l'invitation acceptée, vous ne pourrez pas rejoindre une autre famille Steam pendant un an, même si vous partez."
+"Any adult in the family gets full control over a child's account: playtime, games, store and community." = "Tout adulte de la famille obtient le contrôle total du compte de l'enfant : temps de jeu, jeux, magasin et communauté."
+"A child can't leave a family; only an adult in it or Steam Support can remove them." = "Un enfant ne peut pas quitter une famille ; seul un adulte de la famille ou le support Steam peut le retirer."
+"Only join as a child if a parent or guardian you trust invited you. Steam Support will never ask you to." = "Ne rejoignez en tant qu'enfant que si un parent ou tuteur de confiance vous a invité. Le support Steam ne vous le demandera jamais."
+"Only join people you know and trust, in your household." = "Ne rejoignez que des personnes de votre foyer que vous connaissez et en qui vous avez confiance."
+"Steam may ask you to confirm in the Steam Mobile app or by email." = "Steam peut vous demander de confirmer dans l'application mobile ou par e-mail."
+"I understand I can't join another family for a year" = "Je comprends que je ne pourrai pas rejoindre une autre famille pendant un an"
+"Accept and join" = "Accepter et rejoindre"
+"Confirm joining the family" = "Confirmez votre arrivée dans la famille"
+"Steam emailed you a confirmation code. Enter it to join this family." = "Steam vous a envoyé un code de confirmation par e-mail. Saisissez-le pour rejoindre cette famille."
+"Confirmation code" = "Code de confirmation"
+"Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam a envoyé une demande à votre application mobile. Approuvez-la pour rejoindre cette famille."
+"A confirmation request has already been sent. Approve it to join this family." = "Une demande de confirmation a déjà été envoyée. Approuvez-la pour rejoindre cette famille."
+"Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam demande une autre confirmation que cette application ne peut pas afficher. Terminez-la sur le site de Steam."
 
 # --- Properties of a game ---
 
@@ -934,6 +950,11 @@
 # --- Sign-in and small windows ---
 
 # --- Store, community, profile, inventory ---
+"The Market is busy. Try again in a minute." = "Le Marché est surchargé. Réessayez dans une minute."
+"Couldn't sign in to Steam Community to read this inventory" = "Impossible de se connecter à la communauté Steam pour lire cet inventaire"
+"Steam is limiting inventory requests. Try again in a minute." = "Steam limite les demandes d'inventaire. Réessayez dans une minute."
+"Steam didn't return this inventory" = "Steam n'a pas renvoyé cet inventaire"
+"Only {n} of {all} items were loaded" = "Seuls {n} objets sur {all} ont été chargés"
 "Recommendations|store" = "Recommandations"
 "Categories|store" = "Catégories"
 "Hardware|store" = "Matériel"

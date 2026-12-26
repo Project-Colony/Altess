@@ -12,7 +12,7 @@ const MANAGE: &str = "https://store.steampowered.com/account/familymanagement";
 /// Space between the cards of two members.
 const APART: f32 = 10.0;
 
-fn role_name(role: FamilyRole) -> &'static str {
+pub(super) fn role_name(role: FamilyRole) -> &'static str {
     match role {
         FamilyRole::Adult => t!("Adult|family"),
         FamilyRole::Child => t!("Child|family"),
@@ -74,10 +74,8 @@ impl AccountPages {
                 });
             });
             if join {
-                self.family_busy = true;
-                ctx.send(Command::JoinFamily { family_id: inv.family_id, language: language() });
-            }
-            if decline {
+                self.family_join = Some((inv.clone(), JoinStep::Ask { inviter_name: name, understood: false }));
+            } else if decline {
                 self.family_confirm = Some(FamilyConfirm::DeclineInvite { family_id: inv.family_id, inviter_name: name });
             }
         }

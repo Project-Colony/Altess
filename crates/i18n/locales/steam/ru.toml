@@ -926,6 +926,22 @@
 "own layout|theme" = "своя раскладка"
 "script|theme" = "скрипт"
 "Show all compatibility tools" = "Показать все инструменты совместимости"
+"Join {name}'s family?" = "Вступить в семью {name}?"
+"You'd join as: {role}" = "Вы вступите как: {role}"
+"Once you accept, you can't join a different Steam Family for one year, even if you leave." = "После принятия вы не сможете вступить в другую семью Steam в течение года, даже если выйдете из этой."
+"Any adult in the family gets full control over a child's account: playtime, games, store and community." = "Любой взрослый в семье получает полный контроль над аккаунтом ребёнка: время игры, игры, магазин и сообщество."
+"A child can't leave a family; only an adult in it or Steam Support can remove them." = "Ребёнок не может сам выйти из семьи: удалить его может только взрослый из семьи или поддержка Steam."
+"Only join as a child if a parent or guardian you trust invited you. Steam Support will never ask you to." = "Вступайте как ребёнок, только если вас пригласил родитель или опекун, которому вы доверяете. Поддержка Steam никогда об этом не попросит."
+"Only join people you know and trust, in your household." = "Вступайте только к людям из вашего дома, которых вы знаете и которым доверяете."
+"Steam may ask you to confirm in the Steam Mobile app or by email." = "Steam может попросить подтверждение в мобильном приложении или по почте."
+"I understand I can't join another family for a year" = "Я понимаю, что не смогу вступить в другую семью в течение года"
+"Accept and join" = "Принять и вступить"
+"Confirm joining the family" = "Подтвердите вступление в семью"
+"Steam emailed you a confirmation code. Enter it to join this family." = "Steam отправил код подтверждения на вашу почту. Введите его, чтобы вступить в семью."
+"Confirmation code" = "Код подтверждения"
+"Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam отправил запрос в мобильное приложение. Подтвердите его там, чтобы вступить в семью."
+"A confirmation request has already been sent. Approve it to join this family." = "Запрос на подтверждение уже отправлен. Подтвердите его, чтобы вступить в семью."
+"Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam требует ещё одно подтверждение, которое приложение показать не может. Завершите его на сайте Steam."
 
 # --- Properties of a game ---
 
@@ -934,6 +950,11 @@
 # --- Sign-in and small windows ---
 
 # --- Store, community, profile, inventory ---
+"The Market is busy. Try again in a minute." = "Торговая площадка перегружена. Попробуйте через минуту."
+"Couldn't sign in to Steam Community to read this inventory" = "Не удалось войти в сообщество Steam, чтобы прочитать этот инвентарь"
+"Steam is limiting inventory requests. Try again in a minute." = "Steam ограничивает запросы инвентаря. Попробуйте через минуту."
+"Steam didn't return this inventory" = "Steam не вернул этот инвентарь"
+"Only {n} of {all} items were loaded" = "Загружено предметов: {n} из {all}"
 "Recommendations|store" = "Рекомендации"
 "Categories|store" = "Категории"
 "Hardware|store" = "Устройства"
