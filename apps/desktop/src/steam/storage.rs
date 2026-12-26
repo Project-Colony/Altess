@@ -250,6 +250,15 @@ fn notice(ui: &mut Ui, text: &str, glyph: g::Glyph, color: Color32) {
     s::galley(ui.painter(), pos2(rect.left() + 26.0, rect.center().y), Align::Min, galley, color);
 }
 
+/// What a move does with the saves and settings in the Proton prefix of the
+/// game, and whether that is something to look out for.
+pub(super) fn saves_note(game: &InstalledGame, dest: Option<&Path>) -> Option<(&'static str, bool)> {
+    Some(match local::manage::prefix_moves(game, dest?)? {
+        true => (t!("The saves and settings of the game move too."), false),
+        false => (t!("The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."), true),
+    })
+}
+
 /// The frame of these dialogs. True when it was closed with the cross or Escape.
 fn frame<R>(ui: &Ui, id: egui::Id, title: &str, danger: bool, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let shown = w::modal(ui.ctx(), id).show(ui.ctx(), |ui| {
@@ -286,6 +295,13 @@ impl MoveDialog {
         let folders = self.folders.get(ctx).to_vec();
         let (size, wait) = (self.game.size_on_disk, held_up(ctx, app));
         let fits = self.dest.as_deref().and_then(available_space).is_none_or(|free| free >= size);
+        let saves = saves_note(&self.game, self.dest.as_deref());
+        let show_saves = |ui: &mut Ui| {
+            if let Some((note, care)) = saves {
+                ui.add_space(6.0);
+                text(ui, note, if care { YELLOW } else { SOFT });
+            }
+        };
         let (mut go, mut other) = (false, false);
         let (button, close) = frame(ui, egui::Id::unique(("steam-move", salt, app)), t!("Move Content"), false, |ui| {
             match step {
@@ -294,6 +310,7 @@ impl MoveDialog {
                     text(ui, &t!("Select the target drive “{name}” ({size}) should be moved to:", name = self.name, size = ui::bytes(size)), SOFT);
                     ui.add_space(6.0);
                     other = folder_field(ui, &folders, &mut self.dest, Some(&self.game.library));
+                    show_saves(ui);
                     if let Some(wait) = wait {
                         notice(ui, wait, g::ALERT, YELLOW);
                     } else if !fits {
@@ -304,7 +321,10 @@ impl MoveDialog {
                     text(ui, &t!("Moving content for “{name}”…", name = self.name), SOFT);
                     bar(ui, part);
                 }
-                Step::Done => text(ui, t!("All content moved successfully"), SOFT),
+                Step::Done => {
+                    text(ui, t!("All content moved successfully"), SOFT);
+                    show_saves(ui);
+                }
                 Step::Failed => {
                     text(ui, t!("Moving content for the following apps has failed:"), SOFT);
                     text(ui, &format!("- {}", self.name), SOFT);
@@ -653,8 +673,15 @@ mod tests {
         };
         let at = |texts: &[(String, Rect)], text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
 
-        let (texts, fills) = frame(&state, vec![]);
+        let (mut texts, fills) = frame(&state, vec![]);
         assert!(fills.iter().any(|f| f.0.size() == vec2(600.0, 42.0)), "the field with the folder");
+        let notes = ["The saves and settings of the game move too.", "The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."];
+        assert!(texts.iter().all(|t| !notes.contains(&t.0.as_str())), "a game without a prefix");
+        for (library, note) in [&from, &to].into_iter().zip(notes) {
+            std::fs::create_dir_all(library.join("steamapps/compatdata/7/pfx")).unwrap();
+            texts = frame(&state, vec![]).0;
+            at(&texts, note);
+        }
         let button = at(&texts, "Move");
         let press = |pressed| egui::Event::PointerButton { pos: button, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         for events in [vec![egui::Event::PointerMoved(button)], vec![press(true)], vec![press(false)]] {
@@ -671,6 +698,7 @@ mod tests {
         std::fs::rename(record(&from), record(&to)).unwrap();
         let (texts, _) = frame(&state, vec![]);
         at(&texts, "All content moved successfully");
+        at(&texts, notes[1]);
         at(&texts, "Close");
         let _ = std::fs::remove_dir_all(&top);
     }

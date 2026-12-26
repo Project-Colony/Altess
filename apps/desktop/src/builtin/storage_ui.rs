@@ -12,6 +12,7 @@ use ui::{Theme, icons, widgets as w};
 #[path = "../steam/storage.rs"]
 mod steam;
 pub(crate) use steam::{Folder, Folders, LibraryDialog, YELLOW};
+use steam::saves_note;
 
 /// Modal state for moving, backing up, or restoring a game.
 pub(super) enum StorageDialog {
@@ -119,6 +120,9 @@ impl MoveDialog {
                 }
             }
             ui.add_space(8.0);
+            if let Some((note, care)) = saves_note(&self.game, self.dest.as_deref()) {
+                ui.add(egui::Label::new(w::text(note, 13.0, if care { t.away } else { t.text_dim })).wrap());
+            }
             if need > 0 {
                 ui.label(w::text(t!("Space required: {size}", size = ui::bytes(need)), 13.0, t.text));
             }
