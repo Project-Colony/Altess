@@ -932,6 +932,27 @@ impl Library {
         (side.anchor, side.range, side.range_end) = (None, None, None);
     }
 
+    /// Lets go of the games that the list does not show any more, folded away,
+    /// hidden or filtered out: what is done with all of them would reach games
+    /// that nobody sees. Returns the lines that are picked.
+    fn pick_listed(&mut self, groups: &[Group], lines: &[Line]) -> HashSet<usize> {
+        let mut picked = HashSet::new();
+        let side = &mut self.steam.side;
+        if side.several.is_empty() && side.anchor.is_none() {
+            return picked;
+        }
+        let games = lines.iter().enumerate().filter_map(|(i, l)| match *l {
+            Line::Game(g, r) => Some(((groups[g].key.as_str(), Some(groups[g].rows[r].id)), i)),
+            Line::Title(_) => None,
+        });
+        let games: HashMap<(&str, Option<AppId>), usize> = games.collect();
+        let line = |spot: &Spot| games.get(&(spot.0.as_str(), spot.1)).copied();
+        side.several.retain(|spot| line(spot).inspect(|i| _ = picked.insert(*i)).is_some());
+        side.anchor.take_if(|spot| line(spot).is_none());
+        side.range_end.take_if(|spot| line(spot).is_none());
+        picked
+    }
+
     /// The line of the game whose page is open: the first one that is picked goes with it.
     fn open_spot(&self) -> Option<Spot> {
         let open = self.open_game()?;
@@ -1041,6 +1062,7 @@ impl Library {
         groups.retain(|g| !g.rows.is_empty());
         let groups = groups;
         if groups.is_empty() {
+            self.pick_none();
             self.steam.side.offset = 0.0;
             if ctx.state.apps.is_some() || !ctx.local.games.is_empty() || self.searching() {
                 self.nothing(ui, ctx, room);
@@ -1070,6 +1092,7 @@ impl Library {
                 lines.extend((0..group.rows.len()).map(|r| Line::Game(g, r)));
             }
         }
+        let picked = self.pick_listed(&groups, &lines);
         let spot = |line: Line| match line {
             Line::Title(g) => (groups[g].key.clone(), None),
             Line::Game(g, r) => (groups[g].key.clone(), Some(groups[g].rows[r].id)),
@@ -1135,10 +1158,7 @@ impl Library {
             for i in first..last {
                 match lines[i] {
                     Line::Title(g) => self.title_line(ui, ctx, &groups, g, place(i, LINE), lit == Some(i)),
-                    Line::Game(g, r) => {
-                        let picked = self.steam.side.several.iter().any(|s| s.1 == Some(groups[g].rows[r].id) && s.0 == groups[g].key);
-                        self.game_line(ui, t, ctx, &groups[g], groups[g].rows[r], place(i, LINE - 2.0), lit == Some(i) || picked, &friends)
-                    }
+                    Line::Game(g, r) => self.game_line(ui, t, ctx, &groups[g], groups[g].rows[r], place(i, LINE - 2.0), lit == Some(i) || picked.contains(&i), &friends),
                 }
             }
         });
@@ -2039,6 +2059,55 @@ pub(super) mod tests {
         assert_eq!(bench.library.collections[1].games, [1, 2, 3, 4, 5].into());
         bench.click(row(1));
         assert_eq!((bench.library.selected, bench.library.picked()), (Some(1), vec![]));
+    }
+
+    #[test]
+    fn a_game_that_leaves_the_list_is_no_longer_picked() {
+        let row = |line: usize| pos2(120.0, 220.0 + LINE * line as f32);
+        // Games 1 and 2 of group A are picked; then something happens to the list.
+        let mut after = |change: &dyn Fn(&mut Bench)| {
+            let mut bench = Bench::new(&[1, 2, 3, 4, 5]);
+            bench.library.collections = vec![collection("A", &[1, 2, 3]), collection("B", &[4, 5])];
+            bench.library.steam.kept.kinds.insert(Kind::Tools);
+            bench.library.steam.kept.tools_explained = true;
+            bench.frame(0.0, vec![]);
+            bench.click_with(Modifiers::COMMAND, row(1));
+            bench.click_with(Modifiers::COMMAND, row(2));
+            assert_eq!(bench.library.picked(), [1, 2]);
+            change(&mut bench);
+            bench.rest();
+            bench
+        };
+        let mut folded = after(&|b| _ = b.library.collapsed_groups.insert(collection_key(&b.library.collections[0])));
+        assert!(folded.library.picked().is_empty(), "folded away");
+        // Game 5 is now three lines under the title of A, and a range begins anew.
+        folded.click_with(Modifiers::COMMAND, row(3));
+        assert_eq!(folded.library.picked(), [5]);
+
+        assert_eq!(after(&|b| _ = b.library.hidden.insert(1)).library.picked(), [2], "hidden");
+        assert_eq!(after(&|b| _ = b.library.collections[0].games.remove(&2)).library.picked(), [1], "taken out of the collection that shows it");
+        let tool = |b: &mut Bench| {
+            b.state.apps.as_mut().unwrap().get_mut(&2).unwrap().kind = "tool".into();
+            b.library.steam.kept.kinds.remove(&Kind::Tools);
+        };
+        assert_eq!(after(&tool).library.picked(), [1], "its type is not listed");
+
+        // A search that goes on, where the first one still found all of them.
+        let mut bench = Bench::new(&[1, 2, 20]);
+        bench.library.steam.side.search = "game".into();
+        bench.frame(0.0, vec![]);
+        bench.click_with(Modifiers::COMMAND, row(1));
+        bench.click_with(Modifiers::SHIFT, row(3));
+        assert_eq!(bench.library.picked(), [1, 2, 20]);
+        bench.library.steam.side.search = "game 00000".into();
+        bench.rest();
+        assert_eq!(bench.library.picked().len(), 3);
+        bench.library.steam.side.search = "2".into();
+        bench.rest();
+        assert_eq!(bench.library.picked(), [2, 20]);
+        bench.library.steam.side.search = "nothing".into();
+        bench.rest();
+        assert!(bench.library.picked().is_empty(), "nothing is listed");
     }
 
     #[test]
