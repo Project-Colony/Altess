@@ -237,8 +237,7 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
                 app_id: id,
                 install_dir: g.install_dir.clone(),
                 mode: client::cloud::Mode::Check,
-                keep_local: vec![],
-                keep_cloud: vec![],
+                keep: None,
                 then_launch: None,
             });
         }
@@ -309,14 +308,12 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
                     app_id: id,
                     install_dir: g.install_dir.clone(),
                     mode: client::cloud::Mode::Sync,
-                    keep_local: vec![],
-                    keep_cloud: vec![],
+                    keep: None,
                     then_launch: None,
                 });
             }
             let mut bx = r.right() + 16.0 * s;
             if let Some(rep) = report.as_ref().filter(|r| !r.conflicts.is_empty()) {
-                let names: Vec<String> = rep.conflicts.iter().map(|c| c.name.clone()).collect();
                 let (r2, use_cloud) = button(
                     bp,
                     ui,
@@ -334,8 +331,7 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
                         app_id: id,
                         install_dir: g.install_dir.clone(),
                         mode: client::cloud::Mode::Sync,
-                        keep_local: vec![],
-                        keep_cloud: names.clone(),
+                        keep: Some(client::cloud::Keep::Cloud),
                         then_launch: None,
                     });
                 }
@@ -357,8 +353,7 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
                         app_id: id,
                         install_dir: g.install_dir.clone(),
                         mode: client::cloud::Mode::Sync,
-                        keep_local: names,
-                        keep_cloud: vec![],
+                        keep: Some(client::cloud::Keep::Here(rep.change)),
                         then_launch: None,
                     });
                 }

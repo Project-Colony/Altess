@@ -14,7 +14,7 @@
 //! | Play without a sync, after such a question | 2 with `ignore_pending_operations`, then 4 | Not waited for. |
 //! | The game closed, or crashed | 5. `GetAppFileChangelist` | None: Steam is told nothing. 5 to 7 are for the next connection. |
 //! | | 6. `BeginAppUploadBatch`, the files, `CompleteAppUploadBatchBlocking` | Only saves that nobody else changed since the last sync. |
-//! | | 7. `SignalAppExitSyncDone` | `uploads_required`: there was something to send. `uploads_completed`: nothing of it is left here. |
+//! | | 7. `SignalAppExitSyncDone` | `uploads_required`: there was something to send. `uploads_completed`: nothing of it is left here. A save that couldn't be fetched is neither. |
 //! | Play, not connected | 4 only | 5 to 7 are for the next connection. |
 //! | Aurora ended before the game | nothing | 5 to 7 at the next sign-in, once the game has closed. |
 //!
@@ -28,12 +28,13 @@
 //! with 7 and opened again by the answer, so a question that nobody answers
 //! doesn't look like a running game to the other computers.
 
-use crate::cloud::{self, Mode, Target};
+use crate::cloud::{self, Keep, Mode, Target};
 use crate::offline;
 use model::{AppId, CloudElsewhere, CloudReport, CloudSession};
 use net::Connection;
 use proto::*;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Steam's number for a PC (`EGamingDeviceType`).
 const DEVICE_PC: i32 = 1;
@@ -70,35 +71,40 @@ pub(crate) fn machine_name() -> String {
 
 /// Steps 1 to 3 for a game that is about to start. With `mode`
 /// [`Mode::Sync`], after a conflict, the saves the player kept also go up.
-/// The second value says whether the player has to be asked first.
-pub(crate) async fn before(conn: &Connection, t: &Target, mode: Mode, keep_local: &[String], keep_cloud: &[String], play_anyway: bool) -> (CloudReport, bool) {
+/// The second value says whether the game may start. Otherwise the player has
+/// to be asked first, unless `stop` was set on the way.
+pub(crate) async fn before(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>, play_anyway: bool, stop: &AtomicBool) -> (CloudReport, bool) {
     let mut report = cloud::report(t);
-    let Some(list) = cloud::list(conn, t, &mut report).await else { return (report, true) };
+    let Some(list) = cloud::list(conn, t, &mut report).await else { return (report, false) };
+    if stop.load(Ordering::Relaxed) {
+        return (report, false);
+    }
     let (go, elsewhere) = launch_intent(conn, t.app_id, play_anyway).await;
     report.elsewhere = elsewhere;
     if !go {
-        return (report, true);
+        return (report, false);
     }
-    // An earlier run may still have saves to send.
-    let left = offline::cloud_open(t.steam_id).iter().any(|(app, _)| *app == t.app_id);
     offline::add_cloud_open(t.steam_id, t.app_id, &t.install_dir);
-    cloud::apply(conn, t, mode, keep_local, keep_cloud, list, &mut report).await;
-    let ask = !settled(&report);
-    if ask {
+    cloud::apply(conn, t, mode, keep, list, stop, &mut report).await;
+    let start = settled(&report) && !stop.load(Ordering::Relaxed);
+    if !start {
         exit_sync_done(conn, &report);
-        if !left {
-            offline::remove_cloud_open(t.steam_id, t.app_id);
+        // Steam was told of saves that wait here, so they are sent later even if the game isn't started again.
+        if report.waiting > 0 {
+            offline::add_cloud_pending(t.steam_id, t.app_id, &t.install_dir);
         }
+        offline::remove_cloud_open(t.steam_id, t.app_id);
     }
-    (report, ask)
+    (report, start)
 }
 
 /// Steps 5 to 7, for a game that has closed or when the player asks for a sync.
-pub(crate) async fn after(conn: &Connection, t: &Target, mode: Mode, keep_local: &[String], keep_cloud: &[String]) -> CloudReport {
+pub(crate) async fn after(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>) -> CloudReport {
     let mut report = cloud::report(t);
     if let Some(list) = cloud::list(conn, t, &mut report).await {
-        cloud::apply(conn, t, mode, keep_local, keep_cloud, list, &mut report).await;
+        cloud::apply(conn, t, mode, keep, list, &AtomicBool::new(false), &mut report).await;
         exit_sync_done(conn, &report);
+        cloud::usage(conn, t, &mut report).await;
     }
     report
 }
@@ -172,12 +178,11 @@ fn elsewhere(o: &CCloudPendingRemoteOperation) -> CloudElsewhere {
 
 /// Tell Steam that this computer is done with the saves of a game for now.
 fn exit_sync_done(conn: &Connection, report: &CloudReport) {
-    let completed = settled(report);
     let done = CCloudAppExitSyncDoneNotification {
         appid: Some(report.app_id),
         client_id: Some(client_id()),
-        uploads_completed: Some(completed),
-        uploads_required: Some(report.uploaded > 0 || !completed),
+        uploads_completed: Some(report.waiting == 0),
+        uploads_required: Some(report.uploaded + report.waiting > 0),
     };
     if let Err(e) = conn.notify_service("Cloud.SignalAppExitSyncDone#1", &done) {
         tracing::warn!("couldn't tell Steam Cloud that the saves of {} are done: {e}", report.app_id);

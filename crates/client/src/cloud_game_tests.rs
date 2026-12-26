@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 const SAVE: &str = "%GameInstall%saves/slot1.sav";
+const SAVE_2: &str = "%GameInstall%saves/slot2.sav";
 const STORAGE: &str = "files.invalid";
 /// The id of the other computer.
 const OTHER: u64 = 7;
@@ -21,9 +22,9 @@ const OTHER: u64 = 7;
 /// What the made-up storage serves, by path.
 static STORED: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Mutex::default);
 
-/// The body of a file in the made-up storage.
-pub(crate) fn stored(url: &reqwest::Url) -> Option<Vec<u8>> {
-    (url.host_str() == Some(STORAGE)).then(|| STORED.lock().unwrap().get(url.path()).cloned())?
+/// The body of a file in the made-up storage. It doesn't answer for a file that it doesn't have.
+pub(crate) fn stored(url: &reqwest::Url) -> Option<Result<Vec<u8>, String>> {
+    (url.host_str() == Some(STORAGE)).then(|| STORED.lock().unwrap().get(url.path()).cloned().ok_or_else(cloud::timed_out))
 }
 
 fn sha(data: &[u8]) -> Vec<u8> {
@@ -44,6 +45,8 @@ struct Steam {
     /// The other computer isn't done.
     pending: Option<CCloudPendingRemoteOperation>,
     calls: Vec<String>,
+    /// How often it was asked for the size of the cloud.
+    sizes: u32,
     /// Methods that Steam answers with "busy".
     broken: Vec<&'static str>,
     /// What the other computer sends right after the list of files was read.
@@ -53,8 +56,12 @@ struct Steam {
 impl Steam {
     /// The other computer sends a save.
     fn put(&mut self, data: &[u8]) {
+        self.put_as(SAVE, data);
+    }
+
+    fn put_as(&mut self, name: &str, data: &[u8]) {
         STORED.lock().unwrap().insert(path_of(&sha(data)), data.to_vec());
-        self.files.insert(SAVE.into(), sha(data));
+        self.files.insert(name.into(), sha(data));
         self.change += 1;
     }
 
@@ -123,6 +130,10 @@ impl Steam {
                 assert_eq!((m.appid(), m.client_id()), (self.app, client_id()));
                 note(format!("{name} required={} completed={}", m.uploads_required(), m.uploads_completed()));
                 ok(Vec::new())
+            }
+            "ClientGetAppQuotaUsage" => {
+                self.sizes += 1;
+                (net::eresult::FAIL, Vec::new())
             }
             "ClientDeleteFile" => panic!("no save is ever deleted here"),
             _ => (net::eresult::FAIL, Vec::new()),
@@ -256,6 +267,34 @@ impl Pc {
         std::fs::read_to_string(self.game.join("saves/slot1.sav")).unwrap_or_default()
     }
 
+    /// The second save, which the script leaves alone.
+    fn save_2(&self, data: &str) {
+        std::fs::write(self.game.join("saves/slot2.sav"), data).unwrap();
+    }
+
+    fn saved_2(&self) -> String {
+        std::fs::read_to_string(self.game.join("saves/slot2.sav")).unwrap_or_default()
+    }
+
+    fn sync(&self, mode: cloud::Mode, keep: Option<Keep>, then_launch: Option<LaunchArgs>) -> Command {
+        Command::CloudSync { app_id: self.app, install_dir: self.game.clone(), mode, keep, then_launch }
+    }
+
+    /// What was replaced, here or in the cloud.
+    fn backups(&self) -> Vec<String> {
+        let (mut dirs, mut found) = (vec![cloud::backups_dir(self.app)], Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                match entry.path() {
+                    path if path.is_dir() => dirs.push(path),
+                    path => found.push(std::fs::read_to_string(path).unwrap()),
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
     /// The game saves, and ends as it is told to.
     fn end(&self, data: &str, how: &str) {
         self.save(data);
@@ -289,7 +328,11 @@ impl Pc {
     }
 
     fn cloud_has(&self, data: &str) -> bool {
-        self.steam.lock().unwrap().files.get(SAVE) == Some(&sha(data.as_bytes()))
+        self.cloud_has_as(SAVE, data)
+    }
+
+    fn cloud_has_as(&self, name: &str, data: &str) -> bool {
+        self.steam.lock().unwrap().files.get(name) == Some(&sha(data.as_bytes()))
     }
 
     fn other(&self, operation: ECloudPendingRemoteOperation) {
@@ -330,6 +373,7 @@ async fn a_save_comes_down_before_the_game_and_goes_up_after_it() {
     pc.steam.lock().unwrap().put(b"one");
     assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Runs));
     assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "ClientFileDownload"]);
+    assert_eq!(pc.steam.lock().unwrap().sizes, 0, "the start doesn't wait for that");
     assert_eq!(pc.found().await, "one");
     assert_eq!(offline::cloud_open(pc.me).len(), 1);
     pc.end("two", "");
@@ -496,7 +540,8 @@ async fn the_player_is_asked_when_the_saves_cannot_be_looked_at() {
     pc.steam.lock().unwrap().put(b"one");
     pc.steam.lock().unwrap().broken = vec!["ClientFileDownload"];
     assert!(matches!(pc.play(pc.launch(Default::default())).await, Start::Asked(..)));
-    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "ClientFileDownload failed", "SignalAppExitSyncDone required=true completed=false"]);
+    assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], "ClientFileDownload failed", "SignalAppExitSyncDone required=false completed=true"], "nothing here has to go up");
+    assert!(offline::cloud_pending(pc.me).is_empty() && offline::cloud_open(pc.me).is_empty());
 
     // "Play anyway" leaves the saves alone until the game has closed.
     let play = Command::LaunchWithoutCloud { app_id: pc.app, install_dir: pc.game.clone(), args };
@@ -517,18 +562,99 @@ async fn a_conflict_closes_the_session_and_its_answer_opens_it_again() {
     assert_eq!(report.conflicts.len(), 1);
     assert_eq!(pc.calls(), [BEFORE[0], BEFORE[1], done]);
 
-    // While the question is open, the other computer sends yet another save.
+    assert_eq!(offline::cloud_pending(pc.me).len(), 1, "a save that Steam waits for is sent later in any case");
+
+    // While the question is open, the other computer sends yet another save. Aurora sees it when the page of the
+    // game looks at the cloud, and when it tries the waiting upload again.
     pc.steam.lock().unwrap().put(b"newer");
-    // The page of the game looks at the cloud, which doesn't change the question.
-    pc.commands.send(Command::CloudSync { app_id: pc.app, install_dir: pc.game.clone(), mode: cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None }).unwrap();
+    pc.commands.send(pc.sync(cloud::Mode::Check, None, None)).unwrap();
     assert_eq!(pc.report().await.conflicts.len(), 1);
-    let keep = |pc: &Pc, args| Command::CloudSync { app_id: pc.app, install_dir: pc.game.clone(), mode: cloud::Mode::Sync, keep_local: vec![SAVE.into()], keep_cloud: vec![], then_launch: Some(args) };
-    let Start::Asked(_, args) = pc.play(keep(&pc, args)).await else { panic!("a save went that nobody was asked about") };
-    assert!(pc.cloud_has("newer"));
+    pc.commands.send(pc.sync(cloud::Mode::Upload, None, None)).unwrap();
+    assert_eq!(pc.report().await.conflicts.len(), 1);
+    let keep = |pc: &Pc, change, args| pc.sync(cloud::Mode::Sync, Some(Keep::Here(change)), Some(args));
+    let Start::Asked(again, args) = pc.play(keep(&pc, report.change, args)).await else { panic!("a save went that nobody was asked about") };
+    assert!(pc.cloud_has("newer") && pc.backups().is_empty());
     pc.calls();
-    assert!(matches!(pc.play(keep(&pc, args)).await, Start::Runs));
-    assert_eq!(pc.calls(), [&BEFORE[..], &UPLOADED[1..5]].concat(), "the session stays open while the game runs");
-    assert!(pc.cloud_has("mine"));
+    assert!(matches!(pc.play(keep(&pc, again.change, args)).await, Start::Runs));
+    let saved = [&BEFORE[..], &["ClientFileDownload"], &UPLOADED[1..5]].concat();
+    assert_eq!(pc.calls(), saved, "the session stays open while the game runs");
+    assert!(pc.cloud_has("mine") && offline::cloud_pending(pc.me).is_empty());
+    assert_eq!(pc.backups(), ["newer"], "what the cloud had is kept here");
+}
+
+#[tokio::test]
+async fn the_saves_of_two_computers_do_not_mix() {
+    let mut pc = Pc::new(15, true).await;
+    pc.steam.lock().unwrap().put(b"1 old");
+    pc.steam.lock().unwrap().put_as(SAVE_2, b"2 old");
+    pc.play(pc.launch(Default::default())).await;
+    // While it runs, the other computer changes both. Only one of them has a conflict.
+    pc.steam.lock().unwrap().put(b"1 there");
+    pc.steam.lock().unwrap().put_as(SAVE_2, b"2 there");
+    pc.save_2("2 here");
+    pc.end("1 old", "");
+    let report = pc.report().await;
+    assert_eq!((report.conflicts.len(), report.waiting), (1, 1));
+
+    // Nothing moves until the player has answered.
+    let Start::Asked(report, args) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    assert_eq!((report.conflicts.len(), report.downloaded), (1, 0));
+    assert_eq!((pc.saved(), pc.saved_2()), ("1 old".into(), "2 here".into()));
+    pc.play(pc.sync(cloud::Mode::Sync, Some(Keep::Here(report.change)), Some(args))).await;
+    assert_eq!((pc.saved(), pc.saved_2()), ("1 old".into(), "2 here".into()));
+    assert!(pc.cloud_has("1 old") && pc.cloud_has_as(SAVE_2, "2 here"));
+    assert_eq!(pc.backups(), ["1 there", "2 there"]);
+
+    // The same the other way round: a save without a conflict doesn't go up beside one that has one.
+    pc.steam.lock().unwrap().put_as(SAVE_2, b"2 newer");
+    pc.save_2("2 mine");
+    pc.end("1 mine", "");
+    let report = pc.report().await;
+    assert_eq!((report.conflicts.len(), report.uploaded, report.waiting), (1, 0, 2));
+    assert!(pc.cloud_has("1 old"));
+    let Start::Asked(_, args) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    pc.play(pc.sync(cloud::Mode::Sync, Some(Keep::Cloud), Some(args))).await;
+    assert_eq!((pc.saved(), pc.saved_2()), ("1 old".into(), "2 newer".into()));
+    assert_eq!(pc.backups(), ["1 mine", "1 there", "2 mine", "2 there"]);
+}
+
+#[tokio::test]
+async fn what_the_cloud_gives_up_has_to_be_kept_first() {
+    let mut pc = Pc::new(16, true).await;
+    pc.save("mine");
+    pc.steam.lock().unwrap().put(b"theirs");
+    let Start::Asked(report, args) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    pc.steam.lock().unwrap().broken = vec!["ClientFileDownload"];
+    let Start::Asked(report, _) = pc.play(pc.sync(cloud::Mode::Sync, Some(Keep::Here(report.change)), Some(args))).await else { panic!("it started") };
+    assert_eq!((report.errors.len(), report.uploaded, report.waiting), (1, 0, 1));
+    assert!(pc.cloud_has("theirs"));
+}
+
+#[tokio::test]
+async fn progress_after_a_deletion_in_the_cloud_goes_up() {
+    let mut pc = Pc::new(17, true).await;
+    pc.play(pc.launch(Default::default())).await;
+    pc.end("one", "");
+    pc.report().await;
+    pc.steam.lock().unwrap().files.clear();
+    // A run without progress leaves the cloud empty.
+    for (save, goes_up) in [("one", false), ("two", true)] {
+        pc.play(pc.launch(Default::default())).await;
+        pc.end(save, "");
+        assert_eq!(pc.report().await.uploaded == 1, goes_up);
+        assert_eq!(pc.cloud_has(save), goes_up);
+    }
+}
+
+#[tokio::test]
+async fn storage_that_does_not_answer_is_asked_once() {
+    let mut pc = Pc::new(18, true).await;
+    for name in [SAVE, SAVE_2] {
+        pc.steam.lock().unwrap().files.insert(name.into(), sha(b"in no storage"));
+    }
+    let Start::Asked(report, _) = pc.play(pc.launch(Default::default())).await else { panic!("it started") };
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(pc.calls().iter().filter(|c| *c == "ClientFileDownload").count(), 1);
 }
 
 #[tokio::test]

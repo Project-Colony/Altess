@@ -943,9 +943,10 @@ async fn online(
                         let (conn, sink, tx) = (st.conn.clone(), sink.clone(), launch_tx.clone());
                         tokio::spawn(async move {
                             let _guard = guard;
-                            let (report, ask) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, &[], &[], args.cloud_anyway).await;
-                            sink(Event::CloudReport { report, held_launch: ask.then(|| args.clone()) });
-                            if !ask {
+                            let stop = std::sync::atomic::AtomicBool::new(false);
+                            let (report, start) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, None, args.cloud_anyway, &stop).await;
+                            sink(Event::CloudReport { report, held_launch: (!start).then(|| args.clone()) });
+                            if start {
                                 let _ = tx.send((app_id, install_dir, args));
                             }
                         });
@@ -1186,7 +1187,7 @@ async fn online(
                     st.steam_root = steam_root;
                     st.cloud_off = disabled.into_iter().collect();
                 }
-                Some(Command::CloudSync { app_id, install_dir, mode, keep_local, keep_cloud, then_launch }) => {
+                Some(Command::CloudSync { app_id, install_dir, mode, keep, then_launch }) => {
                     if let Some(Err(e)) = then_launch.as_ref().map(|a| launch::safe_connect_args(&a.connect)) {
                         sink(Event::Error(e));
                     } else if mode != crate::cloud::Mode::Check && st.running.contains_key(&app_id) {
@@ -1202,11 +1203,13 @@ async fn online(
                         tokio::spawn(async move {
                             let _guard = guard;
                             let sends = matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync);
-                            let (report, ask) = match &then_launch {
-                                Some(args) => crate::cloud_game::before(&conn, &target, mode, &keep_local, &keep_cloud, args.cloud_anyway).await,
-                                None if sends => (crate::cloud_game::after(&conn, &target, mode, &keep_local, &keep_cloud).await, false),
-                                None => (crate::cloud::sync(&conn, &target, mode, &keep_local, &keep_cloud).await, false),
+                            let stop = std::sync::atomic::AtomicBool::new(false);
+                            let (report, start) = match &then_launch {
+                                Some(args) => crate::cloud_game::before(&conn, &target, mode, keep, args.cloud_anyway, &stop).await,
+                                None if sends => (crate::cloud_game::after(&conn, &target, mode, keep).await, false),
+                                None => (crate::cloud::sync(&conn, &target, mode, keep).await, false),
                             };
+                            let ask = then_launch.is_some() && !start;
                             if sends && !ask && crate::cloud_game::settled(&report) {
                                 offline::remove_cloud_pending(me, app_id);
                                 sink(Event::CloudPending(offline::cloud_pending(me).iter().map(|p| p.0).collect()));
@@ -1231,7 +1234,7 @@ async fn online(
                         tokio::spawn(async move {
                             let _guard = guard;
                             let deleted = crate::cloud::delete(&conn, &target, &names).await;
-                            let mut report = crate::cloud::sync(&conn, &target, crate::cloud::Mode::Check, &[], &[]).await;
+                            let mut report = crate::cloud::sync(&conn, &target, crate::cloud::Mode::Check, None).await;
                             if let Err(e) = deleted {
                                 report.errors.push((String::new(), format!("Couldn't delete from Steam Cloud: {e}")));
                             }
@@ -4682,7 +4685,7 @@ impl Online {
         tokio::spawn(async move {
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
             let dir = target.install_dir.clone();
-            let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, &[], &[]).await;
+            let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
             if crate::cloud_game::settled(&report) {
                 offline::remove_cloud_pending(me, app_id);
             } else {

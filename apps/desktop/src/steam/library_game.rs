@@ -941,7 +941,7 @@ impl Library {
             {
                 match (click, &game.installed) {
                     (FieldClick::SyncCloud, Some(g)) => {
-                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: None, then_launch: None });
                     }
                     (FieldClick::CloudElsewhere, _) => self.tell_cloud_elsewhere(ctx, game.id),
                     (FieldClick::Properties(tab), _) => self.props = Some(props::Props { app: game.id, tab, ..Default::default() }),
@@ -1003,7 +1003,7 @@ impl Library {
         let report = ctx.state.cloud.get(&id);
         if report.is_none() && !syncing && ctx.state.online() && self.cloud_checked.insert(id) {
             // Only a look, as the Properties do.
-            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)

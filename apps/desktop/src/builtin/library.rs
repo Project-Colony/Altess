@@ -1080,8 +1080,6 @@ impl Library {
         let Some(hold) = &self.cloud_hold else { return };
         let app = hold.app;
         let name = ctx.state.app_name(app).unwrap_or_default().to_string();
-        let dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone());
-        let names: Vec<String> = hold.report.conflicts.iter().map(|c| c.name.clone()).collect();
         let mut choice = ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(0);
         ui::widgets::modal(ui.ctx(), egui::Id::unique(("cloud-conflict", app))).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
@@ -1129,15 +1127,23 @@ impl Library {
                 }
             });
         });
-        let Some(choice) = choice else { return };
-        let hold = self.cloud_hold.take().expect("checked above");
-        let Some(dir) = dir else { return };
-        match choice {
-            1 => ctx.send(Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: names, then_launch: Some(hold.args) }),
-            2 => ctx.send(Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep_local: names, keep_cloud: vec![], then_launch: Some(hold.args) }),
-            3 => ctx.send(Command::LaunchWithoutCloud { app_id: app, install_dir: dir, args: hold.args }),
-            _ => {}
+        if let Some(choice) = choice {
+            self.settle_saves(ctx, choice);
         }
+    }
+
+    /// The answer to [`Library::cloud_conflict_dialog`]: 1 the saves of the
+    /// cloud, 2 those of this PC, 3 play without syncing, else don't start.
+    fn settle_saves(&mut self, ctx: &mut Ctx, choice: u8) {
+        let Some(hold) = self.cloud_hold.take() else { return };
+        let app = hold.app;
+        let dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()).filter(|_| (1..=3).contains(&choice));
+        let Some(dir) = dir else { return };
+        let keep = if choice == 1 { client::cloud::Keep::Cloud } else { client::cloud::Keep::Here(hold.report.change) };
+        ctx.send(match choice {
+            3 => Command::LaunchWithoutCloud { app_id: app, install_dir: dir, args: hold.args },
+            _ => Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep: Some(keep), then_launch: Some(hold.args) },
+        });
     }
 
     /// "What's new": the latest update posts from games you play, newest first.

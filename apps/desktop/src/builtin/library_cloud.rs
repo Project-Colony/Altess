@@ -250,6 +250,19 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_to_a_conflict_is_about_the_saves_that_were_shown() {
+        for (choice, keep) in [(1, client::cloud::Keep::Cloud), (2, client::cloud::Keep::Here(7))] {
+            let mut bench = Bench::new(steam());
+            let report = |change| CloudReport { app_id: 292030, change, conflicts: vec![Default::default()], ..Default::default() };
+            bench.hold(report(7));
+            // Aurora looks again while the dialog is open.
+            bench.state.cloud.insert(292030, report(8));
+            let sent = bench.with(|library, ctx| library.settle_saves(ctx, choice));
+            assert!(matches!(&sent[..], [Command::CloudSync { keep: Some(answer), then_launch: Some(_), .. }] if *answer == keep), "{sent:?}");
+        }
+    }
+
+    #[test]
     fn without_a_start_the_dialog_only_tells() {
         let mut bench = Bench::new(steam());
         bench.state.cloud.insert(292030, elsewhere());
