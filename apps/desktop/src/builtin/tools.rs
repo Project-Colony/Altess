@@ -253,13 +253,7 @@ pub(crate) fn notice(app: &mut SteamApp, ctx: &egui::Context) {
 
     let Notice { app_id, install_dir, mut args, skip_cloud, missing } = app.tools_notices.pop_front().unwrap();
     let start = missing.optional && answer == usize::from(!coming);
-    if let Some(popup) = app.launch_popup.as_mut().filter(|p| p.app_id == app_id) {
-        if start {
-            popup.since = ctx.input(|i| i.time);
-        } else {
-            app.launch_popup = None;
-        }
-    }
+    crate::launch_popup::answered(app, ctx.input(|i| i.time), app_id, start);
     if start {
         args.without_tools = true;
         app.client.send(if skip_cloud { Command::LaunchWithoutCloud { app_id, install_dir, args } } else { Command::Launch { app_id, install_dir, args } });

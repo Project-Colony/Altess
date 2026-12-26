@@ -4,6 +4,8 @@ use ui::widgets::EditMenu;
 use i18n::t;
 use super::{Entry, entries};
 
+#[path = "library_cloud.rs"]
+pub(crate) mod cloud;
 #[path = "library_game_data.rs"]
 mod game_data;
 #[path = "library_news.rs"]
@@ -49,6 +51,8 @@ struct GameSettings {
     overlay_on: bool,
     /// Download language ("" = interface language).
     language: String,
+    /// Where notes were before `notes.rs`. Empty once the text is there.
+    #[serde(skip_serializing_if = "String::is_empty")]
     notes: String,
     /// Steam Cloud turned off for this game (on by default, like Steam).
     cloud_off: bool,
@@ -385,7 +389,14 @@ pub struct Library {
     naming: Option<(Option<usize>, String, Option<AppId>)>,
     /// Launch waiting on a Steam Cloud conflict choice.
     cloud_hold: Option<CloudHold>,
+    /// The other questions about saves, before a game starts.
+    cloud_question: Option<cloud::Question>,
+    /// One of these questions was just answered: the game, and whether it starts.
+    pub(crate) launch_answer: Option<(AppId, bool)>,
+    /// Games whose conflict the player has heard of.
+    conflict_told: BTreeSet<AppId>,
     flags: Option<super::settings::SharedFlags>,
+    notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
     auto_queued: BTreeSet<AppId>,
     /// Games whose cloud usage was looked up this session.
@@ -612,15 +623,29 @@ impl Extension for Library {
             }
             client::Event::CloudReport { report, held_launch } => {
                 let name = ctx.state.app_name(report.app_id).unwrap_or_default().to_string();
+                self.cloud_checked.remove(&report.app_id);
+                // Aurora tries again by itself, and finds the same conflict each time.
+                let new_conflict = !report.conflicts.is_empty() && self.conflict_told.insert(report.app_id);
+                if report.conflicts.is_empty() {
+                    self.conflict_told.remove(&report.app_id);
+                }
                 if let Some(args) = held_launch {
-                    self.cloud_hold = Some(CloudHold { app: report.app_id, args: args.clone(), report: report.clone() });
+                    match cloud::Question::about(report, args) {
+                        Some(question) => self.cloud_question = Some(question),
+                        None => self.cloud_hold = Some(CloudHold { app: report.app_id, args: args.clone(), report: report.clone() }),
+                    }
+                    // The question says what went wrong.
+                    return;
+                }
+                if new_conflict {
+                    ctx.toast(t!("{name}: the saves on this PC and in Steam Cloud differ. Open its Properties to choose which to keep.", name = name));
                 } else if report.uploaded > 0 {
                     ctx.toast(t!("{name}: saves uploaded to Steam Cloud", name = name));
                 } else if report.downloaded > 0 {
                     ctx.toast(t!("{name}: newer saves downloaded from Steam Cloud", name = name));
                 }
                 if let Some((_, e)) = report.errors.first() {
-                    ctx.toast(t!("Steam Cloud: {error}", error = i18n::tr_dyn(e)));
+                    ctx.toast(cloud::error_text(e));
                 }
             }
             _ => {}
@@ -821,6 +846,11 @@ impl Extension for Library {
         let saved: Saved = serde_json::from_str(data).unwrap_or_default();
         self.tile = if saved.tile > 0.0 { saved.tile } else { 160.0 };
         self.games = saved.games;
+        for (id, s) in self.games.iter_mut().filter(|(_, s)| !s.notes.is_empty()) {
+            if self.notes.lock().unwrap().take_in(*id, &s.notes) {
+                s.notes.clear();
+            }
+        }
         self.favorites = saved.favorites;
         self.hidden = saved.hidden;
         self.custom = saved.custom;
@@ -1065,11 +1095,9 @@ impl Library {
         let Some(hold) = &self.cloud_hold else { return };
         let app = hold.app;
         let name = ctx.state.app_name(app).unwrap_or_default().to_string();
-        let dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone());
-        let names: Vec<String> = hold.report.conflicts.iter().map(|c| c.name.clone()).collect();
         let mut choice = ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(0);
         ui::widgets::modal(ui.ctx(), egui::Id::unique(("cloud-conflict", app))).show(ui.ctx(), |ui| {
-            ui.set_width(560.0);
+            ui.set_width(ui::steam_style::dialog_width(ui.ctx(), 560.0));
             ui.horizontal(|ui| {
                 ui.label(w::text(icons::CLOUD_CHECK, 28.0, t.away));
                 ui.vertical(|ui| {
@@ -1114,15 +1142,24 @@ impl Library {
                 }
             });
         });
-        let Some(choice) = choice else { return };
-        let hold = self.cloud_hold.take().expect("checked above");
-        let Some(dir) = dir else { return };
-        match choice {
-            1 => ctx.send(Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: names, then_launch: Some(hold.args) }),
-            2 => ctx.send(Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep_local: names, keep_cloud: vec![], then_launch: Some(hold.args) }),
-            3 => ctx.send(Command::LaunchWithoutCloud { app_id: app, install_dir: dir, args: hold.args }),
-            _ => {}
+        if let Some(choice) = choice {
+            self.settle_saves(ctx, choice);
         }
+    }
+
+    /// The answer to [`Library::cloud_conflict_dialog`]: 1 the saves of the
+    /// cloud, 2 those of this PC, 3 play without syncing, else don't start.
+    fn settle_saves(&mut self, ctx: &mut Ctx, choice: u8) {
+        let Some(hold) = self.cloud_hold.take() else { return };
+        let app = hold.app;
+        let dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()).filter(|_| (1..=3).contains(&choice));
+        self.launch_answer = Some((app, dir.is_some()));
+        let Some(dir) = dir else { return };
+        let keep = if choice == 1 { client::cloud::Keep::Cloud } else { client::cloud::Keep::Here(hold.report.change) };
+        ctx.send(match choice {
+            3 => Command::LaunchWithoutCloud { app_id: app, install_dir: dir, args: hold.args },
+            _ => Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep: Some(keep), then_launch: Some(hold.args) },
+        });
     }
 
     /// "What's new": the latest update posts from games you play, newest first.
@@ -1385,8 +1422,8 @@ impl Library {
         }
     }
 
-    pub fn new(rt: tokio::runtime::Handle, egui: egui::Context, flags: super::settings::SharedFlags, layout: SharedLibraryLayout) -> Self {
-        Self { rt: Some(rt), egui: Some(egui), tile: 160.0, flags: Some(flags), layout: Some(layout), ..Default::default() }
+    pub fn new(rt: tokio::runtime::Handle, egui: egui::Context, flags: super::settings::SharedFlags, layout: SharedLibraryLayout, notes: crate::notes::SharedNotes) -> Self {
+        Self { rt: Some(rt), egui: Some(egui), tile: 160.0, flags: Some(flags), layout: Some(layout), notes, ..Default::default() }
     }
 
     /// Settings > Library > "Show What's new" (on unless turned off).
@@ -3337,8 +3374,15 @@ impl Library {
             ui.set_width(ui.available_width());
             ui.label(w::caption_text(&t, t!("NOTES")));
             ui.add_space(4.0);
-            let s = self.games.entry(id).or_default();
-            ui.add(egui::TextEdit::multiline(&mut s.notes).hint_text(t!("Write a note for yourself…")).desired_rows(3).desired_width(f32::INFINITY)).with_edit_menu();
+            let mut notes = self.notes.lock().unwrap();
+            if let Some(why) = notes.locked(id) {
+                ui.add(egui::Label::new(w::text(why, 13.0, t.danger)).wrap());
+                return;
+            }
+            let edit = egui::TextEdit::multiline(notes.text(id)).hint_text(t!("Write a note for yourself…")).desired_rows(3).desired_width(f32::INFINITY);
+            if ui.add(edit).with_edit_menu().changed() {
+                notes.changed(id, ui.ctx());
+            }
         });
         ui.add_space(12.0);
 
@@ -4002,7 +4046,7 @@ impl Library {
 
     /// Hidden from the library by the user.
     pub(crate) fn launch_dialog_pending(&self) -> bool {
-        self.cloud_hold.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
+        self.cloud_hold.is_some() || self.cloud_question.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
     /// "Uninstall?" for a game whose page may not be open.
@@ -4030,6 +4074,7 @@ impl Library {
         let t = ctx.theme.clone();
         self.steam_end_renaming(ui);
         self.cloud_conflict_dialog(ui, &t, ctx);
+        self.cloud_question(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
         // Steam keeps a game's Properties open whatever page the main window
         // shows, and what they ask for as well; the other themes draw these
@@ -6140,6 +6185,25 @@ mod themed_library_tests {
         // A collection that has been deleted: the page of all collections.
         library.on_navigate("library", Some("col:uc-2"));
         assert_eq!(library.place().as_deref(), Some("collections"));
+    }
+
+    #[test]
+    fn a_note_in_the_settings_moves_to_the_one_store() {
+        let dir = std::env::temp_dir().join(format!("aurora-library-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("620.txt"), "from the overlay").unwrap();
+        let saved = r#"{"games":{"620":{"notes":"from the page"},"440":{"args":"-novid"}}}"#;
+        let notes = std::sync::Arc::new(std::sync::Mutex::new(crate::notes::Notes::in_folder(dir.clone())));
+        let mut library = Library { notes: notes.clone(), ..Default::default() };
+        library.load(saved);
+        assert_eq!(notes.lock().unwrap().text(620), "from the overlay\n\nfrom the page");
+        assert!(!library.save().unwrap().contains("from the page"));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // In demo mode nothing is written, so the settings keep it.
+        let mut library = Library::default();
+        library.load(saved);
+        assert!(library.save().unwrap().contains("from the page"));
     }
 
     #[test]

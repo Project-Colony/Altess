@@ -36,9 +36,16 @@ pub enum LaunchMode {
 }
 
 impl LaunchMode {
-    /// Keep Aurora's Cloud and Workshop sync for ordinary games on the host.
-    pub(crate) fn uses_aurora_sync(&self) -> bool {
+    /// Aurora brings the game's Workshop items up to date before it starts. A
+    /// game with Steam DRM on the host leaves that to Valve's engine.
+    pub(crate) fn uses_aurora_workshop(&self) -> bool {
         !matches!(self, Self::OfficialSteam { .. } | Self::HeadlessHost { steam_drm: true })
+    }
+
+    /// Aurora keeps the game's saves in step with Steam Cloud. Nobody else
+    /// does on the host, see [`crate::cloud_game`].
+    pub(crate) fn uses_aurora_cloud(&self) -> bool {
+        !matches!(self, Self::OfficialSteam { .. })
     }
 }
 
@@ -572,6 +579,9 @@ pub struct LaunchArgs {
     /// Start without the tools the game misses (see [`crate::tools::Missing`]).
     #[serde(default)]
     pub without_tools: bool,
+    /// Start although another computer isn't done with its saves of the game.
+    #[serde(default)]
+    pub cloud_anyway: bool,
 }
 
 impl LaunchArgs {
@@ -3676,6 +3686,15 @@ mod win {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_saves_of_every_game_on_the_host_are_synced() {
+        for steam_drm in [false, true] {
+            let mode = LaunchMode::HeadlessHost { steam_drm };
+            assert_eq!((mode.uses_aurora_cloud(), mode.uses_aurora_workshop()), (true, !steam_drm));
+        }
+        assert!(!LaunchMode::OfficialSteam { anti_cheat: String::new() }.uses_aurora_cloud(), "Steam does it");
+    }
+
+    #[test]
     fn a_host_that_refuses_the_build_says_so() {
         assert_eq!(host_error(Some(UNKNOWN_BUILD_EXIT), "unsupported Steam build: ..."), UNKNOWN_BUILD);
         // Another failure keeps its own message, whatever its text says.
@@ -4614,8 +4633,7 @@ mod tests {
         let ok_args = LaunchArgs {
             user: format!("SAFE_VAR=ok '{}' %command% -novid", good_wrap.display()),
             connect: "+connect 127.0.0.1:27015 +password pass123".into(),
-            controller: 0,
-            without_tools: false,
+            ..Default::default()
         };
         let mut child = spawn(&test_app, &dir, &ok_args, None).unwrap();
         assert!(child.wait().unwrap().success());

@@ -17,6 +17,7 @@ use proto::*;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What to do.
@@ -30,6 +31,18 @@ pub enum Mode {
     Upload,
     /// Both directions.
     Sync,
+}
+
+/// Whose saves the player keeps after a conflict. The answer goes for every
+/// file that both sides have and that differs, or the saves of two computers
+/// would mix. A file that only one side has comes to the other as always.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    /// Those of this PC, over the ones that the question showed: the
+    /// [`CloudReport::change`] of its report.
+    Here(u64),
+    /// Those of the cloud, whichever it has by now.
+    Cloud,
 }
 
 /// Everything a sync needs to know about the game on this PC.
@@ -638,17 +651,20 @@ fn backup(t: &Target, name: &str, path: &Path, stamp: u64) -> Result<(), String>
 }
 
 fn backup_into(dir: &Path, name: &str, path: &Path) -> Result<(), String> {
+    crate::store::copy_private(path, &backup_place(dir, name)?).map_err(|e| e.to_string())
+}
+
+fn backup_place(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let segs = safe_rel_segments(&clean_name(name)).ok_or("invalid cloud backup path")?;
     crate::store::ensure_private_dir(dir).map_err(|e| e.to_string())?;
-    let dest = prepare_parent_under_root(dir, &segs)?;
-    crate::store::copy_private(path, &dest).map_err(|e| e.to_string())
+    prepare_parent_under_root(dir, &segs)
 }
 
 pub fn backups_dir(app_id: AppId) -> PathBuf {
     crate::store::config_dir().join("cloud-backups").join(app_id.to_string())
 }
 
-struct RemoteFile {
+pub(crate) struct RemoteFile {
     /// The name as stored in the cloud (may differ from the clean key).
     raw: String,
     sha: String,
@@ -670,7 +686,8 @@ enum Plan {
 fn decide(local: Option<&str>, remote: Option<&str>, last: Option<&str>) -> Plan {
     match (local, remote) {
         (None, Some(_)) => Plan::Download,
-        (Some(_), None) if last.is_some() => Plan::Skip,
+        // Deleted there. What was played since then still goes up.
+        (Some(l), None) if last == Some(l) => Plan::Skip,
         (Some(_), None) => Plan::Upload,
         (Some(l), Some(r)) if l == r => Plan::Same,
         (Some(l), Some(r)) => match last {
@@ -700,21 +717,38 @@ fn read_for_upload(path: &Path, expected: &str) -> Result<(Vec<u8>, Vec<u8>), St
     Ok((data, sha))
 }
 
-/// Run a sync. `keep_local` / `keep_cloud` resolve earlier conflicts.
-pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[String], keep_cloud: &[String]) -> CloudReport {
-    let mut report = CloudReport { app_id: t.app_id, finished: now(), quota_bytes: t.config.as_ref().map(|c| c.quota).unwrap_or(0), ..Default::default() };
-    // What's in the cloud.
-    let list: CCloudGetAppFileChangelistResponse = match conn
-        .call("Cloud.GetAppFileChangelist#1", &CCloudGetAppFileChangelistRequest { appid: Some(t.app_id), synced_change_number: Some(0) })
-        .await
-    {
+/// Run a sync. Before and after a game, [`crate::cloud_game`] also tells Steam
+/// about it.
+pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>) -> CloudReport {
+    let mut report = report(t);
+    if let Some(list) = list(conn, t, &mut report).await {
+        apply(conn, t, mode, keep, list, &AtomicBool::new(false), &mut report).await;
+        usage(conn, t, &mut report).await;
+    }
+    report
+}
+
+pub(crate) fn report(t: &Target) -> CloudReport {
+    CloudReport { app_id: t.app_id, finished: now(), quota_bytes: t.config.as_ref().map(|c| c.quota).unwrap_or(0), ..Default::default() }
+}
+
+/// The files in a game's cloud, by their clean names.
+pub(crate) type Listing = HashMap<String, RemoteFile>;
+
+async fn changelist(conn: &Connection, t: &Target) -> net::Result<CCloudGetAppFileChangelistResponse> {
+    conn.call("Cloud.GetAppFileChangelist#1", &CCloudGetAppFileChangelistRequest { appid: Some(t.app_id), synced_change_number: Some(0) }).await
+}
+
+/// What is in the cloud, or `None` with the error in the report.
+pub(crate) async fn list(conn: &Connection, t: &Target, report: &mut CloudReport) -> Option<Listing> {
+    let list = match changelist(conn, t).await {
         Ok(r) => r,
         Err(e) => {
             report.errors.push((String::new(), format!("Couldn't reach Steam Cloud: {e}")));
-            return report;
+            return None;
         }
     };
-    let mut remote: HashMap<String, RemoteFile> = HashMap::new();
+    let mut remote = Listing::new();
     for f in &list.files {
         if f.persist_state() != ECloudStoragePersistState::KECloudStoragePersistStatePersisted {
             continue;
@@ -729,16 +763,26 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
         }
         remote.insert(key, RemoteFile { raw: name, sha: hex(f.sha_file()), time: f.time_stamp(), size: f.raw_file_size() as u64 });
     }
+    report.change = list.current_change_number();
     report.cloud_files = remote.len() as u32;
     report.files = remote.iter().map(|(name, r)| model::CloudFile { raw: r.raw.clone(), name: name.clone(), size: r.size, time: r.time }).collect();
     report.files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Some(remote)
+}
+
+/// How much of its cloud the game uses, for the Properties. No start waits for it.
+pub(crate) async fn usage(conn: &Connection, t: &Target, report: &mut CloudReport) {
     if let Ok(q) = conn.call::<_, CCloudClientGetAppQuotaUsageResponse>("Cloud.ClientGetAppQuotaUsage#1", &CCloudClientGetAppQuotaUsageRequest { appid: Some(t.app_id) }).await {
         if q.max_num_bytes() > 0 {
             report.quota_bytes = q.max_num_bytes();
         }
         report.cloud_bytes = report.cloud_bytes.max(q.existing_bytes());
     }
+}
 
+/// Bring this PC and the cloud, as [`list`] found it, in step. Once `stop` is
+/// set, no other file is begun.
+pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>, remote: Listing, stop: &AtomicBool, report: &mut CloudReport) {
     // What's on this PC.
     let mut local: BTreeMap<String, PathBuf> = t.scan_local();
     for name in remote.keys() {
@@ -750,6 +794,10 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
     }
     let mut snap = load_snapshot(t);
     let stamp = now();
+    // The saves of this PC replace the ones that the question showed. If the
+    // cloud has others by now, the question comes again.
+    let keep = keep.filter(|keep| *keep == Keep::Cloud || *keep == Keep::Here(report.change));
+    let mut downloads: Vec<(&String, &PathBuf)> = Vec::new();
     let mut uploads: Vec<(String, PathBuf, String)> = Vec::new();
 
     for (name, path) in &local {
@@ -760,17 +808,18 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, 0),
             Err(e) => {
                 report.errors.push((name.clone(), e.to_string()));
+                report.waiting += 1;
                 continue;
             }
         };
         let r = remote.get(name);
         let mut plan = decide(local_sha.as_deref(), r.map(|r| r.sha.as_str()), snap.files.get(name).map(|s| s.as_str()));
-        if plan == Plan::Conflict {
-            if keep_local.contains(name) {
-                plan = Plan::Upload;
-            } else if keep_cloud.contains(name) {
-                plan = Plan::Download;
-            }
+        if let Some(keep) = keep
+            && plan != Plan::Same
+            && local_sha.is_some()
+            && r.is_some()
+        {
+            plan = if keep == Keep::Cloud { Plan::Download } else { Plan::Upload };
         }
         match plan {
             Plan::Same => {
@@ -784,20 +833,62 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
                 let r = r.expect("conflict needs a cloud file");
                 report.conflicts.push(CloudConflict { name: name.clone(), local_time: mtime(path), cloud_time: r.time, local_size: local_size, cloud_size: r.size });
             }
-            Plan::Download if matches!(mode, Mode::Download | Mode::Sync) => match download(conn, t, r.map(|r| r.raw.as_str()).unwrap_or(name), path, stamp).await {
-                Ok(sha) => {
-                    report.downloaded += 1;
-                    snap.files.insert(name.clone(), sha);
-                }
-                Err(e) => report.errors.push((name.clone(), e)),
-            },
-            Plan::Upload if matches!(mode, Mode::Upload | Mode::Sync) => {
-                if let Some(sha) = local_sha {
-                    uploads.push((name.clone(), path.clone(), sha));
+            Plan::Download => downloads.push((name, path)),
+            Plan::Upload => uploads.extend(local_sha.map(|sha| (name.clone(), path.clone(), sha))),
+        }
+    }
+    report.waiting += (uploads.len() + report.conflicts.len()) as u32;
+    // The files of a game belong together: until the player has answered, all
+    // of them stay as they are, here and there.
+    if !report.conflicts.is_empty() || !matches!(mode, Mode::Download | Mode::Sync) {
+        downloads.clear();
+    }
+    if !report.conflicts.is_empty() || !matches!(mode, Mode::Upload | Mode::Sync) {
+        uploads.clear();
+    }
+
+    for (name, path) in downloads {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        match download(conn, t, remote.get(name).map_or(name, |r| &r.raw), path, stamp).await {
+            Ok(sha) => {
+                report.downloaded += 1;
+                snap.files.insert(name.clone(), sha);
+            }
+            Err(e) => {
+                let silent = e == timed_out();
+                report.errors.push((name.clone(), e));
+                // Steam wouldn't answer for the next file either.
+                if silent {
+                    break;
                 }
             }
-            // Check mode, or the other direction: just count.
-            Plan::Download | Plan::Upload => {}
+        }
+    }
+    if stop.load(Ordering::Relaxed) {
+        uploads.clear();
+    }
+    // What the player gives up in the cloud is kept here.
+    for (name, ..) in &uploads {
+        let Some(r) = remote.get(name).filter(|r| snap.files.get(name) != Some(&r.sha)) else { continue };
+        if let Err(e) = backup_cloud(conn, t, &r.raw, stamp).await {
+            report.errors.push((name.clone(), e));
+            uploads.clear();
+            break;
+        }
+    }
+    // Another computer may have sent its saves while the ones here were read.
+    // Those are never written over: the next sync finds the conflict.
+    if !uploads.is_empty() {
+        let changed = match changelist(conn, t).await {
+            Ok(l) if l.current_change_number() == report.change => None,
+            Ok(_) => Some("Steam Cloud changed during the sync. Try again.".to_string()),
+            Err(e) => Some(format!("Couldn't reach Steam Cloud: {e}")),
+        };
+        if let Some(why) = changed {
+            uploads.clear();
+            report.errors.push((String::new(), why));
         }
     }
     if !uploads.is_empty() {
@@ -805,6 +896,7 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
             Ok(done) => {
                 for (name, sha) in done {
                     report.uploaded += 1;
+                    report.waiting -= 1;
                     snap.files.insert(name, sha);
                 }
             }
@@ -815,7 +907,15 @@ pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep_local: &[Strin
         save_snapshot(t, &snap);
     }
     report.finished = now();
-    report
+}
+
+/// The error of a call that Steam didn't answer.
+pub(crate) fn timed_out() -> String {
+    net::Error::Timeout.to_string()
+}
+
+fn http_error(e: reqwest::Error) -> String {
+    if e.is_timeout() { timed_out() } else { e.to_string() }
 }
 
 async fn bounded_body(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
@@ -823,7 +923,7 @@ async fn bounded_body(mut response: reqwest::Response, limit: u64) -> Result<Vec
         return Err("Steam Cloud download exceeds size limit".into());
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+    while let Some(chunk) = response.chunk().await.map_err(http_error)? {
         if chunk.len() as u64 > limit - bytes.len() as u64 {
             return Err("Steam Cloud download exceeds size limit".into());
         }
@@ -832,14 +932,30 @@ async fn bounded_body(mut response: reqwest::Response, limit: u64) -> Result<Vec
     Ok(bytes)
 }
 
-/// Fetch one file from the cloud into place (backing up what was there).
-async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp: u64) -> Result<String, String> {
-    let clean = clean_name(name);
-    let (base, segs) = t.resolve_cloud_target(&clean).ok_or_else(|| "Cloud file is not allowed by save rules".to_string())?;
-    let expected = resolve_under_root(&base, &segs).ok_or_else(|| "Cloud file path traverses a symlink".to_string())?;
-    if expected != path {
-        return Err("Cloud file target path mismatch".into());
+/// The body of a file, from where Steam says it is.
+async fn fetch(r: &CCloudClientFileDownloadResponse) -> Result<Vec<u8>, String> {
+    let url = cloud_https_url(r.use_https(), r.url_host(), r.url_path())?;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(answer) = crate::cloud_game::tests::stored(&url) {
+        return answer;
     }
+    let mut req = http().get(url);
+    for h in &r.request_headers {
+        req = req.header(h.name(), h.value());
+    }
+    let resp = req.send().await.map_err(http_error)?;
+    if resp.url().scheme() != "https" {
+        return Err("Refusing non-HTTPS Steam Cloud redirect".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Steam Cloud answered {}", resp.status()));
+    }
+    bounded_body(resp, MAX_CLOUD_UNCOMPRESSED_BYTES).await
+}
+
+/// One file of the cloud, by the name Steam stores it under: its bytes, their
+/// checksum and its time.
+async fn read_cloud(conn: &Connection, t: &Target, name: &str) -> Result<(Vec<u8>, Vec<u8>, u64), String> {
     let r: CCloudClientFileDownloadResponse = conn
         .call("Cloud.ClientFileDownload#1", &CCloudClientFileDownloadRequest { appid: Some(t.app_id), filename: Some(name.to_string()), ..Default::default() })
         .await
@@ -850,20 +966,26 @@ async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp:
     if r.sha_file().len() != 20 {
         return Err("Steam Cloud file is missing a 20-byte SHA-1 checksum".into());
     }
-    let url = cloud_https_url(r.use_https(), r.url_host(), r.url_path())?;
-    let mut req = http().get(url);
-    for h in &r.request_headers {
-        req = req.header(h.name(), h.value());
+    let (data, sha) = verify_cloud_download_bytes(&r, fetch(&r).await?)?;
+    Ok((data, sha, r.time_stamp()))
+}
+
+/// Copy a file of the cloud aside before it's replaced, to the place of [`backup`].
+async fn backup_cloud(conn: &Connection, t: &Target, name: &str, stamp: u64) -> Result<(), String> {
+    let (data, ..) = read_cloud(conn, t, name).await?;
+    let place = backup_place(&backups_dir(t.app_id).join(stamp.to_string()), name)?;
+    crate::store::write_private(&place, &data).map_err(|e| e.to_string())
+}
+
+/// Fetch one file from the cloud into place (backing up what was there).
+async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp: u64) -> Result<String, String> {
+    let clean = clean_name(name);
+    let (base, segs) = t.resolve_cloud_target(&clean).ok_or_else(|| "Cloud file is not allowed by save rules".to_string())?;
+    let expected = resolve_under_root(&base, &segs).ok_or_else(|| "Cloud file path traverses a symlink".to_string())?;
+    if expected != path {
+        return Err("Cloud file target path mismatch".into());
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    if resp.url().scheme() != "https" {
-        return Err("Refusing non-HTTPS Steam Cloud redirect".into());
-    }
-    if !resp.status().is_success() {
-        return Err(format!("Steam Cloud answered {}", resp.status()));
-    }
-    let raw = bounded_body(resp, MAX_CLOUD_UNCOMPRESSED_BYTES).await?;
-    let (data, sha) = verify_cloud_download_bytes(&r, raw)?;
+    let (data, sha, time) = read_cloud(conn, t, name).await?;
     backup(t, name, path, stamp)?;
     let verified = prepare_parent_under_root(&base, &segs)?;
     let mut tmp = cloud_temp(verified.parent().ok_or("missing cloud target parent")?).map_err(|e| e.to_string())?;
@@ -874,9 +996,9 @@ async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp:
         return Err("refusing symlink cloud target".into());
     }
     tmp.persist(&verified).map_err(|e| e.to_string())?;
-    if r.time_stamp() > 0 {
+    if time > 0 {
         if let Ok(f) = std::fs::File::options().write(true).open(&verified) {
-            let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(r.time_stamp()));
+            let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(time));
         }
     }
     Ok(hex(&sha))
@@ -884,22 +1006,21 @@ async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp:
 
 /// Delete files from the game's cloud, by the names Steam stores them
 /// under (`CloudFile::raw`). Copies on this PC stay, and aren't uploaded
-/// again: the last-sync record still knows them, so the next sync treats
-/// them as deleted in the cloud on purpose. Returns the names deleted.
+/// again until they change: the last-sync record still knows them, so the next
+/// sync treats them as deleted in the cloud on purpose. Returns the names deleted.
 pub async fn delete(conn: &Connection, t: &Target, names: &[String]) -> Result<Vec<String>, String> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let machine = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Aurora".into());
     let batch: CCloudBeginAppUploadBatchResponse = conn
         .call(
             "Cloud.BeginAppUploadBatch#1",
             &CCloudBeginAppUploadBatchRequest {
                 appid: Some(t.app_id),
-                machine_name: Some(machine),
+                machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: Vec::new(),
                 files_to_delete: names.to_vec(),
-                client_id: Some(now()),
+                client_id: Some(crate::cloud_game::client_id()),
                 app_build_id: Some(0),
             },
         )
@@ -937,16 +1058,15 @@ fn finish_batch<T>(done: Vec<T>, mut errors: Vec<String>, completion: Result<(),
 
 /// Send changed files up in one batch. Returns (name, sha) of each sent file.
 async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String)]) -> Result<Vec<(String, String)>, String> {
-    let machine = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Aurora".into());
     let batch: CCloudBeginAppUploadBatchResponse = conn
         .call(
             "Cloud.BeginAppUploadBatch#1",
             &CCloudBeginAppUploadBatchRequest {
                 appid: Some(t.app_id),
-                machine_name: Some(machine),
+                machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: files.iter().map(|f| f.0.clone()).collect(),
                 files_to_delete: Vec::new(),
-                client_id: Some(now()),
+                client_id: Some(crate::cloud_game::client_id()),
                 app_build_id: Some(0),
             },
         )
@@ -984,6 +1104,10 @@ async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String
             .await;
         let ok = match begin {
             Ok(b) => send_blocks(&b, &data).await,
+            Err(net::Error::Timeout) => {
+                failed.push(format!("{name}: {}", timed_out()));
+                break;
+            }
             Err(e) => Err(e.to_string()),
         };
         let commit: Result<CCloudClientCommitFileUploadResponse, _> = conn
@@ -1333,6 +1457,9 @@ mod tests {
         // Never synced: missing locally -> download; only local -> upload.
         assert_eq!(decide(None, Some("a"), None), Plan::Download);
         assert_eq!(decide(Some("a"), None, None), Plan::Upload);
+        // Deleted in the cloud: a copy here stays here until it changes.
+        assert_eq!(decide(Some("a"), None, Some("a")), Plan::Skip);
+        assert_eq!(decide(Some("b"), None, Some("a")), Plan::Upload);
         // Changed only in the cloud / only here.
         assert_eq!(decide(Some("a"), Some("b"), Some("a")), Plan::Download);
         assert_eq!(decide(Some("b"), Some("a"), Some("a")), Plan::Upload);

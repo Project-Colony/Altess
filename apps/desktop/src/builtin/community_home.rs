@@ -1415,7 +1415,7 @@ mod tests {
             revision: 0,
         }));
         let layout = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let reg = crate::builtin::registry(rt.handle().clone(), ctx, flags, themes, layout);
+        let reg = crate::builtin::registry(rt.handle().clone(), ctx, flags, themes, layout, Default::default());
         let main_ids: Vec<String> = reg
             .pages()
             .into_iter()

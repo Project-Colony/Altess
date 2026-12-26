@@ -25,6 +25,7 @@ pub mod social;
 pub mod showcases;
 pub mod profile_page;
 pub mod cloud;
+mod cloud_game;
 pub mod reviews;
 pub mod discovery;
 pub mod store_recs;
@@ -133,9 +134,9 @@ pub enum Command {
     SkipShaderCompile { app_id: AppId },
     /// Where Steam keeps `userdata`, and games with Steam Cloud turned off.
     CloudSettings { steam_root: Option<PathBuf>, disabled: Vec<AppId> },
-    /// Sync a game's saves now. Conflicts listed in `keep_local` are uploaded,
-    /// in `keep_cloud` downloaded. `then_launch` starts the game afterwards.
-    CloudSync { app_id: AppId, install_dir: PathBuf, mode: cloud::Mode, keep_local: Vec<String>, keep_cloud: Vec<String>, then_launch: Option<LaunchArgs> },
+    /// Sync a game's saves now. After a conflict, `keep` is the player's
+    /// answer. `then_launch` starts the game afterwards.
+    CloudSync { app_id: AppId, install_dir: PathBuf, mode: cloud::Mode, keep: Option<cloud::Keep>, then_launch: Option<LaunchArgs> },
     /// Delete files from a game's Steam Cloud (`CloudFile::raw` names),
     /// then report the cloud again.
     CloudDelete { app_id: AppId, install_dir: PathBuf, names: Vec<String> },
@@ -430,7 +431,7 @@ impl std::fmt::Debug for Command {
             Command::LaunchWithoutCloud { app_id, install_dir, args } => f.debug_struct("LaunchWithoutCloud").field("app_id", app_id).field("install_dir", install_dir).field("args", args).finish(),
             Command::SkipShaderCompile { app_id } => f.debug_struct("SkipShaderCompile").field("app_id", app_id).finish(),
             Command::CloudSettings { steam_root, disabled } => f.debug_struct("CloudSettings").field("steam_root", steam_root).field("disabled", disabled).finish(),
-            Command::CloudSync { app_id, install_dir, mode, keep_local, keep_cloud, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep_local", keep_local).field("keep_cloud", keep_cloud).field("then_launch", then_launch).finish(),
+            Command::CloudSync { app_id, install_dir, mode, keep, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep", keep).field("then_launch", then_launch).finish(),
             Command::CloudDelete { app_id, install_dir, names } => f.debug_struct("CloudDelete").field("app_id", app_id).field("install_dir", install_dir).field("names", names).finish(),
             Command::StopGame { app_id } => f.debug_struct("StopGame").field("app_id", app_id).finish(),
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
@@ -629,6 +630,8 @@ pub enum Event {
     AppNames(Vec<(AppId, String)>),
     /// A game has been asked to launch and is preparing (workshop/cloud/host startup).
     GameLaunching { app_id: AppId },
+    /// [`Command::StopGame`] called a start off that still waited for Steam Cloud.
+    LaunchCancelled { app_id: AppId },
     GameStarted { app_id: AppId },
     /// The `STEAMINRUST_IPC` value for a game started by hand ([`Command::AttachGame`]).
     GameAttached { app_id: AppId, env: String },
