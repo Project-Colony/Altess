@@ -126,6 +126,8 @@ pub struct State {
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
+    /// Steam has sent the list of friends, which may be empty.
+    pub friends_loaded: bool,
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
@@ -235,6 +237,7 @@ impl State {
                     self.family_action = None;
                     self.private_apps = None;
                     self.friend_categories.clear();
+                    self.friends_loaded = false;
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -491,7 +494,10 @@ impl State {
                 }
                 self.apps = Some(apps.iter().map(|a| (a.app_id, a.clone())).collect());
             }
-            Event::Friends(list) => self.friends = list.iter().copied().collect(),
+            Event::Friends(list) => {
+                self.friends = list.iter().copied().collect();
+                self.friends_loaded = true;
+            }
             Event::FriendCategories(list) => {
                 self.friend_categories = list.clone();
                 self.friend_categories.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
@@ -1189,6 +1195,21 @@ mod family_tests {
         assert_eq!(seen(&state), [(7, "Zen".into(), vec![2])]);
         state.apply(&Event::LoggedIn { steam_id: 30, account: "other".into() });
         assert!(state.friend_categories.is_empty());
+    }
+
+    #[test]
+    fn a_list_without_friends_is_not_one_that_has_yet_to_come() {
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        state.apply(&login(20));
+        assert!(!state.friends_loaded);
+        state.apply(&Event::Friends(vec![]));
+        assert!(state.friends_loaded);
+        // The connection came back, then somebody else signs in.
+        state.apply(&login(20));
+        assert!(state.friends_loaded);
+        state.apply(&login(30));
+        assert!(!state.friends_loaded);
     }
 
     #[test]
