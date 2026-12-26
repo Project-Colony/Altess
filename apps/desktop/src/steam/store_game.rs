@@ -44,22 +44,24 @@ fn languages(text: &str) -> Vec<(String, bool)> {
     list.split(',').map(|l| (l.trim().trim_end_matches('*').trim().to_owned(), l.contains('*'))).filter(|l| !l.0.is_empty()).collect()
 }
 
-/// The glyph of a feature of a game. Steam names them in the language of the
-/// interface, so the words of all five languages are here.
-fn feature(name: &str) -> glyphs::Glyph {
-    let name = name.to_lowercase();
-    let any = |words: &[&str]| words.iter().any(|w| name.contains(w));
-    match () {
-        _ if any(&["remote play"]) => glyphs::CAST,
-        _ if any(&["single", "solo", "un jugador", "одного", "单人"]) => glyphs::PERSON,
-        _ if any(&["achiev", "succès", "logros", "достиж", "成就"]) => glyphs::BURST,
-        _ if any(&["card", "cartes", "cromos", "карточ", "卡牌"]) => glyphs::CARDS,
-        _ if any(&["cloud", "云"]) => glyphs::CLOUD,
-        _ if any(&["controller", "contrôleur", "mando", "контроллер", "控制器"]) => glyphs::PAD,
-        _ if any(&["family", "famil", "семей", "家庭", "multi", "co-op", "coop", "pvp", "нескольк", "кооп", "jcj", "многопольз", "多人", "合作", "玩家对战"]) => glyphs::PEOPLE,
-        _ if any(&["workshop", "мастерск", "创意工坊"]) => glyphs::TOOLS,
-        _ if any(&["leaderboard", "classement", "marcador", "лидер", "排行榜"]) => glyphs::TROPHY,
-        _ if any(&["vr"]) => glyphs::HEADSET,
+/// The glyph of a feature of a game, by Steam's number for it.
+fn feature(id: u32) -> glyphs::Glyph {
+    match id {
+        2 => glyphs::PERSON,
+        // Players together, against each other, in one room or on several systems; family sharing.
+        1 | 9 | 20 | 24 | 27 | 36..=39 | 47..=49 | 62 => glyphs::PEOPLE,
+        18 | 28 | 55..=60 => glyphs::PAD,
+        41..=44 => glyphs::CAST,
+        31 | 52..=54 => glyphs::HEADSET,
+        22 => glyphs::BURST,
+        29 | 40 => glyphs::CARDS,
+        23 => glyphs::CLOUD,
+        35 => glyphs::CART,
+        16 | 17 | 19 | 30 | 51 => glyphs::TOOLS,
+        15 | 25 => glyphs::TROPHY,
+        32 | 63 => glyphs::CLOCK,
+        8 => glyphs::LOCK,
+        13 | 14 => glyphs::BUBBLE,
         _ => glyphs::INFO,
     }
 }
@@ -618,7 +620,7 @@ impl Store {
         self.interest(ui, t, ctx, id, d);
         if !d.categories.is_empty() {
             dark(ui, 16.0, |ui| {
-                for name in &d.categories {
+                for (id, name) in &d.categories {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
                     let row = row.with_max_y(row.bottom() - 2.0);
                     let p = ui.painter();
@@ -626,7 +628,7 @@ impl Store {
                     let bar = row.with_min_x(row.left() + 38.0);
                     p.rect_filled(bar, web::SQUARE, hex(0x14222c));
                     let glyph = Rect::from_center_size(pos2(row.left() + 19.0, row.center().y), Vec2::splat(16.0));
-                    glyphs::paint(ui, glyph, feature(name), hex(0xdce0e4));
+                    glyphs::paint(ui, glyph, feature(*id), hex(0xdce0e4));
                     let text = web::cut(p, name, w::font(12.0), web::LINK, bar.width() - 16.0);
                     s::galley(p, bar.left_center() + vec2(8.0, 0.0), Align::Min, text, web::LINK);
                 }
@@ -903,9 +905,9 @@ mod tests {
     }
 
     #[test]
-    fn features_have_their_glyph_in_each_language() {
-        for names in [["Single-player", "Steam Achievements"], ["Solo", "Succès Steam"], ["Un jugador", "Logros de Steam"], ["Для одного игрока", "Достижения Steam"], ["单人", "Steam 成就"]] {
-            assert_eq!(names.map(|n| feature(n).0), [glyphs::PERSON.0, glyphs::BURST.0], "{names:?}");
-        }
+    fn features_have_the_glyph_of_what_they_are() {
+        // Single-player, surround sound, VR only, Remote Play on TV, online PvP, DualSense.
+        let glyphs = [2, 70, 54, 43, 36, 57].map(|id| feature(id).0);
+        assert_eq!(glyphs, [glyphs::PERSON, glyphs::INFO, glyphs::HEADSET, glyphs::CAST, glyphs::PEOPLE, glyphs::PAD].map(|g| g.0));
     }
 }

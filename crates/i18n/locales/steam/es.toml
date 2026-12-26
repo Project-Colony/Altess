@@ -724,6 +724,8 @@
 "View all {n} comments" = "Ver los {n} comentarios"
 "Add a comment|steam" = "Añadir un comentario"
 "Post Comment|steam" = "Publicar comentario"
+"It isn't in the store, or not in the store of your country." = "No está en la tienda, o no en la de tu país."
+"Any price|store" = "Cualquier precio"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton y entornos de ejecución"

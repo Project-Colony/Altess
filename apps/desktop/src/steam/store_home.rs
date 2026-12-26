@@ -87,8 +87,9 @@ impl Store {
             };
             let id = item.app_id;
             let resp = web::spot(ui, ("tall", i), rect, &item.name);
+            // Steam names the address of the tall picture. Older games have it at a fixed one.
             let own = format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{id}/hero_capsule.jpg");
-            let pictures = [own.as_str(), &model::art::capsule(id), item.large.as_deref().unwrap_or(&item.header), &item.header];
+            let pictures = [item.tall.as_deref().unwrap_or(&own), &model::art::capsule(id), item.large.as_deref().unwrap_or(&item.header), &item.header];
             web::pictured(ui, &resp, rect, &item.name, &pictures, self.steam_mark(id));
             // The price stands inside the picture.
             web::price_bar(ui.painter(), rect.right_bottom() - vec2(0.0, 28.0), &item.price);

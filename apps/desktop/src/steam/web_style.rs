@@ -525,7 +525,7 @@ pub fn verdict(ui: &Ui, rect: Rect, percent: u32) {
 
 /// A box to tick in a column of filters, 30 high over the whole width. A
 /// ticked one is a blue band. `count` stands behind the label in italics.
-pub fn filter_row(ui: &mut Ui, label: &str, count: Option<usize>, on: bool) -> Response {
+pub fn filter_row(ui: &mut Ui, label: &str, count: Option<u64>, on: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), on, label));
     let p = ui.painter();

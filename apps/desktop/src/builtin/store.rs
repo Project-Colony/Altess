@@ -118,7 +118,8 @@ pub struct Store {
     demo_ignored: HashMap<AppId, bool>,
     demo_wish_removed: HashSet<AppId>,
     demo_wish_added: Vec<(AppId, u64)>,
-    search: Option<(String, Shared<Arc<[Item]>>)>,
+    /// What was searched for, and the answer once `search_results` has asked for it.
+    search: Option<(String, Option<Shared<Arc<[Item]>>>)>,
     view: View,
     hero: usize,
     hero_changed: f64,
@@ -540,10 +541,7 @@ impl Store {
     }
 
     pub(super) fn start_search(&mut self, q: String) {
-        let api = self.api.clone();
-        let qq = q.clone();
-        let slot = self.fetch(async move { api.search(&qq).await.map(Arc::from) });
-        self.search = Some((q.clone(), slot));
+        self.search = Some((q.clone(), None));
         self.open(View::Search(q));
     }
 
@@ -608,9 +606,7 @@ impl Store {
 
     /// A developer's or publisher's games, like their store page.
     fn open_creator(&mut self, kind: &str, name: &str) {
-        let (api, k, n) = (self.api.clone(), kind.to_string(), name.to_string());
-        let slot = self.fetch(async move { api.creator(&k, &n).await.map(Arc::from) });
-        self.search = Some((format!("{kind}:{name}"), slot));
+        self.search = Some((format!("{kind}:{name}"), None));
         self.open(View::Creator(kind.to_string(), name.to_string()));
     }
 
@@ -1491,7 +1487,18 @@ impl Store {
 
     fn search_results(&mut self, ui: &mut Ui, t: &Theme, title: &str) {
         w::page_title(ui, t, title, None);
-        let Some((_, slot)) = &self.search else { return };
+        let Some((q, slot)) = self.search.clone() else { return };
+        let slot = slot.unwrap_or_else(|| {
+            let (api, view, term) = (self.api.clone(), self.view.clone(), q.clone());
+            let slot = self.fetch(async move {
+                match view {
+                    View::Creator(kind, name) => api.creator(&kind, &name).await.map(Arc::from),
+                    _ => api.search(&term).await.map(Arc::from),
+                }
+            });
+            self.search = Some((q, Some(slot.clone())));
+            slot
+        });
         let items = match &*slot.lock().unwrap() {
             Load::Loading => None,
             Load::Ready(v) => Some(Ok(v.clone())),
@@ -1555,7 +1562,7 @@ impl Store {
                     if w::button(ui, t, Some(icons::ARROW_LEFT), t!("Store"), w::Kind::Ghost, w::Size::Sm).clicked() {
                         self.open(View::Home);
                     }
-                    w::empty(ui, t, icons::WARNING, t!("This game isn't available"), &e);
+                    w::empty(ui, t, icons::WARNING, t!("This game isn't available"), &i18n::tr_dyn(&e));
                 });
                 return;
             }
@@ -1769,7 +1776,7 @@ impl Store {
                             ui.set_width(ui.available_width());
                             ui.label(w::text_semibold(t!("Features"), 14.0, t.text));
                             ui.add_space(4.0);
-                            for c in &d.categories {
+                            for (_, c) in &d.categories {
                                 ui.horizontal(|ui| {
                                     ui.label(w::text(feature_icon(c), 15.0, t.accent));
                                     ui.label(w::text(c, 13.5, t.text_dim));
@@ -2315,7 +2322,7 @@ fn view_arg(view: &View) -> Option<String> {
 
 /// A store card from a store query result.
 pub(super) fn query_card(q: store::query::QueryItem) -> Item {
-    Item { app_id: q.app_id, name: q.name, header: q.header, large: q.capsule, price: q.price, windows: q.platforms.0 }
+    Item { app_id: q.app_id, name: q.name, header: q.header, large: q.capsule, small: q.small, tall: q.tall, price: q.price, windows: q.platforms.0 }
 }
 
 #[cfg(test)]

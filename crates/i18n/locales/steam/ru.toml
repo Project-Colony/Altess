@@ -724,6 +724,8 @@
 "View all {n} comments" = "Показать все комментарии ({n})"
 "Add a comment|steam" = "Добавить комментарий"
 "Post Comment|steam" = "Оставить комментарий"
+"It isn't in the store, or not in the store of your country." = "Его нет в магазине или нет в магазине вашей страны."
+"Any price|store" = "Любая цена"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton и среды выполнения"

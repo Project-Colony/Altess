@@ -517,7 +517,7 @@ fn row_of(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, row: Rect, item: 
     let p = ui.painter();
     w::gradient(p, row, w::mix(fill[0], Color32::WHITE, 0.12 * k), w::mix(fill[1], Color32::WHITE, 0.12 * k), true);
     let picture = Rect::from_min_size(row.min, vec2(148.0, row.height()));
-    if !w::paint_cover(ui, picture, &item.header, web::SQUARE) {
+    if !w::paint_cover_first(ui, picture, &[item.small.as_deref().unwrap_or(&item.header), &item.header], web::SQUARE) {
         p.rect_filled(picture, web::SQUARE, hex(0x0f1a26));
     }
     web::mark_square(ui, picture, mark);
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn suggestions_hang_under_the_field_in_rows_of_56() {
         let price = store::Price { final_: Some(1739), currency: "EUR".into(), ..Default::default() };
-        let games: Vec<(Item, Mark)> = (1..=4).map(|id| (Item { app_id: id, name: format!("Game {id}"), header: String::new(), large: None, price: price.clone(), windows: true }, Mark::None)).collect();
+        let games: Vec<(Item, Mark)> = (1..=4).map(|id| (Item { app_id: id, name: format!("Game {id}"), header: String::new(), large: None, small: None, tall: None, price: price.clone(), windows: true }, Mark::None)).collect();
         // The field of a page 1252 wide, as on a picture of the client.
         let field = Rect::from_min_size(pos2(562.0, 6.0), vec2(446.0, 34.0));
         let found = web::painted(|ui| {
