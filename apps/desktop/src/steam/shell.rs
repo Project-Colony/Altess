@@ -648,7 +648,7 @@ fn footer(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action
     s::menu_under(&add, 4, |ui| menus::add_game(app, ui, actions));
     let chat = button(ui, t!("Friends & Chat|steam"), y, Item { id: "friends", glyph: glyphs::FRIENDS, glyph_first: false, gap: 8.0, sides: [10.0, 5.0] }, |w| bar.right() - w, bar.width() / 3.0);
     if chat.clicked() {
-        app.friends_window.open = !app.friends_window.open;
+        super::friends::open(app);
     }
 
     let middle = (add.rect.right() + chat.rect.left()) / 2.0;

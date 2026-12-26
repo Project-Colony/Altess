@@ -424,6 +424,7 @@ impl SteamApp {
             let _ = tx.send(e);
             repaint.request_repaint_of(egui::ViewportId::ROOT);
             repaint.request_repaint_of(egui::ViewportId::from_hash_of("friends-window"));
+            repaint.request_repaint_of(crate::steam::chat::window_id());
         });
         let client = if demo {
             crate::demo::spawn(rt.handle(), &local, sink)
@@ -622,7 +623,7 @@ impl SteamApp {
         use crate::notify::{About, FriendNews, Notice, friend_news};
         let mut notices = Vec::new();
         match e {
-            Event::Personas(list) if self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
+            Event::Personas(list) if !self.do_not_disturb() && self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
                 for p in list.iter().filter(|p| self.state.friends.get(&p.steam_id) == Some(&model::Relationship::Friend)) {
                     let name = p.display_name();
                     match friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game) {
@@ -660,6 +661,20 @@ impl SteamApp {
         });
     }
 
+    /// Whether the friends window, or the one with the chats, has this chat in front.
+    fn chat_window_shows(&self, target: ChatTarget) -> bool {
+        // In the Steam interface the chats have a window without the list, but not
+        // while Big Picture covers the screen.
+        let shown = if ui::steam(&self.prefs.theme) { !self.bigpicture.active } else { self.friends_window.open };
+        shown && self.friends_window.chat == Some(target)
+    }
+
+    /// "Do Not Disturb" from the menu of one's own state. Only the Steam
+    /// interface has that menu, so it does not count in another.
+    fn do_not_disturb(&self) -> bool {
+        self.prefs.steam_friends.do_not_disturb && ui::steam(&self.prefs.theme)
+    }
+
     pub(crate) fn drain_events(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         while let Ok(l) = self.local_rx.try_recv() {
             self.local = l;
@@ -676,8 +691,8 @@ impl SteamApp {
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
-                    || (self.friends_window.open && self.friends_window.chat == Some(crate::builtin::group_chat::ChatTarget::Friend(m.friend)));
-                if m.from != self.state.steam_id && !open && self.prefs.toast_messages {
+                    || self.chat_window_shows(ChatTarget::Friend(m.friend));
+                if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
                     let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
                     self.alert(now, hidden, name, body, TrayCmd::Chat(ChatTarget::Friend(m.friend)));
@@ -690,9 +705,8 @@ impl SteamApp {
                         .as_deref()
                         .and_then(|s| s.strip_prefix("group:"))
                         .is_some_and(|rest| rest.split(':').next().and_then(|g| g.parse::<u64>().ok()) == Some(m.group_id));
-                let open_fw = self.friends_window.open
-                    && self.friends_window.chat == Some(crate::builtin::group_chat::ChatTarget::Group(m.group_id));
-                if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages {
+                let open_fw = self.chat_window_shows(ChatTarget::Group(m.group_id));
+                if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.do_not_disturb() {
                     if let Some(g) = self.state.chat_groups.get(&m.group_id) {
                         let ch_muted = g.channel(m.chat_id).is_some_and(|c| c.unread_muted);
                         let should = !g.unread_muted && !ch_muted && (m.mentioned_me || !g.is_saved() || g.desktop_notification_level == 4);
@@ -750,7 +764,7 @@ impl SteamApp {
                 }
                 Event::AccountInfo { .. } => self.saved = client::store::load(),
                 Event::GroupJoined(gid) => {
-                    if self.friends_window.open {
+                    if !crate::steam::chat::open(self, ctx, ChatTarget::Group(*gid)) && self.friends_window.open {
                         self.friends_window.chat = Some(crate::builtin::group_chat::ChatTarget::Group(*gid));
                         self.friends_window.group_ui.chat_id = None;
                     }
@@ -932,7 +946,11 @@ impl SteamApp {
                         self.prefs.disabled.push(id);
                     }
                 }
+                Action::OpenChat(id) if crate::steam::chat::open(self, ctx, ChatTarget::Friend(id)) => {}
                 Action::OpenChat(id) => self.navigate("community".into(), Some(id.to_string())),
+                Action::OpenGroupChat { group_id, chat_id } if crate::steam::chat::open(self, ctx, ChatTarget::Group(group_id)) => {
+                    crate::steam::chat::choose_channel(self, group_id, chat_id);
+                }
                 Action::OpenGroupChat { group_id, chat_id } => {
                     let arg = match chat_id {
                         Some(cid) => format!("group:{group_id}:{cid}"),
@@ -1451,7 +1469,8 @@ impl SteamApp {
                     self.show_window(ctx, frame, event.activation_token);
                     actions.push(Action::Navigate { page: page.into(), arg: None });
                 }
-                TrayCmd::Friends => self.friends_window.open = true,
+                TrayCmd::Friends => crate::steam::friends::open(self),
+                TrayCmd::Chat(target) if crate::steam::chat::open(self, ctx, target) => {}
                 TrayCmd::Chat(target) => {
                     self.friends_window.open = true;
                     self.friends_window.chat = Some(target);
