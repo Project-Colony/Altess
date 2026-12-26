@@ -135,6 +135,15 @@ pub struct OwnedApp {
     /// Steam Deck: 0 unknown, 1 unsupported, 2 playable, 3 verified.
     #[serde(default)]
     pub deck: u8,
+    /// SteamOS: 0 unknown, 1 unsupported, 2 compatible.
+    #[serde(default)]
+    pub steam_os: u8,
+    /// Store tag ids, the most used first (19 Action, 492 Indie…).
+    #[serde(default)]
+    pub tags: Vec<u32>,
+    /// Languages of the interface or the subtitles, as Steam writes them ("french").
+    #[serde(default)]
+    pub languages: Vec<String>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]
