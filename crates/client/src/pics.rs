@@ -20,7 +20,7 @@ const LIBRARY_TYPES: &[&str] = &["game", "demo", "application", "tool", "music",
 
 /// Bump when [`parse_app`] reads something new, so saved libraries are
 /// fetched again in full instead of missing the new field.
-const PARSE_VERSION: u32 = 4;
+const PARSE_VERSION: u32 = 5;
 /// A full refresh at least this often, whatever the change numbers say.
 const FULL_EVERY: u64 = 7 * 24 * 60 * 60;
 
@@ -491,10 +491,18 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         logo: logo_place(common),
         acquired_at: None,
         categories: common.obj("category").map(|c| c.iter().filter_map(|(k, _)| k.strip_prefix("category_")?.parse().ok()).collect()).unwrap_or_default(),
-        genres: common.obj("genres").map(|g| g.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default(),
+        genres: ids(common, "genres"),
         deck: common.obj("steam_deck_compatibility").and_then(|d| d.u64("category")).unwrap_or(0) as u8,
+        steam_os: common.obj("steam_deck_compatibility").and_then(|d| d.u64("steamos_compatibility")).unwrap_or(0) as u8,
+        tags: ids(common, "store_tags"),
+        languages: common.obj("supported_languages").map(|l| l.iter().map(|(k, _)| k.to_lowercase()).collect()).unwrap_or_default(),
         newer_linux_runtime: newer_linux_runtime(info),
     })
+}
+
+/// A numbered list of ids: `"store_tags" { "0" "19" "1" "492" }`.
+fn ids(o: &vdf::Obj, key: &str) -> Vec<u32> {
+    o.obj(key).map(|l| l.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default()
 }
 
 /// Does Steam run the default branch's Linux build in a runtime newer than
@@ -713,6 +721,18 @@ mod tests {
         assert_eq!(app.kind, "game");
         assert_eq!(app.launch[0].executable, "tf_win64.exe");
         assert_eq!(app.launch[0].beta_key, "");
+    }
+
+    #[test]
+    fn parses_what_the_library_filters_look_at() {
+        let text = r#""appinfo" { "common" { "name" "Game" "type" "Game" "store_tags" { "0" "492" "1" "19" } "genres" { "0" "23" }
+            "category" { "category_2" "1" "category_62" "1" }
+            "supported_languages" { "english" { "supported" "true" "full_audio" "true" } "French" { "supported" "true" } }
+            "steam_deck_compatibility" { "category" "3" "steamos_compatibility" "2" } } }"#;
+        let app = super::parse_app(1, text).unwrap();
+        assert_eq!((app.tags, app.genres, app.categories), (vec![492, 19], vec![23], vec![2, 62]));
+        assert_eq!(app.languages, ["english", "french"]);
+        assert_eq!((app.deck, app.steam_os), (3, 2));
     }
 
     #[test]

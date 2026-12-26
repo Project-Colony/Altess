@@ -206,6 +206,9 @@ struct Saved {
     /// Kept across restarts so a shortcut still appears if the app was
     /// closed during the download.
     pending_shortcuts: BTreeMap<AppId, std::path::PathBuf>,
+    /// The column of the Steam interface: its width and filters.
+    #[serde(deserialize_with = "steam::lenient")]
+    steam: steam::Kept,
 }
 
 pub(crate) use news::Reader;
@@ -407,7 +410,6 @@ pub struct Library {
     /// The game whose page was last asked for.
     page_asked: Option<game_data::Asked>,
     /// What the views of the Steam interface remember.
-    #[allow(dead_code)] // until a view uses it
     steam: steam::State,
 }
 
@@ -787,6 +789,7 @@ impl Extension for Library {
             collections_base: self.collections_base.clone(),
             through_steam: self.through_steam,
             pending_shortcuts: self.shortcut_after_install.clone(),
+            steam: self.steam.kept.clone(),
         })
         .ok()
     }
@@ -820,6 +823,7 @@ impl Extension for Library {
         self.sync_overlay_overrides();
         self.sync_launch_routes();
         self.shortcut_after_install = saved.pending_shortcuts;
+        self.steam.kept = saved.steam;
     }
 }
 
@@ -1846,6 +1850,9 @@ impl Library {
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         let Some(pos) = ui.ctx().pointer_latest_pos() else { return };
+        if ui::steam(t) {
+            return self.steam_drag_preview(ui, app_id, pos);
+        }
         let icon_url = ctx.state.apps.as_ref().and_then(|a| a.get(&app_id)).and_then(|o| o.icon.as_deref()).map(|h| art::icon(app_id, h));
         let header = art::header(app_id);
         egui::Area::new(egui::Id::unique("library-drag-game-preview"))

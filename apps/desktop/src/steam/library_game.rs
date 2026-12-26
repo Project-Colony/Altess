@@ -1275,7 +1275,7 @@ fn features(game: &Shown) -> Vec<(Option<Glyph>, &'static str)> {
         (game.category(&[23]), Some(glyphs::CLOUD), t!("Cloud Saves")),
         (game.category(&[30]), Some(glyphs::TOOLS), t!("Steam Workshop|steam")),
         (game.category(&[62]), Some(glyphs::PEOPLE), t!("Family Sharing")),
-        (game.category(&[28]), Some(glyphs::PAD), t!("Full Controller Support")),
+        (game.category(&[28]), Some(glyphs::PAD), t!("Full Controller Support|page")),
         (partial, Some(glyphs::PAD), t!("Partial Controller Support")),
         (game.category(&[55, 56]), Some(glyphs::PAD), t!("DualShock Support")),
         (game.category(&[57, 58]), Some(glyphs::PAD), t!("DualSense Support")),
