@@ -128,27 +128,11 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     ];
     let mut history: Vec<ChatMessage> = chat
         .iter()
-        .map(|(from, text, ago)| {
-            let parsed = model::chat::parse_message(text);
-            ChatMessage {
-                friend: ferris,
-                from: *from,
-                text: parsed.text,
-                time: now - ago,
-                invite: parsed.invite,
-                group_invite: parsed.group_invite,
-                media: parsed.media,
-            }
-        })
+        .map(|(from, text, ago)| ChatMessage::new(ferris, *from, text, (now - ago, 0)))
         .collect();
     history.push(ChatMessage {
-        friend: ferris,
-        from: ferris,
-        text: "hop into our weekend squad group:".into(),
-        time: now - 420,
-        invite: None,
         group_invite: Some(GroupInviteRef::Link { code: "DEMO99".into() }),
-        media: Vec::new(),
+        ..ChatMessage::new(ferris, ferris, "hop into our weekend squad group:", (now - 420, 0))
     });
     events.push(Event::History { friend: ferris, messages: history });
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
@@ -165,15 +149,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ..Default::default()
     }));
     events.push(Event::Wallet { balance: 1234, currency: 1, pending: 250 });
-    events.push(Event::Message(ChatMessage {
-        friend: BASE + 101,
-        from: BASE + 101,
-        text: "gg! one more?".into(),
-        time: now - 30,
-        invite: None,
-        group_invite: None,
-        media: Vec::new(),
-    }));
+    events.push(Event::Message(ChatMessage::new(BASE + 101, BASE + 101, "gg! one more?", (now - 30, 0))));
     events.push(Event::CloudReport { report: model::CloudReport { app_id: 620, up_to_date: 4, cloud_files: 4, finished: now - 3600, ..Default::default() }, held_launch: None });
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
@@ -299,6 +275,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     reactions: vec![],
                     mentioned_me: false,
                     media: vec![],
+                    ..Default::default()
                 },
                 GroupMessage {
                     group_id: gid1,
@@ -317,6 +294,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     ],
                     mentioned_me: true,
                     media: vec![],
+                    ..Default::default()
                 },
                 GroupMessage {
                     group_id: gid1,
@@ -332,6 +310,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     reactions: vec![MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 1, reacted: false }],
                     mentioned_me: false,
                     media: vec![],
+                    ..Default::default()
                 },
             ],
         },
@@ -354,6 +333,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                 reactions: vec![],
                 mentioned_me: false,
                 media: vec![],
+                ..Default::default()
             }],
         },
         Event::GroupInviteLinks {
@@ -836,16 +816,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
             people.answer(&cmd).into_iter().for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
-                    let parsed = model::chat::parse_message(&text);
-                    sink(Event::Message(ChatMessage {
-                        friend: to,
-                        from: me,
-                        text: parsed.text,
-                        time: now(),
-                        invite: parsed.invite,
-                        group_invite: parsed.group_invite,
-                        media: parsed.media,
-                    }));
+                    ordinal += 1;
+                    sink(Event::Message(ChatMessage::new(to, me, &model::chat::escape(&text), (now(), ordinal))));
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
@@ -863,6 +835,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         chat_id,
                         from: me,
                         text: parsed.text,
+                        raw: text,
                         time: now(),
                         ordinal,
                         invite: parsed.invite,

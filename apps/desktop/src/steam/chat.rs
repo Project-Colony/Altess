@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     fn message(from: SteamId, text: &str, time: u64) -> ChatMessage {
-        ChatMessage { friend: 2, from, text: text.into(), time, invite: None, group_invite: None, media: Vec::new() }
+        ChatMessage::new(2, from, text, (time, 0))
     }
 
     #[test]
@@ -1680,7 +1680,7 @@ mod tests {
         let member = |id| model::ChatGroupMember { steam_id: id, account_id: steam_id_to_account(id), rank: 20, state: 2, ..Default::default() };
         b.state.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), rooms: vec![room(1, "General"), room(2, "")], default_chat_id: 1, members: vec![member(1), member(2)], full_loaded: true, ..Default::default() });
         b.state.group_messages.insert((7, 1), vec![GroupMessage {
-            group_id: 7, chat_id: 1, from: 2, text: "hi all".into(), time: now(), ordinal: 1, invite: None, group_invite: None, deleted: false, server_msg: None, reactions: vec![], mentioned_me: false, media: vec![],
+            group_id: 7, chat_id: 1, from: 2, text: "hi all".into(), time: now(), ordinal: 1, invite: None, group_invite: None, deleted: false, server_msg: None, reactions: vec![], mentioned_me: false, media: vec![], ..Default::default()
         }]);
         let mut ui_state = GroupUiState::default();
         let mut seen = |b: &mut Bench, wide: f32| {

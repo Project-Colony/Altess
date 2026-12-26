@@ -1308,6 +1308,7 @@ mod tests {
                 reactions: Vec::new(),
                 mentioned_me: false,
                 media: Vec::new(),
+                ..Default::default()
             }));
         }
         let mut ui_state = GroupUiState::default();

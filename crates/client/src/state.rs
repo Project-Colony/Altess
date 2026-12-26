@@ -565,8 +565,8 @@ impl State {
             }
             Event::Message(m) => {
                 let chat = self.chats.get_or_default(m.friend);
-                // The server echoes our own messages; skip exact duplicates.
-                if !chat.iter().rev().take(5).any(|c| c.from == m.from && c.text == m.text && c.invite == m.invite && c.time.abs_diff(m.time) < 5) {
+                // Steam echoes our own messages. The time and the ordinal are the name of a message.
+                if !chat.iter().rev().any(|c| (c.time, c.ordinal) == (m.time, m.ordinal)) {
                     chat.push(m.clone());
                 }
                 if m.from != self.steam_id {
@@ -579,9 +579,9 @@ impl State {
             }
             Event::History { friend, messages } => {
                 let chat = self.chats.get_or_default(*friend);
-                let newest_loaded = messages.last().map(|m| m.time).unwrap_or(0);
+                let newest_loaded = messages.last().map(|m| (m.time, m.ordinal));
                 let mut merged = messages.clone();
-                merged.extend(chat.iter().filter(|m| m.time > newest_loaded).cloned());
+                merged.extend(chat.iter().filter(|m| Some((m.time, m.ordinal)) > newest_loaded).cloned());
                 *chat = merged;
             }
             Event::ChatGroups(list) => {
@@ -714,32 +714,7 @@ impl State {
             Event::GroupMessageReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
                 if let Some(list) = self.group_messages.get_mut(&(*group_id, *chat_id)) {
                     if let Some(msg) = list.iter_mut().find(|m| m.time as u32 == *timestamp && m.ordinal == *ordinal) {
-                        let mine = *reactor == self.steam_id;
-                        if let Some(r) = msg.reactions.iter_mut().find(|r| r.reaction_type == *reaction_type && r.reaction == *reaction) {
-                            if *is_add {
-                                if !mine || !r.reacted {
-                                    r.count = r.count.saturating_add(1);
-                                }
-                                if mine {
-                                    r.reacted = true;
-                                }
-                            } else {
-                                if !mine || r.reacted {
-                                    r.count = r.count.saturating_sub(1);
-                                }
-                                if mine {
-                                    r.reacted = false;
-                                }
-                            }
-                            msg.reactions.retain(|r| r.count > 0);
-                        } else if *is_add {
-                            msg.reactions.push(model::MessageReaction {
-                                reaction_type: *reaction_type,
-                                reaction: reaction.clone(),
-                                count: 1,
-                                reacted: mine,
-                            });
-                        }
+                        model::MessageReaction::count(&mut msg.reactions, *reaction_type, reaction, *reactor == self.steam_id, *is_add);
                     }
                 }
             }
@@ -1366,6 +1341,7 @@ mod group_tests {
             reactions: Vec::new(),
             mentioned_me: false,
             media: Vec::new(),
+            ..Default::default()
         };
         s.apply(&Event::GroupMessage(msg.clone()));
         // Duplicate delivery is ignored.
@@ -1394,6 +1370,26 @@ mod group_tests {
         // Delete marks message deleted.
         s.apply(&Event::GroupMessageDeleted { group_id: 100, chat_id: 1, messages: vec![(50, 1)] });
         assert!(s.group_messages.get(&(100, 1)).unwrap()[0].deleted);
+    }
+
+    #[test]
+    fn a_message_is_known_by_its_time_and_ordinal() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let message = |raw: &str, name| ChatMessage::new(friend, me, raw, name);
+        let texts = |s: &State| s.chats.get(&friend).unwrap().iter().map(|m| (m.text.clone(), m.time, m.ordinal)).collect::<Vec<_>>();
+        // The same words again after a second, and twice in one second.
+        for name in [(50, 0), (51, 0), (51, 1)] {
+            s.apply(&Event::Message(message("ok", name)));
+            // The echo of Steam.
+            s.apply(&Event::Message(message("ok", name)));
+        }
+        assert_eq!(texts(&s), [("ok".into(), 50, 0), ("ok".into(), 51, 0), ("ok".into(), 51, 1)]);
+        // A history that ends in the middle of a second keeps what came after it.
+        s.apply(&Event::History { friend, messages: vec![message("hello", (40, 0)), message("ok", (50, 0)), message("ok", (51, 0))] });
+        assert_eq!(texts(&s).len(), 4);
+        s.apply(&Event::History { friend, messages: vec![] });
+        assert_eq!(texts(&s).len(), 4);
     }
 
     #[test]

@@ -2590,24 +2590,7 @@ impl Online {
                         )?;
                     }
                     match n.chat_entry_type() {
-                        1 => {
-                            // The markup keeps invites (game, lobby, group); the plain text loses them.
-                            let parsed = model::chat::parse_message(n.message());
-                            let text = if parsed.text.is_empty() && parsed.invite.is_none() && parsed.group_invite.is_none() && parsed.media.is_empty() {
-                                n.message_no_bbcode().to_string()
-                            } else {
-                                parsed.text
-                            };
-                            sink(Event::Message(model::ChatMessage {
-                                friend: n.steamid_friend(),
-                                from: if n.local_echo() { self.me } else { n.steamid_friend() },
-                                text,
-                                time: n.rtime32_server_timestamp() as u64,
-                                invite: parsed.invite,
-                                group_invite: parsed.group_invite,
-                                media: parsed.media,
-                            }))
-                        }
+                        1 => sink(Event::Message(crate::chat::message_from_notification(self.me, &n))),
                         2 => sink(Event::Typing { from: n.steamid_friend() }),
                         _ => {}
                     }
@@ -2677,7 +2660,7 @@ impl Online {
                 match crate::chat_attachments::trade_offer_url(&conn, me).await {
                     Ok(text) => match recipient {
                         ChatRecipient::Friend(to) => Self::send_direct_message(conn, sink, me, to, text).await,
-                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, text, sink),
+                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, model::chat::escape(&text), sink),
                     },
                     Err(e) => sink(Event::ChatAttachmentFailed(format!("Couldn't get the trade offer URL: {e}"))),
                 }
@@ -2699,7 +2682,10 @@ impl Online {
         });
     }
 
+    /// Sends `text` as it was typed.
     async fn send_direct_message(conn: Connection, sink: Sink, me: SteamId, to: SteamId, text: String) {
+        // Steam's client sends markup too. Without that, commands and emoticons may stay text.
+        let text = model::chat::escape(&text);
         let r: Result<CFriendMessagesSendMessageResponse, _> = conn
             .call(
                 "FriendMessages.SendMessage#1",
@@ -2707,23 +2693,15 @@ impl Online {
                     steamid: Some(to),
                     chat_entry_type: Some(1),
                     message: Some(text.clone()),
-                    contains_bbcode: Some(false),
+                    contains_bbcode: Some(true),
                     ..Default::default()
                 },
             )
             .await;
         match r {
             Ok(r) => {
-                let parsed = model::chat::parse_message(if r.modified_message().is_empty() { &text } else { r.modified_message() });
-                sink(Event::Message(model::ChatMessage {
-                    friend: to,
-                    from: me,
-                    text: parsed.text,
-                    time: r.server_timestamp() as u64,
-                    invite: parsed.invite,
-                    group_invite: parsed.group_invite,
-                    media: parsed.media,
-                }))
+                let raw = if r.modified_message().is_empty() { &text } else { r.modified_message() };
+                sink(Event::Message(model::ChatMessage::new(to, me, raw, (r.server_timestamp() as u64, r.ordinal()))))
             }
             Err(e) => sink(Event::Error(format!("Message not sent: {e}"))),
         }
@@ -3839,26 +3817,10 @@ impl Online {
                     },
                 )
                 .await;
-            let base = me & 0xFFFF_FFFF_0000_0000;
             match r {
                 Ok(r) => {
-                    let mut messages: Vec<model::ChatMessage> = r
-                        .messages
-                        .iter()
-                        .map(|m| {
-                            let parsed = model::chat::parse_message(m.message());
-                            model::ChatMessage {
-                                friend,
-                                from: base | m.accountid() as u64,
-                                text: parsed.text,
-                                time: m.timestamp() as u64,
-                                invite: parsed.invite,
-                                group_invite: parsed.group_invite,
-                                media: parsed.media,
-                            }
-                        })
-                        .collect();
-                    messages.sort_by_key(|m| m.time);
+                    let mut messages: Vec<model::ChatMessage> = r.messages.iter().map(|m| crate::chat::message_from_history(me, friend, m)).collect();
+                    messages.sort_by_key(|m| (m.time, m.ordinal));
                     sink(Event::History { friend, messages });
                 }
                 Err(e) => tracing::warn!("chat history: {e}"),

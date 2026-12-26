@@ -1091,7 +1091,7 @@ mod tests {
         let t = Theme::default();
         let mut state = State::default();
         let friend: SteamId = 76561197960287930;
-        state.chats.insert(friend, (0..30).map(|i| model::ChatMessage { friend, from: friend, text: format!("message {i}"), time: 1_700_000_000 + i * 600, invite: (i % 7 == 0).then(|| model::GameInvite { app_id: 477160, connect: "+connect_lobby 1".into() }), group_invite: None, media: Vec::new() }).collect());
+        state.chats.insert(friend, (0..30).map(|i| model::ChatMessage { invite: (i % 7 == 0).then(|| model::GameInvite { app_id: 477160, connect: "+connect_lobby 1".into() }), ..model::ChatMessage::new(friend, friend, &format!("message {i}"), (1_700_000_000 + i * 600, 0)) }).collect());
         let mut input = String::new();
         let mut heights = Vec::new();
         for frame in 0..40 {

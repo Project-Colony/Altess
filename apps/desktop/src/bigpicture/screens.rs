@@ -2496,7 +2496,7 @@ fn chat_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, _top: f32, target:
     if send && !text.is_empty() {
         let command = match target {
             ChatTarget::Friend(to) => Command::SendMessage { to, text },
-            ChatTarget::Group(group_id, chat_id) => Command::SendGroupMessage { group_id, chat_id, text },
+            ChatTarget::Group(group_id, chat_id) => Command::SendGroupMessage { group_id, chat_id, text: model::chat::escape(&text) },
         };
         f.app.client.send(command);
         bp.message.clear();

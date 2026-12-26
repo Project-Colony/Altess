@@ -38,6 +38,7 @@ pub mod game_inventory;
 pub mod game_servers;
 mod input_config;
 pub mod account;
+mod chat;
 pub mod chat_groups;
 mod chat_attachments;
 mod notify;
@@ -152,6 +153,7 @@ pub enum Command {
     /// for "+connect_lobby <id>", else GameRichPresenceJoinRequested_t).
     /// Start a game that isn't running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
+    /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
     SendChatAttachment { recipient: ChatRecipient, attachment: ChatAttachment },
     /// Invite a friend into the running game's lobby: lets them in (private
@@ -191,6 +193,7 @@ pub enum Command {
     OpenChatGroup { group_id: GroupChatId },
     /// Fetch message history for a group chat channel (`before`: `(server_timestamp, ordinal)` for older messages).
     LoadGroupHistory { group_id: GroupChatId, chat_id: ChatRoomId, before: Option<(u32, u32)> },
+    /// `text` is markup, see [`model::chat::encode_mentions`] and [`model::chat::escape`].
     SendGroupMessage { group_id: GroupChatId, chat_id: ChatRoomId, text: String },
     AckGroupMessage { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32 },
     /// Create a new group chat with optional initial name and invited friends.
