@@ -31,6 +31,13 @@ pub(super) struct State {
     wished: HashSet<AppId>,
 }
 
+impl State {
+    /// Another page of the store opens: the panel of the bar goes.
+    pub(super) fn close_menu(&mut self) {
+        self.bar = Default::default();
+    }
+}
+
 /// The widest a page gets, and the front page, whose arrows stand beside it.
 const WIDE: f32 = 1200.0;
 const FRONT: f32 = 1152.0;

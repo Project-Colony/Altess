@@ -521,6 +521,7 @@ impl Store {
         self.trailer = None;
         self.micro = Default::default();
         self.suggest.open = false;
+        self.steam.close_menu();
         if let View::App(_) | View::Discovery(_) = view {
             self.shot = 0;
             self.shot_centered = None;
