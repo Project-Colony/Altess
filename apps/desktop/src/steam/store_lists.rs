@@ -351,6 +351,8 @@ impl Store {
         if self.steam.lists.term.1 != key {
             let term = if let View::Search(q) = &self.view { q.clone() } else { String::new() };
             self.steam.lists.term = (term, key);
+            // The tags of the last search may not stand on any game of this one.
+            self.steam.lists.narrow.tags.clear();
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(row.min + vec2(6.0, 6.0), vec2(312.0, 27.0))));
         let resp = web::field(&mut child, Id::unique("steam-store-term"), &mut self.steam.lists.term.0, t!("enter search term or tag"), vec2(312.0, 27.0));
@@ -671,6 +673,9 @@ fn price_slider(ui: &mut Ui, max: &mut Option<u32>, currency: &str) {
         at = (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * steps as f32).round() as usize;
     }
     if resp.has_focus() {
+        // The arrows move the knob, not the focus.
+        let keep = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, keep));
         let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
         at = (at + usize::from(right)).saturating_sub(usize::from(left)).min(steps);
     }

@@ -652,30 +652,31 @@ impl Store {
         let front = self.front_data().and_then(Result::ok);
         let seller = front.iter().flat_map(|f| &f.1).any(|s| s.id == "top_sellers" && s.items.iter().any(|i| i.app_id == id));
         let minutes = ctx.local.games.iter().find(|g| g.app_id == id).and_then(|g| g.playtime_minutes).filter(|m| *m > 0);
-        // A tick, a warning or a note; the text; its end in blue.
-        let mut rows: Vec<(i8, String, String)> = Vec::new();
+        // A tick, a warning or a note; the text; its end in blue with the page behind it.
+        let mut rows: Vec<(i8, String, Option<(String, bool)>)> = Vec::new();
         if let Some(minutes) = minutes {
-            rows.push((0, t!("You've played {time}", time = ui::playtime(minutes)), String::new()));
+            rows.push((0, t!("You've played {time}", time = ui::playtime(minutes)), None));
         }
         if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-            rows.push((if r.score >= 7 { 1 } else if r.score <= 4 { -1 } else { 0 }, t!("User reviews:|store").to_owned(), i18n::tr_dyn(&r.label)));
+            rows.push((if r.score >= 7 { 1 } else if r.score <= 4 { -1 } else { 0 }, t!("User reviews:|store").to_owned(), Some((i18n::tr_dyn(&r.label), false))));
         }
         if self.steam.wished.contains(&id) {
-            rows.push((1, t!("Already on").to_owned(), t!("your wishlist").to_owned()));
+            rows.push((1, t!("Already on").to_owned(), Some((t!("your wishlist").to_owned(), true))));
         }
         if seller {
-            rows.push((1, t!("In the Top Sellers").to_owned(), String::new()));
+            rows.push((1, t!("In the Top Sellers").to_owned(), None));
         }
         if let Some(score) = d.metacritic.filter(|m| *m >= 75) {
-            rows.push((1, t!("Metacritic score: {score}", score = score), String::new()));
+            rows.push((1, t!("Metacritic score: {score}", score = score), None));
         }
         if d.coming_soon {
-            rows.push((0, t!("Not released yet").to_owned(), String::new()));
+            rows.push((0, t!("Not released yet").to_owned(), None));
         }
         let playing = ctx.state.friends_playing(id);
         if rows.is_empty() && playing.is_empty() {
             return;
         }
+        // The wishlist, else the reviews.
         let mut view = None;
         dark(ui, 0.0, |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
@@ -685,15 +686,15 @@ impl Store {
                 ui.painter().hline(x..=ui.max_rect().right(), y, Stroke::new(1.0, hex(0x20384a)));
             };
             let count = rows.len();
-            for (i, (kind, text, blue)) in rows.into_iter().enumerate() {
+            for (i, (kind, text, link)) in rows.into_iter().enumerate() {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 37.0), Sense::hover());
                 let at = Rect::from_center_size(pos2(row.left(), row.top() + 17.0), Vec2::splat(12.0));
                 sign(ui, at, kind);
                 let end = s::line(ui.painter(), pos2(row.left() + 12.0, row.top() + 17.0), Align::Min, &text, w::font(13.0), web::GREY).right();
-                if !blue.is_empty() {
+                if let Some((blue, wishlist)) = link {
                     let resp = web::link_at(ui, ("why", i), pos2(end + 4.0, row.top() + 17.0), &blue, w::font(13.0), web::LINK);
                     if resp.clicked() {
-                        view = Some(kind == 1 && text == t!("Already on"));
+                        view = Some(wishlist);
                     }
                 }
                 if i + 1 < count || !playing.is_empty() {
