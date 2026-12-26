@@ -28,6 +28,8 @@ pub struct DownloadSettings {
     pub show_bits: bool,
     /// Parallel chunk downloads.
     pub connections: u32,
+    /// A region that was chosen and its name, to show before the regions are measured again.
+    pub known_region: Option<(String, String)>,
 }
 
 impl Default for DownloadSettings {
@@ -42,6 +44,7 @@ impl Default for DownloadSettings {
             schedule_to: 7,
             show_bits: false,
             connections: 16,
+            known_region: None,
         }
     }
 }

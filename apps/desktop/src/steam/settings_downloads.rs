@@ -22,9 +22,9 @@ fn region_name(r: &model::DownloadRegion) -> String {
     }
 }
 
-/// The limit that a text stands for. `None`: not a number.
+/// The limit that a text stands for. `None`: not a number, or one that Aurora cannot keep to.
 fn limit(text: &str) -> Option<u32> {
-    text.trim().parse::<u32>().ok().map(|n| n.clamp(*LIMIT.start(), *LIMIT.end()))
+    text.trim().parse().ok().filter(|n| LIMIT.contains(n))
 }
 
 impl Downloads {
@@ -34,23 +34,18 @@ impl Downloads {
         let now = &mut self.settings;
         let help = if now.limit_bandwidth { t!("Enter limit in kilobytes per second") } else { "" };
         s::setting(ui, t!("Limit download speed"), help, |ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            s::switch(ui, &mut now.limit_bandwidth);
-            if !now.limit_bandwidth {
-                return;
-            }
-            // What is typed counts once the field is left.
-            let id = egui::Id::unique("steam-download-limit");
-            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| now.limit_kbps.to_string());
-            let field = s::input(ui, &mut text, t!("Enter number"), 120.0, false);
-            if field.has_focus() {
-                ui.data_mut(|d| d.insert_temp(id, text));
-            } else {
-                if field.lost_focus() {
-                    now.limit_kbps = limit(&text).unwrap_or(now.limit_kbps);
+            s::centered(ui, if now.limit_bandwidth { 42.0 } else { 22.0 }, |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                s::switch(ui, &mut now.limit_bandwidth);
+                if !now.limit_bandwidth {
+                    return;
                 }
-                ui.data_mut(|d| d.remove::<String>(id));
-            }
+                // A limit counts while it is typed: a click in the list of pages
+                // leaves this one before the field can tell that it lost the focus.
+                let width = ui.available_width().min(120.0);
+                let typed = s::input_of(ui, egui::Id::unique("steam-download-limit"), &now.limit_kbps.to_string(), t!("Enter number"), width);
+                now.limit_kbps = typed.and_then(|text| limit(&text)).unwrap_or(now.limit_kbps);
+            });
         });
         s::setting_switch(ui, t!("Display download rates in bits per second"), "", &mut now.show_bits);
         let help = t!("Measured from this PC: each region downloads a piece of a real game, fastest first.");
@@ -109,9 +104,13 @@ impl Downloads {
         let id = |r: &model::DownloadRegion| if r.cell_id == 0 { format!("host:{}", r.host) } else { r.cell_id.to_string() };
         let mut regions = vec![("auto".to_owned(), t!("Automatic (recommended)").to_owned())];
         regions.extend(self.regions.iter().flatten().map(|r| (id(r), region_name(r))));
-        // Chosen before, and not measured yet or gone.
-        if !regions.iter().any(|r| r.0 == self.settings.region) {
-            regions.push((self.settings.region.clone(), self.settings.region.clone()));
+        let current = &self.settings.region;
+        if let Some(r) = self.regions.iter().flatten().find(|r| id(r) == *current) {
+            self.settings.known_region = Some((current.clone(), r.name.clone()));
+        } else if !regions.iter().any(|r| r.0 == *current) {
+            // Chosen before, and not measured yet or gone.
+            let name = self.settings.known_region.iter().find(|r| r.0 == *current).map_or(t!("Saved region"), |r| &r.1);
+            regions.push((current.clone(), name.to_owned()));
         }
         let options: Vec<_> = regions.iter().map(|r| (r.0.as_str(), r.1.as_str())).collect();
         let mut pick = self.settings.region.as_str();
@@ -180,8 +179,24 @@ mod tests {
     #[test]
     fn a_limit_stays_within_what_aurora_can_do() {
         assert_eq!(limit(" 5000 "), Some(5000));
-        assert_eq!(limit("1"), Some(256));
-        assert_eq!(limit("9999999"), Some(100_000));
-        assert_eq!(limit("fast"), None);
+        assert_eq!(["255", "100001", "", "fast"].map(limit), [None; 4]);
+    }
+
+    #[test]
+    fn a_chosen_region_keeps_its_name_until_the_regions_are_measured() {
+        use crate::steam::settings_window::{painted, with_ctx};
+        let shown = |downloads: &mut Downloads| painted(|ui| with_ctx(|ctx| downloads.steam_region(ui, ctx))).0;
+        let mut downloads = Downloads::new(Default::default());
+        downloads.settings.region = "28".into();
+        assert!(shown(&mut downloads).iter().any(|t| t == "Saved region"));
+        downloads.regions = Some(vec![model::DownloadRegion { cell_id: 28, name: "Belgium".into(), ping_ms: Some(9), ..Default::default() }]);
+        assert!(shown(&mut downloads).iter().any(|t| t == "Belgium (9 ms)"));
+        // The next session, before the measurement.
+        let mut next = Downloads::new(Default::default());
+        next.load(&downloads.save().unwrap());
+        assert!(shown(&mut next).iter().any(|t| t == "Belgium"));
+        // Another region was picked where its name is not kept.
+        next.settings.region = "5".into();
+        assert!(shown(&mut next).iter().any(|t| t == "Saved region"));
     }
 }
