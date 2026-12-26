@@ -459,7 +459,7 @@ impl Library {
                 ui.scroll_to_rect(resp.rect.expand2(vec2(0.0, BAR[1] + 12.0)), None);
             }
         });
-        self.steam.game.jump |= to_top(ui, area.with_max_x(area.right() - GUTTER), shown.state.offset().y > TO_TOP);
+        self.steam.game.jump |= to_top(ui, area.with_max_x(area.right() - GUTTER), shown.state.clamped_offset().y > TO_TOP);
     }
 
     /// Two columns, or the right one over the left one when there is no room.
