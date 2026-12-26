@@ -709,6 +709,9 @@ pub enum Event {
     /// Steam Wallet balance in cents, with Steam's currency code.
     /// `pending` is money Steam hasn't released yet (recent Market sales, refunds).
     Wallet { balance: i64, currency: i32, pending: i64 },
+    /// The wallet's country in capitals, once Steam has named it (see
+    /// [`model::store_country`]).
+    WalletCountry(String),
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },

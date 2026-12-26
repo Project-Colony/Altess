@@ -1,0 +1,12 @@
+message CUserAccount_GetClientWalletDetails_Request {
+}
+
+message CUserAccount_GetWalletDetails_Response {
+	optional bool has_wallet = 1;
+	optional string user_country_code = 2;
+	optional string wallet_country_code = 3;
+}
+
+service UserAccount {
+	rpc GetClientWalletDetails (.CUserAccount_GetClientWalletDetails_Request) returns (.CUserAccount_GetWalletDetails_Response);
+}

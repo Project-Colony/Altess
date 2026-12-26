@@ -2053,32 +2053,24 @@ pub fn currency_country(code: i32) -> Option<&'static str> {
     })
 }
 
-/// The countries where Steam's store prices are in euros and in US dollars, as
-/// the store itself answered for each country code in December 2026.
+/// The countries where Steam's store prices are in euros, as the store itself
+/// answered for each country code in December 2026.
 const EURO_STORES: &str = "ad al at ax ba be bg cy cz de dk ee es fi fo fr gf gi gp gr hr hu ie it lt lu lv mc me mk mq mt nc nl pf pt re \
     ro rs se si sj sk sm va";
-const DOLLAR_STORES: &str = "af ag ai am ao aq ar as aw az bb bd bf bh bi bj bl bm bn bo bq bs bt bv bw by bz cc cd cf cg ci ck cm cu cv cw \
-    cx dj dm do dz ec eg eh er et fj fk fm ga gd ge gh gl gm gn gq gt gu gw gy hm hn ht io iq ir is jm jo ke kg kh \
-    ki km kn kp ky la lb lc lk lr ls ly ma md mf mg mh ml mm mn mo mp mr ms mu mv mw mz na ne nf ng ni np nr nu om \
-    pa pg pk pm pn pr ps pw py rw sb sc sd sh sl sn so sr ss st sv sx sy sz tc td tf tg tj tk tl tm tn to tr tt tv \
-    tz ug um us uz vc ve vg vi vu wf ws xk ye yt zm zw";
 
-/// The `cc` to load the store with: your wallet's country, like Steam's own
-/// client, so a VPN doesn't change the currency. Many countries share the euro
-/// and the dollar, and games and prices differ between them: there the IP
-/// country (from sign-in) decides when it has the wallet's currency. (Through a
-/// VPN to another country with that currency you see that country's store.)
-/// Else the IP country is only a fallback for accounts without a wallet.
+/// The `cc` to load the store with: the country Steam names for your wallet, so
+/// a VPN or a trip doesn't change the prices. Until Steam has named it (`""`),
+/// the wallet's currency decides. Many countries share the euro, and games and
+/// prices differ a little between them: there the IP country (from sign-in)
+/// counts when its store is in euros. The dollar is shared too, but a game can
+/// cost five times as much in one country as in another, so a dollar wallet
+/// gets the American store. Without a wallet the IP country is all there is.
 /// `None` = not known yet.
-pub fn store_country(wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
-    let ip = Some(ip_country.to_lowercase()).filter(|c| !c.is_empty());
-    let shared = match wallet_currency {
-        Some(1) => DOLLAR_STORES,
-        Some(3) => EURO_STORES,
-        _ => "",
-    };
-    let here = ip.clone().filter(|ip| shared.split(' ').any(|c| c == ip));
-    here.or_else(|| wallet_currency.and_then(currency_country).map(str::to_string)).or(ip)
+pub fn store_country(wallet_country: &str, wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
+    let known = |c: &str| Some(c.to_lowercase()).filter(|c| !c.is_empty());
+    let ip = known(ip_country);
+    let euro = ip.clone().filter(|ip| wallet_currency == Some(3) && EURO_STORES.split(' ').any(|c| c == ip));
+    known(wallet_country).or(euro).or_else(|| wallet_currency.and_then(currency_country).map(str::to_string)).or(ip)
 }
 
 #[cfg(test)]
@@ -2123,34 +2115,36 @@ mod store_country_tests {
     #[test]
     fn wallet_beats_the_vpn_country() {
         // KZT wallet, signed in through a Dutch VPN.
-        assert_eq!(store_country(Some(37), "NL").as_deref(), Some("kz"));
+        assert_eq!(store_country("", Some(37), "NL").as_deref(), Some("kz"));
+        // Euro and dollar wallets whose country Steam has named, on a trip.
+        assert_eq!(store_country("FR", Some(3), "DE").as_deref(), Some("fr"));
+        assert_eq!(store_country("US", Some(1), "TR").as_deref(), Some("us"));
+        assert_eq!(store_country("AR", Some(1), "US").as_deref(), Some("ar"));
         // No wallet: the IP country.
-        assert_eq!(store_country(None, "NL").as_deref(), Some("nl"));
+        assert_eq!(store_country("", None, "NL").as_deref(), Some("nl"));
         // Unknown currency code: the IP country.
-        assert_eq!(store_country(Some(0), "DE").as_deref(), Some("de"));
+        assert_eq!(store_country("", Some(0), "DE").as_deref(), Some("de"));
         // Nothing yet: wait.
-        assert_eq!(store_country(None, ""), None);
+        assert_eq!(store_country("", None, ""), None);
     }
 
     #[test]
-    fn countries_that_share_a_currency_keep_their_own_store() {
+    fn a_shared_currency_before_steam_names_the_country() {
         // Dying Light (239140) is sold in France and missing in Germany.
-        assert_eq!(store_country(Some(3), "FR").as_deref(), Some("fr"));
-        assert_eq!(store_country(Some(3), "DE").as_deref(), Some("de"));
-        assert_eq!(store_country(Some(1), "AR").as_deref(), Some("ar"));
-        // Euro wallet in a country with other prices, dollar wallet in France.
-        assert_eq!(store_country(Some(3), "CH").as_deref(), Some("de"));
-        assert_eq!(store_country(Some(1), "FR").as_deref(), Some("us"));
-        // The country isn't known yet, or isn't a code at all.
-        assert_eq!(store_country(Some(3), "").as_deref(), Some("de"));
-        assert_eq!(store_country(Some(1), "ar as").as_deref(), Some("us"));
-        // No country has both, and the lists agree with the other currencies.
-        for c in EURO_STORES.split(' ').chain(DOLLAR_STORES.split(' ')) {
-            assert_eq!(c.len(), 2, "{c}");
+        assert_eq!(store_country("", Some(3), "FR").as_deref(), Some("fr"));
+        assert_eq!(store_country("", Some(3), "DE").as_deref(), Some("de"));
+        // Euro wallet in a country with other prices.
+        assert_eq!(store_country("", Some(3), "CH").as_deref(), Some("de"));
+        // Dollar prices differ too much to guess from the connection.
+        for ip in ["AR", "TR", "PK", "FR", "US", ""] {
+            assert_eq!(store_country("", Some(1), ip).as_deref(), Some("us"), "{ip}");
         }
-        assert!(!EURO_STORES.split(' ').any(|c| DOLLAR_STORES.contains(c)));
-        for own in ["gb", "ch", "pl", "no", "ua", "jp", "ca"] {
-            assert!(!EURO_STORES.contains(own) && !DOLLAR_STORES.contains(own), "{own}");
+        // The country isn't known yet, or isn't a code at all.
+        assert_eq!(store_country("", Some(3), "").as_deref(), Some("de"));
+        assert_eq!(store_country("", Some(3), "fr gf").as_deref(), Some("de"));
+        assert!(EURO_STORES.split(' ').all(|c| c.len() == 2));
+        for own in ["us", "gb", "ch", "pl", "no", "ua", "jp", "ca"] {
+            assert!(!EURO_STORES.contains(own), "{own}");
         }
     }
 }
