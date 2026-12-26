@@ -879,6 +879,15 @@ fn forbid_core_files() {
     unsafe { setrlimit(RLIMIT_CORE, &[0, 0]) };
 }
 
+/// End this process at once.
+fn end() -> ! {
+    unsafe extern "C" {
+        fn _exit(status: c_int) -> !;
+    }
+    emit("CLOSED");
+    unsafe { _exit(0) }
+}
+
 /// Runs until the last window is closed or the app closes its end of the pipe.
 pub fn run() {
     forbid_core_files();
@@ -904,9 +913,12 @@ pub fn run() {
     emit("READY");
     std::thread::spawn(|| {
         let lines = std::io::stdin().lock().lines().map_while(Result::ok);
-        for line in lines.filter_map(|l| parse(&l)).chain([Line::Close]) {
+        for line in lines.filter_map(|l| parse(&l)).take_while(|l| !matches!(l, Line::Close)).chain([Line::Close]) {
             unsafe { (api.g_idle_add)(on_line, Box::into_raw(Box::new(line)).cast()) };
         }
+        // The dialog for printing runs a loop of its own, which `gtk_main_quit` does not end.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        end();
     });
     unsafe { (api.gtk_main)() };
 }
