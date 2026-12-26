@@ -168,7 +168,7 @@ impl FileQuery {
 }
 
 /// One entry in a list of shared files.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FileEntry {
     pub id: u64,
     pub app_id: AppId,
@@ -765,6 +765,11 @@ async fn details(conn: &Connection, ids: Vec<u64>, language: &str, full: bool) -
     };
     let r: CPublishedFileGetDetailsResponse = conn.call("PublishedFile.GetDetails#1", &req).await.map_err(|e| e.to_string())?;
     Ok(r.publishedfiledetails)
+}
+
+/// Shared files by id, without the ones that are gone, private or unlisted.
+pub(crate) async fn file_entries(conn: &Connection, ids: Vec<u64>, language: &str) -> Result<Vec<FileEntry>, String> {
+    Ok(details(conn, ids, language, false).await?.iter().filter(|d| d.result() == 1 && !matches!(d.visibility(), 2 | 3)).map(entry).collect())
 }
 
 async fn item(conn: &Connection, me: SteamId, file_id: u64, language: &str) -> Result<Item, String> {

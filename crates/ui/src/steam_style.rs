@@ -724,7 +724,7 @@ pub fn drop_row(ui: &mut Ui, list: List, label: &str, current: bool) -> Response
     resp.widget_info(|| WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), current, label));
     let hover = resp.hovered() || resp.has_focus();
     let p = ui.painter();
-    let color = if list.fill == MENU {
+    let color = if list.fill != List::SETTINGS.fill {
         // In the menus of the library the current row is lit like the one under the pointer.
         if hover || current {
             p.rect_filled(rect, CornerRadius::ZERO, LIT);

@@ -137,6 +137,12 @@ impl Connection {
         (conn, rx)
     }
 
+    /// Hand a [`loopback`](Self::loopback) connection the reply to a request.
+    #[doc(hidden)]
+    pub fn receive(&self, p: Packet) {
+        self.inner.route(p, &mpsc::unbounded_channel().0);
+    }
+
     pub fn endpoint(&self) -> &str {
         &self.inner.endpoint
     }

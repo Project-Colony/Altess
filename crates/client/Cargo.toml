@@ -33,6 +33,8 @@ fs4 = "1"
 keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
 # Finding where a game is installed (Workshop downloads).
 local.workspace = true
+# The DLC of a game, for its page.
+store.workspace = true
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

@@ -135,6 +135,15 @@ pub struct OwnedApp {
     /// Steam Deck: 0 unknown, 1 unsupported, 2 playable, 3 verified.
     #[serde(default)]
     pub deck: u8,
+    /// SteamOS: 0 unknown, 1 unsupported, 2 compatible.
+    #[serde(default)]
+    pub steam_os: u8,
+    /// Store tag ids, the most used first (19 Action, 492 Indie…).
+    #[serde(default)]
+    pub tags: Vec<u32>,
+    /// Languages of the interface or the subtitles, as Steam writes them ("french").
+    #[serde(default)]
+    pub languages: Vec<String>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]
@@ -1875,6 +1884,15 @@ pub struct Achievement {
     pub global_percent: f32,
 }
 
+/// A game's achievements in the order of its page: the ones you have, newest
+/// first, then the ones you don't, most common first and hidden ones last.
+pub fn achievements_by_state(list: &[Achievement]) -> (Vec<&Achievement>, Vec<&Achievement>) {
+    let (mut unlocked, mut locked): (Vec<_>, Vec<_>) = list.iter().partition(|a| a.unlocked);
+    unlocked.sort_by_key(|a| std::cmp::Reverse(a.unlock_time));
+    locked.sort_by(|a, b| a.hidden.cmp(&b.hidden).then(b.global_percent.total_cmp(&a.global_percent)));
+    (unlocked, locked)
+}
+
 /// A game on someone's profile, with their playtime.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlayerGame {
@@ -1970,6 +1988,21 @@ pub fn currency_country(code: i32) -> Option<&'static str> {
 pub fn store_country(wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
     let wallet = wallet_currency.and_then(currency_country).map(str::to_string);
     wallet.or_else(|| Some(ip_country.to_lowercase()).filter(|c| !c.is_empty()))
+}
+
+#[cfg(test)]
+mod achievement_tests {
+    use super::*;
+
+    #[test]
+    fn unlocked_newest_first_then_locked_common_first_hidden_last() {
+        let a = |name: &str, unlock_time, global_percent, hidden| Achievement { name: name.into(), unlocked: unlock_time > 0, unlock_time, global_percent, hidden, ..Default::default() };
+        let list = [a("rare", 0, 1.0, false), a("old", 5, 90.0, false), a("secret", 0, 80.0, true), a("new", 9, 2.0, true), a("common", 0, 60.0, false)];
+        let (unlocked, locked) = achievements_by_state(&list);
+        let names = |l: Vec<&Achievement>| l.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(unlocked), ["new", "old"]);
+        assert_eq!(names(locked), ["common", "rare", "secret"]);
+    }
 }
 
 #[cfg(test)]
@@ -3306,13 +3339,40 @@ pub struct RecentPlayer {
     pub played_at: String,
 }
 
-/// Compare names as lowercase text, with no allocation for ASCII names.
+/// The letter that an accented lowercase one is sorted with.
+fn base_letter(c: char) -> char {
+    match c {
+        'à'..='æ' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'œ' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ţ' | 'ť' | 'ț' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        'ё' => 'е',
+        c => c,
+    }
+}
+
+/// Compare names as lowercase text, with an accented letter beside its base
+/// letter. No allocation, except for names that differ in accents alone.
 pub fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     if a.is_ascii() && b.is_ascii() {
         a.bytes().map(|c| c.to_ascii_lowercase())
             .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
     } else {
-        a.to_lowercase().cmp(&b.to_lowercase())
+        fn letters(s: &str) -> impl Iterator<Item = char> {
+            s.chars().flat_map(char::to_lowercase).map(base_letter)
+        }
+        letters(a).cmp(letters(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
     }
 }
 
@@ -3324,5 +3384,15 @@ pub fn contains_ignore_case(text: &str, lowercase_query: &str) -> bool {
         text.as_bytes().windows(lowercase_query.len()).any(|w| w.eq_ignore_ascii_case(lowercase_query.as_bytes()))
     } else {
         text.to_lowercase().contains(lowercase_query)
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn accented_names_are_sorted_with_their_base_letter() {
+        let mut names = ["Zelda", "Étoile", "été", "Ete", "Œuvre", "Horreur", "Épopée", "Ёлка", "Жук", "Егерь", "Öoo", "ete"];
+        names.sort_by(|a, b| super::cmp_ignore_case(a, b));
+        assert_eq!(names, ["Épopée", "Ete", "ete", "été", "Étoile", "Horreur", "Öoo", "Œuvre", "Zelda", "Егерь", "Ёлка", "Жук"]);
     }
 }

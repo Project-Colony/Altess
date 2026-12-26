@@ -7,9 +7,13 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod game_page;
+
+const BASE: u64 = 76561197960265728;
+const ME: u64 = BASE + 1;
+
 pub fn events(local: &local::LocalState) -> Vec<Event> {
-    const BASE: u64 = 76561197960265728;
-    let me = BASE + 1;
+    let me = ME;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let app = |id, name: &str| OwnedApp { app_id: id, name: name.into(), kind: "game".into(), launch: vec![], icon: None, parent: None, ..Default::default() };
     let mut apps: Vec<OwnedApp> = local.games.iter().map(|g| app(g.app_id, &g.name)).collect();
@@ -23,12 +27,34 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
             app.acquired_at = Some(now.saturating_sub(days_ago * 86_400));
         }
     }
+    // What the filters of the library look at, and something of each type.
+    for (id, name, kind) in [(431960, "Wallpaper Engine", "application"), (440820, "Stardew Valley Soundtrack", "music"), (243750, "Source SDK Base 2013 Multiplayer", "tool")] {
+        apps.push(OwnedApp { kind: kind.into(), ..app(id, name) });
+    }
+    let traits: [(_, &[u32], &[u32], &[u32]); 7] = [
+        (440, &[1, 22, 23, 28, 29, 30], &[1, 37], &[113, 1663, 19, 3859]),
+        (570, &[1, 9, 27, 29, 30], &[1, 2, 37], &[113, 1718, 3859, 9]),
+        (620, &[2, 9, 38, 39, 22, 23, 28, 29, 30, 44, 62, 65], &[1, 25], &[1664, 3839, 1685, 19]),
+        (730, &[1, 22, 29, 30], &[1, 37], &[1663, 1774, 3859, 19]),
+        (1145360, &[2, 22, 23, 28, 60, 62, 64, 65, 78], &[1, 23, 3], &[42804, 3959, 19, 492, 122]),
+        (413150, &[2, 1, 9, 22, 23, 28, 29, 44, 62, 79], &[23, 3, 28], &[87918, 492, 122, 599, 597]),
+        (292030, &[2, 22, 23, 28, 29, 62, 65], &[3], &[1695, 122, 4166, 21]),
+    ];
+    for (id, categories, genres, tags) in traits {
+        if let Some(app) = apps.iter_mut().find(|a| a.app_id == id) {
+            (app.categories, app.genres, app.tags) = (categories.into(), genres.into(), tags.into());
+            app.languages = ["english", "french", "spanish", "russian", "schinese"].map(String::from).into();
+            app.steam_os = if id == 730 { 1 } else { 2 };
+        }
+    }
     // Windows and Linux builds, so the install dialog offers the choice
     // (`--page=library --arg=install:413150`).
     if let Some(a) = apps.iter_mut().find(|a| a.app_id == 413150) {
         let depot = |id, os: &str, size| model::DepotInfo { id, os: os.into(), manifests: vec![("public".into(), 1, size)], ..Default::default() };
         a.depots = vec![depot(413151, "windows", 640_000_000), depot(413153, "linux", 655_000_000)];
     }
+    let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
+    apps.extend(dlc);
 
     let friends = [
         ("Ferris", PersonaState::Online, Some(620)),
@@ -125,7 +151,6 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
 }
 
 fn group_chats(me: u64, now: u64) -> Vec<Event> {
-    const BASE: u64 = 76561197960265728;
     let ferris = BASE + 100;
     let nova = BASE + 101;
     let pixel = BASE + 102;
@@ -446,26 +471,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             steam_id: me,
             result: Ok(vec![model::PlayerGame { app_id: 1145360, name: "Hades".into(), playtime_minutes: 2_710, playtime_2weeks: 185, last_played: Some(now - 3600), icon: None }]),
         },
-        Event::Achievements {
-            app_id: 1145360,
-            result: Ok([
-                ("Escaped Tartarus", "Clear Tartarus for the first time.", true, now - 3600, 92.1),
-                ("Is There No Escape?", "Escape the Underworld for the first time.", true, now - 86_400 * 4, 64.3),
-                ("Friends Forever", "Gain the trust of every one of Zagreus's friends.", false, 0, 18.4),
-                ("Secret", "", false, 0, 7.9),
-            ]
-            .into_iter()
-            .map(|(name, desc, unlocked, time, pct)| model::Achievement {
-                name: name.into(),
-                description: desc.into(),
-                hidden: desc.is_empty(),
-                unlocked,
-                unlock_time: time,
-                global_percent: pct,
-                ..Default::default()
-            })
-            .collect()),
-        },
+        Event::Achievements { steam_id: me, app_id: 1145360, result: Ok(game_page::achievements(1145360, now)) },
         Event::Notifications(model::Notifications {
             items: vec![
                 model::Notification { id: 1, kind: 4, time: now - 900, read: false, app_id: Some(753), source_app: Some(570), ..Default::default() },
@@ -783,6 +789,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     rt.spawn(async move {
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
+        let mut opened = std::collections::HashSet::new();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         while let Some(cmd) = rx.recv().await {
             match cmd {
@@ -798,6 +805,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         media: parsed.media,
                     }));
                 }
+                Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
+                Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));
