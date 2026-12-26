@@ -365,6 +365,8 @@
 "View All Updates" = "Все обновления"
 "Backing up files…" = "Создание резервной копии…"
 "More" = "Ещё"
+"Exit game?" = "Выйти из игры?"
+"Unsaved game data may be lost." = "Несохранённые данные могут быть утеряны."
 
 # --- Downloads ---
 

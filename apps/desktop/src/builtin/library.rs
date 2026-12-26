@@ -85,6 +85,8 @@ enum Dialog {
     Uninstall(AppId),
     /// A `steam://validate` link: any web page can hold one.
     Verify(AppId),
+    /// End a running game (the Steam interface asks first).
+    Stop(AppId),
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
@@ -686,6 +688,7 @@ impl Extension for Library {
         self.reader(ui, &t, ctx);
         if !self.in_background(ui, &t) {
             self.install_window(ui, &t, ctx);
+            self.steam_questions(ui, ctx);
         }
         if !ui::steam(&t) {
             self.properties_window(ui, &t, ctx);
@@ -4003,6 +4006,7 @@ impl Library {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
+            self.steam_questions(ui, ctx);
             if let Some(Dialog::Uninstall(id) | Dialog::Verify(id)) = self.dialog {
                 let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
                 let name = ctx.state.app_name(id).map(String::from).or_else(|| installed.as_ref().map(|g| g.name.clone())).unwrap_or_default();

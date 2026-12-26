@@ -91,7 +91,9 @@ enum Press {
     /// [`Library::run_main_action`].
     Main,
     Install,
-    /// End the game, or its start.
+    /// End the game, after a question.
+    AskStop,
+    /// End its start.
     Stop,
     CancelCheck,
     Dequeue,
@@ -581,7 +583,7 @@ impl Library {
         let of = |update: &'static str, download: &'static str| if installed { update } else { download }.to_owned();
         match self.main_action(ctx, id) {
             MainAction::Play => make(t!("Play"), Look::Play, Press::Main),
-            MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::Stop),
+            MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::AskStop),
             MainAction::Update => with(make(t!("Update|steam"), Look::Install, Press::Main), t!("Update Required").into(), None),
             MainAction::Install => make(t!("Install|steam"), Look::Install, Press::Install),
             MainAction::StorePage => make(t!("Purchase|steam"), Look::Install, Press::Buy),
@@ -623,10 +625,27 @@ impl Library {
         match primary.press {
             Press::Main => self.run_main_action(ctx, id),
             Press::Install => self.install_dialog = Some(InstallDialog::new(id, ctx)),
+            Press::AskStop => self.dialog = Some(Dialog::Stop(id)),
             Press::Stop => ctx.send(Command::StopGame { app_id: id }),
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
             Press::Dequeue => ctx.send(Command::CancelDownload { app_id: id }),
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
+        }
+    }
+
+    /// What Steam asks before it ends a game. Drawn whatever page is open.
+    pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
+        let Some(Dialog::Stop(id)) = self.dialog else { return };
+        if ctx.state.playing != Some(id) {
+            self.dialog = None; // it ended by itself
+            return;
+        }
+        let answer = question(ui, egui::Id::unique(("stop", id)), t!("Exit game?"), t!("Unsaved game data may be lost."), t!("OK"));
+        if answer == Some(true) {
+            ctx.send(Command::StopGame { app_id: id });
+        }
+        if answer.is_some() {
+            self.dialog = None;
         }
     }
 
@@ -1160,6 +1179,22 @@ impl Library {
     }
 }
 
+/// A question over the window, and the answer once there is one. Enter says
+/// yes, unless a button has the keyboard.
+fn question(ui: &Ui, id: egui::Id, title: &str, text: &str, yes: &str) -> Option<bool> {
+    let modal = w::modal(ui.ctx(), id).show(ui.ctx(), |ui| {
+        ui.set_width(400.0);
+        s::dialog_title(ui, title, false);
+        s::dialog_text(ui, text);
+        let button = s::dialog_buttons(ui, &[(yes, s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]);
+        // Not when the key is still down from the press that asked.
+        let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+        let yes = ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(enter));
+        button.map(|b| b == 0).or(yes.then_some(true))
+    });
+    modal.inner.or(modal.should_close().then_some(false))
+}
+
 /// Where links of these `widths` stand in rows `room` wide, `gap` apart: left
 /// edge and row, or `None` for those that do not fit in `most` rows. `dots`
 /// is the space for the button that holds those. Also the number of rows.
@@ -1332,15 +1367,12 @@ pub(super) mod tests {
             out.textures_delta.clear();
             shapes = out.shapes.into_iter().map(|s| s.shape).collect();
         }
-        fn flat(shape: Shape, out: &mut Vec<Shape>) {
-            match shape {
-                Shape::Vec(list) => list.into_iter().for_each(|s| flat(s, out)),
-                other => out.push(other),
-            }
-        }
-        let mut out = Vec::new();
-        shapes.into_iter().for_each(|s| flat(s, &mut out));
-        out
+        flat(shapes)
+    }
+
+    /// The shapes, and those inside of them.
+    fn flat(shapes: Vec<Shape>) -> Vec<Shape> {
+        shapes.into_iter().flat_map(|s| if let Shape::Vec(list) = s { flat(list) } else { vec![s] }).collect()
     }
 
     pub(in crate::builtin::library) fn steam() -> Theme {
@@ -1350,6 +1382,104 @@ pub(super) mod tests {
     /// The texts among `shapes`, in the order they were painted.
     pub(in crate::builtin::library) fn texts(shapes: &[Shape]) -> Vec<(String, Pos2)> {
         shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_owned(), t.pos)) } else { None }).collect()
+    }
+
+    /// The page of game 620 from frame to frame, and what it asks for.
+    pub(in crate::builtin::library) struct Bench {
+        pub state: client::State,
+        pub local: local::LocalState,
+        pub library: Library,
+        pub egui: egui::Context,
+        pub size: Vec2,
+        time: f64,
+    }
+
+    impl Bench {
+        /// Signed in, with the game in the account.
+        pub fn new(installed: bool) -> Self {
+            let egui = egui::Context::default();
+            ui::install_fonts(&egui);
+            steam().apply(&egui);
+            let local = with_ctx(&steam(), if installed { &[620] } else { &[] }, |cx| cx.local.clone());
+            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, size: vec2(1008.0, 1254.0), time: 0.0 };
+            bench.sign_in(20);
+            bench
+        }
+
+        pub fn sign_in(&mut self, steam_id: u64) {
+            let game = model::OwnedApp { app_id: 620, name: "Portal 2".into(), kind: "game".into(), categories: vec![22], cloud: Some(Default::default()), ..Default::default() };
+            for event in [client::Event::LoggedIn { steam_id, account: "a".into() }, client::Event::Link(client::Link::Online), client::Event::Apps(vec![game])] {
+                self.apply(event);
+            }
+        }
+
+        pub fn apply(&mut self, event: client::Event) {
+            self.state.apply(&event);
+            self.with(|library, cx| library.on_event(&event, cx));
+        }
+
+        /// Run `f`, and name the commands it sent and the pages it opened.
+        pub fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<String> {
+            let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(tx);
+            let (theme, mut registry, mut actions) = (steam(), extensions::Registry::default(), Vec::new());
+            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut registry, &mut actions));
+            let sent = std::iter::from_fn(|| commands.try_recv().ok()).map(|c| format!("{c:?}"));
+            sent.chain(actions.iter().filter_map(|a| if let extensions::Action::Navigate { page, .. } = a { Some(format!("open {page}")) } else { None })).collect()
+        }
+
+        /// A frame a tenth of a second after the last one.
+        pub fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<String>, Vec<Shape>) {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+            let (egui, mut shapes) = (self.egui.clone(), Vec::new());
+            let sent = self.with(|library, cx| {
+                let mut out = egui.run_ui(input, |ui| {
+                    library.game_page(620, ui, &steam(), cx);
+                    library.steam_questions(ui, cx);
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes.into_iter().map(|s| s.shape).collect();
+            });
+            (sent, flat(shapes))
+        }
+
+        /// The place of what has the keyboard.
+        pub fn focused(&self) -> Option<Rect> {
+            self.egui.memory(|m| m.focused()).and_then(|id| self.egui.read_response(id)).map(|r| r.rect)
+        }
+    }
+
+    pub(in crate::builtin::library) fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+    }
+
+    pub(in crate::builtin::library) fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    #[test]
+    fn a_running_game_ends_after_a_question() {
+        let mut bench = Bench::new(true);
+        let press = |bench: &mut Bench| bench.with(|library, cx| library.steam_press(cx, 620));
+        bench.apply(client::Event::GameStarted { app_id: 620 });
+        for (answer, sent) in [(egui::Key::Escape, 0), (egui::Key::Enter, 1)] {
+            assert!(press(&mut bench).is_empty());
+            bench.frame(vec![]);
+            let (_, shapes) = bench.frame(vec![]);
+            assert!(texts(&shapes).iter().any(|t| t.0 == "Exit game?"));
+            let (said, _) = bench.frame(vec![key(answer)]);
+            assert_eq!(said.iter().filter(|c| c.starts_with("StopGame")).count(), sent, "{said:?}");
+            assert!(bench.library.dialog.is_none());
+        }
+        // The question goes away with the game.
+        press(&mut bench);
+        bench.apply(client::Event::GameStopped { app_id: 620 });
+        bench.frame(vec![]);
+        assert!(bench.library.dialog.is_none());
+        // Its start ends at once, as in Steam.
+        bench.apply(client::Event::GameLaunching { app_id: 620 });
+        assert_eq!(press(&mut bench), ["StopGame { app_id: 620 }"]);
     }
 
     #[test]
