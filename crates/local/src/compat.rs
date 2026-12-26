@@ -158,14 +158,29 @@ pub fn app_dir(root: &Path, app: AppId) -> Option<PathBuf> {
     })
 }
 
+/// Steam Linux Runtime 1.0 (scout), for the container.
+const SCOUT: AppId = 1070560;
+/// The same libraries for programs that run outside a container. Steam installs
+/// it in its own folder only.
+pub const LEGACY_RUNTIME: AppId = 4690330;
+
 /// `run.sh` of the Steam "scout" runtime, which starts a program with the
 /// libraries older native games expect (`libcrypto.so.1.0.0`…) behind the
-/// system's own: from "Steam Linux Runtime 1.0 (scout)" if it's installed,
-/// else the copy the Steam client carries.
+/// system's own: from "Steam Linux Runtime 1.0 (scout)" or "Legacy Steam
+/// Runtime" if one is installed, else the copy an older Steam client carries.
+/// Newer clients have a stub in that place, which starts the program without
+/// any of the libraries.
 pub fn scout_run_script(root: &Path) -> Option<PathBuf> {
-    const SCOUT: AppId = 1070560;
-    let dirs = [app_dir(root, SCOUT), Some(root.join("ubuntu12_32"))];
-    dirs.into_iter().flatten().map(|d| d.join("steam-runtime").join("run.sh")).find(|p| p.is_file())
+    let client = root.join("ubuntu12_32/steam-runtime/run.sh");
+    let is_stub = client.canonicalize().is_ok_and(|p| p.ends_with("legacy-run-stub.sh"));
+    [
+        app_dir(root, SCOUT).map(|d| d.join("steam-runtime/run.sh")),
+        Some(root.join("steamapps/common/LegacySteamRuntime/run.sh")),
+        Some(client).filter(|_| !is_stub),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file())
 }
 
 /// The game's Proton prefix folder, `<library>/steamapps/compatdata/<app>`
@@ -275,6 +290,42 @@ mod tests {
         assert_eq!(tools.len(), 1, "accepted unsafe compat tools: {tools:?}");
         assert_eq!(tools[0].name, "GE-Proton-Test");
         assert!(app_dir(&root, 1628350).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scout_comes_from_the_runtimes_or_an_older_client_but_not_from_the_stub() {
+        let root = std::env::temp_dir().join(format!("sir-compat-scout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let put = |file: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"#!/bin/sh\n").unwrap();
+            path
+        };
+        assert_eq!(scout_run_script(&root), None);
+
+        // A newer client: a link to the stub.
+        put("ubuntu12_32/legacy-run-stub.sh");
+        let client = root.join("ubuntu12_32/steam-runtime/run.sh");
+        std::fs::create_dir_all(client.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../legacy-run-stub.sh", &client).unwrap();
+        assert_eq!(scout_run_script(&root), None);
+        let legacy = put("steamapps/common/LegacySteamRuntime/run.sh");
+        assert_eq!(scout_run_script(&root), Some(legacy.clone()));
+
+        // An older client carries the runtime itself.
+        std::fs::remove_file(&client).unwrap();
+        std::fs::write(&client, b"#!/bin/bash\n").unwrap();
+        std::fs::remove_file(&legacy).unwrap();
+        assert_eq!(scout_run_script(&root), Some(client));
+
+        // The runtime for the container has the same script.
+        let scout = put("steamapps/common/SteamLinuxRuntime/steam-runtime/run.sh");
+        let manifest = "\"AppState\"\n{\n\t\"appid\"\t\"1070560\"\n\t\"installdir\"\t\"SteamLinuxRuntime\"\n}\n";
+        std::fs::write(root.join("steamapps/appmanifest_1070560.acf"), manifest).unwrap();
+        assert_eq!(scout_run_script(&root), Some(scout));
         let _ = std::fs::remove_dir_all(&root);
     }
 

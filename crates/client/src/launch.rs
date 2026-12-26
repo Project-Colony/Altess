@@ -3238,7 +3238,11 @@ mod linux {
                     // Like Steam: with the scout runtime's libraries, unless
                     // the game is made for a newer runtime. (A missing program
                     // is started directly, for a clear error.)
-                    let scout = self.steam_root.as_deref().filter(|_| !app.newer_linux_runtime && exe.is_file()).and_then(compat::scout_run_script);
+                    let needs_scout = !app.newer_linux_runtime && exe.is_file();
+                    let scout = self.steam_root.as_deref().filter(|_| needs_scout).and_then(compat::scout_run_script);
+                    if needs_scout && scout.is_none() {
+                        tracing::warn!("{} starts on the system's libraries: \"Legacy Steam Runtime\" isn't installed", app.name);
+                    }
                     let mut c = match scout {
                         Some(run) => {
                             let mut c = Command::new(run);
