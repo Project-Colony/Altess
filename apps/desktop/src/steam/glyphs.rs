@@ -25,6 +25,8 @@ glyph!(ADD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V
 glyph!(DOWNLOAD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM7 2.4v3.4H4.4L8 9.2l3.6-3.4H9V2.4zM2.2 9.6v4h11.6v-4H12v2.2H4V9.6z"/>"##);
 glyph!(FRIENDS, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM3.7 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM8.9 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM3 12V9.9C3 8.7 3.8 8 5 8h.8c1.2 0 1.8.7 1.8 1.9V12zM8.4 12V9.9C8.4 8.7 9 8 10.2 8h.8c1.2 0 2 .7 2 1.9V12z"/>"##);
 glyph!(LOCK, r##"<path d="M3.6 7.2h8.8c1 0 1.6.6 1.6 1.6v1.6c0 2.8-1.6 4.4-4.4 4.4H6.4C3.6 14.8 2 13.2 2 10.4V8.8c0-1 .6-1.6 1.6-1.6zM7.1 9.9v2.6h1.8V9.9z"/><path d="M5 7.6V5.4C5 3.7 6.2 2.6 8 2.6s3 1.1 3 2.8v2.2" fill="none" stroke="#fff" stroke-width="1.8"/>"##);
+glyph!(BOLT, r##"<path d="M6.8.6h4.9L9.4 6h2.9L4.9 15.4l1.9-6.5H4z"/>"##);
+glyph!(DYNAMIC, r##"<path fill-opacity=".45" d="M1 1h14v14H1zM5.9 0 2.6 9.9h2.9L3.2 16.4 14.1 5H11L13 0z"/><path d="M6.8.6h4.9L9.4 6h2.9L4.9 15.4l1.9-6.5H4z"/>"##);
 glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
@@ -103,7 +105,7 @@ mod tests {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         for (uri, svg) in [
-            BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
+            BOLT, DYNAMIC, BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS,

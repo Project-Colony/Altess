@@ -219,6 +219,8 @@ struct Naming {
     games: BTreeSet<AppId>,
     /// The filter that fills the new one, if it is a dynamic collection.
     filter: Option<serde_json::Value>,
+    /// There is one with this name: whether it goes is asked.
+    taken: bool,
 }
 
 /// A launch held back because saves changed both here and in Steam Cloud.
@@ -1080,8 +1082,8 @@ impl Library {
     }
 
     /// Name a new collection, or rename one.
-    fn naming_dialog(&mut self, ui: &mut Ui, t: &Theme) {
-        if ui::steam(t) && self.steam_naming_dialog(ui, t) {
+    fn naming_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
+        if ui::steam(t) && self.steam_naming_dialog(ui, t, ctx) {
             return;
         }
         let Some(Naming { index, name, .. }) = &mut self.naming else { return };
@@ -1115,7 +1117,7 @@ impl Library {
 
     /// Give the collection the name that was typed, or make a new one with it.
     fn named(&mut self) {
-        let Some(Naming { index, name, games, filter }) = self.naming.take() else { return };
+        let Some(Naming { index, name, games, filter, .. }) = self.naming.take() else { return };
         let name = name.trim().to_string();
         match index {
             Some(i) => {
@@ -4050,7 +4052,7 @@ impl Library {
             self.properties_window(ui, t, ctx);
         }
         self.run_pending(ctx);
-        self.naming_dialog(ui, t);
+        self.naming_dialog(ui, t, ctx);
         if let Some(mut dlg) = self.storage_dialog.take()
             && dlg.show(ui, t, ctx, "library")
         {
@@ -4147,7 +4149,7 @@ impl Library {
     /// collection, moving, backing up and restoring.
     fn over_any_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         self.reader(ui, t, ctx);
-        self.naming_dialog(ui, t);
+        self.naming_dialog(ui, t, ctx);
         if let Some(mut dlg) = self.storage_dialog.take()
             && dlg.show(ui, t, ctx, "library")
         {

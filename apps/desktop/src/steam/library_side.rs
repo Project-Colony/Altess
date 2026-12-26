@@ -248,7 +248,7 @@ fn era_label(era: ActivityGroup, now: u64) -> String {
 }
 
 /// "Games, Software and Tools".
-fn listing(words: &[&str]) -> String {
+pub(super) fn listing(words: &[&str]) -> String {
     match words {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -272,7 +272,7 @@ fn over(ui: &Ui, resp: &Response, on: bool, seconds: f32) -> f32 {
 }
 
 /// A line of help beside `resp`.
-fn tip(resp: Response, align: RectAlign, text: &str) -> Response {
+pub(super) fn tip(resp: Response, align: RectAlign, text: &str) -> Response {
     let mut tip = egui::Tooltip::for_enabled(&resp);
     tip.popup = tip.popup.align(align).gap(if align == RectAlign::RIGHT { 12.0 } else { 10.0 });
     tip.show(|ui| ui.label(text));
@@ -406,7 +406,7 @@ impl Library {
         !self.steam.side.search.is_empty() || !self.steam.filter.choices.is_empty()
     }
 
-    fn exit_search(&mut self) {
+    pub(super) fn exit_search(&mut self) {
         self.steam.side.search.clear();
         self.steam.side.hidden_open = false;
         self.steam.filter.choices.clear();
@@ -1162,16 +1162,22 @@ impl Library {
             p.rect_filled(Rect::from_min_max(c + vec2(-1.0, 1.0), c + vec2(1.0, half)), 0, color);
         }
 
+        let dynamic = matches!(group.of, Of::Collection(i) if self.collections[i].dynamic.is_some());
         let count = if group.rows.len() == group.total { format!("({})", group.total) } else { format!("({}/{})", group.rows.len(), group.total) };
         let count = p.layout_no_wrap(count, w::font(12.0), Color32::PLACEHOLDER);
         let format = egui::TextFormat { extra_letter_spacing: 1.0, ..egui::TextFormat::simple(w::font(12.0), Color32::PLACEHOLDER) };
         let mut job = egui::text::LayoutJob::single_section(group.label.to_uppercase(), format);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 23.0 - 7.0 - count.size().x - 13.0).max(20.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 23.0 - 7.0 - count.size().x - 13.0 - if dynamic { 20.0 } else { 0.0 }).max(20.0));
         let title = p.layout_job(job);
         let y = rect.top() + 12.0;
         let color = if open || menu || hover && !at { Color32::WHITE } else { TITLE };
         let title = s::galley(p, pos2(rect.left() + 23.0, y + 1.0), Align::Min, title, color);
         let count = s::galley(p, pos2(title.right() + 6.0, y), Align::Min, count, Color32::from_white_alpha(0x33));
+        if dynamic {
+            let mark = Rect::from_center_size(pos2(count.right() + 10.0, rect.center().y), Vec2::splat(16.0));
+            glyphs::paint(ui, mark, glyphs::BOLT, hex(0xa2a2a3));
+            tip(ui.interact(mark, id.with("dynamic"), Sense::hover()), RectAlign::BOTTOM, t!("Dynamic Collection"));
+        }
         if group.rows.len() < group.total {
             let filters = self.filters_on(ctx);
             ui.interact(count, id.with("count"), Sense::hover()).on_hover_ui(|ui| {
@@ -1253,6 +1259,13 @@ impl Library {
                     self.fold(group, false);
                     self.open_group(group.of);
                 }
+            }
+            if let Of::Collection(i) = group.of
+                && self.collections[i].dynamic.is_some()
+                && item(ui, t!("Edit collection filters"))
+            {
+                self.open_group(group.of);
+                self.steam.collections.editing = true;
             }
             if let Of::Collection(i) = group.of
                 && item(ui, t!("Rename collection|steam"))

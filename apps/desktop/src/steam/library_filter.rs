@@ -3,6 +3,7 @@
 
 use super::side::Row;
 use super::*;
+use crate::steam::glyphs;
 use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -172,12 +173,52 @@ impl Choice {
             Eased(81) => t!("Playable without Vision"),
             Eased(82) => t!("Contrast Controls"),
             Other(1, 5) => t!("Runs on Linux"),
+            Other(2, 17) => t!("DualShock Controller"),
+            Other(2, 19) => t!("DualSense Controller"),
             Other(2, 10) => "Steam Cloud",
             Other(2, 22) => "HDR",
             Other(2, 24) => t!("Compatible|steam"),
             Other(2, 25) => t!("Compatible and Untested"),
             Tag(_) | Friend(_) => "",
             Eased(_) | Other(..) => t!("Unknown|filter"),
+        }
+    }
+
+    /// What Steam says about it under the pointer. Tags and friends have a text with their name.
+    fn help(self) -> &'static str {
+        match self {
+            SinglePlayer => t!("Include games with single player mode."),
+            Multiplayer => t!("Include games with multiplayer mode."),
+            Cooperative => t!("Include games with cooperative multiplayer mode."),
+            LocalMultiplayer => t!("Include games which have a local multiplayer game mode"),
+            PrefersPad => t!("Include games that the developer has recommended playing via controller"),
+            FullPad => t!("Include games that can be played entirely with a game controller."),
+            Vr => t!("Include games that support virtual reality hardware."),
+            NotVr => t!("Include games that are non-VR Games."),
+            Xbox => t!("Include games that can be played with an Xbox controller, including games which may require mouse and keyboard for navigating launchers, text entry, or other parts of the game."),
+            DualShock | Other(2, 17) => t!("Include games that can be played with a Sony DualShock Wireless controller, including games which may require mouse and keyboard for navigating launchers, text entry, or other parts of the game."),
+            DualSense | Other(2, 19) => t!("Include games that can be played with a Sony DualSense Wireless controller, including games which may require mouse and keyboard for navigating launchers, text entry, or other parts of the game."),
+            SteamInput => t!("Include games that make full use of Steam Input API, which means it will work well with any of over 300 devices you connect."),
+            Deck(3) => t!("Include games that fully pass the Steam Deck Verified testing process."),
+            Deck(2) => t!("Include all Steam Deck Verified titles, plus games that are playable but might require extra effort to interact with or configure."),
+            Deck(_) => t!("Include all Steam Deck Verified and Playable titles, plus games that haven't yet been tested for Deck compatibility."),
+            Cards => t!("Include games that feature Steam trading cards."),
+            Workshop => t!("Include games with Steam Workshop integration."),
+            Achievements => t!("Include games that award Steam achievements."),
+            PlayTogether => t!("Include games that support Remote Play Together."),
+            FamilySharing => t!("Include games that support Steam Family Library Sharing"),
+            // Steam's text for the first one also names streaming, which Aurora does not have.
+            Ready | Installed => t!("Include games that are installed on this computer."),
+            Played => t!("Include games that you have already played."),
+            Unplayed => t!("Include games that you have not yet played."),
+            Private => t!("Marked as Private"),
+            Other(2, 10) => t!("Include games that save to Steam Cloud."),
+            Other(2, 22) => t!("Include games that support HDR output."),
+            Other(2, 24) => t!("Include games that have been tested to support SteamOS"),
+            Other(2, 25) => t!("Include games that have been tested to support SteamOS, plus games that haven't yet been tested for SteamOS compatibility"),
+            Other(1, 5) => t!("Show only games that run on Linux"),
+            Other(..) => t!("Aurora can't tell which games meet this filter, so it finds none."),
+            Tag(_) | Friend(_) | Language(_) | Eased(_) => "",
         }
     }
 
@@ -328,6 +369,10 @@ impl Rules {
         self.groups.iter().flat_map(|g| &g.1).copied()
     }
 
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.text.is_empty() && self.choices().next().is_none() && !self.idle
     }
@@ -417,6 +462,88 @@ impl<'a> Sieve<'a> {
             // Nothing meets a filter that is not known, as in Steam.
             _ => has(choice.categories()),
         }
+    }
+}
+
+/// Chips beside and under each other, from the left end of `room`.
+pub(super) struct Chips {
+    room: Rect,
+    at: egui::Pos2,
+}
+
+#[derive(Default)]
+pub(super) struct ChipLook {
+    pub fill: Color32,
+    /// The picture before the name: the first one of these that loads.
+    pub faces: Vec<String>,
+    /// The picture is that of a game, else of a friend.
+    pub of_game: bool,
+    /// A game that was taken out: red and crossed out.
+    pub removed: bool,
+    pub cross: bool,
+}
+
+impl Chips {
+    /// `room` is one line high.
+    pub(super) fn new(room: Rect) -> Self {
+        Self { room, at: room.min + vec2(4.0, 4.0) }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.at == self.room.min + vec2(4.0, 4.0)
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        (self.at.y + 26.0 - self.room.top()).max(self.room.height())
+    }
+
+    /// One more chip. Returns it, and whether its cross was clicked.
+    pub(super) fn add(&mut self, ui: &mut Ui, id: impl egui::AsIdSalt, name: &str, look: &ChipLook) -> (egui::Response, bool) {
+        let color = if look.removed { hex(0x8f3636) } else { Color32::WHITE };
+        let text = ui.painter().layout_no_wrap(name.to_owned(), w::font(13.0), color);
+        let shown = text.size().x.min(120.0).ceil();
+        // Where the picture begins, and the name.
+        let (picture, words) = match (look.faces.is_empty(), look.of_game) {
+            (true, _) => (0.0, 6.0),
+            (_, true) => (2.0, 24.0),
+            (_, false) => (6.0, 30.0),
+        };
+        let size = vec2(words + shown + if look.cross { 20.0 } else { 6.0 }, 22.0);
+        if self.at.x + size.x + 2.0 > self.room.right() && self.at.x > self.room.left() + 4.0 {
+            self.at = pos2(self.room.left() + 4.0, self.at.y + 26.0);
+        }
+        let rect = Rect::from_min_size(self.at, size);
+        self.at.x += size.x + 4.0;
+        let id = ui.scope_id().with(id);
+        let body = ui.interact(rect, id, Sense::hover());
+        body.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+        ui.painter().rect_filled(rect, CornerRadius::same(3), look.fill);
+        if !look.faces.is_empty() {
+            let picture = Rect::from_min_size(rect.min + vec2(picture, 2.0), egui::Vec2::splat(18.0));
+            let faces: Vec<&str> = look.faces.iter().map(String::as_str).collect();
+            w::paint_cover_first(ui, picture, &faces, CornerRadius::same(if look.of_game { 3 } else { 2 }));
+            if look.removed {
+                ui.painter().rect_filled(picture, 3, Color32::from_rgba_unmultiplied(0x83, 0, 0, 0x80));
+            }
+        }
+        let words = Rect::from_min_size(rect.min + vec2(words, 0.0), vec2(shown, rect.height()));
+        s::galley(&ui.painter().with_clip_rect(words.intersect(ui.clip_rect())), words.left_center(), Align::Min, text, color);
+        if look.removed {
+            ui.painter().hline(words.x_range(), words.center().y + 1.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xc5, 0x4b, 0x4b, 0xb3)));
+        }
+        if !look.cross {
+            return (body, false);
+        }
+        let center = pos2(rect.right() - 11.0, rect.center().y);
+        let off = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id.with("off"), Sense::click());
+        off.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", t!("Remove|steam"))));
+        let color = Color32::from_white_alpha(if off.hovered() || off.has_focus() { 255 } else { 77 });
+        for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
+            ui.painter().line_segment([center - d, center + d], Stroke::new(1.5, color));
+        }
+        let off = off.on_hover_cursor(egui::CursorIcon::PointingHand);
+        // The help shows over the cross as well.
+        (body.union(off.clone()), off.clicked())
     }
 }
 
@@ -555,54 +682,49 @@ impl Library {
         }
     }
 
+    /// The line of help for a filter.
+    fn choice_help(&self, choice: Choice, state: &client::State) -> String {
+        let name = self.choice_name(choice, state);
+        match choice {
+            Friend(id) if state.player_games.get(&id).is_some_and(|g| g.is_err()) => t!("Access to this user's library is denied. Check that it is shared with you, or try again later.").to_owned(),
+            Friend(_) if !state.online() => t!("Include games in a friend's library. Friends' info may not be available in offline mode.").to_owned(),
+            Friend(_) => t!("Include games from {name}", name = name),
+            // Steam has one text for all that has a name of its own, tag or not.
+            Tag(_) | Eased(_) => t!("Include apps tagged {tag} on Steam.", tag = name),
+            Language(_) => name,
+            _ => choice.help().to_owned(),
+        }
+    }
+
     /// The filters that `mine` names, in lines from the left end of `room`,
     /// which is one line high. Returns the height they need.
     pub(super) fn chips(&mut self, ui: &mut Ui, ctx: &Ctx, room: Rect, mine: impl Fn(Choice) -> bool) -> f32 {
         let choices: Vec<Choice> = self.steam.filter.choices.iter().copied().filter(|c| mine(*c)).collect();
+        let mut row = Chips::new(room);
+        if let Some(choice) = self.choice_chips(ui, ctx, &mut row, &choices, true) {
+            self.set_choice(ctx, choice, false);
+        }
+        row.height()
+    }
+
+    /// A chip for each of `choices`. Returns the one whose cross was clicked.
+    pub(super) fn choice_chips(&mut self, ui: &mut Ui, ctx: &Ctx, row: &mut Chips, choices: &[Choice], cross: bool) -> Option<Choice> {
         if choices.iter().any(|c| matches!(c, Tag(_))) {
             self.load_tag_names();
         }
-        let mut at = room.min + vec2(4.0, 4.0);
-        for choice in choices {
+        let mut off = None;
+        for &choice in choices {
             let name = self.choice_name(choice, ctx.state);
             let denied = matches!(choice, Friend(id) if ctx.state.player_games.get(&id).is_some_and(|g| g.is_err()));
-            let text = ui.painter().layout_no_wrap(name.clone(), w::font(13.0), Color32::WHITE);
-            let cut = text.size().x > 120.0;
-            let shown = text.size().x.min(120.0).ceil();
-            // The picture of a friend, 18 wide and 6 before the name.
-            let face = if matches!(choice, Friend(_)) { 24.0 } else { 0.0 };
-            let size = vec2(6.0 + face + shown + 4.0 + 10.0 + 6.0, 22.0);
-            if at.x + size.x + 2.0 > room.right() && at.x > room.left() + 4.0 {
-                at = pos2(room.left() + 4.0, at.y + 26.0);
-            }
-            let rect = Rect::from_min_size(at, size);
-            at.x += size.x + 4.0;
-            let id = ui.scope_id().with(("steam-chip", format!("{choice:?}")));
-            let body = ui.interact(rect, id, Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(3), if denied { hex(0x8f3636) } else { ON });
-            if let Friend(id) = choice {
-                let picture = Rect::from_min_size(rect.min + vec2(6.0, 2.0), egui::Vec2::splat(18.0));
-                w::paint_cover(ui, picture, &art::avatar(ctx.state.persona(id).avatar_hash.as_deref()), CornerRadius::same(2));
-            }
-            let words = Rect::from_min_size(rect.min + vec2(6.0 + face, 0.0), vec2(shown, rect.height()));
-            s::galley(&ui.painter().with_clip_rect(words.intersect(ui.clip_rect())), words.left_center(), Align::Min, text, Color32::WHITE);
-            let center = pos2(rect.right() - 11.0, rect.center().y);
-            let off = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id.with("off"), Sense::click());
-            off.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", t!("Remove|steam"))));
-            let color = Color32::from_white_alpha(if off.hovered() || off.has_focus() { 255 } else { 77 });
-            for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
-                ui.painter().line_segment([center - d, center + d], Stroke::new(1.5, color));
-            }
-            if denied {
-                body.on_hover_text(t!("Access to this user's library is denied. Check that it is shared with you, or try again later."));
-            } else if cut {
-                body.on_hover_text(name);
-            }
-            if off.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.set_choice(ctx, choice, false);
+            let faces = if let Friend(id) = choice { vec![art::avatar(ctx.state.persona(id).avatar_hash.as_deref())] } else { Vec::new() };
+            let look = ChipLook { fill: if denied { hex(0x8f3636) } else { ON }, faces, cross, ..Default::default() };
+            let (body, clicked) = row.add(ui, ("steam-chip", format!("{choice:?}")), &name, &look);
+            s::tip_under(body, &self.choice_help(choice, ctx.state));
+            if clicked {
+                off = Some(choice);
             }
         }
-        (at.y + 26.0 - room.top()).max(room.height())
+        off
     }
 
     /// The panel, 42 points to the right of the left edge of its `button`. It
@@ -657,7 +779,9 @@ impl Library {
         if resp.changed() {
             self.set_choice(ctx, choice, on);
         }
-        resp.rect.right()
+        let right = resp.rect.right();
+        super::side::tip(resp, egui::RectAlign::RIGHT, &self.choice_help(choice, ctx.state));
+        right
     }
 
     /// A title and its lines, from `at` down. Returns the right end of the longest one.
@@ -777,13 +901,32 @@ impl Library {
         found.into_iter().take(10).map(|(tag, _)| Tag(tag)).collect()
     }
 
+    /// The panel in the page of a dynamic collection. True once it has changed `choices`.
+    pub(super) fn edit_choices(&mut self, ui: &mut Ui, ctx: &Ctx, choices: &mut Vec<Choice>) -> bool {
+        let before = choices.clone();
+        std::mem::swap(&mut self.steam.filter.choices, choices);
+        self.filter_lines(ui, ctx, true);
+        std::mem::swap(&mut self.steam.filter.choices, choices);
+        *choices != before
+    }
+
     /// What is in the panel.
     pub(crate) fn steam_filter_panel(&mut self, ui: &mut Ui, _t: &Theme, ctx: &Ctx) -> bool {
+        self.filter_lines(ui, ctx, false);
+        true
+    }
+
+    /// The lines of the panel. In a page it has no title and nothing to save,
+    /// and the fields go over the whole width.
+    fn filter_lines(&mut self, ui: &mut Ui, ctx: &Ctx, in_page: bool) {
         self.load_tag_names();
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let origin = ui.max_rect().min;
+        let top = ui.max_rect().min;
+        let origin = top - vec2(0.0, if in_page { 32.0 } else { 0.0 });
         let at = |x: f32, y: f32| origin + vec2(x, y);
-        s::line(ui.painter(), at(0.0, 14.0), Align::Min, t!("Library Filters"), egui::FontId::new(22.0, ui::theme::bold()), Color32::WHITE);
+        if !in_page {
+            s::line(ui.painter(), at(0.0, 14.0), Align::Min, t!("Library Filters"), egui::FontId::new(22.0, ui::theme::bold()), Color32::WHITE);
+        }
 
         // Three columns, each as wide as its longest line.
         let players = self.choice_group(ui, ctx, at(0.0, 32.0), t!("Players|filter"), &PLAYERS);
@@ -808,7 +951,7 @@ impl Library {
         let list = self.choice_list(ui, ctx, at(third, 52.0), 195.0, t!("Any language"), t!("Any language"), &all);
         let genres = self.choice_group(ui, ctx, at(third, 93.0), t!("Genre"), &GENRES);
 
-        let width = list.max(genres).ceil() - origin.x;
+        let width = if in_page { ui.available_width() } else { list.max(genres).ceil() - origin.x };
         let half = ((width - 24.0) / 2.0).floor();
         let tags = self.choice_search(ui, ctx, at(0.0, 367.0), half, true);
         let friends = self.choice_search(ui, ctx, at(half + 24.0, 367.0), half, false);
@@ -839,8 +982,50 @@ impl Library {
         if more.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.steam.filter.eased = !self.steam.filter.eased;
         }
-        ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, rect.bottom())), Sense::hover());
-        true
+        if !in_page && self.save_button(ui, pos2(origin.x + width, rect.center().y)) {
+            self.save_choices(ctx);
+        }
+        ui.allocate_rect(Rect::from_min_max(top, pos2(origin.x + width, rect.bottom())), Sense::hover());
+    }
+
+    /// "Save as Dynamic Collection", dead while no filter is on. `at`: the middle of its right edge.
+    fn save_button(&self, ui: &Ui, at: egui::Pos2) -> bool {
+        let on = !self.steam.filter.choices.is_empty();
+        let color = if on { hex(0xdfe3e6) } else { hex(0x9f9fa3) };
+        let label = t!("Save as {icon}Dynamic Collection", icon = "\0");
+        let (before, after) = label.split_once('\0').unwrap_or((&label, ""));
+        let [before, after] = [before.trim_end(), after.trim_start()].map(|part| ui.painter().layout_no_wrap(part.to_owned(), s::font_light(14.0), color));
+        // The glyph is 20 wide, with the space that the two parts have beside it.
+        let glyph = 28.0;
+        let size = vec2((24.0 + before.size().x + glyph + after.size().x).ceil(), 32.0);
+        let rect = Rect::from_min_size(pos2(at.x - size.x, at.y - 16.0), size);
+        let resp = ui.interact(rect, ui.scope_id().with("steam-save"), if on { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, t!("Save as Dynamic Collection")));
+        let k = ui.ctx().animate_bool_with_time(resp.id, on && resp.hovered(), 0.2);
+        if on {
+            s::sliding(ui.painter(), rect, hex(0x47bfff), hex(0x1a44c2), 0.25 * (1.0 - k), CornerRadius::same(2));
+        } else {
+            ui.painter().rect_filled(rect, CornerRadius::same(2), hex(0x4b6ea3));
+        }
+        let end = s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, before, color).right();
+        let bolt = Rect::from_center_size(pos2(end + glyph / 2.0, rect.center().y), egui::Vec2::splat(20.0));
+        glyphs::paint(ui, bolt, glyphs::BOLT, color);
+        s::galley(ui.painter(), pos2(end + glyph, rect.center().y), Align::Min, after, color);
+        s::focus(ui, &resp, rect, 2);
+        let resp = s::tip_under(resp, t!("Dynamic collections use filters to create collections that update as your library grows."));
+        on && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    /// Asks for the name of a collection that the filters of the panel fill.
+    fn save_choices(&mut self, ctx: &Ctx) {
+        let mut filter = blank();
+        store(&mut filter, &[], &self.steam.filter.choices);
+        let names: Vec<String> = self.steam.filter.choices.iter().map(|c| self.choice_name(*c, ctx.state)).collect();
+        let name = super::side::listing(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        // Steam's names have at most 32 characters.
+        let name = if name.chars().count() <= 32 { name } else { String::new() };
+        self.steam.filter.open = false;
+        self.naming = Some(Naming { name, filter: Some(filter), ..Default::default() });
     }
 }
 
@@ -1070,6 +1255,18 @@ mod tests {
         let mut boxes: Vec<_> = shapes.iter().filter(|s| s.0.size() == vec2(16.0, 16.0) && s.0.left() == 285.0).map(|s| s.0.top()).collect();
         boxes.dedup();
         assert_eq!(boxes, [234.0, 255.0, 276.0, 297.0, 444.0, 465.0, 486.0, 507.0]);
+
+        // The chosen filters go into a new collection.
+        bench.library.steam.filter.choices = vec![Cooperative, Unplayed, Tag(19)];
+        let shapes = bench.frame(0.2, vec![]);
+        let access = shapes.iter().find(|s| s.1 == RAISED && s.0.height() == 36.0).expect("the button at the left").0;
+        bench.click(pos2(panel.right() - 60.0, access.center().y));
+        let naming = bench.library.naming.take().expect("the question for its name");
+        let filter = naming.filter.unwrap();
+        assert_eq!(filter["filterGroups"].as_array().unwrap().iter().map(|g| g["rgOptions"].to_string()).collect::<Vec<_>>(), ["[]", "[4]", "[9]", "[]", "[19]", "[]", "[]", "[]", "[]"]);
+        bench.library.steam.filter.choices.clear();
+        bench.library.steam.filter.open = true;
+        (0..4).for_each(|_| _ = bench.frame(0.2, vec![]));
 
         // A click beside it closes it and does nothing else.
         let at = pos2(120.0, 246.0);
