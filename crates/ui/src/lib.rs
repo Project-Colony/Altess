@@ -5,6 +5,7 @@ pub mod brand;
 pub mod icons;
 pub mod native;
 pub mod native_style;
+pub mod steam_style;
 pub mod steam_text;
 pub mod theme;
 pub mod widgets;
@@ -16,6 +17,11 @@ use i18n::t;
 /// The active theme asks for the look of the Steam desktop client.
 pub fn steam(t: &Theme) -> bool {
     t.widget_style == WidgetStyle::Steam
+}
+
+/// [`steam`] for code that has the context but no theme.
+pub fn steam_in(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<WidgetStyle>(egui::Id::NULL)) == Some(WidgetStyle::Steam)
 }
 
 /// Format minutes as "12.5 hrs" / "45 min".

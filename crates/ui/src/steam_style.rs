@@ -1,0 +1,1284 @@
+//! The controls of the Steam desktop client, for themes with
+//! `widget_style = "steam"`. Sizes are in points, as Steam's are at scale 1.
+//!
+//! The functions of [`crate::widgets`] hand over to this file by themselves, so
+//! a page that calls `w::button` or `w::check` already gets Steam's controls.
+//! A view written for the Steam interface calls this file directly: it has
+//! controls that Aurora's own look does not have (setting cards, drop lists,
+//! the colored first line of a menu).
+//!
+//! Tooltips and dialogs need nothing: `on_hover_text`, `on_hover_ui` and
+//! `w::modal` come out in Steam's look, see [`Decor`].
+
+use crate::WidgetStyle;
+use crate::theme::{bold, light, medium};
+use crate::widgets::{EditMenu, font, gradient_rounded, mix, paint_cover};
+use egui::containers::menu::{MenuConfig, MenuState, SubMenu};
+use egui::emath::easing::back_out;
+use egui::{
+    Align, Color32, Context, CornerRadius, FontId, Frame, Galley, Id, InnerResponse, Key, Layout, Margin, Mesh, Order, Painter, Popup, Pos2,
+    Rect, RectAlign, Response, Role, Sense, SetOpenCommand, Shadow, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetText, pos2, vec2,
+};
+use std::sync::Arc;
+
+pub use crate::theme::hex;
+
+// ---------- colors ----------
+
+/// Normal text.
+pub const TEXT: Color32 = hex(0xdcdedf);
+/// Help under a label, titles at rest.
+pub const TEXT_DIM: Color32 = hex(0x8b929a);
+/// Text of dead entries, lines in menus.
+pub const TEXT_DEAD: Color32 = hex(0x67707b);
+pub const BLUE: Color32 = hex(0x1a9fff);
+/// Menus, buttons, the current entry of a list at the left of a window.
+pub const MENU: Color32 = hex(0x3d4450);
+/// The entry of a menu under the pointer. Its text takes the color of [`MENU`].
+pub const LIT: Color32 = hex(0xdcdedf);
+/// Card of one setting.
+pub const CARD: Color32 = hex(0x23262e);
+pub const DIALOG: Color32 = hex(0x25282e);
+const HOVER: Color32 = hex(0x464d58);
+const PRESSED: Color32 = hex(0x393f49);
+const LABEL: Color32 = hex(0xdfe3e6);
+/// Text of a dialog and the title over a field.
+const SOFT: Color32 = hex(0xacb2b8);
+/// Tooltip with more than one line of help, or with a picture.
+const RICH_TIP: Color32 = hex(0x696773);
+
+/// Fill of fields and of buttons on a card. It lets the ground through.
+fn sunken() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x3b, 0x3f, 0x48, 0x80)
+}
+
+const RADIUS: CornerRadius = CornerRadius::same(2);
+
+// ---------- text ----------
+
+/// Weight 300: text of fields and dialogs, the word on the Play button.
+pub fn font_light(size: f32) -> FontId {
+    FontId::new(size, light())
+}
+
+/// Steam centers a line on its capital letters: this is where `galley` goes
+/// for that, with `y` as the middle of the row.
+fn top_of(galley: &Galley, y: f32) -> f32 {
+    let Some((row, glyph)) = galley.rows.first().and_then(|r| Some((r, r.glyphs.first()?))) else { return y - galley.size().y / 2.0 };
+    // Half the capital height of Noto Sans, 0.357 of the size, as a share of its line.
+    (y + glyph.font_height * 0.262).round() - row.pos.y - glyph.pos.y
+}
+
+/// Paint a laid out line: `at.x` is its left edge, its middle or its right
+/// edge, `at.y` the middle of the row. Returns where it is.
+pub fn galley(p: &Painter, at: Pos2, align: Align, galley: Arc<Galley>, color: Color32) -> Rect {
+    let x = match align {
+        Align::Min => at.x,
+        Align::Center => at.x - galley.size().x / 2.0,
+        Align::Max => at.x - galley.size().x,
+    };
+    let rect = Rect::from_min_size(pos2(x, top_of(&galley, at.y)), galley.size());
+    p.galley(rect.min, galley, color);
+    rect
+}
+
+/// Paint one line of text, placed like [`galley`]. For text inside rows and
+/// controls; text that wraps or stands alone is a normal label.
+pub fn line(p: &Painter, at: Pos2, align: Align, text: &str, font: FontId, color: Color32) -> Rect {
+    galley(p, at, align, p.layout_no_wrap(text.to_owned(), font, color), color)
+}
+
+/// Capitals with space between the letters, for titles of groups and sections
+/// and for the Play button. Paint it with [`galley`].
+pub fn capitals(p: &Painter, text: &str, font: FontId, spacing: f32, color: Color32) -> Arc<Galley> {
+    let format = egui::TextFormat { extra_letter_spacing: spacing, ..egui::TextFormat::simple(font, color) };
+    p.layout_job(egui::text::LayoutJob::single_section(text.to_uppercase(), format))
+}
+
+/// Text that wraps at `width`, with lines `height` apart.
+fn paragraph(ui: &Ui, text: &str, font: FontId, height: f32, color: Color32, width: f32) -> Arc<Galley> {
+    let format = egui::TextFormat { line_height: Some(height), ..egui::TextFormat::simple(font, color) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = width.max(40.0);
+    ui.painter().layout_job(job)
+}
+
+/// Title of a page in a window (settings, properties).
+pub fn page_title(ui: &mut Ui, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    line(ui.painter(), rect.left_center(), Align::Min, title, FontId::new(22.0, bold()), Color32::WHITE);
+    gap(ui, 20.0);
+}
+
+/// Title over a group of settings, with the space around it.
+pub fn group_title(ui: &mut Ui, title: &str) {
+    ui.add_space(26.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let format = egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(FontId::new(15.0, medium()), TEXT) };
+    let text = ui.painter().layout_job(egui::text::LayoutJob::single_section(title.to_owned(), format));
+    galley(ui.painter(), rect.left_center(), Align::Min, text, TEXT);
+    gap(ui, 8.0);
+}
+
+/// Space of exactly `height` before the next widget, whatever the spacing of the ui is.
+pub fn gap(ui: &mut Ui, height: f32) {
+    ui.add_space(height - ui.spacing().item_spacing.y);
+}
+
+// ---------- painting ----------
+
+/// `color` for every corner of a grid over `rect`: for gradients that are
+/// slanted, round or stop before the end.
+fn shaded(rect: Rect, columns: u32, rows: u32, radius: f32, color: impl Fn(Pos2) -> Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    for i in 0..=columns {
+        let x = rect.left() + rect.width() * i as f32 / columns as f32;
+        // Rounded corners: the columns near the sides are shorter.
+        let into = (radius - (x - rect.left()).min(rect.right() - x)).max(0.0);
+        let cut = radius - (radius * radius - into * into).max(0.0).sqrt();
+        for j in 0..=rows {
+            let p = pos2(x, egui::lerp(rect.top() + cut..=rect.bottom() - cut, j as f32 / rows as f32));
+            mesh.colored_vertex(p, color(p));
+        }
+    }
+    for i in 0..columns {
+        for j in 0..rows {
+            let a = i * (rows + 1) + j;
+            let b = a + rows + 1;
+            mesh.add_triangle(a, a + 1, b);
+            mesh.add_triangle(b, a + 1, b + 1);
+        }
+    }
+    mesh
+}
+
+/// The main buttons: a gradient 3.3 times wider than the button, which `at`
+/// (0 to 1) slides along. At rest `at` is 0.25, hovered 0, pressed 0.4.
+fn sliding(p: &Painter, rect: Rect, a: Color32, b: Color32, at: f32, radius: CornerRadius) {
+    let color = |x: f32| mix(a, b, (x + 2.3 * at) / 3.3 / 0.6);
+    gradient_rounded(p, rect, color(0.0), color(1.0), true, radius);
+}
+
+fn focus(ui: &Ui, resp: &Response, rect: Rect, radius: impl Into<CornerRadius>) {
+    if resp.has_focus() && ui.is_enabled() {
+        ui.painter().rect_stroke(rect.expand(1.0), radius, Stroke::new(2.0, Color32::from_white_alpha(200)), StrokeKind::Outside);
+    }
+}
+
+fn hand(resp: Response) -> Response {
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// 0 at rest, 1 under the pointer, 0.2 s from one to the other.
+fn hovered(ui: &Ui, resp: &Response) -> f32 {
+    ui.ctx().animate_bool_with_time(resp.id.with("steam-hover"), resp.hovered() && ui.is_enabled(), 0.2)
+}
+
+fn polyline(p: &Painter, rect: Rect, width: f32, color: Color32, points: &[(f32, f32)]) {
+    let points = points.iter().map(|&(x, y)| rect.lerp_inside(vec2(x, y))).collect();
+    p.add(Shape::line(points, Stroke::new(width, color)));
+}
+
+/// The arrow of a drop list, 9 x 5, around `center`.
+pub fn arrow_down(p: &Painter, center: Pos2, color: Color32) {
+    polyline(p, Rect::from_center_size(center, vec2(7.0, 3.5)), 1.5, color, &[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
+}
+
+/// The arrow of an entry that opens a submenu, 5 x 9, around `center`.
+pub fn arrow_right(p: &Painter, center: Pos2, color: Color32) {
+    polyline(p, Rect::from_center_size(center, vec2(4.5, 8.0)), 1.2, color, &[(0.0, 0.0), (1.0, 0.5), (0.0, 1.0)]);
+}
+
+fn cross(p: &Painter, center: Pos2, size: f32, color: Color32) {
+    let r = Rect::from_center_size(center, Vec2::splat(size));
+    polyline(p, r, 1.2, color, &[(0.0, 0.0), (1.0, 1.0)]);
+    polyline(p, r, 1.2, color, &[(1.0, 0.0), (0.0, 1.0)]);
+}
+
+/// A tick inside `rect`, drawn up to `k` (0 to 1) of its length.
+fn tick(p: &Painter, rect: Rect, width: f32, color: Color32, k: f32) {
+    let (a, b, c) = ((0.0, 0.55), (0.35, 1.0), (1.0, 0.0));
+    let to = |a: (f32, f32), b: (f32, f32), k: f32| (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+    if k < 0.3 {
+        polyline(p, rect, width, color, &[a, to(a, b, k / 0.3)]);
+    } else {
+        polyline(p, rect, width, color, &[a, b, to(b, c, (k - 0.3) / 0.7)]);
+    }
+}
+
+// ---------- buttons ----------
+
+/// What a button is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// Any button of a page or a dialog.
+    Grey,
+    /// The main button: install, save, confirm.
+    Blue,
+    /// Play, and what starts something.
+    Green,
+    /// The main button of a dialog that destroys something.
+    Red,
+    /// On the card of a setting, see [`setting`].
+    Card,
+    /// Text only.
+    Bare,
+}
+
+/// A button of 32 points, the size in dialogs and on pages.
+pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
+    button_sized(ui, label, look, 32.0, 14.0, 0.0)
+}
+
+/// The button of a setting, inside [`setting`]: 34 points high, with 2 over and
+/// under it, which makes a card of one line 62 high.
+pub fn card_button(ui: &mut Ui, label: &str) -> Response {
+    let margin = Margin::symmetric(0, 2);
+    Frame::new().inner_margin(margin).show(ui, |ui| button_sized(ui, label, Look::Card, 34.0, 13.0, 0.0)).inner
+}
+
+/// [`button`] at another height and text size, at least `width` wide.
+pub fn button_sized(ui: &mut Ui, label: &str, look: Look, height: f32, text: f32, width: f32) -> Response {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font(text), Color32::PLACEHOLDER);
+    let pad = if look == Look::Card { 14.0 } else { 12.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 2.0 * pad).ceil().max(width), height), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let k = hovered(ui, &resp);
+        let down = enabled && resp.is_pointer_button_down_on();
+        let p = ui.painter();
+        let at = if down { 0.4 } else { 0.25 * (1.0 - k) };
+        let flat = |rest: Color32, hover: Color32, pressed: Color32| {
+            if k > 0.0 && !down && look != Look::Bare {
+                p.add(Shadow { offset: [0, 8], blur: 16, spread: 0, color: Color32::from_black_alpha((77.0 * k) as u8) }.as_shape(rect, RADIUS));
+            }
+            p.rect_filled(rect, RADIUS, if down { pressed } else { mix(rest, hover, k) });
+        };
+        match look {
+            Look::Bare => {}
+            _ if !enabled => {
+                p.rect_filled(rect, RADIUS, Color32::from_rgba_unmultiplied(0x3d, 0x43, 0x4d, 0x59));
+            }
+            Look::Grey => flat(MENU, HOVER, PRESSED),
+            Look::Card => flat(sunken(), HOVER, PRESSED),
+            Look::Red => flat(hex(0x9a3130), hex(0xd75a5a), hex(0x822827)),
+            Look::Blue => sliding(p, rect, hex(0x47bfff), hex(0x1a44c2), at, RADIUS),
+            Look::Green => sliding(p, rect, hex(0x70d61d), hex(0x01a75b), at, RADIUS),
+        }
+        let color = match look {
+            _ if !enabled => HOVER,
+            Look::Bare => mix(TEXT_DIM, Color32::WHITE, k),
+            _ => mix(LABEL, Color32::WHITE, k),
+        };
+        galley(p, rect.center(), Align::Center, text, color);
+        focus(ui, &resp, rect, RADIUS);
+    }
+    hand(resp)
+}
+
+/// A square button with a glyph of [`crate::icons`], and a red number when
+/// `badge` is not 0. `on`: what it opens is open.
+pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str, on: bool, badge: usize, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, tooltip));
+    let k = if on { 1.0 } else { hovered(ui, &resp) };
+    let p = ui.painter();
+    p.rect_filled(rect, RADIUS, if resp.is_pointer_button_down_on() { PRESSED } else { mix(MENU, HOVER, k) });
+    let color = if enabled { mix(TEXT_DIM, Color32::WHITE, k) } else { TEXT_DEAD };
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, icon, font((size / 2.0).round()), color);
+    if badge > 0 {
+        let label = if badge > 99 { "99+".to_owned() } else { badge.to_string() };
+        let spot = Rect::from_center_size(rect.right_top() + vec2(-6.0, 7.0), vec2(8.0 + 6.0 * label.len() as f32, 14.0));
+        p.rect_filled(spot, RADIUS, hex(0xe22a27));
+        line(p, spot.center(), Align::Center, &label, FontId::new(10.0, bold()), Color32::WHITE);
+    }
+    focus(ui, &resp, rect, RADIUS);
+    let resp = hand(resp);
+    if tooltip.is_empty() { resp } else { resp.on_hover_text(tooltip) }
+}
+
+/// One of several choices as a small button, blue when it is `on`. `dot` is a
+/// color shown before the label. Steam has it as the segments of [`segments`].
+pub fn chip(ui: &mut Ui, label: &str, dot: Option<Color32>, on: bool, width: Option<f32>) -> Response {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font(13.0), Color32::PLACEHOLDER);
+    let lead = if dot.is_some() { 14.0 } else { 0.0 };
+    let natural = text.size().x + 24.0 + lead;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width.map_or(natural, |w| w.max(natural)), 28.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, label));
+    segment(ui, &resp, text, lead, MENU, on);
+    if let Some(c) = dot {
+        ui.painter().circle_filled(pos2(rect.left() + 16.0, rect.center().y), 4.0, c);
+    }
+    focus(ui, &resp, rect, RADIUS);
+    hand(resp)
+}
+
+fn segment(ui: &Ui, resp: &Response, text: Arc<Galley>, lead: f32, rest: Color32, on: bool) {
+    let k = hovered(ui, resp);
+    let on = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.18);
+    let p = ui.painter();
+    p.rect_filled(resp.rect, RADIUS, mix(mix(rest, HOVER, k), BLUE, on));
+    galley(p, resp.rect.center() + vec2(lead / 2.0, 0.0), Align::Center, text, mix(mix(hex(0xb8bcbf), TEXT, k), Color32::WHITE, on));
+}
+
+/// Two or more choices side by side in a tray. True when the choice changed.
+pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    Frame::new().fill(hex(0x2a2e36)).corner_radius(RADIUS).inner_margin(6).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for &(option, label) in options {
+                let on = *value == option;
+                let text = ui.painter().layout_no_wrap(label.to_owned(), font(14.0), Color32::PLACEHOLDER);
+                let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 20.0, 28.0), Sense::click());
+                resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, label));
+                segment(ui, &resp, text, 0.0, Color32::TRANSPARENT, on);
+                focus(ui, &resp, rect, RADIUS);
+                if hand(resp).clicked() && !on {
+                    *value = option;
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+// ---------- fields ----------
+
+/// A text field 42 points high. `password` hides what is typed.
+pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password: bool) -> Response {
+    entry(ui, vec2(width, 42.0), value, hint, [10.0, 10.0], password).0
+}
+
+/// A field of `size` with its text `sides` points from the left and right edge, and where it is.
+fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2], password: bool) -> (Response, Rect) {
+    let (rect, spot) = ui.allocate_exact_size(size, Sense::hover());
+    let ground = ui.painter().add(Shape::Noop);
+    let id = spot.id.with("text");
+    // The text steps aside by one point while the field has the focus.
+    let left = sides[0] + if ui.memory(|m| m.has_focus(id)) { 1.0 } else { 0.0 };
+    let right = sides[1];
+    let inner = Rect::from_min_max(pos2(rect.left() + left, rect.top()), pos2((rect.right() - right).max(rect.left() + left), rect.bottom()));
+    let hint = egui::RichText::new(hint).font(font_light(14.0)).italics().color(hex(0x969696));
+    let resp = ui.new_child(UiBuilder::new().max_rect(inner)).put(
+        inner,
+        egui::TextEdit::singleline(value)
+            .id(id)
+            .password(password)
+            .hint_text(hint)
+            .font(font_light(14.0))
+            .text_color(LABEL)
+            .frame(Frame::NONE)
+            .margin(Margin::ZERO)
+            .align(egui::Align2::LEFT_CENTER)
+            .desired_width(inner.width()),
+    );
+    let focused = resp.has_focus();
+    let over = ui.ctx().animate_bool_with_time(resp.id.with("steam-hover"), ui.is_enabled() && ui.rect_contains_pointer(rect), 0.2);
+    let radius = CornerRadius::same(3);
+    let fill = if focused { CARD } else { mix(sunken(), Color32::from_rgba_unmultiplied(0x43, 0x49, 0x53, 0x99), over) };
+    let mut shapes = vec![Shape::rect_filled(rect, radius, fill)];
+    if focused {
+        // The shadow inside, at the top and at the left.
+        for (i, a) in [90u8, 50, 20].into_iter().enumerate() {
+            let (i, c) = (i as f32 + 0.5, Color32::from_black_alpha(a));
+            shapes.push(Shape::hline(rect.x_range(), rect.top() + i, Stroke::new(1.0, c)));
+            shapes.push(Shape::vline(rect.left() + i, rect.y_range(), Stroke::new(1.0, c)));
+        }
+    }
+    ui.painter().set(ground, Shape::Vec(shapes));
+    (resp.with_edit_menu(), rect)
+}
+
+/// The title over a field: capitals, light, with the space under it.
+pub fn field_title(ui: &mut Ui, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+    line(ui.painter(), rect.left_center(), Align::Min, &title.to_uppercase(), font_light(13.0), SOFT);
+    gap(ui, 4.0);
+}
+
+/// [`field_title`] and an [`input`] of the full width.
+pub fn field(ui: &mut Ui, title: &str, value: &mut String, password: bool) -> Response {
+    field_title(ui, title);
+    let width = ui.available_width();
+    input(ui, value, "", width, password)
+}
+
+/// A field with a magnifier at the left and, once there is text, a cross that empties it.
+pub fn search(ui: &mut Ui, value: &mut String, hint: &str, width: f32, height: f32) -> Response {
+    let (mut resp, rect) = entry(ui, vec2(width, height), value, hint, [32.0, 32.0], false);
+    let c = pos2(rect.left() + 15.0, rect.center().y - 1.0);
+    ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, TEXT_DIM));
+    ui.painter().line_segment([c + vec2(3.6, 3.6), c + vec2(8.0, 8.0)], Stroke::new(1.5, TEXT_DIM));
+    if !value.is_empty() {
+        let c = pos2(rect.right() - 18.0, rect.center().y);
+        let clear = ui.interact(Rect::from_center_size(c, Vec2::splat(24.0)), resp.id.with("clear"), Sense::click());
+        cross(ui.painter(), c, 10.0, if clear.hovered() { Color32::WHITE } else { hex(0xaaaaaa) });
+        if hand(clear).clicked() {
+            value.clear();
+            resp.mark_changed();
+        }
+    }
+    resp
+}
+
+// ---------- switch, check box, radio ----------
+
+/// The switch of a setting. Inside [`setting`] it stands 4 points from the edge by itself.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        ui.add_space(4.0);
+    }
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, *on, ""));
+    let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.2);
+    let ring = ui.ctx().animate_bool_with_time(resp.id.with("ring"), enabled && resp.hovered(), 0.1);
+    let p = ui.painter();
+    let round = CornerRadius::same(11);
+    if ring > 0.0 {
+        p.rect_filled(rect.expand(4.0), CornerRadius::same(15), Color32::from_white_alpha((77.0 * ring) as u8));
+    }
+    // The ring lies under the track, which lets the card through where it is off.
+    p.rect_filled(rect, round, if ring > 0.0 { hex(0x44464d) } else { Color32::from_white_alpha(0x26) });
+    // The knob goes past its place and back, in both directions.
+    let x = if *on { back_out(k) } else { 1.0 - back_out(1.0 - k) };
+    let knob = pos2(rect.left() + 11.0 + 16.0 * x, rect.center().y);
+    if !enabled {
+        p.rect_filled(rect, round, TEXT_DEAD);
+    } else if k > 0.0 {
+        // The blue comes in from the left, under the knob.
+        p.rect_filled(Rect::from_min_max(rect.min, pos2((knob.x + 11.0).min(rect.right()), rect.bottom())), round, BLUE);
+    }
+    p.add(Shadow { offset: [0, 0], blur: 5, spread: 0, color: Color32::from_black_alpha(0x59) }.as_shape(Rect::from_center_size(knob, Vec2::splat(22.0)), round));
+    p.circle_filled(knob, 11.0, if enabled { Color32::WHITE } else { TEXT_DIM });
+    focus(ui, &resp, rect.expand(1.0), CornerRadius::same(13));
+    hand(resp)
+}
+
+/// Only the box of a check box, for rows that draw their own text. `k` is how
+/// far the tick is drawn, 0 to 1.
+pub fn check_mark(p: &Painter, rect: Rect, k: f32, hover: bool, enabled: bool) {
+    let dim = if enabled { 1.0 } else { 0.5 };
+    p.rect_filled(rect, RADIUS, if hover { hex(0x090909).gamma_multiply(dim) } else { Color32::from_black_alpha((68.0 * dim) as u8) });
+    let edge = Stroke::new(1.0, Color32::from_black_alpha((60.0 * dim) as u8));
+    p.hline(rect.x_range(), rect.top() + 0.5, edge);
+    p.vline(rect.left() + 0.5, rect.y_range(), edge);
+    if k > 0.0 {
+        let s = rect.width() / 16.0;
+        let mark = Rect::from_min_size(rect.min + vec2(3.0, 2.0) * s, vec2(11.0, 11.0) * s);
+        tick(p, mark, 2.0 * s, BLUE.gamma_multiply(dim), k);
+    }
+}
+
+fn choice(ui: &mut Ui, role: Role, on: bool, label: WidgetText, mark: f32, row: f32, size: f32, paint: impl FnOnce(&Ui, Rect, &Response)) -> Response {
+    let name = label.text().to_owned();
+    let text = label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font(size));
+    let (rect, resp) = ui.allocate_exact_size(vec2(mark + 8.0 + text.size().x, row.max(text.size().y)), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), on, &name));
+    if ui.is_rect_visible(rect) {
+        let spot = Rect::from_center_size(pos2(rect.left() + mark / 2.0, rect.center().y), Vec2::splat(mark));
+        paint(ui, spot, &resp);
+        let place = pos2(rect.left() + mark + 8.0, top_of(&text, rect.center().y));
+        // The label may have colors of its own; dead and hovered go over them.
+        let mut shape = egui::epaint::TextShape::new(place, text, TEXT);
+        shape.override_text_color = if !ui.is_enabled() { Some(TEXT_DEAD) } else { resp.hovered().then_some(Color32::WHITE) };
+        ui.painter().add(shape);
+        focus(ui, &resp, spot, RADIUS);
+    }
+    hand(resp)
+}
+
+fn check_with(ui: &mut Ui, on: &mut bool, label: WidgetText, mark: f32, row: f32, size: f32) -> Response {
+    let state = *on;
+    let mut resp = choice(ui, Role::CheckBox, state, label, mark, row, size, |ui, spot, resp| {
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("tick"), state, 0.18);
+        check_mark(ui.painter(), spot, k, resp.hovered() && ui.is_enabled(), ui.is_enabled());
+    });
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// A check box of 22 points with its label: dialogs and pages.
+pub fn check(ui: &mut Ui, on: &mut bool, label: impl Into<WidgetText>) -> Response {
+    check_with(ui, on, label.into(), 22.0, 30.0, 14.0)
+}
+
+/// A check box of 16 points in a row of 21: the filter panel of the library
+/// and lists of that kind.
+pub fn check_small(ui: &mut Ui, on: &mut bool, label: impl Into<WidgetText>) -> Response {
+    check_with(ui, on, label.into(), 16.0, 21.0, 12.0)
+}
+
+/// One of a list of choices, of which exactly one is `on`.
+pub fn radio(ui: &mut Ui, on: bool, label: impl Into<WidgetText>) -> Response {
+    choice(ui, Role::RadioButton, on, label.into(), 24.0, 32.0, 14.0, |ui, spot, resp| {
+        let p = ui.painter();
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("dot"), on, 0.18);
+        let dim = if ui.is_enabled() { 1.0 } else { 0.5 };
+        p.circle_filled(spot.center(), 12.0, if resp.hovered() { hex(0x1e1f23) } else { hex(0x24262b) }.gamma_multiply(dim));
+        if k > 0.0 {
+            let dot = Rect::from_center_size(spot.center(), Vec2::splat(12.0 * k));
+            let glow = Color32::from_rgba_unmultiplied(0x1f, 0x8d, 0xfe, (0x80 as f32 * dim) as u8);
+            p.add(Shadow { offset: [0, 0], blur: 8, spread: 0, color: glow }.as_shape(dot, CornerRadius::same(6)));
+            // A gradient has hard edges: a disc under it, half a point larger, smooths them.
+            let [top, bottom] = [hex(0x00ccff), hex(0x2d73ff)].map(|c| c.gamma_multiply(dim));
+            p.circle_filled(dot.center(), 6.0 * k, mix(top, bottom, 0.5));
+            gradient_rounded(p, dot.shrink(0.5 * k), top, bottom, false, CornerRadius::same((6.0 * k) as u8));
+        }
+    })
+}
+
+// ---------- drop lists ----------
+
+/// The sizes of an open list. The three constants are Steam's; a view may
+/// change a field of its copy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct List {
+    pub fill: Color32,
+    /// Space between the edge of the list and its rows, sideways and up and down.
+    pub pad: [i8; 2],
+    pub row: f32,
+    /// From the left end of a row to its text.
+    pub indent: f32,
+    pub text: f32,
+}
+
+impl List {
+    /// On the pages of settings and properties.
+    pub const SETTINGS: List = List { fill: hex(0x373c44), pad: [12, 12], row: 40.0, indent: 15.0, text: 14.0 };
+    /// What a shelf of the library shows.
+    pub const SHELF: List = List { fill: MENU, pad: [0, 8], row: 31.0, indent: 14.0, text: 13.0 };
+    /// The order of the games in the library.
+    pub const SORT: List = List { fill: MENU, pad: [0, 8], row: 35.0, indent: 18.0, text: 13.0 };
+}
+
+/// The closed drop list of a setting: 34 points high, the choice and an arrow.
+/// Open it with [`drop_list`]. For a plain choice take [`choose`].
+pub fn drop_field(ui: &mut Ui, shown: &str) -> Response {
+    let most = (ui.available_width() - 57.0).max(20.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(shown.to_owned(), font(13.0), Color32::PLACEHOLDER);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(most);
+    let text = ui.painter().layout_job(job);
+    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 57.0).ceil(), 34.0), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, shown));
+    let k = hovered(ui, &resp);
+    let dim = if enabled { 1.0 } else { 0.5 };
+    let p = ui.painter();
+    p.rect_filled(rect, RADIUS, mix(sunken(), HOVER, k).gamma_multiply(dim));
+    galley(p, pos2(rect.left() + 14.0, rect.center().y), Align::Min, text, mix(TEXT, Color32::WHITE, k).gamma_multiply(dim));
+    arrow_down(p, pos2(rect.right() - 21.5, rect.center().y + 0.5), hex(0x189cff).gamma_multiply(dim));
+    focus(ui, &resp, rect, RADIUS);
+    hand(resp)
+}
+
+/// The list that a click on `button` opens: 2 points under it, or over it when
+/// there is no room, as wide as its longest row and at least as the button.
+/// Fill it with [`drop_row`].
+pub fn drop_list<R>(button: &Response, list: List, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+    let shadow = Shadow { offset: [0, 8], blur: 26, spread: 2, color: Color32::from_black_alpha(0x66) };
+    let frame = Frame::new().fill(list.fill).corner_radius(RADIUS).inner_margin(Margin::symmetric(list.pad[0], list.pad[1])).shadow(shadow);
+    Popup::menu(button).frame(frame).align(RectAlign::BOTTOM_END).gap(2.0).width(button.rect.width()).show(|ui| {
+        ui.set_min_width(button.rect.width() - 2.0 * list.pad[0] as f32);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui)
+    })
+}
+
+/// A row of a [`drop_list`]. A click closes the list. `current` is the choice as it is.
+pub fn drop_row(ui: &mut Ui, list: List, label: &str, current: bool) -> Response {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font(list.text), Color32::PLACEHOLDER);
+    let (rect, resp) = full_row(ui, text.size().x + 2.0 * list.indent, list.row);
+    resp.widget_info(|| WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), current, label));
+    let hover = resp.hovered() || resp.has_focus();
+    let p = ui.painter();
+    let color = if list.fill == MENU {
+        // In the menus of the library the current row is lit like the one under the pointer.
+        if hover || current {
+            p.rect_filled(rect, CornerRadius::ZERO, LIT);
+            MENU
+        } else {
+            TEXT
+        }
+    } else {
+        if hover || current {
+            p.rect_filled(rect, RADIUS, if hover { HOVER } else { hex(0x3e444d) });
+        }
+        if hover { Color32::WHITE } else { TEXT }
+    };
+    galley(p, pos2(rect.left() + list.indent, rect.center().y), Align::Min, text, color);
+    hand(resp)
+}
+
+/// A drop list for one of `options`, as settings have it. True when the choice changed.
+pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+    let field = drop_field(ui, shown);
+    let mut picked = None;
+    drop_list(&field, List::SETTINGS, |ui| {
+        for &(option, label) in options {
+            if drop_row(ui, List::SETTINGS, label, option == *value).clicked() {
+                picked = Some(option);
+                ui.close();
+            }
+        }
+    });
+    match picked {
+        Some(option) if option != *value => {
+            *value = option;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A row as wide as its menu, or as wide as it needs while egui measures the menu.
+fn full_row(ui: &mut Ui, natural: f32, height: f32) -> (Rect, Response) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let natural = natural.ceil();
+    let width = if ui.is_sizing_pass() { natural } else { ui.available_width().max(natural) };
+    ui.allocate_exact_size(vec2(width, height), Sense::click())
+}
+
+// ---------- menus ----------
+
+/// The panel of a menu. `pad` is 4 for context menus, 0 for what opens under
+/// the title row, the tabs and the account button.
+pub fn menu_frame(pad: i8) -> Frame {
+    Frame::new().fill(MENU).inner_margin(pad).shadow(menu_shadow())
+}
+
+fn menu_shadow() -> Shadow {
+    Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) }
+}
+
+/// The menu that a click on `button` opens under it. A right click menu is
+/// egui's own `Response::context_menu`, which already looks like Steam's.
+pub fn menu_under<R>(button: &Response, pad: i8, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+    Popup::menu(button).frame(menu_frame(pad)).width(button.rect.width()).show(add)
+}
+
+/// A title of the menu row at the top of the window, `height` high down to the
+/// edge where its menu opens. While one menu of the row is open, the pointer
+/// opens the others by passing over their titles. All titles have to be added
+/// to the same `ui`.
+pub fn title_menu<R>(ui: &mut Ui, title: &str, height: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+    let text = ui.painter().layout_no_wrap(title.to_owned(), font(12.0), Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 8.0, height), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), title));
+    let mut menu = Popup::menu(&resp).frame(menu_frame(0));
+    let (id, key) = (menu.get_id(), ui.scope_id().with("steam-open-title"));
+    let open = ui.data(|d| d.get_temp::<Id>(key)).filter(|open| Popup::is_id_open(ui.ctx(), *open));
+    if resp.hovered() && !resp.clicked() && open.is_some_and(|open| open != id) {
+        menu = menu.open_memory(Some(SetOpenCommand::Bool(true)));
+    }
+    let shown = menu.show(add);
+    if shown.is_some() {
+        ui.data_mut(|d| d.insert_temp(key, id));
+    }
+    let lit = resp.hovered() || shown.is_some();
+    galley(ui.painter(), rect.center(), Align::Center, text, if lit { Color32::WHITE } else { TEXT_DIM });
+    focus(ui, &resp, rect.shrink2(vec2(0.0, 6.0)), RADIUS);
+    shown
+}
+
+fn menu_row(ui: &mut Ui, label: &str, tick_on: Option<bool>, sub: bool, lit: bool) -> Response {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font(13.0), Color32::PLACEHOLDER);
+    let left = if tick_on.is_some() { 36.0 } else { 18.0 };
+    let (rect, resp) = full_row(ui, left + text.size().x + if sub { 45.0 } else { 18.0 }, if sub { 34.0 } else { 33.0 });
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| match tick_on {
+        Some(on) => WidgetInfo::selected(Role::MenuItemCheckBox, enabled, on, label),
+        None => WidgetInfo::labeled(Role::MenuItem, enabled, label),
+    });
+    if ui.is_rect_visible(rect) {
+        let open = sub && MenuState::from_ui(ui, |state, _| state.open_item == Some(SubMenu::id_from_widget_id(resp.id)));
+        let lit = enabled && (lit || open || resp.hovered() || resp.has_focus());
+        let p = ui.painter();
+        if lit {
+            p.rect_filled(rect, CornerRadius::ZERO, LIT);
+        }
+        let color = if !enabled { TEXT_DEAD } else if lit { MENU } else { TEXT };
+        let y = rect.center().y;
+        // A menu narrower than its entry cuts the text at the edge of the row.
+        galley(&p.with_clip_rect(p.clip_rect().intersect(rect)), pos2(rect.left() + left, y), Align::Min, text, color);
+        if tick_on == Some(true) {
+            tick(p, Rect::from_min_size(pos2(rect.left() + 19.0, y - 4.0), vec2(10.0, 7.5)), 2.0, color, 1.0);
+        }
+        if sub {
+            arrow_right(p, pos2(rect.right() - 29.5, y - 0.5), hex(0x9ca4a7));
+        }
+    }
+    hand(resp)
+}
+
+/// An entry of a menu. Close the menu with `ui.close()` when it is clicked.
+/// For a dead entry use `ui.add_enabled_ui`.
+pub fn menu_item(ui: &mut Ui, label: &str) -> Response {
+    menu_row(ui, label, None, false, false)
+}
+
+/// An entry with a tick when it is `on`. All entries of such a group use this
+/// one, so that their texts stay in line.
+pub fn menu_check(ui: &mut Ui, label: &str, on: bool) -> Response {
+    menu_row(ui, label, Some(on), false, false)
+}
+
+/// The entry of a list of choices, lit when it is `current`.
+pub(crate) fn menu_choice(ui: &mut Ui, label: &str, current: bool) -> Response {
+    menu_row(ui, label, None, false, current)
+}
+
+/// An entry that opens a submenu, without the submenu. Use [`submenu`], or
+/// this one with egui's `SubMenu`.
+pub fn submenu_item(ui: &mut Ui, label: &str) -> Response {
+    menu_row(ui, label, None, true, false)
+}
+
+/// An entry that opens the submenu filled by `add` when the pointer is on it.
+pub fn submenu<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+    let entry = submenu_item(ui, label);
+    // It starts where its entry ends, level with it. egui would move it up by
+    // the margin of the menu, to put the two texts side by side.
+    let margin = std::mem::take(&mut ui.spacing_mut().menu_margin);
+    let shown = SubMenu::new().config(MenuConfig::find(ui).submenu_gap(0.0)).show(ui, &entry, add);
+    ui.spacing_mut().menu_margin = margin;
+    shown
+}
+
+/// The line between two groups of entries.
+pub fn menu_line(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let width = if ui.is_sizing_pass() { 1.0 } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, TEXT_DEAD);
+}
+
+/// What the colored first line of a game's menu does. Play is green, the
+/// others are blue; each has its glyph.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    /// Play, launch, stream, connect.
+    Play,
+    /// Install, update, download, resume.
+    Install,
+    Pause,
+    /// Stop, cancel.
+    Stop,
+}
+
+/// The colored first line of a game's menu.
+pub fn menu_action(ui: &mut Ui, label: &str, action: Action) -> Response {
+    let text = capitals(ui.painter(), label, font(13.0), 1.0, Color32::PLACEHOLDER);
+    let (rect, resp) = full_row(ui, 39.0 + text.size().x + 17.0, 33.0);
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, label));
+    // Corner at the bottom right, the rest, where each begins and ends.
+    let (dark, bright, from, to) = match (action, resp.hovered() || resp.has_focus()) {
+        (Action::Play, false) => (0x236c39, 0x59bf40, 0.0, 0.7),
+        (Action::Play, true) => (0x59bf40, 0x5be33a, 0.0, 0.7),
+        (_, false) => (0x0056d6, 0x1a9fff, 0.08, 0.9),
+        (_, true) => (0x1a9fff, 0x00bbff, 0.08, 0.9),
+    };
+    let dim = if enabled { 1.0 } else { 0.45 };
+    let across = rect.width() + rect.height();
+    let mesh = shaded(rect, rect.width().max(1.0) as u32, 1, 3.0, |p| {
+        let t = ((rect.right() - p.x) + (rect.bottom() - p.y)) / across;
+        mix(hex(dark), hex(bright), (t - from) / (to - from)).gamma_multiply(dim)
+    });
+    let p = ui.painter();
+    p.add(mesh);
+    let white = TEXT.gamma_multiply(dim);
+    let spot = Rect::from_center_size(pos2(rect.left() + 25.0, rect.center().y), Vec2::splat(12.0));
+    match action {
+        Action::Play => play_glyph(p, spot, white),
+        Action::Install => {
+            polyline(p, spot, 1.5, white, &[(0.5, 0.0), (0.5, 0.65)]);
+            polyline(p, spot, 1.5, white, &[(0.27, 0.42), (0.5, 0.67), (0.73, 0.42)]);
+            polyline(p, spot, 1.5, white, &[(0.0, 0.7), (0.0, 1.0), (1.0, 1.0), (1.0, 0.7)]);
+        }
+        Action::Pause => {
+            for x in [0.12, 0.62] {
+                p.rect_filled(Rect::from_min_size(spot.lerp_inside(vec2(x, 0.05)), vec2(3.0, 11.0)), CornerRadius::ZERO, white);
+            }
+        }
+        Action::Stop => cross(p, spot.center(), 9.0, white),
+    }
+    galley(p, pos2(rect.left() + 39.0, rect.center().y), Align::Min, text, white);
+    hand(resp)
+}
+
+/// The filled triangle of Play in `rect`.
+pub fn play_glyph(p: &Painter, rect: Rect, color: Color32) {
+    let points = [(0.12, -0.02), (0.92, 0.5), (0.12, 1.02)].map(|(x, y)| rect.lerp_inside(vec2(x, y)));
+    p.add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
+}
+
+// ---------- settings ----------
+
+/// The card of a setting with your own content. The next card comes 6 points
+/// lower. A scope around a card (`add_enabled_ui`) adds the spacing of the ui
+/// to that, so set `item_spacing.y` to 0 on a page made of cards.
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = Frame::new().fill(CARD).corner_radius(RADIUS).inner_margin(12).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui)
+    });
+    gap(ui, 6.0);
+    inner.inner
+}
+
+/// One setting: label and help at the left, the controls that `control` adds at
+/// the right, the last one first. `help` may be empty.
+pub fn setting<R>(ui: &mut Ui, label: &str, help: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    card(ui, |ui| {
+        let row = ui.available_rect_before_wrap();
+        // The controls first: the text gets the width they leave, at least one half.
+        let half = Rect::from_min_max(pos2(row.center().x, row.top()), row.max);
+        let mut side = ui.new_child(UiBuilder::new().max_rect(half).layout(Layout::right_to_left(Align::Min)));
+        let out = control(&mut side);
+        let used = side.min_rect();
+        let width = if used.width() > 0.0 { used.left() - 12.0 - row.left() } else { row.width() };
+        let (color, dim) = if ui.is_enabled() { (TEXT, TEXT_DIM) } else { (TEXT_DEAD, TEXT_DEAD) };
+        let label = paragraph(ui, label, font(14.0), 18.0, color, width);
+        let help = (!help.is_empty()).then(|| paragraph(ui, help, font(13.0), 18.0, dim, width));
+        let text = label.size().y + help.as_ref().map_or(0.0, |h| 4.0 + h.size().y);
+        let height = text.max(used.height());
+        let mut top = row.top() + ((height - text) / 2.0).round();
+        for text in std::iter::once(label).chain(help) {
+            let next = top + text.size().y + 4.0;
+            ui.painter().galley(pos2(row.left(), top + top_of(&text, 9.0)), text, color);
+            top = next;
+        }
+        ui.allocate_space(vec2(row.width(), height));
+        out
+    })
+}
+
+/// A setting that is a switch: [`setting`] with a [`switch`]. True when it changed.
+pub fn setting_switch(ui: &mut Ui, label: &str, help: &str, on: &mut bool) -> bool {
+    setting(ui, label, help, |ui| switch(ui, on).changed())
+}
+
+// ---------- dialogs ----------
+
+/// A dialog over the page, as [`crate::widgets::modal`] returns it. The line at
+/// the top and the light in the corner are added by [`Decor`]. Give the
+/// content a width; Steam's are at most 600 wide.
+pub(crate) fn dialog(id: Id) -> egui::Modal {
+    let shadow = Shadow { offset: [0, 8], blur: 38, spread: 5, color: Color32::from_black_alpha(0xbf) };
+    egui::Modal::new(id).frame(Frame::new().fill(DIALOG).inner_margin(24).shadow(shadow)).backdrop_color(Color32::from_black_alpha(204))
+}
+
+/// The title of a dialog. `danger` for one that destroys something: its line
+/// at the top turns red.
+pub fn dialog_title(ui: &mut Ui, title: &str, danger: bool) {
+    let id = danger_id(ui.layer_id().id);
+    ui.data_mut(|d| d.insert_temp(id, danger));
+    let text = paragraph(ui, title, FontId::new(22.0, bold()), 28.0, Color32::WHITE, ui.available_width() - 26.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+    let y = rect.top() + top_of(&text, 14.0);
+    ui.painter().galley(pos2(rect.left(), y), text, Color32::WHITE);
+    gap(ui, 4.0);
+}
+
+fn danger_id(layer: Id) -> Id {
+    layer.with("steam-danger")
+}
+
+/// The text of a dialog.
+pub fn dialog_text(ui: &mut Ui, text: &str) {
+    let text = paragraph(ui, text, font_light(16.0), 19.0, SOFT, ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+    ui.painter().galley(rect.min, text, SOFT);
+}
+
+/// The buttons at the bottom right of a dialog, in the order on screen: the
+/// main one first. Each has a label, a look and whether it can be clicked.
+/// Returns the one that was clicked.
+pub fn dialog_buttons(ui: &mut Ui, buttons: &[(&str, Look, bool)]) -> Option<usize> {
+    gap(ui, 16.0);
+    let mut clicked = None;
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for (i, &(label, look, enabled)) in buttons.iter().enumerate().rev() {
+            if ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, 124.0)).inner.clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+/// The cross at the top right of a dialog or a small window. `corner` is that
+/// corner; Escape counts as a click.
+pub fn close_cross(ui: &mut Ui, corner: Pos2) -> bool {
+    let rect = Rect::from_min_size(corner - vec2(32.0, 0.0), Vec2::splat(32.0));
+    let resp = ui.interact(rect, ui.scope_id().with("steam-close"), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, i18n::tr("Close")));
+    let hover = resp.hovered();
+    if hover {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, hex(0xe22a27));
+    }
+    cross(ui.painter(), rect.center() + vec2(1.0, 2.0), 10.0, if hover { Color32::WHITE } else { TEXT_DIM });
+    hand(resp).clicked() || ui.input(|i| i.key_pressed(Key::Escape))
+}
+
+// ---------- people ----------
+
+/// A square avatar. `status` is the color of the line at its right.
+pub fn avatar(ui: &mut Ui, url: &str, size: f32, status: Option<Color32>) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if ui.is_rect_visible(rect) {
+        if !paint_cover(ui, rect, url, CornerRadius::ZERO) {
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, MENU);
+        }
+        ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, hex(0x383c43)), StrokeKind::Inside);
+        if let Some(color) = status {
+            let edge = Rect::from_min_max(pos2(rect.right() - 2.0, rect.top()), rect.max);
+            ui.painter().rect_filled(edge, CornerRadius::ZERO, color);
+        }
+    }
+    resp
+}
+
+// ---------- scroll bars, tooltips, everything of egui itself ----------
+
+/// The scroll bar of the library: lighter, in a gutter of its own. Call it on
+/// the ui that holds the scroll area, before the area is made.
+pub fn library_scroll_bar(ui: &mut Ui) {
+    let style = ui.style_mut();
+    style.visuals.widgets.inactive.bg_fill = hex(0x606774);
+    style.visuals.widgets.hovered.bg_fill = hex(0x7b8392);
+    style.visuals.widgets.active.bg_fill = hex(0x7b8392);
+    style.spacing.scroll.floating_allocated_width = 12.0;
+    style.spacing.scroll.bar_outer_margin = 3.0;
+}
+
+/// Steam's look for what egui draws by itself: menus, scroll bars, text
+/// fields, plain buttons. Called by `Theme::apply`.
+pub(crate) fn apply(ctx: &Context) {
+    ctx.global_style_mut(|s| {
+        let v = &mut s.visuals;
+        v.window_fill = MENU;
+        v.window_stroke = Stroke::NONE;
+        v.window_corner_radius = CornerRadius::ZERO;
+        v.menu_corner_radius = CornerRadius::ZERO;
+        v.popup_shadow = menu_shadow();
+        v.selection.bg_fill = hex(0x54a5d4);
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.text_cursor.stroke = Stroke::new(1.0, TEXT);
+        // Dead controls have colors of their own; egui would fade them again.
+        v.disabled_alpha = 1.0;
+        let w = &mut v.widgets;
+        // `bg_fill` is the thumb of a scroll bar, `weak_bg_fill` a button.
+        for (state, thumb, fill, text) in [
+            (&mut w.inactive, 0x434953, MENU, TEXT),
+            (&mut w.hovered, 0x58606d, HOVER, Color32::WHITE),
+            (&mut w.active, 0x58606d, PRESSED, Color32::WHITE),
+            (&mut w.open, 0x434953, HOVER, Color32::WHITE),
+        ] {
+            state.bg_fill = hex(thumb);
+            state.weak_bg_fill = fill;
+            state.bg_stroke = Stroke::NONE;
+            state.fg_stroke = Stroke::new(1.0, text);
+            state.corner_radius = CornerRadius::same(3);
+        }
+        let scroll = &mut s.spacing.scroll;
+        // Always there, 6 wide, in the middle of 14 points that nothing else uses.
+        scroll.floating_width = 6.0;
+        scroll.floating_allocated_width = 14.0;
+        scroll.bar_outer_margin = 4.0;
+        scroll.handle_min_length = 32.0;
+        scroll.foreground_color = false;
+        (scroll.dormant_handle_opacity, scroll.active_handle_opacity, scroll.interact_handle_opacity) = (1.0, 1.0, 1.0);
+        (scroll.dormant_background_opacity, scroll.active_background_opacity, scroll.interact_background_opacity) = (0.0, 0.0, 0.0);
+        s.spacing.menu_margin = Margin::same(4);
+        s.spacing.tooltip_width = 284.0;
+        s.interaction.tooltip_delay = 0.3;
+        s.interaction.show_tooltips_only_when_still = false;
+        s.text_styles.insert(egui::TextStyle::Body, font(13.0));
+        s.text_styles.insert(egui::TextStyle::Button, font(13.0));
+        s.text_styles.insert(egui::TextStyle::Heading, FontId::new(22.0, bold()));
+    });
+    ctx.add_plugin(Decor);
+}
+
+/// Gives tooltips and dialogs what a plain egui frame cannot have. It changes
+/// their frames at the end of the pass, once they are painted.
+///
+/// shortcut: it knows them by their layer and fill, because egui paints a
+/// tooltip with the frame of a menu and has no setting for it. When egui gets
+/// one, use that and keep the dialogs only.
+struct Decor;
+
+impl egui::Plugin for Decor {
+    fn debug_name(&self) -> &'static str {
+        "steam-decor"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx();
+        if !crate::steam_in(ctx) {
+            return;
+        }
+        let layers: Vec<_> = ctx.memory(|m| m.layer_ids().filter(|l| matches!(l.order, Order::Tooltip | Order::Foreground)).collect());
+        for layer in layers {
+            let danger = ctx.data(|d| d.get_temp::<bool>(danger_id(layer.id))).unwrap_or(false);
+            ctx.graphics_mut(|g| {
+                let Some(list) = g.get_mut(layer) else { return };
+                if layer.order == Order::Tooltip {
+                    tooltip(list);
+                } else {
+                    // The veil comes first, then the frame of the dialog.
+                    for i in 0..list.next_idx().0.min(3) {
+                        list.mutate_shape(egui::layers::ShapeIdx(i), |s| dialog_frame(&mut s.shape, danger));
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// The rectangle of a frame that egui painted with `fill` and a shadow.
+fn frame_of(shape: &mut Shape, fill: Color32) -> Option<(&mut Vec<Shape>, Rect)> {
+    let Shape::Vec(parts) = shape else { return None };
+    let rect = match parts.get(1)? {
+        Shape::Rect(r) if r.fill == fill && parts.len() == 2 => r.rect,
+        _ => return None,
+    };
+    Some((parts, rect))
+}
+
+fn dialog_frame(shape: &mut Shape, danger: bool) {
+    let Some((parts, rect)) = frame_of(shape, DIALOG) else { return };
+    let reach = 0.6 * rect.size().length();
+    let light = |p: Pos2| Color32::from_rgba_unmultiplied(0x4a, 0x51, 0x5c, (102.0 * (1.0 - p.distance(rect.min) / reach).max(0.0)) as u8);
+    parts.push(Shape::mesh(shaded(rect, 16, 12, 0.0, light)));
+    let (a, b) = if danger { (0xc44848, 0xc44848) } else { (0x00ccff, 0x3366ff) };
+    let top = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
+    parts.push(Shape::mesh(shaded(top, 1, 1, 0.0, |p| mix(hex(a), hex(b), (p.x - rect.left()) / rect.width()))));
+}
+
+/// One text alone is a line of help, on a light ground. Anything else keeps
+/// its own colors on a grey one.
+fn tooltip(list: &mut egui::layers::PaintList) {
+    use egui::layers::ShapeIdx;
+    let texts = list.all_entries().filter(|s| matches!(s.shape, Shape::Text(_))).count();
+    let others = list.all_entries().skip(1).filter(|s| !matches!(s.shape, Shape::Text(_) | Shape::Noop)).count();
+    let plain = texts == 1 && others == 0;
+    let mut framed = false;
+    list.mutate_shape(ShapeIdx(0), |s| {
+        let Some((parts, rect)) = frame_of(&mut s.shape, MENU) else { return };
+        framed = true;
+        // Menus have 4 points around their content, tooltips 5 and 8.
+        let rect = rect.expand2(vec2(4.0, 1.0));
+        let shadow = Shadow { offset: [1, 1], blur: 10, spread: 0, color: Color32::from_black_alpha(0x80) };
+        *parts = vec![shadow.as_shape(rect, RADIUS).into(), Shape::rect_filled(rect, RADIUS, if plain { hex(0xb3b8bc) } else { RICH_TIP })];
+        if plain {
+            // Light from the middle of the bottom edge.
+            let glow = |p: Pos2| {
+                let d = vec2((p.x - rect.center().x) / (rect.width() / 2.0), (rect.bottom() - p.y) / (rect.height() * 0.6)).length();
+                mix(hex(0xcfd1d3), hex(0xb3b8bc), d)
+            };
+            parts.push(Shape::mesh(shaded(rect, 24, 6, 2.0, glow)));
+        }
+    });
+    if framed && plain {
+        for i in 1..list.next_idx().0 {
+            list.mutate_shape(ShapeIdx(i), |s| {
+                if let Shape::Text(text) = &mut s.shape {
+                    text.override_text_color = Some(hex(0x17181c));
+                }
+            });
+        }
+    }
+}
+
+/// Remember the style of the theme for code that has only the context.
+pub(crate) fn remember(ctx: &Context, style: WidgetStyle) {
+    ctx.data_mut(|d| d.insert_temp(Id::NULL, style));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Theme, widgets as w};
+    use egui::{Event, FullOutput, PointerButton, RawInput};
+
+    fn steam() -> (Context, Theme) {
+        let theme = Theme { widget_style: WidgetStyle::Steam, ..Theme::nevko() };
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        theme.apply(&ctx);
+        (ctx, theme)
+    }
+
+    fn frame(ctx: &Context, time: f64, events: Vec<Event>, mut add: impl FnMut(&mut Ui)) -> FullOutput {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut out = ctx.run_ui(RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
+            egui::CentralPanel::default().frame(Frame::NONE).show(ui, &mut add);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    /// The rectangles of a picture, those inside groups included.
+    fn rects(out: &FullOutput) -> Vec<(Rect, Color32)> {
+        fn walk(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
+            match shape {
+                Shape::Rect(r) => found.push((r.rect, r.fill)),
+                Shape::Vec(parts) => parts.iter().for_each(|s| walk(s, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut found));
+        found
+    }
+
+    #[test]
+    fn controls_have_the_sizes_of_the_steam_client() {
+        let (ctx, _) = steam();
+        frame(&ctx, 0.0, vec![], |ui| {
+            let (mut on, mut text) = (true, String::new());
+            assert_eq!(menu_item(ui, "Settings").rect.height(), 33.0);
+            assert_eq!(submenu_item(ui, "Manage").rect.height(), 34.0);
+            assert_eq!(menu_action(ui, "Play", Action::Play).rect.height(), 33.0);
+            assert_eq!(button(ui, "Cancel", Look::Grey).rect.height(), 32.0);
+            assert_eq!(card_button(ui, "Manage").rect.height(), 34.0);
+            assert_eq!(switch(ui, &mut on).rect.size(), vec2(38.0, 22.0));
+            assert_eq!(drop_field(ui, "English").rect.height(), 34.0);
+            let taken = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
+                add(ui);
+                ui.cursor().top() - top
+            };
+            assert_eq!(taken(ui, &mut |ui| menu_line(ui)), 1.0);
+            assert_eq!(taken(ui, &mut |ui| _ = input(ui, &mut text, "", 200.0, false)), 42.0);
+            // Cards: 46, 64 with a line of help, 62 with a button, and the 6 points after them.
+            assert_eq!(taken(ui, &mut |ui| _ = setting_switch(ui, "One line", "", &mut on)), 52.0);
+            assert_eq!(taken(ui, &mut |ui| _ = setting_switch(ui, "Label", "Help", &mut on)), 70.0);
+            assert_eq!(taken(ui, &mut |ui| _ = setting(ui, "Label", "", |ui| card_button(ui, "Manage"))), 68.0);
+        });
+    }
+
+    #[test]
+    fn shared_widgets_hand_over_and_other_themes_keep_theirs() {
+        let (ctx, theme) = steam();
+        frame(&ctx, 0.0, vec![], |ui| {
+            assert_eq!(w::button(ui, &theme, None, "Save", w::Kind::Primary, w::Size::Md).rect.height(), 32.0);
+            assert_eq!(w::menu_item(ui, &theme, crate::icons::GEAR, "Manage").rect.height(), 33.0);
+            assert_eq!(w::card(&theme).fill, CARD);
+        });
+        let (ctx, theme) = (Context::default(), Theme::nevko());
+        crate::install_fonts(&ctx);
+        theme.apply(&ctx);
+        frame(&ctx, 0.0, vec![], |ui| {
+            assert_eq!(w::button(ui, &theme, None, "Save", w::Kind::Primary, w::Size::Md).rect.height(), 34.0);
+            assert_eq!(w::menu_item(ui, &theme, crate::icons::GEAR, "Manage").rect.height(), 30.0);
+            assert_eq!(w::card(&theme).fill, theme.surface);
+        });
+    }
+
+    #[test]
+    fn dialogs_and_tooltips_are_decorated_at_the_end_of_the_pass() {
+        let (ctx, _) = steam();
+        let count = |out: &FullOutput| {
+            let mut meshes = 0;
+            for s in &out.shapes {
+                if let Shape::Vec(parts) = &s.shape {
+                    meshes += parts.iter().filter(|p| matches!(p, Shape::Mesh(_))).count();
+                }
+            }
+            meshes
+        };
+        let dialog = |ui: &mut Ui| {
+            w::modal(ui.ctx(), Id::unique("dialog")).show(ui.ctx(), |ui| dialog_text(ui, "Text"));
+        };
+        let tip = |ui: &mut Ui| {
+            let r = ui.allocate_response(vec2(20.0, 20.0), Sense::hover());
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), r.id, &r).show(|ui| ui.label("One line"));
+        };
+        // egui measures a new area on its first pass and shows it on the next.
+        frame(&ctx, 0.0, vec![], dialog);
+        let out = frame(&ctx, 1.0, vec![], dialog);
+        assert_eq!(count(&out), 2, "the light and the line at the top");
+        assert!(rects(&out).iter().any(|r| r.1 == DIALOG));
+
+        frame(&ctx, 2.0, vec![], tip);
+        let out = frame(&ctx, 3.0, vec![], tip);
+        assert!(rects(&out).iter().any(|r| r.1 == hex(0xb3b8bc)) && !rects(&out).iter().any(|r| r.1 == MENU));
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.override_text_color == Some(hex(0x17181c)))));
+    }
+
+    #[test]
+    fn the_pointer_opens_the_next_menu_of_the_title_row() {
+        let (ctx, _) = steam();
+        let mut at = [Pos2::ZERO; 2];
+        let mut time = 0.0;
+        let mut step = |events: Vec<Event>, at: &mut [Pos2; 2]| {
+            time += 0.1;
+            let mut open = [false; 2];
+            frame(&ctx, time, events, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, title) in ["View", "Friends"].into_iter().enumerate() {
+                        at[i] = ui.next_widget_position() + vec2(10.0, 0.0);
+                        open[i] = title_menu(ui, title, 26.0, |ui| menu_item(ui, "Entry")).is_some();
+                    }
+                });
+            });
+            open
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        step(vec![], &mut at);
+        // Without an open menu the pointer alone does nothing.
+        assert_eq!(step(vec![Event::PointerMoved(at[0])], &mut at), [false, false]);
+        assert_eq!(step(vec![], &mut at), [false, false]);
+        step(vec![press(at[0], true)], &mut at);
+        step(vec![press(at[0], false)], &mut at);
+        assert_eq!(step(vec![], &mut at), [true, false]);
+        step(vec![Event::PointerMoved(at[1])], &mut at);
+        assert_eq!(step(vec![], &mut at), [false, true]);
+    }
+
+    #[test]
+    fn a_choice_of_a_drop_list_changes_the_value_and_closes_it() {
+        let (ctx, _) = steam();
+        let mut value = 0;
+        let mut step = |time: f64, events: Vec<Event>| {
+            let mut changed = false;
+            let out = frame(&ctx, time, events, |ui| changed |= choose(ui, &mut value, &[(0, "First"), (1, "Second")]));
+            let list = rects(&out).into_iter().find(|r| r.1 == List::SETTINGS.fill).map(|r| r.0);
+            (changed, value, list)
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        let field = pos2(20.0, 17.0);
+        step(0.0, vec![]);
+        step(0.1, vec![Event::PointerMoved(field)]);
+        step(0.2, vec![press(field, true)]);
+        step(0.3, vec![press(field, false)]);
+        step(0.4, vec![]);
+        // The list has faded in by now.
+        let list = step(2.0, vec![]).2.expect("the list is open");
+        assert_eq!((list.top(), list.height()), (34.0 + 2.0, 2.0 * 12.0 + 2.0 * 40.0));
+        let second = list.min + vec2(40.0, 12.0 + 40.0 + 20.0);
+        step(2.1, vec![Event::PointerMoved(second)]);
+        step(2.2, vec![press(second, true)]);
+        assert!(step(2.3, vec![press(second, false)]).0);
+        step(2.4, vec![]);
+        assert_eq!(step(4.0, vec![]), (false, 1, None));
+    }
+}

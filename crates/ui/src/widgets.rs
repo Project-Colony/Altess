@@ -1,7 +1,7 @@
 //! Reusable widgets. Everything takes the [`Theme`] explicitly so plugins,
 //! extensions and built-in pages all look the same.
 
-use crate::{Theme, WidgetStyle};
+use crate::{Theme, WidgetStyle, steam, steam_in, steam_style};
 use crate::theme::{bold, medium, semibold};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use egui::{
@@ -871,6 +871,9 @@ pub fn image_or_title(ui: &Ui, t: &Theme, rect: Rect, url: &str, title: &str, ra
 /// the large corner radius, instead of the tight popup-menu frame.
 pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     let style = ctx.global_style();
+    if steam_in(ctx) {
+        return steam_style::dialog(id);
+    }
     let r = style.visuals.window_corner_radius.nw;
     // The page color, not the control color, so buttons inside stand out.
     let frame = Frame::popup(&style)
@@ -882,6 +885,9 @@ pub fn modal(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
 
 
 pub fn card(t: &Theme) -> Frame {
+    if steam(t) {
+        return panel(t);
+    }
     Frame::new()
         .fill(t.surface)
         .corner_radius(t.corner())
@@ -889,6 +895,9 @@ pub fn card(t: &Theme) -> Frame {
 }
 
 pub fn panel(t: &Theme) -> Frame {
+    if steam(t) {
+        return Frame::new().fill(steam_style::CARD).corner_radius(CornerRadius::same(2)).inner_margin(12);
+    }
     Frame::new().fill(t.raised).corner_radius(t.corner_small()).inner_margin(Margin::same(12))
 }
 
@@ -928,6 +937,26 @@ pub fn button(ui: &mut Ui, t: &Theme, icon: Option<&str>, label: &str, kind: Kin
         Size::Md => (34.0, 13.5, 16.0),
         Size::Lg => (44.0, 15.0, 22.0),
     };
+    if steam(t) {
+        let label = match icon {
+            Some(i) if label.is_empty() => i.to_string(),
+            // The words alone: Steam has no glyphs on its buttons.
+            _ => label.to_string(),
+        };
+        let look = match kind {
+            Kind::Primary => steam_style::Look::Blue,
+            Kind::Secondary => steam_style::Look::Grey,
+            Kind::Ghost => steam_style::Look::Bare,
+            Kind::Play => steam_style::Look::Green,
+            Kind::Danger => steam_style::Look::Red,
+        };
+        let (h, fs) = match size {
+            Size::Sm => (28.0, 13.0),
+            Size::Md => (32.0, 14.0),
+            Size::Lg => (44.0, 16.0),
+        };
+        return steam_style::button_sized(ui, &label, look, h, fs, h);
+    }
     let h = control_height(t, h);
     let pad = t.native_metrics.map(|m| m.padding[1].max(m.padding[3])).unwrap_or(pad);
     let text = match icon {
@@ -985,6 +1014,9 @@ pub fn heart_button(ui: &mut Ui, t: &Theme, on: bool, tooltip: &str) -> Response
 
 /// [`icon_button`] at another size (the header uses larger controls).
 pub fn icon_button_sized(ui: &mut Ui, t: &Theme, icon: &str, tooltip: &str, active: bool, badge: usize, size: f32) -> Response {
+    if steam(t) {
+        return steam_style::icon_button(ui, icon, tooltip, active, badge, size);
+    }
     let size = control_height(t, size);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let enabled = ui.is_enabled();
@@ -1036,6 +1068,9 @@ pub fn submenu_item(ui: &mut Ui, t: &Theme, icon: &str, label: &str) -> Response
 
 /// A thin line between groups of menu rows.
 pub fn menu_separator(ui: &mut Ui, t: &Theme) {
+    if steam(t) {
+        return steam_style::menu_line(ui);
+    }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.min_rect().width().max(1.0), 9.0), Sense::hover());
     let x = ui.max_rect().x_range();
     ui.painter().hline(x, rect.center().y, Stroke::new(1.0, t.border));
@@ -1043,10 +1078,18 @@ pub fn menu_separator(ui: &mut Ui, t: &Theme) {
 
 /// The tight row spacing of a popup menu (call at the top of its contents).
 pub fn menu_spacing(ui: &mut Ui) {
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().item_spacing.y = if steam_in(ui.ctx()) { 0.0 } else { 2.0 };
 }
 
 fn menu_row_impl(ui: &mut Ui, t: &Theme, icon: &str, label: &str, tint: Option<Color32>, sub: bool, selected: bool) -> Response {
+    if steam(t) {
+        // No glyphs and no colors, but the tick of a chosen entry stays.
+        return match icon {
+            _ if sub => steam_style::submenu_item(ui, label),
+            crate::icons::CHECK => steam_style::menu_check(ui, label, true),
+            _ => steam_style::menu_choice(ui, label, selected),
+        };
+    }
     // As wide as the label needs during egui's sizing pass so popup menus do
     // not stretch to the whole screen; outside sizing passes, clamp to
     // available width so bounded dropdowns truncate long labels instead of overflowing.
@@ -1150,6 +1193,9 @@ pub fn chip_width(ui: &Ui, label: &str) -> f32 {
 }
 
 fn chip_impl(ui: &mut Ui, t: &Theme, label: &str, tint: Option<Color32>, selected: bool, width: Option<f32>) -> Response {
+    if steam(t) {
+        return steam_style::chip(ui, label, tint, selected, width);
+    }
     let galley = ui.painter().layout_no_wrap(label.to_string(), font_medium(13.0), Color32::PLACEHOLDER);
     let dot = if tint.is_some() { 14.0 } else { 0.0 };
     let natural = galley.size().x + 24.0 + dot;
@@ -1200,6 +1246,9 @@ pub fn pill(ui: &mut Ui, text_: &str, fg: Color32, bg: Color32) {
 /// Segmented control: side-by-side buttons, the chosen one accent-tinted
 /// (like NEVKO's Friends / Chats switch). Returns true if the selection changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, t: &Theme, value: &mut T, options: &[(T, &str)]) -> bool {
+    if steam(t) {
+        return steam_style::segments(ui, value, options);
+    }
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1232,6 +1281,9 @@ pub fn search(ui: &mut Ui, t: &Theme, value: &mut String, hint: &str, width: f32
 
 /// [`search`] at another height.
 pub fn search_sized(ui: &mut Ui, t: &Theme, value: &mut String, hint: &str, width: f32, height: f32) -> Response {
+    if steam(t) {
+        return steam_style::search(ui, value, hint, width, height);
+    }
     let height = control_height(t, height);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let r = t.corner_small();
@@ -1272,6 +1324,9 @@ pub fn search_sized(ui: &mut Ui, t: &Theme, value: &mut String, hint: &str, widt
 
 /// Labeled text input used on forms.
 pub fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, password: bool) -> Response {
+    if steam(t) {
+        return steam_style::field(ui, label, value, password);
+    }
     ui.label(text_medium(label, 12.5, t.text_dim));
     ui.add_space(-2.0);
     let resp = ui.add(
@@ -1289,6 +1344,9 @@ pub fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, password: 
 
 /// Round avatar with an optional presence dot.
 pub fn avatar(ui: &mut Ui, t: &Theme, url: &str, size: f32, status: Option<Color32>) -> Response {
+    if steam(t) {
+        return steam_style::avatar(ui, url, size, status);
+    }
     avatar_rounded(ui, t, url, size, status, CornerRadius::same((size / 2.0) as u8))
 }
 
@@ -1411,7 +1469,11 @@ pub fn centered<R>(ui: &mut Ui, max: f32, pad: f32, add: impl FnOnce(&mut Ui) ->
 }
 
 pub fn page_title(ui: &mut Ui, t: &Theme, title: &str, subtitle: Option<&str>) {
-    ui.label(text_bold(title, 28.0, t.text));
+    if steam(t) {
+        steam_style::page_title(ui, title);
+    } else {
+        ui.label(text_bold(title, 28.0, t.text));
+    }
     if let Some(s) = subtitle {
         ui.label(text(s, 14.0, t.text_dim));
     }
@@ -1527,6 +1589,9 @@ fn choice_row(ui: &mut Ui, label: impl Into<egui::WidgetText>, paint: impl FnOnc
 
 /// A clearly visible radio button.
 pub fn radio(ui: &mut Ui, t: &Theme, selected: bool, label: impl Into<egui::WidgetText>) -> Response {
+    if steam(t) {
+        return steam_style::radio(ui, selected, label);
+    }
     choice_row(ui, label, |p, r, hover| {
         let ring = if selected { t.accent } else { mix(t.text_faint, t.text_dim, hover) };
         p.circle_filled(r.center(), 9.0, t.raised);
@@ -1549,6 +1614,9 @@ pub fn radio_value<V: PartialEq>(ui: &mut Ui, t: &Theme, current: &mut V, value:
 
 /// A clearly visible checkbox.
 pub fn check(ui: &mut Ui, t: &Theme, on: &mut bool, label: impl Into<egui::WidgetText>) -> Response {
+    if steam(t) {
+        return steam_style::check(ui, on, label);
+    }
     let state = *on;
     let mut r = choice_row(ui, label, |p, r, hover| {
         let rr = CornerRadius::same(4);
@@ -1967,13 +2035,14 @@ impl EditMenu for Response {
         self.context_menu(|ui| {
             ui.set_min_width(160.0);
             let mut cmd = None;
-            if ui.button(i18n::tr("Cut")).clicked() {
+            let item = |ui: &mut Ui, label| if steam_in(ui.ctx()) { steam_style::menu_item(ui, label) } else { ui.button(label) };
+            if item(ui, i18n::tr("Cut")).clicked() {
                 cmd = Some(egui::ViewportCommand::RequestCut);
             }
-            if ui.button(i18n::tr("Copy")).clicked() {
+            if item(ui, i18n::tr("Copy")).clicked() {
                 cmd = Some(egui::ViewportCommand::RequestCopy);
             }
-            if ui.button(i18n::tr("Paste")).clicked() {
+            if item(ui, i18n::tr("Paste")).clicked() {
                 cmd = Some(egui::ViewportCommand::RequestPaste);
             }
             if let Some(c) = cmd {

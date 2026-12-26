@@ -86,7 +86,7 @@ impl Default for Theme {
     }
 }
 
-const fn hex(rgb: u32) -> Color32 {
+pub const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
@@ -434,6 +434,10 @@ impl Theme {
             s.spacing.button_padding = egui::vec2(14.0, 7.0);
             s.spacing.interact_size.y = if self.widget_style == WidgetStyle::Adwaita { self.native_metrics.map(|m| m.min_height).unwrap_or(34.0) } else { 32.0 };
             s.spacing.menu_margin = egui::Margin::same(10);
+            // Another theme may have changed what the lines below do not set.
+            s.spacing.scroll = Default::default();
+            s.spacing.tooltip_width = egui::Spacing::default().tooltip_width;
+            s.interaction = Default::default();
             s.spacing.scroll.bar_width = 6.0;
             s.spacing.scroll.floating = true;
             s.spacing.scroll.bar_inner_margin = 2.0;
@@ -448,6 +452,10 @@ impl Theme {
             ]
             .into();
         });
+        crate::steam_style::remember(ctx, self.widget_style);
+        if self.widget_style == WidgetStyle::Steam {
+            crate::steam_style::apply(ctx);
+        }
     }
 }
 
@@ -1276,6 +1284,23 @@ mod tests {
         assert_eq!(style.spacing.interact_size.y, 32.0);
         assert_eq!(style.visuals.panel_fill, hex(0x0a0d12));
         assert_eq!(style.visuals.widgets.inactive.corner_radius, CornerRadius::same(8));
+    }
+
+    #[test]
+    fn switching_from_steam_restores_aurora_style() {
+        let (fresh, ctx) = (egui::Context::default(), egui::Context::default());
+        Theme::nevko().apply(&fresh);
+        Theme { widget_style: WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);
+        assert!(crate::steam_in(&ctx));
+        assert_eq!(ctx.global_style().spacing.scroll.allocated_width(), 14.0);
+        Theme::nevko().apply(&ctx);
+        assert!(!crate::steam_in(&ctx));
+        // One by one: two styles are never equal, their number formatters differ.
+        let (now, before) = (ctx.global_style(), fresh.global_style());
+        assert_eq!(now.spacing, before.spacing);
+        assert_eq!(now.interaction, before.interaction);
+        assert_eq!(now.visuals, before.visuals);
+        assert_eq!(now.text_styles, before.text_styles);
     }
 
     #[test]

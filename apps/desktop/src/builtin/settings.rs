@@ -263,6 +263,9 @@ impl Extension for Settings {
 
 /// A row like Steam's settings: label, value, and a button on the right.
 pub(super) fn info_row(ui: &mut Ui, t: &Theme, label: &str, value: &str, button: Option<&str>) -> bool {
+    if ui::steam(t) {
+        return ui::steam_style::setting(ui, label, value, |ui| button.is_some_and(|b| ui::steam_style::card_button(ui, b).clicked()));
+    }
     let mut clicked = false;
     egui::Frame::new().fill(t.surface).corner_radius(t.corner_small()).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -439,6 +442,10 @@ fn security(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut super::settings_a
 }
 
 pub(crate) fn switch(ui: &mut Ui, t: &Theme, title: &str, body: &str, value: &mut bool) {
+    if ui::steam(t) {
+        ui::steam_style::setting_switch(ui, title, body, value);
+        return;
+    }
     egui::Frame::new().fill(t.surface).corner_radius(t.corner_small()).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -1279,6 +1286,9 @@ fn about(ui: &mut Ui, t: &Theme) {
 /// iOS-style switch.
 pub fn toggle(on: &mut bool) -> impl egui::Widget + '_ {
     move |ui: &mut Ui| {
+        if ui::steam_in(ui.ctx()) {
+            return ui::steam_style::switch(ui, on);
+        }
         let size = vec2(40.0, 22.0);
         let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
         if resp.clicked() {
