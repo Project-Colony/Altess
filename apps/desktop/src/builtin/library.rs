@@ -3440,7 +3440,7 @@ impl Library {
     /// the installed one, else Windows).
     fn queue_install_as(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String) {
         let s = self.games.get(&id).cloned().unwrap_or_default();
-        let library = library.or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
+        let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
         let language = if s.language.is_empty() { i18n::language().steam_name().to_string() } else { s.language.clone() };
         ctx.send(Command::Install(client::download::InstallRequest {
@@ -4403,8 +4403,7 @@ impl InstallDialog {
         }
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
-        // Pick the library with the most free space.
-        let library = libraries.iter().max_by_key(|l| fs4_free(l).unwrap_or(0)).cloned().unwrap_or_default();
+        let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
         Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform }
     }
 
