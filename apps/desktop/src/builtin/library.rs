@@ -538,6 +538,7 @@ impl Extension for Library {
                 self.pending_preferred_copy = None;
                 self.account = Some(*steam_id);
                 self.page_asked = None;
+                self.steam_signed_in();
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);

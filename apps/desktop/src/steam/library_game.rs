@@ -379,6 +379,13 @@ impl Library {
         false // no picture of Steam's to follow: the reader of the old page, with Steam's controls
     }
 
+    /// An account signed in: what the session knew is gone, so the pages ask for it again.
+    pub(crate) fn steam_signed_in(&mut self) {
+        self.cloud_checked.clear();
+        self.steam.game.feed.asked.clear();
+        self.steam.game.side.asked.clear();
+    }
+
     fn steam_page_of(&mut self, game: &Shown, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let area = ui.available_rect_before_wrap();
         ground(ui.painter(), area);
@@ -1560,6 +1567,19 @@ pub(super) mod tests {
             }
             assert!(reached.iter().any(|at| (at.y - 411.0).abs() < 3.0), "the links: {reached:?}");
         });
+    }
+
+    #[test]
+    fn another_sign_in_asks_for_everything_again() {
+        let mut bench = Bench::new(true);
+        let first = bench.frame(vec![]).0;
+        for command in ["LoadGamePage", "LoadMyReview", "CloudSync", "Hub"] {
+            assert!(first.iter().any(|c| c.starts_with(command)), "{command}: {first:?}");
+        }
+        assert!(bench.frame(vec![]).0.is_empty(), "once");
+        bench.apply(client::Event::LoggedOut { reason: String::new() });
+        bench.sign_in(30);
+        assert_eq!(bench.frame(vec![]).0, first);
     }
 
     #[test]

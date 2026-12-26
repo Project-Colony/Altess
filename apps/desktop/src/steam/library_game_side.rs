@@ -6,8 +6,8 @@ use super::*;
 /// What these views remember between frames.
 #[derive(Default)]
 pub(super) struct State {
-    /// Games whose achievements and review were asked for.
-    asked: BTreeSet<AppId>,
+    /// Games whose review was asked for.
+    pub(super) asked: BTreeSet<AppId>,
     /// The game whose note is being written.
     writing: Option<AppId>,
 }
@@ -86,13 +86,8 @@ impl Library {
     pub(super) fn steam_side(&mut self, ui: &mut Ui, game: &Shown, t: &Theme, ctx: &mut Ctx) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         if game.custom.is_none() {
-            if ctx.state.online() && self.steam.game.side.asked.insert(game.id) {
-                if game.category(&[22]) && !ctx.state.achievement_list.contains_key(&game.id) {
-                    ctx.send(Command::LoadAchievements { app_id: game.id, language: i18n::language().steam_name().into() });
-                }
-                if !ctx.state.my_reviews.contains_key(&game.id) {
-                    ctx.send(Command::LoadMyReview { app_id: game.id });
-                }
+            if ctx.state.online() && self.steam.game.side.asked.insert(game.id) && !ctx.state.my_reviews.contains_key(&game.id) {
+                ctx.send(Command::LoadMyReview { app_id: game.id });
             }
             // Steam lists the friends who played before and those who want the
             // game under the ones who play now.

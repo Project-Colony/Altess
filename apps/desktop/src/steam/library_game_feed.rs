@@ -13,7 +13,7 @@ pub(super) struct State {
     /// Since when a status is on its way.
     sending: Option<std::time::Instant>,
     /// Games whose community content was asked for.
-    asked: BTreeSet<AppId>,
+    pub(super) asked: BTreeSet<AppId>,
 }
 
 /// News this young stand over the activity as "Featured".
