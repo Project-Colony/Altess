@@ -64,6 +64,17 @@ glyph!(RETRY, r##"<path d="M12.9 5.2A5.9 5.9 0 1 0 13.9 9" fill="none" stroke="#
 glyph!(PAPER, r##"<path d="M2.6 1h7.6l3.2 3.2V15H2.6zM4.6 5v1.4h6.8V5zM4.6 7.8v1.4h6.8V7.8zM4.6 10.6V12h4.6v-1.4z"/>"##);
 glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
 
+// On the pages of the web.
+glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
+glyph!(THUMB, r##"<path d="M.8 6.8h3v7.6h-3zM4.9 7l2.9-3.6L8.3.8c1.6-.4 2.6.7 2.4 2.4L10.2 6h3.6c1.1 0 1.6.9 1.3 1.8l-1.8 5.3c-.3.9-.9 1.3-1.8 1.3H7.1l-2.2-1z"/>"##);
+glyph!(THUMB_DOWN, r##"<path d="M15.2 9.2h-3V1.6h3zM11.1 9l-2.9 3.6-.5 2.6c-1.6.4-2.6-.7-2.4-2.4L5.8 10H2.2C1.1 10 .6 9.1.9 8.2l1.8-5.3c.3-.9.9-1.3 1.8-1.3h4.4l2.2 1z"/>"##);
+glyph!(BUBBLE, r##"<path d="M2.4 1.6h11.2c1 0 1.6.6 1.6 1.6v6.2c0 1-.6 1.6-1.6 1.6H8.6L4.4 14.8V11h-2C1.4 11 .8 10.4.8 9.4V3.2c0-1 .6-1.6 1.6-1.6z"/>"##);
+glyph!(SEARCH, r##"<path d="M6.6 1.4a5.2 5.2 0 1 1 0 10.4 5.2 5.2 0 0 1 0-10.4z" fill="none" stroke="#fff" stroke-width="2.4"/><path d="m10.4 10.4 4.4 4.4" fill="none" stroke="#fff" stroke-width="2.8"/>"##);
+glyph!(CALENDAR, r##"<path d="M3.4.8h1.8v1.6h5.6V.8h1.8v1.6h2.2v12.8H1.2V2.4h2.2zM2.7 6v7.7h10.6V6z"/><path d="M4 7.2h1.8v1.6H4zM7.1 7.2h1.8v1.6H7.1zM10.2 7.2H12v1.6h-1.8zM4 10.6h1.8v1.6H4zM7.1 10.6h1.8v1.6H7.1z"/>"##);
+glyph!(HANDHELD, r##"<path d="M1.6 4h12.8c.9 0 1.4.5 1.4 1.4v5.2c0 .9-.5 1.4-1.4 1.4H1.6C.7 12 .2 11.5.2 10.6V5.4C.2 4.5.7 4 1.6 4zM3.9 5.2v5.6h8.2V5.2zM1.4 6.2v1.4h1.4V6.2zM13.2 6.2v1.4h1.4V6.2z"/>"##);
+glyph!(CARDS, r##"<path d="M1.4 2.6h8.4v10.8H1.4zM3 4.2v7.6h5.2V4.2z"/><path d="M10.8 3.4l3.8 1-2.5 9.4-1.3-.3z"/>"##);
+glyph!(CAST, r##"<path d="M1 2.4h14v11.2H9.4v-2h3.6V4.4H3v2.2H1z"/><path d="M1 11.6a2 2 0 0 1 2 2H1zM1 8.2a5.4 5.4 0 0 1 5.4 5.4H5A4 4 0 0 0 1 9.6z"/>"##);
+glyph!(HEADSET, r##"<path d="M3.2 3.8h9.6c1 0 1.6.5 1.7 1.4h.7c.4 0 .6.3.6.6v2.6c0 .4-.2.6-.6.6h-.7c-.3 2-1.3 3.2-3 3.2-1.4 0-2-1.6-3.5-1.6s-2.1 1.6-3.5 1.6c-1.7 0-2.7-1.2-3-3.2H.8c-.4 0-.6-.2-.6-.6V5.8c0-.3.2-.6.6-.6h.7c.1-.9.7-1.4 1.7-1.4z"/>"##);
 // The list of the settings window.
 glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
 glyph!(CONTACTS, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
@@ -107,7 +118,7 @@ mod tests {
             DYNAMIC, BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
-            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS,
+            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

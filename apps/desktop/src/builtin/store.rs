@@ -26,6 +26,8 @@ mod suggest;
 mod micro;
 #[path = "store_points.rs"]
 mod points;
+#[path = "../steam/store.rs"]
+mod steam;
 #[path = "../steam/settings_store.rs"]
 mod steam_settings;
 
@@ -118,7 +120,8 @@ pub struct Store {
     demo_ignored: HashMap<AppId, bool>,
     demo_wish_removed: HashSet<AppId>,
     demo_wish_added: Vec<(AppId, u64)>,
-    search: Option<(String, Shared<Arc<[Item]>>)>,
+    /// What was searched for, and the answer once `search_results` has asked for it.
+    search: Option<(String, Option<Shared<Arc<[Item]>>>)>,
     view: View,
     hero: usize,
     hero_changed: f64,
@@ -154,6 +157,8 @@ pub struct Store {
     lists_requested: bool,
     /// Big Picture's search, kept apart from the store page's own.
     tv_search: Option<(String, Shared<Vec<Item>>)>,
+    /// What the pages of the Steam interface remember.
+    steam: steam::State,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -240,6 +245,7 @@ impl Store {
             price_log_dirty: false,
             lists_requested: false,
             tv_search: None,
+            steam: Default::default(),
             search: None,
             view: View::Home,
             hero: 0,
@@ -380,8 +386,7 @@ impl Store {
     /// Follow the wallet's country (prices) and the interface language.
     /// `false` while signed in but Steam hasn't said the country yet.
     fn sync_locale(&mut self, ctx: &Ctx) -> bool {
-        let wallet = ctx.state.wallet.map(|w| w.1);
-        let Some(country) = model::store_country(wallet, &ctx.state.country) else {
+        let Some(country) = ctx.state.store_country() else {
             if ctx.state.steam_id != 0 {
                 return false;
             }
@@ -395,6 +400,8 @@ impl Store {
         if (self.locale.0.as_str(), self.locale.1.as_str()) != (country.as_str(), language) {
             self.api = self.api.with_locale(&country, language);
             self.locale = (country, language.to_string());
+            // The cart has prices too.
+            self.lists_requested = false;
             self.front = None;
             self.details.clear();
             self.browse.clear();
@@ -405,6 +412,7 @@ impl Store {
             self.tags = None;
             self.ratings.lock().unwrap().clear();
             self.ai_notes.lock().unwrap().clear();
+            self.steam = Default::default();
         }
         true
     }
@@ -518,6 +526,7 @@ impl Store {
         self.trailer = None;
         self.micro = Default::default();
         self.suggest.open = false;
+        self.steam.close_menu();
         if let View::App(_) | View::Discovery(_) = view {
             self.shot = 0;
             self.shot_centered = None;
@@ -535,10 +544,7 @@ impl Store {
     }
 
     pub(super) fn start_search(&mut self, q: String) {
-        let api = self.api.clone();
-        let qq = q.clone();
-        let slot = self.fetch(async move { api.search(&qq).await.map(Arc::from) });
-        self.search = Some((q.clone(), slot));
+        self.search = Some((q.clone(), None));
         self.open(View::Search(q));
     }
 
@@ -603,9 +609,7 @@ impl Store {
 
     /// A developer's or publisher's games, like their store page.
     fn open_creator(&mut self, kind: &str, name: &str) {
-        let (api, k, n) = (self.api.clone(), kind.to_string(), name.to_string());
-        let slot = self.fetch(async move { api.creator(&k, &n).await.map(Arc::from) });
-        self.search = Some((format!("{kind}:{name}"), slot));
+        self.search = Some((format!("{kind}:{name}"), None));
         self.open(View::Creator(kind.to_string(), name.to_string()));
     }
 
@@ -842,10 +846,14 @@ impl Extension for Store {
                     let full = ui.max_rect();
                     let bg = Rect::from_min_size(full.min, vec2(full.width(), 580.0));
                     if w::paint_cover(ui, bg, &url, CornerRadius::ZERO) {
-                        ui.painter().rect_filled(bg, CornerRadius::ZERO, t.bg.gamma_multiply(0.55));
+                        // Steam's own picture behind the page is much darker than the raw one.
+                        ui.painter().rect_filled(bg, CornerRadius::ZERO, t.bg.gamma_multiply(if ui::steam(&t) { 0.85 } else { 0.55 }));
                     }
                     w::fade_down(ui, bg, t.bg, 0.0);
                 }
+            }
+            if self.steam_page(ui, &t, ctx) {
+                return;
             }
             ui.add_space(6.0);
             w::centered(ui, 1200.0, 28.0, |ui| {
@@ -1487,7 +1495,18 @@ impl Store {
 
     fn search_results(&mut self, ui: &mut Ui, t: &Theme, title: &str) {
         w::page_title(ui, t, title, None);
-        let Some((_, slot)) = &self.search else { return };
+        let Some((q, slot)) = self.search.clone() else { return };
+        let slot = slot.unwrap_or_else(|| {
+            let (api, view, term) = (self.api.clone(), self.view.clone(), q.clone());
+            let slot = self.fetch(async move {
+                match view {
+                    View::Creator(kind, name) => api.creator(&kind, &name).await.map(Arc::from),
+                    _ => api.search(&term).await.map(Arc::from),
+                }
+            });
+            self.search = Some((q, Some(slot.clone())));
+            slot
+        });
         let items = match &*slot.lock().unwrap() {
             Load::Loading => None,
             Load::Ready(v) => Some(Ok(v.clone())),
@@ -1551,7 +1570,7 @@ impl Store {
                     if w::button(ui, t, Some(icons::ARROW_LEFT), t!("Store"), w::Kind::Ghost, w::Size::Sm).clicked() {
                         self.open(View::Home);
                     }
-                    w::empty(ui, t, icons::WARNING, t!("This game isn't available"), &e);
+                    w::empty(ui, t, icons::WARNING, t!("This game isn't available"), &i18n::tr_dyn(&e));
                 });
                 return;
             }
@@ -1561,6 +1580,9 @@ impl Store {
                 return;
             }
         };
+        if ui::steam(t) {
+            return self.steam_game(ui, t, ctx, id, &d);
+        }
 
         ui.add_space(6.0);
         w::centered(ui, max, pad.min(28.0), |ui| {
@@ -1762,7 +1784,7 @@ impl Store {
                             ui.set_width(ui.available_width());
                             ui.label(w::text_semibold(t!("Features"), 14.0, t.text));
                             ui.add_space(4.0);
-                            for c in &d.categories {
+                            for (_, c) in &d.categories {
                                 ui.horizontal(|ui| {
                                     ui.label(w::text(feature_icon(c), 15.0, t.accent));
                                     ui.label(w::text(c, 13.5, t.text_dim));
@@ -1858,6 +1880,9 @@ impl Store {
     /// The thumbnail strip: arrows at both ends, and the picked thumbnail
     /// scrolls to the middle, like Steam's.
     fn strip(&mut self, ui: &mut Ui, t: &Theme, d: &Details, trailers: &[store::browse::Trailer], width: f32) {
+        if ui::steam(t) {
+            return self.steam_strip(ui, t, d, trailers, width);
+        }
         let n_tr = trailers.len();
         let total = n_tr + d.screenshots.len();
         let arrow_w = 28.0;
@@ -2031,7 +2056,8 @@ pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
         match b {
             Block::Heading(s) => {
                 ui.add_space(12.0);
-                ui.label(w::text_bold(s.to_uppercase(), 13.5, t.text));
+                let title = s.to_uppercase();
+                ui.label(if ui::steam(t) { w::text(title, 14.0, crate::steam::web_style::TITLE) } else { w::text_bold(title, 13.5, t.text) });
                 ui.add_space(2.0);
             }
             Block::Paragraph(runs) => {
@@ -2094,7 +2120,7 @@ impl Store {
                 row(ui, icons::CHECK, t.play, t!("It's already in your library").to_string());
             }
             if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-                let (icon, color) = if r.score >= 7 { (icons::CHECK, t.play) } else if r.score <= 4 { (icons::X, t.danger) } else { (icons::INFO, t.away) };
+                let (icon, color) = if r.score >= 6 { (icons::CHECK, t.play) } else if r.score <= 4 { (icons::X, t.danger) } else { (icons::INFO, t.away) };
                 row(ui, icon, color, t!("User reviews: {label}", label = i18n::tr_dyn(&r.label)));
             }
             if top_seller {
@@ -2304,7 +2330,7 @@ fn view_arg(view: &View) -> Option<String> {
 
 /// A store card from a store query result.
 pub(super) fn query_card(q: store::query::QueryItem) -> Item {
-    Item { app_id: q.app_id, name: q.name, header: q.header, large: q.capsule, price: q.price, windows: q.platforms.0 }
+    Item { app_id: q.app_id, name: q.name, header: q.header, large: q.capsule, small: q.small, tall: q.tall, price: q.price, windows: q.platforms.0 }
 }
 
 #[cfg(test)]
