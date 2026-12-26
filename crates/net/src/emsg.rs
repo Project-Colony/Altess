@@ -28,6 +28,11 @@ pub const CLIENT_REMOVE_FRIEND: u32 = 714;
 /// Your nicknames for friends (sent at sign-in and when they change).
 pub const CLIENT_PLAYER_NICKNAME_LIST: u32 = 5587;
 pub const AM_CLIENT_SET_PLAYER_NICKNAME: u32 = 5588;
+/// Your categories of friends (sent at sign-in and when they change).
+pub const CLIENT_FRIENDS_GROUPS_LIST: u32 = 5553;
+pub const AM_CLIENT_CREATE_FRIENDS_GROUP: u32 = 5560;
+pub const AM_CLIENT_DELETE_FRIENDS_GROUP: u32 = 5562;
+pub const AM_CLIENT_MANAGE_FRIENDS_GROUP: u32 = 5564;
 pub const CLIENT_FRIEND_PROFILE_INFO: u32 = 5535;
 pub const CLIENT_PICS_CHANGES_SINCE_REQUEST: u32 = 8901;
 pub const CLIENT_PICS_CHANGES_SINCE_RESPONSE: u32 = 8902;

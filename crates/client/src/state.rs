@@ -123,6 +123,8 @@ pub struct State {
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
     pub personas: HashMap<SteamId, Persona>,
+    /// Your categories of friends, by name.
+    pub friend_categories: Vec<model::FriendCategory>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -226,6 +228,7 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.friend_categories.clear();
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -478,6 +481,25 @@ impl State {
                 self.apps = Some(apps.iter().map(|a| (a.app_id, a.clone())).collect());
             }
             Event::Friends(list) => self.friends = list.iter().copied().collect(),
+            Event::FriendCategories(list) => {
+                self.friend_categories = list.clone();
+                self.friend_categories.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+            }
+            Event::FriendCategoryChanged { id, name, add, remove } => {
+                let list = &mut self.friend_categories;
+                let at = list.iter().position(|c| c.id == *id).unwrap_or_else(|| {
+                    list.push(model::FriendCategory { id: *id, ..Default::default() });
+                    list.len() - 1
+                });
+                let category = &mut list[at];
+                if let Some(name) = name {
+                    category.name = name.clone();
+                }
+                category.members.retain(|m| !remove.contains(m) && !add.contains(m));
+                category.members.extend(add);
+                list.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+            }
+            Event::FriendCategoryDeleted(id) => self.friend_categories.retain(|c| c.id != *id),
             Event::Personas(list) => {
                 for p in list {
                     let mut p = p.clone();
@@ -1132,6 +1154,24 @@ mod family_tests {
         assert!(state.family.is_none());
         state.apply(&snapshot(30));
         assert!(state.family.is_some());
+    }
+
+    #[test]
+    fn categories_of_friends_follow_steam() {
+        let mut state = State::default();
+        let change = |id, name: Option<&str>, add: &[SteamId], remove: &[SteamId]| Event::FriendCategoryChanged { id, name: name.map(String::from), add: add.into(), remove: remove.into() };
+        let seen = |state: &State| state.friend_categories.iter().map(|c| (c.id, c.name.clone(), c.members.clone())).collect::<Vec<_>>();
+        state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
+        state.apply(&Event::FriendCategories(vec![model::FriendCategory { id: 4, name: "raid".into(), members: vec![1, 2] }]));
+        state.apply(&change(7, Some("Chess"), &[2], &[]));
+        assert_eq!(seen(&state), [(7, "Chess".into(), vec![2]), (4, "raid".into(), vec![1, 2])]);
+        state.apply(&change(4, None, &[2, 3], &[1]));
+        state.apply(&change(7, Some("Zen"), &[], &[]));
+        assert_eq!(seen(&state), [(4, "raid".into(), vec![2, 3]), (7, "Zen".into(), vec![2])]);
+        state.apply(&Event::FriendCategoryDeleted(4));
+        assert_eq!(seen(&state), [(7, "Zen".into(), vec![2])]);
+        state.apply(&Event::LoggedIn { steam_id: 30, account: "other".into() });
+        assert!(state.friend_categories.is_empty());
     }
 
     #[test]

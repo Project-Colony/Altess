@@ -1408,6 +1408,18 @@ async fn online(
                     entry.nickname = st.nicknames.get(&steam_id).cloned();
                     sink(Event::Personas(vec![entry.clone()]));
                 }
+                Some(Command::CreateFriendCategory { name, friends }) => {
+                    let (conn, sink, me) = (st.conn.clone(), sink.clone(), st.me);
+                    tokio::spawn(async move { sink(crate::friend_categories::create(&conn, me, name, friends).await) });
+                }
+                Some(Command::EditFriendCategory { id, name, add, remove }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(crate::friend_categories::edit(&conn, id, name, add, remove).await) });
+                }
+                Some(Command::DeleteFriendCategory { id }) => {
+                    let (conn, sink, me) = (st.conn.clone(), sink.clone(), st.me);
+                    tokio::spawn(async move { sink(crate::friend_categories::delete(&conn, me, id).await) });
+                }
                 Some(Command::BlockFriend { steam_id, block }) => st.with_web(sink, move |web, sink| async move {
                     let result = match web {
                         Ok(w) => crate::social::block_user(&w, steam_id, block).await,
@@ -2304,6 +2316,7 @@ impl Online {
                     )?;
                 }
             }
+            emsg::CLIENT_FRIENDS_GROUPS_LIST => crate::friend_categories::received(p.body()?).into_iter().for_each(|e| sink(e)),
             emsg::CLIENT_PLAYER_NICKNAME_LIST => {
                 let list: CMsgClientPlayerNicknameList = p.body()?;
                 let removal = list.removal();
