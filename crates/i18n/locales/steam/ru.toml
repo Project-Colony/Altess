@@ -112,6 +112,7 @@
 "{name} wasn't uninstalled" = "{name} не удалён"
 "What this game runs with is being downloaded. You can play when that finishes." = "Загружается то, с чем запускается эта игра. Играть можно будет, когда загрузка закончится."
 "This tool is being downloaded." = "Этот инструмент загружается."
+"Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them." = "Не удалось создать некоторые символические ссылки этого инструмента, поэтому он установлен не полностью. Они перечислены в журнале."
 "The official Steam client has started to update this tool. Let it finish there first." = "Официальный клиент Steam начал обновлять этот инструмент. Сначала дайте ему закончить."
 "Close your game first: it may be using this tool." = "Сначала закройте игру: возможно, она использует этот инструмент."
 "Close the official Steam client first. While it is open, it updates this tool by itself." = "Сначала закройте официальный клиент Steam. Пока он открыт, он сам обновляет этот инструмент."

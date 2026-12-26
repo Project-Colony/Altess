@@ -112,6 +112,7 @@
 "{name} wasn't uninstalled" = "{name} 未能卸载"
 "What this game runs with is being downloaded. You can play when that finishes." = "运行此游戏所需的组件正在下载。下载完成后即可开始游戏。"
 "This tool is being downloaded." = "该工具正在下载。"
+"Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them." = "无法创建此工具的部分符号链接，因此安装不完整。日志中列出了这些链接。"
 "The official Steam client has started to update this tool. Let it finish there first." = "官方 Steam 客户端已开始更新此工具。请先让它完成。"
 "Close your game first: it may be using this tool." = "请先关闭游戏：它可能正在使用此工具。"
 "Close the official Steam client first. While it is open, it updates this tool by itself." = "请先关闭官方 Steam 客户端。它打开时会自行更新此工具。"

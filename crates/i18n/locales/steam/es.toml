@@ -112,6 +112,7 @@
 "{name} wasn't uninstalled" = "{name} no se ha desinstalado"
 "What this game runs with is being downloaded. You can play when that finishes." = "Se está descargando lo que este juego necesita para funcionar. Podrás jugar cuando termine."
 "This tool is being downloaded." = "Esta herramienta se está descargando."
+"Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them." = "No se han podido crear algunos enlaces simbólicos de esta herramienta, así que su instalación está incompleta. El registro indica cuáles."
 "The official Steam client has started to update this tool. Let it finish there first." = "El cliente oficial de Steam ha empezado a actualizar esta herramienta. Deja que termine allí primero."
 "Close your game first: it may be using this tool." = "Cierra antes tu juego: puede que esté usando esta herramienta."
 "Close the official Steam client first. While it is open, it updates this tool by itself." = "Cierra antes el cliente oficial de Steam. Mientras está abierto, actualiza esta herramienta por su cuenta."

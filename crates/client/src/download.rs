@@ -347,6 +347,10 @@ pub async fn run(
         }
         Err(e) => return Err(e.to_string()),
     };
+    // Without them a tool doesn't work. A game is installed all the same.
+    if tool && report.unlinked > 0 {
+        return Err("Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them.".into());
+    }
 
     // Leftovers of earlier interrupted attempts are junk once it's complete.
     remove_unfinished(&req, &dir, false);
@@ -380,11 +384,7 @@ fn remove_dropped(req: &InstallRequest, dir: &Path, dropped: &[(u32, u64)], kept
             if keep.contains(&norm(&f.name)) {
                 continue;
             }
-            if let Ok(path) = depot::install::resolve_inside(dir, &f.name)
-                && std::fs::remove_file(&path).is_ok()
-            {
-                removed += 1;
-            }
+            removed += usize::from(depot::install::remove_entry(dir, f));
         }
         tracing::info!("depot {depot} no longer installed: removed {removed} files");
     }
@@ -403,11 +403,7 @@ fn remove_added(req: &InstallRequest, dir: &Path, added: &[&depot::Manifest], be
     let mut removed = 0;
     for m in added {
         for f in m.files.iter().filter(|f| !f.directory && !keep.contains(&norm(&f.name))) {
-            if let Ok(path) = depot::install::resolve_inside(dir, &f.name)
-                && std::fs::remove_file(path).is_ok()
-            {
-                removed += 1;
-            }
+            removed += usize::from(depot::install::remove_entry(dir, f));
         }
     }
     tracing::info!("cancelled: removed {removed} files of depots this update was adding");
@@ -886,6 +882,26 @@ mod cancel_tests {
         remove_added(&req, &game, &[&bad_manifest], &[]);
         assert!(victim.exists(), "remove_added deleted outside install dir!");
         assert!(!game.join("dlc.pak").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_depot_takes_its_links_along() {
+        let root = std::env::temp_dir().join(format!("sir-drop-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("steamapps/common/Game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(root.join("depotcache")).unwrap();
+        let file = |name: &str, link: Option<&str>| depot::manifest::FileEntry {
+            name: name.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: link.map(Into::into),
+        };
+        let dlc = depot::Manifest { depot: 77, gid: 1, files: vec![file("libdlc.so.1.2", None), file("libdlc.so", Some("libdlc.so.1.2"))], ..Default::default() };
+        std::fs::write(root.join("depotcache/77_1.manifest"), dlc.to_bytes()).unwrap();
+        std::fs::write(game.join("libdlc.so.1.2"), b"").unwrap();
+        std::os::unix::fs::symlink("libdlc.so.1.2", game.join("libdlc.so")).unwrap();
+        remove_dropped(&crate::tools::request(1, &root, vec![]), &game, &[(77, 1)], &[]);
+        assert_eq!(std::fs::read_dir(&game).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

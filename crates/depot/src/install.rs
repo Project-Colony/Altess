@@ -87,6 +87,8 @@ pub struct Report {
     pub reused_bytes: u64,
     pub downloaded_bytes: u64,
     pub removed: usize,
+    /// Symbolic links that couldn't be made; the log says why.
+    pub unlinked: usize,
 }
 
 /// One unit of work: produce `chunk` for `file` (download or copy).
@@ -291,6 +293,20 @@ fn remove_link(dir: &Path, rel: &str) -> bool {
     link_path(dir, rel).is_ok_and(|p| fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) && fs::remove_file(p).is_ok())
 }
 
+/// Delete the file or the link that `f` stands for.
+pub fn remove_entry(dir: &Path, f: &FileEntry) -> bool {
+    if f.link.is_some() { remove_link(dir, &f.name) } else { resolve_inside(dir, &f.name).is_ok_and(|p| fs::remove_file(p).is_ok()) }
+}
+
+/// Delete `dir` if it holds nothing but empty folders.
+#[cfg(unix)]
+fn remove_empty(dir: &Path) -> std::io::Result<()> {
+    for e in fs::read_dir(dir)?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        remove_empty(&e.path())?;
+    }
+    fs::remove_dir(dir)
+}
+
 /// Make `rel` a symbolic link to `target`, a path from the link's own folder
 /// that may start with `..` but not leave `dir`.
 #[cfg(unix)]
@@ -303,7 +319,8 @@ fn make_link(dir: &Path, rel: &str, target: &str) -> Result<()> {
     }
     match fs::symlink_metadata(&path) {
         Ok(m) if m.file_type().is_symlink() && fs::read_link(&path)? == Path::new(target) => return Ok(()),
-        Ok(m) if m.is_dir() => return Err(Error::Format("a folder is in its place".into())),
+        // The older version's folder: its files are gone by now.
+        Ok(m) if m.is_dir() => remove_empty(&path).map_err(|e| Error::Format(format!("a folder is in its place: {e}")))?,
         Ok(_) => fs::remove_file(&path)?,
         Err(_) => fs::create_dir_all(path.parent().unwrap_or(dir))?,
     }
@@ -567,16 +584,17 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
     // executable bits on blocking thread.
     progress.set_phase(Phase::Finishing);
     let dir_finish = dir.to_path_buf();
-    let removed = tokio::task::spawn_blocking(move || -> usize {
+    let (removed, unlinked) = tokio::task::spawn_blocking(move || -> (usize, usize) {
         let dir = dir_finish.as_path();
         let key_of = |name: &str| name.replace('\\', "/").to_lowercase();
         let mut removed = 0usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut unlinked = 0usize;
         for job in &jobs {
             if let Some(old) = &job.old {
                 let keep: HashSet<String> = job.manifest.files.iter().map(|f| key_of(&f.name)).collect();
                 for f in old.files.iter().filter(|f| !f.directory && !keep.contains(&key_of(&f.name))) {
-                    let gone = if f.link.is_some() { remove_link(dir, &f.name) } else { resolve_inside(dir, &f.name).is_ok_and(|p| fs::remove_file(p).is_ok()) };
-                    removed += usize::from(gone);
+                    removed += usize::from(remove_entry(dir, f));
                 }
             }
         }
@@ -584,6 +602,7 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
         for f in jobs.iter().flat_map(|j| &j.manifest.files) {
             if let Some(Err(e)) = f.link.as_ref().map(|to| make_link(dir, &f.name, to)) {
                 tracing::warn!("couldn't link {} to {:?}: {e}", f.name, f.link);
+                unlinked += 1;
             }
         }
         #[cfg(unix)]
@@ -600,11 +619,12 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
                 }
             }
         }
-        removed
+        (removed, unlinked)
     })
     .await
     .map_err(|e| Error::Format(format!("install finishing task failed: {e}")))?;
     report.removed = removed;
+    report.unlinked = unlinked;
     report.reused_bytes = reused.load(Ordering::Relaxed);
     report.downloaded_bytes = progress.downloaded.load(Ordering::Relaxed);
     progress.set_phase(Phase::Done);
@@ -1006,16 +1026,41 @@ mod security_tests {
         assert!(fs::symlink_metadata(dir.join("bin/old")).is_err());
         assert!(fs::symlink_metadata(dir.join("bin/tool")).unwrap().is_file());
 
-        // Links that would lead outside are left out.
+        // Links that would lead outside are left out, and counted.
         let bad = ["/etc/passwd", "../../outside", "..", "lib/../../../outside", "", "a//b", "./a"];
         let third = manifest(3, bad.iter().enumerate().map(|(i, to)| link(&format!("bad{i}"), to)).collect());
-        run(&third, None).await.unwrap();
+        assert_eq!(run(&third, None).await.unwrap().unlinked, bad.len());
         for i in 0..bad.len() {
             assert!(fs::symlink_metadata(dir.join(format!("bad{i}"))).is_err(), "{:?}", bad[i]);
         }
         // Nor is one made through a folder that is itself a link.
         run(&manifest(4, vec![link("top/evil", "libfoo.so.2")]), None).await.unwrap();
         assert!(fs::symlink_metadata(dir.join("lib/evil")).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_of_the_older_version_makes_room_for_a_link() {
+        let root = std::env::temp_dir().join(format!("sir-folder-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("tool");
+        let manifest = |gid, files| Manifest { depot: 1, gid, files, ..Default::default() };
+        let run = async |new: &Manifest, old: Option<&Manifest>| {
+            let job = DepotJob { depot: 1, manifest: new.clone(), key: vec![0; 32], old: old.cloned() };
+            install(Arc::new(Cdn::new(vec![])), &dir, vec![job], Arc::new(Progress::default())).await.unwrap().unlinked
+        };
+        let first = manifest(1, vec![empty_file("lib/liba.so"), empty_file("lib64/liba.so"), empty_file("lib64/gst/libb.so")]);
+        let second = manifest(2, vec![empty_file("lib/liba.so"), FileEntry { link: Some("lib".into()), ..empty_file("lib64") }]);
+        assert_eq!(run(&first, None).await, 0);
+        // The player's own file in the old folder stays, and so does the folder.
+        fs::write(dir.join("lib64/gst/mine.txt"), b"mine").unwrap();
+        assert_eq!(run(&second, Some(&first)).await, 1);
+        assert_eq!(fs::read(dir.join("lib64/gst/mine.txt")).unwrap(), b"mine");
+        // Without it, installing the version again is enough.
+        fs::remove_file(dir.join("lib64/gst/mine.txt")).unwrap();
+        assert_eq!(run(&second, Some(&second)).await, 0);
+        assert!(fs::symlink_metadata(dir.join("lib64")).unwrap().file_type().is_symlink() && dir.join("lib64/liba.so").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 
