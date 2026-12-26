@@ -711,6 +711,10 @@ fn copy_file_verified_with_buf(
         progress.done_bytes.fetch_add(n as u64, Ordering::Relaxed);
     }
     dst_file.flush().map_err(|e| format!("could not flush {}: {e}", dst.display()))?;
+    // Steam Cloud tells the newer save by its time.
+    if let Ok(modified) = src_meta.modified() {
+        let _ = dst_file.set_modified(modified);
+    }
     drop(dst_file);
 
     #[cfg(unix)]
@@ -2178,6 +2182,17 @@ mod tests {
         }
     }
 
+    fn modified(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// Give a file a time long ago, and return that time.
+    fn make_old(path: &Path) -> SystemTime {
+        let old = UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+        fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+        old
+    }
+
     #[test]
     fn move_game_cross_dir_copy_and_same_fs_rename_with_workshop() {
         let root = temp_root("move");
@@ -2189,6 +2204,7 @@ mod tests {
         fs::create_dir_all(&lib3).unwrap();
 
         let game = make_test_game(&lib1, 620, "Portal 2", "Portal 2", true);
+        let old = make_old(&game.install_dir.join("readme.txt"));
 
         // 1) Cross-filesystem copy+verify path (allow_rename = false).
         let p_copy = Progress::default();
@@ -2203,6 +2219,7 @@ mod tests {
         assert!(!lib1.join("steamapps/workshop/content/620").exists());
 
         assert_eq!(fs::read(lib2.join("steamapps/common/Portal 2/readme.txt")).unwrap(), b"hello aurora");
+        assert_eq!(modified(&lib2.join("steamapps/common/Portal 2/readme.txt")), old);
         assert!(lib2.join("steamapps/common/Portal 2/empty_sub").is_dir());
         assert_eq!(fs::read(lib2.join("steamapps/workshop/content/620/9001/mod.pak")).unwrap(), b"workshop-payload");
         assert!(lib2.join("steamapps/workshop/appworkshop_620.acf").is_file());
@@ -2352,6 +2369,7 @@ mod tests {
         fs::create_dir_all(root.join("backups")).unwrap();
 
         let game = make_test_game(&lib1, 1145360, "Hades", "Hades", true);
+        let old = make_old(&game.install_dir.join("readme.txt"));
         let p_bkp = Progress::default();
         let brep = backup_game(&game, &bkp, &p_bkp).unwrap();
         assert_eq!(brep.files_copied, 3);
@@ -2400,6 +2418,7 @@ mod tests {
         assert!((p_res.fraction() - 1.0).abs() < 0.001);
 
         assert_eq!(fs::read(lib2.join("steamapps/common/Hades/readme.txt")).unwrap(), b"hello aurora");
+        assert_eq!(modified(&lib2.join("steamapps/common/Hades/readme.txt")), old);
         assert!(lib2.join("steamapps/common/Hades/empty_sub").is_dir());
         assert_eq!(fs::read(lib2.join("steamapps/workshop/content/1145360/9001/mod.pak")).unwrap(), b"workshop-payload");
         #[cfg(unix)]
