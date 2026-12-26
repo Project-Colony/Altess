@@ -18,6 +18,13 @@ pub struct FriendsWindow {
     pending: Vec<Action>,
 }
 
+impl FriendsWindow {
+    /// Another account is signed in, or none: only the window stays.
+    pub fn forget_account(&mut self) {
+        *self = Self { open: self.open, ..Default::default() };
+    }
+}
+
 struct AppPtr(*mut SteamApp);
 // SAFETY: deferred viewport callbacks run on the UI thread in their own frame,
 // never concurrently with `App::ui`, and `SteamApp` outlives all viewports.

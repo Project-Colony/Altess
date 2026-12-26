@@ -3,8 +3,8 @@
 //! There is no picture of this window; sizes and colors come from the files of
 //! the Steam client.
 
-use super::friends::{Ask, Cx, HEADER, cut, end_shadows, finish, hand, main_name, nickname, over, spot, state_line, tone, with_cx};
-use super::{friends as list, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
+use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
+use super::{friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
 use crate::app::SteamApp;
 use crate::builtin::chat_render;
 use crate::builtin::community::{Attach, Sender, attach, game_invite_card};
@@ -13,7 +13,7 @@ use client::{ChatRecipient, Command, State as Client};
 use egui::{Align, Align2, Color32, CornerRadius, Id, Key, Margin, Modifiers, PointerButton, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
 use extensions::Action;
 use i18n::t;
-use model::{ChatGroup, ChatMessage, ChatRoomId, GroupChatId, GroupMessage, Persona, PersonaState, SteamId, art, steam_id_to_account};
+use model::{ChatGroup, ChatMessage, ChatRoomId, GroupChatId, GroupMessage, Persona, PersonaState, Relationship, SteamId, art, steam_id_to_account};
 use std::collections::{HashMap, HashSet};
 use ui::Theme;
 use ui::steam_style::{self as s, hex};
@@ -60,6 +60,67 @@ pub struct State {
     asked: bool,
     /// It is on screen.
     seen: bool,
+    /// The title it was given last.
+    title: String,
+    /// The chat whose tab was last brought into sight, and in how much room.
+    in_sight: Option<(ChatTarget, i32)>,
+    /// The chat in front is read, see [`State::reads`].
+    read: bool,
+    /// Who may write although they are no friends. Steam keeps it for a day.
+    /// shortcut: ours ends with Aurora; when that disturbs, save it with its time.
+    allowed: HashSet<SteamId>,
+    /// The dialog for a group chat that begins in the chat with a friend.
+    start: GroupUiState,
+    card: card::State,
+}
+
+impl State {
+    /// Whether new messages of the chat in front are seen when they come: the
+    /// window has the keyboard and the chat is scrolled to its end. Steam also
+    /// looks at how long the player has done nothing; Aurora does not know it.
+    pub fn reads(&self) -> bool {
+        self.read
+    }
+
+    /// The window shows `title` from now on. If it was asked for while it was
+    /// open, this is the title by which the desktop still knows it.
+    fn raise(&mut self, title: &str) -> Option<String> {
+        let known = std::mem::replace(&mut self.title, title.to_owned());
+        (std::mem::take(&mut self.asked) && self.seen).then_some(known)
+    }
+
+    /// Notes whether the chat in front is read in this frame.
+    fn read_now(&mut self, read: bool) -> bool {
+        self.read = read;
+        read
+    }
+
+    /// Whether to warn of somebody who is no friend. Who writes to them has
+    /// made up their mind.
+    fn warns(&self, state: &Client, id: SteamId) -> bool {
+        let known = matches!(state.friends.get(&id), Some(Relationship::Friend | Relationship::Blocked | Relationship::Ignored));
+        state.friends_loaded && !known && id != state.steam_id && !self.allowed.contains(&id)
+    }
+
+    /// Closes the chats of an account that is no longer signed in, with all that
+    /// was written in their fields.
+    pub fn forget_account(&mut self) {
+        *self = Self { seen: self.seen, ..Default::default() };
+    }
+
+    /// Asks again for what was said, after a time without a connection. The chats
+    /// with groups ask by themselves when they are shown.
+    pub fn load_again(&mut self, client: &impl Sender) {
+        for target in &self.tabs {
+            if let ChatTarget::Friend(friend) = *target {
+                client.send(Command::LoadHistory { friend });
+            }
+        }
+        for group in self.groups.values_mut() {
+            group.loaded_groups.clear();
+            group.loaded_channels.clear();
+        }
+    }
 }
 
 pub fn window_id() -> ViewportId {
@@ -75,9 +136,9 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
     let state = &mut app.steam.chat;
     if !state.tabs.contains(&target) {
         state.tabs.push(target);
-        if let ChatTarget::Friend(id) = target {
-            app.client.send(Command::LoadHistory { friend: id });
-        }
+    }
+    if let ChatTarget::Friend(friend) = target {
+        app.client.send(Command::LoadHistory { friend });
     }
     state.asked = true;
     app.friends_window.chat = Some(target);
@@ -123,13 +184,14 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
     let groups = &app.state.chat_groups;
     follow(&mut state.tabs, &mut app.friends_window.chat, app.friends_window.open, |id| groups.contains_key(&id));
     let Some(front) = app.friends_window.chat else {
+        state.read = false;
         if std::mem::take(&mut state.seen) {
             settings_window::closed(ctx, window_id());
         }
         return;
     };
     let title = target_name(&app.state, front);
-    if std::mem::take(&mut state.asked) && state.seen && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), &title) {
+    if let Some(known) = state.raise(&title) && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), &known) {
         settings_window::reopen(ctx, window_id());
         return;
     }
@@ -152,6 +214,10 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let mut view = std::mem::take(&mut app.steam.chat);
     let mut asked = Vec::new();
     let mut picked = Some(front);
+    let focused = ui.input(|i| i.viewport().focused != Some(false));
+    if ctx.memory(|m| m.top_modal_layer().is_none()) {
+        keys(ui, &mut view.tabs, &mut picked);
+    }
     let open = settings_window::framed(ui, window_id(), LEAST_SIZE, 0.58, |ui| {
         let all = ui.max_rect();
         app.prefs.steam_friends.chat = all.size().into();
@@ -162,40 +228,152 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         let mut inner = ui.new_child(UiBuilder::new().id_salt(("steam-chat", front_key(front))).max_rect(rest));
         inner.set_clip_rect(rest);
         inner.spacing_mut().item_spacing = Vec2::ZERO;
-        match front {
+        let left = |ui: &Ui| (rest.bottom() - ui.cursor().top()).max(0.0);
+        let seen = match front {
             ChatTarget::Friend(id) => {
                 ui.painter().rect_filled(rest.with_max_y(rest.top() + 4.0), SQUARE, FRONT);
                 inner.add_space(4.0);
-                if app.state.unread.contains_key(&id) {
-                    actions.push(Action::MarkRead(id));
+                let warn = view.warns(&app.state, id);
+                match warn.then(|| stranger(&mut inner)).flatten() {
+                    Some(true) => _ = view.allowed.insert(id),
+                    Some(false) => {
+                        app.client.send(Command::BlockFriend { steam_id: id, block: true });
+                        close(&mut view.tabs, &mut picked, front);
+                    }
+                    None => {}
                 }
                 let draft = view.drafts.entry(id).or_default();
-                actions.extend(body(&mut inner, &theme, &app.state, &app.client, id, draft, rest.height() - 4.0, false).flatten());
+                let high = left(&inner);
+                let seen = with_friend(&mut inner, &theme, &app.state, &app.client, id, draft, high, false);
+                if warn {
+                    // Nothing in the messages can be clicked before the choice.
+                    inner.interact(seen.messages, inner.scope_id().with("stranger"), Sense::click());
+                    if seen.sent {
+                        view.allowed.insert(id);
+                    }
+                } else if add_another(&inner, seen.messages) {
+                    view.start.modal = Some(GroupModal::with_friend(id));
+                }
+                if view.read_now(focused && seen.end) && app.state.unread.contains_key(&id) {
+                    actions.push(Action::MarkRead(id));
+                }
+                seen
             }
             ChatTarget::Group(id) => {
                 let ui_state = view.groups.entry(id).or_default();
-                if let Some(g) = app.state.chat_groups.get(&id) {
+                let g = app.state.chat_groups.get(&id);
+                if let Some(g) = g {
                     group_header(&mut inner, &app.state, &app.client, g, ui_state);
                 }
-                let high = (rest.bottom() - inner.cursor().top()).max(0.0);
-                group(&mut inner, &theme, &app.state, &app.client, id, ui_state, actions, false, high);
+                let high = left(&inner);
+                let seen = with_group(&mut inner, &theme, &app.state, &app.client, id, ui_state, actions, false, high);
+                let channel = ui_state.chat_id;
+                if view.read_now(focused && seen.end) && let (Some(g), Some(channel)) = (g, channel) {
+                    group_chat::mark_channel(g, channel, actions);
+                }
+                seen
             }
-        }
+        };
+        actions.extend(seen.join);
+        // The name over a message has the card and the menu of its author.
+        with_cx(app, actions, &mut asked, |cx| {
+            for (p, resp) in &seen.people {
+                view.card.hover(ui, p.steam_id, resp.rect, resp.hovered(), false);
+                menu::person_in_chat(resp, cx, p, front == ChatTarget::Friend(p.steam_id), |_, _| {});
+            }
+            card::show(ui, &mut view.card, cx);
+        });
     });
-    if let ChatTarget::Group(id) = front {
-        let ui_state = view.groups.entry(id).or_default();
-        group_chat::modals(&ctx, &theme, &app.state, &app.client, ui_state);
-    }
+    let questions = if let ChatTarget::Group(id) = front { view.groups.entry(id).or_default() } else { &mut view.start };
+    group_chat::modals(&ctx, &theme, &app.state, &app.client, questions);
     if !open {
         // Steam forgets the tabs of a window that is closed.
         view.tabs.clear();
         picked = None;
+    }
+    if picked != Some(front) {
+        // The title follows the tab, and it is the main window that sets it.
+        view.read = false;
+        view.start.modal = None;
+        ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
     app.friends_window.chat = picked;
     app.steam.chat = view;
     finish(app, &ctx, asked, actions);
     dialogs::show(app, &ctx);
     chat_render::show_lightbox(&ctx, &theme);
+}
+
+/// Steam's keys for the tabs: with Ctrl, Tab and Page Down go to the next one,
+/// Shift+Tab and Page Up to the one before, and W closes the one in front.
+fn keys(ui: &Ui, tabs: &mut Vec<ChatTarget>, front: &mut Option<ChatTarget>) {
+    let Some(at) = front.and_then(|f| tabs.iter().position(|t| *t == f)) else { return };
+    let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
+    // The one with Shift comes first, since the other takes it too.
+    if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) || pressed(Modifiers::CTRL, Key::PageUp) {
+        *front = Some(tabs[(at + tabs.len() - 1) % tabs.len()]);
+    } else if pressed(Modifiers::CTRL, Key::Tab) || pressed(Modifiers::CTRL, Key::PageDown) {
+        *front = Some(tabs[(at + 1) % tabs.len()]);
+    } else if pressed(Modifiers::CTRL, Key::W) {
+        let target = tabs[at];
+        close(tabs, front, target);
+    } else {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(wants_field(), true));
+}
+
+/// The button over the messages that makes a group chat of the chat with a friend.
+fn add_another(ui: &Ui, messages: Rect) -> bool {
+    let at = Rect::from_min_size(pos2(messages.right() - 48.0, messages.top() + 8.0), Vec2::splat(32.0));
+    let button = spot(ui, "add-another", at, t!("Add a friend to make a group chat"));
+    ui.painter().circle_filled(at.center(), 16.0, hex(0x1f2126));
+    glyphs::paint(ui, Rect::from_center_size(at.center(), Vec2::splat(20.0)), glyphs::ADD_PERSON, w::mix(hex(0x5c6575), Color32::WHITE, over(ui, &button)));
+    s::focus(ui, &button, at, 16);
+    s::tip_under(hand(button), t!("Add a friend to make a group chat")).clicked()
+}
+
+/// The warning over the messages of somebody who is no friend. True for
+/// "Allow", false for "Block".
+fn stranger(ui: &mut Ui) -> Option<bool> {
+    let all = ui.available_rect_before_wrap();
+    let labels = [t!("Block Communications"), t!("Allow Communications")];
+    let wide = labels.map(|l| ui.painter().layout_no_wrap(l.to_owned(), w::font(13.0), TEXT).size().x + 18.0).into_iter().fold(0.0, f32::max).ceil();
+    let left = all.left() + 80.0;
+    let room = (all.right() - 15.0 - wide - 12.0 - left).max(80.0);
+    let words = |text: &str, size: f32, color: u32| {
+        let format = egui::TextFormat { line_height: Some((size * 1.35).round()), ..egui::TextFormat::simple(w::font(size), hex(color)) };
+        let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+        job.wrap.max_width = room;
+        ui.painter().layout_job(job)
+    };
+    let title = words(t!("Message from a user that is not your friend"), 14.0, 0xf34c2b);
+    let notice = words(t!("NOTE: Valve or Steam representatives will NEVER contact you via chat. Use extreme caution when opening links, especially if they require signing into Steam. If it is suspicious, unexpected, urgent, or generous then it is likely a scam."), 12.0, 0xbb887e);
+    let more = words(&t!("More Information").to_uppercase(), 10.0, 0xe0b3aa);
+    let high = (12.0 + title.size().y + 6.0 + notice.size().y + 6.0 + more.size().y + 12.0).max(94.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(all.width(), high), Sense::hover());
+    ui.painter().rect_filled(rect, SQUARE, hex(0x261c1a));
+    glyphs::paint(ui, Rect::from_center_size(pos2(rect.left() + 40.0, rect.center().y), Vec2::splat(48.0)), glyphs::ALERT, hex(0xf34c2b));
+    let mut at = pos2(left, rect.top() + 12.0);
+    for galley in [title, notice] {
+        let next = at + vec2(0.0, galley.size().y + 6.0);
+        ui.painter().galley(at, galley, TEXT);
+        at = next;
+    }
+    let link = spot(ui, "stranger-more", Rect::from_min_size(at, more.size()), t!("More Information"));
+    ui.painter().rect_filled(Rect::from_min_size(link.rect.left_bottom(), vec2(link.rect.width(), 1.0)), SQUARE, hex(0xbb887e).gamma_multiply(0.5));
+    ui.painter().galley(at, more, TEXT);
+    s::focus(ui, &link, link.rect.expand(2.0), 2);
+    if hand(link).clicked() {
+        crate::links::open_http("https://help.steampowered.com/faqs/view/6639-EB3C-EC79-FF60");
+    }
+    let buttons = Rect::from_center_size(pos2(rect.right() - 15.0 - wide / 2.0, rect.center().y), vec2(wide, 70.0));
+    let mut place = ui.new_child(UiBuilder::new().id_salt("stranger-buttons").max_rect(buttons));
+    place.spacing_mut().item_spacing.y = 6.0;
+    let block = s::button_sized(&mut place, labels[0], s::Look::Grey, 32.0, 13.0, wide).clicked();
+    let allow = s::button_sized(&mut place, labels[1], s::Look::Grey, 32.0, 13.0, wide).clicked();
+    if block { Some(false) } else { allow.then_some(true) }
 }
 
 fn front_key(target: ChatTarget) -> (bool, u64) {
@@ -215,7 +393,11 @@ fn tabs(ui: &mut Ui, view: &mut State, cx: &mut Cx, front: &mut Option<ChatTarge
     let needed = TAB.x * view.tabs.len() as f32;
     let over_full = needed > room.width();
     let shown = if over_full { room.with_max_x(room.right() - 42.0) } else { room };
-    let mut closed = None;
+    // The tab of a chat that has come to the front must be in sight, whatever brought it there.
+    let to_see = front.map(|f| (f, shown.width() as i32));
+    let scroll = to_see != view.in_sight;
+    view.in_sight = to_see;
+    let mut asked = None;
     let mut place = ui.new_child(UiBuilder::new().id_salt("chat-tabs").max_rect(shown));
     place.set_clip_rect(shown.intersect(ui.clip_rect()));
     place.style_mut().always_scroll_the_only_direction = true;
@@ -227,9 +409,16 @@ fn tabs(ui: &mut Ui, view: &mut State, cx: &mut Cx, front: &mut Option<ChatTarge
             let mut moved = None;
             for (n, &target) in view.tabs.iter().enumerate() {
                 let next_is_front = *front == Some(target) || n > 0 && *front == Some(view.tabs[n - 1]);
-                let (resp, close) = tab(ui, cx, target, *front == Some(target), n > 0 && !next_is_front, n + 1 == view.tabs.len() && *front != Some(target));
-                if close {
-                    closed = Some(target);
+                let is_front = *front == Some(target);
+                let (resp, wish) = tab(ui, cx, target, is_front, !is_front || !view.read, n > 0 && !next_is_front, n + 1 == view.tabs.len() && !is_front);
+                if let ChatTarget::Friend(id) = target {
+                    view.card.hover(ui, id, resp.rect, resp.hovered() && !resp.dragged(), true);
+                }
+                if scroll && is_front {
+                    resp.scroll_to_me(None);
+                }
+                if let Some(wish) = wish {
+                    asked = Some((target, wish));
                 } else if resp.clicked() {
                     *front = Some(target);
                     // The keyboard goes to the field of the chat.
@@ -246,9 +435,6 @@ fn tabs(ui: &mut Ui, view: &mut State, cx: &mut Cx, front: &mut Option<ChatTarge
                         moved = Some((n, to));
                     }
                 }
-                if *front == Some(target) && ui.data_mut(|d| d.remove_temp::<bool>(Id::unique("steam-chat-show-tab"))).is_some() {
-                    resp.scroll_to_me(None);
-                }
             }
             if let Some((from, to)) = moved {
                 let target = view.tabs.remove(from);
@@ -259,9 +445,22 @@ fn tabs(ui: &mut Ui, view: &mut State, cx: &mut Cx, front: &mut Option<ChatTarge
     if over_full {
         selector(ui, view, cx, front, Rect::from_min_size(pos2(shown.right(), room.top()), vec2(42.0, TAB.y)));
     }
-    if let Some(target) = closed {
-        close(&mut view.tabs, front, target);
+    match asked {
+        Some((target, Wish::Close)) => close(&mut view.tabs, front, target),
+        // The question stands over the chat it is about.
+        Some((target @ ChatTarget::Group(id), Wish::Leave)) => {
+            view.groups.entry(id).or_default().modal = Some(GroupModal::ConfirmLeave { group_id: id, name: target_name(cx.state, target) });
+            *front = Some(target);
+        }
+        _ => {}
     }
+}
+
+/// What was chosen on a tab.
+#[derive(Clone, Copy)]
+enum Wish {
+    Close,
+    Leave,
 }
 
 fn wants_field() -> Id {
@@ -279,14 +478,14 @@ fn selector(ui: &mut Ui, view: &State, cx: &Cx, front: &mut Option<ChatTarget>, 
         for &target in &view.tabs {
             if rows.item(&target_name(cx.state, target)) {
                 *front = Some(target);
-                rows.ui().data_mut(|d| d.insert_temp(Id::unique("steam-chat-show-tab"), true));
             }
         }
     });
 }
 
-/// One tab: picture, name and cross. True when it was closed.
-fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, line: bool, last_line: bool) -> (egui::Response, bool) {
+/// One tab: picture, name and cross. `new`: messages that wait in it show.
+#[allow(clippy::too_many_arguments)]
+fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, line: bool, last_line: bool) -> (egui::Response, Option<Wish>) {
     let (rect, _) = ui.allocate_exact_size(TAB, Sense::hover());
     let resp = ui.interact(rect, ui.scope_id().with(("tab", front_key(target))), Sense::click_and_drag());
     let name = target_name(cx.state, target);
@@ -306,7 +505,7 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, line: bool, la
     let y = rect.center().y;
     let face = Rect::from_min_size(pos2(rect.left() + 10.0, y - 12.0), Vec2::splat(24.0));
     let cross = Rect::from_center_size(pos2(rect.right() - 18.0, y), Vec2::splat(12.0));
-    let (unread, left, color, person) = match target {
+    let (unread, left, person) = match target {
         ChatTarget::Friend(id) => {
             let p = cx.state.persona(id);
             if !w::paint_cover(ui, face, &art::avatar(p.avatar_hash.as_deref()), SQUARE) {
@@ -315,19 +514,27 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, line: bool, la
             if let Some(color) = tone(&p).bar {
                 state_line(ui.painter(), Rect::from_min_size(face.right_top(), vec2(2.0, 24.0)), color, list::away(&p));
             }
-            (cx.state.unread.get(&id).copied().unwrap_or(0), face.right() + 10.0, tone(&p).name, Some(p))
+            (cx.state.unread.get(&id).copied().unwrap_or(0), face.right() + 10.0, Some(p))
         }
         ChatTarget::Group(id) => {
             let g = cx.state.chat_groups.get(&id);
             if let Some(g) = g {
                 list::chat_picture(ui, cx.state, g, face);
             }
-            (g.map_or(0, |g| g.unread_count() as usize), face.right() + 6.0, list::GROUP, None)
+            (g.map_or(0, |g| g.unread_count() as usize), face.right() + 6.0, None)
         }
     };
-    let words = cut(ui, &name, w::font(14.0), cross.left() - 8.0 - left);
-    s::galley(ui.painter(), pos2(left, y), Align::Min, words, color);
-    if unread > 0 && !front {
+    let room = cross.left() - 8.0 - left;
+    let (words, game) = match &person {
+        // As in the list, with the game under the name.
+        Some(p) => (name_line(ui, p, w::font(14.0), tone(p).name, room), p.in_game().then(|| (cut(ui, &list::game_name(cx.state, p), w::font(12.0), room), tone(p).line))),
+        None => (cut(ui, &name, w::font(14.0), room), None),
+    };
+    s::galley(ui.painter(), pos2(left, if game.is_some() { y - 7.0 } else { y }), Align::Min, words, list::GROUP);
+    if let Some((game, color)) = game {
+        s::galley(ui.painter(), pos2(left, y + 8.0), Align::Min, game, color);
+    }
+    if unread > 0 && new {
         let corner = rect.right_bottom();
         ui.painter().add(s::shaded(Rect::from_min_max(corner - vec2(100.0, 36.0), corner), 16, 8, 0.0, |p| {
             let d = ((p - corner + vec2(2.0, 4.0)) / vec2(70.0, 36.0)).length();
@@ -339,19 +546,25 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, line: bool, la
     let cut_off = spot(ui, &format!("close-{:?}", front_key(target)), cross.expand(5.0), t!("Close this tab"));
     glyphs::paint(ui, cross, glyphs::CLOSE, if cut_off.hovered() { Color32::WHITE } else { hex(0x71767f) });
     s::focus(ui, &cut_off, cross.expand(3.0), 2);
-    let mut closed = s::tip_under(hand(cut_off), t!("Close this tab")).clicked() || resp.clicked_by(PointerButton::Middle);
+    let closed = s::tip_under(hand(cut_off), t!("Close this tab")).clicked() || resp.clicked_by(PointerButton::Middle);
+    let mut wish = closed.then_some(Wish::Close);
     match (person, target) {
-        (Some(p), _) => menu::person_in_chat(&resp, cx, &p, true, |rows, _| closed |= rows.item(t!("Close Tab"))),
+        (Some(p), _) => menu::person_in_chat(&resp, cx, &p, true, |rows, _| {
+            if rows.item(t!("Close Tab")) {
+                wish = Some(Wish::Close);
+            }
+        }),
         (None, ChatTarget::Group(id)) => menu::plain(&resp, |rows| {
-            closed |= rows.item(t!("Close Tab"));
-            if let Some(g) = cx.state.chat_groups.get(&id) && rows.item(t!("Leave Group Chat")) {
-                cx.asked.push(Ask::Chat(target));
-                list::leave(cx, g, &name);
+            if rows.item(t!("Close Tab")) {
+                wish = Some(Wish::Close);
+            }
+            if cx.state.chat_groups.contains_key(&id) && rows.item(t!("Leave Group Chat")) {
+                wish = Some(Wish::Leave);
             }
         }),
         _ => {}
     }
-    (resp, closed)
+    (resp, wish)
 }
 
 // ---------- messages ----------
@@ -489,7 +702,8 @@ fn day_line(ui: &mut Ui, clock: i64) {
     ui.add_space(6.0);
 }
 
-/// Picture, state, name and time over the messages of one person.
+/// Picture, state, name and time over the messages of one person. What it
+/// returns is the place of the picture and the name.
 fn author(ui: &mut Ui, p: &Persona, time: u64, owner: bool) -> egui::Response {
     ui.add_space(16.0);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
@@ -516,7 +730,7 @@ fn author(ui: &mut Ui, p: &Persona, time: u64, owner: bool) -> egui::Response {
     s::line(ui.painter(), pos2(end + 6.0, y + 1.5), Align::Min, &when, w::font(10.0), hex(0x555555));
     let resp = ui.interact(Rect::from_min_max(face.min, pos2(end, face.bottom())), ui.scope_id().with(("author", time, p.steam_id, row.top() as i32)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, p.display_name()));
-    hand(resp)
+    resp
 }
 
 fn notice(ui: &mut Ui, text: &str) {
@@ -538,8 +752,9 @@ fn under_author(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The history over the field. `parts` puts the messages in it.
-fn history(ui: &mut Ui, id: Id, rect: Rect, typing: Option<String>, parts: impl FnOnce(&mut Ui)) {
+/// The history over the field. `parts` puts the messages in it. True while its
+/// end is on screen.
+fn history(ui: &mut Ui, id: Id, rect: Rect, typing: Option<String>, parts: impl FnOnce(&mut Ui)) -> bool {
     let reach = vec2(rect.width() * 0.5, rect.height() * 0.7) * std::f32::consts::SQRT_2;
     let light = rect.lerp_inside(vec2(0.5, 0.3));
     ui.painter().add(s::shaded(rect, 16, 16, 0.0, |at| {
@@ -549,7 +764,7 @@ fn history(ui: &mut Ui, id: Id, rect: Rect, typing: Option<String>, parts: impl 
     let mut inner = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
     inner.set_clip_rect(rect.intersect(ui.clip_rect()));
     inner.spacing_mut().item_spacing = Vec2::ZERO;
-    ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).stick_to_bottom(true).show(&mut inner, |ui| {
+    let area = ScrollArea::vertical().id_salt(id).auto_shrink(false).max_height(rect.height()).stick_to_bottom(true).show(&mut inner, |ui| {
         egui::Frame::new().inner_margin(Margin { left: 6, right: 0, top: 14, bottom: 14 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             parts(ui);
@@ -563,6 +778,21 @@ fn history(ui: &mut Ui, id: Id, rect: Rect, typing: Option<String>, parts: impl 
         s::galley(ui.painter(), pos2(foot.left() + 10.0, foot.bottom() - 11.0), Align::Min, words, hex(0x8097a1));
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     }
+    area.state.clamped_offset().y + area.inner_rect.height() >= area.content_size.y - 1.0
+}
+
+/// What a frame of a chat tells its window.
+struct Seen {
+    /// Where the messages are.
+    messages: Rect,
+    /// The end of them is on screen.
+    end: bool,
+    /// Who wrote them, with the places of the names.
+    people: Vec<(Persona, egui::Response)>,
+    /// Something was sent.
+    sent: bool,
+    /// A game to join.
+    join: Option<Action>,
 }
 
 /// The entries that every message has: copy it, copy or open its links.
@@ -605,6 +835,11 @@ fn with_links(t: &Theme) -> Theme {
 /// `Some` holds what `community::chat_body` returns, a game to join.
 #[allow(clippy::too_many_arguments)]
 pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Option<Option<Action>> {
+    Some(with_friend(ui, t, state, client, friend, input, height, in_overlay).join)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Seen {
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let id = ui.scope_id().with(("steam-body", friend));
     let mut join = None;
@@ -616,17 +851,24 @@ pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend
     if field.began {
         client.send(Command::Typing { to: friend });
     }
+    let sent = field.send.is_some();
     if let Some(text) = field.send {
         client.send(Command::SendMessage { to: friend, text });
     }
     let typing = state.is_typing(friend).then(|| t!("{name} is typing a message...", name = state.persona(friend).display_name()));
     let theme = with_links(t);
-    history(ui, id, all.with_max_y(field.top), typing, |ui| {
+    let messages = all.with_max_y(field.top);
+    let mut people = Vec::new();
+    let end = history(ui, id, messages, typing, |ui| {
         let marks = msgs.iter().map(|m| Mark { from: m.from, time: m.time, notice: false, alone: m.invite.is_some() || m.group_invite.is_some() });
         for part in arrange(marks, now(), local) {
             match part {
                 Part::Day(day) => day_line(ui, day),
-                Part::Author(n) => _ = author(ui, &state.persona(msgs[n].from), msgs[n].time, false),
+                Part::Author(n) => {
+                    let p = state.persona(msgs[n].from);
+                    let resp = author(ui, &p, msgs[n].time, false);
+                    people.push((p, resp));
+                }
                 Part::Notice(_) => {}
                 Part::Message(n) => {
                     let m = msgs[n];
@@ -648,7 +890,7 @@ pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend
             }
         }
     });
-    Some(join)
+    Seen { messages, end, people, sent, join }
 }
 
 // ---------- the field ----------
@@ -840,16 +1082,30 @@ fn group_header(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup
     }
 }
 
-/// Channels, messages, entry field and members of a group chat.
+/// Channels, messages, entry field and members of a group chat, on a page or
+/// in the overlay of a game: a channel that is drawn there counts as read.
 #[allow(clippy::too_many_arguments)]
 pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group: GroupChatId, ui_state: &mut GroupUiState, actions: &mut Vec<Action>, in_overlay: bool, height: f32) -> bool {
+    let seen = with_group(ui, t, state, client, group, ui_state, actions, in_overlay, height);
+    if let (Some(g), Some(channel)) = (state.chat_groups.get(&group), ui_state.chat_id) {
+        group_chat::mark_channel(g, channel, actions);
+    }
+    for (p, resp) in seen.people {
+        if p.steam_id != state.steam_id && hand(resp).clicked() {
+            actions.push(Action::OpenChat(p.steam_id));
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group: GroupChatId, ui_state: &mut GroupUiState, actions: &mut Vec<Action>, in_overlay: bool, height: f32) -> Seen {
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let Some(g) = state.chat_groups.get(&group) else {
         s::line(ui.painter(), all.center(), Align::Center, t!("Group chat closed"), w::font(14.0), s::TEXT_DIM);
-        return true;
+        return Seen { messages: all, end: false, people: Vec::new(), sent: false, join: None };
     };
     let channel = group_chat::follow_channel(state, client, g, ui_state);
-    group_chat::mark_channel(g, channel, actions);
     let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
     // A chat without a name has one channel: Steam leaves out the column.
     let mut middle = all;
@@ -875,6 +1131,7 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
     let field = entry(ui, id, middle, input, perms.can_chat, ChatRecipient::Group { group_id: g.id, chat_id: channel }, t, client, in_overlay, |ui, input| {
         suggestions(ui, t, state, g, perms.can_mention_all, input, middle);
     });
+    let sent = field.send.is_some();
     if let Some(text) = field.send {
         client.send(Command::SendGroupMessage { group_id: g.id, chat_id: channel, text: group_chat::with_mentions(state, g, &text) });
     }
@@ -882,7 +1139,9 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
     let drawn = |m: &&GroupMessage| m.server_msg.is_some() || m.deleted || !m.text.is_empty() || !m.media.is_empty() || m.invite.is_some() || m.group_invite.is_some();
     let msgs: Vec<&GroupMessage> = state.group_messages.get(&(g.id, channel)).unwrap_or(&none).iter().filter(drawn).collect();
     let theme = with_links(t);
-    history(ui, id, middle.with_max_y(field.top), None, |ui| {
+    let messages = middle.with_max_y(field.top);
+    let mut people = Vec::new();
+    let end = history(ui, id, messages, None, |ui| {
         if state.group_more_history.get(&(g.id, channel)) == Some(&true) && let Some(oldest) = msgs.first() {
             let link = ui.add(egui::Label::new(w::text(t!("Load older messages"), 12.0, LINK)).sense(Sense::click()));
             if hand(link).clicked() {
@@ -898,9 +1157,8 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
                 Part::Day(day) => day_line(ui, day),
                 Part::Author(n) => {
                     let p = state.persona(msgs[n].from);
-                    if author(ui, &p, msgs[n].time, g.owner_id == p.steam_id).clicked() && p.steam_id != state.steam_id {
-                        actions.push(Action::OpenChat(p.steam_id));
-                    }
+                    let resp = author(ui, &p, msgs[n].time, g.owner_id == p.steam_id);
+                    people.push((p, resp));
                 }
                 Part::Notice(n) => {
                     if let Some(told) = &msgs[n].server_msg {
@@ -911,7 +1169,7 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
             }
         }
     });
-    true
+    Seen { messages, end, people, sent, join: None }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1192,8 +1450,8 @@ fn member(ui: &mut Ui, state: &Client, g: &ChatGroup, rank: Option<i32>, p: &Per
         glyphs::paint(ui, Rect::from_center_size(pos2(row.left() + 4.0, y - 13.0), Vec2::splat(12.0)), glyphs::CROWN, hex(0xffbb00));
     }
     let faint = if list::away(p) && !p.in_game() { 0.5 } else { 1.0 };
-    let words = cut(ui, &name, w::font(13.0), row.right() - x - 14.0);
-    let end = s::galley(ui.painter(), pos2(x, y - 6.0), Align::Min, words, tone(p).name.gamma_multiply(faint)).right();
+    let words = name_line(ui, p, w::font(13.0), tone(p).name.gamma_multiply(faint), row.right() - x - 14.0);
+    let end = s::galley(ui.painter(), pos2(x, y - 6.0), Align::Min, words, tone(p).name).right();
     let line = cut(ui, &list::state_word(state, p), w::font(12.0), row.right() - x);
     s::galley(ui.painter(), pos2(x, y + 10.0), Align::Min, line, tone(p).line.gamma_multiply(faint));
     if lit || resp.has_focus() {
@@ -1405,6 +1663,94 @@ mod tests {
     }
 
     #[test]
+    fn an_account_takes_its_chats_with_it() {
+        let mut state = State { tabs: vec![Friend(2), Group(7)], seen: true, read: true, ..Default::default() };
+        state.drafts.insert(2, "secret".into());
+        state.allowed.insert(9);
+        let group = state.groups.entry(7).or_default();
+        group.loaded_groups.insert(7);
+        group.loaded_channels.insert((7, 1), std::time::Instant::now());
+        // The connection came back: what was said meanwhile is asked for.
+        let sent = Default::default();
+        state.load_again(&Into(&sent));
+        assert_eq!(sent.take(), ["LoadHistory { friend: 2 }"]);
+        assert!(state.groups[&7].loaded_groups.is_empty() && state.groups[&7].loaded_channels.is_empty());
+        assert_eq!((state.tabs.len(), &state.drafts[&2][..]), (2, "secret"));
+        state.forget_account();
+        assert!(state.tabs.is_empty() && state.drafts.is_empty() && state.groups.is_empty() && state.allowed.is_empty() && !state.reads());
+        assert!(state.seen, "the window is still to be closed");
+    }
+
+    #[test]
+    fn an_open_window_is_found_by_the_title_it_has() {
+        let mut state = State { asked: true, ..Default::default() };
+        assert_eq!(state.raise("Wren"), None, "it opens");
+        state.seen = true;
+        assert_eq!(state.raise("Wren"), None, "nobody asked");
+        state.asked = true;
+        assert_eq!(state.raise("Nova").as_deref(), Some("Wren"));
+        state.asked = true;
+        assert_eq!(state.raise("Nova").as_deref(), Some("Nova"));
+    }
+
+    #[test]
+    fn strangers_get_a_warning_until_the_player_chooses() {
+        let mut state = State::default();
+        let mut client = Client { steam_id: 1, ..Default::default() };
+        assert!(!state.warns(&client, 9), "nobody knows yet who is a friend");
+        client.apply(&client::Event::Friends(vec![(2, Relationship::Friend), (3, Relationship::Blocked), (4, Relationship::RequestRecipient)]));
+        assert_eq!([1, 2, 3, 4, 9].map(|id| state.warns(&client, id)), [false, false, false, true, true]);
+        state.allowed.insert(9);
+        assert!(!state.warns(&client, 9));
+
+        let mut b = Bench::new();
+        let mut run = |events| {
+            let mut picked = None;
+            let texts = b.run(vec2(740.0, 600.0), events, |ui, _, _, _, _| picked = stranger(ui));
+            (texts, picked)
+        };
+        run(vec![]);
+        let (texts, _) = run(vec![]);
+        for (label, answer) in [("Block Communications", false), ("Allow Communications", true)] {
+            let at = texts.iter().find(|t| t.0 == label).unwrap().1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            run(vec![egui::Event::PointerMoved(at)]);
+            run(vec![button(true)]);
+            assert_eq!(run(vec![button(false)]).1, Some(answer));
+        }
+        // In the narrowest window the words stay out of the buttons.
+        let texts = b.run(vec2(400.0, 600.0), vec![], |ui, _, _, _, _| _ = stranger(ui));
+        let words = texts.iter().find(|t| t.0.starts_with("NOTE")).unwrap().1;
+        assert!(texts.iter().filter(|t| t.0.ends_with("Communications")).all(|t| t.1.left() > words.right() && t.1.right() < 400.0), "{texts:?}");
+    }
+
+    #[test]
+    fn a_chat_is_read_only_at_its_end() {
+        let mut b = Bench::new();
+        let at = now();
+        b.state.chats.insert(2, (0..60).map(|i| message(2, &format!("line {i}"), at - 60 + i)).collect());
+        let end = std::cell::Cell::new(false);
+        let mut frame = |b: &mut Bench, events| b.run(vec2(740.0, 400.0), events, |ui, t, state, client, input| end.set(with_friend(ui, t, state, client, 2, input, 400.0, false).end));
+        frame(&mut b, vec![]);
+        frame(&mut b, vec![]);
+        assert!(end.get());
+        // A new message at the end is seen at once.
+        b.state.chats.get_mut(&2).unwrap().push(message(2, "one more", at));
+        frame(&mut b, vec![]);
+        assert!(end.get());
+        let wheel = |y| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Trackpad, modifiers: Modifiers::NONE };
+        frame(&mut b, vec![egui::Event::PointerMoved(pos2(300.0, 150.0))]);
+        frame(&mut b, vec![wheel(200.0)]);
+        for _ in 0..20 {
+            frame(&mut b, vec![]);
+        }
+        assert!(!end.get());
+        b.state.chats.get_mut(&2).unwrap().push(message(2, "unseen", at));
+        frame(&mut b, vec![]);
+        assert!(!end.get());
+    }
+
+    #[test]
     fn each_channel_keeps_its_own_draft() {
         let mut b = Bench::new();
         let room = |id, name: &str| model::ChatRoomChannel { id, name: name.into(), ..Default::default() };
@@ -1422,5 +1768,93 @@ mod tests {
         assert_eq!(type_in(1, "one"), ["one", ""]);
         assert_eq!(type_in(2, "two"), ["one", "two"]);
         assert_eq!(type_in(1, "!"), ["one!", "two"]);
+    }
+
+    #[test]
+    fn keys_go_through_the_tabs() {
+        let mut b = Bench::new();
+        let (mut tabs, mut front) = (vec![Friend(1), Group(7), Friend(2)], Some(Friend(2)));
+        let mut press = |key, modifiers| {
+            let key = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+            b.run(vec2(740.0, 600.0), vec![key], |ui, _, _, _, _| keys(ui, &mut tabs, &mut front));
+            (tabs.len(), front)
+        };
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        assert_eq!(press(Key::Tab, ctrl), (3, Some(Friend(1))), "after the last one comes the first");
+        assert_eq!(press(Key::Tab, ctrl | Modifiers::SHIFT), (3, Some(Friend(2))));
+        assert_eq!(press(Key::PageUp, ctrl), (3, Some(Group(7))));
+        assert_eq!(press(Key::PageDown, ctrl), (3, Some(Friend(2))));
+        assert_eq!(press(Key::Tab, Modifiers::NONE), (3, Some(Friend(2))));
+        assert_eq!(press(Key::W, ctrl), (2, Some(Group(7))));
+        press(Key::W, ctrl);
+        assert_eq!(press(Key::W, ctrl), (0, None));
+        assert_eq!(press(Key::W, ctrl), (0, None));
+    }
+
+    use super::super::friends::bench::{self, place};
+
+    fn bar(b: &mut bench::Bench, state: &mut State, front: &mut Option<ChatTarget>, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        b.run(events, |ui, _, cx| {
+            let bar = ui.max_rect().with_max_y(TABS_HIGH);
+            tabs(ui, state, cx, front, bar);
+        }).0
+    }
+
+    #[test]
+    fn the_tab_in_front_is_in_sight() {
+        let people: Vec<Persona> = (0..6).map(|i| friend(10 + i, &format!("Friend{i}"), PersonaState::Online, None)).collect();
+        let mut b = bench::Bench::new(&people);
+        b.size = vec2(740.0, 650.0);
+        let (mut state, mut front) = (State { tabs: vec![Friend(10)], ..Default::default() }, Some(Friend(10)));
+        let mut seen = |b: &mut bench::Bench, state: &mut State, front: &mut Option<ChatTarget>, name: &str| {
+            let mut texts = Vec::new();
+            for _ in 0..20 {
+                texts = bar(b, state, front, vec![]);
+            }
+            let x = place(&texts, name).x_range();
+            // The strip ends at 597 once the tabs do not fit.
+            assert!(x.min >= 0.0 && x.max <= 597.0, "{name} from {} to {}", x.min, x.max);
+        };
+        for more in 1..6u64 {
+            state.tabs.push(Friend(10 + more));
+            front = Some(Friend(10 + more));
+            seen(&mut b, &mut state, &mut front, &format!("Friend{more}"));
+        }
+        front = Some(Friend(10));
+        seen(&mut b, &mut state, &mut front, "Friend0");
+        // The window became narrower.
+        front = Some(Friend(12));
+        seen(&mut b, &mut state, &mut front, "Friend2");
+        b.size.x = 400.0;
+        for _ in 0..20 {
+            bar(&mut b, &mut state, &mut front, vec![]);
+        }
+        assert!(place(&bar(&mut b, &mut state, &mut front, vec![]), "Friend2").right() <= 257.0);
+    }
+
+    #[test]
+    fn a_tab_names_the_friend_and_the_game_and_asks_in_its_own_window() {
+        let mut nova = friend(2, "Nova", PersonaState::Online, Some(570));
+        nova.nickname = Some("Chess club".into());
+        let mut b = bench::Bench::new(&[nova]);
+        b.size = vec2(740.0, 650.0);
+        b.state.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), ..Default::default() });
+        let (mut state, mut front) = (State { tabs: vec![Friend(2), Group(7)], ..Default::default() }, Some(Friend(2)));
+        bar(&mut b, &mut state, &mut front, vec![]);
+        let texts = bar(&mut b, &mut state, &mut front, vec![]);
+        // The rest of the nickname is cut; the text of a line is whole all the same.
+        assert!(place(&texts, "Nova (Chess club)").center().y < place(&texts, "Dota 2").center().y);
+        let mut click = |at: egui::Pos2, button| {
+            bar(&mut b, &mut state, &mut front, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                bar(&mut b, &mut state, &mut front, vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }]);
+            }
+            bar(&mut b, &mut state, &mut front, vec![])
+        };
+        let texts = click(place(&texts, "Squad").center(), PointerButton::Secondary);
+        click(place(&texts, "Leave Group Chat").center(), PointerButton::Primary);
+        assert!(b.asked.is_empty());
+        assert_eq!(front, Some(Group(7)));
+        assert!(matches!(&state.groups[&7].modal, Some(GroupModal::ConfirmLeave { group_id: 7, name }) if name == "Squad"));
     }
 }

@@ -667,9 +667,10 @@ impl SteamApp {
 
     /// Whether the friends window, or the one with the chats, has this chat in front.
     fn chat_window_shows(&self, target: ChatTarget) -> bool {
-        // In the Steam interface the chats have a window without the list, but not
-        // while Big Picture covers the screen.
-        let shown = if ui::steam(&self.prefs.theme) { !self.bigpicture.active } else { self.friends_window.open };
+        // In the Steam interface the chats stay open in a window without the list,
+        // so what counts is whether the player looks at it. It is not there while
+        // Big Picture covers the screen.
+        let shown = if ui::steam(&self.prefs.theme) { !self.bigpicture.active && self.steam.chat.reads() } else { self.friends_window.open };
         shown && self.friends_window.chat == Some(target)
     }
 
@@ -733,9 +734,21 @@ impl SteamApp {
                 self.notify_hidden(&e);
             }
             crate::offline_ui::on_event(self, &e, now);
+            if other_account(&self.state, &e) {
+                self.steam.friends.forget_account();
+                self.steam.chat.forget_account();
+                self.friends_window.forget_account();
+                self.friend_dialog = None;
+            }
             self.state.apply(&e);
+            if let Event::Message(m) = &e && self.chat_window_shows(ChatTarget::Friend(m.friend)) {
+                // Read as it comes, or the list would show it as unread for a frame.
+                self.state.unread.remove(&m.friend);
+            }
             match &e {
                 Event::LoggedIn { account, .. } => {
+                    // Also after a lost connection, when some messages were missed.
+                    self.steam.chat.load_again(&self.client);
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
@@ -2179,6 +2192,16 @@ enum WindowMode {
     Small,
 }
 
+/// Whether what is open about friends belongs to an account that this event
+/// signs out or replaces. A connection that comes back signs in the same one.
+fn other_account(state: &State, e: &Event) -> bool {
+    match e {
+        Event::LoggedOut { .. } | Event::LoginFailed(_) => true,
+        Event::LoggedIn { steam_id, .. } => state.steam_id != *steam_id,
+        _ => false,
+    }
+}
+
 /// Safe usable work-area bounds for a floating window on `monitor`, leaving
 /// breathing room around all edges and room for desktop panels/taskbars (e.g.
 /// KDE Plasma's ~48px panel on Steam Deck's 1280×800 screen).
@@ -2295,7 +2318,18 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, clamp_position_to_monitor, clamp_window_to_monitor, safe_work_area};
+    use super::{Event, Prefs, State, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area};
+
+    #[test]
+    fn open_chats_go_with_their_account() {
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        let mut state = State::default();
+        state.apply(&login(7));
+        assert!(!other_account(&state, &login(7)), "the connection came back");
+        assert!(other_account(&state, &login(8)));
+        assert!(other_account(&state, &Event::LoggedOut { reason: String::new() }));
+        assert!(!other_account(&state, &Event::Friends(vec![])));
+    }
 
     #[test]
     fn steam_deck_1280x800_window_clamping_clears_kde_taskbar() {
