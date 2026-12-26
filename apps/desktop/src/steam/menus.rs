@@ -124,16 +124,30 @@ pub fn leaving(app: &mut SteamApp, ctx: &egui::Context) {
 /// its list. `Some`: answered.
 fn sign_out_question(ui: &mut Ui, forget: &mut bool) -> Option<bool> {
     ui.set_width(s::dialog_width(ui.ctx(), 480.0));
-    s::dialog_title(ui, t!("Sign Out"), false);
-    s::dialog_text(ui, if *forget {
-        t!("This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again.")
-    } else {
-        t!("This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password.")
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    s::dialog_body(ui, |ui| {
+        s::dialog_title(ui, t!("Sign Out"), false);
+        s::dialog_text(ui, if *forget {
+            t!("This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again.")
+        } else {
+            t!("This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password.")
+        });
     });
     ui.add_space(12.0);
     s::check(ui, forget, t!("Forget this account on this computer"));
     let picked = s::dialog_buttons(ui, &[(t!("Confirm"), s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]);
     picked.map(|i| i == 0)
+}
+
+/// A line in the middle of a dialog that wraps at `width`. Returns the height
+/// of the lines after the first one.
+fn centered(ui: &Ui, at: egui::Pos2, text: &str, font: egui::FontId, color: Color32, width: f32) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+    job.halign = Align::Center;
+    let text = ui.painter().layout_job(job);
+    let more = text.rows.iter().skip(1).map(|r| r.size.y).sum();
+    s::galley(ui.painter(), at, Align::Min, text, color);
+    more
 }
 
 /// The other accounts of this computer. Returns whether it stays open.
@@ -142,12 +156,18 @@ fn change_account(app: &mut SteamApp, ctx: &egui::Context, others: &[client::Sav
         let width = s::dialog_width(ui.ctx(), 600.0);
         ui.set_width(width);
         let corner = ui.max_rect().right_top() + egui::vec2(24.0, -24.0);
-        let (place, _) = ui.allocate_exact_size(egui::vec2(width, 82.0 + login_window::TILES + 46.0), egui::Sense::hover());
-        let at = |y: f32| place.center_top() + egui::vec2(0.0, y);
-        s::line(ui.painter(), at(17.0), Align::Center, t!("Change account"), w::font_bold(28.0), Color32::WHITE);
-        s::line(ui.painter(), at(52.0), Align::Center, t!("Select a user or sign in with new credentials"), w::font(16.0), s::hex(0xb8bcbf));
-        let pick = login_window::choose(ui, at(82.0), width, others);
-        login_window::ask_each_time(app, ui, at(82.0 + login_window::TILES + 32.0));
+        let pick = s::dialog_body(ui, |ui| {
+            let (from, width) = (ui.cursor().min, ui.available_width());
+            let at = |y: f32| from + egui::vec2(width / 2.0, y);
+            let mut y = centered(ui, at(17.0), t!("Change account"), w::font_bold(28.0), Color32::WHITE, width);
+            y += centered(ui, at(52.0 + y), t!("Select a user or sign in with new credentials"), w::font(16.0), s::hex(0xb8bcbf), width);
+            // Tiles under 40 points could not be told apart: they go on in another row.
+            let (pick, tiles) = login_window::choose(ui, at(82.0 + y), width, others, 40.0);
+            y += 82.0 + tiles + 19.0;
+            y += login_window::ask_each_time(app, ui, at(y), width);
+            ui.allocate_space(egui::vec2(width, y + 1.0));
+            pick
+        });
         (pick, s::close_cross(ui, corner))
     });
     let (pick, closed) = modal.inner;
@@ -164,7 +184,8 @@ fn change_account(app: &mut SteamApp, ctx: &egui::Context, others: &[client::Sav
         }
         Some(login_window::Pick::Forget(account)) => {
             login::forget(app, &account);
-            true
+            // Without another one to choose the question would sign out at once.
+            others.len() > 1
         }
         None => !closed && !modal.response.should_close(),
     }

@@ -165,18 +165,22 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
     ui.set_width(s::dialog_width(ui.ctx(), 480.0));
     match &dialog.result {
         Some(Ok(items)) => {
-            s::dialog_title(ui, t!("Activation Successful!"), false);
-            s::dialog_text(ui, t!("Your product activation code has successfully been activated. This product or products are now permanently associated with your Steam account."));
-            ui.add_space(8.0);
-            for item in items {
-                ui.add(egui::Label::new(w::text(item, 14.0, Color32::WHITE)).wrap());
-            }
+            s::dialog_body(ui, |ui| {
+                s::dialog_title(ui, t!("Activation Successful!"), false);
+                s::dialog_text(ui, t!("Your product activation code has successfully been activated. This product or products are now permanently associated with your Steam account."));
+                ui.add_space(8.0);
+                for item in items {
+                    ui.add(egui::Label::new(w::text(item, 14.0, Color32::WHITE)).wrap());
+                }
+            });
             s::dialog_buttons(ui, &[(t!("Close"), s::Look::Blue, true)]).is_some()
         }
         Some(Err(e)) => {
             let (title, text) = refusal(e);
-            s::dialog_title(ui, title, true);
-            s::dialog_text(ui, &text.map_or_else(|| i18n::tr_dyn(e), String::from));
+            s::dialog_body(ui, |ui| {
+                s::dialog_title(ui, title, true);
+                s::dialog_text(ui, &text.map_or_else(|| i18n::tr_dyn(e), String::from));
+            });
             match s::dialog_buttons(ui, &[(t!("Try again"), s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]) {
                 Some(0) => {
                     dialog.result = None;
@@ -186,8 +190,10 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
             }
         }
         None => {
-            s::dialog_title(ui, t!("Activate a product on Steam|title"), false);
-            s::dialog_text(ui, t!("Enter a product key from a retail box, a bundle or a gift email."));
+            s::dialog_body(ui, |ui| {
+                s::dialog_title(ui, t!("Activate a product on Steam|title"), false);
+                s::dialog_text(ui, t!("Enter a product key from a retail box, a bundle or a gift email."));
+            });
             ui.add_space(12.0);
             let width = ui.available_width();
             let field = ui.add_enabled_ui(!dialog.busy, |ui| s::input(ui, &mut dialog.key, "XXXXX-XXXXX-XXXXX", width, false)).inner;
@@ -229,8 +235,10 @@ pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
 
 fn exit_question(ui: &mut Ui, name: &str, tray: bool) -> Option<usize> {
     ui.set_width(s::dialog_width(ui.ctx(), 600.0));
-    s::dialog_title(ui, t!("Exit Aurora"), false);
-    s::dialog_text(ui, &t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = name));
+    s::dialog_body(ui, |ui| {
+        s::dialog_title(ui, t!("Exit Aurora"), false);
+        s::dialog_text(ui, &t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = name));
+    });
     // Without a tray icon the window is minimized instead.
     let on = if tray { t!("Continue in the tray") } else { t!("Minimize and continue") };
     s::dialog_buttons(ui, &[(t!("Exit"), s::Look::Blue, true), (on, s::Look::Grey, true), (t!("Cancel"), s::Look::Grey, true)])

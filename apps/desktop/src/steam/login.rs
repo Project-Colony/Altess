@@ -624,13 +624,13 @@ fn accounts(app: &mut SteamApp, ui: &mut Ui, room: Rect) {
         paragraph(ui, pos2(x, y - 14.0), &i18n::tr_dyn(e), w::font(13.0), 17.0, hex(0xd75a5a), room.width() - 2.0 * SIDE);
     }
     let saved = app.saved.clone();
-    match choose(ui, pos2(x, y), room.width() - 2.0 * (SIDE - 1.0), &saved) {
+    match choose(ui, pos2(x, y), room.width() - 2.0 * (SIDE - 1.0), &saved, 0.0).0 {
         Some(Pick::Use(account)) => login::sign_in_saved(app, account),
         Some(Pick::Forget(account)) => login::forget(app, &account),
         Some(Pick::Add) => login::add_account(app),
         None => {}
     }
-    ask_each_time(app, ui, pos2(x, y + 185.0));
+    ask_each_time(app, ui, pos2(x, y + 172.0), room.width() - 2.0 * SIDE);
 }
 
 /// What was picked among the accounts.
@@ -640,40 +640,53 @@ pub(super) enum Pick {
     Add,
 }
 
-/// The height of [`choose`], with the names under the tiles.
-pub(super) const TILES: f32 = 152.0;
-
-/// The accounts beside each other and the plus after them, around `top`, within `room` points.
-pub(super) fn choose(ui: &mut Ui, top: Pos2, room: f32, saved: &[SavedAccount]) -> Option<Pick> {
-    let width = tile_width(room, saved.len());
-    let sides = Rangef::new(top.x - room / 2.0, top.x + room / 2.0);
-    let whole = saved.len() as f32 * (width + 20.0) + 0.6 * width;
-    let mut at = pos2((top.x - whole / 2.0).round(), top.y + 6.0);
-    let mut pick = None;
-    for account in saved {
-        match tile(ui, at, width, sides, account) {
-            Some(true) => pick = Some(Pick::Use(account.account_name.clone())),
-            Some(false) => pick = Some(Pick::Forget(account.account_name.clone())),
-            None => {}
-        }
-        at.x += width + 20.0;
-    }
-    if plus(ui, at, width, sides) {
-        pick = Some(Pick::Add);
-    }
-    pick
+/// The most accounts beside each other whose tiles are `least` points wide.
+fn per_row(room: f32, count: usize, least: f32) -> usize {
+    (1..=count).rev().find(|n| tile_width(room, *n) >= least).unwrap_or(1)
 }
 
-/// The switch that brings the chooser up at every start.
-pub(super) fn ask_each_time(app: &SteamApp, ui: &mut Ui, center: Pos2) {
+/// The accounts beside each other and the plus after them, around `top`, within
+/// `room` points, in as many rows as it takes for tiles of `least` points.
+/// Returns the height of it too, with the names under the tiles.
+pub(super) fn choose(ui: &mut Ui, top: Pos2, room: f32, saved: &[SavedAccount], least: f32) -> (Option<Pick>, f32) {
+    let count = per_row(room, saved.len(), least);
+    let width = tile_width(room, count);
+    let sides = Rangef::new(top.x - room / 2.0, top.x + room / 2.0);
+    let (rows, high) = (saved.len().div_ceil(count), width + 52.0);
+    let mut pick = None;
+    for (i, row) in saved.chunks(count).enumerate() {
+        let last = i + 1 == rows;
+        let whole = row.len() as f32 * (width + 20.0) + if last { 0.6 * width } else { -20.0 };
+        let mut at = pos2((top.x - whole / 2.0).round(), top.y + 6.0 + i as f32 * high);
+        for account in row {
+            match tile(ui, at, width, sides, account) {
+                Some(true) => pick = Some(Pick::Use(account.account_name.clone())),
+                Some(false) => pick = Some(Pick::Forget(account.account_name.clone())),
+                None => {}
+            }
+            at.x += width + 20.0;
+        }
+        if last && plus(ui, at, width, sides) {
+            pick = Some(Pick::Add);
+        }
+    }
+    (pick, (rows as f32 * high).max(152.0))
+}
+
+/// The switch that brings the chooser up at every start, under `top` and at
+/// most `width` wide. Returns its height.
+pub(super) fn ask_each_time(app: &SteamApp, ui: &mut Ui, top: Pos2, width: f32) -> f32 {
     let mut ask = app.prefs.ask_account;
-    let label = ui.painter().layout_no_wrap(t!("Ask which account to use each time Aurora starts").to_owned(), w::font(14.0), s::TEXT);
-    let row = Rect::from_center_size(center, vec2(label.size().x + 12.0 + 38.0, 26.0));
-    s::galley(ui.painter(), row.left_center(), Align::Min, label, s::TEXT);
-    let place = Rect::from_min_max(pos2(row.right() - 38.0, row.top() + 2.0), row.max);
+    let label = ui.painter().layout(t!("Ask which account to use each time Aurora starts").to_owned(), w::font(14.0), s::TEXT, width - 50.0);
+    let size = vec2(label.size().x + 12.0 + 38.0, label.size().y.max(26.0));
+    let row = Rect::from_min_size(pos2(top.x - size.x / 2.0, top.y), size);
+    let more: f32 = label.rows.iter().skip(1).map(|r| r.size.y).sum();
+    s::galley(ui.painter(), row.left_center() - vec2(0.0, more / 2.0), Align::Min, label, s::TEXT);
+    let place = Rect::from_min_size(pos2(row.right() - 38.0, row.center().y - 11.0), vec2(38.0, 24.0));
     if s::switch(&mut ui.new_child(UiBuilder::new().id_salt("steam-ask").max_rect(place)), &mut ask).changed() {
         app.shared_flags().lock().unwrap().ask_account = ask;
     }
+    size.y
 }
 
 /// How far a tile is out: under the pointer or with the keyboard on it.
@@ -929,7 +942,7 @@ mod tests {
         for (i, events) in frames.into_iter().enumerate() {
             let screen = Rect::from_min_size(Pos2::ZERO, SIZE.into());
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), focused: true, time: Some(i as f64 * 0.1), events, ..Default::default() }, |ui| {
-                pick = pick.take().or(choose(ui, pos2(350.0, 171.0), 618.0, saved));
+                pick = pick.take().or(choose(ui, pos2(350.0, 171.0), 618.0, saved, 0.0).0);
             });
             out.textures_delta.clear();
             shapes = out.shapes.into_iter().map(|s| s.shape).collect();
@@ -972,6 +985,8 @@ mod tests {
             let width = tile_width(618.0, count);
             assert!(width > 20.0 && count as f32 * (width + 20.0) + 0.6 * width <= 618.1, "{count}: {width}");
         }
+        // One row in the window. The dialog has 536 points, 336 in Small Mode and 166 in its smallest window.
+        assert_eq!([(618.0, 12, 0.0), (536.0, 5, 40.0), (336.0, 2, 40.0), (336.0, 9, 40.0), (166.0, 9, 40.0)].map(|(room, count, least)| per_row(room, count, least)), [12, 5, 2, 5, 2]);
     }
 
     #[test]
