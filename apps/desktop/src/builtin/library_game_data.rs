@@ -109,6 +109,40 @@ mod tests {
     }
 
     #[test]
+    fn only_dlc_in_view_load_their_picture() {
+        struct Asked(std::sync::Mutex<std::collections::HashSet<String>>);
+        impl egui::load::TextureLoader for Asked {
+            fn id(&self) -> &str {
+                "asked"
+            }
+            fn load(&self, _: &egui::Context, uri: &str, _: egui::TextureOptions, _: egui::load::SizeHint) -> egui::load::TextureLoadResult {
+                self.0.lock().unwrap().insert(uri.into());
+                Ok(egui::load::TexturePoll::Pending { size: None })
+            }
+            fn forget(&self, _: &str) {}
+            fn forget_all(&self) {}
+            fn byte_size(&self) -> usize {
+                0
+            }
+        }
+        let asked = std::sync::Arc::new(Asked(Default::default()));
+        let egui = egui::Context::default();
+        egui.add_texture_loader(asked.clone());
+        let (tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (client, state, local, theme) = (client::Client::from_sender(tx), client::State::default(), local::LocalState::default(), Theme::default());
+        let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+        let dlc: Vec<_> = (0..100).map(|i| client::game_page::GameDlc { app_id: i, name: "DLC".into(), picture: format!("https://a/{i}.jpg"), ..Default::default() }).collect();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+            egui.run_ui(input, |ui| Library::default().dlc_row(ui, &theme, &mut ctx, 620, "MORE DLC", &dlc)).textures_delta.clear();
+        }
+        let loaded = asked.0.lock().unwrap().len();
+        assert!((5..=6).contains(&loaded), "{loaded} pictures");
+    }
+
+    #[test]
     fn only_the_demo_gets_web_addresses() {
         assert_eq!(shot_uri("https://a/b.jpg".as_ref()), "https://a/b.jpg");
         assert!(shot_uri("/home/a/1.jpg".as_ref()).starts_with("file://"));

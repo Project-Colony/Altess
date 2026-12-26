@@ -3236,6 +3236,10 @@ impl Library {
                 ui.horizontal(|ui| {
                     for client::game_page::GameDlc { app_id: d, name, picture: url, price, .. } in dlc {
                         let (r, resp) = ui.allocate_exact_size(vec2(220.0, 103.0), Sense::click());
+                        // A game may have a hundred: don't load every picture.
+                        if !ui.is_rect_visible(r) {
+                            continue;
+                        }
                         // DLC without its own art shows the game's, with a DLC badge and the name, like Steam.
                         if !w::paint_cover(ui, r, url, t.corner_small()) {
                             if w::image_state(ui, url) == w::ImageState::Missing {
