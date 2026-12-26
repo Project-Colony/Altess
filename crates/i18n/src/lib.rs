@@ -82,6 +82,14 @@ pub fn language() -> Lang {
     }
 }
 
+/// A language: Aurora's strings, then those of the Steam interface. Two files,
+/// so that new strings of the one never meet new strings of the other.
+macro_rules! locale {
+    ($file:literal) => {
+        concat!(include_str!(concat!("../locales/", $file)), "\n", include_str!(concat!("../locales/steam/", $file)))
+    };
+}
+
 fn table(lang: Lang) -> Option<&'static HashMap<String, &'static str>> {
     static RU: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
     static FR: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
@@ -89,10 +97,10 @@ fn table(lang: Lang) -> Option<&'static HashMap<String, &'static str>> {
     static ZH: OnceLock<HashMap<String, &'static str>> = OnceLock::new();
     match lang {
         Lang::English => None,
-        Lang::Russian => Some(RU.get_or_init(|| load(include_str!("../locales/ru.toml")))),
-        Lang::French => Some(FR.get_or_init(|| load(include_str!("../locales/fr.toml")))),
-        Lang::Spanish => Some(ES.get_or_init(|| load(include_str!("../locales/es.toml")))),
-        Lang::Chinese => Some(ZH.get_or_init(|| load(include_str!("../locales/zh.toml")))),
+        Lang::Russian => Some(RU.get_or_init(|| load(locale!("ru.toml")))),
+        Lang::French => Some(FR.get_or_init(|| load(locale!("fr.toml")))),
+        Lang::Spanish => Some(ES.get_or_init(|| load(locale!("es.toml")))),
+        Lang::Chinese => Some(ZH.get_or_init(|| load(locale!("zh.toml")))),
     }
 }
 
@@ -206,6 +214,13 @@ mod tests {
             assert_eq!(language(), lang);
         }
         set_language(Lang::English);
+    }
+
+    #[test]
+    fn steam_words_stand_beside_auroras() {
+        let french = table(Lang::French).unwrap();
+        assert_eq!((french["View"], french["View|steam"]), ("Voir", "Afficher"));
+        assert_eq!(strip_context("View|steam"), "View");
     }
 
     #[test]

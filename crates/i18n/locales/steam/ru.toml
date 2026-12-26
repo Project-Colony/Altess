@@ -1,0 +1,31 @@
+# Russian texts of the Steam interface, read together with ../ru.toml.
+# A key that is already there cannot stand here too. Where Steam says it in
+# other words, the key gets a suffix: t!("View|steam"). English drops it.
+# Add new lines under their heading, in all four languages.
+
+# --- Window: title row, tabs, address bar, bottom bar ---
+
+# --- Menus: top menus, tab lists, account, Add a Game ---
+"View|steam" = "Вид"
+
+# --- Notifications ---
+
+# --- Library column and filter panel ---
+
+# --- Library home and collections ---
+
+# --- Game page and game menu ---
+
+# --- Downloads ---
+
+# --- Library dialogs, moving, backup and restore ---
+
+# --- Settings ---
+
+# --- Properties of a game ---
+
+# --- Friends and chat ---
+
+# --- Sign-in and small windows ---
+
+# --- Store, community, profile, inventory ---
