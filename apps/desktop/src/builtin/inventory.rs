@@ -77,6 +77,8 @@ pub struct Inventory {
     /// The trade offer being put together.
     trade: Option<trade::TradeDialog>,
     listings_requested: bool,
+    /// Steam has not answered yet.
+    listings_loading: bool,
 }
 
 impl Extension for Inventory {
@@ -252,13 +254,13 @@ impl Extension for Inventory {
                     };
                     if w::chip(ui, &t, &format!("{}  {}{n}", icons::STOREFRONT, t!("My listings")), self.view == View::Listings).clicked() {
                         self.view = View::Listings;
-                        ctx.send(Command::LoadMyListings);
+                        self.load_listings(ctx);
                     }
                 }
             });
             if mine && !self.listings_requested {
                 self.listings_requested = true;
-                ctx.send(Command::LoadMyListings);
+                self.load_listings(ctx);
             }
             if self.view == View::Listings {
                 ui.add_space(12.0);
@@ -457,6 +459,7 @@ impl Extension for Inventory {
             // What came in is gone with the account, so it has to be asked for again.
             Event::LoggedOut { .. } => *self = Self { owner: self.owner, view: self.view, ..Self::default() },
             Event::Inventory(inv) => _ = self.requested.remove(&(inv.steam_id, inv.app_id, inv.context_id)),
+            Event::MyListings(_) => self.listings_loading = false,
             Event::TradeOfferSent { result, .. } => self.trade_sent(ctx, result),
             Event::ItemListed { result, .. } => {
                 match result {
@@ -464,7 +467,9 @@ impl Extension for Inventory {
                     Ok(false) => ctx.toast(t!("Your item is on the Community Market")),
                     Err(e) => ctx.toast(t!("Couldn't list the item: {error}", error = i18n::tr_dyn(e))),
                 }
-                ctx.send(Command::LoadMyListings);
+                // Also while an older request is open: it may have missed this item.
+                self.listings_loading = false;
+                self.load_listings(ctx);
             }
             Event::ListingCancelled { result, .. } => match result {
                 Ok(()) => ctx.toast(t!("Listing removed. The item is back in your inventory.")),
@@ -489,6 +494,12 @@ impl Inventory {
         if self.requested.insert(key) {
             let (steam_id, app_id, context_id) = key;
             ctx.send(Command::LoadInventory { steam_id, app_id, context_id, language: i18n::language().steam_name().to_string() });
+        }
+    }
+
+    fn load_listings(&mut self, ctx: &Ctx) {
+        if !std::mem::replace(&mut self.listings_loading, true) {
+            ctx.send(Command::LoadMyListings);
         }
     }
 
@@ -837,6 +848,43 @@ mod tests {
             assert!(bench.has("Pen 1"));
             bench.answer(730, 4, 4, None);
             assert!(!bench.has("items were loaded") && !bench.has("Retry"));
+        }
+    }
+
+    #[test]
+    fn a_busy_market_keeps_the_list_and_can_be_asked_again() {
+        for theme in themes() {
+            let mut bench = Bench::new(theme, pens(1));
+            (bench.page.owner, bench.page.view) = (None, View::Listings);
+            bench.state.inventory_apps.insert(1, pens(1));
+            let loads = |bench: &mut Bench| {
+                bench.draw(vec![]);
+                std::iter::from_fn(|| bench.sent.try_recv().ok()).filter(|c| matches!(c, Command::LoadMyListings)).count()
+            };
+            assert_eq!(loads(&mut bench), 1);
+            let busy = "The Market is busy. Try again in a minute.";
+            bench.event(Event::MyListings(Err(busy.into())));
+            assert!(bench.has("Couldn't load your listings") && bench.has(busy));
+            for _ in 0..3 {
+                bench.press("Retry");
+            }
+            assert_eq!(loads(&mut bench), 1);
+
+            let listing = |n| model::MyListing { listing_id: n, name: format!("Pen {n}"), amount: 1, buyer_pays: 115, you_receive: 100, currency: 3, ..Default::default() };
+            let mut list = model::MyListings { listings: (0..2000).map(listing).collect(), ..Default::default() };
+            list.listings[0].name.clear();
+            bench.event(Event::MyListings(Ok(list)));
+            assert!(!bench.has("Retry") && bench.has("Unknown"));
+            let drawn = bench.draw(vec![]).iter().filter(|t| t.0.starts_with("Pen ")).count();
+            assert!((5..20).contains(&drawn), "only what can be seen is drawn: {drawn}");
+            bench.press("Refresh");
+            bench.event(Event::MyListings(Err(busy.into())));
+            assert!(bench.has("Couldn't load your listings") && bench.has(busy) && bench.has("Pen 1"));
+            assert_eq!(loads(&mut bench), 1);
+            // An item was put on sale while a reload is open: that one may have missed it.
+            bench.press("Retry");
+            bench.event(Event::ItemListed { asset_id: 1, result: Ok(false) });
+            assert_eq!(loads(&mut bench), 2);
         }
     }
 }

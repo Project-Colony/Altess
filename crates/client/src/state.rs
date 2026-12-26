@@ -36,6 +36,8 @@ pub struct State {
     /// Market prices by (app, market hash name).
     pub market_prices: crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 128>,
     pub my_listings: Option<Result<model::MyListings, String>>,
+    /// Why the last request for them failed. The list from before stays in `my_listings`.
+    pub my_listings_error: Option<String>,
     pub profile_edit: Option<Result<model::ProfileEdit, String>>,
     /// Location lists by (country, state).
     pub locations: HashMap<(Option<String>, Option<String>), Vec<(String, String)>>,
@@ -266,7 +268,13 @@ impl State {
                 }
                 self.market_prices.insert((*app_id, hash_name.clone()), result);
             }
-            Event::MyListings(r) => self.my_listings = Some(r.clone()),
+            Event::MyListings(r) => {
+                // A failed reload leaves the list from before.
+                self.my_listings_error = r.as_ref().err().cloned();
+                if r.is_ok() || !matches!(self.my_listings, Some(Ok(_))) {
+                    self.my_listings = Some(r.clone());
+                }
+            }
             Event::ProfileEdit(r) => self.profile_edit = Some(r.clone()),
             Event::Locations { country, state, result: Ok(l) } => {
                 self.locations.insert((country.clone(), state.clone()), l.clone());
@@ -1196,6 +1204,27 @@ mod family_tests {
         }
         state.apply(&reply(20, 5, Ok(())));
         assert_eq!(preferred(&state), Some(30));
+    }
+}
+
+#[cfg(test)]
+mod market_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_reload_keeps_the_listings() {
+        let mut state = State::default();
+        state.apply(&Event::MyListings(Err("busy".into())));
+        assert!(matches!(&state.my_listings, Some(Err(_))));
+        let order = model::BuyOrder { order_id: 7, ..Default::default() };
+        let list = model::MyListings { buy_orders: vec![order], ..Default::default() };
+        state.apply(&Event::MyListings(Ok(list.clone())));
+        assert_eq!(state.my_listings_error, None);
+        state.apply(&Event::MyListings(Err("busy".into())));
+        assert_eq!(state.my_listings_error.as_deref(), Some("busy"));
+        assert!(matches!(&state.my_listings, Some(Ok(l)) if l.buy_orders.len() == 1));
+        state.apply(&Event::MyListings(Ok(list)));
+        assert_eq!(state.my_listings_error, None);
     }
 }
 
