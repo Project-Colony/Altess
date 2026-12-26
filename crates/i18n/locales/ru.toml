@@ -2874,6 +2874,8 @@
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam не изменил приватность игры. Попробуйте ещё раз чуть позже."
 "xdg-mime is missing. Install the xdg-utils package." = "Не найдена программа xdg-mime. Установите пакет xdg-utils."
 "Your desktop kept its own choice for steam:// links." = "Рабочий стол оставил свой выбор для ссылок steam://."
+"Your desktop can't start Aurora from its folder: the path has a space or a special character. Move Aurora to another folder." = "Рабочий стол не может запустить Aurora из её папки: в пути есть пробел или особый символ. Переместите Aurora в другую папку."
+"Aurora's program file is gone. Start Aurora again and retry." = "Файл программы Aurora исчез. Запустите Aurora заново и повторите попытку."
 "Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now." = "Aurora больше не открывает ссылки steam://. Официальный клиент Steam не найден, поэтому сейчас их ничто не открывает."
 "Start Aurora with the computer" = "Запускать Aurora вместе с компьютером"
 "Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting." = "Рабочий стол запускает её после входа в систему. Отдельному оконному менеджеру, например Hyprland или Sway, может понадобиться своя настройка."

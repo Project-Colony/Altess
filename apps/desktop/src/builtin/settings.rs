@@ -1107,7 +1107,7 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
             }
             let now = on.then_some(tray);
             if now != was && let Err(e) = set_autostart(now) {
-                ctx.toast(e);
+                ctx.toast(i18n::tr_dyn(&e));
             }
         }
     });

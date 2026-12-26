@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 const SCHEME: &str = "x-scheme-handler/steam";
 const HANDLER: &str = "aurora-steam-links.desktop";
+const BAD_PATH: &str = "Your desktop can't start Aurora from its folder: the path has a space or a special character. Move Aurora to another folder.";
 /// The official client's own entry, as a package and as a Flatpak.
 const OFFICIAL: [&str; 2] = ["steam.desktop", "com.valvesoftware.Steam.desktop"];
 
@@ -28,13 +29,27 @@ fn program() -> Result<PathBuf, String> {
         .filter(|dir| exe.starts_with(dir))
         .and_then(|_| std::env::var_os("APPIMAGE"))
         .map(PathBuf::from);
-    Ok(image.unwrap_or(exe))
+    let program = image.unwrap_or_else(|| in_place(exe));
+    if program.is_file() { Ok(program) } else { Err("Aurora's program file is gone. Start Aurora again and retry.".into()) }
+}
+
+/// Linux adds a suffix to the path of a running program whose file was
+/// replaced, as an update of the package does.
+fn in_place(exe: PathBuf) -> PathBuf {
+    let new = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map(PathBuf::from).filter(|p| p.is_file());
+    new.unwrap_or(exe)
+}
+
+/// Whether the path stands in an `Exec` line as it is.
+fn is_plain(path: &str) -> bool {
+    path.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+'))
 }
 
 /// An `Exec` line for `program`. Quotes only where the path needs them:
-/// GNOME and KDE read them, xdg-utils' own parser doesn't.
+/// GNOME and KDE read them, xdg-utils' own parser doesn't. The format has `%%`
+/// for a percent sign, but neither GLib nor systemd starts a program with one.
 fn exec_line(program: &Path, arg: &str) -> Result<String, String> {
-    let path = program.to_str().filter(|p| !p.contains(char::is_control)).ok_or("Aurora's path can't be written in a desktop entry")?;
+    let path = program.to_str().filter(|p| !p.contains(|c: char| c.is_control() || c == '%')).ok_or(BAD_PATH)?;
     let mut out = String::new();
     for c in path.chars() {
         match c {
@@ -44,12 +59,10 @@ fn exec_line(program: &Path, arg: &str) -> Result<String, String> {
                 out.push(c);
             }
             '\\' => out.push_str("\\\\\\\\"),
-            '%' => out.push_str("%%"),
             _ => out.push(c),
         }
     }
-    let plain = path.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+' | '%'));
-    Ok(format!("Exec={}{}{arg}", if plain { out } else { format!("\"{out}\"") }, if arg.is_empty() { "" } else { " " }))
+    Ok(format!("Exec={}{}{arg}", if is_plain(path) { out } else { format!("\"{out}\"") }, if arg.is_empty() { "" } else { " " }))
 }
 
 fn write(path: &Path, lines: &[&str]) -> Result<(), String> {
@@ -94,13 +107,32 @@ pub fn is_default_handler() -> bool {
     handler_file().is_ok_and(|f| f.is_file()) && xdg_mime(&["query", "default", SCHEME]).is_ok_and(|h| h == HANDLER)
 }
 
+/// Stands in for a program path that needs quotes.
+fn program_link() -> PathBuf {
+    client::store::config_dir().join("aurora-steam-links")
+}
+
 /// Make Aurora open `steam://` links (saves the old handler first).
 pub fn register() -> Result<(), String> {
+    register_program(&program()?)
+}
+
+fn register_program(program: &Path) -> Result<(), String> {
+    let link = program_link();
+    let plain = |path: &Path| path.to_str().is_some_and(is_plain);
+    let exec = if !plain(program) && plain(&link) {
+        remove(&link)?;
+        std::fs::create_dir_all(client::store::config_dir())
+            .and_then(|_| std::os::unix::fs::symlink(program, &link))
+            .map_err(|e| format!("{}: {e}", link.display()))?;
+        exec_line(&link, "%u")?
+    } else {
+        exec_line(program, "%u")?
+    };
     let old = xdg_mime(&["query", "default", SCHEME])?;
     if !old.is_empty() && old != HANDLER {
         write(&previous_file(), &[&old])?;
     }
-    let exec = exec_line(&program()?, "%u")?;
     let mime = format!("MimeType={SCHEME};");
     write(
         &handler_file()?,
@@ -111,7 +143,7 @@ pub fn register() -> Result<(), String> {
         return Ok(());
     }
     let _ = unregister();
-    Err("Your desktop kept its own choice for steam:// links.".into())
+    Err(if exec.contains('"') { BAD_PATH } else { "Your desktop kept its own choice for steam:// links." }.into())
 }
 
 /// Give `steam://` links back to whatever handled them before, or else to the
@@ -124,6 +156,7 @@ pub fn unregister() -> Result<(), String> {
     }
     remove(&handler_file()?)?;
     let _ = remove(&previous_file());
+    let _ = remove(&program_link());
     if next.is_some() { Ok(()) } else { Err("Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now.".into()) }
 }
 
@@ -210,6 +243,18 @@ mod tests {
         assert_eq!(handler(), "steam.desktop");
         assert!(!is_default_handler() && !handler_file().unwrap().exists() && !previous_file().exists());
 
+        // xdg-mime splits a quoted path at its space: a link stands in for it.
+        let program = system.join("my 100% apps/aurora");
+        write(&program, &["#!/bin/sh"]).unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        register_program(&program).unwrap();
+        register_program(&program).unwrap();
+        assert!(is_default_handler());
+        assert_eq!(std::fs::read_link(program_link()).unwrap(), program);
+        assert!(std::fs::read_to_string(handler_file().unwrap()).unwrap().contains(&format!("Exec={} %u\n", program_link().display())));
+        unregister().unwrap();
+        assert!(handler() == "steam.desktop" && std::fs::symlink_metadata(program_link()).is_err());
+
         // Another handler was chosen before: it gets the links back.
         write(&system.join("other.desktop"), &["[Desktop Entry]", "Type=Application", "Name=Other", "Exec=sh %u"]).unwrap();
         xdg_mime(&["default", "other.desktop", SCHEME]).unwrap();
@@ -259,9 +304,21 @@ mod tests {
         assert_eq!(line("/opt/aurora/aurora", "%u"), "Exec=/opt/aurora/aurora %u");
         assert_eq!(line("/home/é/Aurora-1.0_x86+1.AppImage", ""), "Exec=/home/é/Aurora-1.0_x86+1.AppImage");
         assert_eq!(line("/my games/aurora", "%u"), "Exec=\"/my games/aurora\" %u");
-        assert_eq!(line("/100%/aurora", "%u"), "Exec=/100%%/aurora %u");
         assert_eq!(line("/a$b`c\"d\\e", ""), r#"Exec="/a\\$b\\`c\\"d\\\\e""#);
-        // A line break would start a new key in the file.
+        // A line break would start a new key in the file, and nothing starts "/100%%/aurora".
         assert!(exec_line(Path::new("/a\nExec=evil"), "").is_err());
+        assert!(exec_line(Path::new("/100%/aurora"), "").is_err());
+    }
+
+    #[test]
+    fn a_replaced_program_keeps_its_path() {
+        let dir = std::env::temp_dir().join(format!("aurora-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (now, before) = (dir.join("aurora"), dir.join("aurora (deleted)"));
+        assert_eq!(in_place(before.clone()), before, "nothing took its place");
+        std::fs::write(&now, "").unwrap();
+        assert_eq!(in_place(before), now);
+        assert_eq!(in_place(now.clone()), now);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

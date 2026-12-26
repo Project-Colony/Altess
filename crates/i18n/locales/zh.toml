@@ -2763,6 +2763,8 @@
 "Steam didn't change the game's privacy. Try again in a moment." = "Steam 未更改此游戏的隐私设置。请稍后再试。"
 "xdg-mime is missing. Install the xdg-utils package." = "找不到 xdg-mime。请安装 xdg-utils 软件包。"
 "Your desktop kept its own choice for steam:// links." = "您的桌面环境保留了它自己对 steam:// 链接的设置。"
+"Your desktop can't start Aurora from its folder: the path has a space or a special character. Move Aurora to another folder." = "您的桌面环境无法从当前文件夹启动 Aurora：路径中含有空格或特殊字符。请将 Aurora 移到其他文件夹。"
+"Aurora's program file is gone. Start Aurora again and retry." = "Aurora 的程序文件已不存在。请重新启动 Aurora 后再试。"
 "Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now." = "Aurora 不再打开 steam:// 链接。未找到官方 Steam 客户端，因此目前没有程序会打开它们。"
 "Start Aurora with the computer" = "开机时启动 Aurora"
 "Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting." = "登录系统后由桌面环境启动。单独使用的窗口管理器（如 Hyprland 或 Sway）可能需要自行设置。"
