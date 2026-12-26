@@ -151,12 +151,15 @@ mod bench {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
             let (egui, theme, with_column) = (self.egui.clone(), self.theme.clone(), self.column);
             let mut out = self.with(|library, ctx| {
-                egui.run_ui(input, |ui| match (library.collections_view, library.hidden_only) {
-                    _ if with_column => assert!(library.steam_page(ui, &theme, ctx)),
-                    (Some(CollectionsView::Overview), _) => library.collections_overview(ui, &theme, ctx),
-                    (Some(CollectionsView::Detail(i)), _) => library.collection_detail(i, ui, &theme, ctx),
-                    (None, true) => library.hidden_games_page(ui, &theme, ctx),
-                    (None, false) => library.home(ui, &theme, ctx),
+                egui.run_ui(input, |ui| {
+                    match (library.collections_view, library.hidden_only) {
+                        _ if with_column => assert!(library.steam_page(ui, &theme, ctx)),
+                        (Some(CollectionsView::Overview), _) => library.collections_overview(ui, &theme, ctx),
+                        (Some(CollectionsView::Detail(i)), _) => library.collection_detail(i, ui, &theme, ctx),
+                        (None, true) => library.hidden_games_page(ui, &theme, ctx),
+                        (None, false) => library.home(ui, &theme, ctx),
+                    }
+                    library.steam_end_renaming(ui);
                 })
             });
             out.textures_delta.clear();

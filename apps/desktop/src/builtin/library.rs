@@ -3999,6 +3999,7 @@ impl Library {
     /// isn't left waiting on a dialog that isn't shown.
     pub(crate) fn background_dialogs(&mut self, ui: &mut Ui, ctx: &mut Ctx, big_picture: bool) {
         let t = ctx.theme.clone();
+        self.steam_end_renaming(ui);
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
         // Steam keeps a game's Properties open whatever page the main window

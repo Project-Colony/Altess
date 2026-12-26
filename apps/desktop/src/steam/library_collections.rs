@@ -12,8 +12,22 @@ const SQUARE: CornerRadius = CornerRadius::ZERO;
 /// What these views remember between frames.
 #[derive(Default)]
 pub(super) struct State {
-    /// The name that is typed for a collection, and the collection.
-    renaming: Option<(usize, String)>,
+    renaming: Option<Renaming>,
+}
+
+/// The name that is typed for a collection.
+struct Renaming {
+    /// The [`collection_key`] of the collection.
+    key: String,
+    text: String,
+    /// The last picture with the field.
+    drawn: (egui::Context, u64),
+}
+
+impl Renaming {
+    fn new(ui: &Ui, collection: &Collection) -> Self {
+        Self { key: collection_key(collection), text: collection.name.clone(), drawn: (ui.ctx().clone(), ui.ctx().cumulative_pass_nr()) }
+    }
 }
 
 /// Behind these pages: light from the left, darker towards the corners.
@@ -183,7 +197,7 @@ impl Library {
             self.steam.side.removing = self.collections.get(index).map(collection_key);
         } else if rename {
             // Steam goes to the page of the collection and changes the name there.
-            self.steam.collections.renaming = Some((index, name));
+            self.steam.collections.renaming = Some(Renaming::new(ui, &self.collections[index]));
             self.collections_view = Some(CollectionsView::Detail(index));
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.steam.collections.renaming = None;
@@ -281,16 +295,38 @@ impl Library {
         }
     }
 
+    /// Take the name that was typed. An empty one changes nothing.
+    fn steam_rename(&mut self) {
+        let Some(Renaming { key, text, .. }) = self.steam.collections.renaming.take() else { return };
+        if let Some(c) = self.collections.iter_mut().find(|c| collection_key(c) == key)
+            && !text.trim().is_empty()
+        {
+            c.name = text.trim().to_owned();
+        }
+    }
+
+    /// Called at the end of every picture: when the page with the field is no
+    /// longer there, its name is taken, as after a click elsewhere.
+    pub(crate) fn steam_end_renaming(&mut self, ui: &Ui) {
+        // The in-game overlay has the library too, in pictures of its own.
+        let left = |r: &Renaming| r.drawn.0 == *ui.ctx() && r.drawn.1 < ui.ctx().cumulative_pass_nr();
+        if self.steam.collections.renaming.as_ref().is_some_and(left) {
+            self.steam_rename();
+        }
+    }
+
     /// The first row of such a page. The pencil turns the name into a field.
     fn steam_list_title(&mut self, ui: &mut Ui, row: Rect, name: &str, count: &str, index: Option<usize>, unlisted: usize) {
         let y = row.center().y;
         let color = hex(0xd3d3d3);
         let mut x = row.left();
         let id = ui.scope_id().with("steam-list-title");
-        if let Some((of, text)) = self.steam.collections.renaming.as_mut().filter(|r| Some(r.0) == index) {
+        let key = index.map(|i| collection_key(&self.collections[i]));
+        if let Some(renaming) = self.steam.collections.renaming.as_mut().filter(|r| Some(&r.key) == key.as_ref()) {
+            renaming.drawn = (ui.ctx().clone(), ui.ctx().cumulative_pass_nr());
             let field = Rect::from_min_size(row.min - vec2(8.0, 0.0), vec2(340.0, 28.0));
             ui.painter().rect_filled(field, CornerRadius::same(3), Color32::from_black_alpha(64));
-            let edit = egui::TextEdit::singleline(text).id(id.with("field")).font(w::font(16.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::LEFT_CENTER);
+            let edit = egui::TextEdit::singleline(&mut renaming.text).id(id.with("field")).font(w::font(16.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::LEFT_CENTER);
             // In a ui of its own: the covers under the title stay where they are.
             let inside = field.shrink2(vec2(8.0, 0.0));
             let resp = ui.new_child(egui::UiBuilder::new().max_rect(inside)).put(inside, edit).with_edit_menu();
@@ -300,13 +336,11 @@ impl Library {
             cancel.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Cancel")));
             glyphs::paint(ui, cross.shrink(1.0), glyphs::CLOSE, if cancel.hovered() { Color32::WHITE } else { hex(0xa9a9a9) });
             let back = cancel.on_hover_cursor(egui::CursorIcon::PointingHand).contains_pointer() && ui.input(|i| i.pointer.any_pressed()) || ui.input(|i| i.key_pressed(egui::Key::Escape));
-            // Like Steam, a click elsewhere keeps the name. An empty one changes nothing.
-            if back || resp.lost_focus() {
-                let (of, text) = (*of, text.trim().to_owned());
-                if !back && !text.is_empty() {
-                    self.collections[of].name = text;
-                }
+            // Like Steam, a click elsewhere keeps the name.
+            if back {
                 self.steam.collections.renaming = None;
+            } else if resp.lost_focus() {
+                self.steam_rename();
             }
             x = cross.right();
         } else {
@@ -328,7 +362,7 @@ impl Library {
                 s::focus(ui, &resp, pencil, SQUARE);
                 x = pencil.right();
                 if resp.on_hover_text(t!("Rename Collection|steam")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.steam.collections.renaming = Some((i, name.to_owned()));
+                    self.steam.collections.renaming = Some(Renaming::new(ui, &self.collections[i]));
                 }
             }
         }
@@ -583,13 +617,39 @@ mod tests {
     #[test]
     fn a_collection_is_renamed_in_place() {
         let mut bench = bench();
-        bench.library.collections_view = Some(CollectionsView::Detail(0));
-        bench.library.steam.collections.renaming = Some((0, "Couch".into()));
-        bench.frame(vec![]);
-        bench.frame(vec![]);
+        type_more(&mut bench, " 2");
         bench.frame(vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
         bench.frame(vec![]);
-        assert_eq!(bench.library.collections[0].name, "Couch");
+        assert_eq!(bench.library.collections[0].name, "Co-op 2");
         assert!(bench.library.steam.collections.renaming.is_none());
+    }
+
+    /// Opens the page of the first collection, clicks its pencil and types after the name.
+    fn type_more(bench: &mut Bench, more: &str) {
+        bench.library.collections_view = Some(CollectionsView::Detail(0));
+        bench.frame(vec![]);
+        let title = bench.frame(vec![]).text(&bench.library.collections[0].name.to_uppercase());
+        bench.click(pos2(title.right() + 17.0, title.center().y));
+        bench.frame(vec![egui::Event::Text(more.into())]);
+        assert!(bench.frame(vec![]).has(&format!("{}{more}", bench.library.collections[0].name)));
+    }
+
+    #[test]
+    fn a_name_is_kept_when_its_page_is_left_without_a_click() {
+        let mut bench = bench();
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [2].into(), steam_id: None });
+        type_more(&mut bench, " 2");
+        bench.library.collections_view = None; // the back button of the mouse
+        bench.frame(vec![]);
+        assert_eq!(bench.library.collections[0].name, "Co-op 2");
+        assert!(bench.library.steam.collections.renaming.is_none());
+
+        // The place in the list now belongs to another collection.
+        type_more(&mut bench, " 3");
+        bench.library.collections.remove(0);
+        bench.frame(vec![]);
+        bench.frame(vec![]);
+        assert_eq!(bench.library.collections[0].name, "RPG");
+        assert!(bench.frame(vec![]).has("RPG"), "no field with the other name");
     }
 }
