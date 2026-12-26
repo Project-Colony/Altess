@@ -37,9 +37,9 @@ type Usage = Arc<Mutex<Option<(Parts, HashMap<AppId, Parts>)>>>;
 #[derive(Default)]
 pub(super) struct State {
     folders: Folders,
-    /// Of the folder on screen, and when it was asked for. The one before it
-    /// shows until it is there.
-    usage: Option<(PathBuf, Instant, Usage)>,
+    /// Of the folder on screen, and when it was there. The one before it shows
+    /// until then.
+    usage: Option<(PathBuf, Option<Instant>, Usage)>,
     known: Option<(PathBuf, Parts, HashMap<AppId, Parts>)>,
     /// The folder on screen.
     folder: PathBuf,
@@ -70,13 +70,15 @@ impl State {
         }
         let shown = |view: &Self| drives.iter().position(|d| d.path == view.folder).unwrap_or(0);
         let local = ctx.local;
+        // Proton and the like take space too.
+        let tools = crate::builtin::tools::rows(ui, ctx);
         let mut games = Vec::new();
         if !drives.is_empty() {
             self.folder = drives[shown(self)].path.clone();
             self.choice(ui, ctx, &drives, shown(self));
             // The list may have chosen another one.
             let drive = &drives[shown(self)];
-            games = local.games.iter().filter(|g| g.library == self.folder).collect();
+            games = local.games.iter().chain(tools.iter().filter_map(|t| t.installed.as_ref())).filter(|g| g.library == self.folder).collect();
             self.look(ui.ctx());
             self.space(ui, ctx, drive, &games, dialog);
             self.heading(ui, games.len());
@@ -105,8 +107,9 @@ impl State {
             cache(ui);
         });
         if !drives.is_empty() {
-            self.actions(ui, ctx, page.with_min_y(page.bottom() - foot), drives.len(), dialog);
+            self.actions(ui, ctx, page.with_min_y(page.bottom() - foot), drives.len(), &tools, dialog);
         }
+        crate::builtin::tools::confirm_removal(ui.ctx(), t, ctx);
         if let Some(mut open) = dialog.take() {
             if open.show(ui, t, ctx, "settings") {
                 *dialog = Some(open);
@@ -120,16 +123,21 @@ impl State {
 
     /// Ask what fills the folder on screen, again after a while.
     fn look(&mut self, egui: &egui::Context) {
-        if self.usage.as_ref().is_none_or(|(folder, at, _)| *folder != self.folder || at.elapsed() > Duration::from_secs(60)) {
+        if let Some((folder, at, usage)) = &mut self.usage
+            && let Some((all, each)) = usage.lock().unwrap().take()
+        {
+            *at = Some(Instant::now());
+            self.known = Some((folder.clone(), all, each));
+        }
+        // A slow drive may take longer than this for one look.
+        let old = |at: &Option<Instant>| at.is_some_and(|at| at.elapsed() > Duration::from_secs(60));
+        if self.usage.as_ref().is_none_or(|(folder, at, _)| *folder != self.folder || old(at)) {
             let (usage, folder, egui) = (Usage::default(), self.folder.clone(), egui.clone());
-            self.usage = Some((folder.clone(), Instant::now(), usage.clone()));
+            self.usage = Some((folder.clone(), None, usage.clone()));
             std::thread::spawn(move || {
                 *usage.lock().unwrap() = Some(local::libraries::usage(&folder));
                 egui.request_repaint();
             });
-        }
-        if let Some((all, each)) = self.usage.as_ref().and_then(|u| u.2.lock().unwrap().take()) {
-            self.known = Some((self.folder.clone(), all, each));
         }
     }
 
@@ -351,9 +359,13 @@ impl State {
     }
 
     /// The two buttons at the bottom of the window, and what they are about.
-    fn actions(&mut self, ui: &mut Ui, ctx: &mut Ctx, foot: Rect, drives: usize, dialog: &mut Option<StorageDialog>) {
-        let game = self.ticked.and_then(|id| ctx.local.games.iter().find(|g| g.app_id == id && g.library == self.folder)).cloned();
+    fn actions(&mut self, ui: &mut Ui, ctx: &mut Ctx, foot: Rect, drives: usize, tools: &[client::tools::Row], dialog: &mut Option<StorageDialog>) {
+        let here = |g: &&InstalledGame| Some(g.app_id) == self.ticked && g.library == self.folder;
+        let tool = tools.iter().find(|t| t.installed.as_ref().is_some_and(|g| here(&g)));
+        let game = ctx.local.games.iter().find(here).or(tool.and_then(|t| t.installed.as_ref())).cloned();
         let busy = game.as_ref().is_some_and(|g| ctx.state.moving.contains_key(&g.app_id) || ctx.state.playing == Some(g.app_id));
+        // One tool may run in another, which then has to go first.
+        let needed_by = tool.and_then(|t| t.needed_by.as_ref());
         let row = foot.with_max_y(foot.top() + 34.0);
         let width = ((row.width() - 48.0) / 2.0).min(140.0);
         if let Some(game) = &game {
@@ -364,7 +376,9 @@ impl State {
         }
         // Lighter than the buttons of a card, once they can be used.
         let look = |ready: bool| if ready { Look::Grey } else { Look::Card };
-        let (removes, moves) = (game.is_some() && !busy, game.is_some() && !busy && drives > 1);
+        // shortcut: tools stay in their folder, because moving doesn't check
+        // whether a game runs with them; let it ask `client::tools` first.
+        let (removes, moves) = (game.is_some() && !busy && needed_by.is_none(), game.is_some() && !busy && drives > 1 && tool.is_none());
         let mut side = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(vec2(16.0, 0.0))).layout(Layout::right_to_left(Align::Min)));
         side.spacing_mut().item_spacing.x = 16.0;
         side.add_enabled_ui(moves, |ui| {
@@ -376,10 +390,14 @@ impl State {
             }
         });
         side.add_enabled_ui(removes, |ui| {
-            if s::button_sized(ui, t!("Uninstall"), look(removes), 34.0, 13.0, width).clicked()
-                && let Some(game) = &game
-            {
-                ctx.navigate("library", Some(format!("uninstall:{}", game.app_id)));
+            let mut resp = s::button_sized(ui, t!("Uninstall"), look(removes), 34.0, 13.0, width);
+            if let Some(name) = needed_by {
+                resp = resp.on_disabled_hover_text(t!("Needed by {name}", name = name));
+            }
+            match &game {
+                Some(tool) if resp.clicked() && local::is_tool(tool.app_id, &tool.name) => crate::builtin::tools::ask_removal(ui.ctx(), tool),
+                Some(game) if resp.clicked() => ctx.navigate("library", Some(format!("uninstall:{}", game.app_id))),
+                _ => {}
             }
         });
     }
@@ -469,6 +487,76 @@ mod tests {
         assert_eq!(ids(Order::Name), [2, 1, 3]);
         assert_eq!(ids(Order::Played), [3, 1, 2]);
         assert_eq!(ids(Order::Size), [2, 3, 1]);
+    }
+
+    /// Proton takes space like a game. It has its own question before it goes,
+    /// and none at all while another tool runs in it.
+    #[test]
+    fn tools_are_in_the_list_with_the_games() {
+        let top = std::env::temp_dir().join(format!("sir-storage-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("steamapps/common/Proton")).unwrap();
+        std::fs::write(top.join("steamapps/common/Proton/toolmanifest.vdf"), r#""manifest" { "require_tool_appid" "4183110" }"#).unwrap();
+        for (id, name, folder) in [(4628710, "Proton 11.0", "Proton"), (4183110, "Steam Linux Runtime 4.0", "Runtime"), (7, "Game", "Game")] {
+            let text = format!(r#""AppState" {{ "appid" "{id}" "name" "{name}" "installdir" "{folder}" "StateFlags" "4" "SizeOnDisk" "{id}" }}"#);
+            std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), text).unwrap();
+        }
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        theme.apply(&egui);
+        let (state, client) = (client::State::default(), client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0));
+        let local = local::LocalState { steam_root: top.clone(), games: local::scan_library(&top), libraries: vec![top.clone()], ..Default::default() };
+        let mut view = State::default();
+        let mut frame = |view: &mut State, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 800.0))), events, ..Default::default() };
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let mut out = egui.run_ui(input, |ui| view.show(ui, &theme, &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions), &mut None));
+            out.textures_delta.clear();
+            crate::steam::settings_window::texts(&out.shapes)
+        };
+        // The tools are read on a thread.
+        let mut texts = Vec::new();
+        for _ in 0..200 {
+            texts = frame(&mut view, vec![]);
+            if texts.iter().any(|t| t.0 == "Proton 11.0") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let at = |texts: &[(String, Rect)], text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
+        assert!(at(&texts, "Proton 11.0").y < at(&texts, "Steam Linux Runtime 4.0").y && at(&texts, "Steam Linux Runtime 4.0").y < at(&texts, "Game").y, "by size");
+        for (id, asks) in [(4183110, false), (4628710, true)] {
+            view.ticked = Some(id);
+            let button = at(&frame(&mut view, vec![]), "Uninstall");
+            let press = |pressed| egui::Event::PointerButton { pos: button, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(button)], vec![press(true)], vec![press(false)]] {
+                frame(&mut view, events);
+            }
+            let name = "Uninstall Proton 11.0?";
+            assert_eq!(frame(&mut view, vec![]).iter().any(|t| t.0 == name), asks);
+        }
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_look_that_takes_long_is_waited_for() {
+        let egui = egui::Context::default();
+        let mut view = State { folder: "/nonexistent".into(), ..Default::default() };
+        // It was asked for some time ago and is still at work.
+        let out = Usage::default();
+        view.usage = Some((view.folder.clone(), None, out.clone()));
+        view.look(&egui);
+        assert!(view.known.is_none());
+        *out.lock().unwrap() = Some((Parts { games: 5, ..Default::default() }, HashMap::new()));
+        view.look(&egui);
+        assert_eq!(view.known.as_ref().map(|k| k.1.games), Some(5));
+        assert!(view.usage.as_ref().is_some_and(|u| u.1.is_some() && Arc::ptr_eq(&u.2, &out)), "the next one is a minute away");
+        // Another folder doesn't wait for it, and never gets its numbers.
+        view.folder = "/another".into();
+        view.look(&egui);
+        assert!(view.known.as_ref().is_some_and(|k| k.0 != view.folder));
+        assert!(view.usage.as_ref().is_some_and(|u| u.0 == view.folder && u.1.is_none()));
     }
 
     #[test]
