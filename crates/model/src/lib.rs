@@ -235,6 +235,13 @@ pub struct CloudReport {
     pub conflicts: Vec<CloudConflict>,
     /// Files that couldn't be synced, with the reason.
     pub errors: Vec<(String, String)>,
+    /// Files here that Steam Cloud still has to get, those with a conflict included.
+    #[serde(default)]
+    pub waiting: u32,
+    /// Steam's number for the state of the cloud that this is about. Every
+    /// change of a file there gives a new one.
+    #[serde(default)]
+    pub change: u64,
     pub cloud_files: u32,
     pub cloud_bytes: u64,
     pub quota_bytes: u64,
@@ -243,6 +250,38 @@ pub struct CloudReport {
     /// Every file in the cloud, for the file list in Properties.
     #[serde(default)]
     pub files: Vec<CloudFile>,
+    /// Computers that aren't done with their saves of this game. Steam only
+    /// tells when the game is about to start here.
+    #[serde(default)]
+    pub elsewhere: Vec<CloudElsewhere>,
+    /// Steam told, so an empty list means that there are none.
+    #[serde(default)]
+    pub asked: bool,
+}
+
+/// A computer whose last save of a game isn't in Steam Cloud yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudElsewhere {
+    pub machine: String,
+    pub state: CloudSession,
+    /// Unix seconds.
+    pub time: u64,
+    /// Steam's number for the kind of device: 1 a PC, 544 a Steam Deck.
+    pub device: i32,
+    /// It is Steam's own client on this computer.
+    #[serde(default)]
+    pub here: bool,
+}
+
+/// How far another computer is with its saves of a game.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CloudSession {
+    #[default]
+    Unknown,
+    Running,
+    Uploading,
+    NotUploaded,
+    Suspended,
 }
 
 /// One file in a game's Steam Cloud.

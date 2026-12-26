@@ -5,6 +5,8 @@
 //!   owned apps from PICS with launch options and cloud settings, friends).
 //! - `playtime.json`: play sessions while not connected to Steam.
 //! - `cloud-pending.json`: games whose saves still need uploading.
+//! - `cloud-open.json`: games that were started and that Steam Cloud still
+//!   waits for. What is in it when Aurora starts, an earlier run left behind.
 //! - `stats/<app>.json`: a game's stats and achievements, with changes made
 //!   offline that still need sending.
 //!
@@ -147,19 +149,48 @@ pub fn cloud_pending(steam_id: SteamId) -> Vec<(AppId, PathBuf)> {
 }
 
 pub fn add_cloud_pending(steam_id: SteamId, app_id: AppId, install_dir: &Path) {
-    let mut list = cloud_pending(steam_id);
-    list.retain(|(a, _)| *a != app_id);
-    list.push((app_id, install_dir.to_path_buf()));
-    write(&cloud_path(steam_id), &list);
+    note_game(&cloud_path(steam_id), app_id, Some(install_dir));
 }
 
 pub fn remove_cloud_pending(steam_id: SteamId, app_id: AppId) {
-    let mut list = cloud_pending(steam_id);
+    note_game(&cloud_path(steam_id), app_id, None);
+}
+
+/// Games that Steam Cloud expects the saves of: (app, install folder).
+fn cloud_open_path(steam_id: SteamId) -> PathBuf {
+    dir(steam_id).join("cloud-open.json")
+}
+
+pub fn cloud_open(steam_id: SteamId) -> Vec<(AppId, PathBuf)> {
+    read(&cloud_open_path(steam_id)).unwrap_or_default()
+}
+
+pub fn add_cloud_open(steam_id: SteamId, app_id: AppId, install_dir: &Path) {
+    note_game(&cloud_open_path(steam_id), app_id, Some(install_dir));
+}
+
+/// Returns whether the game was in the list.
+pub fn remove_cloud_open(steam_id: SteamId, app_id: AppId) -> bool {
+    note_game(&cloud_open_path(steam_id), app_id, None)
+}
+
+/// Put a game into one of these lists, or take it out with `None`. Returns
+/// whether it was there.
+fn note_game(path: &Path, app_id: AppId, install_dir: Option<&Path>) -> bool {
+    // Several games can end at the same time.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list: Vec<(AppId, PathBuf)> = read(path).unwrap_or_default();
     let before = list.len();
     list.retain(|(a, _)| *a != app_id);
-    if list.len() != before {
-        write(&cloud_path(steam_id), &list);
+    let known = list.len() != before;
+    if let Some(dir) = install_dir {
+        list.push((app_id, dir.to_path_buf()));
     }
+    if known || install_dir.is_some() {
+        write(path, &list);
+    }
+    known
 }
 
 /// A game's stats as last loaded from Steam, plus changes made offline.

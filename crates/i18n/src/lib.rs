@@ -320,10 +320,11 @@ mod tests {
                     if parts[i - 1].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
-                    let Some(end) = part.find('"') else { continue };
-                    let key = &part[..end];
-                    if !keys.iter().any(|k| k == key) {
-                        keys.push(key.to_string());
+                    // A quote that belongs to the text has a backslash.
+                    let Some((end, _)) = part.match_indices('"').find(|(i, _)| !part[..*i].ends_with('\\')) else { continue };
+                    let key = part[..end].replace("\\\"", "\"");
+                    if !keys.contains(&key) {
+                        keys.push(key);
                     }
                 }
             }

@@ -1095,6 +1095,12 @@ pub(crate) fn dialog(id: Id) -> egui::Modal {
     egui::Modal::new(id).frame(Frame::new().fill(DIALOG).inner_margin(24).shadow(shadow)).backdrop_color(Color32::from_black_alpha(204))
 }
 
+/// The width for the content of a dialog that wants `width` points: less in a
+/// window that is too narrow for it, such as that of Small Mode.
+pub fn dialog_width(ctx: &Context, width: f32) -> f32 {
+    width.min(ctx.content_rect().width() - 64.0).max(120.0)
+}
+
 /// The title of a dialog. `danger` for one that destroys something: its line
 /// at the top turns red.
 pub fn dialog_title(ui: &mut Ui, title: &str, danger: bool) {
@@ -1113,7 +1119,16 @@ fn danger_id(layer: Id) -> Id {
 
 /// The text of a dialog.
 pub fn dialog_text(ui: &mut Ui, text: &str) {
-    let text = paragraph(ui, text, font_light(16.0), 19.0, SOFT, ui.available_width());
+    dialog_paragraph(ui, text, font_light(16.0));
+}
+
+/// The first part of a dialog's text, when it warns.
+pub fn dialog_warning(ui: &mut Ui, text: &str) {
+    dialog_paragraph(ui, text, FontId::new(16.0, bold()));
+}
+
+fn dialog_paragraph(ui: &mut Ui, text: &str, font: FontId) {
+    let text = paragraph(ui, text, font, 22.0, SOFT, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
     ui.painter().galley(rect.min, text, SOFT);
 }
@@ -1125,14 +1140,22 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: &[(&str, Look, bool)]) -> Option<usi
     dialog_choice(ui, buttons, None)
 }
 
-/// [`dialog_buttons`] that opens with the keyboard on one of them.
+/// [`dialog_buttons`] that opens with the keyboard on one of them. Buttons that
+/// don't fit beside each other stand under each other.
 pub fn dialog_choice(ui: &mut Ui, buttons: &[(&str, Look, bool)], focus: Option<usize>) -> Option<usize> {
     gap(ui, 16.0);
     let mut clicked = None;
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Min), |ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
+    let wide = |label: &str| (ui.painter().layout_no_wrap(label.to_owned(), font(14.0), LABEL).size().x + 24.0).ceil().max(124.0);
+    let row = buttons.iter().map(|b| wide(b.0) + 14.0).sum::<f32>() - 14.0;
+    let (width, layout, least) = match ui.available_width() {
+        width if row <= width => (width, Layout::right_to_left(Align::Min), 124.0),
+        width => (width, Layout::bottom_up(Align::Min), width),
+    };
+    let height = if least == width { 32.0 * buttons.len() as f32 + 8.0 * (buttons.len() - 1) as f32 } else { 32.0 };
+    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
+        ui.spacing_mut().item_spacing = vec2(14.0, 8.0);
         for (i, &(label, look, enabled)) in buttons.iter().enumerate().rev() {
-            let button = ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, 124.0)).inner;
+            let button = ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, least)).inner;
             crate::widgets::autofocus(&button, focus == Some(i));
             if button.clicked() {
                 clicked = Some(i);

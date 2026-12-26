@@ -60,6 +60,8 @@ pub(super) struct State {
 
 /// Filled in the background: the answer, or when it failed.
 type StoreSlot = Arc<Mutex<Option<Result<Arc<store::Details>, std::time::Instant>>>>;
+/// Seconds until the page looks again whether another computer has sent its saves.
+const CLOUD_AGAIN: u64 = 300;
 /// How long after a failure the store is asked again.
 const STORE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -130,6 +132,7 @@ struct Field {
 #[derive(Clone, Copy)]
 enum FieldClick {
     SyncCloud,
+    CloudElsewhere,
     Properties(props::PropTab),
 }
 
@@ -930,8 +933,9 @@ impl Library {
             {
                 match (click, &game.installed) {
                     (FieldClick::SyncCloud, Some(g)) => {
-                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: None, then_launch: None });
                     }
+                    (FieldClick::CloudElsewhere, _) => self.tell_cloud_elsewhere(ctx, game.id),
                     (FieldClick::Properties(tab), _) => self.props = Some(props::Props { app: game.id, tab, ..Default::default() }),
                     _ => {}
                 }
@@ -989,21 +993,25 @@ impl Library {
         }
         let syncing = ctx.state.cloud_syncing.contains(&id);
         let report = ctx.state.cloud.get(&id);
-        if report.is_none() && !syncing && ctx.state.online() && self.cloud_checked.insert(id) {
+        // The other computer may have sent its saves by now.
+        let old = report.is_some_and(|r| !r.elsewhere.is_empty() && now().saturating_sub(r.finished) >= CLOUD_AGAIN);
+        if !syncing && ctx.state.online() && (old || report.is_none()) && self.cloud_checked.insert(id) {
             // Only a look, as the Properties do.
-            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
-        } else if ctx.state.cloud_pending.contains(&id) {
-            (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None)
         } else {
-            match report? {
-                r if !r.conflicts.is_empty() => {
+            let waits = ctx.state.cloud_pending.contains(&id);
+            match report {
+                Some(r) if !r.conflicts.is_empty() => {
                     let tip = t!("Some files conflict with versions in the Steam Cloud. Click to resolve.");
                     (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
                 }
-                r if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
+                Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
+                None => return None,
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
         };
@@ -1764,6 +1772,40 @@ pub(super) mod tests {
             let at = bench.focused().expect("a focus");
             assert!(at.top() >= 0.0 && at.bottom() <= bench.size.y && (at.top() >= 48.0 || at.height() <= 48.0), "{at:?}");
         }
+    }
+
+    #[test]
+    fn a_conflict_can_be_solved_while_the_saves_wait() {
+        let mut bench = Bench::new(true);
+        // What the session tells after a game whose saves have a conflict.
+        bench.apply(client::Event::CloudPending(vec![620]));
+        let conflicts = vec![model::CloudConflict { name: "a.sav".into(), ..Default::default() }];
+        bench.apply(client::Event::CloudReport { report: model::CloudReport { app_id: 620, conflicts, ..Default::default() }, held_launch: None });
+        bench.frame(vec![]);
+        let words = texts(&bench.frame(vec![]).1);
+        let value = &words[words.iter().position(|w| w.0 == "CLOUD STATUS").unwrap() + 1];
+        assert_eq!(value.0, "File conflict");
+        let spot = value.1 + vec2(5.0, 4.0);
+        for event in [egui::Event::PointerMoved(spot), button(spot, true), button(spot, false)] {
+            bench.frame(vec![event]);
+        }
+        assert!(bench.library.props.is_some(), "the choice is there");
+    }
+
+    #[test]
+    fn the_page_looks_again_whether_the_other_computer_is_done() {
+        let mut bench = Bench::new(true);
+        let looks = |bench: &mut Bench| (0..3).flat_map(|_| bench.frame(vec![]).0).filter(|c| c.starts_with("CloudSync")).count();
+        let waits = |finished| {
+            let report = model::CloudReport { app_id: 620, finished, asked: true, elsewhere: vec![Default::default()], ..Default::default() };
+            client::Event::CloudReport { report, held_launch: None }
+        };
+        bench.apply(waits(now()));
+        assert_eq!(looks(&mut bench), 0);
+        bench.apply(waits(now() - CLOUD_AGAIN));
+        assert_eq!(looks(&mut bench), 1, "once, until the answer is there");
+        bench.apply(waits(now() - CLOUD_AGAIN));
+        assert_eq!(looks(&mut bench), 1);
     }
 
     #[test]

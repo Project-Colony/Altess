@@ -388,7 +388,7 @@ impl Library {
         ];
         let keep = &mut self.steam.dialogs.keep_cloud;
         let modal = w::modal(ui.ctx(), egui::Id::unique(("steam-cloud-conflict", hold.app))).show(ui.ctx(), |ui| {
-            ui.set_width(692.0f32.min(ui.ctx().content_rect().width() - 80.0));
+            ui.set_width(s::dialog_width(ui.ctx(), 692.0));
             ui.spacing_mut().item_spacing.y = 0.0;
             let mark = Rect::from_min_size(ui.cursor().min - vec2(0.0, 1.0), Vec2::splat(30.0));
             g::paint(ui, mark, g::ALERT, Color32::WHITE);
@@ -396,25 +396,30 @@ impl Library {
                 ui.add_space(38.0);
                 s::dialog_title(ui, t!("Cloud Conflict"), false);
             });
-            s::dialog_text(ui, &t!("Your local {name} save data conflicts with what is stored in the Steam Cloud. Whichever save data you choose to keep will be synced to this device and the cloud. The option you choose not to keep will be overwritten.", name = name));
-            ui.add_space(6.0);
-            s::dialog_text(ui, t!("Aurora keeps a backup of the other one."));
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new(t!("Note: You must make a selection to launch the application")).font(w::font(14.0)).color(PALE));
-            ui.add_space(12.0);
-            for (cloud, title, glyph, time) in &sides {
-                if save_row(ui, *keep == Some(*cloud), title, *glyph, time.as_deref(), &files) {
-                    *keep = Some(*cloud);
-                }
+            // In a small window the buttons stay in sight. There they stand under each other.
+            let foot = if ui.available_width() < 440.0 { 128.0 } else { 48.0 };
+            let room = ui.ctx().content_rect().height() - foot - 104.0;
+            egui::ScrollArea::vertical().max_height(room.max(80.0)).show(ui, |ui| {
+                s::dialog_text(ui, &t!("Your local {name} save data conflicts with what is stored in the Steam Cloud. Whichever save data you choose to keep will be synced to this device and the cloud. The option you choose not to keep will be overwritten.", name = name));
+                ui.add_space(6.0);
+                s::dialog_text(ui, t!("Aurora keeps a backup of the other one."));
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(t!("Note: You must make a selection to launch the application")).font(w::font(14.0)).color(PALE));
                 ui.add_space(12.0);
-            }
-            // The place of the text is there before a choice is made.
-            let about = match keep {
-                Some(true) => t!("Your local save data will be overwritten using the files currently in the Steam Cloud"),
-                Some(false) => t!("Your save data in the Steam Cloud will be overwritten using the files currently on this device"),
-                None => " ",
-            };
-            s::dialog_text(ui, about);
+                for (cloud, title, glyph, time) in &sides {
+                    if save_row(ui, *keep == Some(*cloud), title, *glyph, time.as_deref(), &files) {
+                        *keep = Some(*cloud);
+                    }
+                    ui.add_space(12.0);
+                }
+                // The place of the text is there before a choice is made.
+                let about = match keep {
+                    Some(true) => t!("Your local save data will be overwritten using the files currently in the Steam Cloud"),
+                    Some(false) => t!("Your save data in the Steam Cloud will be overwritten using the files currently on this device"),
+                    None => " ",
+                };
+                s::dialog_text(ui, about);
+            });
             let buttons = [(t!("Continue"), Look::Blue, keep.is_some()), (t!("Play without syncing"), Look::Grey, true), (t!("Cancel"), Look::Grey, true)];
             s::dialog_buttons(ui, &buttons)
         });
@@ -721,7 +726,7 @@ mod tests {
         let conflict: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_cloud_conflict_dialog;
         let hold = || {
             let conflicts = vec![model::CloudConflict { name: "SAVE/slot1.sav".into(), local_time: 1_766_000_000, ..Default::default() }];
-            CloudHold { app: 1, args: Default::default(), report: model::CloudReport { app_id: 1, conflicts, ..Default::default() } }
+            CloudHold { app: 1, args: Default::default(), report: model::CloudReport { app_id: 1, conflicts, change: 7, ..Default::default() } }
         };
         bench.library.cloud_hold = Some(hold());
         let painted = draw(&mut bench, vec![], conflict);
@@ -732,7 +737,7 @@ mod tests {
         click(&mut bench, local, conflict);
         click(&mut bench, go, conflict);
         assert!(bench.library.cloud_hold.is_none());
-        assert!(matches!(&bench.sent[..], [Command::CloudSync { app_id: 1, keep_local, keep_cloud, .. }] if keep_local == &["SAVE/slot1.sav"] && keep_cloud.is_empty()));
+        assert!(matches!(&bench.sent[..], [Command::CloudSync { app_id: 1, keep: Some(client::cloud::Keep::Here(7)), then_launch: Some(_), .. }]));
     }
 
     #[test]

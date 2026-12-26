@@ -15,6 +15,8 @@ pub const LOGIN_THROTTLED: i32 = 87;
 pub const TWO_FACTOR_MISMATCH: i32 = 88;
 pub const ACCESS_DENIED: i32 = 15;
 pub const LOGON_SESSION_REPLACED: i32 = 34;
+/// Steam Cloud, before a game starts: another computer isn't done with its saves.
+pub const TOO_MANY_PENDING: i32 = 108;
 
 pub fn describe(code: i32, detail: &str) -> String {
     let text = match code {

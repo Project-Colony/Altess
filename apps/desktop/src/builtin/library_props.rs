@@ -391,7 +391,7 @@ impl Library {
         // Usage comes from a look-only check, once per window.
         if let Some(g) = installed {
             if !ctx.state.cloud.contains_key(&app) && !ctx.state.cloud_syncing.contains(&app) && self.cloud_checked.insert(app) {
-                ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+                ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
             }
         }
         let report = ctx.state.cloud.get(&app).cloned();
@@ -429,7 +429,7 @@ impl Library {
             if let Some(g) = installed {
                 ui.add_enabled_ui(!syncing, |ui| {
                     if w::button(ui, t, Some(icons::REFRESH), if syncing { t!("Syncing…") } else { t!("Sync now") }, w::Kind::Secondary, w::Size::Sm).clicked() {
-                        ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+                        ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: None, then_launch: None });
                     }
                 });
             }
@@ -440,23 +440,24 @@ impl Library {
             if let Some(r) = &report {
                 let text = if !r.conflicts.is_empty() {
                     t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
+                } else if let Some(waits) = super::cloud::waits_for(r) {
+                    waits.into()
                 } else if r.uploaded + r.downloaded > 0 {
                     t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
                 } else {
                     t!("{n} files in the cloud · checked {when}", n = r.cloud_files, when = ui::ago(r.finished))
                 };
-                ui.label(w::text(text, 12.5, if r.conflicts.is_empty() { t.text_faint } else { t.away }));
+                ui.label(w::text(text, 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() { t.text_faint } else { t.away }));
             }
         });
         if let (Some(r), Some(g)) = (&report, installed) {
             if !r.conflicts.is_empty() {
                 ui.horizontal(|ui| {
-                    let names: Vec<String> = r.conflicts.iter().map(|c| c.name.clone()).collect();
                     if w::button(ui, t, Some(icons::DOWNLOAD), t!("Use the cloud's saves"), w::Kind::Secondary, w::Size::Sm).clicked() {
-                        ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: names.clone(), then_launch: None });
+                        ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: Some(client::cloud::Keep::Cloud), then_launch: None });
                     }
                     if w::button(ui, t, Some(icons::DESKTOP), t!("Keep this PC's saves"), w::Kind::Secondary, w::Size::Sm).clicked() {
-                        ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: names, keep_cloud: vec![], then_launch: None });
+                        ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: Some(client::cloud::Keep::Here(r.change)), then_launch: None });
                     }
                 });
             }

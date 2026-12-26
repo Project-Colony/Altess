@@ -139,8 +139,9 @@ All native, no web view.
 | | |
 | --- | --- |
 | Per-game toggle, sync before launch and after quit, usage | Done |
-| Conflicts, with a local backup before anything is replaced | Done |
+| Conflicts, with a backup of the saves that are replaced here or in the cloud | Done |
 | Saves changed offline upload by themselves once online | Done |
+| Question before a game starts while another computer still has saves to upload | Done |
 | Deleting cloud files | Not yet |
 
 ## Steam features inside games
