@@ -384,6 +384,7 @@
 "October|day" = "10月"
 "November|day" = "11月"
 "December|day" = "12月"
+"BUILD|panel" = "生成版本号"
 
 # --- Downloads ---
 

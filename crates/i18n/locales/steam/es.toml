@@ -384,6 +384,7 @@
 "October|day" = "octubre"
 "November|day" = "noviembre"
 "December|day" = "diciembre"
+"BUILD|panel" = "N.º DE COMPILACIÓN"
 
 # --- Downloads ---
 

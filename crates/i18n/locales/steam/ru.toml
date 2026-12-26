@@ -384,6 +384,7 @@
 "October|day" = "октября"
 "November|day" = "ноября"
 "December|day" = "декабря"
+"BUILD|panel" = "НОМЕР СБОРКИ"
 
 # --- Downloads ---
 

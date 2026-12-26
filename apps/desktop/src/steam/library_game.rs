@@ -1047,7 +1047,9 @@ impl Library {
     fn steam_details_in(&mut self, ui: &mut Ui, game: &Shown, full: Rect, t: &Theme, ctx: &mut Ctx) -> f32 {
         let p = ui.painter().clone();
         let inner = full.shrink(9.0);
-        let cover = Rect::from_min_size(inner.min, vec2(107.0, 160.0));
+        let narrow = full.width() + 2.0 * SIDE + GUTTER <= NARROW;
+        let cover = if narrow { (0.15 * inner.width()).round().min(107.0) } else { 107.0 };
+        let cover = Rect::from_min_size(inner.min, vec2(cover, (cover * 160.0 / 107.0).round()));
         let capsule = props::custom_art(game.id, "capsule").unwrap_or_else(|| if game.custom.is_some() { String::new() } else { art::capsule(game.id) });
         p.add(egui::Shadow { offset: [1, 1], blur: 12, spread: 0, color: Color32::BLACK }.as_shape(cover, SQUARE));
         w::image_or_title(ui, t, cover, &capsule, &game.name, SQUARE);
@@ -1055,21 +1057,28 @@ impl Library {
 
         let features = features(game);
         let wide = features.iter().map(|(_, name)| p.layout_no_wrap((*name).to_owned(), w::font(13.0), LABEL).size().x).fold(0.0, f32::max);
-        let last = if features.is_empty() { inner.right() } else { inner.right() - wide - 34.0 - 12.0 };
-        for (i, (glyph, name)) in features.iter().enumerate() {
-            let y = inner.top() + 14.0 + 24.0 * i as f32;
+        let column = wide + 34.0 + 12.0;
+        let paint = |ui: &Ui, at: Pos2, (glyph, name): (Option<Glyph>, &str)| {
             match glyph {
-                Some(glyph) => glyphs::paint(ui, Rect::from_center_size(pos2(last + 16.0, y), Vec2::splat(18.0)), *glyph, white(0x80)),
+                Some(glyph) => glyphs::paint(ui, Rect::from_center_size(at + vec2(16.0, 0.0), Vec2::splat(18.0)), glyph, white(0x80)),
                 None => {
-                    s::line(&p, pos2(last + 16.0, y), Align::Center, "HDR", w::font_bold(9.0), white(0x80));
+                    s::line(&p, at + vec2(16.0, 0.0), Align::Center, "HDR", w::font_bold(9.0), white(0x80));
                 }
             }
-            s::line(&p, pos2(last + 37.0, y), Align::Min, name, w::font(13.0), hex(0x919191));
+            s::line(&p, at + vec2(37.0, 0.0), Align::Min, name, w::font(13.0), hex(0x919191));
+        };
+        let left = cover.right() + 9.0;
+        // In a narrow window the facts stand under the text, and the features
+        // too when they would leave it less than 200 points.
+        let below = narrow && inner.right() - column - left - 41.0 < 200.0;
+        let last = if features.is_empty() || below { inner.right() } else { inner.right() - column };
+        for (i, feature) in features.iter().enumerate().filter(|_| !below) {
+            let y = inner.top() + 14.0 + 24.0 * i as f32;
+            paint(ui, pos2(last, y), *feature);
             end = end.max(y + 13.0);
         }
 
-        // The rest in two columns of the same width: the text and the facts.
-        let left = cover.right() + 9.0;
+        // Elsewhere the text and the facts are two columns of the same width.
         let half = (last - 8.0 - left - 8.0) / 2.0;
         let store = if game.custom.is_some() { None } else { self.steam_store(game.id) };
         let text = match (&game.custom, &store) {
@@ -1077,11 +1086,26 @@ impl Library {
             (None, Some(d)) => d.short_description.clone(),
             _ => String::new(),
         };
-        let width = if game.custom.is_some() { inner.right() - left - 30.0 } else { half - 33.0 };
+        let width = match (&game.custom, narrow) {
+            (Some(_), _) => inner.right() - left - 30.0,
+            (None, true) => last - left - 41.0,
+            (None, false) => half - 33.0,
+        };
         end = end.max(paragraph(&p, pos2(left + 8.0, inner.top() + 5.0), width, &text, w::font(14.0), 18.0, LABEL, usize::MAX) + 12.0);
         if game.custom.is_none() {
-            let facts = Rect::from_min_max(pos2(left + half + 12.0, inner.top() + 6.0), pos2(last - 10.0, f32::INFINITY));
+            let facts = if narrow {
+                Rect::from_min_size(pos2(inner.left(), end + 4.0), vec2(inner.width(), 100.0))
+            } else {
+                Rect::from_min_max(pos2(left + half + 12.0, inner.top() + 6.0), pos2(last - 10.0, f32::INFINITY))
+            };
             end = end.max(self.steam_facts(ui, game, store.as_deref(), facts, ctx));
+        }
+        if below {
+            let columns = ((inner.width() / column.max(1.0)) as usize).max(1);
+            for (i, feature) in features.iter().enumerate() {
+                paint(ui, pos2(inner.left() - 7.0 + (i % columns) as f32 * column, end + 14.0 + 24.0 * (i / columns) as f32), *feature);
+            }
+            end += 24.0 * features.len().div_ceil(columns) as f32 + 4.0;
         }
 
         let foot = self.steam_foot(game);
@@ -1099,7 +1123,8 @@ impl Library {
     }
 
     /// Developer, publisher and release date, then what Aurora's own page of a
-    /// game shows: people playing, build, versions.
+    /// game shows: people playing, build, versions. What is too much for the
+    /// height of `place` goes on in a column beside it.
     fn steam_facts(&mut self, ui: &Ui, game: &Shown, store: Option<&store::Details>, place: Rect, ctx: &mut Ctx) -> f32 {
         let mut facts: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
         if let Some(d) = store {
@@ -1126,7 +1151,7 @@ impl Library {
         facts.push(own(t!("APP ID"), game.id.to_string()));
         if let Some(g) = &game.installed {
             let (build, branch) = self.builds.get(&g.app_id).map(|b| (b.1, b.2.clone())).unwrap_or_else(|| local::manage::installed_build(g));
-            facts.push(own(t!("BUILD"), if branch == "public" { build.to_string() } else { format!("{build} ({branch})") }));
+            facts.push(own(t!("BUILD|panel"), if branch == "public" { build.to_string() } else { format!("{build} ({branch})") }));
             if let Some(time) = g.last_updated {
                 facts.push(own(t!("LAST UPDATED"), ui::date(time)));
             }
@@ -1135,13 +1160,28 @@ impl Library {
             facts.push(own(t!("VERSIONS"), o.branches.len().to_string()));
         }
         let p = ui.painter();
-        let mut y = place.top();
+        let (mut top, mut left) = (place.top(), place.left());
+        let (mut y, mut right, mut low) = (top, left, top);
         for (label, values) in facts {
             let label = p.layout_no_wrap(label, w::font(13.0), LABEL);
-            let x = place.left() + label.size().x + 5.0;
-            p.galley(pos2(place.left(), y), label, LABEL);
-            for (value, search) in values {
-                let galley = p.layout(value, w::font(13.0), Color32::PLACEHOLDER, (place.right() - x).max(40.0));
+            let lead = label.size().x + 5.0;
+            let lay = |left: f32| -> Vec<_> {
+                values.iter().map(|(value, _)| p.layout(value.clone(), w::font(13.0), Color32::PLACEHOLDER, (place.right() - left - lead).max(40.0))).collect()
+            };
+            let mut galleys = lay(left);
+            let high = |galleys: &[Arc<egui::Galley>]| galleys.iter().map(|g| g.size().y).sum::<f32>();
+            if y > top && y + high(&galleys) > top + place.height() {
+                let need = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + lead;
+                (left, y) = (right + 24.0, top);
+                if left + need > place.right() {
+                    // No room beside it: go on under it.
+                    (left, top, y) = (place.left(), low, low);
+                }
+                galleys = lay(left);
+            }
+            let x = left + lead;
+            p.galley(pos2(left, y), label, LABEL);
+            for ((_, search), galley) in values.into_iter().zip(galleys) {
                 let rect = Rect::from_min_size(pos2(x, y), galley.size());
                 let mut color = if search.is_some() { hex(0xd3d3d3) } else { Color32::WHITE };
                 if let Some(search) = search {
@@ -1152,11 +1192,12 @@ impl Library {
                     }
                 }
                 p.galley(rect.min, galley, color);
-                y = rect.bottom();
+                (y, right) = (rect.bottom(), right.max(rect.right()));
             }
             y += 7.0;
+            low = low.max(y);
         }
-        y
+        low
     }
 
     /// The lines at the foot of the details, each with its tooltip: Proton,
@@ -1710,6 +1751,38 @@ pub(super) mod tests {
         assert!(!slot(&library, 570), "not yet");
         *library.steam.game.store[&620].lock().unwrap() = Some(Ok(Default::default()));
         assert!(library.steam_store(620).is_some());
+    }
+
+    #[test]
+    fn nothing_in_the_details_lies_over_something_else() {
+        for width in [1268.0, 1008.0, 884.0, 820.0, 751.0, 600.0, 480.0] {
+            let mut bench = Bench::new(true);
+            bench.size = vec2(width, 1400.0);
+            let categories = vec![2, 1, 9, 22, 23, 28, 30, 62];
+            bench.apply(client::Event::Apps(vec![model::OwnedApp { app_id: 620, name: "Portal 2".into(), kind: "game".into(), categories, ..Default::default() }]));
+            let story = "A long story about a robot and a potato that go on a journey through the ruins of an old laboratory. ".repeat(2);
+            let details = store::Details { short_description: story.clone(), developers: vec!["SHIFT UP Corporation".into()], publishers: vec!["PlayStation Publishing LLC".into()], release_date: "11 June 2025".into(), ..Default::default() };
+            bench.library.steam.game.store.insert(620, Arc::new(Mutex::new(Some(Ok(Arc::new(details))))));
+            bench.library.steam.game.details.insert(620);
+            for _ in 0..6 {
+                bench.frame(vec![]);
+            }
+            let top = ((width / 3.0).min(320.0)).round() + BAR[(width <= NARROW) as usize];
+            let bottom = top + bench.library.steam.game.details_height;
+            let texts: Vec<(String, Rect)> = bench.frame(vec![]).1.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_owned(), t.galley.mesh_bounds.translate(t.pos.to_vec2()))) } else { None }).collect();
+            let inside: Vec<_> = texts.iter().filter(|t| t.1.is_positive() && t.1.top() >= top && t.1.bottom() <= bottom).collect();
+            for word in [story.as_str(), "SHIFT UP Corporation", "11 June 2025", "Full Controller Support", "Family Sharing", "620"] {
+                assert!(inside.iter().any(|t| t.0 == word), "{word} at {width}: {inside:?}");
+            }
+            let text = inside.iter().find(|t| t.0 == story).unwrap().1;
+            assert!(text.width() > 180.0, "{width}: {text:?}");
+            for (i, a) in inside.iter().enumerate() {
+                assert!(a.1.left() >= SIDE && a.1.right() <= width - GUTTER - SIDE, "{a:?} at {width}");
+                for b in &inside[i + 1..] {
+                    assert!(!a.1.shrink(0.5).intersects(b.1.shrink(0.5)), "{a:?} and {b:?} at {width}");
+                }
+            }
+        }
     }
 
     #[test]
