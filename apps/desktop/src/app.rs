@@ -781,6 +781,9 @@ impl SteamApp {
                 Event::LoggedOut { reason } => {
                     self.anti_cheat_notices.clear();
                     self.tools_notices.clear();
+                    // Questions of the session that is over.
+                    crate::steam::menus::stay(ctx);
+                    self.activate = None;
                     if !self.bigpicture.system.is_steam_deck() {
                         self.bigpicture.leave(ctx);
                     }

@@ -72,13 +72,19 @@ pub fn ask_to_leave(ctx: &egui::Context, change: bool) {
     ctx.data_mut(|d| d.insert_temp(leaving_id(), (window, question)));
 }
 
+/// Takes the question of [`ask_to_leave`] back. Once its session is over it
+/// would come up again for the next account, and sign that one out.
+pub fn stay(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<(egui::ViewportId, Leaving)>(leaving_id()));
+}
+
 /// The open question of [`ask_to_leave`], over the window that asked.
 pub fn leaving(app: &mut SteamApp, ctx: &egui::Context) {
     let Some((window, mut question)) = ctx.data(|d| d.get_temp::<(egui::ViewportId, Leaving)>(leaving_id())) else { return };
     if window != ctx.viewport_id() {
         // The settings asked and are closed now: nobody waits for the answer.
         if window == super::settings_window::window_id() && !app.steam.settings.open {
-            ctx.data_mut(|d| d.remove::<(egui::ViewportId, Leaving)>(leaving_id()));
+            stay(ctx);
         }
         return;
     }
@@ -402,5 +408,8 @@ mod tests {
         assert_eq!(asked(&ctx), Some(Leaving::SignOut { forget: true }));
         ask_to_leave(&ctx, true);
         assert_eq!(asked(&ctx), Some(Leaving::Change));
+        // The session ended while it was open.
+        stay(&ctx);
+        assert_eq!(asked(&ctx), None);
     }
 }
