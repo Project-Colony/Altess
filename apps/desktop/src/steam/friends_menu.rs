@@ -152,7 +152,7 @@ impl Rows<'_> {
             let square = Rect::from_center_size(pos2(rect.left() + 14.0, y), Vec2::splat(14.0));
             p.rect_filled(square, 2, hex(0x282b30));
             if on {
-                glyphs::paint(ui, square.shrink(2.0), glyphs::CHECK, hex(0x1a9fff));
+                glyphs::paint(ui, square.shrink(2.0), glyphs::DONE, hex(0x1a9fff));
             }
         }
         if look.sub {

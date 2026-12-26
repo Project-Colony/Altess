@@ -96,7 +96,6 @@ glyph!(PLUS_ROUND, r##"<path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0zM7.3 3.2v4.1H3
 glyph!(NEW_CHAT, r##"<path d="M8 0a8 8 0 0 1 6.9 12L16 15.8l-4.6-.6A8 8 0 1 1 8 0zM7.1 4v3.1H4v1.8h3.1V12h1.8V8.9H12V7.1H8.9V4z"/>"##);
 glyph!(LOOK, r##"<path d="M6.3.9a5.3 5.3 0 1 0 0 10.6A5.3 5.3 0 1 0 6.3.9zM10.2 10.1l4.7 4.8" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>"##);
 glyph!(SNOOZE, r##"<path d="M1 9h4.4L1.2 14h4.6M6 5.4h3.8L6.2 9.8H10M10.6 2h3.8l-3.6 4.2h3.8" fill="none" stroke="#fff" stroke-width="1.1"/>"##);
-glyph!(CHECK, r##"<path d="m1.5 8.6 4.4 4.6L14.5 3" fill="none" stroke="#fff" stroke-width="2.6"/>"##);
 glyph!(LETTERS_DOWN, r##"<path d="M1 7.4 3.6 1l2.6 6.4M1.9 5.4h3.4M1.4 9.2h4.4l-4.4 5.4h4.6M11.6 1.4V14M8.8 11.2l2.8 3 2.8-3" fill="none" stroke="#fff" stroke-width="1.3"/>"##);
 glyph!(CLOCK_DOWN, r##"<path d="M4.6 4.2a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 1 0 0-7.2zM4.6 5.8V8l1.6 1M12 1.4V14M9.2 11.2l2.8 3 2.8-3" fill="none" stroke="#fff" stroke-width="1.3"/>"##);
 glyph!(SEND, r##"<path d="M1 1.6 15.4 8 1 14.4l1.9-5.5L9.6 8 2.9 7.1z"/>"##);
@@ -124,7 +123,7 @@ mod tests {
             BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
-            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, CHECK,
+            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE,
             LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, LINES, SPEAKER,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());

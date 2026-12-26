@@ -1124,7 +1124,7 @@ fn request(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona) {
         let square = Rect::from_center_size(pos2(row.left() + 30.0, y), Vec2::splat(22.0));
         ui.painter().rect(square, 2, hex(0x4e1f1f), egui::Stroke::new(1.0, if resp.hovered() { hex(0x975555) } else { hex(0x7a2d2d) }), egui::StrokeKind::Inside);
         if block {
-            glyphs::paint(ui, square.shrink(4.0), glyphs::CHECK, hex(0xdd3322));
+            glyphs::paint(ui, square.shrink(4.0), glyphs::DONE, hex(0xdd3322));
         }
         let clip = ui.painter().with_clip_rect(place.intersect(ui.clip_rect()));
         s::line(&clip, pos2(square.right() + 13.0, y - 7.0), Align::Min, t!("Block User?"), w::font(14.0), hex(0xc9c9c9));
@@ -1134,7 +1134,7 @@ fn request(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona) {
             view.answers.block.insert(p.steam_id);
         }
     }
-    for (accept, x, glyph, color, tip) in [(false, 20.0, glyphs::CLOSE, hex(0xdd3322), t!("Ignore Request")), (true, 52.0, glyphs::CHECK, hex(0x22dd33), t!("Accept Request"))] {
+    for (accept, x, glyph, color, tip) in [(false, 20.0, glyphs::CLOSE, hex(0xdd3322), t!("Ignore Request")), (true, 52.0, glyphs::DONE, hex(0x22dd33), t!("Accept Request"))] {
         let at = Rect::from_center_size(pos2(row.right() - x, y), Vec2::splat(24.0));
         let resp = spot(ui, &format!("{accept}-{}", p.steam_id), at, tip);
         let on = chosen == Some(accept);
