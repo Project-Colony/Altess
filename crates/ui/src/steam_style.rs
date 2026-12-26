@@ -945,7 +945,16 @@ fn danger_id(layer: Id) -> Id {
 
 /// The text of a dialog.
 pub fn dialog_text(ui: &mut Ui, text: &str) {
-    let text = paragraph(ui, text, font_light(16.0), 19.0, SOFT, ui.available_width());
+    dialog_paragraph(ui, text, font_light(16.0));
+}
+
+/// The first part of a dialog's text, when it warns.
+pub fn dialog_warning(ui: &mut Ui, text: &str) {
+    dialog_paragraph(ui, text, FontId::new(16.0, bold()));
+}
+
+fn dialog_paragraph(ui: &mut Ui, text: &str, font: FontId) {
+    let text = paragraph(ui, text, font, 19.0, SOFT, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
     ui.painter().galley(rect.min, text, SOFT);
 }
