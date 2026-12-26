@@ -1900,4 +1900,15 @@ pub(super) mod tests {
         assert_eq!(says(1, &|s| s.download_queue.push(1)), ("Update Queued".into(), Tint::Busy, Some(0.0)));
         assert_eq!(says(1, &|s| _ = s.cloud_syncing.insert(1)), ("Synchronizing with Steam Cloud".into(), Tint::Busy, Some(0.0)));
     }
+
+    #[test]
+    fn a_column_that_another_version_wrote_does_not_cost_the_library() {
+        let mut library = Library::default();
+        library.load(r#"{"favorites":[620],"steam":{"share":0.3,"kinds":["Games","Hats"]}}"#);
+        assert_eq!((library.favorites.len(), &library.steam.kept), (1, &Kept::default()));
+        library.steam.kept = Kept { share: 0.3, kinds: [Kind::Tools].into(), recent: true, ..Default::default() };
+        let mut again = Library::default();
+        again.load(&library.save().unwrap());
+        assert_eq!(again.steam.kept, library.steam.kept);
+    }
 }
