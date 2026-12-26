@@ -233,7 +233,7 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     }
     s::menu_line(ui);
     if item(ui, t!("Friends & Chat|steam")) {
-        app.friends_window.open = true;
+        super::friends::open(app);
     }
     page(ui, actions, t!("Players|steam"), "community", Some("players"));
     page(ui, actions, t!("Game Servers"), "servers", None);
@@ -245,7 +245,7 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 pub fn friends(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     if item(ui, &t!("View Friends List ({n} Online)", n = app.state.online_friend_count())) {
-        app.friends_window.open = true;
+        super::friends::open(app);
     }
     s::menu_line(ui);
     page(ui, actions, t!("Add a Friend…"), "community", Some("add"));

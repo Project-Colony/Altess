@@ -85,6 +85,9 @@ pub struct Prefs {
     /// Friends pinned to the top of the list ("Favorites"), like Steam.
     #[serde(default)]
     pub favorite_friends: Vec<u64>,
+    /// The friends list and the chats of the Steam interface.
+    #[serde(default)]
+    pub steam_friends: crate::steam::friends::Saved,
     /// Mouse wheel and touchpad scroll distance, as a multiple of egui's.
     pub scroll_speed: f32,
     /// Glide mouse-wheel steps over a few frames (egui's smoothing).
@@ -191,6 +194,7 @@ impl Default for Prefs {
             auto_offline: false,
             startup_status: None,
             favorite_friends: Vec::new(),
+            steam_friends: Default::default(),
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
@@ -487,6 +491,7 @@ impl SteamApp {
             let _ = tx.send(e);
             repaint.request_repaint_of(egui::ViewportId::ROOT);
             repaint.request_repaint_of(egui::ViewportId::from_hash_of("friends-window"));
+            repaint.request_repaint_of(crate::steam::chat::window_id());
         });
         let client = if demo {
             crate::demo::spawn(rt.handle(), &local, sink)
@@ -696,7 +701,7 @@ impl SteamApp {
         let ingame = self.overlay.ingame.is_some();
         let mut notices = Vec::new();
         match e {
-            Event::Personas(list) if self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
+            Event::Personas(list) if !self.do_not_disturb() && self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
                 for p in list.iter().filter(|p| self.state.friends.get(&p.steam_id) == Some(&model::Relationship::Friend)) {
                     let name = p.display_name();
                     let news = friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game);
@@ -743,6 +748,21 @@ impl SteamApp {
         });
     }
 
+    /// Whether the friends window, or the one with the chats, has this chat in front.
+    fn chat_window_shows(&self, ctx: &egui::Context, target: ChatTarget) -> bool {
+        // In the Steam interface the chats stay open in a window without the list,
+        // so what counts is whether the player looks at it. It is not there while
+        // Big Picture covers the screen.
+        let shown = if ui::steam(&self.prefs.theme) { !self.bigpicture.active && self.steam.chat.reads(ctx) } else { self.friends_window.open };
+        shown && self.friends_window.chat == Some(target)
+    }
+
+    /// "Do Not Disturb" from the menu of one's own state. Only the Steam
+    /// interface has that menu, so it does not count in another.
+    fn do_not_disturb(&self) -> bool {
+        self.prefs.steam_friends.do_not_disturb && ui::steam(&self.prefs.theme)
+    }
+
     pub(crate) fn drain_events(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         while let Ok(l) = self.local_rx.try_recv() {
             self.local = l;
@@ -759,8 +779,8 @@ impl SteamApp {
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
-                    || (self.friends_window.open && self.friends_window.chat == Some(crate::builtin::group_chat::ChatTarget::Friend(m.friend)));
-                if m.from != self.state.steam_id && !open && self.prefs.toast_messages {
+                    || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
+                if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
                     let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
                     let to = ChatTarget::Friend(m.friend);
@@ -775,9 +795,8 @@ impl SteamApp {
                         .as_deref()
                         .and_then(|s| s.strip_prefix("group:"))
                         .is_some_and(|rest| rest.split(':').next().and_then(|g| g.parse::<u64>().ok()) == Some(m.group_id));
-                let open_fw = self.friends_window.open
-                    && self.friends_window.chat == Some(crate::builtin::group_chat::ChatTarget::Group(m.group_id));
-                if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages {
+                let open_fw = self.chat_window_shows(ctx, ChatTarget::Group(m.group_id));
+                if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.do_not_disturb() {
                     if let Some(g) = self.state.chat_groups.get(&m.group_id) {
                         let ch_muted = g.channel(m.chat_id).is_some_and(|c| c.unread_muted);
                         let should = !g.unread_muted && !ch_muted && (m.mentioned_me || !g.is_saved() || g.desktop_notification_level == 4);
@@ -802,9 +821,21 @@ impl SteamApp {
                 self.notify(now, hidden, &e);
             }
             crate::offline_ui::on_event(self, &e, now);
+            if other_account(&self.state, &e) {
+                self.steam.friends.forget_account();
+                self.steam.chat.forget_account();
+                self.friends_window.forget_account();
+                self.friend_dialog = None;
+            }
             self.state.apply(&e);
+            if let Event::Message(m) = &e && self.chat_window_shows(ctx, ChatTarget::Friend(m.friend)) {
+                // Read as it comes, or the list would show it as unread for a frame.
+                self.state.unread.remove(&m.friend);
+            }
             match &e {
                 Event::LoggedIn { account, .. } => {
+                    // Also after a lost connection, when some messages were missed.
+                    self.steam.chat.load_again(&self.client);
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
@@ -848,7 +879,7 @@ impl SteamApp {
                 }
                 Event::AccountInfo { .. } => self.saved = client::store::load(),
                 Event::GroupJoined(gid) => {
-                    if self.friends_window.open {
+                    if !crate::steam::chat::open(self, ctx, ChatTarget::Group(*gid)) && self.friends_window.open {
                         self.friends_window.chat = Some(crate::builtin::group_chat::ChatTarget::Group(*gid));
                         self.friends_window.group_ui.chat_id = None;
                     }
@@ -1031,7 +1062,11 @@ impl SteamApp {
                         self.prefs.disabled.push(id);
                     }
                 }
+                Action::OpenChat(id) if crate::steam::chat::open(self, ctx, ChatTarget::Friend(id)) => {}
                 Action::OpenChat(id) => self.navigate("community".into(), Some(id.to_string())),
+                Action::OpenGroupChat { group_id, chat_id } if crate::steam::chat::open(self, ctx, ChatTarget::Group(group_id)) => {
+                    crate::steam::chat::choose_channel(self, group_id, chat_id);
+                }
                 Action::OpenGroupChat { group_id, chat_id } => {
                     let arg = match chat_id {
                         Some(cid) => format!("group:{group_id}:{cid}"),
@@ -1520,6 +1555,9 @@ impl SteamApp {
                 actions.push(nav("servers", Some(target)));
             }
             Some(Link::Page(p)) => actions.push(nav(p, None)),
+            // Over a game the page opens in the overlay.
+            Some(Link::Friends) if ui::steam(&self.prefs.theme) && !self.bigpicture.active && !self.overlay.is_visible() => crate::steam::friends::open(self),
+            Some(Link::Friends) => actions.push(nav("community", None)),
             Some(Link::Show) => {}
             Some(Link::Unsupported) => {
                 let link: String = raw.chars().take(100).collect();
@@ -1550,7 +1588,8 @@ impl SteamApp {
                     self.show_window(ctx, frame, event.activation_token);
                     actions.push(Action::Navigate { page: page.into(), arg: None });
                 }
-                TrayCmd::Friends => self.friends_window.open = true,
+                TrayCmd::Friends => crate::steam::friends::open(self),
+                TrayCmd::Chat(target) if crate::steam::chat::open(self, ctx, target) => {}
                 TrayCmd::Chat(target) => {
                     self.friends_window.open = true;
                     self.friends_window.chat = Some(target);
@@ -2277,6 +2316,16 @@ fn window_size(mode: WindowMode, steam: bool) -> ([f32; 2], [f32; 2], bool) {
     }
 }
 
+/// Whether what is open about friends belongs to an account that this event
+/// signs out or replaces. A connection that comes back signs in the same one.
+fn other_account(state: &State, e: &Event) -> bool {
+    match e {
+        Event::LoggedOut { .. } | Event::LoginFailed(_) => true,
+        Event::LoggedIn { steam_id, .. } => state.steam_id != *steam_id,
+        _ => false,
+    }
+}
+
 /// Safe usable work-area bounds for a floating window on `monitor`, leaving
 /// breathing room around all edges and room for desktop panels/taskbars (e.g.
 /// KDE Plasma's ~48px panel on Steam Deck's 1280×800 screen).
@@ -2393,7 +2442,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, News, Prefs, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, safe_work_area, way};
+    use super::{ChatTarget, Event, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2426,6 +2475,17 @@ mod tests {
             assert_eq!(way(&friend, true, hidden, true), None);
             assert_eq!(way(&friend, false, hidden, true), Some(if hidden { Way::Desktop } else { Way::Window }));
         }
+    }
+
+    #[test]
+    fn open_chats_go_with_their_account() {
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        let mut state = State::default();
+        state.apply(&login(7));
+        assert!(!other_account(&state, &login(7)), "the connection came back");
+        assert!(other_account(&state, &login(8)));
+        assert!(other_account(&state, &Event::LoggedOut { reason: String::new() }));
+        assert!(!other_account(&state, &Event::Friends(vec![])));
     }
 
     #[test]

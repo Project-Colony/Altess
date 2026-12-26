@@ -614,6 +614,7 @@ fn open_news(app: &mut SteamApp, ctx: &egui::Context, news: News) {
     let mut actions = Vec::new();
     match news {
         News::Text => {}
+        News::Message { to, .. } if super::chat::open(app, ctx, to) => {}
         News::Message { to, .. } => {
             app.friends_window.open = true;
             app.friends_window.chat = Some(to);
