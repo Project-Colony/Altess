@@ -1989,7 +1989,7 @@ pub(super) mod tests {
                     assert_eq!(library.steam_primary(cx, 620).label, label);
                     library.steam_press(cx, 620);
                 });
-                bench.apply(client::Event::DownloadQueue(vec![570, 440, 620]));
+                bench.apply(client::Event::DownloadQueue([570, 440, 620].map(|app_id| client::download::InstallRequest { app_id, ..Default::default() }).into()));
                 assert_eq!(press(&mut bench), ["StartDownload { app_id: 620 }"]);
             }
             // Not in the account: only the store has it.

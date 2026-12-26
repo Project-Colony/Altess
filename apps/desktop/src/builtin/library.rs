@@ -3463,7 +3463,7 @@ impl Library {
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
             depots: Vec::new(),
-            fresh: false,
+            ..Default::default()
         }));
         ctx.toast(t!("Added to downloads"));
     }

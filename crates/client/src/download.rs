@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct InstallRequest {
     pub app_id: AppId,
     /// Library folder (the one that contains `steamapps`).
@@ -34,6 +34,10 @@ pub struct InstallRequest {
     /// after it was interrupted and went on, the whole folder goes.
     #[serde(default)]
     pub fresh: bool,
+    /// What it had fetched and what it fetches in all, once it has made room
+    /// for another download.
+    #[serde(default)]
+    pub fetched: (u64, u64),
 }
 
 /// The build an install or update downloads: the one asked for, else the
@@ -196,7 +200,25 @@ fn installed_manifests(req: &InstallRequest) -> Vec<(u32, u64)> {
         .unwrap_or_default()
 }
 
+/// Whether an app manifest says that the game is in this library.
+fn recorded(req: &InstallRequest) -> bool {
+    req.library.join("steamapps").join(format!("appmanifest_{}.acf", req.app_id)).exists()
+}
+
+/// The folder of the game that `req` installs or updates.
+pub(crate) fn game_folder(req: &InstallRequest, app: &OwnedApp) -> Result<PathBuf, String> {
+    Ok(req.library.join("steamapps").join("common").join(install_folder_name(app)?))
+}
+
+/// Bytes that a new install puts on the disk.
+/// shortcut: Steam's app info has no size of the download itself, which is
+/// smaller. It is known once the download has begun.
+pub fn install_size(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest) -> u64 {
+    pick_depots(app, owned, req, &HashSet::new()).iter().filter_map(|d| d.manifest(&req.branch)).map(|(_, size)| size).sum()
+}
+
 pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus {
+    let before = p.fetched_before.load(Ordering::Relaxed);
     DownloadStatus {
         app_id,
         phase: match p.phase() {
@@ -206,8 +228,8 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
             depot::Phase::Finishing => DownloadPhase::Finishing,
             depot::Phase::Done => DownloadPhase::Done,
         },
-        downloaded: p.downloaded.load(Ordering::Relaxed),
-        download_total: p.download_total.load(Ordering::Relaxed),
+        downloaded: p.downloaded.load(Ordering::Relaxed) + before,
+        download_total: p.download_total.load(Ordering::Relaxed) + before,
         disk_done: p.disk_done.load(Ordering::Relaxed),
         disk_total: p.disk_total.load(Ordering::Relaxed),
         speed,
@@ -340,11 +362,14 @@ pub async fn run(
     }
     installed.extend(kept.iter().copied());
     // A new install creates its folder; an update writes into the game's.
-    let fresh = req.fresh || !dir.exists();
+    let fresh = (req.fresh || !dir.exists()) && !recorded(&req);
+    progress.fresh.store(fresh, Ordering::Relaxed);
     let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
         Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => return Err(SET_ASIDE.into()),
         Err(depot::Error::Cancelled) => {
+            // The official client may have installed the game in the meantime.
+            let fresh = fresh && !recorded(&req);
             // Unfinished files are reserved at full size: give the space back.
             remove_unfinished(&req, &dir, fresh);
             // An update that was adding depots (e.g. DLC): undo those too,
@@ -417,6 +442,17 @@ fn remove_added(req: &InstallRequest, dir: &Path, added: &[&depot::Manifest], be
         }
     }
     tracing::info!("cancelled: removed {removed} files of depots this update was adding");
+}
+
+/// Delete what is left of a download that made room for another one and was
+/// then taken out of the queue.
+/// shortcut: finished files stay when the folder was there before (a DLC that
+/// an update was adding), because the queue doesn't know the manifests.
+pub(crate) fn discard(req: &InstallRequest, app: &OwnedApp) {
+    match game_folder(req, app) {
+        Ok(dir) => remove_unfinished(req, &dir, req.fresh && !recorded(req)),
+        Err(e) => tracing::warn!("removed from the queue: {e}"),
+    }
 }
 
 /// After a cancelled download: delete the folder of a new install, or just
@@ -600,7 +636,7 @@ mod tests {
             depots: vec![d(11, "windows", "64", "", None), d(12, "windows", "32", "", None), d(13, "linux", "", "", None), d(14, "", "", "german", None), d(15, "windows", "", "", Some(99))],
             ..Default::default()
         };
-        let req = InstallRequest { app_id: 10, library: ".".into(), steam_root: ".".into(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![], fresh: false };
+        let req = InstallRequest { app_id: 10, library: ".".into(), steam_root: ".".into(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![], ..Default::default() };
         let fresh = HashSet::new();
         let ids: Vec<u32> = pick_depots(&app, &HashSet::new(), &req, &fresh).iter().map(|d| d.id).collect();
         assert_eq!(ids, vec![11]);
@@ -727,7 +763,7 @@ mod tests {
             add_dlc: vec![],
             platform: String::new(),
             depots: vec![],
-            fresh: false,
+            ..Default::default()
         };
         // Fresh install picks only global/unrestricted depots, never Steam China
         // (even through the English language fallback).
@@ -772,7 +808,7 @@ mod uninstall_tests {
             add_dlc: vec![],
             platform: String::new(),
             depots: vec![],
-            fresh: false,
+            ..Default::default()
         };
 
         for bad_dir in [common.join(".."), common.join("."), common.join("sub").join("..")] {
@@ -820,7 +856,7 @@ mod cancel_tests {
         std::fs::create_dir_all(game.join("data")).unwrap();
         std::fs::write(game.join("game.exe"), b"done").unwrap();
         std::fs::write(game.join("data").join("big.pak.sirpart"), b"half").unwrap();
-        let req = InstallRequest { app_id: 1, library: lib.clone(), steam_root: lib.clone(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![], fresh: false };
+        let req = InstallRequest { app_id: 1, library: lib.clone(), steam_root: lib.clone(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![], ..Default::default() };
         // An update: the finished file stays, the unfinished one goes.
         remove_unfinished(&req, &game, false);
         assert!(game.join("game.exe").exists());
@@ -886,7 +922,7 @@ mod cancel_tests {
             add_dlc: vec![],
             platform: String::new(),
             depots: vec![],
-            fresh: false,
+            ..Default::default()
         };
         remove_dropped(&req, &game, &[(77, 1)], &[]);
         assert!(victim.exists(), "remove_dropped deleted outside install dir!");

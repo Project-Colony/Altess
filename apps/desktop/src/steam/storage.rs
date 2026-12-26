@@ -563,14 +563,43 @@ fn in_use(ctx: &Ctx, path: &Path) -> Option<String> {
     if let Some(game) = ctx.local.games.iter().find(|g| same_lib(&g.library, path) && busy(g.app_id)) {
         return Some(game.name.clone());
     }
-    // A new game is on its way there.
-    let coming = state.downloads.values().filter(|d| is_downloading(ctx, d.app_id)).find(|d| d.install_dir.as_deref().is_some_and(|dir| dir.starts_with(path)));
-    coming.map(|d| state.app_name(d.app_id).unwrap_or_default().to_owned()).or_else(|| state.restoring.as_ref().map(|r| r.name.clone()))
+    // A game is on its way there.
+    let running = state.downloads.values().filter(|d| is_downloading(ctx, d.app_id) && d.install_dir.as_ref().is_some_and(|dir| dir.starts_with(path.join("steamapps"))));
+    let queued = state.download_requests.iter().filter(|r| same_lib(&r.library, path));
+    let moving = state.moving.iter().filter(|(_, p)| p.to.as_ref().is_some_and(|to| same_lib(to, path)));
+    let coming = running.map(|d| d.app_id).chain(queued.map(|r| r.app_id)).chain(moving.map(|m| *m.0)).next();
+    let name = |id| state.app_name(id).or_else(|| ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.name.as_str())).map_or_else(|| format!("App {id}"), String::from);
+    coming.map(name).or_else(|| state.restoring.as_ref().map(|r| r.name.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_in_use_while_a_game_is_on_its_way_there() {
+        let (from, to) = (PathBuf::from("/in-use/from"), PathBuf::from("/in-use/to"));
+        let game = InstalledGame {
+            app_id: 7, name: "Game".into(), install_dir: from.join("steamapps/common/Game"), library: from.clone(), size_on_disk: 1, last_updated: None,
+            last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        };
+        let local = local::LocalState { games: vec![game], libraries: vec![from.clone(), to.clone()], ..Default::default() };
+        let (theme, client) = (Theme::nevko(), client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0));
+        let users = |events: Vec<client::Event>| {
+            let mut state = client::State::default();
+            events.iter().for_each(|e| state.apply(e));
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+            [&from, &to].map(|folder| in_use(&ctx, folder))
+        };
+        assert_eq!(users(vec![]), [None, None]);
+        let game = || Some("Game".to_owned());
+        assert_eq!(users(vec![client::Event::MoveProgress { app_id: 7, to: to.clone(), done_bytes: 1, total_bytes: 2 }]), [game(), game()]);
+        let waits = client::download::InstallRequest { app_id: 8, library: to.clone(), ..Default::default() };
+        assert_eq!(users(vec![client::Event::DownloadQueue(vec![waits])]), [None, Some("App 8".into())]);
+        let runs = model::DownloadStatus { app_id: 8, phase: model::DownloadPhase::Downloading, install_dir: Some(to.join("steamapps/common/Eight")), ..Default::default() };
+        assert_eq!(users(vec![client::Event::Download(runs)]), [None, Some("App 8".into())]);
+    }
 
     #[test]
     fn a_job_that_leaves_without_a_result_has_failed() {
@@ -633,7 +662,7 @@ mod tests {
         }
         assert!(matches!(sent.try_recv(), Ok(Command::MoveGame { dest_library, .. }) if dest_library == to));
 
-        state.moving.insert(7, client::state::TransferProgress { done_bytes: 1, total_bytes: 2 });
+        state.moving.insert(7, client::state::TransferProgress { done_bytes: 1, total_bytes: 2, to: Some(to.clone()) });
         let (texts, fills) = frame(&state, vec![]);
         at(&texts, "Moving content for “Game”…");
         assert!(fills.iter().any(|f| f.0.size() == vec2(300.0, 8.0) && f.1 == s::BLUE), "half of the bar");

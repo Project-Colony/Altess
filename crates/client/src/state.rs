@@ -114,6 +114,8 @@ pub struct State {
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
+    /// What was asked for each game of the queue.
+    pub download_requests: Vec<crate::download::InstallRequest>,
     /// All downloads are paused, and the queue waits with them.
     pub downloads_held: bool,
     /// Proton versions and runtimes that Steam lists for Linux.
@@ -177,6 +179,8 @@ pub struct State {
 pub struct TransferProgress {
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// The library folder that gets the game, in a move.
+    pub to: Option<std::path::PathBuf>,
 }
 
 impl TransferProgress {
@@ -812,7 +816,10 @@ impl State {
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
             }
-            Event::DownloadQueue(q) => self.download_queue = q.clone(),
+            Event::DownloadQueue(q) => {
+                self.download_queue = q.iter().map(|r| r.app_id).collect();
+                self.download_requests = q.clone();
+            }
             Event::DownloadsHeld(on) => self.downloads_held = *on,
             Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
             Event::VerifyFinished { app_id, .. } => {
@@ -820,14 +827,14 @@ impl State {
                     self.downloads.remove(app_id);
                 }
             }
-            Event::MoveProgress { app_id, done_bytes, total_bytes } => {
-                self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes });
+            Event::MoveProgress { app_id, to, done_bytes, total_bytes } => {
+                self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: Some(to.clone()) });
             }
             Event::MoveFinished { app_id, .. } => {
                 self.moving.remove(app_id);
             }
             Event::BackupProgress { app_id, done_bytes, total_bytes } => {
-                self.backing_up.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes });
+                self.backing_up.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: None });
             }
             Event::BackupFinished { app_id, .. } => {
                 self.backing_up.remove(app_id);
@@ -1272,7 +1279,7 @@ mod group_tests {
     #[test]
     fn tracks_storage_move_backup_and_restore_progress() {
         let mut s = State::default();
-        s.apply(&Event::MoveProgress { app_id: 620, done_bytes: 50, total_bytes: 100 });
+        s.apply(&Event::MoveProgress { app_id: 620, to: "/games".into(), done_bytes: 50, total_bytes: 100 });
         assert_eq!(s.moving.get(&620).unwrap().fraction(), 0.5);
         s.apply(&Event::MoveFinished { app_id: 620, result: Err("cancelled".into()) });
         assert!(s.moving.is_empty());

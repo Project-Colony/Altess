@@ -797,7 +797,7 @@ pub enum Event {
     Download(model::DownloadStatus),
     /// Download regions, fastest first.
     Regions(Vec<model::DownloadRegion>),
-    DownloadQueue(Vec<AppId>),
+    DownloadQueue(Vec<download::InstallRequest>),
     /// All downloads are paused, or go on.
     DownloadsHeld(bool),
     /// These are no downloads any more: cleared, or back in the queue.
@@ -808,7 +808,8 @@ pub enum Event {
     WorkshopSubscribed { file_id: u64, result: Result<(), String> },
     /// A verification ended (its row leaves the Downloads page).
     VerifyFinished { app_id: AppId, result: Result<local::manage::VerifyReport, String> },
-    MoveProgress { app_id: AppId, done_bytes: u64, total_bytes: u64 },
+    /// `to`: the library folder that gets the game.
+    MoveProgress { app_id: AppId, to: PathBuf, done_bytes: u64, total_bytes: u64 },
     MoveFinished { app_id: AppId, result: Result<local::manage::MoveReport, String> },
     BackupProgress { app_id: AppId, done_bytes: u64, total_bytes: u64 },
     BackupFinished { app_id: AppId, result: Result<local::manage::BackupReport, String> },

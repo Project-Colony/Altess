@@ -84,11 +84,11 @@ fn handle_storage_command(
             let progress = std::sync::Arc::new(local::manage::Progress::default());
             progress.total_bytes.store(game.size_on_disk.max(1), std::sync::atomic::Ordering::Relaxed);
             jobs.lock().unwrap().moving.insert(app_id, progress.clone());
-            sink(Event::MoveProgress { app_id, done_bytes: 0, total_bytes: game.size_on_disk.max(1) });
+            sink(Event::MoveProgress { app_id, to: dest_library.clone(), done_bytes: 0, total_bytes: game.size_on_disk.max(1) });
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (p_tick, d_tick, s_tick) = (progress.clone(), done.clone(), sink.clone());
+            let (p_tick, d_tick, s_tick, to) = (progress.clone(), done.clone(), sink.clone(), dest_library.clone());
             spawn_storage_ticker(p_tick, d_tick, move |done_bytes, total_bytes| {
-                s_tick(Event::MoveProgress { app_id, done_bytes, total_bytes });
+                s_tick(Event::MoveProgress { app_id, to: to.clone(), done_bytes, total_bytes });
             });
             let (jobs2, sink2) = (jobs.clone(), sink.clone());
             tokio::task::spawn_blocking(move || {
@@ -1790,23 +1790,12 @@ async fn online(
                         st.restore_downloads(sink, &dl_tx);
                     }
                 }
-                Some(Command::CancelDownload { app_id }) => {
-                    st.queue.retain(|q| q.app_id != app_id);
-                    st.with_progress(app_id, |p| {
-                        p.set_aside.store(false, std::sync::atomic::Ordering::Relaxed);
-                        p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    });
-                    if st.active_req.as_ref().is_some_and(|r| r.app_id == app_id) {
-                        st.active_req = None;
-                    }
-                    st.save_downloads();
-                    sink(Event::DownloadQueue(st.queue.iter().map(|q| q.app_id).collect()));
-                }
+                Some(Command::CancelDownload { app_id }) => st.cancel_download(app_id, sink),
                 Some(Command::RemoveTool { tool }) => st.remove_tool(tool, sink),
                 Some(Command::ReorderDownloads(order)) => {
                     st.queue = reorder(std::mem::take(&mut st.queue), &order);
                     st.save_downloads();
-                    sink(Event::DownloadQueue(st.queue.iter().map(|q| q.app_id).collect()));
+                    st.tell_queue(sink);
                 }
                 Some(Command::DownloadLimits { limit_kbps, concurrency }) => {
                     st.limit_kbps = limit_kbps;
@@ -2633,19 +2622,55 @@ impl Online {
         sink(Event::DownloadsHeld(on));
     }
 
+    fn tell_queue(&self, sink: &Sink) {
+        sink(Event::DownloadQueue(self.queue.iter().cloned().collect()));
+    }
+
+    /// Stop a download, or take it out of the queue with what it has fetched.
+    fn cancel_download(&mut self, app_id: AppId, sink: &Sink) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.with_progress(app_id, |p| {
+            p.set_aside.store(false, Relaxed);
+            p.cancel.store(true, Relaxed);
+        });
+        if self.active_req.as_ref().is_some_and(|r| r.app_id == app_id) {
+            self.active_req = None;
+        }
+        let waited = self.queue.iter().position(|q| q.app_id == app_id).and_then(|i| self.queue.remove(i));
+        if let Some((req, app)) = waited.zip(self.apps.get(&app_id).cloned()) {
+            // One that has just made room may not have stopped yet.
+            let stopping = self.active.as_ref().filter(|a| a.0 == app_id).map(|a| a.1.clone());
+            // Until it is gone, the game isn't installed again into the same folder.
+            let changing = crate::tools::Changing::start(app_id, crate::tools::UNINSTALLING);
+            tokio::spawn(async move {
+                while stopping.as_ref().is_some_and(|p| !p.ended.load(Relaxed)) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let _ = tokio::task::spawn_blocking(move || crate::download::discard(&req, &app)).await;
+                drop(changing);
+            });
+        }
+        self.save_downloads();
+        self.tell_queue(sink);
+    }
+
     /// Put a queued game first. The one that is downloading makes room: it goes
     /// into the queue behind it and stops, see [`Self::download_ended`]. True
     /// when the queue can move at once.
     fn start_download(&mut self, app_id: AppId, sink: &Sink) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        if self.held {
+        if self.held && self.is_downloading(app_id) {
             self.hold_downloads(false, sink);
         }
         self.queue = reorder(std::mem::take(&mut self.queue), &[app_id]);
         let first = self.queue.front().is_some_and(|q| q.app_id == app_id);
         let free = match &self.active {
-            Some((_, p)) if first => {
-                if let Some(req) = self.active_req.take() {
+            Some((id, p)) if first => {
+                if let Some(mut req) = self.active_req.take() {
+                    let now = crate::download::status(*id, p, 0);
+                    if now.download_total > 0 {
+                        req.fetched = now.shown();
+                    }
                     self.queue.insert(1, req);
                     p.set_aside.store(true, Relaxed);
                     p.cancel.store(true, Relaxed);
@@ -2659,7 +2684,7 @@ impl Online {
             }
             active => active.is_none(),
         };
-        sink(Event::DownloadQueue(self.queue.iter().map(|q| q.app_id).collect()));
+        self.tell_queue(sink);
         free
     }
 
@@ -2683,12 +2708,12 @@ impl Online {
         // The queue is reported after the next game leaves it, so the one
         // that's downloading isn't also listed as "queued".
         if self.active.is_some() || self.held || self.link != Link::Online || !self.apps_fresh {
-            sink(Event::DownloadQueue(self.queue.iter().map(|q| q.app_id).collect()));
+            self.tell_queue(sink);
             return;
         }
         let (mut req, app) = loop {
             let next = self.queue.pop_front();
-            sink(Event::DownloadQueue(self.queue.iter().map(|q| q.app_id).collect()));
+            self.tell_queue(sink);
             let Some(req) = next else { return };
             if let Some(app) = self.apps.get(&req.app_id).cloned() {
                 break (req, app);
@@ -2706,8 +2731,9 @@ impl Online {
         }
         let changing = tool.then(|| crate::tools::Changing::start(app_id, crate::tools::DOWNLOADING));
         let (library, steam_open, playing) = (req.library.clone(), launch::steam_running(), self.playing());
-        let dest = req.library.join("steamapps").join("common").join(if app.install_dir.is_empty() { &app.name } else { &app.install_dir });
-        req.fresh |= !dest.exists();
+        // Without a folder it fails in a moment, and says why.
+        let dest = crate::download::game_folder(&req, &app).ok();
+        req.fresh |= dest.as_ref().is_some_and(|d| !d.exists());
         self.active_req = Some(req.clone());
         let progress = std::sync::Arc::new(depot::Progress::default());
         progress.limit_kbps.store(self.limit_kbps, std::sync::atomic::Ordering::Relaxed);
@@ -2716,6 +2742,9 @@ impl Online {
         let owned: std::collections::HashSet<AppId> = self.apps.keys().copied().collect();
         let (conn, cell, me, done, sink2) = (self.conn.clone(), self.download_cell.unwrap_or(self.cell_id), self.me, done.clone(), sink.clone());
         let host = self.download_host.clone();
+
+        // The pages know at once that it has left the queue, and where it goes.
+        sink(Event::Download(model::DownloadStatus { install_dir: dest.clone(), ..crate::download::status(app_id, &progress, 0) }));
 
         // Progress ticker: speed over a sliding window, ~2 updates per second.
         let (p2, sink3) = (progress.clone(), sink.clone());
@@ -2745,7 +2774,7 @@ impl Online {
                     break;
                 }
                 let mut status = crate::download::status(app_id, &p2, speed);
-                status.install_dir = Some(dest.clone());
+                status.install_dir = dest.clone();
                 status.disk_speed = disk_speed;
                 sink3(Event::Download(status));
                 if p2.phase() == depot::Phase::Done || p2.cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -5095,7 +5124,7 @@ mod reorder_tests {
     use super::reorder;
 
     fn q(ids: &[u32]) -> std::collections::VecDeque<crate::download::InstallRequest> {
-        ids.iter().map(|&app_id| crate::download::InstallRequest { app_id, library: Default::default(), steam_root: Default::default(), branch: String::new(), language: String::new(), skip_dlc: Vec::new(), add_dlc: Vec::new(), platform: String::new(), depots: Vec::new(), fresh: false }).collect()
+        ids.iter().map(|&app_id| crate::download::InstallRequest { app_id, ..Default::default() }).collect()
     }
     fn ids(q: &std::collections::VecDeque<crate::download::InstallRequest>) -> Vec<u32> {
         q.iter().map(|r| r.app_id).collect()
@@ -5277,7 +5306,7 @@ mod reorder_tests {
         let seen = log.clone();
         let sink: crate::Sink = Arc::new(move |e| {
             log.lock().unwrap().push(match e {
-                Event::DownloadQueue(q) => format!("{q:?}"),
+                Event::DownloadQueue(q) => format!("{:?}", q.iter().map(|r| r.app_id).collect::<Vec<_>>()),
                 Event::DownloadsHeld(on) => format!("held {on}"),
                 Event::DownloadsCleared(ids) => format!("cleared {ids:?}"),
                 Event::DownloadFinished { app_id, result } => format!("{app_id} {}", result.is_ok()),
@@ -5323,7 +5352,84 @@ mod reorder_tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         st.pump(&sink, &tx);
         assert_eq!((told(), ids(&st.queue), st.active.is_none()), (vec!["[5]".to_string()], vec![5], true));
+        st.start_download(77, &sink);
+        assert!(st.held, "one that isn't there ends no pause");
         assert!(st.start_download(5, &sink), "nothing is in its way");
+        assert!(!st.held);
+    }
+
+    /// A library folder with the unfinished files of game 9.
+    fn begun(name: &str, folder: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let top = std::env::temp_dir().join(format!("sir-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let game = top.join("steamapps/common").join(folder);
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("save.dat"), "mine").unwrap();
+        std::fs::write(game.join("big.pak.sirpart"), "half").unwrap();
+        (top, game)
+    }
+
+    fn app(id: u32, name: &str) -> model::OwnedApp {
+        model::OwnedApp { app_id: id, name: name.into(), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn an_update_never_counts_as_a_new_install() {
+        let (top, game) = begun("fresh", "Game_ Two");
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let fresh = |st: &mut super::Online| {
+            (st.apps_fresh, st.active) = (true, None);
+            st.apps.insert(9, app(9, "Game: Two"));
+            st.queue = q(&[9]);
+            st.queue[0].library = top.clone();
+            st.pump(&sink, &tx);
+            st.active_req.as_ref().unwrap().fresh
+        };
+        let mut st = session(&net::Connection::loopback().0, 76561198000000124, 76561198000000999);
+        assert!(!fresh(&mut st), "the folder has another name than the game");
+        std::fs::remove_dir_all(&game).unwrap();
+        assert!(fresh(&mut st));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// What was set aside goes with its place in the queue.
+    #[tokio::test]
+    async fn a_download_taken_out_of_the_queue_leaves_nothing_behind() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        // Whether the folder was the download's own, whether the official
+        // client has installed the game since, and what is left.
+        for (id, fresh, installed, left) in [(990_001, true, false, 0), (990_002, false, false, 1), (990_003, true, true, 1)] {
+            let (top, game) = begun(&format!("left-{id}"), "Nine");
+            let mut st = session(&net::Connection::loopback().0, 76561198000000125, 76561198000000999);
+            st.apps.insert(id, app(id, "Nine"));
+            // It makes room, and is removed before it has stopped.
+            let progress = std::sync::Arc::new(depot::Progress::default());
+            progress.fetched_before.store(6, Relaxed);
+            progress.download_total.store(4, Relaxed);
+            st.active = Some((id, progress.clone()));
+            st.active_req = Some(crate::download::InstallRequest { app_id: id, library: top.clone(), fresh, ..Default::default() });
+            st.queue = q(&[5]);
+            st.start_download(5, &sink);
+            assert_eq!(st.queue[1].fetched, (6, 10));
+            if installed {
+                std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), "").unwrap();
+            }
+            st.cancel_download(id, &sink);
+            assert_eq!(ids(&st.queue), [5]);
+            let busy = || crate::tools::changing(id).is_some();
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            assert!(busy() && game.join("big.pak.sirpart").exists(), "it still writes");
+            progress.ended.store(true, Relaxed);
+            for _ in 0..200 {
+                if !busy() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(std::fs::read_dir(&game).map_or(0, Iterator::count), left, "{id}");
+            assert_eq!(game.join("save.dat").exists(), left == 1);
+            let _ = std::fs::remove_dir_all(&top);
+        }
     }
 
     /// Tools of an invented Steam folder, and games that run with them. The
