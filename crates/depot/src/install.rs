@@ -632,6 +632,10 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
         }
     }
     drop(chunks);
+    // A failure that came before the look at `cancel` doesn't count.
+    if result.is_err() && progress.cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     result?;
     open_handles.lock().unwrap().clear();
 
@@ -1366,6 +1370,20 @@ mod stop_tests {
         let begun = Instant::now();
         assert!(matches!(task.await.unwrap(), Err(Error::Cancelled)));
         assert!(begun.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_counts_also_when_a_failure_comes_right_after() {
+        let game = Game::new("cancel-refusal", 8);
+        game.server.set(Answer::LateRefusal);
+        let progress = progress(0);
+        let task = game.start(&progress);
+        while game.server.asked() == 0 {
+            after(2).await;
+        }
+        progress.cancel.store(true, Ordering::Relaxed);
+        let result = task.await.unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     }
 
     #[tokio::test]
