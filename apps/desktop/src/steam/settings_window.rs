@@ -86,9 +86,7 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         return;
     }
     let title = t!("Aurora Settings");
-    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), title) {
-        // A new window opens in front: this one is closed for the length of a frame.
-        reopen(ctx, window_id());
+    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && raise(ctx, app.tray.wayland(), window_id(), title) {
         return;
     }
     let mut asked = Vec::new();
@@ -155,6 +153,17 @@ fn place_id(id: ViewportId) -> egui::Id {
     egui::Id::unique(("steam-window", id))
 }
 
+/// Brings an open window to the front. Where the desktop does not let a program
+/// do that, the window has to close for the length of a frame, because a new one
+/// opens in front: then this is true, and it is not to be drawn now.
+pub fn raise(ctx: &Context, wayland: bool, id: ViewportId, title: &str) -> bool {
+    let close = !crate::chrome::to_front(ctx, wayland, id, title);
+    if close {
+        reopen(ctx, id);
+    }
+    close
+}
+
 /// Lets a window that is not drawn in this frame open again with the size it has.
 fn reopen(ctx: &Context, id: ViewportId) {
     ctx.data_mut(|d| {
@@ -202,10 +211,15 @@ pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut ad
         crate::chrome::resize_edges(ui);
     });
     if !open {
-        ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
-        ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
+        closed(ctx, id);
     }
     open
+}
+
+/// Forgets a window that is not drawn any more. The next one opens anew.
+pub fn closed(ctx: &Context, id: ViewportId) {
+    ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
+    ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
 }
 
 /// With another scale of the interface a window keeps its pixels, so the pages

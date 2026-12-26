@@ -5,7 +5,7 @@
 use super::*;
 use crate::bigpicture::system::local_time as local;
 use crate::builtin::library::{Library, WaitingUpdate};
-use crate::steam::{cover, glyphs as g};
+use crate::steam::{clock, cover, glyphs as g};
 use client::Command;
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontId, Galley, Key, LayerId, Order, Painter, Pos2, RectAlign, Response, Role, Shape, Stroke, UiBuilder, Vec2, WidgetInfo, pos2};
@@ -154,16 +154,6 @@ fn within(hour: u8, from: u8, to: u8) -> bool {
 fn next(now: u64, hour: u8) -> u64 {
     let today = now / 86_400 * 86_400 + hour as u64 * 3600;
     if today > now { today } else { today + 86_400 }
-}
-
-/// A time of the day in seconds: "2:44", in English "2:44 AM".
-fn clock(time: u64) -> String {
-    let (h, m) = (time / 3600 % 24, time / 60 % 60);
-    if i18n::language() == i18n::Lang::English {
-        format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
-    } else {
-        format!("{h}:{m:02}")
-    }
 }
 
 /// The day and the time of the day, both times on the local clock.
