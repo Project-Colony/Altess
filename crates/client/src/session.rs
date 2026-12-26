@@ -600,6 +600,9 @@ struct Online {
     active_groups: crate::chat_groups::ActiveGroups,
     /// Games compiling their shaders before launch; set to skip the rest.
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// What was asked for the pages of games, and in which language.
+    pages: crate::game_page::Asked,
+    pages_language: String,
     /// Games whose new Proton prefix was set up this session (once, even if
     /// it didn't take; see `launch::prefix_setup`).
     prefix_setups: std::collections::HashSet<AppId>,
@@ -722,6 +725,8 @@ async fn online(
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
         shader_jobs: Default::default(),
+        pages: Default::default(),
+        pages_language: String::new(),
         prefix_setups: Default::default(),
         from_offline: false,
     };
@@ -1705,6 +1710,16 @@ async fn online(
                 Some(Command::LoadPlayerGames { steam_id, language }) => st.load_player_games(steam_id, language, sink),
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
+                Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
+                Some(Command::LoadGameActivity { app_id, language, before }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        match crate::game_page::activity(&conn, app_id, &language, Some(before)).await {
+                            Ok(page) => sink(Event::GamePage { app_id, part: crate::game_page::Part::OlderActivity { before, page } }),
+                            Err(e) => tracing::info!("older activity in {app_id}: {e}"),
+                        }
+                    });
+                }
                 Some(Command::CheckAchievementUnlocks { app_id, language, since, seen }) => {
                     if st.link == Link::Online && st.running.contains_key(&app_id) {
                         st.load_achievements(app_id, language, Some((since, seen)), sink);
@@ -1950,6 +1965,7 @@ async fn online(
                     }
                     let _ = games_played(&conn, st.me, &st.playing);
                 }
+                st.pages.forget(app_id);
                 sink(Event::GameStopped { app_id });
                 if st.drm_relaunch.remove(&app_id) {
                     sink(Event::RelaunchForSteamDrm { app_id });
@@ -3248,31 +3264,92 @@ impl Online {
         });
     }
 
+    /// What a game's page shows, as far as it isn't fresh any more.
+    fn load_game_page(&mut self, app_id: AppId, language: String, sink: &Sink) {
+        use crate::game_page::{self as page, Block, Part};
+        if self.pages_language != language {
+            self.pages.clear();
+            self.pages_language = language.clone();
+        }
+        if self.pages.first(app_id) {
+            page::send_saved(self.me, app_id, sink);
+        }
+        let (conn, me) = (self.conn.clone(), self.me);
+        // On this computer: also without a connection.
+        let root = self.steam_root.clone().unwrap_or_default();
+        self.page_block(app_id, Block::Screenshots, sink, async move {
+            let shots = tokio::task::spawn_blocking(move || crate::ingame::list_screenshots(&root, model::account_id(me), app_id));
+            shots.await.map(Part::Screenshots).map_err(|e| e.to_string())
+        });
+        if self.link != Link::Online {
+            return;
+        }
+        if self.pages.due(app_id, Block::Achievements, std::time::Instant::now()) {
+            self.load_achievements(app_id, language.clone(), None, sink);
+        }
+        let c = conn.clone();
+        self.page_block(app_id, Block::Friends, sink, async move { page::friends(&c, app_id).await });
+        let country = model::store_country(self.wallet_currency, &self.country);
+        let lang = language.clone();
+        self.page_block(app_id, Block::Dlc, sink, async move { page::dlc(country, app_id, &lang).await });
+        let (c, refresh, cache, lang) = (conn.clone(), self.refresh_token.clone(), self.web.clone(), language.clone());
+        self.page_block(app_id, Block::Badge, sink, async move {
+            let web = crate::market::web(&c, me, &refresh, &cache).await?;
+            page::badge(&web, app_id, &lang).await
+        });
+        self.page_block(app_id, Block::Activity, sink, async move { page::activity(&conn, app_id, &language, None).await.map(Part::Activity) });
+    }
+
+    /// Run `load` if this block of the page is due, and keep the answer.
+    fn page_block(&self, app_id: AppId, block: crate::game_page::Block, sink: &Sink, load: impl Future<Output = Result<crate::game_page::Part, String>> + Send + 'static) {
+        if !self.pages.due(app_id, block, std::time::Instant::now()) {
+            return;
+        }
+        let (pages, sink, me) = (self.pages.clone(), sink.clone(), self.me);
+        tokio::spawn(async move {
+            match load.await {
+                Ok(part) => {
+                    crate::game_page::save(me, app_id, &part);
+                    sink(Event::GamePage { app_id, part });
+                }
+                Err(e) => {
+                    tracing::info!("page of {app_id}, {block:?}: {e}");
+                    pages.failed(app_id, block, std::time::Instant::now());
+                }
+            }
+        });
+    }
+
     fn load_achievements(&self, app_id: AppId, language: String, watch: Option<(u64, Vec<u32>)>, sink: &Sink) {
-        let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
+        let (conn, sink, me, pages) = (self.conn.clone(), sink.clone(), self.me, self.pages.clone());
         tokio::spawn(async move {
             let schema_request = CPlayerGetGameAchievementsRequest { appid: Some(app_id), language: Some(language), hash_only: Some(false) };
             let user_request = CPlayerGetUserAchievementsRequest { steamid: Some(me), appid: Some(app_id) };
             let get_schema = conn.call::<_, CPlayerGetGameAchievementsResponse>("Player.GetGameAchievements#1", &schema_request);
             let get_unlocks = async {
-                conn.call::<_, CPlayerGetUserAchievementsResponse>("Player.GetUserAchievements#1", &user_request)
-                    .await
-                    .map(|m| m.achievements.iter().filter(|a| a.unlocked()).map(|a| (a.internal_key(), a.unlock_time() as u64)).collect::<HashMap<_, _>>())
-                    .unwrap_or_default()
+                match conn.call::<_, CPlayerGetUserAchievementsResponse>("Player.GetUserAchievements#1", &user_request).await {
+                    Ok(m) => Ok(m.achievements.iter().filter(|a| a.unlocked()).map(|a| (a.internal_key(), a.unlock_time() as u64)).collect::<HashMap<_, _>>()),
+                    // Steam refuses: none to show. No answer at all doesn't mean none.
+                    Err(net::Error::EResult(..)) => Ok(HashMap::new()),
+                    Err(e) => Err(e),
+                }
             };
             let is_new = |key: u32, time: u64| {
                 watch.as_ref().is_some_and(|(since, seen)| time != 0 && time >= *since && !seen.contains(&key))
             };
             let (schema, unlocked) = if watch.is_some() {
-                let unlocked = get_unlocks.await;
+                let Ok(unlocked) = get_unlocks.await else { return };
                 if !unlocked.iter().any(|(&key, &time)| is_new(key, time)) {
                     return;
                 }
                 (get_schema.await, unlocked)
             } else {
-                tokio::join!(get_schema, get_unlocks)
+                match tokio::join!(get_schema, get_unlocks) {
+                    (schema, Ok(unlocked)) => (schema, unlocked),
+                    (_, Err(e)) => (Err(e), HashMap::new()),
+                }
             };
-            let result = match schema {
+            let result: Result<Vec<model::Achievement>, String> = match schema {
                 Err(_) if watch.is_some() => return,
                 Err(e) => Err(e.to_string()),
                 Ok(schema) => {
@@ -3307,6 +3384,10 @@ impl Online {
                     Ok(list)
                 }
             };
+            match &result {
+                Ok(list) => crate::game_page::save_achievements(me, app_id, list),
+                Err(_) => pages.failed(app_id, crate::game_page::Block::Achievements, std::time::Instant::now()),
+            }
             sink(Event::Achievements { app_id, result });
         });
     }
@@ -4275,6 +4356,7 @@ impl Online {
         self.cell_id = info.cell_id;
         self.auth = crate::ipc::Auth::new(info.public_ip);
         self.web = Default::default();
+        self.pages.clear();
         self.record_active_unconnected_play();
         self.set_link(Link::Online, sink);
         sink(Event::LoggedIn { steam_id: self.me, account: self.account.clone() });
@@ -4981,6 +5063,8 @@ mod reorder_tests {
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
             shader_jobs: Default::default(),
+            pages: Default::default(),
+            pages_language: String::new(),
             prefix_setups: Default::default(),
         };
 

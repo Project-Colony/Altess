@@ -50,6 +50,7 @@ pub(crate) fn http() -> reqwest::Client {
     HTTP.clone()
 }
 pub mod offline;
+pub mod game_page;
 mod private_apps;
 pub mod support;
 mod pics;
@@ -328,6 +329,12 @@ pub enum Command {
     LoadAchievementProgress { app_ids: Vec<AppId> },
     /// A game's achievements with which ones you've unlocked.
     LoadAchievements { app_id: AppId, language: String },
+    /// A game's page is open: load what it shows ([`game_page`]) and the
+    /// game's achievements. Send it again now and then while the page stays
+    /// open: only what is no longer fresh goes to Steam.
+    LoadGamePage { app_id: AppId, language: String },
+    /// More of a game's activity (`before`: [`game_page::GameActivity::older`]).
+    LoadGameActivity { app_id: AppId, language: String, before: u64 },
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
     /// Redeem a product key (CD key).
     ActivateKey { key: String },
@@ -534,6 +541,8 @@ impl std::fmt::Debug for Command {
             Command::LoadPlayerGames { steam_id, language } => f.debug_struct("LoadPlayerGames").field("steam_id", steam_id).field("language", language).finish(),
             Command::LoadAchievementProgress { app_ids } => f.debug_struct("LoadAchievementProgress").field("app_ids", app_ids).finish(),
             Command::LoadAchievements { app_id, language } => f.debug_struct("LoadAchievements").field("app_id", app_id).field("language", language).finish(),
+            Command::LoadGamePage { app_id, language } => f.debug_struct("LoadGamePage").field("app_id", app_id).field("language", language).finish(),
+            Command::LoadGameActivity { app_id, language, before } => f.debug_struct("LoadGameActivity").field("app_id", app_id).field("language", language).field("before", before).finish(),
             Command::CheckAchievementUnlocks { app_id, .. } => f.debug_struct("CheckAchievementUnlocks").field("app_id", app_id).finish(),
             Command::ActivateKey { .. } => f.debug_struct("ActivateKey").field("key", &"[REDACTED]").finish(),
             Command::Install(req) => f.debug_tuple("Install").field(req).finish(),
@@ -752,6 +761,8 @@ pub enum Event {
     /// Your achievement progress: (game, unlocked, total).
     AchievementProgress(Vec<(AppId, u32, u32)>),
     Achievements { app_id: AppId, result: Result<Vec<model::Achievement>, String> },
+    /// A piece of a game's page arrived.
+    GamePage { app_id: AppId, part: game_page::Part },
     AchievementUnlocks { app_id: AppId, since: u64, achievements: Vec<(u32, model::Achievement)> },
     GameAchievementsUnlocked { app_id: AppId, achievements: Vec<model::Achievement> },
     /// Result of [`Command::ActivateKey`]: `Ok(items)` or `Err(reason)`.

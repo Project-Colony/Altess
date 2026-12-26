@@ -108,6 +108,8 @@ pub struct State {
     pub session_coplay: Vec<(SteamId, AppId, u64)>,
     /// A game's achievement list, once loaded.
     pub achievement_list: crate::read_cache::ReadCache<AppId, Result<Vec<model::Achievement>, String>, 64>,
+    /// What the pages of the games opened so far show.
+    pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
@@ -447,8 +449,12 @@ impl State {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
                     self.achievements.insert(*app_id, (unlocked, list.len() as u32));
                 }
-                self.achievement_list.insert(*app_id, result.clone());
+                // A failed update leaves the list from before.
+                if result.is_ok() || !matches!(self.achievement_list.get(app_id), Some(Ok(_))) {
+                    self.achievement_list.insert(*app_id, result.clone());
+                }
             }
+            Event::GamePage { app_id, part } => self.game_pages.entry(*app_id).or_default().apply(part.clone()),
             Event::AchievementUnlocks { .. } | Event::GameAchievementsUnlocked { .. } => {}
             Event::AchievementProgress(list) => {
                 for (app, unlocked, total) in list {
