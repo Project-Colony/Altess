@@ -111,6 +111,7 @@
 "{name} is uninstalled" = "{name} est désinstallé"
 "{name} wasn't uninstalled" = "{name} n'a pas été désinstallé"
 "What this game runs with is being downloaded. You can play when that finishes." = "Ce dont ce jeu a besoin pour fonctionner est en cours de téléchargement. Vous pourrez jouer quand ce sera terminé."
+"What this game runs with is being uninstalled. Press Play again in a moment." = "Ce dont ce jeu a besoin pour fonctionner est en cours de désinstallation. Appuyez de nouveau sur Jouer dans un instant."
 "This tool is being downloaded." = "Cet outil est en cours de téléchargement."
 "Some symbolic links of this tool couldn't be made, so its installation isn't complete. The log names them." = "Certains liens symboliques de cet outil n'ont pas pu être créés : son installation est incomplète. Le journal les nomme."
 "The official Steam client has started to update this tool. Let it finish there first." = "Le client Steam officiel a commencé à mettre à jour cet outil. Laissez-le d'abord terminer."
