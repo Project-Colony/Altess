@@ -403,7 +403,7 @@ impl Downloads {
         }
 
         let mut waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap_or_default();
-        let later = self.settings.schedule && self.flags.lock().unwrap().auto_updates && !self.hours_allow();
+        let later = !self.hours_allow();
         // The order among those that wait.
         waiting.sort_by_key(|u| u.rule != 2);
         for WaitingUpdate { id, name, rule, size, by_itself } in waiting {
@@ -1578,6 +1578,25 @@ mod tests {
         let waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap();
         assert_eq!(waiting.iter().map(|u| (u.id, u.by_itself)).collect::<Vec<_>>(), [(2, false), (3, true), (4, true)]);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_game_says_whether_the_others_go_on_downloading() {
+        let mut state = client::State::default();
+        state.downloads.insert(1, status(1, DownloadPhase::Downloading));
+        let mut bench = Bench::new(state, Default::default());
+        let mut started = |choice: u8, always: bool| {
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (client, mut actions) = (client::Client::from_sender(sender), Vec::new());
+            let Bench { state, local, theme, registry, page, .. } = &mut bench;
+            let mut ctx = Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions);
+            ctx.with_ext("library", |lib: &mut Library, _| lib.set_game_background_downloads(2, choice));
+            page.settings.while_playing = always;
+            page.on_event(&client::Event::GameStarted { app_id: 2 }, &mut ctx);
+            std::iter::from_fn(|| sent.try_recv().ok()).any(|c| matches!(c, Command::PauseDownload { app_id: 1 }))
+        };
+        assert_eq!([started(0, false), started(0, true)], [true, false], "as the settings say");
+        assert_eq!([started(1, false), started(2, true)], [false, true], "the choice for the game counts more");
     }
 
     #[test]

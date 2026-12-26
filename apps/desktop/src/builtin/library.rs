@@ -41,7 +41,7 @@ struct GameSettings {
     /// Version branch ("" = installed/public).
     branch: String,
     beta_code: String,
-    /// 0 always, 1 on launch, 2 high priority.
+    /// 0 as the settings say, 1 on launch, 2 high priority, 3 always.
     auto_update: u8,
     /// 0 global, 1 allow, 2 never.
     background: u8,
@@ -1443,18 +1443,17 @@ impl Library {
         }
     }
 
-    /// Like Steam: queue games that need an update, unless auto-updates are
-    /// off (globally, or "only when I launch it" for the game).
+    /// Like Steam: queue games that need an update, unless they wait for their
+    /// next start. The choice for a game goes before the one in the settings.
     pub(crate) fn auto_update(&mut self, ctx: &mut Ctx) {
-        let on = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().auto_updates);
-        if !on || ctx.state.apps.is_none() {
+        if self.flags.is_none() || ctx.state.apps.is_none() {
             return;
         }
         // Only in the hours that were chosen for it. The downloads ask again when these begin.
         if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
-        let due: Vec<(AppId, std::path::PathBuf)> = ctx
+        let mut due: Vec<(AppId, std::path::PathBuf)> = ctx
             .local
             .games
             .iter()
@@ -1462,15 +1461,36 @@ impl Library {
             .filter(|g| self.updates_by_itself(ctx, g.app_id))
             .map(|g| (g.app_id, g.library.clone()))
             .collect();
+        due.sort_by_key(|(id, _)| self.update_rule(*id) != 2);
         for (id, lib) in due {
             self.auto_queued.insert(id);
             self.queue_install(ctx, id, Some(lib));
         }
     }
 
-    /// Not "only when I launch it", not in the downloads and not queued before.
+    /// When a game is updated: 0 by itself, 1 at its next start, 2 before the
+    /// others. With automatic updates off, the usual choice is the next start.
+    fn update_rule(&self, id: AppId) -> u8 {
+        match self.games.get(&id).map_or(0, |s| s.auto_update) {
+            0 => self.flags.as_ref().is_some_and(|f| !f.lock().unwrap().auto_updates).into(),
+            3 => 0,
+            rule => rule,
+        }
+    }
+
+    /// Whether other games may download while this one runs, where the player
+    /// has chosen that for it.
+    pub(crate) fn downloads_beside(&self, id: AppId) -> Option<bool> {
+        match self.games.get(&id)?.background {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Not at its next start, not in the downloads and not queued before.
     fn updates_by_itself(&self, ctx: &Ctx, id: AppId) -> bool {
-        self.games.get(&id).is_none_or(|s| s.auto_update != 1)
+        self.update_rule(id) != 1
             && !ctx.state.downloads.contains_key(&id)
             && !ctx.state.download_queue.contains(&id)
             && !self.auto_queued.contains(&id)

@@ -833,7 +833,11 @@ impl Library {
         section(ui, t, t!("Automatic updates"), t!("When this game should be updated."), |ui| {
             let opts = [(0u8, t!("Always keep this game updated")), (1, t!("Only update when I launch it")), (2, t!("High priority: update before other games"))];
             for (v, l) in opts {
-                w::radio_value(ui, t, &mut s.auto_update, v, l);
+                // The Steam interface can choose 3: this one, also when the settings say otherwise.
+                let mut now = if s.auto_update == 3 { 0 } else { s.auto_update };
+                if w::radio_value(ui, t, &mut now, v, l).changed() {
+                    s.auto_update = v;
+                }
             }
         });
         section(ui, t, t!("Background downloads"), t!("Whether updates for this game may download while you play something else."), |ui| {
