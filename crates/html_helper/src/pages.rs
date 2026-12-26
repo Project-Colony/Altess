@@ -76,6 +76,7 @@ library! {
     gtk_widget_show_all(Ptr);
     gtk_widget_destroy(Ptr);
     gtk_widget_grab_focus(Ptr);
+    gtk_widget_set_focus_on_click(Ptr, c_int);
     gtk_widget_set_name(Ptr, Str);
     gtk_widget_set_halign(Ptr, c_int);
     gtk_widget_set_valign(Ptr, c_int);
@@ -419,11 +420,13 @@ fn glyph(glyph: Glyph) -> Ptr {
     area
 }
 
-/// A button of a bar with its name as the hint and for screen readers.
+/// A button of a bar with its name as the hint and for screen readers. A click
+/// leaves the keyboard with the page.
 fn button(bar: Ptr, content: Ptr, name: Word, class: &CStr) -> Ptr {
     let (api, name) = (api(), word(name));
     unsafe {
         let button = (api.gtk_button_new)();
+        (api.gtk_widget_set_focus_on_click)(button, 0);
         (api.gtk_container_add)(button, content);
         (api.gtk_widget_set_tooltip_text)(button, name.as_ptr());
         (api.atk_object_set_name)((api.gtk_widget_get_accessible)(button), name.as_ptr());
@@ -476,6 +479,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         }
         (api.gtk_box_pack_start)(content, text, 1, 1, 0);
         let address = (api.gtk_button_new)();
+        (api.gtk_widget_set_focus_on_click)(address, 0);
         (api.gtk_container_add)(address, content);
         for class in [c"pill", c"address"] {
             (api.gtk_style_context_add_class)((api.gtk_widget_get_style_context)(address), class.as_ptr());
@@ -693,6 +697,7 @@ unsafe extern "C" fn on_ready(view: Ptr, page: &Page) {
             (api.gtk_window_set_default_size)(page.window, area[2], area[3] + bars);
         }
         (api.gtk_widget_show_all)(page.window);
+        (api.gtk_widget_grab_focus)(view);
     }
 }
 
