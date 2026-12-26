@@ -938,6 +938,12 @@ pub(crate) fn dialog(id: Id) -> egui::Modal {
     egui::Modal::new(id).frame(Frame::new().fill(DIALOG).inner_margin(24).shadow(shadow)).backdrop_color(Color32::from_black_alpha(204))
 }
 
+/// The width for the content of a dialog that wants `width` points: less in a
+/// window that is too narrow for it, such as that of Small Mode.
+pub fn dialog_width(ctx: &Context, width: f32) -> f32 {
+    width.min(ctx.content_rect().width() - 64.0).max(120.0)
+}
+
 /// The title of a dialog. `danger` for one that destroys something: its line
 /// at the top turns red.
 pub fn dialog_title(ui: &mut Ui, title: &str, danger: bool) {

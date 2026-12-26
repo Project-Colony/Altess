@@ -571,6 +571,12 @@
 "Enter Offline Mode" = "Entrar en modo desconectado"
 "Ask which account to use each time Aurora starts" = "Preguntar qué cuenta se debe usar cada vez que se inicie Aurora"
 "Next time you start Aurora you won't need to enter your password or confirm your sign in." = "La próxima vez que abras Aurora no necesitarás escribir tu contraseña ni confirmar el inicio de sesión."
+"Sign Out" = "Cerrar sesión"
+"This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again." = "Se cerrará tu sesión de Aurora. Tendrás que volver a introducir tu nombre de cuenta, tu contraseña y los detalles correspondientes de Steam Guard para volver a usar Aurora."
+"Change account" = "Cambiar de cuenta"
+"Select a user or sign in with new credentials" = "Elige un usuario o inicia sesión con credenciales nuevas"
+"This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password." = "Esto cerrará tu sesión en Aurora. La cuenta sigue en la lista de cuentas y podrás volver sin contraseña."
+"Forget this account on this computer" = "Olvidar esta cuenta en este equipo"
 
 # --- Store, community, profile, inventory ---
 

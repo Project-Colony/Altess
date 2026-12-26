@@ -2,15 +2,18 @@
 //! the lists under the tabs, the account menu and "Add a Game". `shell.rs`
 //! opens and closes them; here is what they hold.
 
+use super::login as login_window;
 use crate::app::SteamApp;
 use crate::builtin::community_home;
-use client::{Client, Command, Link};
-use egui::Ui;
+use crate::login;
+use client::{Command, Link};
+use egui::{Align, Color32, Ui};
 use extensions::Action;
 use i18n::t;
 use model::{Persona, PersonaState, SteamId};
 use ui::Theme;
 use ui::steam_style as s;
+use ui::widgets as w;
 
 /// What this view remembers between frames.
 #[derive(Default)]
@@ -39,20 +42,123 @@ fn web(ui: &mut Ui, label: &str, url: &str) {
     }
 }
 
-/// The two entries that end the session.
-///
-/// shortcut: they do the same, and the saved sign-in of the account stays.
-/// Steam forgets it on "Sign Out" and asks before. In Aurora the cross on the
-/// account in the sign-in window forgets it.
-fn leave(ui: &mut Ui, client: &Client, sign_out: &str) {
-    if item(ui, t!("Change Account…")) | item(ui, sign_out) {
-        client.send(Command::LogOut);
+/// The two entries that end the session, each after a question.
+fn leave(ui: &mut Ui, sign_out: &str) {
+    if item(ui, t!("Change Account…")) {
+        ask_to_leave(ui.ctx(), true);
+    }
+    if item(ui, sign_out) {
+        ask_to_leave(ui.ctx(), false);
+    }
+}
+
+/// The question that is open before the session ends.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Leaving {
+    SignOut { forget: bool },
+    Change,
+}
+
+fn leaving_id() -> egui::Id {
+    egui::Id::unique("steam-leaving")
+}
+
+/// Opens the question before "Sign Out", or the list of accounts for "Change
+/// Account". It is kept in egui's memory, so every page can ask for it.
+pub fn ask_to_leave(ctx: &egui::Context, change: bool) {
+    let question = if change { Leaving::Change } else { Leaving::SignOut { forget: true } };
+    ctx.data_mut(|d| d.insert_temp(leaving_id(), question));
+}
+
+/// The open question of [`ask_to_leave`], over the main window.
+pub fn leaving(app: &mut SteamApp, ctx: &egui::Context) {
+    let Some(mut question) = ctx.data(|d| d.get_temp::<Leaving>(leaving_id())) else { return };
+    let others: Vec<_> = app.saved.iter().filter(|a| a.account_name != app.state.account).cloned().collect();
+    let mut open = true;
+    match &mut question {
+        // Nobody to choose: Steam goes to the form at once.
+        Leaving::Change if others.is_empty() => {
+            app.client.send(Command::LogOut);
+            login::add_account(app);
+            open = false;
+        }
+        Leaving::Change => open = change_account(app, ctx, &others),
+        Leaving::SignOut { forget } => {
+            let modal = w::modal(ctx, egui::Id::unique("steam-sign-out")).show(ctx, |ui| sign_out_question(ui, forget));
+            match modal.inner {
+                Some(true) => {
+                    if *forget {
+                        app.client.send(Command::ForgetAccount { account: app.state.account.clone() });
+                    }
+                    app.client.send(Command::LogOut);
+                    open = false;
+                }
+                Some(false) => open = false,
+                None => open = !modal.should_close(),
+            }
+        }
+    }
+    ctx.data_mut(|d| {
+        d.remove::<Leaving>(leaving_id());
+        if open {
+            d.insert_temp(leaving_id(), question);
+        }
+    });
+}
+
+/// Steam always forgets the sign-in here. Aurora offers to keep the account in
+/// its list. `Some`: answered.
+fn sign_out_question(ui: &mut Ui, forget: &mut bool) -> Option<bool> {
+    ui.set_width(s::dialog_width(ui.ctx(), 480.0));
+    s::dialog_title(ui, t!("Sign Out"), false);
+    s::dialog_text(ui, if *forget {
+        t!("This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again.")
+    } else {
+        t!("This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password.")
+    });
+    ui.add_space(12.0);
+    s::check(ui, forget, t!("Forget this account on this computer"));
+    let picked = s::dialog_buttons(ui, &[(t!("Confirm"), s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]);
+    picked.map(|i| i == 0)
+}
+
+/// The other accounts of this computer. Returns whether it stays open.
+fn change_account(app: &mut SteamApp, ctx: &egui::Context, others: &[client::SavedAccount]) -> bool {
+    let modal = w::modal(ctx, egui::Id::unique("steam-change-account")).show(ctx, |ui| {
+        let width = s::dialog_width(ui.ctx(), 600.0);
+        ui.set_width(width);
+        let corner = ui.max_rect().right_top() + egui::vec2(24.0, -24.0);
+        let (place, _) = ui.allocate_exact_size(egui::vec2(width, 82.0 + login_window::TILES + 46.0), egui::Sense::hover());
+        let at = |y: f32| place.center_top() + egui::vec2(0.0, y);
+        s::line(ui.painter(), at(17.0), Align::Center, t!("Change account"), w::font_bold(28.0), Color32::WHITE);
+        s::line(ui.painter(), at(52.0), Align::Center, t!("Select a user or sign in with new credentials"), w::font(16.0), s::hex(0xb8bcbf));
+        let pick = login_window::choose(ui, at(82.0), width, others);
+        login_window::ask_each_time(app, ui, at(82.0 + login_window::TILES + 32.0));
+        (pick, s::close_cross(ui, corner))
+    });
+    let (pick, closed) = modal.inner;
+    match pick {
+        Some(login_window::Pick::Use(account)) => {
+            app.client.send(Command::LogOut);
+            login::sign_in_saved(app, account);
+            false
+        }
+        Some(login_window::Pick::Add) => {
+            app.client.send(Command::LogOut);
+            login::add_account(app);
+            false
+        }
+        Some(login_window::Pick::Forget(account)) => {
+            login::forget(app, &account);
+            true
+        }
+        None => !closed && !modal.response.should_close(),
     }
 }
 
 /// The first menu, named "Steam" in Steam.
 pub fn client(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
-    leave(ui, &app.client, t!("Sign Out…"));
+    leave(ui, t!("Sign Out…"));
     connection(app, ui);
     s::menu_line(ui);
     if item(ui, t!("Check for Aurora updates…")) {
@@ -200,11 +306,11 @@ pub fn add_game(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
 
 /// The menu of the account button.
 pub fn account(app: &mut SteamApp, button: &egui::Response, _t: &Theme, _me: &Persona, actions: &mut Vec<Action>) -> bool {
-    s::menu_under(button, 0, |ui| account_entries(ui, &app.state, &app.client, actions));
+    s::menu_under(button, 0, |ui| account_entries(ui, &app.state, actions));
     true
 }
 
-fn account_entries(ui: &mut Ui, state: &client::State, client: &Client, actions: &mut Vec<Action>) {
+fn account_entries(ui: &mut Ui, state: &client::State, actions: &mut Vec<Action>) {
     page(ui, actions, t!("View My Profile"), "profile", None);
     if s::menu_value(ui, t!("Account Details:"), &state.account).clicked() {
         actions.push(Action::Navigate { page: "settings".into(), arg: Some("account-details".into()) });
@@ -217,7 +323,7 @@ fn account_entries(ui: &mut Ui, state: &client::State, client: &Client, actions:
         ui.close();
     }
     s::menu_line(ui);
-    leave(ui, client, t!("Sign Out of Account…"));
+    leave(ui, t!("Sign Out of Account…"));
 }
 
 /// What is in the wallet, and what Steam has not released yet.
@@ -258,9 +364,8 @@ mod tests {
 
     #[test]
     fn the_account_menu_tells_what_is_in_the_wallet() {
-        let client = Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
         let mut state = client::State { account: "demo".into(), wallet: Some((1234, 1)), wallet_pending: 250, ..Default::default() };
-        let shown = |state: &client::State| texts(|ui| account_entries(ui, state, &client, &mut Vec::new()));
+        let shown = |state: &client::State| texts(|ui| account_entries(ui, state, &mut Vec::new()));
         assert_eq!(shown(&state), [
             "View My Profile", "Account Details:demo", "Store Preferences", "View My Wallet$12.34 ($2.50 pending)",
             "Change Account…", "Sign Out of Account…",
@@ -269,5 +374,25 @@ mod tests {
         assert_eq!(shown(&state)[3], "View My Wallet$12.34");
         state.wallet = None;
         assert_eq!(money(&state), "");
+    }
+
+    #[test]
+    fn signing_out_says_what_it_does_with_the_account() {
+        for (mut forget, told) in [(true, "re-enter your account name"), (false, "stays in the list")] {
+            let shown = texts(|ui| assert_eq!(sign_out_question(ui, &mut forget), None));
+            assert!(shown[1].contains(told), "{shown:?}");
+            assert_eq!((shown[0].as_str(), &shown[2..]), ("Sign Out", ["Forget this account on this computer", "Cancel", "Confirm"].map(String::from).as_slice()));
+        }
+    }
+
+    #[test]
+    fn a_question_before_leaving_forgets_the_account_as_steam_does() {
+        let ctx = egui::Context::default();
+        let asked = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<Leaving>(leaving_id()));
+        assert_eq!(asked(&ctx), None);
+        ask_to_leave(&ctx, false);
+        assert_eq!(asked(&ctx), Some(Leaving::SignOut { forget: true }));
+        ask_to_leave(&ctx, true);
+        assert_eq!(asked(&ctx), Some(Leaving::Change));
     }
 }

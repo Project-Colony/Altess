@@ -571,6 +571,12 @@
 "Enter Offline Mode" = "进入离线模式"
 "Ask which account to use each time Aurora starts" = "每次启动 Aurora 时均询问使用哪个帐户"
 "Next time you start Aurora you won't need to enter your password or confirm your sign in." = "下次您启动 Aurora 时，不再需要输入密码或确认登录。"
+"Sign Out" = "退出"
+"This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again." = "这会使您退出 Aurora。您需要重新输入帐户名称、密码和 Steam 令牌详情才能再次使用 Aurora。"
+"Change account" = "更换帐户"
+"Select a user or sign in with new credentials" = "选择一名用户，或使用新凭据登录"
+"This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password." = "此操作将使您退出 Aurora。该帐户会保留在帐户列表中，您无需密码即可重新登录。"
+"Forget this account on this computer" = "在此电脑上移除此帐户"
 
 # --- Store, community, profile, inventory ---
 

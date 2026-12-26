@@ -44,10 +44,12 @@ pub struct State {
     pub small_mode: small_mode::State,
 }
 
-/// The views that have a window of their own. Called on every frame, also
-/// while the main window is hidden in the tray.
+/// The views that have a window of their own, and the questions that can come
+/// up over every page. Called on every frame, also while the main window is
+/// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     if ui::steam(&app.prefs.theme) {
         settings_window::show(app, ctx, actions);
+        menus::leaving(app, ctx);
     }
 }

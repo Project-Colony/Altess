@@ -571,6 +571,12 @@
 "Enter Offline Mode" = "Перейти в автономный режим"
 "Ask which account to use each time Aurora starts" = "При каждом запуске Aurora спрашивать, какой аккаунт использовать"
 "Next time you start Aurora you won't need to enter your password or confirm your sign in." = "При следующем запуске Aurora вам не нужно будет вводить пароль или подтверждать вход в аккаунт."
+"Sign Out" = "Выйти"
+"This will sign you out of Aurora. You will need to re-enter your account name, password, and Steam Guard details to use Aurora again." = "Вы собираетесь выйти из Aurora. Вам потребуется заново ввести ваши логин и пароль, а также подтвердить вход с помощью Steam Guard, чтобы снова войти в Aurora."
+"Change account" = "Сменить аккаунт"
+"Select a user or sign in with new credentials" = "Выберите пользователя или войдите в новый аккаунт"
+"This will sign you out of Aurora. The account stays in the list of accounts, and you can come back without your password." = "Вы выйдете из Aurora. Аккаунт останется в списке, и вы сможете вернуться без пароля."
+"Forget this account on this computer" = "Забыть этот аккаунт на этом компьютере"
 
 # --- Store, community, profile, inventory ---
 
