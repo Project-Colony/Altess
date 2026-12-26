@@ -284,6 +284,8 @@ pub(crate) mod local {
         Slow,
         /// The connection ends without an answer, as when the network is cut.
         HangUp,
+        /// It ends in the middle of the chunk.
+        Half,
         Status(u16),
         WrongData,
     }
@@ -344,6 +346,7 @@ pub(crate) mod local {
             let sha = request.split_whitespace().nth(1)?.rsplit('/').next()?.to_string();
             let answer = *self.answer.lock().unwrap();
             let mut body = Vec::new();
+            let mut left = 0;
             let mut status = 200;
             if request.starts_with("GET ") {
                 self.asked.lock().unwrap().push(sha.clone());
@@ -351,13 +354,20 @@ pub(crate) mod local {
                     Answer::HangUp => return None,
                     Answer::Status(code) => status = code,
                     Answer::WrongData => body = b"not this chunk".to_vec(),
-                    Answer::Slow | Answer::Chunk => body = self.chunks.lock().unwrap().get(&sha)?.clone(),
+                    Answer::Slow | Answer::Chunk | Answer::Half => match self.chunks.lock().unwrap().get(&sha) {
+                        Some(chunk) => body = chunk.clone(),
+                        None => status = 404,
+                    },
+                }
+                if matches!(answer, Answer::Half) {
+                    left = body.len() / 2;
+                    body.truncate(body.len() - left);
                 }
             }
             if matches!(answer, Answer::Slow) {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).ok()?;
+            write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() + left).ok()?;
             stream.write_all(&body).ok()
         }
     }

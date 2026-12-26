@@ -4,6 +4,9 @@
 //! - On updates, chunks that didn't change are copied from the installed file
 //!   instead of downloaded (the old manifest says where they are).
 //! - Chunks download in parallel; each is verified (SHA-1) before it's written.
+//! - A chunk that no server answers for is tried again until the connection is
+//!   back (see [`CUT_LIMIT`]). When a download stops, the chunks that have
+//!   arrived are still written.
 //! - New files are written to `*.sirpart` and renamed when complete, so an
 //!   interrupted install never leaves a half-written game file.
 
@@ -98,6 +101,11 @@ pub struct Report {
     /// Symbolic links that couldn't be made; the log says why.
     pub unlinked: usize,
 }
+
+/// How long a chunk is tried again while no server answers. A lost connection
+/// to Steam is noticed after 60 to 150 seconds and pauses the download, so this
+/// has to be longer. The time in a pause doesn't count.
+const CUT_LIMIT: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(180) };
 
 /// One unit of work: produce `chunk` for `file` (download or copy).
 struct Work {
@@ -498,9 +506,10 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
     let started = Instant::now();
     let dir_buf = dir.to_path_buf();
     let concurrency = progress.concurrency.load(Ordering::Relaxed).clamp(1, 64) as usize;
-    let writes = Arc::new(Semaphore::new(concurrency));
-    let chunk_stream = futures_util::stream::iter(work.into_iter().map(|w| {
-        let (cdn, files, remaining, open_handles, progress, reused, dir_buf) = (
+    // Closed once the download fails or stops.
+    let ended = Arc::new(Semaphore::new(0));
+    let mut chunks = futures_util::stream::iter(work.into_iter().map(|w| {
+        let (cdn, files, remaining, open_handles, progress, reused, dir_buf, ended) = (
             cdn.clone(),
             files.clone(),
             remaining.clone(),
@@ -508,50 +517,53 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
             progress.clone(),
             reused.clone(),
             dir_buf.clone(),
+            ended.clone(),
         );
-        let writes = writes.clone();
         async move {
-            loop {
-                if progress.cancel.load(Ordering::Relaxed) {
-                    return Err(Error::Cancelled);
-                }
-                if !progress.paused.load(Ordering::Relaxed) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            if ended.is_closed() {
+                return Err(Error::Cancelled);
             }
-            let data = match &w.reuse_from {
+            until_ended(&ended, wait_while_paused(&progress)).await?;
+            let reusable = match w.reuse_from.clone() {
                 Some((src, off)) => {
-                    let src = src.clone();
-                    let off = *off;
                     let size = w.chunk.size as usize;
                     let sha = w.chunk.sha.clone();
-                    let reused_data = tokio::task::spawn_blocking(move || {
-                        read_range(&src, off, size).filter(|d| chunk::verify(d, &sha))
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    match reused_data {
-                        Some(d) => {
-                            reused.fetch_add(d.len() as u64, Ordering::Relaxed);
-                            d
-                        }
-                        None => {
-                            progress.download_total.fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
-                            download(&cdn, &w, &progress, started).await?
+                    tokio::task::spawn_blocking(move || read_range(&src, off, size).filter(|d| chunk::verify(d, &sha))).await.ok().flatten()
+                }
+                None => None,
+            };
+            let data = match reusable {
+                Some(d) => {
+                    reused.fetch_add(d.len() as u64, Ordering::Relaxed);
+                    d
+                }
+                None => {
+                    if w.reuse_from.is_some() {
+                        progress.download_total.fetch_add(w.chunk.compressed as u64, Ordering::Relaxed);
+                    }
+                    let mut cut: Option<Instant> = None;
+                    loop {
+                        match download(&cdn, &w, &progress, started, &ended).await {
+                            Ok(d) => break d,
+                            Err(e) if !unanswered(&e) => return Err(e),
+                            // The connection dropped, say: go on once it's back.
+                            Err(_) if progress.paused.load(Ordering::Relaxed) => {
+                                cut = None;
+                                until_ended(&ended, wait_while_paused(&progress)).await?;
+                            }
+                            Err(e) if cut.get_or_insert_with(Instant::now).elapsed() >= CUT_LIMIT => return Err(e),
+                            Err(_) => {}
                         }
                     }
                 }
-                None => download(&cdn, &w, &progress, started).await?,
             };
             let data_len = data.len() as u64;
             let file_idx = w.file;
             let chunk_offset = w.chunk.offset;
-            let permit = writes.acquire_owned().await.expect("write semaphore is never closed");
             tokio::task::spawn_blocking(move || -> Result<()> {
-                let _permit = permit;
-                if progress.cancel.load(Ordering::Relaxed) {
+                // The files of a cancelled download go, those of one that
+                // makes room stay.
+                if progress.cancel.load(Ordering::Relaxed) && !progress.set_aside.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
                 let (path, rel, ..) = &files[file_idx];
@@ -591,21 +603,26 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
     }))
     .buffer_unordered(concurrency);
 
-    let mut stream = chunk_stream;
-    let mut failure = None;
-    while let Some(result) = stream.next().await {
-        if let Err(error) = result {
-            failure = Some(error);
-            break;
+    // The first failure ends the download, and so does the player: the chunks
+    // still waiting are never started, those that have arrived are written.
+    // All of them are waited for, so nothing touches the files afterwards.
+    let mut result: Result<()> = Ok(());
+    let mut look = tokio::time::interval(Duration::from_millis(200));
+    loop {
+        let stopped = tokio::select! {
+            done = chunks.next() => match done {
+                Some(done) => done,
+                None => break,
+            },
+            _ = look.tick(), if result.is_ok() => if progress.cancel.load(Ordering::Relaxed) { Err(Error::Cancelled) } else { Ok(()) },
+        };
+        if result.is_ok() && stopped.is_err() {
+            result = stopped;
+            ended.close();
         }
     }
-    drop(stream);
-    // A dropped spawn_blocking handle does not stop its writes. Wait before
-    // returning so cancellation cleanup or a retry cannot race a part-file write.
-    if let Some(error) = failure {
-        let _drained = writes.acquire_many(concurrency as u32).await.expect("write semaphore is never closed");
-        return Err(error);
-    }
+    drop(chunks);
+    result?;
     open_handles.lock().unwrap().clear();
 
     // Remove files the new version no longer has, make its links and apply
@@ -659,10 +676,33 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
     Ok(report)
 }
 
-async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant) -> Result<Vec<u8>> {
+/// Is this an error of the connection? A refusal is an answer, and so is wrong
+/// data.
+fn unanswered(e: &Error) -> bool {
+    matches!(e, Error::Http(e) if e.status().is_none() && !e.is_builder() && !e.is_redirect())
+}
+
+/// Wait for `work`, or an error once the download has ended. What is ready at
+/// that very moment still counts: a chunk that arrived isn't thrown away.
+async fn until_ended<T>(ended: &Semaphore, work: impl Future<Output = T>) -> Result<T> {
+    tokio::select! {
+        biased;
+        done = work => Ok(done),
+        _ = ended.acquire() => Err(Error::Cancelled),
+    }
+}
+
+/// Hold here while the download is paused.
+async fn wait_while_paused(progress: &Progress) {
+    while progress.paused.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant, ended: &Semaphore) -> Result<Vec<u8>> {
     let mut last = None;
     for _ in 0..3 {
-        let raw = cdn.chunk(w.depot, &w.chunk.sha).await?;
+        let raw = until_ended(ended, cdn.chunk(w.depot, &w.chunk.sha)).await??;
         let len = raw.len() as u64;
         let key = w.key.clone();
         let sha = w.chunk.sha.clone();
@@ -680,7 +720,8 @@ async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant) ->
         match decoded {
             Ok(Some(data)) => {
                 let total = progress.downloaded.fetch_add(len, Ordering::Relaxed) + len;
-                throttle(progress, total, started).await;
+                // Once the download has ended there is no rate to keep.
+                let _ = until_ended(ended, throttle(progress, total, started)).await;
                 return Ok(data);
             }
             Ok(None) => last = Some(Error::Format(format!("chunk {} failed verification", chunk::hex(&w.chunk.sha)))),
@@ -1156,5 +1197,199 @@ mod security_tests {
         assert_eq!(run_as("whole.pak", false, old(before)).await, (true, 0, 8, 3));
         assert_eq!(run_as("whole.pak", false, old(entry("whole.pak"))).await, (true, 0, 8, 0), "it didn't change");
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use crate::cdn::local::{Answer, Local};
+
+    const KEY: [u8; 32] = [5; 32];
+    const SIZE: usize = 100_000;
+
+    fn data(i: u8) -> Vec<u8> {
+        vec![i + 1; SIZE]
+    }
+
+    fn sha(i: u8) -> Vec<u8> {
+        Sha1::digest(data(i)).to_vec()
+    }
+
+    /// A game of one file on a server of its own.
+    struct Game {
+        dir: PathBuf,
+        server: Local,
+        chunks: u8,
+    }
+
+    impl Game {
+        fn new(name: &str, chunks: u8) -> Game {
+            use std::io::Write;
+            let dir = std::env::temp_dir().join(format!("sir-stop-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            let server = Local::start();
+            for i in 0..chunks {
+                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                zip.start_file("z", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+                zip.write_all(&data(i)).unwrap();
+                let packed = zip.finish().unwrap().into_inner();
+                server.serve(&sha(i), crypto::symmetric_encrypt_for_tests(&packed, &KEY, [i; 16]));
+            }
+            Game { dir, server, chunks }
+        }
+
+        fn whole(&self) -> Vec<u8> {
+            (0..self.chunks).flat_map(data).collect()
+        }
+
+        /// Which chunks are in the unfinished file.
+        fn written(&self) -> Vec<bool> {
+            let part = fs::read(self.dir.join("game.bin.sirpart")).unwrap();
+            (0..self.chunks).map(|i| part[i as usize * SIZE..][..SIZE] == data(i)).collect()
+        }
+
+        fn start(&self, progress: &Arc<Progress>) -> tokio::task::JoinHandle<Result<Report>> {
+            let chunk = |i: u8| Chunk { sha: sha(i), offset: i as u64 * SIZE as u64, size: SIZE as u32, compressed: SIZE as u32 };
+            let file = FileEntry {
+                name: "game.bin".into(),
+                size: self.chunks as u64 * SIZE as u64,
+                sha: Sha1::digest(self.whole()).to_vec(),
+                chunks: (0..self.chunks).map(chunk).collect(),
+                directory: false,
+                executable: false,
+                install_script: false,
+                link: None,
+            };
+            let job = DepotJob { depot: 1, manifest: Manifest { files: vec![file], ..Default::default() }, key: KEY.to_vec(), old: None };
+            let (cdn, dir, progress) = (Arc::new(Cdn::plain(&[&self.server.host])), self.dir.clone(), progress.clone());
+            tokio::spawn(async move { install(cdn, &dir, vec![job], progress).await })
+        }
+    }
+
+    impl Drop for Game {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn progress(limit_kbps: u64) -> Arc<Progress> {
+        Arc::new(Progress { concurrency: AtomicU32::new(4), limit_kbps: AtomicU64::new(limit_kbps), ..Default::default() })
+    }
+
+    async fn after(ms: u64) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+
+    #[tokio::test]
+    async fn a_cut_is_waited_out() {
+        let game = Game::new("cut", 8);
+        game.server.set(Answer::Half);
+        let task = game.start(&progress(0));
+        after(600).await;
+        game.server.set(Answer::HangUp);
+        // By then every chunk has failed at all five attempts.
+        after(4000).await;
+        assert!(!task.is_finished());
+        game.server.set(Answer::Chunk);
+        task.await.unwrap().unwrap();
+        assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+    }
+
+    #[tokio::test]
+    async fn a_cut_that_lasts_ends_the_download() {
+        let game = Game::new("long-cut", 40);
+        game.server.set(Answer::HangUp);
+        let begun = Instant::now();
+        let result = game.start(&progress(0)).await.unwrap();
+        assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+        assert!(begun.elapsed() > CUT_LIMIT);
+        // Two or three rounds of five attempts for four chunks. The others are never started.
+        assert!(game.server.asked() <= 60, "{}", game.server.asked());
+    }
+
+    #[tokio::test]
+    async fn a_pause_in_a_cut_may_last() {
+        let game = Game::new("pause", 8);
+        game.server.set(Answer::HangUp);
+        let progress = progress(0);
+        let task = game.start(&progress);
+        // In the second round of attempts, which end 7.5 seconds after the start.
+        after(4500).await;
+        progress.paused.store(true, Ordering::Relaxed);
+        after(4000).await;
+        // Nobody is asked in the meantime.
+        let asked = game.server.asked();
+        after(1000).await;
+        assert_eq!(game.server.asked(), asked);
+        // The time starts again: one more round may fail.
+        progress.paused.store(false, Ordering::Relaxed);
+        after(4500).await;
+        assert!(!task.is_finished());
+        game.server.set(Answer::Chunk);
+        task.await.unwrap().unwrap();
+        assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_or_wrong_data_ends_it_at_once() {
+        let game = Game::new("refusal", 40);
+        game.server.set(Answer::Status(403));
+        let result = game.start(&progress(0)).await.unwrap();
+        assert!(matches!(&result, Err(Error::Http(e)) if e.status().is_some()), "{result:?}");
+        assert!(game.server.asked() <= 4, "{}", game.server.asked());
+
+        let game = Game::new("wrong", 40);
+        game.server.set(Answer::WrongData);
+        let result = game.start(&progress(0)).await.unwrap();
+        assert!(matches!(result, Err(Error::Crypto(_) | Error::Format(_))), "{result:?}");
+        assert!(game.server.asked() <= 12, "{}", game.server.asked());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_doesnt_wait_for_the_network() {
+        let game = Game::new("cancel", 8);
+        game.server.set(Answer::HangUp);
+        let progress = progress(0);
+        let task = game.start(&progress);
+        after(300).await;
+        progress.cancel.store(true, Ordering::Relaxed);
+        let begun = Instant::now();
+        assert!(matches!(task.await.unwrap(), Err(Error::Cancelled)));
+        assert!(begun.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn what_has_arrived_stays_when_another_download_goes_first() {
+        let game = Game::new("aside", 8);
+        // At 1 KB/s the first four chunks are held for minutes once they are here.
+        let first = progress(1);
+        let task = game.start(&first);
+        while first.downloaded.load(Ordering::Relaxed) < 4 * SIZE as u64 {
+            after(20).await;
+        }
+        assert_eq!(first.written.load(Ordering::Relaxed), 0);
+        first.set_aside.store(true, Ordering::Relaxed);
+        first.cancel.store(true, Ordering::Relaxed);
+        let begun = Instant::now();
+        assert!(matches!(task.await.unwrap(), Err(Error::Cancelled)));
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        assert_eq!(game.written(), [true, true, true, true, false, false, false, false]);
+        // It goes on from there.
+        let second = progress(0);
+        game.start(&second).await.unwrap().unwrap();
+        assert_eq!(second.fetched_before.load(Ordering::Relaxed), 4 * SIZE as u64);
+        assert!((0..8).all(|i| game.server.asked_for(&sha(i)) == 1));
+        assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+    }
+
+    #[tokio::test]
+    async fn a_failure_keeps_the_chunks_under_way() {
+        let mut game = Game::new("under-way", 3);
+        // The server doesn't have the fourth, and the others are held by the limit until then.
+        game.chunks = 4;
+        let result = game.start(&progress(1)).await.unwrap();
+        assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+        assert_eq!(game.written(), [true, true, true, false]);
     }
 }
