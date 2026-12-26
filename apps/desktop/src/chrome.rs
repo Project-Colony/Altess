@@ -67,7 +67,7 @@ pub fn to_front(ctx: &egui::Context, wayland: bool, id: egui::ViewportId, title:
     #[cfg(target_os = "linux")]
     if wayland {
         return crate::hyprland::is_available()
-            && crate::hyprland::bring_to_front(title).inspect_err(|e| tracing::warn!("{e}")).is_ok();
+            && crate::hyprland::bring_to_front(std::process::id(), title).inspect_err(|e| tracing::warn!("{e}")).is_ok();
     }
     let _ = (wayland, title);
     true

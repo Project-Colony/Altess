@@ -616,6 +616,8 @@ pub enum Event {
     WebLink(String),
     /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
+    /// The web window with this title was open already and has a new page.
+    WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).

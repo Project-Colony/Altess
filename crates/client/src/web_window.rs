@@ -103,6 +103,7 @@ impl Window {
                             sink(Event::WebPageFailed(about.into()));
                         }
                     }
+                    "FRONT" => sink(Event::WebWindowToFront { pid, title: about.into() }),
                     "LINK" => sink(Event::WebLink(about.into())),
                     _ => {}
                 }

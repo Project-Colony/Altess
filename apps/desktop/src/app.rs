@@ -847,6 +847,16 @@ impl SteamApp {
                     crate::links::open_in_browser(url);
                     self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
                 }
+                Event::WebWindowToFront { pid, title } => {
+                    #[cfg(target_os = "linux")]
+                    if crate::hyprland::is_available()
+                        && let Err(e) = crate::hyprland::bring_to_front(*pid, title)
+                    {
+                        tracing::warn!("web window: {e}");
+                    }
+                    // shortcut: on other Wayland desktops it may stay behind. That needs a token of `Frame::request_activation_token` for the helper.
+                    let _ = (pid, title);
+                }
                 Event::ChatAttachmentFailed(msg) => {
                     self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
                 }

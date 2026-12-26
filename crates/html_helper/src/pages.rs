@@ -16,6 +16,8 @@
 //!   stdout -> `SHOWN <url>`: the page of a `LOAD` has begun to show, was
 //!             given away with `LINK`, or its window was closed
 //!             `FAILED <url>`: the page of a `LOAD` cannot be shown
+//!             `FRONT <title>`: the window with this title was open already
+//!             and wants to be in front
 //!             `LINK <url>` | `CLOSED`
 
 use super::emit;
@@ -58,6 +60,7 @@ library! {
     gtk_main_quit();
     gtk_window_new(c_int) -> Ptr;
     gtk_window_set_title(Ptr, Str);
+    gtk_window_get_title(Ptr) -> Str;
     gtk_window_set_titlebar(Ptr, Ptr);
     gtk_window_set_default_size(Ptr, c_int, c_int);
     gtk_window_present(Ptr);
@@ -923,11 +926,16 @@ fn show_waiting(app: &App) {
         return;
     }
     let Some(url) = app.waiting.take() else { return };
-    let page = app.main.get().unwrap_or_else(|| new_page(app, std::ptr::null_mut()));
+    let open = app.main.get();
+    let page = open.unwrap_or_else(|| new_page(app, std::ptr::null_mut()));
     app.main.set(Some(page));
     page.acted.set(true);
     let api = api();
     unsafe {
+        // The desktop puts a new window in front, but not every desktop an old one.
+        if let Some(title) = open.and_then(|_| uri_to_string((api.gtk_window_get_title)(page.window))) {
+            emit(&format!("FRONT {title}"));
+        }
         page.asked.replace(Some(url.clone()));
         (api.webkit_web_view_load_uri)(page.view, url.as_ptr());
         (api.gtk_widget_show_all)(page.window);
