@@ -270,16 +270,20 @@ pub fn rows(apps: &BTreeMap<AppId, OwnedApp>, tools: &[Tool], root: &Path, games
     let row = |app_id: AppId, name: &str, legacy: bool, depots: Vec<u32>| {
         let app = apps.get(&app_id);
         let now = installed.iter().find(|t| t.app_id == app_id);
-        let newer = now.map(local::manage::installed_build).is_some_and(|(build, branch)| {
+        // Aurora's app info is up to an hour old. The official client may have
+        // installed a newer build since, and an update would undo that.
+        let update = now.is_some_and(|t| {
+            let (build, branch) = local::manage::installed_build(t);
             let latest = app.and_then(|a| a.branches.iter().find(|b| b.name == branch)).map_or(0, |b| b.build_id);
-            build != 0 && latest != 0 && latest != build
+            let required = t.state == InstallState::UpdateRequired;
+            if build == 0 || latest == 0 { required } else { latest > build || latest == build && required }
         });
         Row {
             app_id,
             name: name.to_string(),
             size: now.map_or_else(|| app.map(|a| install_size(a, &depots)).unwrap_or(0), |t| t.size_on_disk),
             installed: now.cloned(),
-            update: newer || now.is_some_and(|t| t.state == InstallState::UpdateRequired),
+            update,
             legacy,
             needed_by: runtimes.iter().find(|r| r.0 == app_id).map(|r| r.1.clone()),
             depots,
@@ -552,6 +556,21 @@ mod tests {
         assert!(is_tool(&apps[&PROTON_11]) && is_tool(&apps[&REDISTRIBUTABLES]));
         steam.install(game.app_id, &game.name, "Proton Pulse", 1, "");
         assert!(rows(&apps, &tools(), &steam.0, &[]).iter().all(|r| r.app_id != game.app_id), "nor is it in the list");
+    }
+
+    #[test]
+    fn an_update_never_goes_back() {
+        let apps: BTreeMap<AppId, OwnedApp> = apps().into_iter().collect();
+        let update = |build, state| {
+            let steam = Steam::new(&format!("build-{build}-{state}"));
+            let text = format!(r#""AppState" {{ "appid" "{PROTON_11}" "name" "Proton 11.0" "installdir" "Proton 11.0" "StateFlags" "{state}" "buildid" "{build}" }}"#);
+            steam.file("steamapps/appmanifest_4628710.acf", &text);
+            rows(&apps, &tools(), &steam.0, &[]).iter().find(|r| r.app_id == PROTON_11).unwrap().update
+        };
+        // Aurora knows of build 200.
+        assert!(update(100, 4));
+        assert!(!update(200, 4) && update(200, 2 | 4));
+        assert!(!update(300, 4) && !update(300, 2 | 4), "the official client was here since");
     }
 
     #[test]
