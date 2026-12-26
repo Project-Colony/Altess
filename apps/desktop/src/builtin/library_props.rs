@@ -974,8 +974,7 @@ impl Library {
         }
         ui.add_space(14.0);
         if w::button(ui, t, Some(icons::TRASH), t!("Uninstall…"), w::Kind::Danger, w::Size::Sm).clicked() {
-            self.dialog = Some(super::Dialog::Uninstall);
-            self.selected = Some(app);
+            self.ask_uninstall(ctx, app);
         }
     }
 

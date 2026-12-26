@@ -1869,7 +1869,7 @@ impl eframe::App for SteamApp {
             actions: &mut actions,
         };
         if signed_in {
-            self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.background_dialogs(ui, cx));
+            self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.background_dialogs(ui, cx, big_picture));
             self.anti_cheat_notice(&ctx, &mut actions);
         }
         let env = Env {

@@ -82,7 +82,7 @@ fn yes() -> bool {
 }
 
 enum Dialog {
-    Uninstall,
+    Uninstall(AppId),
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
@@ -636,7 +636,9 @@ impl Extension for Library {
         self.add_dialog(ui, &t, ctx);
         self.import_dialog(ui, &t, ctx);
         self.reader(ui, &t, ctx);
-        self.install_window(ui, &t, ctx);
+        if !self.in_background(ui, &t) {
+            self.install_window(ui, &t, ctx);
+        }
         if !ui::steam(&t) {
             self.properties_window(ui, &t, ctx);
         }
@@ -791,7 +793,7 @@ impl Library {
         let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
         match (action.as_str(), installed) {
             ("install", None) => self.install_dialog = Some(InstallDialog::new(id, ctx)),
-            ("uninstall", Some(_)) => self.dialog = Some(Dialog::Uninstall),
+            ("uninstall", Some(_)) => self.dialog = Some(Dialog::Uninstall(id)),
             ("verify", Some(g)) => self.start_verify(ctx, &g),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
@@ -1261,11 +1263,7 @@ impl Library {
             MenuAct::Restore => {
                 self.storage_dialog = Some(super::storage_ui::StorageDialog::Restore(super::storage_ui::RestoreDialog::new(ctx)));
             }
-            MenuAct::Uninstall => {
-                self.selected = Some(id);
-                self.custom_selected = None;
-                self.dialog = Some(Dialog::Uninstall);
-            }
+            MenuAct::Uninstall => self.ask_uninstall(ctx, id),
             MenuAct::Store => ctx.navigate("store", Some(format!("app:{id}"))),
             MenuAct::Help => ctx.navigate("support", Some(format!("game:{id}"))),
             MenuAct::Properties => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
@@ -3049,7 +3047,9 @@ impl Library {
                 ui.add_space(40.0);
             });
         });
-        self.dialogs(ui, t, ctx, id, &name, installed.as_ref());
+        if !self.in_background(ui, t) {
+            self.dialogs(ui, t, ctx, id, &name, installed.as_ref());
+        }
     }
 
     fn download_bar(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &model::DownloadStatus) {
@@ -3136,7 +3136,7 @@ impl Library {
         if installed.is_some() {
             w::menu_separator(ui, t);
             if item(ui, icons::TRASH, t!("Uninstall…"), t.danger) {
-                self.dialog = Some(Dialog::Uninstall);
+                self.dialog = Some(Dialog::Uninstall(id));
             }
         }
     }
@@ -3781,7 +3781,9 @@ impl Library {
         self.add_dialog(ui, t, ctx);
         self.import_dialog(ui, t, ctx);
         self.reader(ui, t, ctx);
-        self.install_window(ui, t, ctx);
+        if !self.in_background(ui, t) {
+            self.install_window(ui, t, ctx);
+        }
         if !ui::steam(t) {
             self.properties_window(ui, t, ctx);
         }
@@ -3862,18 +3864,43 @@ impl Library {
         self.cloud_hold.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
+    /// "Uninstall?" for a game whose page may not be open.
+    fn ask_uninstall(&mut self, ctx: &Ctx, id: AppId) {
+        self.dialog = Some(Dialog::Uninstall(id));
+        // The page of the game asks, but not in the Steam interface.
+        if !ui::steam(ctx.theme) {
+            self.selected = Some(id);
+            self.custom_selected = None;
+        }
+    }
+
+    /// Whether the questions before an install and an uninstall come from
+    /// [`Library::background_dialogs`]. The in-game overlay shows the library
+    /// too, in a window of its own, and asks there.
+    fn in_background(&self, ui: &Ui, t: &Theme) -> bool {
+        ui::steam(t) && ui.ctx().viewport_id() == egui::ViewportId::ROOT && self.egui.as_ref() == Some(ui.ctx())
+    }
+
     /// Questions the library may need answered whatever page is open (a
     /// Steam Cloud conflict before a game starts): the app draws these
     /// every frame, so a launch from a shortcut, a plugin or another page
     /// isn't left waiting on a dialog that isn't shown.
-    pub(crate) fn background_dialogs(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
+    pub(crate) fn background_dialogs(&mut self, ui: &mut Ui, ctx: &mut Ctx, big_picture: bool) {
         let t = ctx.theme.clone();
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
         // Steam keeps a game's Properties open whatever page the main window
-        // shows; the other themes draw them from the library.
-        if ui::steam(&t) {
+        // shows, and what they ask for as well; the other themes draw these
+        // from the library. Big Picture has its own.
+        if ui::steam(&t) && !big_picture {
+            self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
+            self.install_window(ui, &t, ctx);
+            if let Some(Dialog::Uninstall(id)) = self.dialog {
+                let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
+                let name = ctx.state.app_name(id).map(String::from).or_else(|| installed.as_ref().map(|g| g.name.clone())).unwrap_or_default();
+                self.dialogs(ui, &t, ctx, id, &name, installed.as_ref());
+            }
         }
     }
 
@@ -4014,7 +4041,7 @@ impl Library {
         if ui::steam(t) && self.steam_uninstall_dialog(ui, t, ctx, id, name, installed) {
             return;
         }
-        if !matches!(self.dialog, Some(Dialog::Uninstall)) {
+        if !matches!(self.dialog, Some(Dialog::Uninstall(app)) if app == id) {
             return;
         }
         let mut close = false;
@@ -5854,6 +5881,36 @@ mod themed_library_tests {
         assert!(!library.is_collections_open());
     }
 
+    /// Runs `f` with a context like that of a page, for games that are installed.
+    fn with_ctx<R>(theme: &Theme, installed: &[AppId], f: impl FnOnce(&mut Ctx) -> R) -> R {
+        let game = |id: &AppId| InstalledGame {
+            app_id: *id, name: format!("Game {id}"), install_dir: PathBuf::new(), library: PathBuf::new(), size_on_disk: 1, last_updated: None,
+            last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        };
+        let local = local::LocalState { games: installed.iter().map(game).collect(), ..Default::default() };
+        let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+        let (state, mut registry, mut actions) = (client::State::default(), extensions::Registry::default(), Vec::new());
+        f(&mut Ctx::new(&state, &local, theme, 1.0, &client, &mut registry, &mut actions))
+    }
+
+    #[test]
+    fn steam_asks_before_an_uninstall_whatever_page_is_open() {
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        theme.apply(&egui);
+        let mut library = Library { egui: Some(egui.clone()), dialog: Some(Dialog::Uninstall(620)), ..Default::default() };
+        let mut asked = |big_picture| {
+            let mut out = egui.run_ui(egui::RawInput::default(), |ui| with_ctx(&theme, &[620], |ctx| library.background_dialogs(ui, ctx, big_picture)));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Uninstall Game 620?"))
+        };
+        // egui measures the dialog in the first frame.
+        asked(false);
+        assert!(asked(false));
+        assert!(!asked(true), "Big Picture asks by itself");
+        assert_eq!(library.selected, None, "the page stays");
+    }
     #[test]
     fn sidebar_filters_and_collections_align_with_installed_and_star() {
         let ctx = egui::Context::default();
