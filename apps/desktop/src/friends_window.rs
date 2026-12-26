@@ -71,7 +71,8 @@ pub(crate) fn window(app: &mut SteamApp, ctx: &egui::Context, viewport: egui::Vi
             let app = unsafe { &mut *ptr.get() };
             let ctx = ui.ctx().clone();
             let mut local_actions = std::mem::take(&mut app.friends_window.pending);
-            let before = (app.friends_window.open, app.friends_window.chat.is_some());
+            let shown = |app: &SteamApp| (app.friends_window.open, app.friends_window.chat.is_some(), app.toasts.len());
+            let before = shown(app);
             app.drain_events(&ctx, &mut local_actions);
             draw(app, ui, &mut local_actions);
             // Apply chat read marks directly so they don't wait for the main window.
@@ -90,8 +91,9 @@ pub(crate) fn window(app: &mut SteamApp, ctx: &egui::Context, viewport: egui::Vi
                 }
             }
             app.friends_window.pending = deferred_for_root;
-            // The main window opens and closes this one.
-            if !app.friends_window.pending.is_empty() || before != (app.friends_window.open, app.friends_window.chat.is_some()) {
+            // The main window opens and closes this one, and shows the pop-ups for
+            // what came in with this frame.
+            if !app.friends_window.pending.is_empty() || before != shown(app) {
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
         });
