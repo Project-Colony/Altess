@@ -131,8 +131,10 @@ impl Library {
             }
         });
         let Some(answer) = answer else { return };
-        let Some(Question { app, elsewhere, args: Some(args) }) = self.cloud_question.take().filter(|_| answer) else { return };
-        let Some(install_dir) = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()) else { return };
+        let Some(Question { app, elsewhere, args: Some(args) }) = self.cloud_question.take() else { return };
+        let install_dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()).filter(|_| answer);
+        self.launch_answer = Some((app, install_dir.is_some()));
+        let Some(install_dir) = install_dir else { return };
         ctx.send(match elsewhere {
             // All of it again: the saves may have arrived by now.
             Some(_) => Command::Launch { app_id: app, install_dir, args: client::LaunchArgs { cloud_anyway: true, ..args } },
@@ -231,9 +233,11 @@ mod tests {
             let sent = bench.press("Play anyway");
             assert!(matches!(&sent[..], [Command::Launch { app_id: 292030, args, .. }] if args.cloud_anyway && args.user == "-novid"));
             assert!(!bench.library.launch_dialog_pending());
+            assert_eq!(bench.library.launch_answer.take(), Some((292030, true)));
 
             bench.hold(elsewhere());
             assert!(bench.press("Cancel").is_empty() && !bench.library.launch_dialog_pending());
+            assert_eq!(bench.library.launch_answer.take(), Some((292030, false)), "the small window about the start closes");
         }
     }
 
@@ -274,6 +278,7 @@ mod tests {
             bench.state.cloud.insert(292030, report(8));
             let sent = bench.with(|library, ctx| library.settle_saves(ctx, choice));
             assert!(matches!(&sent[..], [Command::CloudSync { keep: Some(answer), then_launch: Some(_), .. }] if *answer == keep), "{sent:?}");
+            assert_eq!(bench.library.launch_answer, Some((292030, true)));
         }
     }
 

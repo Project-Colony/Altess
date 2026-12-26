@@ -391,6 +391,8 @@ pub struct Library {
     cloud_hold: Option<CloudHold>,
     /// The other questions about saves, before a game starts.
     cloud_question: Option<cloud::Question>,
+    /// One of these questions was just answered: the game, and whether it starts.
+    pub(crate) launch_answer: Option<(AppId, bool)>,
     flags: Option<super::settings::SharedFlags>,
     notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
@@ -1138,6 +1140,7 @@ impl Library {
         let Some(hold) = self.cloud_hold.take() else { return };
         let app = hold.app;
         let dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()).filter(|_| (1..=3).contains(&choice));
+        self.launch_answer = Some((app, dir.is_some()));
         let Some(dir) = dir else { return };
         let keep = if choice == 1 { client::cloud::Keep::Cloud } else { client::cloud::Keep::Here(hold.report.change) };
         ctx.send(match choice {
