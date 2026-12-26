@@ -58,6 +58,9 @@ struct GameSettings {
     cloud_off: bool,
     /// Per-game launch route override (default: Auto).
     launch_route: client::LaunchRoute,
+    /// The name that the lists sort the game by, "" = its own.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sort_name: String,
 }
 
 impl Default for GameSettings {
@@ -77,12 +80,18 @@ impl Default for GameSettings {
             notes: String::new(),
             cloud_off: false,
             launch_route: client::LaunchRoute::Auto,
+            sort_name: String::new(),
         }
     }
 }
 
 fn yes() -> bool {
     true
+}
+
+/// What a game is sorted by: its name in `names` ([`Library::sort_names`]), or its own.
+pub(crate) fn sort_name<'a>(names: &HashMap<AppId, &'a str>, id: AppId, name: &'a str) -> &'a str {
+    names.get(&id).copied().unwrap_or(name)
 }
 
 enum Dialog {
@@ -1496,6 +1505,16 @@ impl Library {
             && !self.auto_queued.contains(&id)
     }
 
+    /// The games that are sorted by another name than their own.
+    pub(crate) fn sort_names(&self) -> HashMap<AppId, &str> {
+        self.games.iter().filter(|(_, s)| !s.sort_name.trim().is_empty()).map(|(id, s)| (*id, s.sort_name.trim())).collect()
+    }
+
+    fn sort_entries(&self, items: &mut [Entry]) {
+        let names = self.sort_names();
+        items.sort_by(|a, b| model::cmp_ignore_case(sort_name(&names, a.app_id, a.name), sort_name(&names, b.app_id, b.name)));
+    }
+
     fn filtered<'a>(&self, ctx: &'a Ctx) -> Vec<Entry<'a>> {
         let mut items = entries(ctx.state, ctx.local);
         let q = self.search.to_lowercase();
@@ -1525,7 +1544,7 @@ impl Library {
                 && self.adv_match(e, &playtime)
         });
         match self.sort {
-            Sort::Name => items.sort_by(|a, b| model::cmp_ignore_case(a.name, b.name)),
+            Sort::Name => self.sort_entries(&mut items),
             Sort::Recent => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.last_played))),
             Sort::Playtime => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.playtime_minutes))),
             Sort::Size => items.sort_by_key(|e| std::cmp::Reverse(e.installed.map(|g| g.size_on_disk))),
@@ -2572,7 +2591,7 @@ impl Library {
             .filter(|e| game_ids.contains(&e.app_id))
             .collect();
         match self.sort {
-            Sort::Name => items.sort_by_key(|e| e.name.to_lowercase()),
+            Sort::Name => self.sort_entries(&mut items),
             Sort::Recent => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.last_played))),
             Sort::Playtime => items.sort_by_key(|e| std::cmp::Reverse(e.installed.and_then(|g| g.playtime_minutes))),
             Sort::Size => items.sort_by_key(|e| std::cmp::Reverse(e.installed.map(|g| g.size_on_disk))),

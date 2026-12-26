@@ -704,7 +704,8 @@ impl Library {
         let owned = super::super::entries(ctx.state, ctx.local).into_iter();
         let mut rows: Vec<Row> = owned.map(|e| Row { id: e.app_id, name: Cow::Borrowed(e.name), owned: e.owned, installed: e.installed, custom: None, kind: Kind::of(e.owned) }).collect();
         rows.extend(self.custom.iter().enumerate().map(|(i, g)| Row { id: g.id, name: Cow::Owned(g.name.clone()), owned: None, installed: None, custom: Some(i), kind: Kind::Games }));
-        rows.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        let names = self.sort_names();
+        rows.sort_by(|a, b| model::cmp_ignore_case(sort_name(&names, a.id, &a.name), sort_name(&names, b.id, &b.name)));
         rows
     }
 

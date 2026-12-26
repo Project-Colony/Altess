@@ -1320,6 +1320,10 @@ impl Library {
             });
             ui.add_space(8.0);
         }
+        let s = self.settings_mut(app);
+        section(ui, t, t!("Custom Sort Name"), t!("This name will not be displayed, but will be used instead of the displayed name when sorting games in your library. Use this to control the sort order of this game relative to other games."), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.sort_name).desired_width(260.0).margin(vec2(10.0, 8.0))).with_edit_menu();
+        });
     }
 }
 
