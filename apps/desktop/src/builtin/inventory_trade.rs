@@ -193,7 +193,10 @@ fn item_grid(ui: &mut Ui, t: &Theme, ctx: &Ctx, key: (SteamId, AppId, u64), pick
     if let Some(e) = &inv.error {
         let text = if e == "private" { t!("This inventory is private.").to_string() } else { i18n::tr_dyn(e) };
         ui.label(w::text(text, 12.5, t.danger));
-        return;
+        // What was read before that can be traded.
+        if inv.items.is_empty() {
+            return;
+        }
     }
     let items: Vec<&InventoryItem> = inv.items.iter().filter(|i| i.tradable).collect();
     if items.is_empty() {
@@ -282,6 +285,10 @@ mod tests {
         assert!(has(&texts, "This inventory is private."), "{texts:?}");
         let (_, texts) = answer(Some("Steam didn't return this inventory"), Vec::new());
         assert!(has(&texts, "Steam didn't return this inventory") && !has(&texts, "This inventory is private."), "{texts:?}");
+        // The first page was read and the second one was not.
+        let (asked, texts) = answer(Some("busy"), vec![InventoryItem { tradable: false, ..wanted.clone() }]);
+        assert_eq!(asked, [(me, 730, 2), key]);
+        assert!(has(&texts, "busy") && has(&texts, "No tradable items in this game."), "{texts:?}");
         let (asked, texts) = answer(None, vec![wanted.clone()]);
         assert_eq!(asked, [(me, 730, 2)]);
         assert!(!has(&texts, "No tradable items in this game."), "{texts:?}");

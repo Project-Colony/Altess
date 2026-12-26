@@ -869,6 +869,7 @@
 "Couldn't sign in to Steam Community to read this inventory" = "无法登录 Steam 社区，因此无法读取此库存"
 "Steam is limiting inventory requests. Try again in a minute." = "Steam 正在限制库存查询，请一分钟后再试。"
 "Steam didn't return this inventory" = "Steam 未返回此库存"
+"Only {n} of {all} items were loaded" = "仅加载了 {all} 件物品中的 {n} 件"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton 与运行时"

@@ -869,6 +869,7 @@
 "Couldn't sign in to Steam Community to read this inventory" = "Не удалось войти в сообщество Steam, чтобы прочитать этот инвентарь"
 "Steam is limiting inventory requests. Try again in a minute." = "Steam ограничивает запросы инвентаря. Попробуйте через минуту."
 "Steam didn't return this inventory" = "Steam не вернул этот инвентарь"
+"Only {n} of {all} items were loaded" = "Загружено предметов: {n} из {all}"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton и среды выполнения"

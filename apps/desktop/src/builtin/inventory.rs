@@ -1,9 +1,9 @@
-//! Steam inventory, native (Econ.GetInventoryItemsWithDescriptions over the
-//! Steam connection). Works for your own inventory and for public ones.
+//! Steam inventory, native: your own over the Steam connection
+//! (Econ.GetInventoryItemsWithDescriptions), other people's from Steam's website.
 //! Open with `ctx.navigate("inventory", Some("<steamid>"))` or
 //! `"<steamid>/<appid>"` to jump to one game.
 
-use client::{Command, Event};
+use client::{Command, Event, market::{INVENTORY_BUSY, INVENTORY_SIGN_IN}};
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
 use i18n::t;
@@ -57,6 +57,7 @@ pub struct Inventory {
     tradable_only: bool,
     marketable_only: bool,
     sort: Sort,
+    /// Inventories that Steam has not answered yet.
     requested: HashSet<(SteamId, AppId, u64)>,
     games_requested: HashSet<SteamId>,
     apps_requested: HashSet<SteamId>,
@@ -112,16 +113,15 @@ impl Extension for Inventory {
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
-        let t = ctx.theme.clone();
+        let (t, state) = (ctx.theme.clone(), ctx.state);
         let owner = self.owner.filter(|o| *o != 0).unwrap_or(ctx.state.steam_id);
         let mine = owner == ctx.state.steam_id;
         if owner == 0 {
             w::empty(ui, &t, icons::BACKPACK, t!("Sign in to see your inventory"), "");
             return;
         }
-        let lang = i18n::language().steam_name().to_string();
         if !mine && self.games_requested.insert(owner) {
-            ctx.send(Command::LoadPlayerGames { steam_id: owner, language: lang.clone() });
+            ctx.send(Command::LoadPlayerGames { steam_id: owner, language: i18n::language().steam_name().to_string() });
         }
 
         if self.apps_requested.insert(owner) {
@@ -129,7 +129,15 @@ impl Extension for Inventory {
         }
         // One tab per inventory section, from Steam's own list of games with
         // items. Only if that list can't be read, probe well-known games.
-        let listed = ctx.state.inventory_apps.get(&owner);
+        let listed = state.inventory_apps.get(&owner);
+        if !mine && matches!(listed, Some(Err(why)) if why == "private") {
+            // Every game would get the same answer.
+            egui::Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
+                self.header(ui, &t, ctx, owner, mine, &[]);
+                private(ui, &t);
+            });
+            return;
+        }
         let fallback = matches!(listed, Some(Err(_)));
         let tabs: Vec<(AppId, u64, String, Option<u32>)> = match listed {
             None => {
@@ -167,13 +175,13 @@ impl Extension for Inventory {
                 .map(|(app, cx, name)| (*app, *cx, ctx.state.app_name(*app).map(String::from).unwrap_or_else(|| name.to_string()), None))
                 .collect(),
         };
-        if fallback {
-            for (app, cx, _, _) in &tabs {
-                if !ctx.state.inventories.contains_key(&(owner, *app, *cx)) && self.requested.insert((owner, *app, *cx)) {
-                    ctx.send(Command::LoadInventory { steam_id: owner, app_id: *app, context_id: *cx, language: lang.clone() });
-                }
-            }
-        }
+        // The next one to probe. Some answers hold for all that are left.
+        let given_up = |why: &str| matches!(why, "private" | INVENTORY_BUSY | INVENTORY_SIGN_IN);
+        let probe = if fallback && !tabs.iter().any(|(a, c, _, _)| state.inventories.get(&(owner, *a, *c)).and_then(|i| i.error.as_deref()).is_some_and(given_up)) {
+            tabs.iter().map(|(a, c, _, _)| (owner, *a, *c)).find(|key| !state.inventories.contains_key(key))
+        } else {
+            None
+        };
         // A game asked for by link, then the biggest inventory first.
         if let Some(want) = self.want_app.take() {
             if let Some(tab) = tabs.iter().find(|x| x.0 == want) {
@@ -185,8 +193,8 @@ impl Extension for Inventory {
         if self.app.is_none() {
             if !fallback {
                 self.app = tabs.first().map(|x| (x.0, x.1));
-            } else if tabs.iter().all(|(a, c, _, _)| ctx.state.inventories.contains_key(&(owner, *a, *c))) {
-                let best = tabs.iter().filter_map(|(a, c, _, _)| ctx.state.inventories.get(&(owner, *a, *c)).map(|i| (*a, *c, i.items.len()))).filter(|x| x.2 > 0).max_by_key(|x| x.2);
+            } else if probe.is_none() {
+                let best = tabs.iter().filter_map(|(a, c, _, _)| state.inventories.get(&(owner, *a, *c)).map(|i| (*a, *c, i.items.len()))).filter(|x| x.2 > 0).max_by_key(|x| x.2);
                 self.app = Some(best.map(|b| (b.0, b.1)).unwrap_or((753, 6)));
             }
         }
@@ -198,10 +206,14 @@ impl Extension for Inventory {
             return;
         }
         let (app, cx) = self.app.unwrap_or((753, 6));
-        if ctx.state.inventories.contains_key(&(owner, app, cx)) {
-            self.requested.remove(&(owner, app, cx));
-        } else if self.requested.insert((owner, app, cx)) {
-            ctx.send(Command::LoadInventory { steam_id: owner, app_id: app, context_id: cx, language: lang.clone() });
+        if !state.inventories.contains_key(&(owner, app, cx)) {
+            self.load(ctx, (owner, app, cx));
+        }
+        // One after the other: Steam's website soon refuses who asks for much.
+        if let Some(key) = probe
+            && !self.requested.iter().any(|open| open.0 == owner)
+        {
+            self.load(ctx, key);
         }
 
         egui::Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
@@ -210,11 +222,12 @@ impl Extension for Inventory {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for (a, c, title, listed) in &tabs {
-                    let inv = ctx.state.inventories.get(&(owner, *a, *c));
+                    let inv = state.inventories.get(&(owner, *a, *c));
                     let count = match (listed, inv) {
                         (Some(n), _) => n.to_string(),
                         (None, Some(i)) if i.error.is_some() => "—".to_string(),
                         (None, Some(i)) => i.total.to_string(),
+                        (None, None) if probe.is_none() => "—".to_string(),
                         (None, None) => "…".to_string(),
                     };
                     // Steam's own icon for the game, else its header art.
@@ -254,24 +267,28 @@ impl Extension for Inventory {
             }
             ui.add_space(18.0);
 
-            let Some(inv) = ctx.state.inventories.get(&(owner, app, cx)).cloned() else {
+            let Some(inv) = state.inventories.get(&(owner, app, cx)) else {
                 skeleton_grid(ui, &t);
                 return;
             };
+            let loading = self.requested.contains(&(owner, app, cx));
             if let Some(err) = &inv.error {
-                if err == "private" {
-                    w::empty(ui, &t, icons::LOCK_SIMPLE, t!("This inventory is private"), t!("Its owner has chosen not to show it."));
-                } else {
-                    w::empty(ui, &t, icons::WARNING, t!("Couldn't load this inventory"), &i18n::tr_dyn(err));
-                    ui.add_space(12.0);
-                    let retry = ui.vertical_centered(|ui| w::button(ui, &t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm).clicked());
-                    if retry.inner {
-                        ctx.send(Command::LoadInventory { steam_id: owner, app_id: app, context_id: cx, language: lang });
-                    }
+                if inv.items.is_empty() && err == "private" {
+                    private(ui, &t);
+                    return;
                 }
-                return;
-            }
-            if inv.items.is_empty() {
+                let again = if inv.items.is_empty() {
+                    failed(ui, &t, t!("Couldn't load this inventory"), err, loading)
+                } else {
+                    incomplete(ui, &t, &t!("Only {n} of {all} items were loaded", n = inv.items.len(), all = inv.total), err, loading)
+                };
+                if again {
+                    self.load(ctx, (owner, app, cx));
+                }
+                if inv.items.is_empty() {
+                    return;
+                }
+            } else if inv.items.is_empty() {
                 w::empty(ui, &t, icons::BACKPACK, t!("No items here"), t!("Items from this game will show up here."));
                 return;
             }
@@ -436,10 +453,10 @@ impl Extension for Inventory {
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
-        if let client::Event::Inventory(inv) = event {
-            self.requested.remove(&(inv.steam_id, inv.app_id, inv.context_id));
-        }
         match event {
+            // What came in is gone with the account, so it has to be asked for again.
+            Event::LoggedOut { .. } => *self = Self { owner: self.owner, view: self.view, ..Self::default() },
+            Event::Inventory(inv) => _ = self.requested.remove(&(inv.steam_id, inv.app_id, inv.context_id)),
             Event::TradeOfferSent { result, .. } => self.trade_sent(ctx, result),
             Event::ItemListed { result, .. } => {
                 match result {
@@ -467,6 +484,14 @@ pub(crate) fn wallet_currency(ctx: &Ctx) -> i32 {
 }
 
 impl Inventory {
+    /// Ask for an inventory, unless that has been done and Steam has not answered yet.
+    fn load(&mut self, ctx: &Ctx, key: (SteamId, AppId, u64)) {
+        if self.requested.insert(key) {
+            let (steam_id, app_id, context_id) = key;
+            ctx.send(Command::LoadInventory { steam_id, app_id, context_id, language: i18n::language().steam_name().to_string() });
+        }
+    }
+
     /// Filters built from the tags this game puts on its items (hero, rarity,
     /// exterior, card set, ...), so every game gets its own.
     fn tag_filters(&mut self, ui: &mut Ui, t: &Theme, items: &[InventoryItem]) {
@@ -567,6 +592,33 @@ impl Inventory {
     }
 }
 
+fn private(ui: &mut Ui, t: &Theme) {
+    w::empty(ui, t, icons::LOCK_SIMPLE, t!("This inventory is private"), t!("Its owner has chosen not to show it."));
+}
+
+/// Why there is nothing to show, over the button that asks again. True when it is pressed.
+fn failed(ui: &mut Ui, t: &Theme, title: &str, why: &str, loading: bool) -> bool {
+    w::empty(ui, t, icons::WARNING, title, &i18n::tr_dyn(why));
+    ui.add_space(12.0);
+    ui.vertical_centered(|ui| retry(ui, t, loading)).inner
+}
+
+/// The same as a line above what there is.
+fn incomplete(ui: &mut Ui, t: &Theme, title: &str, why: &str, loading: bool) -> bool {
+    let why = if why == "private" { t!("This inventory is private").to_string() } else { i18n::tr_dyn(why) };
+    let again = ui.horizontal_wrapped(|ui| {
+        ui.label(w::text(format!("{title}  ·  {why}"), 13.0, t.danger));
+        retry(ui, t, loading)
+    });
+    ui.add_space(8.0);
+    again.inner
+}
+
+/// The button is dead until Steam has answered.
+fn retry(ui: &mut Ui, t: &Theme, loading: bool) -> bool {
+    ui.add_enabled_ui(!loading, |ui| w::button(ui, t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm).clicked()).inner
+}
+
 /// The item's rarity color, like Steam's colored tile edges: the most vivid
 /// of its name color and tag colors (games put rarity in different places).
 pub(crate) fn rarity_color(item: &InventoryItem) -> Option<Color32> {
@@ -640,5 +692,151 @@ fn skeleton_grid(ui: &mut Ui, t: &Theme) {
             }
         });
         ui.add_space(4.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, Shape};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    /// The inventory page of account 1, which looks at account 2.
+    struct Bench {
+        egui: egui::Context,
+        theme: Theme,
+        page: Inventory,
+        state: client::State,
+        client: client::Client,
+        sent: UnboundedReceiver<Command>,
+    }
+
+    impl Bench {
+        fn new(theme: Theme, listed: Result<Vec<model::InventoryApp>, String>) -> Self {
+            let egui = egui::Context::default();
+            ui::install_fonts(&egui);
+            theme.apply(&egui);
+            let (tx, sent) = unbounded_channel();
+            let mut state = client::State { steam_id: 1, ..Default::default() };
+            state.inventory_apps.insert(2, listed);
+            Self { egui, theme, page: Inventory { owner: Some(2), ..Default::default() }, state, client: client::Client::from_sender(tx), sent }
+        }
+
+        fn draw(&mut self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+            let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
+            let ctx = &mut Ctx::new(&self.state, &local, &self.theme, 1.0, &self.client, &mut registry, &mut actions);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 800.0))), events, ..Default::default() };
+            let mut out = self.egui.run_ui(input, |ui| self.page.page("inventory", ui, ctx));
+            out.textures_delta.clear();
+            let text = |s: &egui::epaint::ClippedShape| if let Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect())) } else { None };
+            out.shapes.iter().filter_map(text).collect()
+        }
+
+        fn event(&mut self, event: Event) {
+            self.state.apply(&event);
+            let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
+            self.page.on_event(&event, &mut Ctx::new(&self.state, &local, &self.theme, 1.0, &self.client, &mut registry, &mut actions));
+        }
+
+        /// Steam's answer: `count` items of a game, of `total`.
+        fn answer(&mut self, app_id: AppId, count: u64, total: u32, error: Option<&str>) {
+            let item = |n| InventoryItem { asset_id: n, class_id: n, name: format!("Pen {n}"), context_id: 2, ..Default::default() };
+            let context_id = KNOWN.iter().find(|k| k.0 == app_id).unwrap().1;
+            self.event(Event::Inventory(model::Inventory { steam_id: 2, app_id, context_id, total, items: (1..=count).map(item).collect(), error: error.map(String::from) }));
+        }
+
+        /// The games whose items the page has asked for since the last call.
+        fn asked(&mut self) -> Vec<AppId> {
+            for _ in 0..3 {
+                self.draw(vec![]);
+            }
+            std::iter::from_fn(|| self.sent.try_recv().ok()).filter_map(|c| if let Command::LoadInventory { app_id, .. } = c { Some(app_id) } else { None }).collect()
+        }
+
+        fn has(&mut self, text: &str) -> bool {
+            self.draw(vec![]).iter().any(|t| t.0.contains(text))
+        }
+
+        fn press(&mut self, label: &str) {
+            let at = self.draw(vec![]).into_iter().find(|t| t.0.ends_with(label)).unwrap_or_else(|| panic!("no {label}")).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+                self.draw(vec![event]);
+            }
+        }
+    }
+
+    fn themes() -> [Theme; 2] {
+        [Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }, Theme::default()]
+    }
+
+    fn pens(count: u32) -> Result<Vec<model::InventoryApp>, String> {
+        Ok(vec![model::InventoryApp { app_id: 730, name: "Pens".into(), icon: None, contexts: vec![(2, "Items".into(), count)] }])
+    }
+
+    #[test]
+    fn a_private_inventory_is_not_asked_for_game_by_game() {
+        let mut bench = Bench::new(Theme::default(), Err("private".into()));
+        assert!(bench.asked().is_empty() && bench.has("This inventory is private"));
+        // Your own comes over the connection: only the website can call it private.
+        bench.page.owner = None;
+        bench.state.inventory_apps.insert(1, Err("private".into()));
+        assert_eq!(bench.asked(), [753]);
+    }
+
+    #[test]
+    fn without_the_list_the_known_games_are_asked_for_one_after_the_other() {
+        let mut bench = Bench::new(Theme::default(), Err("unavailable".into()));
+        for (app, ..) in KNOWN {
+            assert_eq!(bench.asked(), [*app]);
+            // One game that fails says nothing about the others.
+            bench.answer(*app, u64::from(*app == 570), 1, (*app == 730).then_some("Steam answered 500"));
+        }
+        assert!(bench.asked().is_empty());
+        assert_eq!(bench.page.app, Some((570, 2)), "the one with items opens");
+
+        for why in [INVENTORY_BUSY, INVENTORY_SIGN_IN, "private"] {
+            let mut bench = Bench::new(Theme::default(), Err("unavailable".into()));
+            assert_eq!(bench.asked(), [753]);
+            bench.answer(753, 0, 0, None);
+            assert_eq!(bench.asked(), [730]);
+            bench.answer(730, 0, 0, Some(why));
+            assert!(bench.asked().is_empty(), "{why}");
+        }
+    }
+
+    #[test]
+    fn retry_asks_once_until_steam_answers() {
+        for theme in themes() {
+            let mut bench = Bench::new(theme, pens(5));
+            assert_eq!(bench.asked(), [730]);
+            for _ in 0..2 {
+                bench.answer(730, 0, 0, Some(INVENTORY_BUSY));
+                assert!(bench.has(INVENTORY_BUSY));
+                for _ in 0..5 {
+                    bench.press("Retry");
+                }
+                assert_eq!(bench.asked(), [730]);
+            }
+            bench.event(Event::LoggedOut { reason: String::new() });
+            bench.state.steam_id = 1;
+            bench.state.inventory_apps.insert(2, pens(5));
+            assert_eq!(bench.asked(), [730], "the next account asks for itself");
+        }
+    }
+
+    #[test]
+    fn an_inventory_that_broke_off_shows_what_there_is() {
+        for theme in themes() {
+            let mut bench = Bench::new(theme, pens(4100));
+            bench.asked();
+            bench.answer(730, 3, 4100, Some(INVENTORY_BUSY));
+            assert!(bench.has("Only 3 of 4100 items were loaded") && bench.has(INVENTORY_BUSY) && bench.has("Pen 1"));
+            bench.press("Retry");
+            assert_eq!(bench.asked(), [730]);
+            assert!(bench.has("Pen 1"));
+            bench.answer(730, 4, 4, None);
+            assert!(!bench.has("items were loaded") && !bench.has("Retry"));
+        }
     }
 }

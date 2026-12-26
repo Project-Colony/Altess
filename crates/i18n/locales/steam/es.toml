@@ -869,6 +869,7 @@
 "Couldn't sign in to Steam Community to read this inventory" = "No se ha podido iniciar sesión en la Comunidad Steam para leer este inventario"
 "Steam is limiting inventory requests. Try again in a minute." = "Steam está limitando las consultas de inventario. Inténtalo de nuevo dentro de un minuto."
 "Steam didn't return this inventory" = "Steam no ha devuelto este inventario"
+"Only {n} of {all} items were loaded" = "Solo se han cargado {n} de {all} objetos"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton y entornos de ejecución"
