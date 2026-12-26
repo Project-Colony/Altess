@@ -758,6 +758,17 @@ fn demo_family_invites(me: model::SteamId) -> model::FamilyStatus {
     model::FamilyStatus { invites, ..Default::default() }
 }
 
+/// Devices that are signed in to the demo account.
+fn demo_devices(now: u64) -> Vec<model::SignedInDevice> {
+    let used = |days: u64, place: &str| Some(model::DeviceUse { time: now - days * 86_400, place: place.into() });
+    let device = |id, name: &str, kind, last, first| model::SignedInDevice { id, name: name.into(), kind, this: id == 1, last_seen: last, first_seen: first };
+    vec![
+        device(1, "Demo PC", model::DeviceKind::Client, used(0, "Lyon, FR"), used(212, "Lyon, FR")),
+        device(2, "Demo phone", model::DeviceKind::Mobile, used(1, "Lyon, FR"), used(400, "Paris, FR")),
+        device(3, "Firefox", model::DeviceKind::Browser, used(38, "Geneva, CH"), used(38, "Geneva, CH")),
+    ]
+}
+
 fn demo_purchases() -> model::PurchasePage {
     let row = |date: &str, item: &str, kind: &str, total: &str| model::Purchase {
         date: date.into(),
@@ -897,6 +908,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::SetNotifyPrefs(prefs) => sink(Event::NotifyPrefs(Some(prefs))),
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
+                Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {

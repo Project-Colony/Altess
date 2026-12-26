@@ -195,9 +195,10 @@ impl Extension for Settings {
         }
     }
 
-    fn on_event(&mut self, event: &client::Event, _ctx: &mut Ctx) {
+    fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         self.controller.on_event(event);
         self.acct.on_event(event);
+        self.steam.on_event(event, ctx);
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {

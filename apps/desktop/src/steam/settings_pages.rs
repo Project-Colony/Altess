@@ -15,6 +15,8 @@ use crate::steam::settings_window::{self as window, Entry};
 use egui::{Color32, Rect, pos2};
 use ui::steam_style as s;
 
+#[path = "settings_devices.rs"]
+mod devices;
 #[path = "settings_notifications.rs"]
 mod notifications;
 #[path = "settings_storage.rs"]
@@ -26,8 +28,15 @@ const STEAM_GUARD: &str = "https://store.steampowered.com/twofactor/manage";
 /// What this view remembers between frames.
 #[derive(Default)]
 pub(super) struct State {
+    devices: devices::State,
     notifications: notifications::State,
     storage: storage::State,
+}
+
+impl State {
+    pub(super) fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.devices.on_event(event, ctx);
+    }
 }
 
 fn entries() -> Vec<Entry<'static, Section>> {
@@ -71,6 +80,9 @@ impl Settings {
             self.section = section;
             self.acct.open(AccountView::Home);
         }
+        if self.section != Section::Security {
+            self.steam.devices.left();
+        }
         if self.section != Section::Notifications {
             self.steam.notifications.left();
         }
@@ -91,7 +103,10 @@ impl Settings {
             Section::Account => account(ui, t, ctx, &mut self.acct),
             Section::Friends => friends(ui, ctx, &self.flags),
             Section::Family => self.acct.steam_family(ui, t, ctx),
-            Section::Security => security(ui, ctx, &mut self.acct),
+            Section::Security => {
+                security(ui, ctx, &mut self.acct);
+                devices::show(ui, ctx, &mut self.steam.devices);
+            }
             Section::Notifications => notifications::show(ui, ctx, &self.flags, &mut self.steam.notifications),
             Section::Interface => interface(ui, ctx, &self.flags, &mut self.handler),
             Section::Store => _ = ctx.settings_for("store", ui),
@@ -303,9 +318,6 @@ fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {
     }
     if button(ui, t!("Deauthorize All Devices"), t!("Sign out of all devices that you have used, including this one."), t!("Deauthorize Devices")) {
         web(STEAM_GUARD);
-    }
-    if button(ui, t!("Authorized devices"), t!("See and remove devices signed in to your account"), t!("Manage devices")) {
-        web("https://store.steampowered.com/account/authorizeddevices");
     }
 }
 
