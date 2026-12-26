@@ -537,27 +537,6 @@ pub fn parse_workshop_tags(body: &str) -> Result<Vec<model::WorkshopTagCategory>
         .collect())
 }
 
-/// Library collections from Steam's synced settings ("user-collections.*").
-pub fn collections<'a>(entries: impl Iterator<Item = (&'a str, bool, &'a str)>) -> Vec<model::SteamCollection> {
-    let mut out: Vec<model::SteamCollection> = entries
-        .filter(|(key, deleted, _)| key.starts_with("user-collections.") && !deleted)
-        .filter_map(|(_, _, value)| {
-            let v: Value = serde_json::from_str(value).ok()?;
-            let id = v.get("id")?.as_str()?.to_string();
-            let added: Vec<u32> = v.get("added").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
-            let removed: Vec<u32> = v.get("removed").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
-            Some(model::SteamCollection {
-                name: v.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string(),
-                games: added.into_iter().filter(|a| !removed.contains(a)).collect(),
-                dynamic: v.get("filterSpec").is_some(),
-                id,
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    out
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -565,19 +544,6 @@ mod tests {
         let xml = "<?xml version=\"1.0\"?><profile><steamID64>76561198000000001</steamID64><steamID><![CDATA[x]]></steamID></profile>";
         assert_eq!(super::parse_steam_id64(xml), Some(76561198000000001));
         assert_eq!(super::parse_steam_id64("<response><error>The specified profile could not be found.</error></response>"), None);
-    }
-
-    #[test]
-    fn reads_steam_collections() {
-        let entries = [
-            ("user-collections.favorite", false, r#"{"id":"favorite","name":"Favorites","added":[570,620,730],"removed":[730]}"#),
-            ("user-collections.uc-1", true, r#"{"id":"uc-1","name":"Gone","added":[1]}"#),
-            ("showcases.1", false, "{}"),
-        ];
-        let c = super::collections(entries.into_iter());
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].id, "favorite");
-        assert_eq!(c[0].games, vec![570, 620]);
     }
 
     #[test]

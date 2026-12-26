@@ -284,8 +284,13 @@ mod compatibility_tests {
 
 /// Mark a game and the DLC you own for it as private, or take the mark off.
 pub(super) fn set_private(ctx: &mut Ctx, app: AppId, private: bool) {
-    let dlc = ctx.state.apps.iter().flat_map(|apps| apps.values()).filter(|a| a.is_dlc() && a.parent == Some(app)).map(|a| a.app_id);
-    let app_ids = std::iter::once(app).chain(dlc).collect();
+    set_all_private(ctx, &[app], private);
+}
+
+/// [`set_private`] for several games.
+pub(super) fn set_all_private(ctx: &mut Ctx, games: &[AppId], private: bool) {
+    let dlc = ctx.state.apps.iter().flat_map(|apps| apps.values()).filter(|a| a.is_dlc() && a.parent.is_some_and(|p| games.contains(&p))).map(|a| a.app_id);
+    let app_ids = games.iter().copied().chain(dlc).collect();
     ctx.send(Command::SetAppsPrivate { app_ids, private });
 }
 

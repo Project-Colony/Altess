@@ -597,6 +597,7 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
+    inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
     /// Each running game's token on that pipe.
@@ -615,6 +616,8 @@ struct Online {
     country: String,
     /// The wallet's Steam currency code, once known (prices and cart country).
     wallet_currency: Option<i32>,
+    /// The wallet's country; empty until Steam has named it.
+    wallet_country: std::sync::Arc<std::sync::Mutex<String>>,
     /// Auth session tickets for games with our steamclient.
     auth: crate::ipc::SharedAuth,
     /// Online, offline mode or reconnecting.
@@ -754,6 +757,7 @@ async fn online(
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
+        inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
         launch_layouts: HashMap::new(),
@@ -763,6 +767,7 @@ async fn online(
         drm_relaunch: Default::default(),
         country: String::new(),
         wallet_currency: None,
+        wallet_country: Default::default(),
         auth: crate::ipc::Auth::new(info.public_ip),
         link: if offline_start { Link::Offline } else { Link::Online },
         want_online: !offline_start,
@@ -1435,13 +1440,7 @@ async fn online(
                 Some(Command::LoadSteamCollections) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
                     tokio::spawn(async move {
-                        let req = proto::webui::CCloudConfigStoreDownloadRequest { versions: vec![proto::webui::CCloudConfigStoreNamespaceVersion { enamespace: Some(1), version: Some(0) }] };
-                        let result = conn
-                            .call::<_, proto::webui::CCloudConfigStoreDownloadResponse>("CloudConfigStore.Download#1", &req)
-                            .await
-                            .map_err(|e| e.to_string())
-                            .map(|r| crate::social::collections(r.data.iter().flat_map(|d| d.entries.iter()).map(|e| (e.key(), e.is_deleted(), e.value()))));
-                        sink(Event::SteamCollections(result));
+                        sink(Event::SteamCollections(crate::collections::load(&conn).await));
                     });
                 }
                 Some(Command::SaveSteamCollections { save, delete }) => {
@@ -1452,6 +1451,14 @@ async fn online(
                             tracing::warn!("saving collections to Steam failed: {e}");
                         }
                         sink(Event::SteamCollectionsSaved { save, delete, result });
+                    });
+                }
+                Some(Command::LoadPlayNext { ignore }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let req = proto::CPlayerGetPlayNextRequest { ignore_appids: ignore, ..Default::default() };
+                        let answer = conn.call::<_, proto::CPlayerGetPlayNextResponse>("Player.GetPlayNext#1", &req).await;
+                        sink(Event::PlayNext(answer.map(|r| r.appids).map_err(|e| e.to_string())));
                     });
                 }
                 Some(Command::LoadComments { steam_id, start }) => st.with_web(sink, move |web, sink| async move {
@@ -1585,15 +1592,15 @@ async fn online(
                     });
                 }
                 Some(Command::PostComment { steam_id, text }) => st.with_web(sink, move |web, sink| async move {
-                    let result = match web {
-                        Ok(w) => crate::social::post_comment(&w, steam_id, &text).await,
-                        Err(e) => Err(e),
+                    let result = match &web {
+                        Ok(w) => crate::social::post_comment(w, steam_id, &text).await,
+                        Err(e) => Err(e.clone()),
                     };
                     let ok = result.is_ok();
                     sink(Event::CommentPosted { steam_id, result: result.map(|_| ()) });
                     if ok {
-                        let w = crate::market::Web::anonymous();
-                        sink(Event::Comments { steam_id, result: crate::social::comments(Some(&w), steam_id, 0).await });
+                        // Signed in: a profile for friends only shows nobody else its comments.
+                        sink(Event::Comments { steam_id, result: crate::social::comments(web.as_deref().ok(), steam_id, 0).await });
                     }
                 }),
                 Some(Command::DeleteComment { steam_id, comment_id }) => {
@@ -1602,24 +1609,18 @@ async fn online(
                     // Steam's comment service first (what its web pages use
                     // now), the old form endpoint if that fails.
                     let result = match crate::social::delete_comment_service(&conn, steam_id, comment_id).await {
-                        Ok(()) => {
-                            let anon = crate::market::Web::anonymous();
-                            let w: &crate::market::Web = match &web {
-                                Ok(w) => w,
-                                Err(_) => &anon,
-                            };
-                            crate::social::comments(Some(w), steam_id, 0).await
-                        }
+                        // It is gone, even if the others can't be read again.
+                        Ok(()) => Ok(crate::social::comments(web.as_deref().ok(), steam_id, 0).await),
                         Err(service) => {
                             tracing::warn!("Community.DeleteCommentFromThread: {service}");
                             match web {
-                                Ok(w) => crate::social::delete_comment(&w, steam_id, comment_id).await,
+                                Ok(w) => crate::social::delete_comment(&w, steam_id, comment_id).await.map(Ok),
                                 Err(e) => Err(e),
                             }
                         }
                     };
                     match result {
-                        Ok(page) => sink(Event::Comments { steam_id, result: Ok(page) }),
+                        Ok(result) => sink(Event::Comments { steam_id, result }),
                         Err(e) => sink(Event::Error(format!("Couldn't delete the comment: {e}"))),
                     }
                     });
@@ -1763,8 +1764,20 @@ async fn online(
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move {
                         match crate::account::join_family(&conn, family_id).await {
-                            Ok(needs_2fa) => {
-                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined { needs_2fa })));
+                            Ok(outcome) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(outcome))));
+                                reload_family(&family_gate, &conn, &sink, me, &language).await;
+                            }
+                            Err(e) => sink(Event::FamilyAction(Err(e))),
+                        }
+                    });
+                }
+                Some(Command::ConfirmJoinFamily { family_id, invite_id, code, language }) => {
+                    let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
+                    tokio::spawn(async move {
+                        match crate::account::confirm_join_family(&conn, family_id, invite_id, code).await {
+                            Ok(()) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::Done))));
                                 reload_family(&family_gate, &conn, &sink, me, &language).await;
                             }
                             Err(e) => sink(Event::FamilyAction(Err(e))),
@@ -1823,6 +1836,15 @@ async fn online(
                 Some(Command::CancelListing { listing_id }) => st.cancel_listing(listing_id, sink),
                 Some(Command::CancelBuyOrder { order_id }) => st.cancel_buy_order(order_id, sink),
                 Some(Command::LoadPlayerGames { steam_id, language }) => st.load_player_games(steam_id, language, sink),
+                Some(Command::LoadFriendApps { steam_id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        // What the Steam client asks for when a friend is in a filter.
+                        let req = CPlayerGetOwnedGamesRequest { steamid: Some(steam_id), include_all_free_games: Some(true), skip_unvetted_apps: Some(false), ..Default::default() };
+                        let result = owned_games(&conn, &req).await.map(|games| games.iter().map(|g| g.appid() as AppId).collect());
+                        sink(Event::FriendApps { steam_id, result });
+                    });
+                }
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
@@ -2517,7 +2539,11 @@ impl Online {
                 let info: CMsgClientAccountInfo = p.body()?;
                 let name = info.persona_name().to_string();
                 store::update(&self.account, |a| a.persona_name = name.clone());
+                let before = self.store_country();
                 self.country = info.ip_country().to_string();
+                if self.store_country() != before {
+                    self.pages.forget_prices();
+                }
                 self.cache_dirty = true;
                 sink(Event::AccountInfo { persona_name: name, country: info.ip_country().into() });
                 // Ask for our own persona so the avatar shows up.
@@ -2584,6 +2610,7 @@ impl Online {
                         self.pages.forget_prices();
                     }
                     sink(Event::Wallet { balance, currency: w.currency(), pending });
+                    self.load_wallet_country(sink);
                 }
             }
             emsg::CLIENT_PLAYING_SESSION_STATE => {
@@ -3249,10 +3276,32 @@ impl Online {
         });
     }
 
+    fn store_country(&self) -> Option<String> {
+        model::store_country(&self.wallet_country.lock().unwrap(), self.wallet_currency, &self.country)
+    }
+
     /// The country the cart prices in: the wallet's (like Steam's client),
     /// else where Steam sees us. Steam needs it to add anything.
     fn cart_country(&self) -> Option<String> {
-        model::store_country(self.wallet_currency, &self.country).map(|c| c.to_uppercase())
+        self.store_country().map(|c| c.to_uppercase())
+    }
+
+    /// Asked with every news of the wallet: a purchase abroad can move it to
+    /// another country. After a failure the country known before stays.
+    fn load_wallet_country(&self, sink: &Sink) {
+        let (conn, sink, known, pages) = (self.conn.clone(), sink.clone(), self.wallet_country.clone(), self.pages.clone());
+        tokio::spawn(async move {
+            match crate::account::wallet_country(&conn).await {
+                Ok(Some(country)) => {
+                    if std::mem::replace(&mut *known.lock().unwrap(), country.clone()) != country {
+                        pages.forget_prices();
+                        sink(Event::WalletCountry(country));
+                    }
+                }
+                Ok(None) => tracing::info!("Steam names no country for the wallet"),
+                Err(e) => tracing::warn!("country of the wallet: {e}"),
+            }
+        });
     }
 
     fn load_cart(&self, sink: &Sink) {
@@ -3408,13 +3457,21 @@ impl Online {
         });
     }
 
+    /// Your own inventory comes over the connection, everybody else's from Steam's website.
     fn load_inventory(&self, steam_id: SteamId, app_id: AppId, context_id: u64, language: String, sink: &Sink) {
+        let reads = self.inventory_reads.clone();
+        let Some((inv, start)) = reads.begin((steam_id, app_id, context_id)) else { return };
+        if steam_id != self.me {
+            return self.with_web(sink, move |web, sink| async move {
+                let web = web.ok();
+                let (inv, rest) = read_inventory(inv, start, |start| crate::market::others_inventory(web.as_deref(), steam_id, app_id, context_id, &language, start)).await;
+                reads.end(&inv, rest);
+                sink(Event::Inventory(inv));
+            });
+        }
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let mut inv = model::Inventory { steam_id, app_id, context_id, ..Default::default() };
-            let mut start = None;
-            // Steam caps a page at 2000 items; stop at a sane total.
-            while inv.items.len() < 20_000 {
+            let (inv, _) = read_inventory(inv, start, |start| {
                 let req = CEconGetInventoryItemsWithDescriptionsRequest {
                     steamid: Some(steam_id),
                     appid: Some(app_id),
@@ -3425,33 +3482,17 @@ impl Online {
                     count: Some(2000),
                     ..Default::default()
                 };
-                match conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await {
-                    Ok(r) => {
-                        inv.total = r.total_inventory_count();
-                        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
-                        for a in &r.assets {
-                            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
-                            inv.items.push(econ_item(steam_id, a, d));
-                        }
-                        if r.more_items() && r.last_assetid() != 0 {
-                            start = Some(r.last_assetid());
-                        } else {
-                            break;
-                        }
-                    }
-                    Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => {
-                        inv.error = Some("private".into());
-                        break;
-                    }
-                    Err(e) => {
-                        inv.error = Some(e.to_string());
-                        break;
-                    }
+                let conn = conn.clone();
+                async move {
+                    conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await.map_err(|e| match e {
+                        net::Error::EResult(code, _) if code == eresult::ACCESS_DENIED => "private".into(),
+                        e => e.to_string(),
+                    })
                 }
-            }
-            if inv.total == 0 {
-                inv.total = inv.items.len() as u32;
-            }
+            })
+            .await;
+            // It starts again at the first page: an item may have been sold since.
+            reads.end(&inv, None);
             sink(Event::Inventory(inv));
         });
     }
@@ -3639,7 +3680,7 @@ impl Online {
         self.page_block(app_id, Block::Friends, sink, async move { page::friends(&c, app_id).await });
         // Steam names the country and the wallet shortly after the sign-in.
         // Prices of another country would stay for an hour.
-        if let Some(country) = model::store_country(self.wallet_currency, &self.country) {
+        if let Some(country) = self.store_country() {
             let lang = language.clone();
             self.page_block(app_id, Block::Dlc, sink, async move { page::dlc(&country, app_id, &lang).await });
         }
@@ -3748,24 +3789,15 @@ impl Online {
                 language: Some(language),
                 ..Default::default()
             };
-            let result = match conn.call::<_, CPlayerGetOwnedGamesResponse>("Player.GetOwnedGames#1", &req).await {
-                // Steam answers a private profile with an empty reply.
-                Ok(r) if r.game_count.is_none() && r.games.is_empty() => Err("private".to_string()),
-                Ok(r) => Ok(r
-                    .games
-                    .iter()
-                    .map(|g| model::PlayerGame {
-                        app_id: g.appid() as AppId,
-                        name: g.name().to_string(),
-                        playtime_minutes: g.playtime_forever().max(0) as u64,
-                        playtime_2weeks: g.playtime_2weeks().max(0) as u64,
-                        last_played: Some(g.rtime_last_played() as u64).filter(|t| *t > 0),
-                        icon: Some(g.img_icon_url().to_string()).filter(|s| !s.is_empty()),
-                    })
-                    .collect()),
-                Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => Err("private".to_string()),
-                Err(e) => Err(e.to_string()),
+            let game = |g: &c_player_get_owned_games_response::Game| model::PlayerGame {
+                app_id: g.appid() as AppId,
+                name: g.name().to_string(),
+                playtime_minutes: g.playtime_forever().max(0) as u64,
+                playtime_2weeks: g.playtime_2weeks().max(0) as u64,
+                last_played: Some(g.rtime_last_played() as u64).filter(|t| *t > 0),
+                icon: Some(g.img_icon_url().to_string()).filter(|s| !s.is_empty()),
             };
+            let result = owned_games(&conn, &req).await.map(|games| games.iter().map(game).collect());
             sink(Event::PlayerGames { steam_id, result });
         });
     }
@@ -5135,6 +5167,62 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
     .unwrap_or_default()
 }
 
+/// The inventories that are being read (`None`), and those that broke off
+/// after some pages: what there is, and the asset after which it goes on.
+/// Steam's website soon refuses an account that asks for much, so two pages of
+/// Aurora share one answer, and another try does not start from the beginning.
+#[derive(Clone, Default)]
+struct InventoryReads(std::sync::Arc<std::sync::Mutex<HashMap<(SteamId, AppId, u64), Option<(model::Inventory, u64)>>>>);
+
+impl InventoryReads {
+    /// What to start with, or `None` while this inventory is being read.
+    fn begin(&self, key: (SteamId, AppId, u64)) -> Option<(model::Inventory, Option<u64>)> {
+        match self.0.lock().unwrap().insert(key, None) {
+            Some(None) => None,
+            Some(Some((inv, after))) => Some((model::Inventory { error: None, ..inv }, Some(after))),
+            None => Some((model::Inventory { steam_id: key.0, app_id: key.1, context_id: key.2, ..Default::default() }, None)),
+        }
+    }
+
+    fn end(&self, inv: &model::Inventory, rest: Option<u64>) {
+        let (key, mut reads) = ((inv.steam_id, inv.app_id, inv.context_id), self.0.lock().unwrap());
+        match rest {
+            Some(after) => reads.insert(key, Some((inv.clone(), after))),
+            None => reads.remove(&key),
+        };
+    }
+}
+
+/// Fill an inventory page by page. `page` answers with the items after an
+/// asset. If that fails after the first page, the asset to go on from comes back.
+async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDescriptionsResponse, String>>>(mut inv: model::Inventory, mut start: Option<u64>, page: impl Fn(Option<u64>) -> F) -> (model::Inventory, Option<u64>) {
+    // Steam caps a page at 2000 items; stop at a sane total.
+    while inv.items.len() < 20_000 {
+        let r = match page(start).await {
+            Ok(r) => r,
+            Err(e) => {
+                inv.error = Some(e);
+                return (inv, start);
+            }
+        };
+        inv.total = r.total_inventory_count();
+        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
+        for a in &r.assets {
+            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
+            inv.items.push(econ_item(inv.steam_id, a, d));
+        }
+        // The same last item again would ask for the same page for ever.
+        if !r.more_items() || r.last_assetid() == 0 || start == Some(r.last_assetid()) {
+            break;
+        }
+        start = Some(r.last_assetid());
+    }
+    if inv.total == 0 {
+        inv.total = inv.items.len() as u32;
+    }
+    (inv, None)
+}
+
 fn econ_item(owner: SteamId, a: &CEconAsset, d: &CEconItemDescription) -> model::InventoryItem {
     let color = |c: &str| Some(c.trim_start_matches('#').to_string()).filter(|c| !c.is_empty());
     model::InventoryItem {
@@ -5294,6 +5382,44 @@ mod tests {
         assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_inventory_is_read_to_its_last_page() {
+        use proto::{CEconAsset, CEconGetInventoryItemsWithDescriptionsResponse as Page, CEconItemAction, CEconItemDescription};
+        let page = |asset: u64, more: bool| Page {
+            assets: vec![CEconAsset { assetid: Some(asset), classid: Some(9), ..Default::default() }],
+            descriptions: vec![CEconItemDescription {
+                classid: Some(9),
+                name: Some("Blue pen".into()),
+                actions: vec![CEconItemAction { link: Some("steam://S%owner_steamid%A%assetid%".into()), name: Some("Look at it".into()) }],
+                ..Default::default()
+            }],
+            more_items: Some(more),
+            last_assetid: Some(asset),
+            total_inventory_count: Some(2),
+            ..Default::default()
+        };
+        let theirs = || model::Inventory { steam_id: 5, ..Default::default() };
+        let ids = |inv: &model::Inventory| inv.items.iter().map(|i| i.asset_id).collect::<Vec<_>>();
+        let (whole, rest) = super::read_inventory(theirs(), None, |start| std::future::ready(Ok(if start.is_none() { page(11, true) } else { page(12, false) }))).await;
+        assert_eq!((ids(&whole), whole.total, whole.error, rest), (vec![11, 12], 2, None, None));
+        assert_eq!(whole.items[1].actions[0].1, "steam://S5A12");
+        // Steam that keeps sending the same page is asked twice, not for ever.
+        assert_eq!(super::read_inventory(theirs(), None, |_| std::future::ready(Ok(page(11, true)))).await.0.items.len(), 2);
+
+        // The second page fails: the first one is kept, and the next try goes on after it.
+        let (reads, key) = (super::InventoryReads::default(), (5, 0, 0));
+        let (inv, start) = reads.begin(key).unwrap();
+        assert!(start.is_none() && reads.begin(key).is_none(), "it is being read");
+        let (broken, rest) = super::read_inventory(inv, start, |start| std::future::ready(if start.is_none() { Ok(page(11, true)) } else { Err("busy".into()) })).await;
+        assert_eq!((ids(&broken), broken.error.as_deref(), rest), (vec![11], Some("busy"), Some(11)));
+        reads.end(&broken, rest);
+        let (inv, start) = reads.begin(key).unwrap();
+        let (whole, rest) = super::read_inventory(inv, start, |start| std::future::ready(Ok(page(start.unwrap() + 1, false)))).await;
+        assert_eq!((ids(&whole), whole.error.as_deref(), rest), (vec![11, 12], None, None));
+        reads.end(&whole, rest);
+        assert_eq!(reads.begin(key).map(|(inv, start)| (inv.items.len(), start)), Some((0, None)), "a finished one is read anew");
     }
 
     #[test]
@@ -5514,6 +5640,7 @@ mod reorder_tests {
             concurrency: 16,
             refresh_token: String::new(),
             web: Default::default(),
+            inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
             launch_layouts: HashMap::new(),
@@ -5523,6 +5650,7 @@ mod reorder_tests {
             drm_relaunch: Default::default(),
             country: String::new(),
             wallet_currency: None,
+            wallet_country: Default::default(),
             auth: crate::ipc::Auth::new(0),
             link: crate::Link::Online,
             want_online: true,
@@ -5972,6 +6100,80 @@ mod reorder_tests {
         }
     }
 
+    /// Hands the session a packet from Steam.
+    fn receive(st: &mut super::Online, kind: u32, body: &impl proto::Message, sink: &crate::Sink) {
+        let raw = net::Packet::encode(kind, &proto::CMsgProtoBufHeader::default(), body);
+        st.handle(net::Packet::decode(&raw).unwrap().unwrap(), sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+    }
+
+    #[tokio::test]
+    async fn prices_follow_the_country_of_the_wallet() {
+        use crate::game_page::Block;
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut countries) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| {
+            if let crate::Event::WalletCountry(c) = e {
+                let _ = tx.send(c);
+            }
+        });
+        let asks_again = |st: &super::Online| st.pages.due(440, Block::Dlc, std::time::Instant::now());
+        assert!(asks_again(&st));
+
+        // A dollar wallet that signs in from Turkey keeps the American store.
+        let wallet = proto::CMsgClientWalletInfoUpdate { has_wallet: Some(true), currency: Some(1), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_WALLET_INFO_UPDATE, &wallet, &sink);
+        assert!(asks_again(&st));
+        let from = |ip: &str| proto::CMsgClientAccountInfo { ip_country: Some(ip.into()), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &from("TR"), &sink);
+        assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("US"), false));
+
+        // Steam names the wallet's country.
+        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()) };
+        let mut reply = |code: i32, country: &str| {
+            let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
+            let p = asked.find(|p| p.header.target_job_name() == "UserAccount.GetClientWalletDetails#1").expect("not asked");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+            conn.receive(net::Packet { header, body: proto::Message::encode_to_vec(&answer(country)), ..p });
+        };
+        tokio::task::yield_now().await;
+        reply(1, "AR");
+        assert_eq!(countries.recv().await.as_deref(), Some("AR"));
+        assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), true));
+        // From then on the connection doesn't matter.
+        receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &from("US"), &sink);
+        assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false));
+
+        // The next news of the wallet asks again; an error or the same country changes nothing.
+        for (code, country) in [(2, "US"), (1, "AR"), (1, ""), (1, "a country")] {
+            receive(&mut st, net::emsg::CLIENT_WALLET_INFO_UPDATE, &wallet, &sink);
+            tokio::task::yield_now().await;
+            reply(code, country);
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
+        }
+        assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn another_sign_in_country_asks_for_the_prices_again() {
+        use crate::game_page::Block;
+        let (conn, _sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        st.country = "NL".into();
+        st.wallet_currency = Some(3);
+        st.load_game_page(440, "english".into(), &sink);
+        // The same network again, one in France, one in a country with other prices.
+        for (ip, cart, again) in [("NL", "NL", false), ("FR", "FR", true), ("CH", "DE", true), ("US", "DE", false)] {
+            let info = proto::CMsgClientAccountInfo { ip_country: Some(ip.into()), ..Default::default() };
+            receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &info, &sink);
+            assert_eq!(st.cart_country().as_deref(), Some(cart));
+            assert_eq!(st.pages.due(440, Block::Dlc, std::time::Instant::now()), again, "{ip}");
+        }
+    }
+
     #[tokio::test]
     async fn presence_resync_and_playing_session_state_unblock() {
         let me: model::SteamId = 76561198000000123;
@@ -6059,6 +6261,17 @@ fn wishlist_in_order(items: &[proto::webui::CWishlistGetWishlistResponseWishlist
         items.iter().map(|i| crate::wishlist::Ranked { app_id: i.appid(), priority: i.priority(), added: i.date_added() as u64 }).collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+/// The games of an account, or why Steam does not tell them ("private").
+async fn owned_games(conn: &Connection, req: &CPlayerGetOwnedGamesRequest) -> Result<Vec<c_player_get_owned_games_response::Game>, String> {
+    match conn.call::<_, CPlayerGetOwnedGamesResponse>("Player.GetOwnedGames#1", req).await {
+        // Steam answers a private profile with an empty reply.
+        Ok(r) if r.game_count.is_none() && r.games.is_empty() => Err("private".to_string()),
+        Ok(r) => Ok(r.games),
+        Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => Err("private".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Fetch the signed-in user's Steam Points balance via `ILoyaltyRewardsService/GetSummary/v1/`.

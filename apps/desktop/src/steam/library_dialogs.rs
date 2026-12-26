@@ -14,6 +14,14 @@ const SOFT: Color32 = hex(0xb8bcbf);
 const PALE: Color32 = hex(0xacb2b8);
 /// The window for a program, as Steam opens it. Steam lets it shrink to 600 x 400.
 const PROGRAMS: [f32; 2] = [700.0, 650.0];
+/// The letters that Steam's field for the name of a collection takes.
+pub(super) const LONGEST_NAME: usize = 32;
+
+/// Whether one of Steam's own lists has this name. Steam refuses it for a collection.
+pub(super) fn is_steams_own(name: &str) -> bool {
+    let lists = [t!("Favorites|steam"), t!("Uncategorized|steam"), t!("Hidden|steam"), t!("All"), t!("Recent"), t!("Ready to play|steam"), t!("Remote Play Optimized"), "EA Play"];
+    lists.into_iter().any(|list| model::cmp_ignore_case(list, name.trim()).is_eq())
+}
 
 /// What these views remember between frames.
 #[derive(Default)]
@@ -86,10 +94,21 @@ fn folder_row(ui: &mut Ui, folder: &Folder, on: bool, fits: bool) -> bool {
     resp.on_hover_text(folder.path.display().to_string()).clicked()
 }
 
+/// "Save as Dynamic Collection" with its glyph in the middle.
+fn save_title(ui: &mut Ui) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    let label = t!("Save as {icon}Dynamic Collection", icon = "\0");
+    let (before, after) = label.split_once('\0').unwrap_or((&label, ""));
+    let font = egui::FontId::new(22.0, ui::theme::bold());
+    let end = s::line(ui.painter(), row.left_center(), Align::Min, before.trim_end(), font.clone(), Color32::WHITE).right() + 6.0;
+    g::paint(ui, Rect::from_min_size(pos2(end, row.top()), Vec2::splat(32.0)), g::DYNAMIC, Color32::WHITE);
+    s::line(ui.painter(), pos2(end + 36.0, row.center().y), Align::Min, after.trim_start(), font, Color32::WHITE);
+}
+
 /// The two gradients of a choice of [`Library::steam_naming_dialog`], paler
-/// while there is no name.
-fn wide_button(ui: &Ui, rect: Rect, label: &str, enabled: bool) -> bool {
-    let resp = ui.interact(rect, ui.scope_id().with("create"), if enabled { Sense::click() } else { Sense::hover() });
+/// while there is no name. `mark`: the glyph of a dynamic collection before the label.
+fn wide_button(ui: &Ui, rect: Rect, label: &str, mark: bool, enabled: bool) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(("create", mark)), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let k = ui.ctx().animate_bool_with_time(resp.id.with("over"), enabled && resp.hovered(), 0.2);
     let grey = |c: Color32| {
@@ -100,60 +119,154 @@ fn wide_button(ui: &Ui, rect: Rect, label: &str, enabled: bool) -> bool {
     };
     s::sliding(ui.painter(), rect, grey(hex(0x47bfff)), grey(hex(0x1a44c2)), 0.25 * (1.0 - k), CornerRadius::same(2));
     let color = if enabled { hex(0xdfe3e6) } else { hex(0xc3cbd6) };
-    s::line(ui.painter(), rect.center(), Align::Center, &label.to_uppercase(), w::font(14.0), color);
+    let text = s::line(ui.painter(), rect.center() + vec2(if mark { 10.5 } else { 0.0 }, 0.0), Align::Center, &label.to_uppercase(), w::font(14.0), color);
+    if mark {
+        g::paint(ui, Rect::from_center_size(pos2(text.left() - 13.0, rect.center().y), Vec2::splat(16.0)), g::DYNAMIC, Color32::WHITE);
+    }
     s::focus(ui, &resp, rect, 2.0);
     enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 impl Library {
     /// A new collection, or a new name for one.
-    pub(crate) fn steam_naming_dialog(&mut self, ui: &mut Ui, _t: &Theme) -> bool {
-        let Some((index, name, _)) = &mut self.naming else { return true };
-        let rename = index.is_some();
+    pub(crate) fn steam_naming_dialog(&mut self, ui: &mut Ui, _t: &Theme, ctx: &Ctx) -> bool {
+        let Some(mut naming) = self.naming.take() else { return true };
+        if naming.taken {
+            let name = naming.name.trim().to_owned();
+            let refused = is_steams_own(&name);
+            let dynamic = naming.dynamic || naming.filter.is_some() || naming.index.and_then(|i| self.collections.get(i)).is_some_and(|c| c.dynamic.is_some());
+            let modal = w::modal(ui.ctx(), egui::Id::unique("steam-collection-overwrite")).show(ui.ctx(), |ui| {
+                ui.set_width(s::dialog_width(ui.ctx(), 500.0));
+                ui.spacing_mut().item_spacing.y = 0.0;
+                s::dialog_title(ui, if dynamic { t!("Save as Dynamic Collection") } else { t!("Save as Collection") }, !refused);
+                if refused {
+                    s::dialog_text(ui, &t!("Cannot overwrite collection “{name}”. Please choose a new name.", name = name));
+                    return s::dialog_buttons(ui, &[(t!("OK"), Look::Blue, true)]).map(|_| 1);
+                }
+                s::dialog_text(ui, &t!("Collection “{name}” already exists. Overwrite?", name = name));
+                s::dialog_buttons(ui, &[(t!("OK"), Look::Red, true), (t!("Cancel"), Look::Grey, true)])
+            });
+            if modal.inner == Some(0) {
+                while let Some(i) = self.collection_named(&name) {
+                    self.delete_collection(i);
+                }
+                self.steam_made(naming);
+            } else if modal.inner.is_none() && !modal.should_close() {
+                self.naming = Some(naming);
+            } else if naming.index.is_none() {
+                // Back to the dialog as it was. One that is there already keeps its old name, as in Steam.
+                self.naming = Some(Naming { taken: false, dynamic: false, ..naming });
+            }
+            return true;
+        }
+
+        let rename = naming.index.is_some();
+        // The filters that are to be saved, if they were chosen before the name.
+        let chosen: Option<Vec<filter::Choice>> = naming.filter.as_ref().and_then(filter::Rules::read).map(|rules| rules.sorted());
         let modal = w::modal(ui.ctx(), egui::Id::unique("steam-collection-name")).show(ui.ctx(), |ui| {
             ui.set_width(600.0f32.min(ui.ctx().content_rect().width() - 80.0));
             ui.spacing_mut().item_spacing.y = 0.0;
-            s::dialog_title(ui, if rename { t!("Rename collection") } else { t!("New Collection|steam") }, false);
+            if let Some(chosen) = &chosen {
+                save_title(ui);
+                s::gap(ui, 16.0);
+                s::field_title(ui, t!("Selected Filters"));
+                let room = Rect::from_min_size(ui.cursor().min + vec2(20.0, 8.0), vec2(ui.available_width() - 64.0, 30.0));
+                let mut chips = filter::Chips::new(room);
+                self.choice_chips(ui, ctx, &mut chips, chosen, false);
+                ui.add_space(8.0 + chips.height() + 12.0);
+            } else {
+                s::dialog_title(ui, if rename { t!("Rename collection") } else { t!("New Collection|steam") }, false);
+            }
             let (label, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
             let at = pos2(label.left(), label.top() + 10.5);
             let end = s::line(ui.painter(), at, Align::Min, &t!("Enter a name for the collection").to_uppercase(), s::font_light(13.0), PALE).right();
+            let name = &mut naming.name;
             let missing = name.trim().is_empty();
             let k = ui.ctx().animate_bool_with_time(label_id(ui), missing, 0.21);
             s::line(ui.painter(), pos2(end + 10.0, at.y), Align::Min, &t!("( REQUIRED )").to_uppercase(), w::font(13.0), hex(0xb96363).gamma_multiply(0.6 * k));
+            // A longer name from elsewhere can only become shorter.
+            let most = LONGEST_NAME.max(name.chars().count());
             let field = s::input(ui, name, "", ui.available_width(), false);
-            w::autofocus(&field, name.is_empty());
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if rename {
+            if let Some((end, _)) = name.char_indices().nth(most) {
+                name.truncate(end);
+            }
+            w::autofocus(&field, name.is_empty() || chosen.is_some());
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !missing;
+            if chosen.is_some() {
+                for text in [
+                    t!("Save this search as a collection so that you can use it again in the future. You can always edit, rename, or delete this collection in the future, or drag items in or out of it."),
+                    t!("Dynamic collections use filters to create collections that update as your library grows."),
+                ] {
+                    ui.add_space(10.0);
+                    s::dialog_text(ui, text);
+                }
+            }
+            if rename || chosen.is_some() {
                 let button = s::dialog_buttons(ui, &[(t!("Save"), Look::Blue, !missing), (t!("Cancel"), Look::Grey, true)]);
-                return (button == Some(0) || entered && !missing, button == Some(1) || cross(ui));
+                return (button == Some(0) || entered, false, button == Some(1) || cross(ui));
             }
             ui.add_space(32.0);
-            // shortcut: Steam has a second choice beside it, a collection that filters fill.
-            // Add its column here once Aurora has those.
             s::field_title(ui, t!("Select a collection type"));
-            let help = t!("A collection is a simple way of organizing your library. Drag titles onto the collection or right-click a title to add it to an existing collection.");
-            let wide = ui.available_width() - 16.0;
-            let mut job = egui::text::LayoutJob::single_section(help.to_owned(), egui::TextFormat { line_height: Some(19.0), ..egui::TextFormat::simple(w::font(13.0), hex(0xa2acbb)) });
-            job.wrap.max_width = wide - 16.0;
-            let help = ui.painter().layout_job(job);
-            let (tray, _) = ui.allocate_exact_size(vec2(wide + 16.0, 8.0 + 38.0 + help.size().y + 16.0 + 8.0), Sense::hover());
+            let choices = [
+                (t!("Create Collection"), t!("A collection is a simple way of organizing your library. Drag titles onto the collection or right-click a title to add it to an existing collection.")),
+                (t!("Create Dynamic Collection"), t!("Dynamic collections use filters to create collections that update as your library grows.")),
+            ];
+            let wide = (ui.available_width() - 24.0) / 2.0;
+            let help = choices.map(|(_, text)| {
+                let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { line_height: Some(19.0), ..egui::TextFormat::simple(w::font(13.0), hex(0xa2acbb)) });
+                job.wrap.max_width = wide - 16.0;
+                ui.painter().layout_job(job)
+            });
+            let lines = help.iter().map(|h| h.size().y).fold(0.0, f32::max);
+            let (tray, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0 + 38.0 + lines + 16.0 + 8.0), Sense::hover());
             ui.painter().rect_filled(tray, 4.0, Color32::from_white_alpha(0x11));
-            let inner = tray.shrink(8.0);
-            let button = Rect::from_min_size(inner.min + vec2(0.0, 2.0), vec2(wide, 34.0));
-            let about = inner.with_min_y(button.bottom() + 2.0);
             let grey = |rgb, alpha: u32| hex(rgb).gamma_multiply(alpha as f32 / 255.0);
-            w::gradient(ui.painter(), about, grey(0x555555, 0xa4), grey(0x5e5e5e, 0x66), false);
-            ui.painter().galley(about.min + Vec2::splat(8.0), help, Color32::WHITE);
-            let made = wide_button(ui, button, t!("Create Collection"), !missing);
-            (made || entered && !missing, cross(ui))
+            let mut made = [false; 2];
+            for (i, ((label, _), help)) in choices.into_iter().zip(help).enumerate() {
+                let inner = tray.shrink(8.0);
+                let inner = Rect::from_min_size(inner.min + vec2((wide + 8.0) * i as f32, 0.0), vec2(wide, inner.height()));
+                let button = Rect::from_min_size(inner.min + vec2(0.0, 2.0), vec2(wide, 34.0));
+                let about = inner.with_min_y(button.bottom() + 2.0);
+                w::gradient(ui.painter(), about, grey(0x555555, 0xa4), grey(0x5e5e5e, 0x66), false);
+                ui.painter().galley(about.min + Vec2::splat(8.0), help, Color32::WHITE);
+                made[i] = wide_button(ui, button, label, i == 1, !missing);
+            }
+            (made[0] || made[1] || entered, made[1], cross(ui))
         });
-        match modal.inner {
-            (true, _) => self.named(),
-            (_, true) => self.naming = None,
-            _ if modal.should_close() => self.naming = None,
-            _ => {}
+        let (done, dynamic, cancel) = modal.inner;
+        if done {
+            naming.dynamic = dynamic;
+            naming.taken = is_steams_own(&naming.name) || !rename && self.collection_named(&naming.name).is_some();
+            if naming.taken {
+                self.naming = Some(naming);
+            } else {
+                self.steam_made(naming);
+            }
+        } else if !cancel && !modal.should_close() {
+            self.naming = Some(naming);
         }
         true
+    }
+
+    /// The collection that has this name, in capitals or not.
+    fn collection_named(&self, name: &str) -> Option<usize> {
+        self.collections.iter().position(|c| model::cmp_ignore_case(c.name.trim(), name.trim()).is_eq())
+    }
+
+    /// The name is given. A new collection shows its page, as in Steam.
+    fn steam_made(&mut self, mut naming: Naming) {
+        let new = naming.index.is_none();
+        if naming.dynamic {
+            naming.filter = Some(filter::blank());
+            self.steam.collections.editing = true;
+        }
+        self.naming = Some(naming);
+        self.named();
+        if new {
+            self.exit_search();
+            (self.selected, self.custom_selected) = (None, None);
+            self.collections_view = Some(CollectionsView::Detail(self.collections.len() - 1));
+        }
     }
 
     /// "Add Non-Steam Game", in a window of its own.
@@ -235,13 +348,18 @@ impl Library {
     pub(crate) fn steam_install_dialog(&mut self, ui: &mut Ui, _t: &Theme, ctx: &mut Ctx) -> bool {
         let Some(dlg) = &mut self.install_dialog else { return true };
         let id = dlg.app;
-        let name = ctx.state.app_name(id).unwrap_or_default().to_string();
+        // Several games go through one dialog, as in Steam.
+        let all: Vec<AppId> = std::iter::once(id).chain(dlg.also.iter().copied()).collect();
+        let names: Vec<&str> = all.iter().map(|id| ctx.state.app_name(*id).unwrap_or_default()).collect();
+        let name = side::listing(&names);
+        let platforms: Vec<(String, bool)> = all.iter().map(|id| InstallDialog::new(*id, ctx)).map(|d| (d.platform, d.choose_platform)).collect();
+        dlg.choose_platform = platforms.iter().any(|p| p.1);
         // Folders that were added while this is open show up too.
         let mut folders = self.steam.dialogs.folders.get(ctx).to_vec();
         for path in dlg.libraries.iter().filter(|p| !ctx.local.libraries.contains(p)) {
             folders.push(Folder { path: path.clone(), name: path.display().to_string(), free: fs4_free(path).unwrap_or(0), total: 0, usual: false });
         }
-        let size = dlg.size(ctx);
+        let size = dlg.size(ctx) + dlg.also.iter().map(|id| InstallDialog { platform: dlg.platform.clone(), ..InstallDialog::new(*id, ctx) }.size(ctx)).sum::<u64>();
         let fits = |folder: &Folder| size < folder.free;
         let room = folders.iter().find(|f| f.path == dlg.library).is_some_and(fits);
         let (mut manage, mut go, mut close) = (false, false, false);
@@ -303,10 +421,12 @@ impl Library {
         }
         if go {
             let d = self.install_dialog.take().expect("open");
-            if d.desktop {
-                self.shortcut_after_install.insert(id, d.library.clone());
+            for (id, (usual, choice)) in all.into_iter().zip(platforms) {
+                if d.desktop {
+                    self.shortcut_after_install.insert(id, d.library.clone());
+                }
+                self.queue_install_as(ctx, id, Some(d.library.clone()), if choice { d.platform.clone() } else { usual });
             }
-            self.queue_install_as(ctx, id, Some(d.library), d.platform);
             if d.now {
                 ctx.send(Command::StartDownload { app_id: id });
             }
@@ -355,6 +475,47 @@ impl Library {
             self.dialog = None;
         }
         true
+    }
+
+    /// "Uninstall" for the games that were picked in the column.
+    pub(super) fn steam_uninstall_several(&mut self, ui: &Ui, ctx: &mut Ctx) {
+        let asked = &self.steam.side.uninstalling;
+        let games: Vec<InstalledGame> = ctx.local.games.iter().filter(|g| asked.contains(&g.app_id) && !self.uninstalling.contains_key(&g.app_id)).cloned().collect();
+        if games.is_empty() {
+            return self.steam.side.uninstalling.clear();
+        }
+        let wait = games.iter().find_map(|g| match g.app_id {
+            id if ctx.state.playing == Some(id) => Some(t!("Close the game first.")),
+            id => self.is_app_busy(ctx, id).then_some(t!("Wait for the file operation to finish first.")),
+        });
+        let names: Vec<String> = games.iter().map(|g| ctx.state.app_name(g.app_id).unwrap_or(&g.name).to_owned()).collect();
+        let modal = w::modal(ui.ctx(), egui::Id::unique("steam-uninstall-several")).show(ui.ctx(), |ui| {
+            ui.set_width(600.0f32.min(ui.ctx().content_rect().width() - 80.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            s::dialog_title(ui, t!("Uninstall|steam"), false);
+            s::dialog_text(ui, t!("Would you like to uninstall these selected titles from your device? These titles will remain in your Games Library, but to play them in the future, you will need to first redownload their content."));
+            ui.add_space(16.0);
+            // Steam does not name them.
+            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| s::dialog_text(ui, &names.join("\n")));
+            ui.add_space(16.0);
+            s::dialog_text(ui, t!("Saves kept inside the game folder are deleted too. Steam Cloud saves aren't affected."));
+            if let Some(wait) = wait {
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new(wait).font(w::font(14.0)).color(YELLOW));
+            }
+            ui.add_space(16.0);
+            let button = s::dialog_buttons(ui, &[(t!("Uninstall|steam"), Look::Blue, wait.is_none()), (t!("Cancel"), Look::Grey, true)]);
+            let button = button.or((wait.is_none() && enter(ui)).then_some(0));
+            if cross(ui) { Some(1) } else { button }
+        });
+        if modal.inner == Some(0) {
+            for (game, name) in games.into_iter().zip(names) {
+                self.start_uninstall_bg(ctx, ui.ctx().clone(), game, name);
+            }
+        }
+        if modal.inner.is_some() || modal.should_close() {
+            self.steam.side.uninstalling.clear();
+        }
     }
 
     /// A link asks for a check of a game's files.
@@ -678,20 +839,99 @@ mod tests {
     #[test]
     fn a_new_collection_needs_a_name() {
         let mut bench = Bench::new(&[(1, 0, 0)], 1);
-        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, _| l.steam_naming_dialog(ui, t);
-        bench.library.naming = Some((None, String::new(), Some(1)));
+        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, cx| l.steam_naming_dialog(ui, t, cx);
+        bench.library.naming = Some(Naming { games: [1].into(), ..Default::default() });
         let painted = draw(&mut bench, vec![], naming);
-        // 600 points wide, and the button over the whole tray.
+        // 600 points wide, and the button over the left half of the tray.
         let create = painted.text("CREATE COLLECTION").center();
-        assert!((create.x - bench.size.x / 2.0).abs() < 1.0);
+        assert!((create.x + 148.0 - bench.size.x / 2.0).abs() < 1.0);
         assert!(painted.rects.iter().any(|r| r.0.width() == 600.0 && r.1 == Color32::from_white_alpha(0x11)));
         click(&mut bench, create, naming);
         assert!(bench.library.naming.is_some() && bench.library.collections.is_empty());
-        bench.library.naming = Some((None, " With friends ".into(), Some(1)));
+        bench.library.naming = Some(Naming { name: " With friends ".into(), games: [1].into(), ..Default::default() });
         click(&mut bench, create, naming);
         assert!(bench.library.naming.is_none());
         let made = &bench.library.collections[0];
         assert_eq!((made.name.as_str(), made.games.iter().collect::<Vec<_>>()), ("With friends", vec![&1]));
+    }
+
+    #[test]
+    fn a_dynamic_collection_is_made_from_filters_or_without_any() {
+        let mut bench = Bench::new(&[(1, 0, 0)], 0);
+        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, cx| l.steam_naming_dialog(ui, t, cx);
+        bench.library.naming = Some(Naming { name: "Later".into(), ..Default::default() });
+        let painted = draw(&mut bench, vec![], naming);
+        // Two choices of 288 beside each other, 8 apart.
+        let at = |text: &str| painted.text(text).center().x;
+        assert!((at("CREATE DYNAMIC COLLECTION") - 10.5 - at("CREATE COLLECTION") - 296.0).abs() < 1.0);
+        click(&mut bench, painted.text("CREATE DYNAMIC COLLECTION").center(), naming);
+        assert_eq!(bench.library.collections[0].dynamic.as_ref().unwrap().steam.filter, filter::blank());
+        assert!(bench.library.steam.collections.editing, "its filters are chosen on its page");
+        assert_eq!(bench.library.collections_view, Some(CollectionsView::Detail(0)));
+
+        // The filters of the panel, under a name that is there already.
+        let mut spec = filter::blank();
+        spec["filterGroups"][1]["rgOptions"] = serde_json::json!([4]);
+        bench.library.naming = Some(Naming { name: "later ".into(), filter: Some(spec.clone()), ..Default::default() });
+        let painted = draw(&mut bench, vec![], naming);
+        assert!(painted.has("Unplayed") && painted.has("SELECTED FILTERS") && !painted.has("CREATE COLLECTION"));
+        click(&mut bench, painted.text("Save").center(), naming);
+        let question = draw(&mut bench, vec![], naming);
+        assert!(question.has("Collection “later” already exists. Overwrite?"));
+        assert_eq!(bench.library.collections[0].name, "Later", "nothing happens before the answer");
+        click(&mut bench, question.text("OK").center(), naming);
+        assert_eq!(bench.library.collections.len(), 1);
+        assert_eq!((bench.library.collections[0].name.as_str(), &bench.library.collections[0].dynamic.as_ref().unwrap().steam.filter), ("later", &spec));
+    }
+
+    #[test]
+    fn the_dialog_for_a_name_is_the_same_after_a_question() {
+        let mut bench = Bench::new(&[(1, 0, 0)], 0);
+        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, cx| l.steam_naming_dialog(ui, t, cx);
+        bench.library.collections = vec![Collection { name: "Later".into(), games: [1].into(), ..Default::default() }];
+        // A name that is taken, and two that Steam has for lists of its own.
+        for (name, button) in [("Later", "Cancel"), ("favorites", "OK"), ("EA Play ", "OK")] {
+            bench.library.naming = Some(Naming { name: name.into(), ..Default::default() });
+            let painted = draw(&mut bench, vec![], naming);
+            click(&mut bench, painted.text("CREATE DYNAMIC COLLECTION").center(), naming);
+            let question = draw(&mut bench, vec![], naming);
+            assert!(question.has("Save as Dynamic Collection"));
+            assert_eq!(question.has(&format!("Cannot overwrite collection “{}”. Please choose a new name.", name.trim())), button == "OK", "{name}");
+            click(&mut bench, question.text(button).center(), naming);
+            let painted = draw(&mut bench, vec![], naming);
+            assert!(painted.has("New Collection") && painted.has(name) && painted.has("CREATE COLLECTION") && painted.has("CREATE DYNAMIC COLLECTION"), "{:?}", painted.texts);
+            assert!(!bench.library.steam.collections.editing);
+        }
+        assert_eq!(bench.library.collections.len(), 1);
+        // The other choice is still open.
+        bench.library.naming.as_mut().unwrap().name = "Sooner".into();
+        let painted = draw(&mut bench, vec![], naming);
+        click(&mut bench, painted.text("CREATE COLLECTION").center(), naming);
+        assert!(bench.library.collections[1].name == "Sooner" && bench.library.collections[1].dynamic.is_none());
+
+        // A new name for one that is there already is given up.
+        bench.library.naming = Some(Naming { index: Some(1), name: "Hidden".into(), ..Default::default() });
+        let painted = draw(&mut bench, vec![], naming);
+        click(&mut bench, painted.text("Save").center(), naming);
+        let question = draw(&mut bench, vec![], naming);
+        assert!(question.has("Save as Collection"));
+        click(&mut bench, question.text("OK").center(), naming);
+        assert!(bench.library.naming.is_none());
+        assert_eq!(bench.library.collections[1].name, "Sooner");
+    }
+
+    #[test]
+    fn a_name_has_as_many_letters_as_steam_takes() {
+        let mut bench = Bench::new(&[(1, 0, 0)], 0);
+        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, cx| l.steam_naming_dialog(ui, t, cx);
+        for (name, typed, wanted) in [("", 40, 32), ("é", 40, 32), ("a name of forty letters that came from el", 1, 41)] {
+            bench.library.naming = Some(Naming { name: name.into(), ..Default::default() });
+            let painted = draw(&mut bench, vec![], naming);
+            let over = painted.text("ENTER A NAME FOR THE COLLECTION");
+            click(&mut bench, over.left_bottom() + vec2(20.0, 24.0), naming);
+            draw(&mut bench, vec![Event::Text("x".repeat(typed))], naming);
+            assert_eq!(bench.library.naming.as_ref().unwrap().name.chars().count(), wanted);
+        }
     }
 
     #[test]
@@ -703,7 +943,7 @@ mod tests {
         bench.local.libraries = folders.to_vec();
         let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
         let open = |bench: &mut Bench| bench.library.install_dialog = Some(InstallDialog {
-            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false, now: true,
+            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false, now: true, also: Vec::new(),
         });
         open(&mut bench);
         let painted = draw(&mut bench, vec![], install);
@@ -719,6 +959,36 @@ mod tests {
         assert!(bench.library.install_dialog.is_none());
         // Only now that it is in the queue can it go before the others.
         assert!(matches!(&bench.sent[..], [Command::Install(r), Command::StartDownload { app_id: 1 }] if r.app_id == 1 && r.library == folders[1]));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn several_games_go_through_one_dialog() {
+        let mut bench = Bench::new(&[(1, 0, 0), (2, 0, 0), (3, 0, 0)], 2);
+        let top = std::env::temp_dir().join(format!("sir-installs-{}", std::process::id()));
+        std::fs::create_dir_all(&top).unwrap();
+        bench.local.libraries = vec![top.clone()];
+        let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
+        let dialog = bench.with(|_, ctx| InstallDialog { also: vec![2, 3], desktop: false, ..InstallDialog::new(1, ctx) });
+        bench.library.install_dialog = Some(dialog);
+        let painted = draw(&mut bench, vec![], install);
+        assert!(painted.has("Game 1, Game 2, and Game 3"));
+        let button = painted.texts.iter().filter(|t| t.1 == "Install").map(|t| t.0.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        click(&mut bench, button, install);
+        let asked: Vec<AppId> = bench.sent.iter().filter_map(|c| if let Command::Install(r) = c { Some(r.app_id) } else { None }).collect();
+        assert_eq!(asked, [1, 2, 3]);
+
+        // Uninstalling names them all and waits for the answer.
+        let uninstall: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, _, cx| {
+            l.steam_uninstall_several(ui, cx);
+            true
+        };
+        bench.library.steam.side.uninstalling = vec![1, 2, 3];
+        let painted = draw(&mut bench, vec![], uninstall);
+        assert!(painted.has("Game 1\nGame 2"), "game 3 is not installed");
+        assert!(bench.library.uninstalling.is_empty());
+        click(&mut bench, painted.text("Cancel").center(), uninstall);
+        assert!(bench.library.uninstalling.is_empty() && bench.library.steam.side.uninstalling.is_empty());
         let _ = std::fs::remove_dir_all(&top);
     }
 
