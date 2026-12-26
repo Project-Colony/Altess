@@ -550,6 +550,27 @@
 # --- Friends and chat ---
 
 # --- Sign-in and small windows ---
+"Remember me" = "Recordarme"
+"Or sign in with QR|steam" = "o bien con un código QR"
+"Use the <1>Steam Mobile App</1> to sign in via QR Code" = "Usa la <1>aplicación Steam Mobile</1> para iniciar sesión con un código QR"
+"Help, I can't sign in|steam" = "Ayuda, no puedo iniciar sesión"
+"Don't have a Steam account?" = "¿No tienes una cuenta de Steam?"
+"Create a Free Account" = "Crear una cuenta gratuita"
+"Account: {name}" = "Cuenta: {name}"
+"Enter the code from your Steam Mobile App" = "Introduce el código de tu aplicación Steam Mobile"
+"Enter the code from your email address at: {email}" = "Introduce el código de tu dirección de correo electrónico de {email}"
+"Help, I no longer have access to my Steam Mobile App" = "Ayuda, ya no tengo acceso a mi aplicación Steam Mobile"
+"Help, I no longer have access to the email address for this account" = "Necesito ayuda, ya no tengo acceso a la dirección de correo electrónico para esta cuenta"
+"Use the <1>Steam Mobile App</1> to confirm your sign in…" = "Usa la <1>aplicación Steam Mobile</1> para confirmar tu inicio de sesión…"
+"Enter a code instead" = "Introducir un código en su lugar"
+"Remove Account" = "Eliminar cuenta"
+"Logging in…" = "Iniciando sesión…"
+"Connection Problem" = "Problema de conexión"
+"There was a problem communicating with Steam. Please try again later." = "Ha habido un problema al comunicarse con Steam. Inténtalo de nuevo más tarde."
+"You can try running Aurora in Offline Mode." = "Puedes intentar ejecutar Aurora en modo desconectado."
+"Enter Offline Mode" = "Entrar en modo desconectado"
+"Ask which account to use each time Aurora starts" = "Preguntar qué cuenta se debe usar cada vez que se inicie Aurora"
+"Next time you start Aurora you won't need to enter your password or confirm your sign in." = "La próxima vez que abras Aurora no necesitarás escribir tu contraseña ni confirmar el inicio de sesión."
 
 # --- Store, community, profile, inventory ---
 

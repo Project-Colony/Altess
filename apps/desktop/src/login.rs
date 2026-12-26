@@ -41,6 +41,8 @@ pub struct LoginForm {
     pub(crate) osk_manual: Option<bool>,
     pub(crate) osk: crate::bigpicture::login::OskState,
     pub(crate) show_password: bool,
+    /// Not to be kept among the saved accounts once it is signed in.
+    pub(crate) forget: bool,
     pub(crate) bp_osk_open: bool,
     pub(crate) bp_forget_confirm: Option<(String, f64)>,
 }

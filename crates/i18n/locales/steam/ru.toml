@@ -550,6 +550,27 @@
 # --- Friends and chat ---
 
 # --- Sign-in and small windows ---
+"Remember me" = "Запомнить меня"
+"Or sign in with QR|steam" = "Или QR-код"
+"Use the <1>Steam Mobile App</1> to sign in via QR Code" = "Используйте <1>мобильное приложение Steam</1>, чтобы войти с помощью QR-кода"
+"Help, I can't sign in|steam" = "Помогите, я не могу войти в аккаунт"
+"Don't have a Steam account?" = "Нет аккаунта Steam?"
+"Create a Free Account" = "Создайте бесплатный аккаунт"
+"Account: {name}" = "Аккаунт: {name}"
+"Enter the code from your Steam Mobile App" = "Введите код из мобильного приложения Steam"
+"Enter the code from your email address at: {email}" = "Введите код, полученный на электронный адрес: {email}"
+"Help, I no longer have access to my Steam Mobile App" = "Помогите, у меня больше нет доступа к мобильному приложению Steam"
+"Help, I no longer have access to the email address for this account" = "У меня больше нет доступа к электронной почте для этого аккаунта"
+"Use the <1>Steam Mobile App</1> to confirm your sign in…" = "Используйте <1>мобильное приложение Steam</1>, чтобы подтвердить вход…"
+"Enter a code instead" = "Войти с помощью кода"
+"Remove Account" = "Удалить аккаунт"
+"Logging in…" = "Вход…"
+"Connection Problem" = "Проблема с подключением"
+"There was a problem communicating with Steam. Please try again later." = "При подключении к Steam возникла проблема. Повторите попытку позже."
+"You can try running Aurora in Offline Mode." = "Вы можете запустить Aurora в автономном режиме."
+"Enter Offline Mode" = "Перейти в автономный режим"
+"Ask which account to use each time Aurora starts" = "При каждом запуске Aurora спрашивать, какой аккаунт использовать"
+"Next time you start Aurora you won't need to enter your password or confirm your sign in." = "При следующем запуске Aurora вам не нужно будет вводить пароль или подтверждать вход в аккаунт."
 
 # --- Store, community, profile, inventory ---
 

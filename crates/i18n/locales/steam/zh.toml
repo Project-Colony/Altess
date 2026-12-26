@@ -550,6 +550,27 @@
 # --- Friends and chat ---
 
 # --- Sign-in and small windows ---
+"Remember me" = "记住我"
+"Or sign in with QR|steam" = "或者用二维码登录"
+"Use the <1>Steam Mobile App</1> to sign in via QR Code" = "通过二维码使用 <1>Steam 手机应用</1>登录"
+"Help, I can't sign in|steam" = "请求帮助，我无法登录。"
+"Don't have a Steam account?" = "还没有 Steam 帐户？"
+"Create a Free Account" = "创建免费帐户"
+"Account: {name}" = "帐户：{name}"
+"Enter the code from your Steam Mobile App" = "输入您 Steam 手机应用上的代码"
+"Enter the code from your email address at: {email}" = "输入从您电子邮件地址 {email} 中获得的代码"
+"Help, I no longer have access to my Steam Mobile App" = "请求帮助，我已无法访问我的 Steam 手机应用。"
+"Help, I no longer have access to the email address for this account" = "请求帮助，我已无法访问此帐户的电子邮件地址。"
+"Use the <1>Steam Mobile App</1> to confirm your sign in…" = "使用 <1>Steam 手机应用</1>来确认登录…"
+"Enter a code instead" = "改为输入代码"
+"Remove Account" = "移除帐户"
+"Logging in…" = "正在登录…"
+"Connection Problem" = "连接问题"
+"There was a problem communicating with Steam. Please try again later." = "与 Steam 通信时出现问题。请稍后重试。"
+"You can try running Aurora in Offline Mode." = "您可以尝试在离线模式下运行 Aurora。"
+"Enter Offline Mode" = "进入离线模式"
+"Ask which account to use each time Aurora starts" = "每次启动 Aurora 时均询问使用哪个帐户"
+"Next time you start Aurora you won't need to enter your password or confirm your sign in." = "下次您启动 Aurora 时，不再需要输入密码或确认登录。"
 
 # --- Store, community, profile, inventory ---
 

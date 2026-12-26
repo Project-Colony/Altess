@@ -550,6 +550,27 @@
 # --- Friends and chat ---
 
 # --- Sign-in and small windows ---
+"Remember me" = "Se souvenir de moi"
+"Or sign in with QR|steam" = "Ou avec un code QR"
+"Use the <1>Steam Mobile App</1> to sign in via QR Code" = "Utilisez l'<1>application mobile Steam</1> pour vous connecter avec un code QR."
+"Help, I can't sign in|steam" = "Aide pour se connecter"
+"Don't have a Steam account?" = "Pas de compte Steam ?"
+"Create a Free Account" = "Créer un compte gratuitement"
+"Account: {name}" = "Compte : {name}"
+"Enter the code from your Steam Mobile App" = "Saisissez le code de l'application mobile Steam."
+"Enter the code from your email address at: {email}" = "Saisissez le code envoyé à cette adresse e-mail : {email}"
+"Help, I no longer have access to my Steam Mobile App" = "J'ai besoin d'aide : je n'ai plus accès à l'application mobile Steam"
+"Help, I no longer have access to the email address for this account" = "Je n'ai plus accès à l'adresse e-mail associée à ce compte"
+"Use the <1>Steam Mobile App</1> to confirm your sign in…" = "Utilisez l'<1>application mobile Steam</1> pour confirmer votre connexion…"
+"Enter a code instead" = "Saisir un code à la place"
+"Remove Account" = "Supprimer le compte "
+"Logging in…" = "Connexion en cours…"
+"Connection Problem" = "Problème de connexion"
+"There was a problem communicating with Steam. Please try again later." = "Un problème de communication avec Steam est survenu. Veuillez réessayer plus tard."
+"You can try running Aurora in Offline Mode." = "Essayez d'exécuter Aurora en mode hors ligne."
+"Enter Offline Mode" = "Passer en mode hors ligne"
+"Ask which account to use each time Aurora starts" = "Choisir le compte à utiliser à chaque lancement d'Aurora"
+"Next time you start Aurora you won't need to enter your password or confirm your sign in." = "La prochaine fois que vous lancerez Aurora, vous n'aurez pas besoin de saisir votre mot de passe ni de confirmer votre connexion."
 
 # --- Store, community, profile, inventory ---
 

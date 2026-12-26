@@ -711,6 +711,10 @@ impl SteamApp {
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
                     }
+                    if self.login.forget {
+                        self.prefs.auto_login = None;
+                        self.client.send(Command::ForgetAccount { account: account.clone() });
+                    }
                     self.login = Default::default();
                 }
                 Event::LoggedOut { reason } => {
@@ -1782,7 +1786,7 @@ impl eframe::App for SteamApp {
             WindowMode::SignIn
         };
         let monitor_size = ctx.input(|i| i.viewport().monitor_size);
-        let least_size = if ui::steam(&self.prefs.theme) { crate::steam::shell::LEAST_SIZE } else { [900.0, 580.0] };
+        let (_, least_size, _) = window_size(WindowMode::Main, ui::steam(&self.prefs.theme));
         if fullscreen {
             if self.window_mode.take().is_some() {
                 // A fixed-size login window leaves size constraints behind on Wayland.
@@ -1796,18 +1800,7 @@ impl eframe::App for SteamApp {
         } else if self.window_mode != Some(mode) {
             self.window_mode = Some(mode);
             self.least_size = least_size;
-            let (base_size, base_min, resizable) = match mode {
-                WindowMode::Main if ui::steam(&self.prefs.theme) => (crate::steam::shell::FIRST_SIZE, least_size, true),
-                WindowMode::Main => ([1440.0, 900.0], least_size, true),
-                // `--steam-deck=window` previews Steam Deck's native 1280×800 geometry.
-                WindowMode::DeckPreview => ([1280.0, 800.0], [900.0, 580.0], true),
-                WindowMode::Small => ([380.0, 620.0], [280.0, 420.0], true),
-                // Small, compact sign-in and splash windows, like Steam's.
-                WindowMode::SignIn => ([560.0, 400.0], [560.0, 400.0], false),
-                // Expanded sign-in window when the built-in touch OSK is open.
-                WindowMode::SignInTall => ([720.0, 690.0], [600.0, 600.0], false),
-                WindowMode::Splash => ([380.0, 250.0], [380.0, 250.0], false),
-            };
+            let (base_size, base_min, resizable) = window_size(mode, ui::steam(&self.prefs.theme));
             let desired = if mode == WindowMode::Main { at_least(self.prefs.win_size.unwrap_or(base_size), base_min) } else { base_size };
             let (size, min) = match monitor_size {
                 Some(mon) => {
@@ -1871,14 +1864,7 @@ impl eframe::App for SteamApp {
                     .map(|(s, _, _)| s)
                     .or_else(|| ctx.input(|i| i.viewport().inner_rect.map(|r| [r.width(), r.height()])))
                     .unwrap_or([1440.0, 900.0]);
-                let (base_min, resizable) = match mode {
-                    WindowMode::Main => (least_size, true),
-                    WindowMode::DeckPreview => ([900.0, 580.0], true),
-                    WindowMode::Small => ([280.0, 420.0], true),
-                    WindowMode::SignIn => ([560.0, 400.0], false),
-                    WindowMode::SignInTall => ([600.0, 600.0], false),
-                    WindowMode::Splash => ([380.0, 250.0], false),
-                };
+                let (_, base_min, resizable) = window_size(mode, ui::steam(&self.prefs.theme));
                 let (clamped_size, clamped_min) = clamp_window_to_monitor(current, base_min, [mon.x, mon.y]);
                 if clamped_size != current {
                     ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::vec2(16384.0, 16384.0)));
@@ -1897,7 +1883,8 @@ impl eframe::App for SteamApp {
             let (now, maximized) = ctx.input(|i| (i.viewport().inner_rect.map(|r| r.size()), i.viewport().maximized.unwrap_or(false)));
             let done = now.is_some_and(|s| (s - egui::Vec2::from(size)).abs().max_elem() < 2.0);
             if done || tries >= 120 {
-                if !resizable {
+                // A window that never got its size must not be held at the wrong one.
+                if !resizable && done {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(false));
                 }
                 self.pending_size = None;
@@ -2100,6 +2087,26 @@ enum WindowMode {
     DeckPreview,
     Main,
     Small,
+}
+
+/// The size of a window at first, its smallest one, and whether it can be resized.
+fn window_size(mode: WindowMode, steam: bool) -> ([f32; 2], [f32; 2], bool) {
+    use crate::steam::{login, shell, small_mode};
+    match mode {
+        WindowMode::Main if steam => (shell::FIRST_SIZE, shell::LEAST_SIZE, true),
+        WindowMode::Small if steam => (small_mode::FIRST_SIZE, small_mode::LEAST_SIZE, true),
+        WindowMode::SignIn | WindowMode::Splash if steam => (login::SIZE, login::SIZE, false),
+        WindowMode::SignInTall if steam => (login::TALL, login::TALL, false),
+        WindowMode::Main => ([1440.0, 900.0], [900.0, 580.0], true),
+        // `--steam-deck=window` previews Steam Deck's native 1280×800 geometry.
+        WindowMode::DeckPreview => ([1280.0, 800.0], [900.0, 580.0], true),
+        WindowMode::Small => ([380.0, 620.0], [280.0, 420.0], true),
+        // Small, compact sign-in and splash windows, like Steam's.
+        WindowMode::SignIn => ([560.0, 400.0], [560.0, 400.0], false),
+        // Expanded sign-in window when the built-in touch OSK is open.
+        WindowMode::SignInTall => ([720.0, 690.0], [600.0, 600.0], false),
+        WindowMode::Splash => ([380.0, 250.0], [380.0, 250.0], false),
+    }
 }
 
 /// Safe usable work-area bounds for a floating window on `monitor`, leaving
