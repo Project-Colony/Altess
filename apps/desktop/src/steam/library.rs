@@ -171,5 +171,15 @@ mod bench {
             }
             self.frame(vec![])
         }
+
+        /// The button goes down on `from` and up on `to`.
+        pub fn drag(&mut self, from: Pos2, to: Pos2) -> Painted {
+            let button = PointerButton::Primary;
+            for events in [vec![Event::PointerMoved(from)], vec![press(button, from, true)], vec![Event::PointerMoved(from.lerp(to, 0.5))], vec![Event::PointerMoved(to)]] {
+                self.frame(events);
+            }
+            self.frame(vec![press(button, to, false)]);
+            self.frame(vec![])
+        }
     }
 }

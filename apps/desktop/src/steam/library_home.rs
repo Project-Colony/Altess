@@ -710,7 +710,8 @@ impl Library {
             let lines = if game.custom { Vec::new() } else { game.play_time().into() };
             cover::card(resp, c, leaning, || Facts { friends: &game.friends, download, lines });
         }
-        if resp.drag_started_by(egui::PointerButton::Primary) && !self.hide_collections {
+        // Collections go to Steam, which does not know a game added by hand.
+        if !game.custom && resp.drag_started_by(egui::PointerButton::Primary) && !self.hide_collections {
             self.dragging_game = Some((game.id, game.name.clone()));
         }
         if game.custom {
@@ -1805,7 +1806,7 @@ fn list_line(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bench::Bench;
+    use super::super::bench::{Bench, press};
     use super::*;
 
     /// Twelve games that were all played, the last one first, six of them here.
@@ -1838,6 +1839,10 @@ mod tests {
         assert_eq!(tracks(1500.0 - 48.0 - 12.0, 220.0).0, 6);
         assert_eq!(tracks(100.0, 154.0).0, 1, "a cover that does not fit still shows");
         assert_eq!(down_at(&SHELVES, 0.0), hex(0x2d333c));
+    fn shelf(id: u32, show: Show) -> Shelf {
+        Shelf { id, show: Some(show), ..Default::default() }
+    }
+
         assert_eq!(down_at(&SHELVES, 0.5), hex(0x24282f));
     }
 
@@ -1936,6 +1941,22 @@ mod tests {
     #[test]
     fn a_shelf_of_a_collection_goes_with_it() {
         let mut bench = bench();
+    #[test]
+    fn a_game_added_by_hand_is_not_dragged_into_the_collections_of_steam() {
+        let mut bench = Bench::new(&[(1, 60, now() - DAY)], 1);
+        bench.library.custom.push(CustomGame { name: "By hand".into(), exe: "/x/game".into(), id: 0x8123_4567, ..Default::default() });
+        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::All), shelf(2, Show::Favorites)];
+        bench.library.steam.home.saved.shelves[0].open = true;
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        // By name it stands before "Game 1".
+        let (first, favorites) = (pos2(24.0 + 60.0, page.text("All Games").center().y + 130.0), page.text("Favorites").center() + vec2(100.0, 100.0));
+        bench.drag(first, favorites);
+        assert!(bench.library.favorites.is_empty());
+        bench.drag(first + vec2(198.5, 0.0), favorites);
+        assert_eq!(bench.library.favorites, [1].into(), "one of Steam is");
+    }
+
         bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()) });
         let shelf = |key: &str| Shelf { id: 9, show: Some(Show::Collection(key.into())), ..Default::default() };
         bench.library.steam.home.saved.shelves = vec![shelf("col:uc-1"), shelf("col:uc-2")];
