@@ -60,6 +60,15 @@ glyph!(RELOAD, r##"<path d="M13.2 8.9A5.3 5.3 0 1 1 11.6 4" fill="none" stroke="
 glyph!(PHONE, r##"<path d="M4.6.6h6.8c.8 0 1.4.6 1.4 1.4v12c0 .8-.6 1.4-1.4 1.4H4.6c-.8 0-1.4-.6-1.4-1.4V2c0-.8.6-1.4 1.4-1.4zM4.7 2.6v9.2h6.6V2.6zM8 12.7a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/><path d="m6 7.2 1.5 1.5L10.2 5.6" fill="none" stroke="#fff" stroke-width="1"/>"##);
 glyph!(MAIL, r##"<path d="M.6 3.4 8 8.9l7.4-5.5v9.2H.6z"/><path d="M1.2 2.6h13.6L8 7.6z"/>"##);
 
+// The kinds of notifications.
+glyph!(COMMENT, r##"<path d="M1.4 1.6h9.2v6.6H5.8L3.4 10.6V8.2h-2z"/><path d="M11.8 4.6h2.8v6.6h-1.4v2.6l-2.8-2.6H5.6l1.8-1.8h4.4z"/>"##);
+glyph!(MESSAGE, r##"<path d="M1 2h14v9.4H7.4L3.8 14.8v-3.4H1z"/>"##);
+glyph!(TAG, r##"<path d="M1 1h6.6l7.6 7.6-6.6 6.6L1 7.6zM4.2 2.8a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z"/>"##);
+glyph!(LAYERS, r##"<path d="M8 .8 15.4 4.6 8 8.4.6 4.6z"/><path d="M2.6 6.7 8 9.5l5.4-2.8 2 1.1L8 11.6.6 7.8z"/><path d="M2.6 9.9 8 12.7l5.4-2.8 2 1.1L8 14.8.6 11z"/>"##);
+glyph!(GIFT, r##"<path d="M.8 5h6.4v3H.8zM8.8 5h6.4v3H8.8zM1.8 9h5.4v6H1.8zM8.8 9h5.4v6H8.8z"/><path d="M7.8 4.6C5 4.6 3 4 3 2.6 3 1.4 4 .9 5 1.2c1.300.4 2.300 1.8 2.800 3.4zM8.200 4.600c2.800 0 4.800-.6 4.800-2 0-1.200-1-1.700-2-1.400-1.300.4-2.300 1.800-2.800 3.400z"/>"##);
+glyph!(ADD_PERSON, r##"<path d="M6 1.4a2.900 2.900 0 1 1 0 5.800 2.900 2.900 0 0 1 0-5.800zM.6 14.600c0-3.800 1.900-6.200 5.400-6.200s5.400 2.400 5.400 6.200z"/><path d="M11.800 3.200h1.600v1.900h1.900v1.600h-1.900v1.900h-1.600V6.700H9.900V5.100h1.900z"/>"##);
+glyph!(SWAP, r##"<path d="M10 1.400 15 5l-5 3.600V6.200H1.400V3.800H10zM6 7.400v2.400h8.600v2.400H6v2.400L1 11z"/>"##);
+
 // The list of the settings window.
 glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
 glyph!(CONTACTS, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
@@ -104,6 +113,7 @@ mod tests {
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, RELOAD, PHONE, MAIL,
+            COMMENT, MESSAGE, TAG, LAYERS, GIFT, ADD_PERSON, SWAP,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
