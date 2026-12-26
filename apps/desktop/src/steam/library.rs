@@ -62,10 +62,23 @@ impl State {
 }
 
 /// What the views keep across restarts, as another version of Aurora may have
-/// written it. What this one cannot read becomes the default, and the rest of
-/// the library's file is kept.
-pub(super) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).unwrap_or_default())
+/// written it. A field that this one cannot read gets its default, and the
+/// others are kept, like the rest of the library's file.
+pub(super) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Serialize + Default>(from: D) -> Result<T, D::Error> {
+    use serde_json::{Value, from_value, to_value};
+    let saved = Value::deserialize(from)?;
+    if let Ok(all) = from_value(saved.clone()) {
+        return Ok(all);
+    }
+    let (Value::Object(saved), Ok(Value::Object(mut known))) = (saved, to_value(T::default())) else { return Ok(T::default()) };
+    for (key, value) in saved {
+        let mut with = known.clone();
+        with.insert(key, value);
+        if from_value::<T>(Value::Object(with.clone())).is_ok() {
+            known = with;
+        }
+    }
+    Ok(from_value(Value::Object(known)).unwrap_or_default())
 }
 
 /// A library without a window, for the tests of the views.

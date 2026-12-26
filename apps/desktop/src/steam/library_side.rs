@@ -81,6 +81,7 @@ pub(in super::super) struct Kept {
     /// Its width as a part of the page's, 0 until the grip is moved.
     share: f32,
     /// The types that are listed. None is the same as all.
+    #[serde(deserialize_with = "known_kinds")]
     pub(super) kinds: BTreeSet<Kind>,
     /// Only games that run on Linux, only games that are ready to play.
     pub(super) linux: bool,
@@ -99,6 +100,14 @@ impl Default for Kept {
         let kinds = [Kind::Games, Kind::Software].into();
         Self { share: 0.0, kinds, linux: false, ready: false, recent: false, grouped: true, family: false, tools_explained: false }
     }
+}
+
+/// Without the types that only a later version of Aurora has. If it listed
+/// nothing else, those of the start are listed.
+fn known_kinds<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeSet<Kind>, D::Error> {
+    let saved = Vec::<serde_json::Value>::deserialize(from)?;
+    let known: BTreeSet<Kind> = saved.iter().filter_map(|k| serde_json::from_value(k.clone()).ok()).collect();
+    Ok(if known.is_empty() && !saved.is_empty() { Kept::default().kinds } else { known })
 }
 
 /// What these views remember between frames.
@@ -2131,8 +2140,12 @@ pub(super) mod tests {
     #[test]
     fn a_column_that_another_version_wrote_does_not_cost_the_library() {
         let mut library = Library::default();
-        library.load(r#"{"favorites":[620],"steam":{"share":0.3,"kinds":["Games","Hats"]}}"#);
-        assert_eq!((library.favorites.len(), &library.steam.kept), (1, &Kept::default()));
+        library.load(r#"{"favorites":[620],"steam":{"share":0.3,"kinds":["Games","Hats"],"linux":"some","ready":true,"later":1}}"#);
+        // Only what is not known is lost.
+        let known = Kept { share: 0.3, kinds: [Kind::Games].into(), ready: true, ..Default::default() };
+        assert_eq!((library.favorites.len(), &library.steam.kept), (1, &known));
+        library.load(r#"{"steam":{"kinds":["Hats"],"grouped":7,"recent":true}}"#);
+        assert_eq!(library.steam.kept, Kept { recent: true, ..Default::default() });
         library.steam.kept = Kept { share: 0.3, kinds: [Kind::Tools].into(), recent: true, ..Default::default() };
         let mut again = Library::default();
         again.load(&library.save().unwrap());

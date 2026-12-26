@@ -120,23 +120,18 @@ struct Shelf {
     open: bool,
 }
 
-/// What these views keep between two starts. A part that this version cannot
-/// read costs only that part.
+/// What these views keep between two starts. It is read with [`lenient`].
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(in crate::builtin::library) struct Saved {
     shelves: Vec<Shelf>,
     /// No events and announcements in "What's New".
-    #[serde(deserialize_with = "lenient")]
     updates_only: bool,
     /// How much news of a game the player wants, from -2 to 2. Not in the list: 0.
-    #[serde(deserialize_with = "lenient")]
     interest: BTreeMap<AppId, i8>,
     /// Posts the player took away, by their id.
-    #[serde(deserialize_with = "lenient")]
     removed: BTreeSet<String>,
     /// The order of the page of a collection. Steam has one for all of them.
-    #[serde(deserialize_with = "lenient")]
     pub(super) order: Order,
 }
 
@@ -2278,14 +2273,14 @@ mod tests {
         assert_eq!(again.steam.home.saved, library.steam.home.saved);
         // A kind of shelf and an order that this version does not know cost
         // neither the other shelves nor the choices about news.
-        let newer = file.replace("\"Family\"", "\"PlayNext\"").replace("\"Hours\"", "\"Mood\"").replace("\"updates_only\":true", "\"updates_only\":\"some\"");
+        let newer = file.replace("\"Family\"", "\"Moods\"").replace("\"Hours\"", "\"Mood\"").replace("\"updates_only\":true", "\"updates_only\":\"some\"");
         again.load(&newer);
         let (saved, before) = (&again.steam.home.saved, &library.steam.home.saved);
         assert_eq!(saved.shelves[1], Shelf { order: Order::Name, ..before.shelves[1].clone() });
         assert_eq!((&saved.interest, &saved.removed, saved.updates_only), (&before.interest, &before.removed, false));
         assert!(again.favorites.contains(&620), "the rest is read");
         // The unknown shelf waits, unseen, for the version that knows it.
-        assert!(again.save().unwrap().contains("\"PlayNext\""));
+        assert!(again.save().unwrap().contains("\"Moods\""));
         assert_eq!(bench().with(|_, ctx| again.steam_shelf_title(ctx, &again.steam.home.saved.shelves[0].show)), None);
         again.load(r#"{"favorites":[7]}"#);
         assert_eq!(again.steam.home.saved.shelves.len(), 2, "a file from before the Steam interface");
