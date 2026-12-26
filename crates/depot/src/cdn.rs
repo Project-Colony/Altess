@@ -24,11 +24,12 @@ pub struct Cdn {
     /// "https". Only the servers of the tests speak plain HTTP.
     scheme: &'static str,
     /// Servers best-first, with their average download speed in bytes/s
-    /// (0 until measured); reordered as we learn which are fast.
+    /// (0 until measured, [`FAILED`] after a failure); reordered as we learn
+    /// which are fast.
     servers: Mutex<Vec<(Server, f64)>>,
     requests: AtomicUsize,
-    /// The server the player picked. While it is the first of the list, it
-    /// takes every request, whatever the speed of the others.
+    /// The server the player picked. It takes every request, whatever the speed
+    /// of the others. Once it has failed it takes none until `picked_again`.
     picked: Option<String>,
     /// When the picked server gets a request again after it has failed.
     picked_again: Mutex<Instant>,
@@ -43,6 +44,8 @@ const SLOW_LEADER_BPS: f64 = 2.0 * 1_048_576.0;
 /// A picked server that has failed is tried again this often: the player's
 /// connection may have been the reason.
 const PICKED_RETRY: Duration = Duration::from_secs(30);
+/// The speed of a server that has failed: behind those not measured yet.
+const FAILED: f64 = -1.0;
 /// Downloads smaller than this say more about latency than speed.
 const MIN_SAMPLE: usize = 64 << 10;
 
@@ -91,7 +94,7 @@ impl Cdn {
     /// Asks the servers of the tests, which have no certificate.
     #[cfg(test)]
     pub(crate) fn plain(hosts: &[&str]) -> Self {
-        let http = reqwest::Client::builder().http1_only().no_proxy().build().unwrap();
+        let http = reqwest::Client::builder().http1_only().no_proxy().read_timeout(Duration::from_secs(2)).build().unwrap();
         let servers = hosts.iter().map(|h| Server { host: h.to_string(), https: true, load: 0.0 }).collect();
         Self { http, scheme: "http", ..Self::new(servers) }
     }
@@ -114,20 +117,26 @@ impl Cdn {
             async move {
                 let url = format!("{}://{}/", self.scheme, s.host);
                 let start = Instant::now();
-                let ok = tokio::time::timeout(Duration::from_secs(3), http.head(&url).send()).await.is_ok();
-                let ms = if ok { start.elapsed().as_secs_f64() * 1000.0 } else { 10_000.0 };
+                let answered = matches!(tokio::time::timeout(Duration::from_secs(3), http.head(&url).send()).await, Ok(Ok(_)));
+                let ms = if answered { start.elapsed().as_secs_f64() * 1000.0 } else { f64::INFINITY };
                 (s, ms)
             }
         }))
         .await;
         if !timed.is_empty() {
-            timed.sort_by(|a, b| self.is_picked(&b.0).cmp(&self.is_picked(&a.0)).then(a.1.total_cmp(&b.1)));
+            let first = |t: &(Server, f64)| self.is_picked(&t.0) && t.1.is_finite();
+            timed.sort_by(|a, b| first(b).cmp(&first(a)).then(a.1.total_cmp(&b.1)));
+            let silent = timed.iter().find(|t| self.is_picked(&t.0) && t.1.is_infinite()).map(|t| t.0.host.clone());
             tracing::info!("first content server: {} ({:.0} ms)", timed[0].0.host, timed[0].1);
             let mut servers = self.servers.lock().unwrap();
             let rest: Vec<(Server, f64)> = servers.drain(..).filter(|s| !timed.iter().any(|t| t.0.host == s.0.host)).collect();
             // Only an order: speeds start unmeasured.
             servers.extend(timed.into_iter().map(|(s, _)| (s, 0.0)));
             servers.extend(rest);
+            drop(servers);
+            if let Some(host) = silent {
+                self.demote(&host);
+            }
         }
     }
 
@@ -137,18 +146,21 @@ impl Cdn {
         if servers.is_empty() {
             return Err(Error::NoServers);
         }
+        let (picked, others): (Vec<_>, Vec<_>) = servers.iter().partition(|s| self.is_picked(&s.0));
+        if let Some((server, speed)) = picked.first().filter(|_| attempt == 0) {
+            let mut again = self.picked_again.lock().unwrap();
+            if *speed != FAILED || Instant::now() >= *again {
+                *again = Instant::now() + PICKED_RETRY;
+                return Ok(server.clone());
+            }
+        }
+        // Its failure costs 15 seconds, so it isn't asked for its speed either.
+        let servers = if others.is_empty() { picked } else { others };
         if attempt > 0 {
             return Ok(servers[attempt % servers.len()].0.clone());
         }
-        if let Some((picked, _)) = servers.iter().find(|s| self.is_picked(&s.0)) {
-            let mut again = self.picked_again.lock().unwrap();
-            if self.is_picked(&servers[0].0) || Instant::now() >= *again {
-                *again = Instant::now() + PICKED_RETRY;
-                return Ok(picked.clone());
-            }
-        }
         let base_pool = servers.len().min(POOL);
-        let pool = if servers[..base_pool].iter().all(|s| s.1 > 0.0) && servers[0].1 < SLOW_LEADER_BPS {
+        let pool = if servers[..base_pool].iter().all(|s| s.1 != 0.0) && servers[0].1 < SLOW_LEADER_BPS {
             servers.len().min(MAX_POOL)
         } else {
             base_pool
@@ -169,23 +181,22 @@ impl Cdn {
     }
 
     /// A download of `bytes` from `host` took `took`: update its average
-    /// speed and keep the list fastest first, after the one the player picked.
+    /// speed and keep the list fastest first.
     fn record(&self, host: &str, bytes: usize, took: Duration) {
+        let mut servers = self.servers.lock().unwrap();
+        let Some(s) = servers.iter_mut().find(|s| s.0.host == host) else { return };
+        // The picked server takes the requests again as soon as it works.
+        if s.1 == FAILED && self.is_picked(&s.0) {
+            s.1 = 0.0;
+        }
         if bytes < MIN_SAMPLE {
             return;
         }
         let speed = bytes as f64 / took.as_secs_f64().max(0.001);
-        let mut servers = self.servers.lock().unwrap();
-        let Some(i) = servers.iter().position(|s| s.0.host == host) else { return };
-        let mut s = servers.remove(i);
         s.1 = if s.1 == 0.0 { speed } else { s.1 * 0.8 + speed * 0.2 };
-        // The picked server is the first again as soon as it works.
-        let at = if self.is_picked(&s.0) { 0 } else { i };
-        servers.insert(at, s);
         let leader = servers[0].0.host.clone();
-        let kept = usize::from(self.is_picked(&servers[0].0));
         // Stable: unmeasured servers keep their place after the measured ones.
-        servers[kept..].sort_by(|a, b| b.1.total_cmp(&a.1));
+        servers.sort_by(|a, b| b.1.total_cmp(&a.1));
         if servers[0].0.host != leader {
             tracing::info!("fastest content server now {} ({:.1} MB/s)", servers[0].0.host, servers[0].1 / 1_048_576.0);
         }
@@ -195,8 +206,11 @@ impl Cdn {
         let mut servers = self.servers.lock().unwrap();
         if let Some(i) = servers.iter().position(|s| s.0.host == host) {
             let mut s = servers.remove(i);
-            // Measured as hopeless, so speed sorting keeps it last.
-            s.1 = 1.0;
+            if self.is_picked(&s.0) {
+                *self.picked_again.lock().unwrap() = Instant::now() + PICKED_RETRY;
+            }
+            // Speed sorting keeps it last.
+            s.1 = FAILED;
             servers.push(s);
         }
     }
@@ -284,9 +298,13 @@ pub(crate) mod local {
         Slow,
         /// The connection ends without an answer, as when the network is cut.
         HangUp,
+        /// The connection stays open and nothing comes.
+        Silent,
         /// It ends in the middle of the chunk.
         Half,
         Status(u16),
+        /// A 403 that takes 100 ms.
+        LateRefusal,
         WrongData,
     }
 
@@ -351,8 +369,9 @@ pub(crate) mod local {
             if request.starts_with("GET ") {
                 self.asked.lock().unwrap().push(sha.clone());
                 match answer {
-                    Answer::HangUp => return None,
+                    Answer::HangUp | Answer::Silent => {}
                     Answer::Status(code) => status = code,
+                    Answer::LateRefusal => status = 403,
                     Answer::WrongData => body = b"not this chunk".to_vec(),
                     Answer::Slow | Answer::Chunk | Answer::Half => match self.chunks.lock().unwrap().get(&sha) {
                         Some(chunk) => body = chunk.clone(),
@@ -364,8 +383,12 @@ pub(crate) mod local {
                     body.truncate(body.len() - left);
                 }
             }
-            if matches!(answer, Answer::Slow) {
-                std::thread::sleep(Duration::from_millis(50));
+            match answer {
+                Answer::HangUp if request.starts_with("GET ") => return None,
+                Answer::Silent => std::thread::sleep(Duration::from_secs(60)),
+                Answer::Slow => std::thread::sleep(Duration::from_millis(50)),
+                Answer::LateRefusal => std::thread::sleep(Duration::from_millis(100)),
+                _ => {}
             }
             write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() + left).ok()?;
             stream.write_all(&body).ok()
@@ -417,19 +440,6 @@ mod tests {
         assert!(matches!(only_http.pick(0), Err(Error::NoServers)));
     }
 
-    #[tokio::test]
-    async fn the_server_the_player_picked_stays_first() {
-        // Never answers, so it's the slowest to reach.
-        let picked = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = |port: u16| Server { host: format!("127.0.0.1:{port}"), https: true, load: 1.0 };
-        let host = server(picked.local_addr().unwrap().port()).host;
-        // Nothing listens on port 1: the answer (a refusal) is immediate.
-        let c = Cdn::new(vec![server(1)]).prefer(&host);
-        assert_eq!(c.server_count(), 2);
-        c.rank().await;
-        assert_eq!(c.pick(0).unwrap().host, host);
-    }
-
     #[test]
     fn a_faster_server_doesnt_replace_the_picked_one_but_a_failure_does() {
         let c = cdn(&["a", "b", "c"]).prefer("c");
@@ -446,8 +456,56 @@ mod tests {
         assert_eq!([0; 3].map(|_| c.pick(0).unwrap().host), ["c", "a", "a"]);
         c.record("c", 1 << 20, Duration::from_secs(1));
         assert!((0..16).all(|_| c.pick(0).unwrap().host == "c"));
+        // Also with a chunk too small to say anything about its speed.
+        c.demote("c");
+        *c.picked_again.lock().unwrap() = Instant::now();
+        assert_eq!(c.pick(0).unwrap().host, "c");
+        c.record("c", 1000, Duration::from_millis(1));
+        assert!((0..16).all(|_| c.pick(0).unwrap().host == "c"));
         // An address that isn't one is no choice.
         assert_eq!(cdn(&["a"]).prefer("evil.com/x").pick(0).unwrap().host, "a");
+    }
+
+    #[test]
+    fn a_picked_server_that_failed_waits_for_its_turn() {
+        let c = cdn(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]).prefer("dead");
+        c.demote("dead");
+        for request in 0..2400 {
+            let host = c.pick(0).unwrap().host;
+            assert_ne!(host, "dead", "request {request}");
+            c.record(&host, 1 << 20, Duration::from_millis(100));
+        }
+        // Nor when the others fail as well, or for a second attempt.
+        let c = cdn(&["a", "b"]).prefer("dead");
+        c.demote("dead");
+        c.record("a", 1 << 20, Duration::from_millis(100));
+        c.demote("a");
+        c.demote("b");
+        assert!((0..16).all(|n| c.pick(n % 5).unwrap().host != "dead"));
+        // Unless there is no other.
+        let c = cdn(&[]).prefer("dead");
+        c.demote("dead");
+        assert_eq!(c.pick(0).unwrap().host, "dead");
+    }
+
+    #[tokio::test]
+    async fn a_picked_server_that_never_answers_holds_up_one_request() {
+        let (near, picked) = (Local::start(), Local::start());
+        near.serve(&[9; 20], vec![7; MIN_SAMPLE]);
+        picked.set(Answer::Silent);
+        let new = || Cdn::plain(&[&near.host]).prefer(&picked.host);
+        let c = new();
+        for _ in 0..10 {
+            c.chunk(1, &[9; 20]).await.unwrap();
+        }
+        assert_eq!((near.asked(), picked.asked()), (10, 1));
+        // Asked for its speed first, it doesn't even get that one.
+        let c = new();
+        c.rank().await;
+        for _ in 0..10 {
+            c.chunk(1, &[9; 20]).await.unwrap();
+        }
+        assert_eq!((near.asked(), picked.asked()), (20, 1));
     }
 
     #[tokio::test]
@@ -464,13 +522,12 @@ mod tests {
             assert_eq!(c.chunk(1, &[9; 20]).await.unwrap(), chunk);
         }
         assert_eq!((near.asked() + far.asked(), picked.asked()), (0, 10));
-        // The others take over. One request in eight still goes to a slower server.
+        // The others take over.
         picked.set(Answer::HangUp);
         for _ in 0..10 {
             assert_eq!(c.chunk(1, &[9; 20]).await.unwrap(), chunk);
         }
-        assert_eq!(near.asked() + far.asked(), 10);
-        assert!((11..=13).contains(&picked.asked()), "{}", picked.asked());
+        assert_eq!((near.asked() + far.asked(), picked.asked()), (10, 11));
     }
 
     #[tokio::test]
@@ -478,7 +535,7 @@ mod tests {
         let (near, picked) = (Local::start(), Local::start());
         near.serve(&[9; 20], b"chunk".to_vec());
         picked.set(Answer::Status(403));
-        let c = Cdn::plain(&[&near.host, &near.host]).prefer(&picked.host);
+        let c = Cdn::plain(&[&near.host]).prefer(&picked.host);
         assert_eq!(c.chunk(1, &[9; 20]).await.unwrap(), b"chunk");
         near.set(Answer::Status(403));
         assert!(c.chunk(1, &[9; 20]).await.is_err());
