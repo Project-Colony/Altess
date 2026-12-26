@@ -279,6 +279,7 @@
 "Dynamic Collection" = "Collection dynamique"
 "Edit collection filters" = "Modifier les filtres de collection"
 "Aurora can't tell which games meet this filter, so it finds none." = "Aurora ne sait pas quels jeux correspondent à ce filtre et n'en trouve donc aucun."
+"Steam hasn't sent everything this filter needs yet." = "Steam n'a pas encore envoyé tout ce dont ce filtre a besoin."
 "This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added." = "Ce filtre vient d'une version plus récente de Steam. Aurora le garde tel quel et ne montre que les jeux que vous avez ajoutés."
 
 # --- Library home and collections ---
@@ -761,6 +762,8 @@
 "Selected Filters" = "Filtres sélectionnés"
 "Save this search as a collection so that you can use it again in the future. You can always edit, rename, or delete this collection in the future, or drag items in or out of it." = "Enregistrez cette recherche comme collection pour la réutiliser à l'avenir. Vous pourrez toujours la modifier, la renommer, la supprimer, ou encore y ajouter ou en retirer des articles."
 "Collection “{name}” already exists. Overwrite?" = "La collection « {name} » existe déjà. Voulez-vous la remplacer ?"
+"Cannot overwrite collection “{name}”. Please choose a new name." = "Impossible de remplacer la collection « {name} ». Veuillez choisir un nouveau nom."
+"Remote Play Optimized" = "Optimisés pour Steam Remote Play"
 "Would you like to uninstall these selected titles from your device? These titles will remain in your Games Library, but to play them in the future, you will need to first redownload their content." = "Voulez-vous vraiment désinstaller les produits sélectionnés de cet appareil ? Ils s'afficheront toujours dans votre bibliothèque, mais vous devrez les télécharger à nouveau pour les utiliser."
 
 # --- Settings ---
