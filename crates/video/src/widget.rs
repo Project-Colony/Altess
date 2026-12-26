@@ -84,14 +84,8 @@ pub fn show(ui: &mut Ui, t: &Theme, rect: Rect, p: &mut Player, poster: &str, ti
             tracing::debug!("video: full screen");
             p.ui.fs_logged = true;
         }
-        // Like a web player's full screen: a borderless window covering the
-        // whole monitor the app is on (taskbar included).
         let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
-        let area = main.and_then(|r| monitor_at(r.center(), ppp)).or(main);
-        let mut builder = egui::ViewportBuilder::default().with_title(title).with_decorations(false).with_resizable(false).with_taskbar(false);
-        if let Some(r) = area {
-            builder = builder.with_position(r.min).with_inner_size(r.size());
-        }
+        let builder = full_screen_window(title, main.and_then(|r| monitor_at(r.center(), ppp)));
         // The full-screen window is painted during the main window's pass:
         // keep both going (the player paces itself at the video's frame rate).
         ctx.request_repaint_after_for(std::time::Duration::from_millis(100), egui::ViewportId::ROOT);
@@ -117,6 +111,18 @@ pub fn show(ui: &mut Ui, t: &Theme, rect: Rect, p: &mut Player, poster: &str, ti
         return shown;
     }
     draw(ui, t, rect, p, poster, false)
+}
+
+/// Like a web player's full screen: a borderless window covering the whole
+/// monitor the app is on (taskbar included). Without the monitor's bounds the
+/// system is asked to do it; some window managers refuse that to a window that
+/// can't change its size.
+fn full_screen_window(title: &str, monitor: Option<Rect>) -> egui::ViewportBuilder {
+    let builder = egui::ViewportBuilder::default().with_title(title).with_decorations(false).with_taskbar(false);
+    match monitor {
+        Some(r) => builder.with_resizable(false).with_position(r.min).with_inner_size(r.size()),
+        None => builder.with_fullscreen(true),
+    }
 }
 
 /// The bounds of the monitor showing `p` (in points), from Windows.
@@ -430,5 +436,20 @@ fn controls(ui: &mut Ui, t: &Theme, rect: Rect, p: &mut Player, fullscreen: bool
                 p.ui.menu = false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_screen_covers_the_monitor_or_asks_the_system() {
+        let monitor = Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0));
+        let placed = full_screen_window("Trailer", Some(monitor));
+        assert_eq!((placed.position, placed.inner_size, placed.fullscreen), (Some(monitor.min), Some(monitor.size()), None));
+        let asked = full_screen_window("Trailer", None);
+        assert_eq!((asked.position, asked.inner_size, asked.fullscreen), (None, None, Some(true)));
+        assert_eq!(asked.resizable, None);
     }
 }
