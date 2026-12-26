@@ -11,6 +11,8 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/downloads.rs"]
 mod steam;
+#[path = "../steam/settings_downloads.rs"]
+mod steam_settings;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +28,8 @@ pub struct DownloadSettings {
     pub show_bits: bool,
     /// Parallel chunk downloads.
     pub connections: u32,
+    /// A region that was chosen and its name, to show before the regions are measured again.
+    pub known_region: Option<(String, String)>,
 }
 
 impl Default for DownloadSettings {
@@ -40,6 +44,7 @@ impl Default for DownloadSettings {
             schedule_to: 7,
             show_bits: false,
             connections: 16,
+            known_region: None,
         }
     }
 }
@@ -221,6 +226,10 @@ impl Extension for Downloads {
     fn settings(&mut self, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         let t = ctx.theme.clone();
         self.sync_limits(ctx);
+        if ui::steam(&t) {
+            self.steam_settings(ui, ctx);
+            return true;
+        }
         self.settings_card(ui, &t, ctx);
         true
     }
@@ -283,7 +292,7 @@ impl Downloads {
 
     fn rate(&self, bytes_per_sec: u64) -> String {
         if self.settings.show_bits {
-            format!("{:.1} Mbps", bytes_per_sec as f64 * 8.0 / 1_000_000.0)
+            format!("{} Mbps", i18n::decimal(bytes_per_sec as f64 * 8.0 / 1_000_000.0, 1))
         } else {
             format!("{}/s", ui::bytes(bytes_per_sec))
         }
@@ -626,7 +635,7 @@ impl Downloads {
                 }
                 let ping_text = match (speed, ping) {
                     (Some(0), _) => t!("didn't download").to_string(),
-                    (Some(kb), _) => format!("{:.1} MB/s", kb as f32 / 1024.0),
+                    (Some(kb), _) => format!("{}/s", ui::bytes(kb as u64 * 1024)),
                     (None, Some(ms)) => format!("{ms} ms"),
                     (None, None) if tier.is_some() => t!("unreachable").to_string(),
                     (None, None) => String::new(),

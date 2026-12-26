@@ -16,6 +16,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/settings_controller.rs"]
+mod steam;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum BindingsTab {
     #[default]
@@ -1318,6 +1321,10 @@ fn editor_section_card(t: &Theme) -> egui::Frame {
 }
 
 fn editor_action_button(ui: &mut Ui, t: &Theme, icon: Option<&str>, label: &str, selected: bool) -> egui::Response {
+    if ui::steam(t) {
+        let look = if selected { ui::steam_style::Look::Blue } else { ui::steam_style::Look::Card };
+        return ui::steam_style::button_sized(ui, label, look, 34.0, 13.0, 0.0);
+    }
     let text = match icon {
         Some(i) => format!("{i}  {label}"),
         None => label.to_string(),
