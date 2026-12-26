@@ -3615,6 +3615,7 @@ impl Library {
             }
             if w::button(ui, t, Some(icons::FOLDER), t!("Choose another folder…"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    let p = local::library_root_of(&p);
                     // Remembered, so games installed there show up (with or
                     // without a Steam install).
                     if let Err(e) = local::add_library(&p) {
