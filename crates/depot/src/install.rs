@@ -449,7 +449,9 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
                 let part = part_path(&path);
                 let begun = fs::symlink_metadata(&part).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.is_file() && m.len() == f.size);
                 let mut left = 0;
-                for c in &f.chunks {
+                let mut chunks: Vec<&Chunk> = f.chunks.iter().collect();
+                chunks.sort_by_key(|c| c.offset);
+                for c in chunks {
                     if progress_plan.cancel.load(Ordering::Relaxed) {
                         return Err(Error::Cancelled);
                     }
@@ -935,10 +937,7 @@ mod exec_tests {
             size: bytes.len() as u64,
             sha: Sha1::digest(bytes).to_vec(),
             chunks: vec![],
-            directory: false,
-            executable: false,
-            install_script: false,
-            link: None,
+            ..Default::default()
         };
         let m = Manifest {
             depot: 1,
@@ -971,10 +970,8 @@ mod security_tests {
             size: 0,
             sha: Sha1::digest(b"").to_vec(),
             chunks: vec![],
-            directory: false,
             executable: true,
-            install_script: false,
-            link: None,
+            ..Default::default()
         }
     }
 
@@ -1163,11 +1160,8 @@ mod security_tests {
             name: "tampered.bin".into(),
             size: 4,
             sha: vec![],
-            chunks: vec![Chunk { sha: vec![], offset: 0, size: 4, compressed: 4 }],
-            directory: false,
-            executable: false,
-            install_script: false,
-            link: None,
+            chunks: vec![Chunk { size: 4, compressed: 4, ..Default::default() }],
+            ..Default::default()
         };
         let m = Manifest { depot: 1, gid: 2, files: vec![f], ..Default::default() };
         let job = DepotJob { depot: 1, manifest: m, key: vec![0; 32], old: None };
@@ -1185,7 +1179,7 @@ mod security_tests {
         let entry = |name: &str| FileEntry {
             size: 8,
             sha: Sha1::digest(b"aaaabbbb").to_vec(),
-            chunks: [(&b"aaaa"[..], 0), (b"bbbb", 4)].map(|(d, offset)| Chunk { sha: Sha1::digest(d).to_vec(), offset, size: 4, compressed: 3 }).to_vec(),
+            chunks: [(&b"aaaa"[..], 0), (b"bbbb", 4)].map(|(d, offset)| Chunk { sha: Sha1::digest(d).to_vec(), offset, size: 4, compressed: 3, crc: None }).to_vec(),
             ..empty_file(name)
         };
         // No server: only what is on the disk can be used.
@@ -1268,16 +1262,13 @@ mod stop_tests {
         }
 
         fn start(&self, progress: &Arc<Progress>) -> tokio::task::JoinHandle<Result<Report>> {
-            let chunk = |i: u8| Chunk { sha: sha(i), offset: i as u64 * SIZE as u64, size: SIZE as u32, compressed: SIZE as u32 };
+            let chunk = |i: u8| Chunk { sha: sha(i), offset: i as u64 * SIZE as u64, size: SIZE as u32, compressed: SIZE as u32, crc: None };
             let file = FileEntry {
                 name: "game.bin".into(),
                 size: self.chunks as u64 * SIZE as u64,
                 sha: Sha1::digest(self.whole()).to_vec(),
                 chunks: (0..self.chunks).map(chunk).collect(),
-                directory: false,
-                executable: false,
-                install_script: false,
-                link: None,
+                ..Default::default()
             };
             let job = DepotJob { depot: 1, manifest: Manifest { files: vec![file], ..Default::default() }, key: KEY.to_vec(), old: None };
             let (cdn, dir, progress) = (Arc::new(Cdn::plain(&[&self.server.host])), self.dir.clone(), progress.clone());

@@ -728,7 +728,7 @@ mod tests {
         let manifest = |depot, file: &str| depot::Manifest {
             depot,
             gid: 9,
-            files: vec![depot::manifest::FileEntry { name: file.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: true, link: None }],
+            files: vec![depot::manifest::FileEntry { name: file.into(), install_script: true, ..Default::default() }],
             ..Default::default()
         };
         let write = |depots: &[(u32, u64, u64, Option<AppId>)], manifests: &[depot::Manifest], kept: &[(u32, u64, u64, Option<AppId>)]| {
@@ -940,21 +940,13 @@ mod cancel_tests {
                     name: "../victim.txt".into(),
                     size: 8,
                     sha: vec![0; 20],
-                    chunks: vec![],
-                    directory: false,
-                    executable: false,
-                    install_script: false,
-                    link: None,
+                    ..Default::default()
                 },
                 depot::manifest::FileEntry {
                     name: "dlc.pak".into(),
                     size: 3,
                     sha: vec![0; 20],
-                    chunks: vec![],
-                    directory: false,
-                    executable: false,
-                    install_script: false,
-                    link: None,
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -992,7 +984,7 @@ mod cancel_tests {
         std::fs::create_dir_all(&game).unwrap();
         std::fs::create_dir_all(root.join("depotcache")).unwrap();
         let file = |name: &str, link: Option<&str>| depot::manifest::FileEntry {
-            name: name.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: link.map(Into::into),
+            name: name.into(), link: link.map(Into::into), ..Default::default()
         };
         let dlc = depot::Manifest { depot: 77, gid: 1, files: vec![file("libdlc.so.1.2", None), file("libdlc.so", Some("libdlc.so.1.2"))], ..Default::default() };
         std::fs::write(root.join("depotcache/77_1.manifest"), dlc.to_bytes()).unwrap();
