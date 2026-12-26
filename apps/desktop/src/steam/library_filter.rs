@@ -1,14 +1,726 @@
-//! The panel of the filter button.
+//! What the library column looks for: the text of the search field, and the
+//! choices of the panel that the filter button opens.
 
+use super::side::Row;
 use super::*;
+use std::time::{Duration, Instant};
+use ui::steam_style::{self as s, hex};
+
+/// The panel, and the tongue that joins it to its button.
+const PANEL: Color32 = hex(0x3f4047);
+/// Drop lists and buttons on it.
+const RAISED: Color32 = hex(0x52535b);
+const TITLE: Color32 = hex(0x26b7ff);
+const TEXT: Color32 = hex(0xc7c8ca);
+/// A filter that is on.
+pub(super) const ON: Color32 = hex(0x1e90ff);
+/// From one line of choices to the next.
+const LINE: f32 = 21.0;
+
+/// One filter. A game is listed when it meets all that are on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Choice {
+    SinglePlayer,
+    Multiplayer,
+    Cooperative,
+    LocalMultiplayer,
+    PrefersPad,
+    FullPad,
+    Vr,
+    NotVr,
+    Xbox,
+    DualShock,
+    DualSense,
+    SteamInput,
+    /// At least this good on the Steam Deck: 3 verified, 2 playable, 0 not tested.
+    Deck(u8),
+    Cards,
+    Workshop,
+    Achievements,
+    PlayTogether,
+    FamilySharing,
+    Ready,
+    Installed,
+    Played,
+    Unplayed,
+    Private,
+    /// A store tag. The genres are tags too.
+    Tag(u32),
+    /// In the library of this friend.
+    Friend(SteamId),
+    /// In this language, by its place in [`languages`].
+    Language(usize),
+    /// An accessibility feature, by its store category.
+    Eased(u32),
+}
+
+use Choice::*;
+
+const PLAYERS: [Choice; 4] = [SinglePlayer, Multiplayer, Cooperative, LocalMultiplayer];
+const STATES: [Choice; 5] = [Ready, Installed, Played, Unplayed, Private];
+const HARDWARE: [Choice; 4] = [PrefersPad, FullPad, Vr, NotVr];
+const FEATURES: [Choice; 5] = [Cards, Workshop, Achievements, PlayTogether, FamilySharing];
+const GENRES: [Choice; 10] = [Tag(19), Tag(21), Tag(597), Tag(492), Tag(128), Tag(699), Tag(122), Tag(599), Tag(701), Tag(9)];
+const PADS: [Choice; 4] = [Xbox, DualShock, DualSense, SteamInput];
+const DECK: [Choice; 3] = [Deck(3), Deck(2), Deck(0)];
+const GAMEPLAY: [Choice; 2] = [Eased(78), Eased(79)];
+const VISUAL: [Choice; 6] = [Eased(64), Eased(65), Eased(66), Eased(82), Eased(67), Eased(81)];
+const AUDIO: [Choice; 4] = [Eased(68), Eased(69), Eased(70), Eased(71)];
+const INPUT: [Choice; 7] = [Eased(75), Eased(76), Eased(77), Eased(74), Eased(80), Eased(72), Eased(73)];
+
+/// Steam's languages in its order: the name in the app info, the one to show.
+fn languages() -> [(&'static str, &'static str); 31] {
+    [
+        ("english", t!("English")),
+        ("german", t!("German")),
+        ("french", t!("French")),
+        ("italian", t!("Italian")),
+        ("koreana", t!("Korean")),
+        ("spanish", t!("Spanish - Spain")),
+        ("schinese", t!("Chinese - Simplified")),
+        ("tchinese", t!("Chinese - Traditional")),
+        ("russian", t!("Russian")),
+        ("thai", t!("Thai")),
+        ("japanese", t!("Japanese")),
+        ("portuguese", t!("Portuguese - Portugal")),
+        ("polish", t!("Polish")),
+        ("danish", t!("Danish")),
+        ("dutch", t!("Dutch")),
+        ("finnish", t!("Finnish")),
+        ("norwegian", t!("Norwegian")),
+        ("swedish", t!("Swedish")),
+        ("hungarian", t!("Hungarian")),
+        ("czech", t!("Czech")),
+        ("romanian", t!("Romanian")),
+        ("turkish", t!("Turkish")),
+        ("brazilian", t!("Portuguese - Brazil")),
+        ("bulgarian", t!("Bulgarian")),
+        ("greek", t!("Greek")),
+        ("arabic", t!("Arabic")),
+        ("ukrainian", t!("Ukrainian")),
+        ("latam", t!("Spanish - Latin America")),
+        ("vietnamese", t!("Vietnamese")),
+        ("indonesian", t!("Indonesian")),
+        ("malay", t!("Malay")),
+    ]
+}
+
+impl Choice {
+    /// Its words where Aurora has them by itself: tags and friends have names of their own.
+    fn label(self) -> &'static str {
+        match self {
+            SinglePlayer => t!("Single player"),
+            Multiplayer => t!("Multiplayer|steam"),
+            Cooperative => t!("Cooperative"),
+            LocalMultiplayer => t!("Local Multiplayer"),
+            PrefersPad => t!("Controller Preferred"),
+            FullPad => t!("Full Controller Support"),
+            Vr => "VR",
+            NotVr => t!("Non-VR Games"),
+            Xbox => t!("Xbox Controller"),
+            DualShock => t!("DualShock Controller"),
+            DualSense => t!("DualSense Controller"),
+            SteamInput => t!("Steam Input API"),
+            Deck(3) => t!("Verified On Deck"),
+            Deck(2) => t!("Verified and Playable on Deck"),
+            Deck(_) => t!("Verified, Playable, and Untested on Deck"),
+            Cards => t!("Trading cards"),
+            Workshop => t!("Workshop|steam"),
+            Achievements => t!("Achievements"),
+            PlayTogether => t!("Remote Play Together"),
+            FamilySharing => t!("Family Sharing"),
+            Ready => t!("Ready to play|steam"),
+            Installed => t!("Installed locally"),
+            Played => t!("Played|steam"),
+            Unplayed => t!("Unplayed"),
+            Private => t!("Private|steam"),
+            Tag(19) => t!("Action|steam"),
+            Tag(21) => t!("Adventure|steam"),
+            Tag(597) => t!("Casual|steam"),
+            Tag(492) => t!("Indie|steam"),
+            Tag(128) => t!("Massively Multiplayer|steam"),
+            Tag(699) => t!("Racing|steam"),
+            Tag(122) => t!("RPG|steam"),
+            Tag(599) => t!("Simulation|steam"),
+            Tag(701) => t!("Sports|steam"),
+            Tag(9) => t!("Strategy|steam"),
+            Language(i) => languages()[i].1,
+            Eased(64) => t!("Adjustable Text Size"),
+            Eased(65) => t!("Subtitle Options"),
+            Eased(66) => t!("Color Alternatives"),
+            Eased(67) => t!("Camera Comfort"),
+            Eased(68) => t!("Custom Volume Controls"),
+            Eased(69) => t!("Stereo Sound"),
+            Eased(70) => t!("Surround Sound"),
+            Eased(71) => t!("Narrated Game Menus"),
+            Eased(72) => t!("Chat Speech-to-text"),
+            Eased(73) => t!("Chat Text-to-speech"),
+            Eased(74) => t!("Playable without Quick Time Events"),
+            Eased(75) => t!("Keyboard Only Option"),
+            Eased(76) => t!("Mouse Only Option"),
+            Eased(77) => t!("Touch Only Option"),
+            Eased(78) => t!("Adjustable Difficulty"),
+            Eased(79) => t!("Save Anytime"),
+            Eased(80) => t!("Playable at Your Own Pace"),
+            Eased(81) => t!("Playable without Vision"),
+            Eased(82) => t!("Contrast Controls"),
+            Tag(_) | Friend(_) | Eased(_) => "",
+        }
+    }
+
+    /// The store categories of which the game must have one.
+    fn categories(self) -> &'static [u32] {
+        match self {
+            SinglePlayer => &[2],
+            Multiplayer => &[1, 20, 24, 27, 36, 37],
+            Cooperative => &[9, 38, 39],
+            LocalMultiplayer => &[24, 37, 39],
+            PrefersPad => &[60],
+            FullPad => &[28],
+            Vr => &[31, 53, 54],
+            Xbox => &[18, 28],
+            DualShock => &[55, 56],
+            DualSense => &[57, 58],
+            SteamInput => &[59],
+            Cards => &[29],
+            Workshop => &[30],
+            Achievements => &[22],
+            PlayTogether => &[44],
+            FamilySharing => &[62],
+            _ => &[],
+        }
+    }
+
+    /// Its place among the filters over the list: Steam sorts them by kind.
+    fn rank(self) -> u8 {
+        match self {
+            Ready | Installed | Played | Unplayed | Private => 1,
+            Tag(_) => 2,
+            Friend(_) => 3,
+            Language(_) => 4,
+            Eased(_) => 5,
+            _ => 0,
+        }
+    }
+
+    /// Only one of these can be on.
+    fn excludes(self, other: Choice) -> bool {
+        let both = |a: Choice, b: Choice| (self, other) == (a, b) || (other, self) == (a, b);
+        let same = |set: &[Choice]| set.contains(&self) && set.contains(&other);
+        both(Vr, NotVr) || both(Played, Unplayed) || same(&PADS) || same(&DECK) || matches!((self, other), (Language(_), Language(_)))
+    }
+}
+
+/// Turns `choice` on or off.
+fn set(choices: &mut Vec<Choice>, choice: Choice, on: bool) {
+    choices.retain(|c| *c != choice && !(on && c.excludes(choice)));
+    if on {
+        choices.push(choice);
+        choices.sort_by_key(|c| c.rank());
+    }
+}
+
+/// A search, prepared for one frame.
+pub(super) struct Sieve<'a> {
+    text: String,
+    choices: &'a [Choice],
+    played: HashSet<AppId>,
+    private: Option<&'a HashSet<AppId>>,
+    friends: HashMap<SteamId, HashSet<AppId>>,
+}
+
+impl<'a> Sieve<'a> {
+    pub(super) fn new(text: &str, choices: &'a [Choice], state: &'a client::State, local: &local::LocalState) -> Self {
+        let theirs = |id: SteamId| state.player_games.get(&id).and_then(|g| g.as_ref().ok()).into_iter().flatten();
+        let mut played = HashSet::new();
+        if choices.iter().any(|c| matches!(c, Played | Unplayed)) {
+            played.extend(theirs(state.steam_id).filter(|g| g.last_played.is_some() || g.playtime_minutes > 0).map(|g| g.app_id));
+            played.extend(local.games.iter().filter(|g| g.last_played.is_some() || g.playtime_minutes.is_some_and(|m| m > 0)).map(|g| g.app_id));
+        }
+        let friends = choices.iter().filter_map(|c| if let Friend(id) = c { Some((*id, theirs(*id).map(|g| g.app_id).collect())) } else { None });
+        Self { text: text.trim().to_lowercase(), choices, played, private: state.private_apps.as_ref(), friends: friends.collect() }
+    }
+
+    pub(super) fn passes(&self, row: &Row) -> bool {
+        (model::contains_ignore_case(&row.name, &self.text) || row.id.to_string() == self.text) && self.choices.iter().all(|c| self.meets(row, *c))
+    }
+
+    fn meets(&self, row: &Row, choice: Choice) -> bool {
+        let app = row.owned;
+        let has = |ids: &[u32]| app.is_some_and(|a| ids.iter().any(|c| a.categories.contains(c)));
+        match choice {
+            Ready | Installed => row.here(),
+            Played => self.played.contains(&row.id),
+            Unplayed => !self.played.contains(&row.id),
+            Private => self.private.is_some_and(|p| p.contains(&row.id)),
+            NotVr => !has(&[54]),
+            Deck(0) => app.is_some_and(|a| a.deck != 1),
+            Deck(least) => app.is_some_and(|a| a.deck >= least),
+            Tag(tag) => app.is_some_and(|a| a.tags.contains(&tag)),
+            Friend(id) => self.friends.get(&id).is_some_and(|games| games.contains(&row.id)),
+            Language(i) => app.is_some_and(|a| a.languages.iter().any(|l| l == languages()[i].0)),
+            Eased(category) => has(&[category]),
+            _ => has(choice.categories()),
+        }
+    }
+}
+
+type TagNames = Arc<Mutex<Option<HashMap<u32, String>>>>;
 
 /// What these views remember between frames.
 #[derive(Default)]
-pub(super) struct State {}
+pub(super) struct State {
+    pub(super) choices: Vec<Choice>,
+    /// The panel is open.
+    pub(super) open: bool,
+    /// Its part about accessibility is.
+    eased: bool,
+    /// What is written in the fields for tags and friends.
+    tag: String,
+    friend: String,
+    /// Steam's names of the store tags, and when they were asked for.
+    names: Option<(Instant, TagNames)>,
+}
+
+/// A line of text to write in, without a frame, in the middle of `rect`.
+pub(super) fn field(ui: &mut Ui, rect: Rect, id: egui::Id, value: &mut String, hint: (&str, Color32), size: f32) -> egui::Response {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    // egui gives the hint this color, whatever its own is.
+    ui.visuals_mut().weak_text_color = Some(hint.1);
+    let hint = egui::RichText::new(hint.0).font(w::font(size)).italics();
+    // Steam centers a line on its capitals, egui on all of it.
+    let rect = rect.translate(vec2(0.0, if size < 13.0 { -3.0 } else { -1.0 }));
+    let edit = egui::TextEdit::singleline(value)
+        .id(id)
+        .hint_text(hint)
+        .font(w::font(size))
+        .text_color(hex(0xdfe3e6))
+        .frame(egui::Frame::NONE)
+        .margin(Margin::ZERO)
+        .align(Align2::LEFT_CENTER)
+        .desired_width(rect.width());
+    ui.put(rect, edit).with_edit_menu()
+}
+
+/// The cross that empties a field: 12 points in a square of 16.
+pub(super) fn cross(ui: &Ui, center: egui::Pos2, id: egui::Id, name: &str, color: Color32) -> egui::Response {
+    let resp = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let color = if resp.hovered() { Color32::WHITE } else { color };
+    for d in [vec2(5.5, 5.5), vec2(5.5, -5.5)] {
+        ui.painter().line_segment([center - d, center + d], Stroke::new(1.1, color));
+    }
+    s::focus(ui, &resp, resp.rect, 2);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The capitals over a group of the panel.
+fn group_title(ui: &Ui, at: egui::Pos2, title: &str) -> f32 {
+    s::line(ui.painter(), at + vec2(0.0, 1.0), Align::Min, &title.to_uppercase(), egui::FontId::new(12.0, ui::theme::medium()), TITLE).right()
+}
 
 impl Library {
+    /// The name of a store tag, once Steam has sent them.
+    fn tag_name(&self, tag: u32) -> Option<String> {
+        self.steam.filter.names.as_ref()?.1.lock().unwrap().as_ref()?.get(&tag).cloned()
+    }
+
+    /// Asks for the names of the tags the first time, and again a minute after a failure.
+    fn load_tag_names(&mut self) {
+        let (Some(rt), Some(egui)) = (&self.rt, &self.egui) else { return };
+        if self.steam.filter.names.as_ref().is_some_and(|(asked, names)| names.lock().unwrap().is_some() || asked.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        let names = TagNames::default();
+        let (out, egui) = (names.clone(), egui.clone());
+        let api = store::StoreClient::new("us", i18n::language().steam_name());
+        rt.spawn(async move {
+            match api.tag_names().await {
+                Ok(all) => *out.lock().unwrap() = Some(all),
+                Err(e) => tracing::warn!("names of the store tags: {e}"),
+            }
+            egui.request_repaint();
+        });
+        self.steam.filter.names = Some((Instant::now(), names));
+    }
+
+    /// The words for a filter.
+    pub(super) fn choice_name(&self, choice: Choice, state: &client::State) -> String {
+        let own = match choice {
+            Tag(tag) => self.tag_name(tag),
+            Friend(id) => Some(state.persona(id)).map(|p| p.nickname.filter(|n| !n.is_empty()).unwrap_or(p.name)),
+            _ => None,
+        };
+        own.unwrap_or_else(|| choice.label().to_owned())
+    }
+
+    fn set_choice(&mut self, ctx: &Ctx, choice: Choice, on: bool) {
+        set(&mut self.steam.filter.choices, choice, on);
+        if let (Friend(steam_id), true) = (choice, on) {
+            ctx.send(Command::LoadPlayerGames { steam_id, language: i18n::language().steam_name().into() });
+        }
+    }
+
+    /// The filters that `mine` names, in lines from the left end of `room`,
+    /// which is one line high. Returns the height they need.
+    pub(super) fn chips(&mut self, ui: &mut Ui, ctx: &Ctx, room: Rect, mine: impl Fn(Choice) -> bool) -> f32 {
+        let choices: Vec<Choice> = self.steam.filter.choices.iter().copied().filter(|c| mine(*c)).collect();
+        if choices.iter().any(|c| matches!(c, Tag(_))) {
+            self.load_tag_names();
+        }
+        let mut at = room.min + vec2(4.0, 4.0);
+        for choice in choices {
+            let name = self.choice_name(choice, ctx.state);
+            let denied = matches!(choice, Friend(id) if ctx.state.player_games.get(&id).is_some_and(|g| g.is_err()));
+            let text = ui.painter().layout_no_wrap(name.clone(), w::font(13.0), Color32::WHITE);
+            let cut = text.size().x > 120.0;
+            let shown = text.size().x.min(120.0).ceil();
+            let size = vec2(6.0 + shown + 4.0 + 10.0 + 6.0, 22.0);
+            if at.x + size.x + 2.0 > room.right() && at.x > room.left() + 4.0 {
+                at = pos2(room.left() + 4.0, at.y + 26.0);
+            }
+            let rect = Rect::from_min_size(at, size);
+            at.x += size.x + 4.0;
+            let id = ui.scope_id().with(("steam-chip", format!("{choice:?}")));
+            let body = ui.interact(rect, id, Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(3), if denied { hex(0x8f3636) } else { ON });
+            let words = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(shown, rect.height()));
+            s::galley(&ui.painter().with_clip_rect(words.intersect(ui.clip_rect())), words.left_center(), Align::Min, text, Color32::WHITE);
+            let center = pos2(rect.right() - 11.0, rect.center().y);
+            let off = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id.with("off"), Sense::click());
+            off.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", t!("Remove|steam"))));
+            let color = Color32::from_white_alpha(if off.hovered() || off.has_focus() { 255 } else { 77 });
+            for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
+                ui.painter().line_segment([center - d, center + d], Stroke::new(1.5, color));
+            }
+            if denied {
+                body.on_hover_text(t!("Access to this user's library is denied. Check that it is shared with you, or try again later."));
+            } else if cut {
+                body.on_hover_text(name);
+            }
+            if off.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.set_choice(ctx, choice, false);
+            }
+        }
+        (at.y + 26.0 - room.top()).max(room.height())
+    }
+
+    /// The panel, 42 points to the right of the left edge of its `button`. It
+    /// grows out of that corner. A click beside it closes it.
+    pub(super) fn filter_panel(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, button: Rect) {
+        let id = egui::Id::unique("steam-library-filters");
+        let k = ui.ctx().animate_bool_with_time(id, self.steam.filter.open, 0.21);
+        if k == 0.0 {
+            return;
+        }
+        let screen = ui.ctx().content_rect();
+        let lists_open = egui::Popup::is_any_open(ui.ctx());
+        if self.steam.filter.open {
+            // Over everything else, so that the click does nothing more than close the panel.
+            let veil = egui::Area::new(id.with("veil")).order(egui::Order::Foreground).fixed_pos(screen.min);
+            let veil = veil.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click())).inner;
+            if veil.clicked() && !lists_open {
+                self.steam.filter.open = false;
+            }
+        }
+        let corner = button.min + vec2(42.0, 0.0);
+        let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(corner).constrain(false).interactable(k == 1.0);
+        let shown = area.show(ui.ctx(), |ui| {
+            ui.set_opacity(k);
+            let shadow = egui::Shadow { offset: [0, 2], blur: 9, spread: 1, color: Color32::BLACK };
+            let tongue = Rect::from_min_size(button.min + vec2(30.0, 0.0), vec2(16.0, 32.0));
+            let ground = ui.painter().add(egui::Shape::Noop);
+            let room = screen.bottom() - 50.0 - corner.y;
+            // The area would give it the size it had last.
+            let inside = Rect::from_min_size(corner + vec2(24.0, 12.0), vec2(screen.width(), room - 26.0));
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+            egui::ScrollArea::vertical().show(&mut inner, |ui| self.steam_filter_panel(ui, t, ctx));
+            let rect = Rect::from_min_max(corner, inner.min_rect().max + vec2(24.0, 14.0));
+            ui.allocate_rect(rect, Sense::hover());
+            let fill = |rect: Rect, radius: u8| egui::Shape::rect_filled(rect, CornerRadius::same(radius), PANEL);
+            ui.painter().set(ground, egui::Shape::Vec(vec![shadow.as_shape(rect, 4).into(), fill(rect, 4)]));
+            // The tongue lies outside of the area.
+            ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(screen).add(fill(tongue, 0));
+        });
+        let grown = egui::emath::TSTransform::from_translation(corner.to_vec2() * 0.9 * (1.0 - k)) * egui::emath::TSTransform::from_scaling(0.1 + 0.9 * k);
+        ui.ctx().set_transform_layer(shown.response.layer_id, grown);
+    }
+
+    /// One line of the panel: a box and the name of the filter.
+    fn choice_line(&mut self, ui: &mut Ui, ctx: &Ctx, at: egui::Pos2, choice: Choice) -> f32 {
+        let name = self.choice_name(choice, ctx.state);
+        let mut on = self.steam.filter.choices.contains(&choice);
+        let mut line = ui.new_child(egui::UiBuilder::new().id_salt(name.as_str()).max_rect(Rect::from_min_size(at, vec2(400.0, LINE))));
+        // Steam cuts a name after 280 points.
+        line.set_clip_rect(Rect::from_min_size(at - vec2(4.0, 4.0), vec2(4.0 + 24.0 + 280.0, LINE + 8.0)).intersect(ui.clip_rect()));
+        let resp = s::check_small(&mut line, &mut on, egui::RichText::new(name).color(TEXT));
+        if resp.changed() {
+            self.set_choice(ctx, choice, on);
+        }
+        resp.rect.right()
+    }
+
+    /// A title and its lines, from `at` down. Returns the right end of the longest one.
+    fn choice_group(&mut self, ui: &mut Ui, ctx: &Ctx, at: egui::Pos2, title: &str, choices: &[Choice]) -> f32 {
+        let right = group_title(ui, at + vec2(0.0, 8.0), title);
+        let lines = choices.iter().enumerate();
+        lines.fold(right, |right, (i, c)| right.max(self.choice_line(ui, ctx, at + vec2(0.0, 21.5 + i as f32 * LINE), *c)))
+    }
+
+    /// A drop list of the panel. `rest` is its name, and `none` the line that
+    /// takes the choice back. Returns its right edge.
+    #[allow(clippy::too_many_arguments)]
+    fn choice_list(&mut self, ui: &mut Ui, ctx: &Ctx, at: egui::Pos2, width: f32, rest: &str, none: &str, choices: &[(Choice, &str)]) -> f32 {
+        let now = choices.iter().find(|c| self.steam.filter.choices.contains(&c.0)).copied();
+        let shown = now.map_or(rest, |c| c.1);
+        let mut job = egui::text::LayoutJob::simple_singleline(shown.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(230.0 - 48.0);
+        let text = ui.painter().layout_job(job);
+        let rect = Rect::from_min_size(at, vec2(width.max(text.size().x.ceil() + 48.0).min(230.0), 30.0));
+        let resp = ui.interact(rect, ui.scope_id().with(rest), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, shown));
+        let (fill, color, arrow) = match now {
+            Some(_) => (hex(0x639eff), Color32::WHITE, Color32::WHITE),
+            None => (RAISED, if resp.hovered() { Color32::WHITE } else { hex(0xcccccc) }, hex(0x969696)),
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(3), fill);
+        s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, text, color);
+        let tip = pos2(rect.right() - 14.0, rect.center().y + 1.0);
+        let points = [vec2(-6.0, -3.0), vec2(0.0, 3.0), vec2(6.0, -3.0)].map(|d| tip + d);
+        ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.5, arrow)));
+        s::focus(ui, &resp, rect, 3);
+        let list = s::List { fill: RAISED, pad: [6, 6], row: 28.0, indent: 5.0, text: 13.0 };
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        s::drop_list(&resp, list, |ui| {
+            let most = ui.ctx().content_rect().height() - 60.0;
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
+                if s::drop_row(ui, list, none, now.is_none()).clicked() {
+                    self.steam.filter.choices.retain(|c| !choices.iter().any(|o| o.0 == *c));
+                    ui.close();
+                }
+                for &(choice, name) in choices {
+                    if s::drop_row(ui, list, name, now.is_some_and(|c| c.0 == choice)).clicked() {
+                        self.set_choice(ctx, choice, true);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        rect.right()
+    }
+
+    /// A title, a field to write in, what it finds in a list under it, and
+    /// what was chosen. Returns where the chosen ones end.
+    fn choice_search(&mut self, ui: &mut Ui, ctx: &Ctx, at: egui::Pos2, width: f32, tags: bool) -> f32 {
+        let online = tags || ctx.state.online();
+        let title = if tags { t!("Store tags") } else { t!("Friends|steam") };
+        let hint = match (tags, online) {
+            (true, _) => t!("enter a tag"),
+            (_, true) => t!("enter a friend's name"),
+            _ => t!("Connect to Steam to add friend filters"),
+        };
+        group_title(ui, at + vec2(0.0, 8.0), title);
+        let rect = Rect::from_min_size(at + vec2(0.0, 23.0), vec2(width, 26.0));
+        let id = ui.scope_id().with(("steam-find", tags));
+        let over = ui.rect_contains_pointer(rect) && online;
+        ui.painter().rect_filled(rect, CornerRadius::same(3), if over { hex(0x1e1f23) } else { Color32::from_black_alpha(64) });
+        let text = Rect::from_min_max(rect.min + vec2(8.0, 0.0), rect.max - vec2(26.0, 0.0));
+        let filter = &mut self.steam.filter;
+        let value = if tags { &mut filter.tag } else { &mut filter.friend };
+        let resp = ui.add_enabled_ui(online, |ui| field(ui, text, id, value, (hint, hex(0x969696)), 12.0)).inner;
+        if !value.is_empty() && cross(ui, pos2(rect.right() - 14.0, rect.center().y), id.with("clear"), t!("Clear"), hex(0xaaaaaa)).clicked() {
+            value.clear();
+        }
+        let wanted = value.trim().to_lowercase();
+        let open = (resp.changed() || resp.gained_focus()) && !wanted.is_empty();
+        let list = egui::Popup::from_response(&resp).anchor(rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let shadow = egui::Shadow { offset: [0, 2], blur: 9, spread: 1, color: Color32::BLACK };
+        let frame = egui::Frame::new().fill(hex(0x636874)).corner_radius(4).inner_margin(Margin::symmetric(8, 4)).shadow(shadow);
+        let found = if wanted.is_empty() { Vec::new() } else { self.find(ctx, tags, &wanted) };
+        let list = list.open_memory(if open { Some(egui::SetOpenCommand::Bool(true)) } else if found.is_empty() { Some(egui::SetOpenCommand::Bool(false)) } else { None });
+        list.frame(frame).gap(-2.0).width(width).show(|ui| {
+            ui.set_min_width(width - 16.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for choice in found {
+                let (_, line) = ui.allocate_space(vec2(width - 16.0, LINE));
+                self.choice_line(ui, ctx, line.min, choice);
+            }
+        });
+        // Those of the genres have their box above as well.
+        let mine = |c| if tags { matches!(c, Tag(_)) } else { matches!(c, Friend(_)) };
+        if !self.steam.filter.choices.iter().copied().any(mine) {
+            return rect.bottom();
+        }
+        let room = Rect::from_min_size(rect.left_bottom(), vec2(width, 32.0));
+        room.top() + self.chips(ui, ctx, room, mine)
+    }
+
+    /// Up to ten tags that games of the library have, the most frequent first,
+    /// or up to six friends.
+    fn find(&self, ctx: &Ctx, tags: bool, wanted: &str) -> Vec<Choice> {
+        if !tags {
+            let friends = ctx.state.friend_list().into_iter().filter_map(|p| {
+                let names = [Some(p.name.to_lowercase()), p.nickname.map(|n| n.to_lowercase())];
+                let place = names.iter().flatten().filter_map(|n| n.find(wanted)).min()?;
+                Some((place > 0, Friend(p.steam_id)))
+            });
+            let mut friends: Vec<_> = friends.collect();
+            friends.sort_by_key(|f| f.0);
+            return friends.into_iter().map(|f| f.1).take(6).collect();
+        }
+        let mut count: HashMap<u32, usize> = HashMap::new();
+        for tag in ctx.state.apps.iter().flat_map(|apps| apps.values()).flat_map(|app| &app.tags) {
+            *count.entry(*tag).or_default() += 1;
+        }
+        let mut found: Vec<(u32, usize)> = count.into_iter().filter(|(tag, _)| self.tag_name(*tag).is_some_and(|n| n.to_lowercase().contains(wanted))).collect();
+        found.sort_by_key(|(tag, n)| (std::cmp::Reverse(*n), *tag));
+        found.into_iter().take(10).map(|(tag, _)| Tag(tag)).collect()
+    }
+
     /// What is in the panel.
-    pub(crate) fn steam_filter_panel(&mut self, _ui: &mut Ui, _t: &Theme, _ctx: &Ctx) -> bool {
-        false
+    pub(crate) fn steam_filter_panel(&mut self, ui: &mut Ui, _t: &Theme, ctx: &Ctx) -> bool {
+        self.load_tag_names();
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let origin = ui.max_rect().min;
+        let at = |x: f32, y: f32| origin + vec2(x, y);
+        s::line(ui.painter(), at(0.0, 14.0), Align::Min, t!("Library Filters"), egui::FontId::new(22.0, ui::theme::bold()), Color32::WHITE);
+
+        // Three columns, each as wide as its longest line.
+        let players = self.choice_group(ui, ctx, at(0.0, 32.0), t!("Players|filter"), &PLAYERS);
+        group_title(ui, at(0.0, 178.0), t!("Hardware support"));
+        let names = [t!("Xbox Controller"), t!("DualShock Controller"), t!("DualSense Controller"), t!("Steam Input API")];
+        let pads: Vec<_> = PADS.into_iter().zip(names).collect();
+        let lists = self.choice_list(ui, ctx, at(0.0, 190.0), 230.0, t!("Gamepad Support"), t!("Any Gamepad Support"), &pads);
+        let names = [t!("Verified Only"), t!("Verified and Playable"), t!("Verified, Playable, and Untested")];
+        let deck: Vec<_> = DECK.into_iter().zip(names).collect();
+        let lists = lists.max(self.choice_list(ui, ctx, at(0.0, 226.0), 230.0, t!("Steam Deck Support"), t!("All Games"), &deck));
+        let hardware = HARDWARE.iter().enumerate().fold(lists, |right, (i, c)| right.max(self.choice_line(ui, ctx, at(0.0, 263.5 + i as f32 * LINE), *c)));
+
+        let second = (players.max(hardware) + 34.0 - origin.x).round();
+        let states = self.choice_group(ui, ctx, at(second, 32.0), t!("Play state|steam"), &STATES);
+        let features = self.choice_group(ui, ctx, at(second, 170.0), t!("Features|steam"), &FEATURES);
+
+        let third = (states.max(features) + 13.0 - origin.x).round();
+        group_title(ui, at(third, 40.0), t!("Language"));
+        let mut all: Vec<(Choice, &str)> = languages().iter().enumerate().map(|(i, l)| (Language(i), l.1)).collect();
+        // The language of the interface comes first.
+        all.sort_by_key(|c| c.0 != Language(languages().iter().position(|l| l.0 == i18n::language().steam_name()).unwrap_or(0)));
+        let list = self.choice_list(ui, ctx, at(third, 52.0), 195.0, t!("Any language"), t!("Any language"), &all);
+        let genres = self.choice_group(ui, ctx, at(third, 93.0), t!("Genre"), &GENRES);
+
+        let width = list.max(genres).ceil() - origin.x;
+        let half = ((width - 24.0) / 2.0).floor();
+        let tags = self.choice_search(ui, ctx, at(0.0, 367.0), half, true);
+        let friends = self.choice_search(ui, ctx, at(half + 24.0, 367.0), half, false);
+        let mut y = tags.max(friends) - origin.y;
+        if self.steam.filter.eased {
+            y += 12.0;
+            for (left, right) in [((t!("Gameplay"), &GAMEPLAY[..]), (t!("Visual"), &VISUAL[..])), ((t!("Audio"), &AUDIO[..]), (t!("Input"), &INPUT[..]))] {
+                self.choice_group(ui, ctx, at(0.0, y), left.0, left.1);
+                self.choice_group(ui, ctx, at(half + 24.0, y), right.0, right.1);
+                y += 32.0 + left.1.len().max(right.1.len()) as f32 * LINE;
+            }
+            y -= 8.0;
+        }
+
+        let text = ui.painter().layout_no_wrap(t!("View accessibility options").to_owned(), s::font_light(14.0), Color32::PLACEHOLDER);
+        let rect = Rect::from_min_size(at(0.0, y + 30.0), vec2(12.0 + text.size().x.ceil() + 28.0, 36.0));
+        let more = ui.interact(rect, ui.scope_id().with("steam-eased"), Sense::click());
+        more.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.steam.filter.eased, t!("View accessibility options")));
+        ui.painter().rect_filled(rect, CornerRadius::same(2), if more.hovered() { hex(0x5e5f68) } else { RAISED });
+        s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, text, hex(0xdfe3e6));
+        let down = if self.steam.filter.eased { -1.0 } else { 1.0 };
+        for dy in [-2.5, 1.5] {
+            let tip = pos2(rect.right() - 16.0, rect.center().y + 1.0 + dy * down);
+            let points = [vec2(-2.5, -1.3 * down), vec2(0.0, 1.3 * down), vec2(2.5, -1.3 * down)].map(|d| tip + d);
+            ui.painter().add(egui::Shape::line(points.to_vec(), Stroke::new(1.0, hex(0xdfe3e6))));
+        }
+        s::focus(ui, &more, rect, 2);
+        if more.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.steam.filter.eased = !self.steam.filter.eased;
+        }
+        ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, rect.bottom())), Sense::hover());
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::side::tests::Bench;
+    use super::*;
+
+    #[test]
+    fn a_choice_takes_the_place_of_the_one_it_excludes() {
+        let mut on = Vec::new();
+        for choice in [Tag(19), Played, Xbox, Vr, Unplayed, DualSense, NotVr, Deck(3), Deck(0), Language(2), Language(0), Cards] {
+            set(&mut on, choice, true);
+        }
+        assert_eq!(on, [DualSense, NotVr, Deck(0), Cards, Unplayed, Tag(19), Language(0)]);
+        set(&mut on, Cards, false);
+        assert!(!on.contains(&Cards));
+    }
+
+    #[test]
+    fn a_game_has_to_meet_every_choice() {
+        let app = |id, categories: &[u32]| model::OwnedApp { app_id: id, categories: categories.into(), tags: vec![19], languages: vec!["french".into()], deck: 2, ..Default::default() };
+        let (portal, tilt) = (app(620, &[2, 28, 38]), app(1, &[2, 54]));
+        let mut state = client::State { steam_id: 1, private_apps: Some([1].into()), ..Default::default() };
+        let game = |id, minutes| model::PlayerGame { app_id: id, playtime_minutes: minutes, ..Default::default() };
+        state.apply(&client::Event::PlayerGames { steam_id: 1, result: Ok(vec![game(620, 90), game(1, 0)]) });
+        state.apply(&client::Event::PlayerGames { steam_id: 7, result: Ok(vec![game(1, 5)]) });
+        let local = local::LocalState::default();
+        let found = |text: &str, choices: &[Choice]| {
+            let sieve = Sieve::new(text, choices, &state, &local);
+            [(&portal, "Portal 2"), (&tilt, "Tilt")].map(|(app, name)| sieve.passes(&Row { id: app.app_id, name: name.into(), owned: Some(app), ..Default::default() }))
+        };
+        for (text, choices, both) in [
+            ("", &[][..], [true, true]),
+            (" PORT", &[], [true, false]),
+            ("620", &[], [true, false]),
+            ("", &[SinglePlayer, Cooperative], [true, false]),
+            ("", &[Xbox], [true, false]),
+            ("", &[Vr], [false, true]),
+            ("", &[NotVr], [true, false]),
+            ("", &[Deck(3)], [false, false]),
+            ("", &[Deck(2), Tag(19), Language(2)], [true, true]),
+            ("", &[Language(0)], [false, false]),
+            ("", &[Played], [true, false]),
+            ("", &[Unplayed, Private], [false, true]),
+            ("", &[Friend(7)], [false, true]),
+            ("", &[Ready], [false, false]),
+        ] {
+            assert_eq!(found(text, choices), both, "{text:?} {choices:?}");
+        }
+    }
+
+    #[test]
+    fn every_filter_of_the_panel_has_a_name() {
+        let groups = [&PLAYERS[..], &STATES, &HARDWARE, &FEATURES, &GENRES, &PADS, &DECK, &GAMEPLAY, &VISUAL, &AUDIO, &INPUT];
+        for choice in groups.into_iter().flatten() {
+            assert!(!choice.label().is_empty(), "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn the_panel_has_the_lines_and_the_colors_of_the_client() {
+        let mut bench = Bench::new(&[620]);
+        bench.library.steam.filter.open = true;
+        // The panel grows out of its corner.
+        (0..4).for_each(|_| _ = bench.frame(0.2, vec![]));
+        let shapes = bench.frame(0.2, vec![]);
+        let panel = shapes.iter().find(|s| s.1 == PANEL && s.0.width() > 100.0).expect("the panel").0;
+        assert_eq!((panel.min, panel.height()), (pos2(261.0, 166.0), 508.0));
+        let mut lists: Vec<_> = shapes.iter().filter(|s| s.1 == RAISED && s.0.height() == 30.0).map(|s| s.0.top()).collect();
+        lists.sort_by(f32::total_cmp);
+        assert_eq!(lists, [230.0, 368.0, 404.0]);
+        let mut boxes: Vec<_> = shapes.iter().filter(|s| s.0.size() == vec2(16.0, 16.0) && s.0.left() == 285.0).map(|s| s.0.top()).collect();
+        boxes.dedup();
+        assert_eq!(boxes, [234.0, 255.0, 276.0, 297.0, 444.0, 465.0, 486.0, 507.0]);
+
+        // A click beside it closes it and does nothing else.
+        let at = pos2(120.0, 246.0);
+        bench.click(at);
+        assert!(!bench.library.steam.filter.open);
+        assert_eq!(bench.library.selected, None);
     }
 }
