@@ -1,7 +1,43 @@
-//! The messages of chats with friends, out of what Steam sends.
+//! Chats with friends, with the calls and messages that Steam's client uses:
+//! what somebody wrote, reactions, and the emoticons, stickers and effects one
+//! owns.
 
+use crate::{Event, Sink};
+use model::chat::{Emoticons, Owned};
 use model::{ChatMessage, MessageReaction, SteamId, steam_id_to_account};
+use net::Connection;
 use proto::*;
+
+/// Add a reaction to a message or take it back.
+#[allow(clippy::too_many_arguments)]
+pub fn update_reaction(conn: Connection, me: SteamId, friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool, sink: Sink) {
+    tokio::spawn(async move {
+        let req = CFriendMessagesUpdateMessageReactionRequest {
+            steamid: Some(friend),
+            server_timestamp: Some(timestamp),
+            ordinal: Some(ordinal),
+            reaction_type: Some(reaction_type),
+            reaction: Some(reaction.clone()),
+            is_add: Some(add),
+        };
+        match conn.call::<_, CFriendMessagesUpdateMessageReactionResponse>("FriendMessages.UpdateMessageReaction#1", &req).await {
+            Ok(_) => sink(Event::MessageReaction { friend, timestamp, ordinal, reaction_type, reaction, reactor: me, is_add: add }),
+            Err(e) => sink(Event::Error(format!("Couldn't update reaction: {e}"))),
+        }
+    });
+}
+
+pub fn reaction_from_notification(n: CFriendMessagesMessageReactionNotification) -> Event {
+    Event::MessageReaction {
+        friend: n.steamid_friend(),
+        timestamp: n.server_timestamp(),
+        ordinal: n.ordinal(),
+        reaction_type: n.reaction_type().into(),
+        reaction: n.reaction().to_string(),
+        reactor: n.reactor(),
+        is_add: n.is_add(),
+    }
+}
 
 pub fn message_from_notification(me: SteamId, n: &CFriendMessagesIncomingMessageNotification) -> ChatMessage {
     let from = if n.local_echo() { me } else { n.steamid_friend() };
@@ -29,12 +65,54 @@ pub fn message_from_history(me: SteamId, friend: SteamId, m: &c_friend_messages_
     ChatMessage { reactions, ..ChatMessage::new(friend, from, m.message(), (m.timestamp() as u64, m.ordinal())) }
 }
 
+/// What Steam's list says. The flairs of groups are in it too, under names with
+/// a "^": they are no emoticons for a chat.
+pub fn emoticons(list: &CMsgClientEmoticonList) -> Emoticons {
+    let owned = |name: &str, app_id, last_used: u32, received: u32| Owned { name: name.to_string(), app_id, last_used: last_used.into(), received: received.into() };
+    Emoticons {
+        emoticons: list.emoticons.iter().filter_map(|e| Some(owned(model::chat::emoticon_name(e.name())?, e.appid(), e.time_last_used(), e.time_received()))).collect(),
+        stickers: list.stickers.iter().filter(|s| !s.name().is_empty()).map(|s| owned(s.name(), s.appid(), s.time_last_used(), s.time_received())).collect(),
+        effects: list.effects.iter().filter(|e| !e.name().is_empty()).map(|e| owned(e.name(), e.appid(), 0, e.time_received())).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const ME: SteamId = 76561197960265728 + 5;
     const FRIEND: SteamId = 76561197960265728 + 9;
+
+    #[test]
+    fn the_list_of_emoticons_is_read() {
+        use c_msg_client_emoticon_list::{Effect, Emoticon, Sticker};
+        let emoticon = |name: &str, used| Emoticon { name: Some(name.into()), appid: Some(753), time_last_used: used, time_received: Some(7), ..Default::default() };
+        let list = CMsgClientEmoticonList {
+            emoticons: vec![emoticon(":steamhappy:", Some(40)), emoticon("^12^:flair:", None), emoticon(":steamsad:", None), emoticon(":../x:", None)],
+            stickers: vec![Sticker { name: Some("Sticker_Hi".into()), time_last_used: Some(30), ..Default::default() }, Sticker::default()],
+            effects: vec![Effect { name: Some("confetti".into()), infinite_use: Some(true), ..Default::default() }],
+        };
+        let e = emoticons(&list);
+        let seen = |list: &[Owned]| list.iter().map(|e| (e.name.clone(), e.app_id, e.last_used, e.received)).collect::<Vec<_>>();
+        assert_eq!(seen(&e.emoticons), [("steamhappy".into(), 753, 40, 7), ("steamsad".into(), 753, 0, 7)]);
+        assert_eq!(seen(&e.stickers), [("Sticker_Hi".into(), 0, 30, 0)]);
+        assert_eq!(seen(&e.effects), [("confetti".into(), 0, 0, 0)]);
+    }
+
+    #[test]
+    fn a_notice_of_a_reaction_is_read() {
+        let n = CFriendMessagesMessageReactionNotification {
+            steamid_friend: Some(FRIEND),
+            server_timestamp: Some(100),
+            ordinal: Some(2),
+            reactor: Some(ME),
+            reaction_type: Some(2),
+            reaction: Some("Sticker_Hi".into()),
+            is_add: Some(true),
+        };
+        let Event::MessageReaction { friend, timestamp: 100, ordinal: 2, reaction_type: 2, reaction, reactor, is_add: true } = reaction_from_notification(n) else { panic!() };
+        assert_eq!((friend, reactor, &reaction[..]), (FRIEND, ME, "Sticker_Hi"));
+    }
 
     #[test]
     fn messages_keep_their_markup_and_reactions() {

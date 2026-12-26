@@ -1321,6 +1321,12 @@ async fn online(
                 }
                 Some(Command::ForgetAccount { account }) => store::remove(&account),
                 Some(Command::SendMessage { to, text }) => st.send_message(to, text, sink),
+                Some(Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add }) => {
+                    crate::chat::update_reaction(st.conn.clone(), st.me, friend, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
+                }
+                Some(Command::LoadEmoticons) => {
+                    let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
+                }
                 Some(Command::SendChatAttachment { recipient, attachment }) => st.send_chat_attachment(recipient, attachment, sink),
                 Some(Command::LoadChatGroups) => crate::chat_groups::load_my_groups(st.conn.clone(), st.me, st.active_groups.clone(), sink.clone()),
                 Some(Command::OpenChatGroup { group_id }) => crate::chat_groups::load_group_state(st.conn.clone(), st.me, group_id, st.active_groups.clone(), sink.clone()),
@@ -2594,12 +2600,15 @@ impl Online {
                         2 => sink(Event::Typing { from: n.steamid_friend() }),
                         _ => {}
                     }
+                } else if name.starts_with("FriendMessagesClient.MessageReaction") {
+                    sink(crate::chat::reaction_from_notification(p.body()?));
                 } else if name.starts_with("ChatRoomClient.") {
                     crate::chat_groups::handle_notification(&self.conn, self.me, &self.active_groups, &name, &p, sink)?;
                 } else {
                     sink(Event::Unhandled { emsg: p.emsg, name });
                 }
             }
+            emsg::CLIENT_EMOTICON_LIST => sink(Event::Emoticons(crate::chat::emoticons(&p.body()?))),
             emsg::CLIENT_EMAIL_ADDR_INFO => {
                 let e: CMsgClientEmailAddrInfo = p.body()?;
                 sink(Event::Email { address: e.email_address().to_string(), validated: e.email_is_validated() });

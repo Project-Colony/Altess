@@ -155,6 +155,11 @@ pub enum Command {
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
     /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
+    /// Add a reaction to a message of a chat with a friend, or take it back.
+    /// See [`model::MessageReaction`] for the form of `reaction`.
+    UpdateFriendReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
+    /// Ask Steam for the emoticons, stickers and chat effects you own.
+    LoadEmoticons,
     SendChatAttachment { recipient: ChatRecipient, attachment: ChatAttachment },
     /// Invite a friend into the running game's lobby: lets them in (private
     /// lobbies) and sends a game invite that joins it.
@@ -463,6 +468,8 @@ impl std::fmt::Debug for Command {
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
             Command::JoinRunningGame { app_id, friend, connect } => f.debug_struct("JoinRunningGame").field("app_id", app_id).field("friend", friend).field("connect", connect).finish(),
             Command::SendMessage { to, text } => f.debug_struct("SendMessage").field("to", to).field("text", text).finish(),
+            Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateFriendReaction").field("friend", friend).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
+            Command::LoadEmoticons => f.write_str("LoadEmoticons"),
             Command::SendChatAttachment { recipient, .. } => f.debug_struct("SendChatAttachment").field("recipient", recipient).finish_non_exhaustive(),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
@@ -718,6 +725,10 @@ pub enum Event {
     Message(ChatMessage),
     Typing { from: SteamId },
     History { friend: SteamId, messages: Vec<ChatMessage> },
+    /// `reactor` reacted to a message of the chat with `friend`, or took it back.
+    MessageReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, reactor: SteamId, is_add: bool },
+    /// The emoticons, stickers and chat effects you own.
+    Emoticons(model::chat::Emoticons),
     ChatGroups(Vec<ChatGroup>),
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
