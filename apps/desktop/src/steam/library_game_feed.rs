@@ -2,6 +2,7 @@
 //! day. Under both columns: what the community has shared.
 
 use super::*;
+use client::game_page::More;
 use client::hub::{FileEntry, FileKind, FileQuery, Request};
 use store::events::{EventKind, GameEvent};
 
@@ -14,6 +15,17 @@ pub(super) struct State {
     sending: Option<std::time::Instant>,
     /// Games whose community content was asked for.
     pub(super) asked: BTreeSet<AppId>,
+    /// Which of the pictures of an entry are shown.
+    picked: activity::Picked,
+}
+
+/// Something of the feed, by its place in its list.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Item {
+    /// News of the developers.
+    Post(usize),
+    /// What a friend did.
+    Entry(usize),
 }
 
 /// News this young stand over the activity as "Featured".
@@ -42,16 +54,14 @@ fn featured(events: &[GameEvent], now: u64) -> Option<usize> {
     events.iter().position(|e| matches!(e.kind, EventKind::MajorUpdate | EventKind::News) && now.saturating_sub(e.time) <= FEATURED_FOR)
 }
 
-/// The posts of each day, newest first, without the one that is `skipped`.
-fn by_day(events: &[GameEvent], skipped: Option<usize>) -> Vec<(u64, Vec<usize>)> {
-    let mut order: Vec<usize> = (0..events.len()).filter(|i| Some(*i) != skipped).collect();
-    order.sort_by_key(|i| std::cmp::Reverse(events[*i].time));
-    let mut days: Vec<(u64, Vec<usize>)> = Vec::new();
-    for i in order {
-        let time = events[i].time;
+/// What happened on each day, newest first.
+fn by_day(mut items: Vec<(u64, Item)>) -> Vec<(u64, Vec<Item>)> {
+    items.sort_by_key(|i| std::cmp::Reverse(i.0));
+    let mut days: Vec<(u64, Vec<Item>)> = Vec::new();
+    for (time, item) in items {
         match days.last_mut().filter(|d| d.0 / 86_400 == time / 86_400) {
-            Some(day) => day.1.push(i),
-            None => days.push((time, vec![i])),
+            Some(day) => day.1.push(item),
+            None => days.push((time, vec![item])),
         }
     }
     days
@@ -78,7 +88,7 @@ impl Library {
         if ctx.state.online() && game.owned.is_some() {
             self.steam_status_field(ui, game, ctx);
         }
-        // What friends did in the game belongs between the posts, by its day.
+        let entries = ctx.state.game_pages.get(&game.id).and_then(|p| p.activity.as_ref()).map_or(&[][..], |a| &a.entries);
         match &events {
             None => {
                 for _ in 0..3 {
@@ -87,7 +97,7 @@ impl Library {
                     ui.add_space(16.0);
                 }
             }
-            Some(events) if events.is_empty() => {
+            Some(events) if events.is_empty() && entries.is_empty() => {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
                 let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
                 let line = Stroke::new(2.0, rgba(0x616970, 0.6));
@@ -97,12 +107,19 @@ impl Library {
                 ui.painter().galley(rect.center() - text.size() / 2.0, text, hex(0x616970));
             }
             Some(events) => {
-                for (time, posts) in by_day(events, top) {
+                let posts = events.iter().enumerate().filter(|(i, _)| Some(*i) != top).map(|(i, e)| (e.time, Item::Post(i)));
+                let entered = entries.iter().enumerate().map(|(i, e)| (e.time, Item::Entry(i)));
+                for (time, items) in by_day(posts.chain(entered).collect()) {
                     day_line(ui, &day(time, now(), true));
-                    for (n, i) in posts.into_iter().enumerate() {
+                    for (n, item) in items.into_iter().enumerate() {
                         ui.add_space(if n > 0 { 14.0 } else { 0.0 });
-                        if post(ui, t, &events[i], false, i) {
-                            open = Some(i);
+                        match item {
+                            Item::Post(i) if post(ui, t, &events[i], false, i) => open = Some(i),
+                            Item::Post(_) => {}
+                            Item::Entry(i) => {
+                                let picked = &mut self.steam.game.feed.picked;
+                                ui.push_id(("entry", entries[i].person, entries[i].time, i), |ui| activity::entry(ui, game, &entries[i], t, picked, ctx));
+                            }
                         }
                     }
                     ui.add_space(17.0);
@@ -115,16 +132,34 @@ impl Library {
         }
     }
 
-    /// The end of the activity, or the way to older posts.
+    /// The end of the activity, or the way to what is older.
     fn steam_feed_end(&mut self, ui: &mut Ui, posts: usize, game: &Shown, ctx: &mut Ctx) {
+        let page = ctx.state.game_pages.get(&game.id);
+        let older = page.and_then(|p| p.activity.as_ref()?.older).filter(|_| ctx.state.online());
+        if let Some(why) = page.and_then(|p| if let More::Failed(why) = &p.more { Some(why) } else { None }) {
+            let text = i18n::tr_dyn(why);
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
+            s::galley(ui.painter(), row.center(), Align::Center, cut(ui.painter(), &text, w::font(13.0), 0.0, row.width()), LINK);
+        }
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
-        if posts >= POSTS {
-            let label = t!("View All Updates");
+        let label = match older {
+            Some(_) if page.is_some_and(|p| p.more == More::Loading) => {
+                egui::Spinner::new().size(18.0).color(LINK).paint_at(ui, Rect::from_center_size(row.center(), Vec2::splat(18.0)));
+                return;
+            }
+            Some(_) => t!("Load More Activity"),
+            None if posts >= POSTS => t!("View All Updates"),
+            None => "",
+        };
+        if !label.is_empty() {
             let width = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), LINK).size().x.ceil() + 24.0;
             let left = (row.center().x - width / 2.0).round();
             ui.painter().rect_filled(Rect::from_center_size(pos2(left + width / 2.0, row.center().y), vec2(width, 24.0)), 2, Color32::from_rgba_unmultiplied(0x65, 0x71, 0x80, 0x1a));
-            if link(ui, "all updates", pos2(left, row.center().y), false, label, LINK).clicked() {
-                ctx.navigate("hub", Some(format!("{}/news", game.id)));
+            if link(ui, "older", pos2(left, row.center().y), false, label, LINK).clicked() {
+                match older {
+                    Some(before) => ctx.send(Command::LoadGameActivity { app_id: game.id, language: i18n::language().steam_name().into(), before }),
+                    None => ctx.navigate("hub", Some(format!("{}/news", game.id))),
+                }
             }
             return;
         }
@@ -234,10 +269,7 @@ impl Library {
         let text = s::capitals(&p, t!("Community Content"), w::font(14.0), 1.0, Color32::WHITE);
         let text = s::galley(&p, head.left_center() + vec2(10.0, -1.0), Align::Min, text, Color32::WHITE);
         let mark = Rect::from_center_size(pos2(text.right() + 14.0, head.center().y), Vec2::splat(16.0));
-        p.circle_filled(mark.center(), 8.0, white(0x40));
-        s::line(&p, mark.center(), Align::Center, "?", w::font_bold(11.0), Color32::WHITE);
-        ui.interact(mark, ui.scope_id().with("about"), Sense::hover())
-            .on_hover_text(t!("This section contains screenshots, artwork, videos, guides, and more, submitted by the community."));
+        question_mark(ui, "about", mark, t!("This section contains screenshots, artwork, videos, guides, and more, submitted by the community."));
         ui.add_space(7.0);
 
         let columns = if ui.available_width() >= 700.0 { 3 } else { 2 };
@@ -427,8 +459,10 @@ mod tests {
         ];
         assert_eq!(featured(&events, now), Some(1));
         assert_eq!(featured(&events[2..], now), None, "too old");
-        let days: Vec<Vec<usize>> = by_day(&events, Some(1)).into_iter().map(|d| d.1).collect();
-        assert_eq!(days, [vec![0, 2], vec![3]], "without the featured one");
+        let friend = [(now - 5400, Item::Entry(0)), (now - 86_400 * 40 + 60, Item::Entry(1))];
+        let posts = [0, 2, 3].map(|i| (events[i].time, Item::Post(i)));
+        let days: Vec<Vec<Item>> = by_day(posts.into_iter().chain(friend).collect()).into_iter().map(|d| d.1).collect();
+        assert_eq!(days, [vec![Item::Post(0), Item::Entry(0), Item::Post(2)], vec![Item::Entry(1), Item::Post(3)]]);
     }
 
     #[test]

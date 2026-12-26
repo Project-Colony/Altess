@@ -2,6 +2,7 @@
 //! A box without anything to show is left out.
 
 use super::*;
+use client::game_page::PlayTime;
 
 /// What these views remember between frames.
 #[derive(Default)]
@@ -10,6 +11,17 @@ pub(super) struct State {
     pub(super) asked: BTreeSet<AppId>,
     /// The game whose note is being written.
     writing: Option<AppId>,
+    /// Long groups of friends that were opened.
+    opened: BTreeSet<(AppId, Group)>,
+}
+
+/// Friends by what they have to do with the game, in the order of the box.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Group {
+    Playing,
+    Recent,
+    Earlier,
+    Wishlist,
 }
 
 /// Achievements unlocked, and how many there are.
@@ -89,41 +101,62 @@ impl Library {
             if ctx.state.online() && self.steam.game.side.asked.insert(game.id) && !ctx.state.my_reviews.contains_key(&game.id) {
                 ctx.send(Command::LoadMyReview { app_id: game.id });
             }
-            // Steam lists the friends who played before and those who want the
-            // game under the ones who play now.
             self.steam_friends(ui, game, t, ctx);
             self.steam_achievements(ui, game, ctx);
         }
         self.steam_notes(ui, game);
         if game.custom.is_none() {
-            // The trading cards stand here.
+            steam_cards(ui, game, ctx);
             self.steam_dlc(ui, game, ctx);
             self.steam_workshop(ui, game, ctx);
-        }
-        // Recordings and screenshots stand here, for non-Steam games too.
-        if game.custom.is_none() {
+            steam_screenshots(ui, game, ctx);
             self.steam_review(ui, game, ctx);
         }
     }
 
+    /// Friends who play the game, who played it lately or before, and who want it.
     fn steam_friends(&mut self, ui: &mut Ui, game: &Shown, t: &Theme, ctx: &mut Ctx) {
-        let friends: Vec<model::Persona> = ctx.state.friends_playing(game.id).into_iter().cloned().collect();
-        if friends.is_empty() {
+        let of = ctx.state.friends_of_game(game.id);
+        // Few of the first two leave room for more faces.
+        let faces = if of.playing.len() + of.recent.len() < 5 { 6 } else { 2 };
+        let groups = [(Group::Playing, of.playing, usize::MAX), (Group::Recent, of.recent, 5), (Group::Earlier, of.earlier, faces), (Group::Wishlist, of.wishlist, 2)];
+        if groups.iter().all(|g| g.1.is_empty()) {
             return;
         }
-        let n = friends.len();
-        let mut open = None;
-        boxed(ui, t!("Friends who play"), Links::default(), |ui| {
-            words(ui, &if n == 1 { t!("{n} friend is playing right now", n = n) } else { t!("{n} friends are playing right now", n = n) }, hex(0xcacbcd));
-            ui.add_space(3.0);
-            for p in &friends {
-                let about = p.rich_status.clone().unwrap_or_else(|| game.name.clone());
-                if person(ui, p, crate::shell::status_color(t, p), &about).clicked() {
-                    open = Some(p.steam_id);
+        let opened = &mut self.steam.game.side.opened;
+        let mut go = None;
+        let all = boxed(ui, t!("Friends who play"), Links { right: t!("View all friends who play"), ..Default::default() }, |ui| {
+            for (group, list, rows) in groups.iter().filter(|g| !g.1.is_empty()) {
+                let key = (game.id, *group);
+                lines(ui, &heading(*group, list.len(), &game.name), hex(0xcacbcd), Align::Min);
+                ui.add_space(3.0);
+                let in_row = if *group <= Group::Recent { 1 } else { ((ui.available_width() / 36.0) as usize).max(1) };
+                let short = list.len().min(rows.saturating_mul(in_row));
+                let shown = if opened.contains(&key) { list.len() } else { short };
+                for row in list[..shown].chunks(in_row) {
+                    if in_row > 1 {
+                        go = faces_row(ui, *group, row, t, ctx.state).or(go);
+                        continue;
+                    }
+                    let p = ctx.state.persona(row[0].steam_id);
+                    let about = match group {
+                        Group::Playing => p.rich_status.clone().unwrap_or_else(|| game.name.clone()),
+                        _ => spent(row[0].recent, true),
+                    };
+                    if person(ui, &p, crate::shell::status_color(t, &p), &about, *group != Group::Playing).clicked() {
+                        go = Some(p.steam_id);
+                    }
                 }
+                if short < list.len() && expander(ui, *group, list.len() - short, opened.contains(&key)) && !opened.remove(&key) {
+                    opened.insert(key);
+                }
+                ui.add_space(16.0);
             }
         });
-        if let Some(id) = open {
+        if all.is_some() {
+            crate::links::open_http(&format!("https://steamcommunity.com/my/friendsthatplay/{}", game.id));
+        }
+        if let Some(id) = go {
             ctx.navigate("profile", Some(id.to_string()));
         }
     }
@@ -212,47 +245,55 @@ impl Library {
     }
 
     fn steam_dlc(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
-        // Only what has a store page, as in Steam.
-        let list: Vec<(AppId, String)> = ctx
-            .state
-            .apps
-            .as_ref()
-            .map(|a| a.values().filter(|d| d.is_dlc() && d.parent == Some(game.id) && d.store_assets).map(|d| (d.app_id, d.name.clone())).collect())
-            .unwrap_or_default();
+        // Yours, the last bought first. The others are behind the link to the store.
+        let list: Vec<_> = ctx.state.game_dlc(game.id).into_iter().filter(|d| d.owned).collect();
         if list.is_empty() {
             return;
         }
+        const MOST: usize = 6;
         let off = self.games.get(&game.id).map(|s| s.disabled_dlc.clone()).unwrap_or_default();
-        let mut open = None;
+        let (mut open, mut all) = (None, false);
         let manage = t!("Manage My {n} DLC", n = list.len());
         let clicked = boxed(ui, t!("DLC|steam"), Links { left: t!("View DLC In Store"), right: &manage }, |ui| {
             // The pictures reach further to the right than the text of a box.
-            let cell = vec2(((ui.available_width() + 8.0 - 8.0) / 2.0).floor(), 0.0);
-            let cell = vec2(cell.x, (cell.x * 215.0 / 460.0).round());
-            for pair in list.chunks(2) {
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), cell.y), Sense::hover());
-                for (i, (id, name)) in pair.iter().enumerate() {
-                    let rect = Rect::from_min_size(row.min + vec2(i as f32 * (cell.x + 8.0), 0.0), cell);
-                    let resp = spot(ui, ("dlc", *id), rect, name);
-                    if !w::paint_cover_first(ui, rect, &[&art::header(*id), &art::header(game.id)], SQUARE) {
-                        ui.painter().rect_filled(rect, SQUARE, s::MENU);
-                    }
-                    if off.contains(id) {
-                        ui.painter().rect_filled(rect, SQUARE, Color32::from_black_alpha(150));
-                    } else if game.installed.is_some() {
-                        // The corner of what is installed.
-                        let corner = [rect.min, rect.min + vec2(34.0, 0.0), rect.min + vec2(0.0, 34.0)];
-                        ui.painter().add(egui::Shape::convex_polygon(corner.to_vec(), hex(0xa94fb0), Stroke::NONE));
-                        glyphs::paint(ui, Rect::from_min_size(rect.min + vec2(5.0, 4.0), Vec2::splat(11.0)), glyphs::INSTALL, white(0xd0));
-                    }
+            let wide = (ui.available_width() / 2.0).floor();
+            for (n, rect) in tiles(ui, list.len().min(MOST), vec2(wide, (wide * 215.0 / 460.0).round())).into_iter().enumerate() {
+                let d = &list[n];
+                if n + 1 == MOST && list.len() > MOST {
+                    let more = list.len() - n;
+                    let resp = spot(ui, "more dlc", rect, &manage);
+                    ui.painter().rect(rect, SQUARE, Color32::from_black_alpha(60), Stroke::new(1.0, white(0x30)), egui::StrokeKind::Inside);
+                    s::line(ui.painter(), rect.center(), Align::Center, &format!("+{more}"), w::font_bold(14.0), Color32::WHITE);
                     s::focus(ui, &resp, rect, 0);
-                    if resp.on_hover_text(name).clicked() {
-                        open = Some(*id);
-                    }
+                    all = resp.clicked();
+                    continue;
                 }
-                ui.add_space(8.0);
+                let resp = spot(ui, ("dlc", d.app_id), rect, &d.name);
+                if !w::paint_cover_first(ui, rect, &[&d.picture, &art::header(game.id)], SQUARE) {
+                    ui.painter().rect_filled(rect, SQUARE, s::MENU);
+                }
+                // The picture of the game stands in for one of its own: say which it is.
+                if d.picture.is_empty() || w::image_state(ui, &d.picture) == w::ImageState::Missing {
+                    let foot = rect.with_min_y(rect.bottom() - 20.0);
+                    ui.painter().rect_filled(foot, SQUARE, Color32::from_black_alpha(190));
+                    let name = cut(ui.painter(), &d.name, w::font(12.0), 0.0, foot.width() - 10.0);
+                    s::galley(ui.painter(), foot.left_center() + vec2(5.0, 0.0), Align::Min, name, Color32::WHITE);
+                }
+                if off.contains(&d.app_id) {
+                    ui.painter().rect_filled(rect, SQUARE, Color32::from_black_alpha(150));
+                } else if game.installed.is_some() {
+                    // The corner of what is installed.
+                    let corner = [rect.min, rect.min + vec2(34.0, 0.0), rect.min + vec2(0.0, 34.0)];
+                    ui.painter().add(egui::Shape::convex_polygon(corner.to_vec(), hex(0xa94fb0), Stroke::NONE));
+                    glyphs::paint(ui, Rect::from_min_size(rect.min + vec2(5.0, 4.0), Vec2::splat(11.0)), glyphs::INSTALL, white(0xd0));
+                }
+                s::focus(ui, &resp, rect, 0);
+                if resp.on_hover_text(&d.name).clicked() {
+                    open = Some(d.app_id);
+                }
             }
         });
+        let clicked = if all { Some(Clicked::Right) } else { clicked };
         match (open, clicked) {
             (Some(id), _) => ctx.navigate("store", Some(format!("app:{id}"))),
             (_, Some(Clicked::Left)) => {
@@ -313,27 +354,226 @@ fn note_id(game: AppId) -> egui::Id {
     egui::Id::unique(("steam-note", game))
 }
 
-/// A person with a line under the name, 36 points high.
-pub(super) fn person(ui: &mut Ui, p: &model::Persona, status: Color32, about: &str) -> Response {
+/// What stands over a group of friends.
+fn heading(group: Group, n: usize, game: &str) -> String {
+    match (group, n) {
+        (Group::Playing, 1) => t!("{n} friend is playing right now", n = n),
+        (Group::Playing, _) => t!("{n} friends are playing right now", n = n),
+        (Group::Recent, 1) => t!("{n} friend has played recently", n = n),
+        (Group::Recent, _) => t!("{n} friends have played recently", n = n),
+        (Group::Earlier, 1) => t!("{n} friend has played previously", n = n),
+        (Group::Earlier, _) => t!("{n} friends have played previously", n = n),
+        (Group::Wishlist, 1) => t!("{n} friend has {game} on their wishlist", n = n, game = game),
+        (Group::Wishlist, _) => t!("{n} friends have {game} on their wishlist", n = n, game = game),
+    }
+}
+
+/// Play time of a friend, lately or in all.
+fn spent(minutes: u32, lately: bool) -> String {
+    let hours = number(f64::from(minutes) / 60.0, 1);
+    match (minutes >= 120, lately) {
+        (true, true) => t!("{n} hrs played recently", n = hours),
+        (true, false) => t!("{n} hrs played all time", n = hours),
+        (false, true) => t!("{n} mins played recently", n = minutes),
+        (false, false) => t!("{n} mins played all time", n = minutes),
+    }
+}
+
+/// Text of 13 points in lines of 19.5, as the box of the friends has it.
+fn lines(ui: &mut Ui, text: &str, color: Color32, align: Align) -> Rect {
+    let format = egui::TextFormat { line_height: Some(19.5), ..egui::TextFormat::simple(w::font(13.0), color) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = ui.available_width();
+    job.halign = align;
+    let galley = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
+    let x = if align == Align::Center { rect.center().x } else { rect.left() };
+    ui.painter().galley(pos2(x, rect.top()), galley, color);
+    rect
+}
+
+/// "Show all recently played (4 more)", or the way back. True when it was clicked.
+fn expander(ui: &mut Ui, group: Group, more: usize, open: bool) -> bool {
+    let text = match group {
+        _ if open => t!("Show Less").to_owned(),
+        Group::Playing | Group::Recent => format!("{} {}", t!("Show all recently played"), t!("({n} more)", n = more)),
+        Group::Earlier => format!("{} {}", t!("Show all previously played"), t!("({n} more)", n = more)),
+        Group::Wishlist => format!("{} {}", t!("Show all wishlisted"), t!("({n} more)", n = more)),
+    };
+    ui.add_space(3.0);
+    let id = ui.scope_id().with(("expand", group as u8));
+    let lit = ui.ctx().read_response(id).is_some_and(|r| r.hovered() || r.has_focus());
+    let rect = lines(ui, &text, if lit { Color32::WHITE } else { hex(0x878787) }, Align::Center);
+    ui.add_space(3.0);
+    let resp = spot(ui, ("expand", group as u8), rect, &text);
+    s::focus(ui, &resp, rect, 2);
+    resp.clicked()
+}
+
+/// A row of friends as pictures only. The one that was clicked.
+fn faces_row(ui: &mut Ui, group: Group, row: &[PlayTime], t: &Theme, state: &client::State) -> Option<SteamId> {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let mut clicked = None;
+    for (i, friend) in row.iter().enumerate() {
+        let p = state.persona(friend.steam_id);
+        let face = Rect::from_min_size(rect.min + vec2(3.0 + 36.0 * i as f32, 2.0), Vec2::splat(31.0));
+        let name = p.display_name();
+        let resp = spot(ui, ("face", group as u8, friend.steam_id), face, &name);
+        s::avatar_in(ui, face, &art::avatar(p.avatar_hash.as_deref()), None);
+        if !offline(&p) {
+            let line = Rect::from_x_y_ranges(face.x_range(), face.bottom() - 1.5..=face.bottom() + 0.5);
+            ui.painter().rect_filled(line, SQUARE, crate::shell::status_color(t, &p));
+        }
+        s::focus(ui, &resp, face, 0);
+        if resp.clicked() {
+            clicked = Some(friend.steam_id);
+        }
+        resp.on_hover_ui(|ui| {
+            ui.label(w::text_bold(&name, 13.0, Color32::WHITE));
+            if friend.total > 0 {
+                ui.label(w::text(spent(friend.total, false), 13.0, hex(0xe0e1e6)));
+            }
+        });
+    }
+    clicked
+}
+
+pub(super) fn offline(p: &model::Persona) -> bool {
+    !p.in_game() && matches!(p.state, model::PersonaState::Offline | model::PersonaState::Invisible)
+}
+
+/// The colors of a person: the name, and the line under it.
+pub(super) fn tints(p: &model::Persona) -> (Color32, Color32) {
+    if p.in_game() {
+        (hex(0xe3ffc2), hex(0x91c257))
+    } else if offline(p) {
+        (hex(0xa0a0a0), hex(0x808080))
+    } else {
+        (hex(0x6dcff6), hex(0x4c91ac))
+    }
+}
+
+/// A person with a line under the name, 36 points high. `plain`: the line is
+/// not about the person's state and stays grey.
+pub(super) fn person(ui: &mut Ui, p: &model::Persona, status: Color32, about: &str, plain: bool) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
     let name = p.display_name();
     let resp = spot(ui, ("person", p.steam_id), rect.with_max_x(rect.right() - 4.0), &name);
     let k = over(ui, &resp, 0.12);
     let painter = ui.painter();
     painter.rect_filled(resp.rect, SQUARE, Color32::from_rgba_unmultiplied(0x67, 0x89, 0xa1, (0x33 as f32 * k) as u8));
-    s::avatar_in(ui, Rect::from_min_size(rect.min + vec2(3.0, 2.0), Vec2::splat(31.0)), &art::avatar(p.avatar_hash.as_deref()), Some(status));
-    let (color, soft) = if p.in_game() { (hex(0xe3ffc2), hex(0x91c257)) } else { (hex(0x6dcff6), hex(0x4c91ac)) };
+    let (away, (color, soft)) = (offline(p), tints(p));
+    s::avatar_in(ui, Rect::from_min_size(rect.min + vec2(3.0, 2.0), Vec2::splat(31.0)), &art::avatar(p.avatar_hash.as_deref()), (!away).then_some(status));
+    let (soft, line) = if plain { (hex(0x808080), if away { 26.0 } else { 23.0 }) } else { (soft, 25.0) };
     let room = rect.width() - 46.0;
     s::galley(painter, pos2(rect.left() + 42.0, rect.top() + 10.0), Align::Min, cut(painter, &name, w::font(14.0), 0.0, room), color);
-    s::galley(painter, pos2(rect.left() + 42.0, rect.top() + 25.0), Align::Min, cut(painter, about, w::font(12.0), 0.0, room), soft);
+    s::galley(painter, pos2(rect.left() + 42.0, rect.top() + line), Align::Min, cut(painter, about, w::font(12.0), 0.0, room), soft);
+    s::focus(ui, &resp, resp.rect, 0);
     resp
+}
+
+/// Places for `count` pictures of this size in two columns, 8 points apart.
+fn tiles(ui: &mut Ui, count: usize, size: Vec2) -> Vec<Rect> {
+    let mut out = Vec::new();
+    while out.len() < count {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
+        out.push(Rect::from_min_size(row.min, size));
+        out.push(Rect::from_min_size(row.min + vec2(size.x + 8.0, 0.0), size));
+        ui.add_space(8.0);
+    }
+    out.truncate(count);
+    out
+}
+
+/// The trading cards of the game and the badge they make.
+fn steam_cards(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
+    let Some(badge) = ctx.state.game_pages.get(&game.id).and_then(|p| p.badge.as_ref()).filter(|b| !b.cards.is_empty()) else { return };
+    let name = t!("Trading Cards|steam");
+    let top = ui.cursor().min;
+    let clicked = boxed(ui, name, Links { right: t!("View My Trading Cards"), ..Default::default() }, |ui| {
+        highlight(ui, 72.0);
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+        let have = badge.level > 0;
+        let picture = Rect::from_min_size(head.min + vec2(3.0, -13.0), Vec2::splat(68.0));
+        if badge.icon.is_empty() || !w::paint_cover(ui, picture, &badge.icon, SQUARE) {
+            glyphs::paint(ui, picture.shrink(12.0), glyphs::BURST, white(0x40));
+        }
+        let (title, level) = if have {
+            (&badge.name, t!("Level {n}, XP: {xp}", n = badge.level, xp = number(badge.xp.into(), 0)))
+        } else {
+            (&badge.next_name, t!("{n} XP|steam", n = number(badge.next_xp.into(), 0)))
+        };
+        let at = head.min + vec2(86.0, 0.0);
+        for (text, y, color) in [(title.as_str(), 16.0, 0xcccccc), (level.as_str(), 36.0, 0x888888)] {
+            let text = cut(ui.painter(), text, w::font(14.0), 0.0, head.right() - at.x);
+            s::galley(ui.painter(), at + vec2(0.0, y), Align::Min, text, hex(color));
+        }
+        ui.add_space(17.5);
+        let (text, color) = match badge.missing() {
+            _ if badge.maxed => (t!("Congratulations! Badge at maximum level!").to_owned(), hex(0x47bfff)),
+            0 => (t!("You have enough trading cards to level up!").to_owned(), hex(0x47bfff)),
+            1 => (t!("{n} trading card left to collect", n = 1), hex(0xcacbcd)),
+            n => (t!("{n} trading cards left to collect", n = n), hex(0xcacbcd)),
+        };
+        lines(ui, &text, color, Align::Min);
+        ui.add_space(9.5);
+        let in_row = (((ui.available_width() + 7.0) / 73.0) as usize).max(1);
+        for row in badge.cards.chunks(in_row) {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 77.0), Sense::hover());
+            for (i, card) in row.iter().enumerate() {
+                let place = Rect::from_min_size(rect.min + vec2(73.0 * i as f32, 0.0), vec2(66.0, 77.0));
+                if !w::paint_cover(ui, place, &card.image, SQUARE) {
+                    ui.painter().rect_filled(place, SQUARE, hex(0x15181d));
+                }
+                if card.owned == 0 {
+                    ui.painter().rect_filled(place, SQUARE, Color32::from_black_alpha(150));
+                }
+                ui.interact(place, ui.scope_id().with(("card", &card.title)), Sense::hover()).on_hover_text(&card.title);
+            }
+            ui.add_space(7.0);
+        }
+        ui.add_space(2.0);
+    });
+    // The mark behind the title, when that takes one line.
+    let width = s::capitals(ui.painter(), name, w::font(14.0), 1.0, TITLE).size().x;
+    let mark = Rect::from_center_size(top + vec2(width + 14.0, 10.0), Vec2::splat(16.0));
+    if mark.right() <= ui.max_rect().right() {
+        question_mark(ui, "about cards", mark, &format!("{}\n\n{}", t!("Trading cards drop as you play. You can trade with friends (or the Steam Community Market) the cards that won't drop for you."), t!("Complete a full set of trading cards and craft them into Badges.  Badges raise your Steam level and unlock benefits to your profile and account.")));
+    }
+    if clicked.is_some() {
+        crate::links::open_http(&format!("https://steamcommunity.com/my/gamecards/{}/", game.id));
+    }
+}
+
+/// Your last screenshots of the game on this computer.
+fn steam_screenshots(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
+    let Some(shots) = ctx.state.game_pages.get(&game.id).and_then(|p| p.screenshots.as_ref()).filter(|s| !s.is_empty()) else { return };
+    let manage = match shots.len() {
+        1 => t!("Manage my screenshot").to_owned(),
+        n => t!("Manage my {n} screenshots", n = n),
+    };
+    let mut open = false;
+    let clicked = boxed(ui, t!("Screenshots|steam"), Links { right: &manage, ..Default::default() }, |ui| {
+        let wide = (ui.available_width() / 2.0).floor();
+        for (rect, shot) in tiles(ui, shots.len().min(4), vec2(wide, (wide * 9.0 / 16.0).round())).into_iter().zip(shots) {
+            let resp = spot(ui, ("shot", &shot.name), rect, &shot.name);
+            if !w::paint_cover(ui, rect, &game_data::shot_uri(shot.thumb.as_ref().unwrap_or(&shot.path)), SQUARE) {
+                ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
+            }
+            s::focus(ui, &resp, rect, 0);
+            open |= resp.clicked();
+        }
+    });
+    if open || clicked.is_some() {
+        ctx.navigate("screenshots", Some(game.id.to_string()));
+    }
 }
 
 /// Fewer than this percent of the players have a rare achievement. It glows.
 const RARE: f32 = 10.0;
 
-/// The picture of an achievement, with its name in a tooltip.
-fn medal(ui: &Ui, rect: Rect, a: &model::Achievement) {
+/// The picture of an achievement. `secret`: only that there is one.
+pub(super) fn picture_of(ui: &Ui, rect: Rect, a: &model::Achievement, secret: bool) {
     // 0: Steam did not say how many.
     if a.unlocked && a.global_percent > 0.0 && a.global_percent < RARE {
         for (blur, alpha) in [(16, 0x66), (2, 0x99)] {
@@ -342,10 +582,18 @@ fn medal(ui: &Ui, rect: Rect, a: &model::Achievement) {
         }
     }
     let url = if a.unlocked { &a.icon } else { &a.icon_gray };
-    if !w::paint_cover(ui, rect, url, SQUARE) {
+    if secret {
+        ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
+        s::line(ui.painter(), rect.center(), Align::Center, "?", w::font_bold(22.0), white(0x80));
+    } else if !w::paint_cover(ui, rect, url, SQUARE) {
         ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
         glyphs::paint(ui, rect.shrink(12.0), glyphs::TROPHY, white(if a.unlocked { 0xa0 } else { 0x40 }));
     }
+}
+
+/// The picture of an achievement, with its name in a tooltip.
+fn medal(ui: &Ui, rect: Rect, a: &model::Achievement) {
+    picture_of(ui, rect, a, false);
     let resp = ui.interact(rect, ui.scope_id().with(("medal", &a.name)), Sense::hover());
     resp.on_hover_ui(|ui| {
         ui.label(w::text_bold(&a.name, 13.0, Color32::WHITE));
@@ -379,6 +627,7 @@ fn medals(ui: &mut Ui, list: &[&model::Achievement], space: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use client::game_page::{GameBadge, GameCard, Gameplay, Part};
     use crate::builtin::library::steam::game::tests::{Bench, button, key, painted, texts};
 
     #[test]
@@ -407,6 +656,36 @@ mod tests {
         bench.frame(vec![key(egui::Key::Escape)]);
         bench.frame(vec![]);
         assert!(texts(&bench.frame(vec![]).1).iter().any(|t| t.0 == "New Note"));
+    }
+
+    #[test]
+    fn friends_and_cards_have_their_boxes() {
+        let mut bench = Bench::new(true);
+        let friends: Vec<SteamId> = (100..130).collect();
+        bench.apply(client::Event::Friends(friends.iter().map(|id| (*id, model::Relationship::Friend)).collect()));
+        let who = |id: SteamId, game| model::Persona { steam_id: id, name: format!("Friend {id}"), game_app_id: game, ..Default::default() };
+        bench.apply(client::Event::Personas(friends.iter().map(|id| who(*id, (*id == 100).then_some(620))).collect()));
+        let time = |range: std::ops::Range<SteamId>, recent, total| range.map(|steam_id| PlayTime { steam_id, recent, total }).collect::<Vec<_>>();
+        // 1 plays now, 7 lately, 20 before (two rows of 7 faces are shown), 1 wants it.
+        let part = Part::Friends(Gameplay { in_game: time(100..101, 5, 900), played_recently: time(101..108, 270, 900), played_ever: time(108..128, 0, 60), in_wishlist: time(129..130, 0, 0), ..Default::default() });
+        bench.apply(client::Event::GamePage { steam_id: 20, app_id: 620, part });
+        let card = |owned| GameCard { title: format!("Card {owned}"), owned, ..Default::default() };
+        let badge = GameBadge { level: 1, xp: 100, name: "Newcomer".into(), cards: vec![card(1), card(0)], ..Default::default() };
+        bench.apply(client::Event::GamePage { steam_id: 20, app_id: 620, part: Part::Badge(Some(badge)) });
+        bench.frame(vec![]);
+        let words: Vec<String> = texts(&bench.frame(vec![]).1).into_iter().map(|t| t.0).collect();
+        for text in [
+            "1 friend is playing right now", "7 friends have played recently", "4.5 hrs played recently", "Show all recently played (2 more)",
+            "20 friends have played previously", "Show all previously played (6 more)", "1 friend has Portal 2 on their wishlist",
+            "TRADING CARDS", "Newcomer", "Level 1, XP: 100", "1 trading card left to collect",
+        ] {
+            assert!(words.iter().any(|w| w == text), "no {text:?} in {words:?}");
+        }
+        assert_eq!(words.iter().filter(|w| *w == "4.5 hrs played recently").count(), 5);
+        bench.library.steam.game.side.opened.insert((620, Group::Recent));
+        let words: Vec<String> = texts(&bench.frame(vec![]).1).into_iter().map(|t| t.0).collect();
+        assert_eq!(words.iter().filter(|w| *w == "4.5 hrs played recently").count(), 7);
+        assert!(words.iter().any(|w| w == "Show Less"));
     }
 
     #[test]

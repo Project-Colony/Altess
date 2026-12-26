@@ -8,6 +8,8 @@ use egui::epaint::Vertex;
 use egui::{AsIdSalt, Mesh, Painter, Pos2, Response, Role, TextureHandle, UiBuilder, Vec2, WidgetInfo};
 use ui::steam_style::{self as s, hex};
 
+#[path = "library_game_activity.rs"]
+mod activity;
 #[path = "library_game_feed.rs"]
 mod feed;
 #[path = "library_game_side.rs"]
@@ -329,6 +331,14 @@ fn cut(p: &Painter, text: &str, font: egui::FontId, spacing: f32, width: f32) ->
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     p.layout_job(job)
+}
+
+/// A small "?" that explains the title before it.
+fn question_mark(ui: &Ui, id: &str, place: Rect, text: &str) {
+    let p = ui.painter();
+    p.circle_filled(place.center(), 8.0, white(0x40));
+    s::line(p, place.center(), Align::Center, "?", w::font_bold(11.0), Color32::WHITE);
+    ui.interact(place, ui.scope_id().with(id), Sense::hover()).on_hover_text(text);
 }
 
 /// Text of 13 or 14 points that wraps, its lines `height` apart. Returns where it ends.
@@ -1294,7 +1304,7 @@ impl Library {
                         let wide = |text: String, size: f32| ui.painter().layout_no_wrap(text, w::font(size), LINK).size().x;
                         let width = 50.0 + wide(p.display_name(), 14.0).max(wide(state.clone(), 12.0)).ceil();
                         ui.allocate_ui(vec2(width, 36.0), |ui| {
-                            if side::person(ui, p, crate::shell::status_color(ctx.theme, p), &state).clicked() {
+                            if side::person(ui, p, crate::shell::status_color(ctx.theme, p), &state, false).clicked() {
                                 open = Some(p.steam_id);
                             }
                         });
