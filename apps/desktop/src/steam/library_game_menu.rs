@@ -10,7 +10,11 @@ const COVER: f32 = 64.0;
 
 /// What these views remember between frames.
 #[derive(Default)]
-pub(super) struct State {}
+pub(super) struct State {
+    /// What the last menu was opened on, and its game. Some lists number their
+    /// rows: when a game comes or goes above, the row is another game's.
+    opened: Option<(egui::Id, AppId)>,
+}
 
 /// Something else than a line of the menu that the player picked.
 #[derive(Clone, Copy)]
@@ -23,6 +27,10 @@ impl Library {
     /// Opens on a right click on `resp`. The choice goes to `Library::menu_request`.
     pub(crate) fn steam_game_menu(&mut self, _t: &Theme, ctx: &Ctx, resp: &egui::Response, id: AppId, _installed: bool, _running: bool) -> bool {
         let cover = resp.rect.height() > COVER;
+        if resp.secondary_clicked() {
+            self.steam.game_menu.opened = Some((resp.id, id));
+        }
+        let id = self.steam.game_menu.opened.filter(|o| o.0 == resp.id).map_or(id, |o| o.1);
         let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover)).and_then(|r| r.inner);
         self.steam_pick(id, pick);
         true
@@ -194,6 +202,7 @@ mod tests {
     use super::*;
     use crate::builtin::library::steam::game::tests::{painted, steam, texts};
     use crate::builtin::library::themed_library_tests::with_ctx;
+    use egui::{Pos2, Vec2};
 
     fn lines(library: &mut Library, installed: &[AppId], mut add: impl FnMut(&mut Library, &mut Ui, &Ctx)) -> Vec<String> {
         let shapes = with_ctx(&steam(), installed, |cx| painted(|ui| add(library, ui, cx)));
@@ -225,6 +234,43 @@ mod tests {
         assert_eq!(manage(&mut library, &[], true), ["Set custom artwork", "Hide this game"]);
         library.hidden.insert(620);
         assert_eq!(manage(&mut library, &[], false), ["Remove from Hidden"]);
+    }
+
+    #[test]
+    fn the_menu_stays_with_its_game_when_the_list_moves() {
+        let theme = steam();
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        theme.apply(&egui);
+        let mut library = Library::default();
+        let mut time = 0.0;
+        // Rows of 30 points that are known by their place, as in the small mode.
+        let mut frame = |games: &[AppId], events| {
+            time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))), time: Some(time), events, ..Default::default() };
+            with_ctx(&theme, &[], |cx| {
+                let mut out = egui.run_ui(input, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    for id in games {
+                        let row = ui.allocate_exact_size(vec2(300.0, 30.0), Sense::click()).1;
+                        library.steam_game_menu(&theme, cx, &row, *id, false, false);
+                    }
+                });
+                out.textures_delta.clear();
+            });
+            library.menu_request.take().map(|(id, _)| id)
+        };
+        let click = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let row = pos2(60.0, 45.0);
+        frame(&[100, 200, 300], vec![egui::Event::PointerMoved(row)]);
+        frame(&[100, 200, 300], vec![click(row, egui::PointerButton::Secondary, true)]);
+        frame(&[100, 200, 300], vec![click(row, egui::PointerButton::Secondary, false)]);
+        let now = [50, 100, 200, 300];
+        let entry = row + vec2(30.0, 49.0);
+        for events in [vec![], vec![], vec![egui::Event::PointerMoved(entry)], vec![], vec![click(entry, egui::PointerButton::Primary, true)]] {
+            frame(&now, events);
+        }
+        assert_eq!(frame(&now, vec![click(entry, egui::PointerButton::Primary, false)]), Some(200));
     }
 
     #[test]
