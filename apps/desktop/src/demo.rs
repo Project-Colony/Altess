@@ -7,8 +7,11 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod game_page;
+
+const BASE: u64 = 76561197960265728;
+
 pub fn events(local: &local::LocalState) -> Vec<Event> {
-    const BASE: u64 = 76561197960265728;
     let me = BASE + 1;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let app = |id, name: &str| OwnedApp { app_id: id, name: name.into(), kind: "game".into(), launch: vec![], icon: None, parent: None, ..Default::default() };
@@ -29,6 +32,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         let depot = |id, os: &str, size| model::DepotInfo { id, os: os.into(), manifests: vec![("public".into(), 1, size)], ..Default::default() };
         a.depots = vec![depot(413151, "windows", 640_000_000), depot(413153, "linux", 655_000_000)];
     }
+    let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
+    apps.extend(dlc);
 
     let friends = [
         ("Ferris", PersonaState::Online, Some(620)),
@@ -125,7 +130,6 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
 }
 
 fn group_chats(me: u64, now: u64) -> Vec<Event> {
-    const BASE: u64 = 76561197960265728;
     let ferris = BASE + 100;
     let nova = BASE + 101;
     let pixel = BASE + 102;
@@ -446,26 +450,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             steam_id: me,
             result: Ok(vec![model::PlayerGame { app_id: 1145360, name: "Hades".into(), playtime_minutes: 2_710, playtime_2weeks: 185, last_played: Some(now - 3600), icon: None }]),
         },
-        Event::Achievements {
-            app_id: 1145360,
-            result: Ok([
-                ("Escaped Tartarus", "Clear Tartarus for the first time.", true, now - 3600, 92.1),
-                ("Is There No Escape?", "Escape the Underworld for the first time.", true, now - 86_400 * 4, 64.3),
-                ("Friends Forever", "Gain the trust of every one of Zagreus's friends.", false, 0, 18.4),
-                ("Secret", "", false, 0, 7.9),
-            ]
-            .into_iter()
-            .map(|(name, desc, unlocked, time, pct)| model::Achievement {
-                name: name.into(),
-                description: desc.into(),
-                hidden: desc.is_empty(),
-                unlocked,
-                unlock_time: time,
-                global_percent: pct,
-                ..Default::default()
-            })
-            .collect()),
-        },
+        Event::Achievements { app_id: 1145360, result: Ok(game_page::achievements(1145360, now)) },
         Event::Notifications(model::Notifications {
             items: vec![
                 model::Notification { id: 1, kind: 4, time: now - 900, read: false, app_id: Some(753), source_app: Some(570), ..Default::default() },
@@ -752,6 +737,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     rt.spawn(async move {
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
+        let mut opened = std::collections::HashSet::new();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         while let Some(cmd) = rx.recv().await {
             match cmd {
@@ -767,6 +753,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         media: parsed.media,
                     }));
                 }
+                Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
+                Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));
