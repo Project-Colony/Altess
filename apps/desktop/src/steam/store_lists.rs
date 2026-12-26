@@ -620,7 +620,7 @@ impl Store {
                 }
             }
         });
-        for (i, (grid, glyph, name)) in [(false, glyphs::LINES, t!("List")), (true, glyphs::TILES, t!("Grid"))].into_iter().enumerate() {
+        for (i, (grid, glyph, name)) in [(false, glyphs::LINES, t!("List")), (true, glyphs::GRID, t!("Grid"))].into_iter().enumerate() {
             let place = Rect::from_center_size(pos2(by.left() - 32.0 - 30.0 * i as f32, y), Vec2::splat(24.0));
             let resp = web::spot(ui, ("wish-view", grid), place, name).on_hover_text(name);
             let rest = if self.wish.grid == grid { web::LINK } else { web::GREY };

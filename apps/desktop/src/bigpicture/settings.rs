@@ -1274,6 +1274,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                         let current = prefs.bigpicture_start || (bp.system.is_steam_deck() && !prefs.bigpicture_start_explicit);
                         prefs.bigpicture_start = !current;
                         prefs.bigpicture_start_explicit = true;
+                        f.app.shared_flags().lock().unwrap().bigpicture_start = !current;
                     }),
                 ),
                 choice(

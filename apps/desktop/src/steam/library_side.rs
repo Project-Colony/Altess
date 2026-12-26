@@ -1456,8 +1456,13 @@ impl Library {
         if ctx.state.cloud_syncing.contains(&id) {
             return says(t!("Synchronizing with Steam Cloud"), Tint::Busy, Some(0.0));
         }
-        if ctx.state.cloud.get(&id).is_some_and(|c| !c.errors.is_empty()) {
-            return Standing { alert: true, ..says(t!("Steam Cloud Error"), Tint::Busy, None) };
+        if let Some(report) = ctx.state.cloud.get(&id) {
+            if !report.errors.is_empty() || !report.conflicts.is_empty() {
+                return Standing { alert: true, ..says(t!("Steam Cloud Error"), Tint::Busy, None) };
+            }
+            if !report.elsewhere.is_empty() {
+                return Standing { alert: true, ..says(t!("Steam Cloud Out of Date"), Tint::Busy, None) };
+            }
         }
         says("", rest, None)
     }
@@ -2103,6 +2108,10 @@ pub(super) mod tests {
         assert_eq!(says(2, &load(2, Done, false)), (String::new(), Tint::Absent, None));
         assert_eq!(says(1, &|s| s.download_queue.push(1)), ("Update Queued".into(), Tint::Busy, Some(0.0)));
         assert_eq!(says(1, &|s| _ = s.cloud_syncing.insert(1)), ("Synchronizing with Steam Cloud".into(), Tint::Busy, Some(0.0)));
+        let elsewhere = model::CloudReport { elsewhere: vec![Default::default()], ..Default::default() };
+        assert_eq!(says(1, &|s| _ = s.cloud.insert(1, elsewhere.clone())), ("Steam Cloud Out of Date".into(), Tint::Busy, None));
+        let conflict = model::CloudReport { conflicts: vec![Default::default()], ..Default::default() };
+        assert_eq!(says(1, &|s| _ = s.cloud.insert(1, conflict.clone())), ("Steam Cloud Error".into(), Tint::Busy, None));
     }
 
     #[test]

@@ -738,6 +738,24 @@ pub fn local_clock_hm() -> (String, u64) {
     }
 }
 
+/// Seconds between the clock of this computer and UTC.
+pub fn clock_offset(now: u64) -> i64 {
+    let (clock, _) = local_clock_hm();
+    let minutes = clock.split_once(':').and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?));
+    let ahead = minutes.map_or(0, |m| m - (now / 60 % 1440) as i64);
+    // Time zones go from 12 hours behind to 14 hours ahead, in quarters of an hour.
+    let ahead = if ahead <= -720 { ahead + 1440 } else if ahead > 840 { ahead - 1440 } else { ahead };
+    (ahead as f64 / 15.0).round() as i64 * 900
+}
+
+/// `time`, in seconds since 1970, on the clock of this computer.
+// shortcut: with the offset of now, so an hour off beyond a change to or from
+// summer time; take the offset of that day once older times are shown.
+pub fn local_time(time: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    time.saturating_add_signed(clock_offset(now))
+}
+
 #[cfg(target_os = "linux")]
 fn linux_read_battery() -> Option<(u8, bool)> {
     let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;

@@ -480,9 +480,25 @@ fn big_button(ui: &Ui, resp: &Response, big: Big) {
     s::focus(ui, resp, rect, CornerRadius::same(2));
 }
 
+/// The frame of a place where a dragged game can be dropped.
+pub fn drop_frame(rect: Rect, over: bool, radius: f32) -> Shape {
+    if !over {
+        let blue = Stroke::new(2.0, hex(0x1e90ff));
+        let r = rect.shrink(1.0);
+        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        return Shape::Vec(Shape::dashed_line(&corners, blue, 6.0, 5.0));
+    }
+    let radius = CornerRadius::same(radius as u8);
+    Shape::Vec(vec![
+        Shape::rect_filled(rect, radius, w::mix(hex(0x115994), hex(0x08253d), 0.5)),
+        Shape::rect_stroke(rect, radius, Stroke::new(2.0, hex(0x6eb6ff)), egui::StrokeKind::Inside),
+    ])
+}
+
 // ---------- the card beside a cover ----------
 
 /// What the card beside a cover tells.
+#[derive(Default)]
 pub struct Facts<'a> {
     pub friends: &'a [(String, Color32)],
     /// The state of a download and how far it is.

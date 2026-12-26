@@ -419,6 +419,11 @@ pub fn available_space(path: &Path) -> Option<u64> {
     }
 }
 
+/// Size in bytes of the volume containing `path`, like [`available_space`].
+pub fn total_space(path: &Path) -> Option<u64> {
+    fs4::total_space(path.ancestors().find(|p| p.exists())?).ok()
+}
+
 fn next_temp_tag() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -2590,6 +2595,21 @@ pub fn delete_workshop_files(item: &WorkshopItem) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     }
     Ok(())
+}
+
+/// What Steam has fetched of the update that waits for this game, and what it
+/// fetches in all. `None` until Steam has worked it out.
+pub fn pending_update(game: &InstalledGame) -> Option<(u64, u64)> {
+    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, Option<(u64, u64)>)>>> = std::sync::Mutex::new(None);
+    if game.state == InstallState::Installed {
+        return None; // the numbers are those of the last update
+    }
+    cached_read(&CACHE, &manifest_file(game), |text| {
+        let doc = vdf::parse(&text?).ok()?;
+        let app = doc.obj("AppState")?;
+        let all = app.u64("BytesToDownload").filter(|&b| b > 0)?;
+        Some((app.u64("BytesDownloaded").unwrap_or(0).min(all), all))
+    })
 }
 
 /// Build id and branch Steam has installed (from the app manifest).

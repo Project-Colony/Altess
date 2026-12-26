@@ -60,6 +60,8 @@ pub(super) struct State {
 
 /// Filled in the background: the answer, or when it failed.
 type StoreSlot = Arc<Mutex<Option<Result<Arc<store::Details>, std::time::Instant>>>>;
+/// Seconds until the page looks again whether another computer has sent its saves.
+const CLOUD_AGAIN: u64 = 300;
 /// How long after a failure the store is asked again.
 const STORE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -110,7 +112,7 @@ enum Press {
     /// End its start.
     Stop,
     CancelCheck,
-    /// To the front of the queue.
+    /// Out of the queue, at once.
     First,
     Buy,
 }
@@ -130,6 +132,7 @@ struct Field {
 #[derive(Clone, Copy)]
 enum FieldClick {
     SyncCloud,
+    CloudElsewhere,
     Properties(props::PropTab),
 }
 
@@ -700,17 +703,7 @@ impl Library {
             Press::AskStop => self.dialog = Some(Dialog::Stop(id)),
             Press::Stop => ctx.send(Command::StopGame { app_id: id }),
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
-            // shortcut: Steam puts the running download back into the queue and starts this one; here it comes next.
-            // When the session can swap them, do that.
-            Press::First => {
-                let mut order = ctx.state.download_queue.clone();
-                if order.first() == Some(&id) {
-                    return ctx.navigate("downloads", None); // it is the next one already
-                }
-                order.retain(|other| *other != id);
-                order.insert(0, id);
-                ctx.send(Command::ReorderDownloads(order));
-            }
+            Press::First => ctx.send(Command::StartDownload { app_id: id }),
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
         }
     }
@@ -940,8 +933,9 @@ impl Library {
             {
                 match (click, &game.installed) {
                     (FieldClick::SyncCloud, Some(g)) => {
-                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+                        ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: None, then_launch: None });
                     }
+                    (FieldClick::CloudElsewhere, _) => self.tell_cloud_elsewhere(ctx, game.id),
                     (FieldClick::Properties(tab), _) => self.props = Some(props::Props { app: game.id, tab, ..Default::default() }),
                     _ => {}
                 }
@@ -999,21 +993,25 @@ impl Library {
         }
         let syncing = ctx.state.cloud_syncing.contains(&id);
         let report = ctx.state.cloud.get(&id);
-        if report.is_none() && !syncing && ctx.state.online() && self.cloud_checked.insert(id) {
+        // The other computer may have sent its saves by now.
+        let old = report.is_some_and(|r| !r.elsewhere.is_empty() && now().saturating_sub(r.finished) >= CLOUD_AGAIN);
+        if !syncing && ctx.state.online() && (old || report.is_none()) && self.cloud_checked.insert(id) {
             // Only a look, as the Properties do.
-            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep_local: vec![], keep_cloud: vec![], then_launch: None });
+            ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
-        } else if ctx.state.cloud_pending.contains(&id) {
-            (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None)
         } else {
-            match report? {
-                r if !r.conflicts.is_empty() => {
+            let waits = ctx.state.cloud_pending.contains(&id);
+            match report {
+                Some(r) if !r.conflicts.is_empty() => {
                     let tip = t!("Some files conflict with versions in the Steam Cloud. Click to resolve.");
                     (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
                 }
-                r if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
+                Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
+                None => return None,
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
         };
@@ -1403,12 +1401,16 @@ fn question(ui: &Ui, id: egui::Id, title: &str, text: &str, yes: &str) -> Option
         s::dialog_title(ui, title, false);
         s::dialog_text(ui, text);
         let button = s::dialog_buttons(ui, &[(yes, s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]);
-        // Not when the key is still down from the press that asked.
-        let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
-        let yes = ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(enter));
-        button.map(|b| b == 0).or(yes.then_some(true))
+        button.map(|b| b == 0).or(enter(ui).then_some(true))
     });
     modal.inner.or(modal.should_close().then_some(false))
+}
+
+/// Enter was pressed for the main button of a dialog: no other one has the
+/// keyboard, and the key is not still down from the press that asked.
+pub(super) fn enter(ui: &Ui) -> bool {
+    let press = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+    ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(press))
 }
 
 /// What the line about a shared game says, with "{name}" for the person after
@@ -1447,7 +1449,7 @@ fn flow(widths: &[f32], room: f32, gap: f32, most: usize, dots: f32) -> (Vec<Opt
 }
 
 /// The large button at the left of the bar.
-fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
+pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
     let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
     let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
@@ -1773,6 +1775,40 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_conflict_can_be_solved_while_the_saves_wait() {
+        let mut bench = Bench::new(true);
+        // What the session tells after a game whose saves have a conflict.
+        bench.apply(client::Event::CloudPending(vec![620]));
+        let conflicts = vec![model::CloudConflict { name: "a.sav".into(), ..Default::default() }];
+        bench.apply(client::Event::CloudReport { report: model::CloudReport { app_id: 620, conflicts, ..Default::default() }, held_launch: None });
+        bench.frame(vec![]);
+        let words = texts(&bench.frame(vec![]).1);
+        let value = &words[words.iter().position(|w| w.0 == "CLOUD STATUS").unwrap() + 1];
+        assert_eq!(value.0, "File conflict");
+        let spot = value.1 + vec2(5.0, 4.0);
+        for event in [egui::Event::PointerMoved(spot), button(spot, true), button(spot, false)] {
+            bench.frame(vec![event]);
+        }
+        assert!(bench.library.props.is_some(), "the choice is there");
+    }
+
+    #[test]
+    fn the_page_looks_again_whether_the_other_computer_is_done() {
+        let mut bench = Bench::new(true);
+        let looks = |bench: &mut Bench| (0..3).flat_map(|_| bench.frame(vec![]).0).filter(|c| c.starts_with("CloudSync")).count();
+        let waits = |finished| {
+            let report = model::CloudReport { app_id: 620, finished, asked: true, elsewhere: vec![Default::default()], ..Default::default() };
+            client::Event::CloudReport { report, held_launch: None }
+        };
+        bench.apply(waits(now()));
+        assert_eq!(looks(&mut bench), 0);
+        bench.apply(waits(now() - CLOUD_AGAIN));
+        assert_eq!(looks(&mut bench), 1, "once, until the answer is there");
+        bench.apply(waits(now() - CLOUD_AGAIN));
+        assert_eq!(looks(&mut bench), 1);
+    }
+
+    #[test]
     fn the_main_button_keeps_the_keyboard_while_it_is_dead() {
         let mut bench = Bench::new(true);
         bench.frame(vec![key(egui::Key::Tab)]);
@@ -1988,17 +2024,15 @@ pub(super) mod tests {
             let mut of = |id| library.steam_primary(cx, id);
             let play = of(620);
             assert_eq!((play.label, play.look, play.press, play.dead), ("Play", s::Action::Play, Press::Main, false));
-            // A queued one starts next, or shows the queue when it does so already.
+            // A queued one starts at once.
             for (installed, label) in [(true, "Update"), (false, "Download")] {
                 let mut bench = Bench::new(installed);
                 let press = |bench: &mut Bench| bench.with(|library, cx| {
                     assert_eq!(library.steam_primary(cx, 620).label, label);
                     library.steam_press(cx, 620);
                 });
-                bench.apply(client::Event::DownloadQueue(vec![570, 440, 620]));
-                assert_eq!(press(&mut bench), ["ReorderDownloads([620, 570, 440])"]);
-                bench.apply(client::Event::DownloadQueue(vec![620, 570]));
-                assert_eq!(press(&mut bench), ["open downloads"]);
+                bench.apply(client::Event::DownloadQueue([570, 440, 620].map(|app_id| client::download::InstallRequest { app_id, ..Default::default() }).into()));
+                assert_eq!(press(&mut bench), ["StartDownload { app_id: 620 }"]);
             }
             // Not in the account: only the store has it.
             assert_eq!((of(570).label, of(570).press), ("Purchase", Press::Buy));

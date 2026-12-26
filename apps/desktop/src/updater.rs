@@ -16,6 +16,7 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "steam/update.rs"]
 mod steam;
+pub(crate) use steam::settings as steam_settings;
 
 const REPO: &str = "mollie2999/Aurora";
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);

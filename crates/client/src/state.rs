@@ -114,6 +114,10 @@ pub struct State {
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
+    /// What was asked for each game of the queue.
+    pub download_requests: Vec<crate::download::InstallRequest>,
+    /// All downloads are paused, and the queue waits with them.
+    pub downloads_held: bool,
     /// Proton versions and runtimes that Steam lists for Linux.
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
@@ -175,6 +179,8 @@ pub struct State {
 pub struct TransferProgress {
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// The library folder that gets the game, in a move.
+    pub to: Option<std::path::PathBuf>,
 }
 
 impl TransferProgress {
@@ -383,7 +389,12 @@ impl State {
                 if held_launch.is_some() && self.launching == Some(report.app_id) {
                     self.launching = None;
                 }
-                self.cloud.insert(report.app_id, report.clone());
+                let mut report = report.clone();
+                // Only a start hears of other computers. What it heard holds until the cloud changes.
+                if let Some(old) = self.cloud.get(&report.app_id).filter(|old| !report.asked && old.change == report.change) {
+                    report.elsewhere = old.elsewhere.clone();
+                }
+                self.cloud.insert(report.app_id, report);
             }
             Event::Notifications(n) => {
                 let mut notifications = n.clone();
@@ -782,7 +793,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -810,20 +821,25 @@ impl State {
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
             }
-            Event::DownloadQueue(q) => self.download_queue = q.clone(),
+            Event::DownloadQueue(q) => {
+                self.download_queue = q.iter().map(|r| r.app_id).collect();
+                self.download_requests = q.clone();
+            }
+            Event::DownloadsHeld(on) => self.downloads_held = *on,
+            Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
             Event::VerifyFinished { app_id, .. } => {
                 if self.downloads.get(app_id).is_some_and(|d| d.verifying()) {
                     self.downloads.remove(app_id);
                 }
             }
-            Event::MoveProgress { app_id, done_bytes, total_bytes } => {
-                self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes });
+            Event::MoveProgress { app_id, to, done_bytes, total_bytes } => {
+                self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: Some(to.clone()) });
             }
             Event::MoveFinished { app_id, .. } => {
                 self.moving.remove(app_id);
             }
             Event::BackupProgress { app_id, done_bytes, total_bytes } => {
-                self.backing_up.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes });
+                self.backing_up.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: None });
             }
             Event::BackupFinished { app_id, .. } => {
                 self.backing_up.remove(app_id);
@@ -841,6 +857,7 @@ impl State {
             }
             Event::DownloadFinished { app_id, result } => {
                 if let Some(d) = self.downloads.get_mut(app_id) {
+                    d.ended = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|t| t.as_secs());
                     match result {
                         Ok(_) => d.phase = model::DownloadPhase::Done,
                         Err(e) => {
@@ -1267,7 +1284,7 @@ mod group_tests {
     #[test]
     fn tracks_storage_move_backup_and_restore_progress() {
         let mut s = State::default();
-        s.apply(&Event::MoveProgress { app_id: 620, done_bytes: 50, total_bytes: 100 });
+        s.apply(&Event::MoveProgress { app_id: 620, to: "/games".into(), done_bytes: 50, total_bytes: 100 });
         assert_eq!(s.moving.get(&620).unwrap().fraction(), 0.5);
         s.apply(&Event::MoveFinished { app_id: 620, result: Err("cancelled".into()) });
         assert!(s.moving.is_empty());
@@ -1361,5 +1378,25 @@ mod group_tests {
             skip_cloud: false,
         });
         assert_eq!(s.launching, None);
+
+        // So does Cancel.
+        s.apply(&Event::GameLaunching { app_id: 570 });
+        s.apply(&Event::LaunchCancelled { app_id: 570 });
+        assert_eq!(s.launching, None);
+    }
+
+    #[test]
+    fn a_look_at_the_cloud_does_not_forget_the_other_computer() {
+        let mut s = State::default();
+        let mut hear = |asked, change, computers| {
+            let report = model::CloudReport { app_id: 570, asked, change, elsewhere: vec![Default::default(); computers], ..Default::default() };
+            s.apply(&Event::CloudReport { report, held_launch: None });
+            s.cloud[&570].elsewhere.len()
+        };
+        assert_eq!(hear(true, 7, 1), 1);
+        assert_eq!(hear(false, 7, 0), 1, "a look, and nothing has come");
+        assert_eq!(hear(false, 8, 0), 0, "its saves are there");
+        assert_eq!(hear(true, 8, 1), 1);
+        assert_eq!(hear(true, 8, 0), 0, "Steam doesn't wait for it any more");
     }
 }

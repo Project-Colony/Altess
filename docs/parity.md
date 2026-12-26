@@ -12,7 +12,7 @@ Steam's website" still works; it just isn't native yet.
 | Sign-in and accounts | 0.75 | Tokens are in a per-user file, not the Windows credential store; changing email, password or phone opens Steam's website |
 | Offline mode and reconnecting | 1 | Whether Steam counts playtime recorded offline is unconfirmed |
 | Library | 0.75 | Collection edits aren't saved back to Steam; dynamic collections are skipped |
-| Downloads and installs | 0.75 | No drag to reorder the queue; no taskbar progress |
+| Downloads and installs | 1 | Local network game transfers are outside Aurora's scope |
 | Store | 0.75 | Checkout happens on Steam's website (Steam requires it); no discovery queue; can't write reviews |
 | Friends and chat | 0.75 | No group chats or voice chat |
 | Community | 0.5 | Reading only for discussions; badge pages, groups and someone's reviews open Steam's website |
@@ -79,7 +79,9 @@ Steam's website" still works; it just isn't native yet.
 | Every Steam download region and partner CDNs, sorted by measured speed | Done |
 | Bandwidth limit, update schedule, downloads while playing, automatic updates | Done |
 | Ask before quitting during a download | Done |
-| Reorder the queue by dragging, taskbar progress | Not yet |
+| Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
+| Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Aurora only; names and the list are shared with Steam |
+| Reorder the queue by dragging, taskbar progress | Done |
 | Workshop items | Downloaded when you subscribe (installed games) and before each launch, like Steam; legacy single-file items too |
 
 ## Store
@@ -137,8 +139,9 @@ All native, no web view.
 | | |
 | --- | --- |
 | Per-game toggle, sync before launch and after quit, usage | Done |
-| Conflicts, with a local backup before anything is replaced | Done |
+| Conflicts, with a backup of the saves that are replaced here or in the cloud | Done |
 | Saves changed offline upload by themselves once online | Done |
+| Question before a game starts while another computer still has saves to upload | Done |
 | Deleting cloud files | Not yet |
 
 ## Steam features inside games

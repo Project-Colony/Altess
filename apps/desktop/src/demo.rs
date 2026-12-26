@@ -7,6 +7,7 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod cloud;
 mod game_page;
 mod profile_page;
 mod tools;
@@ -89,7 +90,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         (ferris, "nice. I'll send an invite around 8", 500),
     ];
     // The page of an installed game shows how its saves are (`--page=library --arg=620`).
-    if let Some(a) = apps.iter_mut().find(|a| a.app_id == 620) {
+    for a in apps.iter_mut().filter(|a| a.app_id == 620 || a.app_id == cloud::WITCHER_3) {
         a.cloud = Some(model::CloudConfig { quota: 100_000_000, max_files: 100, ..Default::default() });
     }
     let mut events = vec![
@@ -708,6 +709,37 @@ fn demo_profile_edit() -> model::ProfileEdit {
     }
 }
 
+/// A family of three with two of the demo friends.
+fn demo_family(me: model::SteamId) -> model::FamilyStatus {
+    use model::FamilyRole::{Adult, Child};
+    let member = |steam_id, role| model::FamilyMember { steam_id, role, joined: 1_710_000_000, cooldown: 0 };
+    let shared = |app_id, name: &str, owner| model::SharedApp { app_id, name: name.into(), owners: vec![owner], excluded: false };
+    let family = model::Family {
+        id: 1,
+        name: "Demo family".into(),
+        members: vec![member(me, Adult), member(me + 99, Adult), member(me + 100, Child)],
+        free_spots: 3,
+        country: "US".into(),
+        shared: vec![shared(1145360, "Hades", me), shared(620, "Portal 2", me + 99)],
+        shared_available: true,
+        ..Default::default()
+    };
+    model::FamilyStatus { family: Some(family), role: Adult, ..Default::default() }
+}
+
+fn demo_purchases() -> model::PurchasePage {
+    let row = |date: &str, item: &str, kind: &str, total: &str| model::Purchase {
+        date: date.into(),
+        items: vec![item.into()],
+        kind: kind.into(),
+        payment: "Wallet".into(),
+        total: total.into(),
+        wallet_change: format!("-{total}"),
+        ..Default::default()
+    };
+    model::PurchasePage { rows: vec![row("12 Nov, 2025", "Hades", "Purchase", "$24.99"), row("3 Mar, 2024", "Portal 2", "Gift Purchase", "$9.99")], more: None }
+}
+
 fn demo_locations(country: Option<&str>, state: Option<&str>) -> Vec<(String, String)> {
     match (country, state) {
         (None, None) => vec![
@@ -786,6 +818,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
+                Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
@@ -809,6 +842,19 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         mentioned_me: false,
                         media: parsed.media,
                     }));
+                }
+                Command::LoadFamily { .. } => sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) }),
+                Command::LoadAccountSecurity => sink(Event::AccountSecurity(Ok(model::AccountSecurity {
+                    steam_guard: true,
+                    authenticator: true,
+                    authenticator_since: Some(1_700_000_000),
+                    password_changed: Some(1_720_000_000),
+                    ..Default::default()
+                }))),
+                Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
+                Command::LoadLicenses { .. } => {
+                    let license = |date: &str, name: &str, method: &str| model::License { date: date.into(), name: name.into(), method: method.into(), package_id: None };
+                    sink(Event::LicenseList(Ok(vec![license("12 Nov, 2025", "Hades", "Steam Store"), license("3 Mar, 2024", "Portal 2", "Gift/Guest Pass")])));
                 }
                 Command::LoadProfileEdit { .. } => sink(Event::ProfileEdit(Ok(demo_edit.clone()))),
                 Command::LoadProfile { steam_id } if steam_id == me => sink(Event::Profile(demo_profile.clone())),
