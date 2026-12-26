@@ -12,7 +12,10 @@
 //!             `COOKIE <host> <name> <value>`: only for a host named before
 //!             `LANGUAGES <fr en ...>`, `WORDS <tab between them, see Word>`
 //!             `LOAD <url>` | `CLOSE`
-//!   stdout -> `READY` | `LINK <url>` | `CLOSED`
+//!   stdout -> `SHOWN <url>`: the page of a `LOAD` has begun to show, was
+//!             given away with `LINK`, or its window was closed
+//!             `FAILED <url>`: the page of a `LOAD` cannot be shown
+//!             `LINK <url>` | `CLOSED`
 
 use super::emit;
 use super::linux::{open_webkit, sym, uri_to_string};
@@ -145,6 +148,7 @@ library! {
     webkit_web_view_get_window_properties(Ptr) -> Ptr;
     webkit_web_view_get_back_forward_list(Ptr) -> Ptr;
     webkit_back_forward_list_get_current_item(Ptr) -> Ptr;
+    webkit_back_forward_list_item_get_uri(Ptr) -> Str;
     webkit_window_properties_get_geometry(Ptr, *mut [c_int; 4]);
     webkit_navigation_policy_decision_get_navigation_action(Ptr) -> Ptr;
     webkit_navigation_action_get_request(Ptr) -> Ptr;
@@ -185,6 +189,8 @@ enum Word {
     Maximize,
     Close,
     BadCertificate,
+    Crashed,
+    ReloadIt,
 }
 
 enum Line {
@@ -279,11 +285,20 @@ struct Page {
     spinner: Ptr,
     text: Ptr,
     copied: Cell<bool>,
+    /// The page of the last `LOAD`, until the app knows what became of it.
+    asked: RefCell<Option<CString>>,
     /// The address that loads was given away already.
     left: Cell<bool>,
-    /// What loads next says that a certificate was refused.
-    refused: Cell<bool>,
+    /// What loads next is a [`notice`] of ours, and what is shown now is one.
+    next_notice: Cell<Option<Notice>>,
+    notice: Cell<Option<Notice>>,
     closed: Cell<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Notice {
+    BadCertificate,
+    Crashed,
 }
 
 fn connect(object: Ptr, signal: &CStr, handler: *const c_void, data: Ptr) {
@@ -503,8 +518,10 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         (api.gtk_box_pack_start)(all, view, 1, 1, 0);
         (api.gtk_container_add)(window, all);
 
-        let [copied, left, refused, closed] = [const { Cell::new(false) }; 4];
-        let page: &'static Page = Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, copied, left, refused, closed }));
+        let [copied, left, closed] = [const { Cell::new(false) }; 3];
+        let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
+        let page: &'static Page =
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, copied, asked, left, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -523,6 +540,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
             (view, c"close", on_close as *const c_void),
             (view, c"load-changed", on_load as *const c_void),
             (view, c"load-failed-with-tls-errors", on_bad_certificate as *const c_void),
+            (view, c"web-process-terminated", on_crash as *const c_void),
             (view, c"notify::uri", on_notify as *const c_void),
             (view, c"notify::title", on_notify as *const c_void),
             (view, c"notify::is-loading", on_notify as *const c_void),
@@ -667,6 +685,7 @@ unsafe extern "C" fn on_mouse(from: Ptr, event: Ptr, page: &Page) -> c_int {
 
 unsafe extern "C" fn on_destroy(_: Ptr, page: &Page) {
     page.closed.set(true);
+    settle(page, "SHOWN");
     APP.with(|app| {
         if app.main.get().is_some_and(|main| std::ptr::eq(main, page)) {
             app.main.set(None);
@@ -703,6 +722,19 @@ unsafe extern "C" fn on_ready(view: Ptr, page: &Page) {
 
 // ---------- where pages may go ----------
 
+/// Tell the app, once, what became of the page that it asked for.
+fn settle(page: &Page, how: &str) {
+    if let Some(url) = page.asked.take() {
+        emit(&format!("{how} {}", url.to_string_lossy()));
+    }
+}
+
+/// The page that is shown now, or null.
+fn shown(page: &Page) -> Ptr {
+    let api = api();
+    unsafe { (api.webkit_back_forward_list_get_current_item)((api.webkit_web_view_get_back_forward_list)(page.view)) }
+}
+
 /// Go to `url`, which this window does not show as it is.
 fn leave(page: &Page, url: &str) {
     let api = api();
@@ -715,8 +747,9 @@ fn leave(page: &Page, url: &str) {
             }
             _ => {
                 hand_over(url);
+                settle(page, "SHOWN");
                 // A window that has not shown anything yet would stay empty.
-                if (api.webkit_back_forward_list_get_current_item)((api.webkit_web_view_get_back_forward_list)(page.view)).is_null() {
+                if shown(page).is_null() {
                     on_close(page.view, page);
                 }
             }
@@ -746,6 +779,7 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
         }
         if unsafe { (api.webkit_response_policy_decision_is_mime_type_supported)(decision) } == 0 {
             hand_over(&url); // A file.
+            settle(page, "SHOWN");
             return ignore();
         }
         return 0;
@@ -776,29 +810,51 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
 /// Only for the whole page, never for a frame. WebKit names the new address
 /// this early for what the app asked for, and where that was redirected to.
 unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
-    let (started, redirected) = (0, 1);
+    let (started, redirected, committed) = (0, 1, 2);
     if event == started || event == redirected {
-        set_unsafe(page, page.refused.take());
+        page.notice.set(page.next_notice.take());
+        set_unsafe(page, page.notice.get() == Some(Notice::BadCertificate));
         let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| place_of(url) != Place::Here);
         page.left.set(url.is_some());
         if let Some(url) = url {
             unsafe { (api().webkit_web_view_stop_loading)(view) };
             leave(page, &url);
         }
+    } else if event == committed {
+        settle(page, "SHOWN");
     }
     refresh(page);
 }
 
-/// WebKit has refused the page. This says so in its place, without a way around it.
-unsafe extern "C" fn on_bad_certificate(view: Ptr, url: Str, _: Ptr, _: c_int, page: &Page) -> c_int {
-    let (title, why) = (word(Word::NotSecure), word(Word::BadCertificate));
-    let [title, why] = [&title, &why].map(|text| text.to_string_lossy());
+/// Say in place of the page at `url` why it is not there. Reload tries it again.
+fn show_notice(page: &Page, notice: Notice, url: Str) {
+    let words = match notice {
+        Notice::BadCertificate => [Word::NotSecure, Word::BadCertificate],
+        Notice::Crashed => [Word::Crashed, Word::ReloadIt],
+    };
+    let [title, why] = words.map(|text| word(text).to_string_lossy().into_owned());
     let html = format!("<title>{title}</title><body style='background:#1b2838;color:#c7d5e0;font:16px sans-serif;margin:48px'><h2>{title}</h2><p>{why}</p>");
     if let Ok(html) = CString::new(html) {
-        page.refused.set(true);
-        unsafe { (api().webkit_web_view_load_alternate_html)(view, html.as_ptr(), url, std::ptr::null()) };
+        page.next_notice.set(Some(notice));
+        unsafe { (api().webkit_web_view_load_alternate_html)(page.view, html.as_ptr(), url, std::ptr::null()) };
     }
+}
+
+/// WebKit has refused the page, and there is no way around it.
+unsafe extern "C" fn on_bad_certificate(_: Ptr, url: Str, _: Ptr, _: c_int, page: &Page) -> c_int {
+    show_notice(page, Notice::BadCertificate, url);
     1
+}
+
+/// The process that draws the page has ended. Where it cannot even show that,
+/// or never showed the page the app asked for, the window is of no use.
+unsafe extern "C" fn on_crash(view: Ptr, _why: c_int, page: &Page) {
+    let last = shown(page);
+    if page.asked.borrow().is_some() || page.notice.get() == Some(Notice::Crashed) || last.is_null() {
+        settle(page, "FAILED");
+        return unsafe { on_close(view, page) };
+    }
+    show_notice(page, Notice::Crashed, unsafe { (api().webkit_back_forward_list_item_get_uri)(last) });
 }
 
 /// The browser of the desktop downloads files.
@@ -829,6 +885,7 @@ fn show_waiting(app: &App) {
     app.main.set(Some(page));
     let api = api();
     unsafe {
+        page.asked.replace(Some(url.clone()));
         (api.webkit_web_view_load_uri)(page.view, url.as_ptr());
         (api.gtk_widget_show_all)(page.window);
         (api.gtk_widget_grab_focus)(page.view);
@@ -910,7 +967,6 @@ pub fn run() {
         connect(context, c"download-started", on_download as *const c_void, std::ptr::null_mut());
         APP.with(|app| app.context.set(context));
     }
-    emit("READY");
     std::thread::spawn(|| {
         let lines = std::io::stdin().lock().lines().map_while(Result::ok);
         for line in lines.filter_map(|l| parse(&l)).take_while(|l| !matches!(l, Line::Close)).chain([Line::Close]) {

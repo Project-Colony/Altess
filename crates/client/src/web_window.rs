@@ -25,8 +25,8 @@ pub struct WebPage {
     pub language: &'static str,
     pub code: &'static str,
     /// What the window says, with a tab between the words: back, forward,
-    /// reload, copied, not secure, minimize, maximize, close, and why a page
-    /// with a wrong certificate is not shown.
+    /// reload, copied, not secure, minimize, maximize, close, why a page with a
+    /// wrong certificate is not shown, that a page crashed, and what to do then.
     pub words: String,
 }
 
@@ -39,6 +39,8 @@ pub fn is_steam_page(url: &reqwest::Url) -> bool {
 struct Helper {
     pid: u32,
     input: ChildStdin,
+    /// The pages it got and has not shown yet.
+    waiting: Arc<Mutex<Vec<String>>>,
 }
 
 /// The window while it is open. It closes when the last copy of this is
@@ -48,7 +50,7 @@ pub struct Window(Arc<Mutex<Option<Helper>>>);
 
 impl Window {
     /// Show `page`, in the window that is open if there is one. A helper that
-    /// starts and cannot open a window says so later, with [`Event::WebPageFailed`].
+    /// starts and cannot show the page says so later, with [`Event::WebPageFailed`].
     pub fn open(&self, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
         if !cfg!(target_os = "linux") {
             return Err("only on Linux".into());
@@ -62,7 +64,9 @@ impl Window {
         if let Some(open) = slot.as_mut() {
             // A fresh token, but the first `sessionid`: pages that are still
             // open send it along with their forms.
+            let mut waiting = open.waiting.lock().unwrap();
             if open.input.write_all((cookies(web, false) + &load).as_bytes()).is_ok() {
+                waiting.push(page.url.clone());
                 return Ok(());
             }
         }
@@ -78,13 +82,24 @@ impl Window {
             .spawn()
             .map_err(|e| e.to_string())?;
         let (pid, input, output) = (child.id(), child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
-        let (window, sink, url) = (Arc::downgrade(&self.0), sink.clone(), page.url.clone());
+        let waiting = Arc::new(Mutex::new(vec![page.url.clone()]));
+        let mut helper = Helper { pid, input, waiting: waiting.clone() };
+        let (window, sink) = (Arc::downgrade(&self.0), sink.clone());
         std::thread::spawn(move || {
-            let mut ready = false;
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
-                match line.split_once(' ') {
-                    None if line == "READY" => ready = true,
-                    Some(("LINK", link)) => sink(Event::WebLink(link.into())),
+                let Some((verb, about)) = line.split_once(' ') else { continue };
+                match verb {
+                    "SHOWN" | "FAILED" => {
+                        // A page takes the place of those asked for before it.
+                        let mut waiting = waiting.lock().unwrap();
+                        if let Some(last) = waiting.iter().rposition(|url| url == about) {
+                            waiting.drain(..=last);
+                        }
+                        if verb == "FAILED" {
+                            sink(Event::WebPageFailed(about.into()));
+                        }
+                    }
+                    "LINK" => sink(Event::WebLink(about.into())),
                     _ => {}
                 }
             }
@@ -93,14 +108,11 @@ impl Window {
                 if slot.as_ref().is_some_and(|open| open.pid == pid) {
                     *slot = None;
                 }
+                waiting.lock().unwrap().drain(..).for_each(|url| sink(Event::WebPageFailed(url)));
             }
             let _ = child.wait();
-            if !ready {
-                sink(Event::WebPageFailed(url));
-            }
         });
         // When it has already ended, the thread above says so.
-        let mut helper = Helper { pid, input };
         let _ = helper.input.write_all(first.as_bytes());
         *slot = Some(helper);
         Ok(())
@@ -164,23 +176,34 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn page(url: &str) -> WebPage {
+        WebPage { url: url.into(), language: "french", code: "fr", words: "Précédent\tSuivant".into() }
+    }
+
+    #[cfg(unix)]
+    fn sink() -> (Sink, std::sync::mpsc::Receiver<Event>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Arc::new(move |e| _ = tx.send(e)), rx)
+    }
+
+    #[cfg(unix)]
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+    #[cfg(unix)]
     #[test]
     fn the_session_goes_through_the_pipe_and_nowhere_else() {
         let dir = tempfile::tempdir().unwrap();
-        let helper = stand_in(dir.path(), "echo READY\necho 'LINK https://example.com/a b'\ncat > input\necho CLOSED\ntouch ended");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sink: Sink = Arc::new(move |e| _ = tx.send(e));
+        let helper = stand_in(dir.path(), "echo 'LINK https://example.com/a b'\ncat > input\necho CLOSED\ntouch ended");
+        let (sink, rx) = sink();
         let web = Web { login: "765%7C%7Csecret-token".into(), session_id: "secret-session".into(), ..Web::anonymous() };
-        let page = |url: &str| WebPage { url: url.into(), language: "french", code: "fr", words: "Précédent\tSuivant".into() };
 
         let window = Window::default();
         window.open_with(&helper, &web, &page("https://steamcommunity.com/market/"), &sink).unwrap();
-        let wait = std::time::Duration::from_secs(20);
-        assert!(matches!(rx.recv_timeout(wait), Ok(Event::WebLink(url)) if url == "https://example.com/a b"));
+        assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebLink(url)) if url == "https://example.com/a b"));
         // The second page goes to the same helper.
         window.open_with(Path::new("/nonexistent"), &web, &page("https://help.steampowered.com/"), &sink).unwrap();
         drop(window);
-        let ended = std::time::Instant::now() + wait;
+        let ended = std::time::Instant::now() + WAIT;
         while !dir.path().join("ended").exists() {
             assert!(std::time::Instant::now() < ended, "the helper goes on after the window is dropped");
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -197,20 +220,37 @@ mod tests {
         assert!(input.contains("HOST login.steampowered.com\n") && !input.contains("COOKIE login"));
         assert!(input.contains("WORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
         assert!(input.ends_with("LOAD https://help.steampowered.com/\n"));
-        assert!(rx.try_recv().is_err(), "a window that opened has not failed");
+        assert!(rx.try_recv().is_err(), "nothing has failed when Aurora closes the window itself");
+    }
+
+    /// The helper is told about three pages and says `says` before it dies.
+    #[cfg(unix)]
+    fn failed_of_three(says: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = stand_in(dir.path(), &format!("while read -r line; do case $line in *com/3) break;; esac; done\n{says}"));
+        let (sink, rx) = sink();
+        let window = Window::default();
+        for n in 1..=3 {
+            window.open_with(&helper, &Web::anonymous(), &page(&format!("https://steamcommunity.com/{n}")), &sink).unwrap();
+        }
+        let mut failed = Vec::new();
+        // The last sender goes with the thread that reads what the helper says.
+        drop(sink);
+        while let Ok(event) = rx.recv_timeout(WAIT) {
+            let Event::WebPageFailed(url) = event else { panic!("{event:?}") };
+            failed.push(url.trim_start_matches("https://steamcommunity.com/").to_string());
+        }
+        failed
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_helper_without_a_window_gives_the_page_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let helper = stand_in(dir.path(), "echo CLOSED");
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sink: Sink = Arc::new(move |e| _ = tx.send(e));
-        let page = WebPage { url: "https://steamcommunity.com/market/".into(), language: "english", code: "en", words: String::new() };
-        let window = Window::default();
-        assert!(window.open_with(Path::new("/nonexistent"), &Web::anonymous(), &page, &sink).is_err());
-        window.open_with(&helper, &Web::anonymous(), &page, &sink).unwrap();
-        assert!(matches!(rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(Event::WebPageFailed(url)) if url == page.url));
+    fn pages_that_were_not_shown_come_back() {
+        assert!(Window::default().open_with(Path::new("/nonexistent"), &Web::anonymous(), &page("https://steamcommunity.com/"), &sink().0).is_err());
+        assert_eq!(failed_of_three("echo CLOSED"), ["1", "2", "3"], "WebKit is missing");
+        assert_eq!(failed_of_three("kill -ABRT $$"), ["1", "2", "3"], "WebKit cannot start its processes");
+        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/2'\nkill -ABRT $$"), ["3"], "the second took the place of the first");
+        assert_eq!(failed_of_three("echo 'SHOWN https://steamcommunity.com/3'\nkill -ABRT $$"), [""; 0]);
+        assert_eq!(failed_of_three("echo 'FAILED https://steamcommunity.com/3'\necho CLOSED"), ["3"]);
     }
 }

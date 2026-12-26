@@ -614,7 +614,7 @@ impl std::fmt::Debug for Command {
 pub enum Event {
     /// An address in the web window that isn't Steam's, a file or `steam://`.
     WebLink(String),
-    /// The web window can't open, so this page is for the browser.
+    /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
     ChatAttachmentFailed(String),
     Connecting,

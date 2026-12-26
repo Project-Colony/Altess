@@ -843,7 +843,10 @@ impl SteamApp {
                         crate::links::open_in_browser(url);
                     }
                 }
-                Event::WebPageFailed(url) => _ = crate::links::open_in_browser(url),
+                Event::WebPageFailed(url) => {
+                    crate::links::open_in_browser(url);
+                    self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
+                }
                 Event::ChatAttachmentFailed(msg) => {
                     self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
                 }
