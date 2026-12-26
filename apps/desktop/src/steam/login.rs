@@ -326,6 +326,7 @@ fn name_and_password(app: &mut SteamApp, ui: &mut Ui, column: Rect, busy: bool) 
     let typed = !app.login.password.is_empty();
     let hidden = !app.login.show_password;
     let word = field(ui, line, word_id, t!("Password"), &mut app.login.password, hidden, wrong);
+    login::no_undo(&word);
     if typed {
         ui.painter().rect_filled(eye, ROUND, if ui.rect_contains_pointer(line) { FIELD_LIT } else { FIELD });
         let (icon, tip) = if hidden { (ui::icons::EYE, t!("Show")) } else { (ui::icons::EYE_SLASH, t!("Hide")) };
@@ -587,6 +588,7 @@ fn squares(ui: &mut Ui, tray: Rect, code: &mut String, wrong: bool) -> bool {
             .frame(egui::Frame::NONE)
             .desired_width(tray.width()),
     );
+    login::no_undo(&resp);
     w::autofocus(&resp, code.is_empty());
     *code = code.trim().to_uppercase();
     let signs: Vec<char> = code.chars().collect();
@@ -865,6 +867,31 @@ mod tests {
             let lines: Vec<_> = found.iter().filter(|(r, _)| r.height() == 2.0).map(|(r, _)| (r.left(), r.width())).collect();
             assert_eq!(lines, [(210.0, 40.0), (270.0, 40.0), (330.0, 40.0), (390.0, 40.0), (450.0, 40.0)]);
         }
+    }
+
+    #[test]
+    fn ctrl_z_does_not_bring_back_a_code() {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);
+        let (mut code, mut sent) = (String::new(), Vec::new());
+        for i in 0..40 {
+            let events = match i {
+                2..=5 => vec![egui::Event::Text("ab12"[i - 2..i - 1].into())],
+                // egui keeps what stands still for a second.
+                12 => vec![egui::Event::Text("c".into())],
+                30 => vec![egui::Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }],
+                _ => vec![],
+            };
+            let screen = Rect::from_min_size(Pos2::ZERO, SIZE.into());
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), focused: true, time: Some(i as f64 * 0.5), events, ..Default::default() }, |ui| {
+                if squares(ui, Rect::from_min_size(pos2(181.0, 146.0), vec2(338.0, 68.0)), &mut code, false) {
+                    sent.push(std::mem::take(&mut code));
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!((code.as_str(), sent), ("", vec!["AB12C".to_owned()]));
     }
 
     #[test]

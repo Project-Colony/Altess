@@ -6,7 +6,7 @@ use ui::widgets::EditMenu;
 use i18n::t;
 use crate::app::SteamApp;
 use client::{Command, Guard, state::Phase};
-use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use ui::{Theme, icons, widgets as w};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,6 +68,16 @@ impl LoginForm {
             account: self.account.trim().to_string(),
             password: std::mem::take(&mut self.password),
         }
+    }
+}
+
+/// Keeps no history of a field for a password or a code. egui holds what was
+/// typed as long as the program runs, and Ctrl+Z would bring it back after it
+/// was sent, for whoever sits there next.
+pub(crate) fn no_undo(resp: &Response) {
+    if let Some(mut state) = egui::TextEdit::load_state(&resp.ctx, resp.id) {
+        state.clear_undoer();
+        state.store(&resp.ctx, resp.id);
     }
 }
 
@@ -139,6 +149,7 @@ pub(crate) fn add_account(app: &mut SteamApp) {
 pub(crate) fn to_saved(app: &mut SteamApp) {
     app.login.adding = false;
     app.login.password_error = None;
+    app.login.password.clear();
 }
 
 /// Give up the sign-in that is going on.
@@ -146,6 +157,7 @@ pub(crate) fn cancel(app: &mut SteamApp) {
     app.client.send(Command::CancelLogin);
     app.login.submitted = false;
     app.login.signing_in = None;
+    app.login.code.clear();
 }
 
 /// The language that the first start asked for.
@@ -406,6 +418,7 @@ fn form_and_qr(app: &mut SteamApp, ui: &mut Ui, t: &Theme, phase: &Phase) {
                             .desired_width(pass_w)
                             .margin(vec2(12.0, 9.0)),
                     ).with_edit_menu();
+                    no_undo(&pass);
                     if pass.gained_focus() || pass.clicked() {
                         app.login.osk_field = Some(LoginField::Password);
                     }
@@ -612,6 +625,7 @@ fn guard(app: &mut SteamApp, ui: &mut Ui, t: &Theme, guards: &[Guard]) {
                 .desired_width(f32::INFINITY)
                 .margin(vec2(12.0, if osk_open { 8.0 } else { 12.0 })),
         ).with_edit_menu();
+        no_undo(&field);
         if field.gained_focus() || field.clicked() {
             app.login.osk_field = Some(LoginField::GuardCode);
         }
@@ -716,6 +730,38 @@ mod tests {
             other => panic!("expected SubmitCode, got {other:?}"),
         }
         assert!(form.code.is_empty());
+    }
+
+    #[test]
+    fn ctrl_z_does_not_bring_back_a_password_that_was_sent() {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        let mut form = LoginForm { account: "demo".into(), ..Default::default() };
+        let mut most = 0;
+        for i in 0..60 {
+            let events = match i {
+                2..=7 => vec![egui::Event::Text("secret"[i - 2..i - 1].into())],
+                40..=43 => vec![egui::Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }],
+                _ => vec![],
+            };
+            // Somebody was signed in for a while: the form was gone.
+            let shown = !(22..36).contains(&i);
+            let mut out = ctx.run_ui(egui::RawInput { focused: true, time: Some(i as f64 * 0.25), events, ..Default::default() }, |ui| {
+                if shown {
+                    let field = ui.add(egui::TextEdit::singleline(&mut form.password).password(true));
+                    no_undo(&field);
+                    field.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            most = most.max(form.password.len());
+            if i == 20 {
+                assert!(matches!(form.submit_password(), Command::LoginPassword { password, .. } if password == "secret"));
+            } else if i > 20 {
+                assert_eq!(form.password, "", "frame {i}");
+            }
+        }
+        assert_eq!(most, 6, "it was typed");
     }
 
     #[test]
