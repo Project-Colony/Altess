@@ -38,7 +38,8 @@ impl GamePage {
     pub(crate) fn apply(&mut self, part: Part) {
         match part {
             Part::Friends(f) => self.friends = Some(f),
-            Part::Badge(b) => self.badge = b,
+            Part::Badge(Some(b)) => self.badge = Some(b),
+            Part::Badge(None) => {}
             Part::Dlc(d) => self.dlc = Some(d),
             Part::Screenshots(s) => self.screenshots = Some(s),
             Part::Activity(a) => self.activity = Some(a),
@@ -57,7 +58,8 @@ impl GamePage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Part {
     Friends(Gameplay),
-    /// `None`: the game has no trading cards.
+    /// `None`: Steam sent no cards. That may also be a failure, so a badge
+    /// known from before stays, as in Steam's client.
     Badge(Option<GameBadge>),
     Dlc(Vec<GameDlc>),
     #[serde(skip)]
@@ -345,10 +347,10 @@ fn saved_path(me: SteamId, app_id: AppId, block: &str) -> std::path::PathBuf {
 pub(crate) fn save(me: SteamId, app_id: AppId, part: &Part) {
     let name = match part {
         Part::Friends(_) => "friends",
-        Part::Badge(_) => "badge",
+        Part::Badge(Some(_)) => "badge",
         Part::Dlc(_) => "dlc",
         Part::Activity(_) => "activity",
-        Part::Screenshots(_) | Part::OlderActivity { .. } => return,
+        Part::Badge(None) | Part::Screenshots(_) | Part::OlderActivity { .. } => return,
     };
     offline::write(&saved_path(me, app_id, name), part);
 }
@@ -393,13 +395,19 @@ fn gameplay(r: &CPlayerGetFriendsGameplayInfoResponse) -> Gameplay {
 /// The address and the answer are the ones Steam's client uses for its page.
 pub(crate) async fn badge(web: &Web, app_id: AppId, language: &str) -> Result<Part, String> {
     let url = format!("https://steamcommunity.com/profiles/{}/ajaxgetbadgeinfo/{app_id}/?l={language}", web.me);
-    let body = crate::market::page(web, &url).await?;
-    let v: Value = serde_json::from_str(&body).map_err(|_| "Steam didn't send the badge".to_string())?;
-    Ok(Part::Badge(parse_badge(&v)))
+    read_badge(&crate::market::page(web, &url).await?).map(Part::Badge)
 }
 
-/// `None`: the game has no trading cards.
-pub fn parse_badge(v: &Value) -> Option<GameBadge> {
+fn read_badge(body: &str) -> Result<Option<GameBadge>, String> {
+    let v: Value = serde_json::from_str(body).map_err(|_| "Steam didn't send the badge".to_string())?;
+    match v["eresult"].as_i64() {
+        Some(code) if code != 1 => Err(net::eresult::describe(code as i32, "")),
+        _ => Ok(parse_badge(&v)),
+    }
+}
+
+/// `None`: there are no cards in the answer.
+fn parse_badge(v: &Value) -> Option<GameBadge> {
     let b = v.get("badgedata")?;
     let num = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).unwrap_or(0) as u32;
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
@@ -852,6 +860,20 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_without_cards_leaves_the_badge() {
+        for busy in [r#"{"eresult":84}"#, r#"{"eresult":2}"#, "<html>"] {
+            assert!(read_badge(busy).is_err(), "{busy}");
+        }
+        let badge = GameBadge { level: 3, ..Default::default() };
+        let mut state = State::default();
+        state.apply(&page(APP, Part::Badge(Some(badge.clone()))));
+        for body in [r#"{"success":false}"#, "null", "[]", r#"{"eresult":1}"#] {
+            state.apply(&page(APP, Part::Badge(read_badge(body).unwrap())));
+            assert_eq!(state.game_pages[&APP].badge, Some(badge.clone()), "{body}");
+        }
+    }
+
+    #[test]
     fn dlc_you_own_come_first() {
         let owned = |id, added, store_assets| OwnedApp {
             app_id: id,
@@ -905,7 +927,6 @@ mod tests {
         };
         let parts = [
             Part::Friends(Gameplay { owns: vec![PlayTime { steam_id: 4, recent: 5, total: 6 }], ..Default::default() }),
-            Part::Badge(None),
             Part::Badge(Some(GameBadge { cards: vec![GameCard::default()], ..Default::default() })),
             Part::Dlc(vec![GameDlc { app_id: 7, ..Default::default() }]),
             Part::Activity(activity),
