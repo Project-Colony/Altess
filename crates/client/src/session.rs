@@ -597,6 +597,7 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
+    inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
     /// Each running game's token on that pipe.
@@ -754,6 +755,7 @@ async fn online(
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
+        inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
         launch_layouts: HashMap::new(),
@@ -3383,18 +3385,19 @@ impl Online {
 
     /// Your own inventory comes over the connection, everybody else's from Steam's website.
     fn load_inventory(&self, steam_id: SteamId, app_id: AppId, context_id: u64, language: String, sink: &Sink) {
-        let inv = model::Inventory { steam_id, app_id, context_id, ..Default::default() };
+        let reads = self.inventory_reads.clone();
+        let Some((inv, start)) = reads.begin((steam_id, app_id, context_id)) else { return };
         if steam_id != self.me {
             return self.with_web(sink, move |web, sink| async move {
-                sink(Event::Inventory(match web {
-                    Ok(w) => read_inventory(inv, |start| crate::market::others_inventory(&w, steam_id, app_id, context_id, &language, start)).await,
-                    Err(_) => model::Inventory { error: Some("Couldn't sign in to Steam Community to read this inventory".into()), ..inv },
-                }));
+                let web = web.ok();
+                let (inv, rest) = read_inventory(inv, start, |start| crate::market::others_inventory(web.as_deref(), steam_id, app_id, context_id, &language, start)).await;
+                reads.end(&inv, rest);
+                sink(Event::Inventory(inv));
             });
         }
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let inv = read_inventory(inv, |start| {
+            let (inv, _) = read_inventory(inv, start, |start| {
                 let req = CEconGetInventoryItemsWithDescriptionsRequest {
                     steamid: Some(steam_id),
                     appid: Some(app_id),
@@ -3412,8 +3415,11 @@ impl Online {
                         e => e.to_string(),
                     })
                 }
-            });
-            sink(Event::Inventory(inv.await));
+            })
+            .await;
+            // It starts again at the first page: an item may have been sold since.
+            reads.end(&inv, None);
+            sink(Event::Inventory(inv));
         });
     }
 
@@ -5096,16 +5102,42 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
     .unwrap_or_default()
 }
 
-/// Fill an inventory page by page. `page` answers with the items after an asset.
-async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDescriptionsResponse, String>>>(mut inv: model::Inventory, page: impl Fn(Option<u64>) -> F) -> model::Inventory {
-    let mut start = None;
+/// The inventories that are being read (`None`), and those that broke off
+/// after some pages: what there is, and the asset after which it goes on.
+/// Steam's website soon refuses an account that asks for much, so two pages of
+/// Aurora share one answer, and another try does not start from the beginning.
+#[derive(Clone, Default)]
+struct InventoryReads(std::sync::Arc<std::sync::Mutex<HashMap<(SteamId, AppId, u64), Option<(model::Inventory, u64)>>>>);
+
+impl InventoryReads {
+    /// What to start with, or `None` while this inventory is being read.
+    fn begin(&self, key: (SteamId, AppId, u64)) -> Option<(model::Inventory, Option<u64>)> {
+        match self.0.lock().unwrap().insert(key, None) {
+            Some(None) => None,
+            Some(Some((inv, after))) => Some((model::Inventory { error: None, ..inv }, Some(after))),
+            None => Some((model::Inventory { steam_id: key.0, app_id: key.1, context_id: key.2, ..Default::default() }, None)),
+        }
+    }
+
+    fn end(&self, inv: &model::Inventory, rest: Option<u64>) {
+        let (key, mut reads) = ((inv.steam_id, inv.app_id, inv.context_id), self.0.lock().unwrap());
+        match rest {
+            Some(after) => reads.insert(key, Some((inv.clone(), after))),
+            None => reads.remove(&key),
+        };
+    }
+}
+
+/// Fill an inventory page by page. `page` answers with the items after an
+/// asset. If that fails after the first page, the asset to go on from comes back.
+async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDescriptionsResponse, String>>>(mut inv: model::Inventory, mut start: Option<u64>, page: impl Fn(Option<u64>) -> F) -> (model::Inventory, Option<u64>) {
     // Steam caps a page at 2000 items; stop at a sane total.
     while inv.items.len() < 20_000 {
         let r = match page(start).await {
             Ok(r) => r,
             Err(e) => {
                 inv.error = Some(e);
-                break;
+                return (inv, start);
             }
         };
         inv.total = r.total_inventory_count();
@@ -5123,7 +5155,7 @@ async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDesc
     if inv.total == 0 {
         inv.total = inv.items.len() as u32;
     }
-    inv
+    (inv, None)
 }
 
 fn econ_item(owner: SteamId, a: &CEconAsset, d: &CEconItemDescription) -> model::InventoryItem {
@@ -5304,13 +5336,25 @@ mod tests {
             ..Default::default()
         };
         let theirs = || model::Inventory { steam_id: 5, ..Default::default() };
-        let whole = super::read_inventory(theirs(), |start| std::future::ready(Ok(if start.is_none() { page(11, true) } else { page(12, false) }))).await;
-        assert_eq!((whole.items.iter().map(|i| i.asset_id).collect::<Vec<_>>(), whole.total, whole.error), (vec![11, 12], 2, None));
+        let ids = |inv: &model::Inventory| inv.items.iter().map(|i| i.asset_id).collect::<Vec<_>>();
+        let (whole, rest) = super::read_inventory(theirs(), None, |start| std::future::ready(Ok(if start.is_none() { page(11, true) } else { page(12, false) }))).await;
+        assert_eq!((ids(&whole), whole.total, whole.error, rest), (vec![11, 12], 2, None, None));
         assert_eq!(whole.items[1].actions[0].1, "steam://S5A12");
-        let broken = super::read_inventory(theirs(), |start| std::future::ready(if start.is_none() { Ok(page(11, true)) } else { Err("private".into()) })).await;
-        assert_eq!((broken.items.len(), broken.error.as_deref()), (1, Some("private")));
         // Steam that keeps sending the same page is asked twice, not for ever.
-        assert_eq!(super::read_inventory(theirs(), |_| std::future::ready(Ok(page(11, true)))).await.items.len(), 2);
+        assert_eq!(super::read_inventory(theirs(), None, |_| std::future::ready(Ok(page(11, true)))).await.0.items.len(), 2);
+
+        // The second page fails: the first one is kept, and the next try goes on after it.
+        let (reads, key) = (super::InventoryReads::default(), (5, 0, 0));
+        let (inv, start) = reads.begin(key).unwrap();
+        assert!(start.is_none() && reads.begin(key).is_none(), "it is being read");
+        let (broken, rest) = super::read_inventory(inv, start, |start| std::future::ready(if start.is_none() { Ok(page(11, true)) } else { Err("busy".into()) })).await;
+        assert_eq!((ids(&broken), broken.error.as_deref(), rest), (vec![11], Some("busy"), Some(11)));
+        reads.end(&broken, rest);
+        let (inv, start) = reads.begin(key).unwrap();
+        let (whole, rest) = super::read_inventory(inv, start, |start| std::future::ready(Ok(page(start.unwrap() + 1, false)))).await;
+        assert_eq!((ids(&whole), whole.error.as_deref(), rest), (vec![11, 12], None, None));
+        reads.end(&whole, rest);
+        assert_eq!(reads.begin(key).map(|(inv, start)| (inv.items.len(), start)), Some((0, None)), "a finished one is read anew");
     }
 
     #[test]
@@ -5531,6 +5575,7 @@ mod reorder_tests {
             concurrency: 16,
             refresh_token: String::new(),
             web: Default::default(),
+            inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
             launch_layouts: HashMap::new(),

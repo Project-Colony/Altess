@@ -31,6 +31,9 @@ pub type WebCache = Arc<tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>>;
 const COMMUNITY: &str = "https://steamcommunity.com";
 const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
 const MARKET_BUSY: &str = "The Market is busy. Try again in a minute.";
+/// Two reasons that hold for every game of an inventory, as "private" does.
+pub const INVENTORY_BUSY: &str = "Steam is limiting inventory requests. Try again in a minute.";
+pub const INVENTORY_SIGN_IN: &str = "Couldn't sign in to Steam Community to read this inventory";
 
 /// The address the Market's pages ask for their lists: `q` names the action,
 /// `qp` holds its arguments as JSON.
@@ -197,23 +200,25 @@ fn new_session_id() -> String {
 /// A page of someone else's inventory, from the address Steam's own inventory
 /// page reads. The connection has a service for it (`Econ`), but SteamInRust
 /// reports that it refuses every account except your own, public or not.
-pub async fn others_inventory(web: &Web, steam_id: SteamId, app_id: AppId, context_id: u64, language: &str, start: Option<u64>) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {
+/// A public inventory can be read without a session too.
+pub async fn others_inventory(web: Option<&Web>, steam_id: SteamId, app_id: AppId, context_id: u64, language: &str, start: Option<u64>) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {
     let mut url = format!("{COMMUNITY}/inventory/{steam_id}/{app_id}/{context_id}?l={language}&count=2000");
     if let Some(asset) = start {
         url.push_str(&format!("&start_assetid={asset}"));
     }
-    let r = web.http.get(url).send().await.map_err(|e| e.to_string())?;
+    let http = web.map_or_else(crate::http, |w| w.http.clone());
+    let r = http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
-    inventory_page(status, &r.text().await.map_err(|e| e.to_string())?)
+    inventory_page(status, web.is_some(), &r.text().await.map_err(|e| e.to_string())?)
 }
 
-/// The page has the fields of the service's answer, as JSON. `web` is signed
-/// in, so a 403 means private; signed out, Steam gives it for public ones too.
-fn inventory_page(status: u16, body: &str) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {
+/// The page has the fields of the service's answer, as JSON. Steam refuses it
+/// with a 403. Signed out, the inventory may still be one that friends can see.
+fn inventory_page(status: u16, signed_in: bool, body: &str) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {
     match status {
         200 => {}
-        403 => return Err("private".into()),
-        429 => return Err("Steam is limiting inventory requests. Try again in a minute.".into()),
+        403 => return Err(if signed_in { "private" } else { INVENTORY_SIGN_IN }.into()),
+        429 => return Err(INVENTORY_BUSY.into()),
         _ => return Err(format!("Steam answered {status}")),
     }
     let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
@@ -297,7 +302,8 @@ pub async fn inventory_apps(web: Option<&Web>, steam_id: SteamId) -> (Result<Vec
         Err(e) => Err(e.to_string()),
     };
     match body {
-        Ok(b) => (parse_app_contexts(&b), wallet_rules(&b)),
+        // Signed out, one that friends can see looks private too.
+        Ok(b) => (parse_app_contexts(&b).map_err(|e| if web.is_none() && e == "private" { INVENTORY_SIGN_IN.into() } else { e }), wallet_rules(&b)),
         Err(e) => (Err(e), None),
     }
 }
@@ -756,12 +762,6 @@ mod tests {
         assert!(super::listing(&json!({}), model::ListingStatus::Active).is_none() && super::buy_order(&json!({})).is_none());
     }
 
-    #[tokio::test]
-    async fn reads_a_list_of_the_market_to_its_end() {
-        let list = |total: usize| super::all_rows(move |start| async move { Ok(json!({"eResult": 1, "cTotal": total, "rgItems": (start..total.min(start + 50)).collect::<Vec<_>>()})) });
-        assert_eq!(list(0).await, Ok(vec![]));
-        assert_eq!(list(120).await.unwrap(), (0..120).map(|n| json!(n)).collect::<Vec<_>>());
-        // A total that is never reached doesn't ask for ever.
     #[test]
     fn a_row_of_the_market_is_shown_with_what_it_has() {
         let listing = |listing, description| {
@@ -781,6 +781,12 @@ mod tests {
         assert_eq!(orders.iter().map(|o| (o.order_id, o.name.as_str(), o.price)).collect::<Vec<_>>(), [(77, "Item", 250)]);
     }
 
+    #[tokio::test]
+    async fn reads_a_list_of_the_market_to_its_end() {
+        let list = |total: usize| super::all_rows(move |start| async move { Ok(json!({"eResult": 1, "cTotal": total, "rgItems": (start..total.min(start + 50)).collect::<Vec<_>>()})) });
+        assert_eq!(list(0).await, Ok(vec![]));
+        assert_eq!(list(120).await.unwrap(), (0..120).map(|n| json!(n)).collect::<Vec<_>>());
+        // A total that is never reached doesn't ask for ever.
         assert_eq!(super::all_rows(|start| async move { Ok(json!({"eResult": 1, "cTotal": 9, "rgItems": if start == 0 { vec![1] } else { vec![] }})) }).await, Ok(vec![json!(1)]));
         // What a signed-out session gets.
         let refused = super::all_rows(|_| async { Ok(json!({"eResult": 21, "cTotal": 0, "rgItems": []})) }).await;
@@ -798,22 +804,23 @@ mod tests {
                 "tags": [{"category": "Rarity", "internal_name": "rare", "localized_category_name": "Rarity", "localized_tag_name": "Rare", "color": "4b69ff"}]}],
             "total_inventory_count": 5, "more_items": 1, "last_assetid": "111", "success": 1, "rwgrsn": -2,
         });
-        let r = super::inventory_page(200, &page.to_string()).unwrap();
+        let r = super::inventory_page(200, true, &page.to_string()).unwrap();
         assert_eq!((r.more_items(), r.last_assetid(), r.total_inventory_count()), (true, 111, 5));
         let (a, d) = (&r.assets[0], &r.descriptions[0]);
         assert_eq!((a.assetid(), a.contextid(), a.amount(), (a.classid(), a.instanceid())), (111, 2, 1, (d.classid(), d.instanceid())));
         assert_eq!((d.name(), d.market_hash_name(), d.tradable(), d.marketable(), d.market_tradable_restriction()), ("Blue pen", "Blue pen (New)", true, false, 7));
         assert_eq!((d.descriptions[0].value(), d.actions[0].name(), d.tags[0].localized_tag_name()), ("Writes blue", "Look at it", "Rare"));
         // An inventory without items has no lists.
-        let empty = super::inventory_page(200, r#"{"total_inventory_count":0,"success":1,"rwgrsn":-2}"#).unwrap();
+        let empty = super::inventory_page(200, false, r#"{"total_inventory_count":0,"success":1,"rwgrsn":-2}"#).unwrap();
         assert!(empty.assets.is_empty() && !empty.more_items());
     }
 
     #[test]
     fn only_a_refusal_means_that_an_inventory_is_private() {
-        let why = |status, body: &str| super::inventory_page(status, body).unwrap_err();
+        let why = |status, body: &str| super::inventory_page(status, true, body).unwrap_err();
         assert_eq!(why(403, "null"), "private");
-        assert_eq!(why(429, "null"), "Steam is limiting inventory requests. Try again in a minute.");
+        assert_eq!(super::inventory_page(403, false, "null").unwrap_err(), super::INVENTORY_SIGN_IN);
+        assert_eq!(why(429, "null"), super::INVENTORY_BUSY);
         assert_eq!(why(500, "null"), "Steam answered 500");
         assert_eq!(why(200, "null"), "Steam didn't return this inventory");
         assert_eq!(why(200, r#"{"success":false,"error":"No such app"}"#), "No such app");
