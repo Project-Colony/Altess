@@ -20,7 +20,9 @@ game.
 The host calls Valve's engine by method number, and those numbers change
 between builds. It compares the SHA-256 of the installed engine with the builds
 listed in `crates/steamhost/src/sys/mod.rs` before loading it. With any other
-build it stops, and Aurora offers to start the game through the official client.
+build the host stays off: Aurora asks it with `steamhost check` before it picks a
+route, and games start the way they do without a host. The game page says so
+under **Steam features**.
 
 **Manage › Launch route** picks the host or the official client for one game.
 Aurora asks for confirmation the first time it starts a detected anti-cheat

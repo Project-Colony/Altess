@@ -2913,12 +2913,19 @@ impl Library {
                                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                             }
                             if let Some(mode) = mode {
-                                let (mode, why) = match mode {
+                                // These start on the host whenever it can run.
+                                let no_host = client::steam_build_unknown()
+                                    && (is_steam_drm(&mode) || matches!(mode, client::LaunchMode::Aurora | client::LaunchMode::NoSteam { .. }));
+                                let (mode, mut why) = match mode {
                                     client::LaunchMode::Aurora => (t!("Aurora"), t!("Achievements, cloud saves and friends work through Aurora.").to_string()),
                                     client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) && anti_cheat != "Steam" { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
                                     client::LaunchMode::HeadlessHost { .. } => (t!("Your Steam (no window)"), t!("Starts a limited, windowless instance of your own installed Steam in the background, with no store or friends. It signs in and closes when the game does.").to_string()),
                                     client::LaunchMode::NoSteam { reason } => (t!("Starts without Steam"), i18n::tr_dyn(&reason)),
                                 };
+                                if no_host {
+                                    why.push_str("\n\n");
+                                    why.push_str(t!("Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself."));
+                                }
                                 ui.add_space(20.0);
                                 ui.scope(|ui| w::stat(ui, t, t!("Steam features"), mode)).response.on_hover_text(why);
                             }

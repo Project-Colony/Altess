@@ -239,10 +239,7 @@ pub struct Toast {
     pub until: f64,
 }
 
-/// A launch that waits for the player: anti-cheat on the windowless host, or
-/// a build of Steam that host doesn't know.
-struct LaunchNotice {
-    unknown_build: bool,
+struct AntiCheatNotice {
     app_id: model::AppId,
     install_dir: PathBuf,
     args: client::LaunchArgs,
@@ -306,7 +303,7 @@ pub struct SteamApp {
     pub friends_window: crate::friends_window::FriendsWindow,
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
-    launch_notices: VecDeque<LaunchNotice>,
+    anti_cheat_notices: VecDeque<AntiCheatNotice>,
     /// Links waiting for sign-in to finish.
     pending_links: Vec<String>,
     /// Main window is hidden in the tray.
@@ -535,7 +532,7 @@ impl SteamApp {
             friends_window: Default::default(),
             links: crate::links::listen(cc.egui_ctx.clone()),
             launch_popup: None,
-            launch_notices: VecDeque::new(),
+            anti_cheat_notices: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
@@ -698,7 +695,7 @@ impl SteamApp {
                     self.login = Default::default();
                 }
                 Event::LoggedOut { reason } => {
-                    self.launch_notices.clear();
+                    self.anti_cheat_notices.clear();
                     if !self.bigpicture.system.is_steam_deck() {
                         self.bigpicture.leave(ctx);
                     }
@@ -735,10 +732,9 @@ impl SteamApp {
                 }
                 Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud } => {
                     if !self.prefs.anti_cheat_acknowledged.contains(app_id)
-                        && !self.launch_notices.iter().any(|notice| notice.app_id == *app_id)
+                        && !self.anti_cheat_notices.iter().any(|notice| notice.app_id == *app_id)
                     {
-                        self.launch_notices.push_back(LaunchNotice {
-                            unknown_build: false,
+                        self.anti_cheat_notices.push_back(AntiCheatNotice {
                             app_id: *app_id,
                             install_dir: install_dir.clone(),
                             args: args.clone(),
@@ -746,14 +742,6 @@ impl SteamApp {
                         });
                     }
                 }
-                // Saves and Workshop items were synced before the host started.
-                Event::UnknownSteamBuild { app_id, install_dir, args } => self.launch_notices.push_back(LaunchNotice {
-                    unknown_build: true,
-                    app_id: *app_id,
-                    install_dir: install_dir.clone(),
-                    args: args.clone(),
-                    skip_cloud: true,
-                }),
                 Event::GameStarted { app_id } => {
                     self.overlay.game_started(*app_id, client::app_overlay_enabled(*app_id));
                     if let Some(p) = self.launch_popup.as_mut().filter(|p| p.app_id == *app_id) {
@@ -1116,12 +1104,12 @@ impl SteamApp {
         sync_texture(ctx, &mut self.logo_tex, logo_path.as_deref(), egui::TextureWrapMode::ClampToEdge, "theme-logo");
     }
 
-    fn launch_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
+    fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
         use i18n::t;
         use ui::{icons, widgets as w};
 
-        let Some(notice) = self.launch_notices.front() else { return };
-        let (app_id, unknown_build) = (notice.app_id, notice.unknown_build);
+        let Some(notice) = self.anti_cheat_notices.front() else { return };
+        let app_id = notice.app_id;
         let name = self.state.app_name(app_id).unwrap_or_default();
         let theme = &self.prefs.theme;
         let mut play = false;
@@ -1130,22 +1118,13 @@ impl SteamApp {
         let modal = w::modal(ctx, egui::Id::unique(("anti-cheat-launch", app_id))).show(ctx, |ui| {
             ui.set_width(500.0);
             ui.label(w::text(icons::WARNING, 28.0, theme.danger));
-            let title = if unknown_build { t!("Aurora doesn't know this version of Steam") } else { t!("Play anti-cheat games at your own risk") };
-            ui.label(w::text_bold(title, 20.0, theme.text));
+            ui.label(w::text_bold(t!("Play anti-cheat games at your own risk"), 20.0, theme.text));
             ui.add_space(6.0);
-            let texts = if unknown_build {
-                vec![
-                    t!("{name} was about to start through the windowless Steam host. The host only uses versions of Steam's engine that were checked with Aurora, and yours isn't one of them. This happens after Steam updates itself.", name = name),
-                    t!("The official Steam client can start the game. Aurora then keeps that choice for this game; you can change it under Manage › Launch route.").to_string(),
-                ]
-            } else {
-                vec![
-                    t!("{name} uses anti-cheat. Aurora will start it through the windowless Steam host.", name = name),
-                    t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent.").to_string(),
-                    t!("Some games won't start, or can't go online, without the official client.").to_string(),
-                ]
-            };
-            for text in texts {
+            for text in [
+                t!("{name} uses anti-cheat. Aurora will start it through the windowless Steam host.", name = name).to_string(),
+                t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent.").to_string(),
+                t!("Some games won't start, or can't go online, without the official client.").to_string(),
+            ] {
                 ui.add(egui::Label::new(w::text(text, 14.0, theme.text_dim)).wrap());
                 ui.add_space(6.0);
             }
@@ -1155,13 +1134,13 @@ impl SteamApp {
                 w::autofocus(&button, true);
                 cancel = button.clicked();
                 use_official = w::button(ui, theme, Some(icons::PLAY), t!("Start through official Steam"), w::Kind::Primary, w::Size::Md).clicked();
-                play = !unknown_build && w::button(ui, theme, Some(icons::PLAY), t!("Continue"), w::Kind::Danger, w::Size::Md).clicked();
+                play = w::button(ui, theme, Some(icons::PLAY), t!("Continue"), w::Kind::Danger, w::Size::Md).clicked();
             });
         });
         if !play && !use_official && !cancel && !modal.should_close() {
             return;
         }
-        let notice = self.launch_notices.pop_front().unwrap();
+        let notice = self.anti_cheat_notices.pop_front().unwrap();
         let launching = play || use_official;
         if let Some(popup) = self.launch_popup.as_mut().filter(|popup| popup.app_id == app_id) {
             if launching {
@@ -1188,7 +1167,7 @@ impl SteamApp {
             {
                 client::set_app_launch_route(app_id, client::LaunchRoute::OfficialSteam);
             }
-            let LaunchNotice { app_id, install_dir, args, skip_cloud, .. } = notice;
+            let AntiCheatNotice { app_id, install_dir, args, skip_cloud } = notice;
             self.client.send(if skip_cloud {
                 Command::LaunchWithoutCloud { app_id, install_dir, args }
             } else {
@@ -1197,7 +1176,7 @@ impl SteamApp {
         } else if play {
             self.prefs.anti_cheat_acknowledged.insert(app_id);
             client::acknowledge_anti_cheat(app_id);
-            let LaunchNotice { app_id, install_dir, args, skip_cloud, .. } = notice;
+            let AntiCheatNotice { app_id, install_dir, args, skip_cloud } = notice;
             self.client.send(if skip_cloud {
                 Command::LaunchWithoutCloud { app_id, install_dir, args }
             } else {
@@ -1524,7 +1503,7 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
-        if !self.launch_notices.is_empty() && (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) {
+        if !self.anti_cheat_notices.is_empty() && (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) {
             self.show_window(ctx, frame, None);
         }
         self.settle_in_tray(ctx, frame);
@@ -1715,7 +1694,7 @@ impl eframe::App for SteamApp {
         let launch_dialog = signed_in_now && self.registry.with_ext::<crate::builtin::library::Library, _>(
             "library", env, |lib, _| lib.launch_dialog_pending(),
         ).unwrap_or(false);
-        let launch_dialog = launch_dialog || !self.launch_notices.is_empty();
+        let launch_dialog = launch_dialog || !self.anti_cheat_notices.is_empty();
         self.bigpicture.launch_dialog = launch_dialog;
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
@@ -1976,7 +1955,7 @@ impl eframe::App for SteamApp {
         };
         if signed_in {
             self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.background_dialogs(ui, cx));
-            self.launch_notice(&ctx, &mut actions);
+            self.anti_cheat_notice(&ctx, &mut actions);
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

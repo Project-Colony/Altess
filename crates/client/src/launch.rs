@@ -1479,9 +1479,49 @@ fn steamhost_bin() -> Option<PathBuf> {
 }
 
 /// The headless host can run games here: we have the helper and a
-/// Steam install with the engine it loads.
+/// Steam install with a build of the engine that it accepts.
 fn headless_host_available() -> bool {
-    steamhost_bin().is_some() && local::find_steam_root().is_some_and(|r| r.join(ENGINE_LIB).is_file())
+    steamhost_bin().zip(local::find_steam_root()).is_some_and(|(bin, root)| host_knows_engine(&bin, root.join(ENGINE_LIB)))
+}
+
+/// The engine file the host was asked about last (path, size, time), and
+/// whether it knows that build.
+static ENGINE_CHECK: Mutex<Option<((PathBuf, u64, Option<std::time::SystemTime>), bool)>> = Mutex::new(None);
+
+/// Ask `steamhost`, which has the list, about the engine file. Reading the
+/// file takes a moment, so it is asked again only once Steam replaced it.
+fn host_knows_engine(bin: &Path, engine: PathBuf) -> bool {
+    let Some(meta) = std::fs::metadata(&engine).ok().filter(|m| m.is_file()) else { return false };
+    let file = (engine, meta.len(), meta.modified().ok());
+    if let Some((_, known)) = ENGINE_CHECK.lock().unwrap().as_ref().filter(|(checked, _)| *checked == file) {
+        return *known;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.arg("check").arg(&file.0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let known = match quiet(&mut cmd).status() {
+        // Any other failure shows its own message at the launch.
+        Ok(status) => status.code() != Some(UNKNOWN_BUILD_EXIT),
+        Err(e) => {
+            tracing::warn!("couldn't start the steamhost helper: {e}");
+            return false;
+        }
+    };
+    if !known {
+        tracing::warn!("the windowless Steam host doesn't know this build of {}; games start without it", file.0.display());
+    }
+    *ENGINE_CHECK.lock().unwrap() = Some((file, known));
+    known
+}
+
+/// The host is off because it doesn't know the installed build of Steam's
+/// engine, as of the last launch route worked out.
+pub fn steam_build_unknown() -> bool {
+    ENGINE_CHECK.lock().unwrap().as_ref().is_some_and(|(_, known)| !known)
 }
 
 /// Valve's engine library in the Steam folder, which the host loads.
@@ -1647,9 +1687,9 @@ impl Drop for HostCount {
 /// Valve's engine (it refuses to call it then).
 const UNKNOWN_BUILD_EXIT: i32 = 3;
 
-/// The error of a launch through the host that ended with
-/// [`UNKNOWN_BUILD_EXIT`]. The app offers the official client for it.
-pub(crate) const UNKNOWN_BUILD: &str = "The windowless Steam host doesn't know this version of Steam.";
+/// The error for it. Rare: [`headless_host_available`] asks before the host is
+/// chosen, so Steam has updated itself in between.
+const UNKNOWN_BUILD: &str = "The windowless Steam host doesn't know this version of Steam. Press Play again, or choose the official Steam client under Manage › Launch route.";
 
 /// Printed by `steamhost serve` once it is signed in and serving.
 const STEAMHOST_READY: &str = "STEAMHOST-READY";
@@ -3566,11 +3606,36 @@ mod win {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_host_that_refuses_the_build_leads_to_the_official_client() {
+    fn a_host_that_refuses_the_build_says_so() {
         assert_eq!(host_error(Some(UNKNOWN_BUILD_EXIT), "unsupported Steam build: ..."), UNKNOWN_BUILD);
         // Another failure keeps its own message, whatever its text says.
         assert!(host_error(Some(1), "unsupported Steam build: ...").contains("didn't sign in"));
         assert!(host_error(None, "Steam is running (pid 1)").starts_with("Close the official Steam"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_is_asked_once_about_each_engine_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aurora-engine-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bin, engine, calls) = (dir.join("steamhost"), dir.join("steamclient.so"), dir.join("calls"));
+        std::fs::write(&bin, format!("#!/bin/sh\necho \"$1\" >> '{}'\ngrep -q checked \"$2\" || exit 3\n", calls.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ask = || host_knows_engine(&bin, engine.clone());
+        assert!(!ask(), "there is no engine");
+
+        std::fs::write(&engine, "a build nobody looked at").unwrap();
+        assert!(!ask() && !ask());
+        assert!(steam_build_unknown());
+        std::fs::write(&engine, "a checked build").unwrap(); // Steam or Aurora was updated
+        assert!(ask() && ask());
+        assert!(!steam_build_unknown());
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "check\ncheck\n");
+
+        // A helper that can't start runs no games either.
+        assert!(!host_knows_engine(&dir.join("gone"), bin.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
