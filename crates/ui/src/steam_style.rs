@@ -580,7 +580,9 @@ pub fn check_mark(p: &Painter, rect: Rect, k: f32, hover: bool, enabled: bool) {
 
 fn choice(ui: &mut Ui, role: Role, on: bool, label: WidgetText, mark: f32, row: f32, size: f32, paint: impl FnOnce(&Ui, Rect, &Response)) -> Response {
     let name = label.text().to_owned();
-    let text = label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font(size));
+    // One line, unless the ui asks for more: a dialog can be narrower than the label.
+    let mode = ui.style().wrap_mode.unwrap_or(egui::TextWrapMode::Extend);
+    let text = label.into_galley(ui, Some(mode), ui.available_width() - mark - 8.0, font(size));
     let (rect, resp) = ui.allocate_exact_size(vec2(mark + 8.0 + text.size().x, row.max(text.size().y)), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), on, &name));
     if ui.is_rect_visible(rect) {
@@ -1099,6 +1101,27 @@ pub fn dialog_width(ctx: &Context, width: f32) -> f32 {
     width.min(ctx.content_rect().width() - 64.0).max(120.0)
 }
 
+/// The title and the text of a dialog. They scroll in a window that is too low
+/// for the whole dialog, so that what follows them stays in sight. Once per dialog.
+/// shortcut: they keep 60 points, so a window lower than that and what follows
+/// cuts the dialog. A dialog in a window of its own would not need it.
+pub fn dialog_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.layer_id().id.with("steam-body");
+    let window = ui.ctx().content_rect().size();
+    // What the last frame had around it, from the height of the whole dialog.
+    let last = ui.data(|d| d.get_temp::<(f32, Vec2)>(id));
+    let whole = ui.ctx().memory(|m| m.area_rect(ui.layer_id().id)).map(|r| r.height());
+    let room = last.zip(whole).map_or(window.y, |((body, _), whole)| (window.y - (whole - body)).max(60.0));
+    let out = egui::ScrollArea::vertical().id_salt("steam-body").max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, add);
+    let body = out.content_size.y.min(room);
+    if last.is_none_or(|(before, size)| (before - body).abs() > 0.5 || size != window) {
+        // What follows can have another height now, which only the next frame knows.
+        ui.data_mut(|d| d.insert_temp(id, (body, window)));
+        ui.ctx().request_repaint();
+    }
+    out.inner
+}
+
 /// The title of a dialog. `danger` for one that destroys something: its line
 /// at the top turns red.
 pub fn dialog_title(ui: &mut Ui, title: &str, danger: bool) {
@@ -1403,6 +1426,46 @@ mod tests {
         });
         out.textures_delta.clear();
         out
+    }
+
+    #[test]
+    fn a_dialog_keeps_its_buttons_in_a_low_window() {
+        let (ctx, _) = steam();
+        // The frames that egui asks for after the window got this size: the dialog, its text and its check box in the last one.
+        let dialog = |size: Vec2| {
+            let mut seen = (Rect::NOTHING, 0.0, Rect::NOTHING);
+            for i in 0..100 {
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(ctx.input(|i| i.time) + 0.1), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    w::modal(ui.ctx(), Id::unique("dialog")).show(ui.ctx(), |ui| {
+                        ui.set_width(dialog_width(ui.ctx(), 480.0));
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        let top = ui.cursor().top();
+                        dialog_body(ui, |ui| {
+                            dialog_title(ui, "Sign Out", false);
+                            dialog_text(ui, &"This will sign you out of Aurora. ".repeat(6));
+                        });
+                        seen.1 = ui.cursor().top() - top;
+                        seen.2 = check(ui, &mut true, "Forget this account on this computer").rect;
+                        dialog_buttons(ui, &[("Confirm", Look::Blue, true), ("Cancel", Look::Grey, true)]);
+                    });
+                });
+                out.textures_delta.clear();
+                seen.0 = ctx.memory(|m| m.area_rect(Id::unique("dialog"))).unwrap();
+                if out.viewport_output[&egui::ViewportId::ROOT].repaint_delay > std::time::Duration::from_millis(50) {
+                    return seen;
+                }
+                assert!(i < 90, "it never rests");
+            }
+            seen
+        };
+        let (whole, body, _) = dialog(vec2(800.0, 600.0));
+        assert!(body > 80.0 && whole.height() < 300.0, "{body} of {whole:?}");
+        for size in [vec2(230.0, 300.0), vec2(800.0, 600.0), vec2(400.0, 300.0), vec2(230.0, 300.0)] {
+            let (whole, body, check) = dialog(size);
+            assert!(Rect::from_min_size(Pos2::ZERO, size).contains_rect(whole), "{whole:?} in {size:?}");
+            assert!(body > 50.0 && whole.shrink(23.0).contains_rect(check), "{body}, {check:?} in {whole:?}");
+        }
     }
 
     /// The rectangles of a picture, those inside groups included.
