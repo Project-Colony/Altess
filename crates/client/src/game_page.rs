@@ -364,11 +364,11 @@ pub(crate) fn save_achievements(me: SteamId, app_id: AppId, list: &[Achievement]
 /// The answers of the last time, until (or in place of) new ones.
 pub(crate) fn send_saved(me: SteamId, app_id: AppId, sink: &Sink) {
     if let Some(list) = offline::read(&saved_path(me, app_id, "achievements")) {
-        sink(Event::Achievements { app_id, result: Ok(list) });
+        sink(Event::Achievements { steam_id: me, app_id, result: Ok(list) });
     }
     for name in ["friends", "badge", "dlc", "activity"] {
         if let Some(part) = offline::read(&saved_path(me, app_id, name)) {
-            sink(Event::GamePage { app_id, part });
+            sink(Event::GamePage { steam_id: me, app_id, part });
         }
     }
 }
@@ -656,7 +656,27 @@ mod tests {
     const NOON: u32 = 20_000 * 86_400 + 43_200;
 
     fn page(app_id: AppId, part: Part) -> Event {
-        Event::GamePage { app_id, part }
+        Event::GamePage { steam_id: 0, app_id, part }
+    }
+
+    #[test]
+    fn a_late_answer_for_another_account_is_dropped() {
+        let level = |steam_id, level| Event::GamePage { steam_id, app_id: APP, part: Part::Badge(Some(GameBadge { level, ..Default::default() })) };
+        let list = |steam_id| Event::Achievements { steam_id, app_id: APP, result: Ok(vec![Achievement::default()]) };
+        let mut state = State::default();
+        state.apply(&Event::LoggedIn { steam_id: 20, account: "first".into() });
+        state.apply(&level(20, 5));
+        state.apply(&list(20));
+        assert!(state.game_pages.contains_key(&APP) && state.achievements.contains_key(&APP));
+
+        state.apply(&Event::LoggedOut { reason: String::new() });
+        state.apply(&level(20, 5));
+        state.apply(&Event::LoggedIn { steam_id: 30, account: "second".into() });
+        state.apply(&level(20, 5));
+        state.apply(&list(20));
+        assert!(state.game_pages.is_empty() && state.achievements.is_empty() && state.achievement_list.get(&APP).is_none());
+        state.apply(&level(30, 1));
+        assert_eq!(state.game_pages[&APP].badge.as_ref().unwrap().level, 1);
     }
 
     fn event(kind: u32, person: SteamId, time: u32) -> CUserNewsEvent {

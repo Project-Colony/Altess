@@ -444,7 +444,9 @@ impl State {
             Event::PlayerGames { steam_id, result } => {
                 self.player_games.insert(*steam_id, result.clone());
             }
-            Event::Achievements { app_id, result } => {
+            // Asked for by an account that has signed out since.
+            Event::Achievements { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::Achievements { app_id, result, .. } => {
                 if let Ok(list) = result {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
                     self.achievements.insert(*app_id, (unlocked, list.len() as u32));
@@ -454,7 +456,7 @@ impl State {
                     self.achievement_list.insert(*app_id, result.clone());
                 }
             }
-            Event::GamePage { app_id, part } => self.game_pages.entry(*app_id).or_default().apply(part.clone()),
+            Event::GamePage { app_id, part, .. } => self.game_pages.entry(*app_id).or_default().apply(part.clone()),
             Event::AchievementUnlocks { .. } | Event::GameAchievementsUnlocked { .. } => {}
             Event::AchievementProgress(list) => {
                 for (app, unlocked, total) in list {

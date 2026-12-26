@@ -10,9 +10,10 @@ use model::{
 mod game_page;
 
 const BASE: u64 = 76561197960265728;
+const ME: u64 = BASE + 1;
 
 pub fn events(local: &local::LocalState) -> Vec<Event> {
-    let me = BASE + 1;
+    let me = ME;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let app = |id, name: &str| OwnedApp { app_id: id, name: name.into(), kind: "game".into(), launch: vec![], icon: None, parent: None, ..Default::default() };
     let mut apps: Vec<OwnedApp> = local.games.iter().map(|g| app(g.app_id, &g.name)).collect();
@@ -450,7 +451,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             steam_id: me,
             result: Ok(vec![model::PlayerGame { app_id: 1145360, name: "Hades".into(), playtime_minutes: 2_710, playtime_2weeks: 185, last_played: Some(now - 3600), icon: None }]),
         },
-        Event::Achievements { app_id: 1145360, result: Ok(game_page::achievements(1145360, now)) },
+        Event::Achievements { steam_id: me, app_id: 1145360, result: Ok(game_page::achievements(1145360, now)) },
         Event::Notifications(model::Notifications {
             items: vec![
                 model::Notification { id: 1, kind: 4, time: now - 900, read: false, app_id: Some(753), source_app: Some(570), ..Default::default() },

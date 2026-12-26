@@ -112,10 +112,10 @@ pub fn events(app: AppId, now: u64) -> Vec<Event> {
     let shots = (0..5u64)
         .map(|i| LocalScreenshot { path: art::hero(GAMES[i as usize]).into(), thumb: None, name: format!("{}.jpg", i + 1), modified: now - 3 * DAY - i * 5_000 })
         .collect();
-    let mut out = vec![Event::Achievements { app_id: app, result: Ok(achievements(app, now)) }];
+    let mut out = vec![Event::Achievements { steam_id: super::ME, app_id: app, result: Ok(achievements(app, now)) }];
     out.extend(
         [Part::Friends(friends), Part::Badge(Some(badge)), Part::Dlc(dlc), Part::Screenshots(shots), Part::Activity(activity(app, now))]
-            .map(|part| Event::GamePage { app_id: app, part }),
+            .map(|part| Event::GamePage { steam_id: super::ME, app_id: app, part }),
     );
     out
 }
@@ -165,7 +165,7 @@ pub fn older_activity(app: AppId, before: u64) -> Event {
         ActivityEntry { person: FRIENDS + 4, time: before - 4 * DAY, what: Activity::AddedToWishlist },
         ActivityEntry { person: FRIENDS + 3, time: before - 9 * DAY, what: Activity::FirstPlayed },
     ];
-    Event::GamePage { app_id: app, part: Part::OlderActivity { before, page: GameActivity { entries, older: None } } }
+    Event::GamePage { steam_id: super::ME, app_id: app, part: Part::OlderActivity { before, page: GameActivity { entries, older: None } } }
 }
 
 #[cfg(test)]

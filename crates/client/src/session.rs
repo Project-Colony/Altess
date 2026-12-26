@@ -1712,10 +1712,10 @@ async fn online(
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
                 Some(Command::LoadGameActivity { app_id, language, before }) => {
-                    let (conn, sink) = (conn.clone(), sink.clone());
+                    let (conn, sink, steam_id) = (conn.clone(), sink.clone(), st.me);
                     tokio::spawn(async move {
                         match crate::game_page::activity(&conn, app_id, &language, Some(before)).await {
-                            Ok(page) => sink(Event::GamePage { app_id, part: crate::game_page::Part::OlderActivity { before, page } }),
+                            Ok(page) => sink(Event::GamePage { steam_id, app_id, part: crate::game_page::Part::OlderActivity { before, page } }),
                             Err(e) => tracing::info!("older activity in {app_id}: {e}"),
                         }
                     });
@@ -3310,7 +3310,7 @@ impl Online {
             match load.await {
                 Ok(part) => {
                     crate::game_page::save(me, app_id, &part);
-                    sink(Event::GamePage { app_id, part });
+                    sink(Event::GamePage { steam_id: me, app_id, part });
                 }
                 Err(e) => {
                     tracing::info!("page of {app_id}, {block:?}: {e}");
@@ -3383,7 +3383,7 @@ impl Online {
                 Ok(list) => crate::game_page::save_achievements(me, app_id, list),
                 Err(_) => pages.failed(app_id, crate::game_page::Block::Achievements, std::time::Instant::now()),
             }
-            sink(Event::Achievements { app_id, result });
+            sink(Event::Achievements { steam_id: me, app_id, result });
         });
     }
 
