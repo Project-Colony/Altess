@@ -29,6 +29,10 @@ glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
 glyph!(CLOSE, r##"<path d="m2.75 2.75 10.5 10.5m0-10.5-10.5 10.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
+glyph!(PENGUIN, r##"<path d="M8 0C5.6 0 4.6 1.8 4.6 4.2c0 2-3 4.4-3 7.6C1.6 14.6 4.2 16 8 16s6.4-1.4 6.4-4.2c0-3.2-3-5.6-3-7.6C11.4 1.8 10.4 0 8 0zM8 5.4c1.6 0 4.6 3 4.6 6.2 0 2-1.8 2.9-4.6 2.9s-4.6-.9-4.6-2.9C3.4 8.4 6.4 5.4 8 5.4z"/><path d="M3.4 7.4 1 11l1.6 1zM12.6 7.4 15 11l-1.6 1z"/>"##);
+glyph!(PLAYER, r##"<path d="M4.7 4.3a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 1 0-6.6 0z"/><path d="M8 8.4c3.2 0 5.2 1.8 5.2 4.4 0 2-1.6 3-5.2 3s-5.2-1-5.2-3c0-2.6 2-4.4 5.2-4.4z"/>"##);
+glyph!(TOOL, r##"<path d="M10.8 1.2a4 4 0 0 0-4.9 5l-4.5 4.5a2.2 2.2 0 1 0 3.1 3.1L9 9.3a4 4 0 0 0 5-4.9l-2.4 2.3-2.2-.6-.6-2.2z"/>"##);
+glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
 
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
@@ -43,7 +47,7 @@ mod tests {
     fn every_glyph_is_an_svg_that_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
-        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE] {
+        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE, PENGUIN, PLAYER, TOOL, ALERT] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
             match image {

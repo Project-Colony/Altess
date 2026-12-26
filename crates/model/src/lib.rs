@@ -135,6 +135,15 @@ pub struct OwnedApp {
     /// Steam Deck: 0 unknown, 1 unsupported, 2 playable, 3 verified.
     #[serde(default)]
     pub deck: u8,
+    /// SteamOS: 0 unknown, 1 unsupported, 2 compatible.
+    #[serde(default)]
+    pub steam_os: u8,
+    /// Store tag ids, the most used first (19 Action, 492 Indie…).
+    #[serde(default)]
+    pub tags: Vec<u32>,
+    /// Languages of the interface or the subtitles, as Steam writes them ("french").
+    #[serde(default)]
+    pub languages: Vec<String>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]
@@ -3330,13 +3339,40 @@ pub struct RecentPlayer {
     pub played_at: String,
 }
 
-/// Compare names as lowercase text, with no allocation for ASCII names.
+/// The letter that an accented lowercase one is sorted with.
+fn base_letter(c: char) -> char {
+    match c {
+        'à'..='æ' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'œ' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ţ' | 'ť' | 'ț' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        'ё' => 'е',
+        c => c,
+    }
+}
+
+/// Compare names as lowercase text, with an accented letter beside its base
+/// letter. No allocation, except for names that differ in accents alone.
 pub fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     if a.is_ascii() && b.is_ascii() {
         a.bytes().map(|c| c.to_ascii_lowercase())
             .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
     } else {
-        a.to_lowercase().cmp(&b.to_lowercase())
+        fn letters(s: &str) -> impl Iterator<Item = char> {
+            s.chars().flat_map(char::to_lowercase).map(base_letter)
+        }
+        letters(a).cmp(letters(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
     }
 }
 
@@ -3348,5 +3384,15 @@ pub fn contains_ignore_case(text: &str, lowercase_query: &str) -> bool {
         text.as_bytes().windows(lowercase_query.len()).any(|w| w.eq_ignore_ascii_case(lowercase_query.as_bytes()))
     } else {
         text.to_lowercase().contains(lowercase_query)
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn accented_names_are_sorted_with_their_base_letter() {
+        let mut names = ["Zelda", "Étoile", "été", "Ete", "Œuvre", "Horreur", "Épopée", "Ёлка", "Жук", "Егерь", "Öoo", "ete"];
+        names.sort_by(|a, b| super::cmp_ignore_case(a, b));
+        assert_eq!(names, ["Épopée", "Ete", "ete", "été", "Étoile", "Horreur", "Öoo", "Œuvre", "Zelda", "Егерь", "Ёлка", "Жук"]);
     }
 }
