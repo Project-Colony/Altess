@@ -248,7 +248,8 @@ enum Look {
 }
 
 /// A dialog with a title, paragraphs and buttons, the main one first. The
-/// number of the button that was clicked; closing it counts as the last one.
+/// number of the button that was clicked; closing it counts as the last one,
+/// which also has the keyboard: the Enter that pressed Play may still be down.
 fn question(ctx: &egui::Context, t: &Theme, id: &str, title: &str, text: &[String], buttons: &[(&str, Look)]) -> Option<usize> {
     let mut clicked = None;
     let modal = w::modal(ctx, egui::Id::unique(id)).show(ctx, |ui| {
@@ -264,7 +265,7 @@ fn question(ctx: &egui::Context, t: &Theme, id: &str, title: &str, text: &[Strin
                 Look::Danger => s::Look::Red,
                 Look::Other => s::Look::Grey,
             };
-            clicked = s::dialog_buttons(ui, &buttons.iter().map(|(label, l)| (*label, look(*l), true)).collect::<Vec<_>>());
+            clicked = s::dialog_choice(ui, &buttons.iter().map(|(label, l)| (*label, look(*l), true)).collect::<Vec<_>>(), Some(buttons.len() - 1));
             return;
         }
         ui.label(w::text_bold(title, 20.0, t.text));
@@ -281,7 +282,7 @@ fn question(ctx: &egui::Context, t: &Theme, id: &str, title: &str, text: &[Strin
                     Look::Other => w::Kind::Secondary,
                 };
                 let button = w::button(ui, t, None, label, kind, w::Size::Md);
-                w::autofocus(&button, *look == Look::Main);
+                w::autofocus(&button, i + 1 == buttons.len());
                 if button.clicked() {
                     clicked = Some(i);
                 }
@@ -332,18 +333,21 @@ mod tests {
             let egui = egui::Context::default();
             theme.apply(&egui);
             ui::install_fonts_for_theme(&egui, false, theme.weight_preset, None);
-            let mut answer = |key: Option<egui::Key>| {
+            let mut answer = |id: &str, key: Option<egui::Key>| {
                 let event = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
                 let input = egui::RawInput { events: key.map(event).into_iter().collect(), ..Default::default() };
                 let mut answer = None;
-                let mut out = egui.run_ui(input, |ui| answer = question(ui.ctx(), &theme, "test", "Install?", &["Text".into()], &[("Install", Look::Main), ("Cancel", Look::Other)]));
+                let mut out = egui.run_ui(input, |ui| answer = question(ui.ctx(), &theme, id, "Install?", &["Text".into()], &[("Install", Look::Main), ("Cancel", Look::Other)]));
                 out.textures_delta.clear();
                 answer
             };
             for _ in 0..3 {
-                assert_eq!(answer(None), None);
+                assert_eq!(answer("closed", None), None);
             }
-            assert_eq!(answer(Some(egui::Key::Escape)), Some(1));
+            assert_eq!(answer("closed", Some(egui::Key::Escape)), Some(1));
+            // Enter held since the click on Play doesn't install anything.
+            let held = (0..9).find_map(|_| answer("held", Some(egui::Key::Enter)));
+            assert_eq!(held, Some(1));
         }
     }
 }
