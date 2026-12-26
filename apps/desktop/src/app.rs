@@ -584,7 +584,12 @@ impl SteamApp {
     /// A pop-up in the window, or one of the desktop while the window is hidden.
     /// In a game with Aurora's overlay, the overlay shows the pop-up.
     fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd) {
-        let notice = crate::notify::Notice { title: title.clone(), body: body.clone(), open };
+        let about = match open {
+            TrayCmd::Chat(ChatTarget::Friend(id)) => Some(crate::notify::About::Chat(id)),
+            TrayCmd::Chat(ChatTarget::Group(id)) => Some(crate::notify::About::GroupChat(id)),
+            _ => None,
+        };
+        let notice = crate::notify::Notice { title: title.clone(), body: body.clone(), open, about };
         if !(hidden && self.overlay.ingame.is_none() && self.notifier.send(notice)) {
             self.toast(now, title, body);
         }
@@ -593,19 +598,19 @@ impl SteamApp {
     /// What the window shows by itself, and is worth a notification without it.
     /// Called before the event changes the state.
     fn notify_hidden(&mut self, e: &Event) {
-        use crate::notify::{FriendNews, Notice, friend_news};
+        use crate::notify::{About, FriendNews, Notice, friend_news};
         let mut notices = Vec::new();
         match e {
             Event::Personas(list) if self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
                 for p in list.iter().filter(|p| self.state.friends.get(&p.steam_id) == Some(&model::Relationship::Friend)) {
                     let name = p.display_name();
                     match friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game) {
-                        Some(FriendNews::CameOnline) => notices.push(Notice { title: i18n::t!("{name} came online", name = name), body: String::new(), open: TrayCmd::Friends }),
+                        Some(FriendNews::CameOnline) => notices.push(Notice { title: i18n::t!("{name} came online", name = name), body: String::new(), open: TrayCmd::Friends, about: Some(About::Friend(p.steam_id)) }),
                         Some(FriendNews::Plays(app)) => {
                             let game = app.and_then(|id| self.state.app_name(id)).or(p.game_name.as_deref());
                             // Its name may still be on the way from Steam.
                             let body = game.map_or_else(|| i18n::t!("In game").to_string(), |game| i18n::t!("Playing {game}", game = game));
-                            notices.push(Notice { title: name, body, open: TrayCmd::Friends });
+                            notices.push(Notice { title: name, body, open: TrayCmd::Friends, about: Some(About::Friend(p.steam_id)) });
                         }
                         None => {}
                     }
@@ -613,7 +618,7 @@ impl SteamApp {
             }
             Event::DownloadFinished { app_id, result: Ok(_) } if self.prefs.notify_download => {
                 let title = self.state.app_name(*app_id).unwrap_or(i18n::BRAND).to_string();
-                notices.push(Notice { title, body: i18n::t!("Download finished").to_string(), open: TrayCmd::Page("downloads") });
+                notices.push(Notice { title, body: i18n::t!("Download finished").to_string(), open: TrayCmd::Page("downloads"), about: None });
             }
             _ => {}
         }

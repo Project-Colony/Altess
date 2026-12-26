@@ -3,7 +3,7 @@
 //! worth one. Linux only: elsewhere [`Notifier::send`] declines.
 
 use crate::tray::TrayCmd;
-use model::{AppId, Persona, PersonaState};
+use model::{AppId, Persona, PersonaState, SteamId};
 
 /// A notification, and what a click on it opens.
 #[derive(Debug, Clone)]
@@ -12,6 +12,18 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub open: TrayCmd,
+    /// Takes the place of the last one about the same thing, as in Steam.
+    pub about: Option<About>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum About {
+    /// The messages of a friend.
+    Chat(SteamId),
+    /// The messages of a group chat.
+    GroupChat(u64),
+    /// Where a friend is: online, in a game.
+    Friend(SteamId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,10 +47,12 @@ pub use imp::Notifier;
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::Notice;
+    use super::{About, Notice};
     use crate::tray::{TrayCmd, TrayEvent};
     use std::collections::HashMap;
+    use std::pin::Pin;
     use std::sync::mpsc;
+    use std::time::{Duration, Instant};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use zbus::export::futures_core::Stream;
     use zbus::zvariant::Value;
@@ -46,40 +60,49 @@ mod imp {
     const SERVICE: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
     const ICON: u32 = 64;
+    /// Between two attempts to find a notification service.
+    pub(super) const RETRY: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
 
-    /// Sends from a thread of its own, started by the first notification.
+    /// Sends from a thread of its own, started by the first notification and
+    /// again by a later one after it ended.
     pub struct Notifier {
         clicks: mpsc::Sender<TrayEvent>,
         ctx: egui::Context,
         tx: Option<UnboundedSender<Notice>>,
+        started: Option<Instant>,
     }
 
     impl Notifier {
         /// Clicks arrive as if they came from the tray's menu.
         pub fn new(clicks: mpsc::Sender<TrayEvent>, ctx: egui::Context) -> Self {
-            Self { clicks, ctx, tx: None }
+            Self { clicks, ctx, tx: None, started: None }
         }
 
-        /// False when there is no notification service (the first notice is lost
-        /// then: finding out takes an answer from the bus).
+        /// False when there was no notification service a moment ago. The notice
+        /// that finds that out is lost: it takes an answer from the bus.
         pub fn send(&mut self, notice: Notice) -> bool {
-            let tx = self.tx.get_or_insert_with(|| {
-                let (tx, rx) = unbounded_channel();
-                let (clicks, ctx) = (self.clicks.clone(), self.ctx.clone());
-                let spawned = std::thread::Builder::new().name("aurora-notify".into()).spawn(move || {
-                    let run = tokio::runtime::Builder::new_current_thread().enable_all().build().map(|rt| rt.block_on(serve(rx, clicks, ctx)));
-                    match run {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => tracing::warn!("no desktop notifications: {e}"),
-                        Err(e) => tracing::warn!("no desktop notifications: {e}"),
-                    }
-                });
-                if let Err(e) = spawned {
-                    tracing::warn!("no desktop notifications: {e}");
+            let notice = match self.tx.as_ref().map(|tx| tx.send(notice.clone())) {
+                Some(Ok(())) => return true,
+                _ if self.started.is_some_and(|at| at.elapsed() < RETRY) => return false,
+                _ => notice,
+            };
+            self.started = Some(Instant::now());
+            let (tx, rx) = unbounded_channel();
+            let _ = tx.send(notice);
+            let (clicks, ctx) = (self.clicks.clone(), self.ctx.clone());
+            let spawned = std::thread::Builder::new().name("aurora-notify".into()).spawn(move || {
+                let run = tokio::runtime::Builder::new_current_thread().enable_all().build().map(|rt| rt.block_on(serve(rx, clicks, ctx)));
+                match run {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("no desktop notifications: {e}"),
+                    Err(e) => tracing::warn!("no desktop notifications: {e}"),
                 }
-                tx
             });
-            tx.send(notice).is_ok()
+            if let Err(e) = &spawned {
+                tracing::warn!("no desktop notifications: {e}");
+            }
+            self.tx = Some(tx);
+            spawned.is_ok()
         }
     }
 
@@ -90,49 +113,82 @@ mod imp {
 
     type Request = (&'static str, u32, &'static str, String, String, Vec<&'static str>, HashMap<&'static str, Value<'static>>, i32);
 
-    pub(super) fn request(notice: &Notice, markup: bool) -> Request {
+    pub(super) fn request(notice: &Notice, replaces: u32, markup: bool) -> Request {
         let body = if markup { escape(&notice.body) } else { notice.body.clone() };
         let icon = (ICON as i32, ICON as i32, ICON as i32 * 4, true, 8i32, 4i32, ui::brand::icon_rgba(ICON));
         // "default" is a click on the notification itself; -1: the desktop decides how long it stays.
-        (i18n::BRAND, 0, "", notice.title.clone(), body, vec!["default", ""], HashMap::from([("image-data", Value::new(icon))]), -1)
+        (i18n::BRAND, replaces, "", notice.title.clone(), body, vec!["default", ""], HashMap::from([("image-data", Value::new(icon))]), -1)
     }
 
+    async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+        std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+    }
+
+    async fn reads_markup(proxy: &zbus::Proxy<'_>) -> zbus::Result<bool> {
+        let abilities: Vec<String> = proxy.call("GetCapabilities", &()).await?;
+        Ok(abilities.iter().any(|a| a == "body-markup"))
+    }
+
+    /// Ends when there is no service to talk to; a notice it refuses is only logged.
     async fn serve(mut rx: UnboundedReceiver<Notice>, clicks: mpsc::Sender<TrayEvent>, ctx: egui::Context) -> zbus::Result<()> {
         let conn = zbus::Connection::session().await?;
         let proxy = zbus::Proxy::new(&conn, SERVICE, PATH, SERVICE).await?;
-        let abilities: Vec<String> = proxy.call("GetCapabilities", &()).await?;
-        let markup = abilities.iter().any(|a| a == "body-markup");
+        let mut owners = proxy.receive_owner_changed().await?;
+        let mut markup = reads_markup(&proxy).await?;
         let mut signals = proxy.receive_all_signals().await?;
         let mut shown: HashMap<u32, (TrayCmd, Option<String>)> = HashMap::new();
+        let mut last: HashMap<About, u32> = HashMap::new();
         loop {
             tokio::select! {
-                notice = rx.recv() => {
-                    let Some(notice) = notice else { return Ok(()) };
-                    let id: u32 = proxy.call("Notify", &request(&notice, markup)).await?;
-                    shown.insert(id, (notice.open, None));
+                // In this order, so that no id of a service that is gone goes to its successor.
+                biased;
+                owner = next(&mut owners) => {
+                    let Some(owner) = owner else { return Ok(()) };
+                    shown.clear();
+                    last.clear();
+                    if owner.is_some() {
+                        markup = reads_markup(&proxy).await?;
+                    }
                 }
-                signal = std::future::poll_fn(|cx| std::pin::Pin::new(&mut signals).poll_next(cx)) => {
+                signal = next(&mut signals) => {
                     let Some(signal) = signal else { return Ok(()) };
                     match signal.header().member().map(|m| m.as_str()) {
                         // Comes before the click it belongs to: with it, Wayland lets us raise the window.
                         Some("ActivationToken") => {
-                            let (id, token): (u32, String) = signal.body().deserialize()?;
-                            if let Some(entry) = shown.get_mut(&id) {
+                            if let Ok((id, token)) = signal.body().deserialize::<(u32, String)>()
+                                && let Some(entry) = shown.get_mut(&id)
+                            {
                                 entry.1 = Some(token);
                             }
                         }
                         Some("ActionInvoked") => {
-                            let (id, _): (u32, String) = signal.body().deserialize()?;
-                            if let Some((command, activation_token)) = shown.remove(&id) {
+                            if let Ok((id, _)) = signal.body().deserialize::<(u32, String)>()
+                                && let Some((command, activation_token)) = shown.remove(&id)
+                            {
                                 let _ = clicks.send(TrayEvent { command, activation_token });
                                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                             }
                         }
                         Some("NotificationClosed") => {
-                            let (id, _): (u32, u32) = signal.body().deserialize()?;
-                            shown.remove(&id);
+                            if let Ok((id, _)) = signal.body().deserialize::<(u32, u32)>() {
+                                shown.remove(&id);
+                                last.retain(|_, shown| *shown != id);
+                            }
                         }
                         _ => {}
+                    }
+                }
+                notice = rx.recv() => {
+                    let Some(notice) = notice else { return Ok(()) };
+                    let replaces = notice.about.and_then(|about| last.get(&about).copied()).unwrap_or(0);
+                    match proxy.call::<_, _, u32>("Notify", &request(&notice, replaces, markup)).await {
+                        Ok(id) => {
+                            shown.insert(id, (notice.open, None));
+                            if let Some(about) = notice.about {
+                                last.insert(about, id);
+                            }
+                        }
+                        Err(e) => tracing::warn!("the desktop didn't show a notification: {e}"),
                     }
                 }
             }
@@ -188,13 +244,116 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn requests_have_the_service_signature_and_no_markup_from_people() {
-        let notice = Notice { title: "Ferris <3".into(), body: "a < b & <a href='x'>c</a>".into(), open: TrayCmd::Friends };
-        let msg = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap().build(&imp::request(&notice, true)).unwrap();
+        let notice = Notice { title: "Ferris <3".into(), body: "a < b & <a href='x'>c</a>".into(), open: TrayCmd::Friends, about: None };
+        let msg = zbus::message::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap().build(&imp::request(&notice, 7, true)).unwrap();
         assert_eq!(msg.body().signature().to_string_no_parens(), "susssasa{sv}i");
-        let (_, _, _, title, body, ..) = imp::request(&notice, true);
+        let (_, replaces, _, title, body, ..) = imp::request(&notice, 7, true);
+        assert_eq!(replaces, 7);
         // The title is plain text for every service.
         assert_eq!(title, "Ferris <3");
         assert_eq!(body, "a &lt; b &amp; &lt;a href='x'&gt;c&lt;/a&gt;");
-        assert_eq!(imp::request(&notice, false).4, notice.body);
+        assert_eq!(imp::request(&notice, 7, false).4, notice.body);
+    }
+    /// Runs itself again on a bus of its own, so that it finds neither the
+    /// session's notification service nor anybody to disturb.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notifications_survive_refusals_and_a_new_service() {
+        use std::io::BufRead as _;
+        use std::process::{Command, Stdio};
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::time::Duration;
+
+        if std::env::var_os("AURORA_PRIVATE_BUS").is_none() {
+            let dir = std::env::temp_dir().join(format!("aurora-notify-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = dir.join("bus.conf");
+            let rules = r#"<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>"#;
+            std::fs::write(&config, format!("<busconfig><type>session</type><listen>unix:dir={}</listen>{rules}</busconfig>", dir.display())).unwrap();
+            let bus = Command::new("dbus-daemon").arg("--config-file").arg(&config).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn();
+            let Ok(mut bus) = bus else {
+                eprintln!("skipped: no dbus-daemon here");
+                return;
+            };
+            let mut address = String::new();
+            std::io::BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
+            let run = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "notify::tests::notifications_survive_refusals_and_a_new_service", "--nocapture"])
+                .env("AURORA_PRIVATE_BUS", "1")
+                .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
+                .output()
+                .unwrap();
+            let _ = bus.kill();
+            let _ = bus.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+
+        /// Reports each call as (body, replaced id), and numbers them from `next`.
+        struct Service {
+            next: u32,
+            calls: Sender<(String, u32)>,
+        }
+        type Hints = std::collections::HashMap<String, zbus::zvariant::OwnedValue>;
+        #[zbus::interface(name = "org.freedesktop.Notifications")]
+        impl Service {
+            fn get_capabilities(&self) -> Vec<String> {
+                Vec::new()
+            }
+            #[allow(clippy::too_many_arguments)]
+            fn notify(&mut self, _app: String, replaces: u32, _icon: String, _title: String, body: String, _actions: Vec<String>, _hints: Hints, _timeout: i32) -> zbus::fdo::Result<u32> {
+                self.calls.send((body.clone(), replaces)).unwrap();
+                if body == "refused" {
+                    return Err(zbus::fdo::Error::LimitsExceeded("too many".into()));
+                }
+                self.next += 1;
+                Ok(if replaces == 0 { self.next } else { replaces })
+            }
+        }
+        const NAME: &str = "org.freedesktop.Notifications";
+        const PATH: &str = "/org/freedesktop/Notifications";
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let start = |next| -> (zbus::Connection, Receiver<(String, u32)>) {
+            let (calls, seen) = channel();
+            let bus = zbus::connection::Builder::session().unwrap().serve_at(PATH, Service { next, calls }).unwrap().name(NAME).unwrap();
+            (rt.block_on(bus.build()).unwrap(), seen)
+        };
+        let get = |seen: &Receiver<(String, u32)>| seen.recv_timeout(Duration::from_secs(5)).expect("the service was called");
+        let is = |body: &str, replaces: u32| (body.to_string(), replaces);
+        let pause = || std::thread::sleep(imp::RETRY * 2);
+
+        let (clicks, _clicked) = channel();
+        let mut notifier = Notifier::new(clicks, egui::Context::default());
+        let mut send = |body: &str, about| notifier.send(Notice { title: "Ferris".into(), body: body.into(), open: TrayCmd::Friends, about });
+        let (chat, state) = (Some(About::Chat(8)), Some(About::Friend(8)));
+
+        // Aurora starts before the service.
+        send("nobody is there", None);
+        pause();
+        let (service, seen) = start(10);
+        assert!(send("first", chat));
+        assert_eq!(get(&seen), is("first", 0));
+        // One place for the messages of a friend, another for their state.
+        assert!(send("second", chat) && send("online", state) && send("third", chat));
+        assert_eq!([get(&seen), get(&seen), get(&seen)], [is("second", 11), is("online", 0), is("third", 11)]);
+        // One refusal isn't the end.
+        assert!(send("refused", None) && send("after", None));
+        assert_eq!([get(&seen), get(&seen)], [is("refused", 0), is("after", 0)]);
+        // Closed: nothing to replace any more.
+        rt.block_on(service.emit_signal(None::<&str>, PATH, NAME, "NotificationClosed", &(11u32, 2u32))).unwrap();
+        pause();
+        assert!(send("fourth", chat));
+        assert_eq!(get(&seen), is("fourth", 0));
+
+        // The service restarts, and its successor counts from the start again.
+        rt.block_on(service.release_name(NAME)).unwrap();
+        pause();
+        send("nobody is there", chat);
+        pause();
+        let (_service, seen) = start(10);
+        pause();
+        assert!(send("fifth", chat));
+        assert_eq!(get(&seen), is("fifth", 0));
     }
 }
