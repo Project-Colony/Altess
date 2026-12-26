@@ -520,15 +520,21 @@ impl Chips {
     /// One more chip. Returns it, and whether its cross was clicked.
     pub(super) fn add(&mut self, ui: &mut Ui, id: impl egui::AsIdSalt, name: &str, look: &ChipLook) -> (egui::Response, bool) {
         let color = if look.removed { hex(0x8f3636) } else { Color32::WHITE };
-        let text = ui.painter().layout_no_wrap(name.to_owned(), w::font(13.0), color);
-        let shown = text.size().x.min(120.0).ceil();
         // Where the picture begins, and the name.
         let (picture, words) = match (look.faces.is_empty(), look.of_game) {
             (true, _) => (0.0, 6.0),
             (_, true) => (2.0, 24.0),
             (_, false) => (6.0, 30.0),
         };
-        let size = vec2(words + shown + if look.cross { 20.0 } else { 6.0 }, 22.0);
+        let end = if look.cross { 20.0 } else { 6.0 };
+        // Steam cuts only the names of friends. Others end with the line at the latest.
+        let friend = !look.faces.is_empty() && !look.of_game;
+        let text = match friend {
+            true => ui.painter().layout_no_wrap(name.to_owned(), w::font(13.0), color),
+            false => s::cut(ui.painter(), name, w::font(13.0), color, self.room.width() - 6.0 - words - end),
+        };
+        let shown = text.size().x.min(if friend { 120.0 } else { f32::INFINITY }).ceil();
+        let size = vec2(words + shown + end, 22.0);
         if self.at.x + size.x + 2.0 > self.room.right() && self.at.x > self.room.left() + 4.0 {
             self.at = pos2(self.room.left() + 4.0, self.at.y + 26.0);
         }
@@ -1284,6 +1290,19 @@ mod tests {
             shapes.iter().find(|s| s.1 == ON && s.0.height() == 22.0).expect("a chip").0.width()
         };
         assert_eq!(width(Friend(7)), width(SinglePlayer) + 24.0);
+        // The name of a friend is cut after 120 points, that of a filter is not.
+        let long = model::Persona { steam_id: 7, name: Other(2, 25).label().into(), ..Default::default() };
+        bench.state.apply(&client::Event::Personas(vec![long]));
+        let mut width = |choice| {
+            bench.library.steam.filter.choices = vec![choice];
+            let shapes = bench.frame(0.2, vec![]);
+            shapes.iter().find(|s| s.1 == ON && s.0.height() == 22.0).expect("a chip").0
+        };
+        assert_eq!(width(Friend(7)).width(), 30.0 + 120.0 + 20.0);
+        assert!(width(Other(2, 25)).width() > 6.0 + 130.0 + 20.0);
+        // The longest one ends before the cross that leaves the search, which begins at 195.
+        let longest = width(Deck(0));
+        assert!((185.0..=193.0).contains(&longest.right()), "{longest:?}");
     }
 
     #[test]
