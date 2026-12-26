@@ -1910,7 +1910,11 @@ impl eframe::App for SteamApp {
         } else if self.window_mode != Some(mode) {
             self.window_mode = Some(mode);
             self.least_size = least_size;
-            let (base_size, base_min, resizable) = window_size(mode, ui::steam(&self.prefs.theme));
+            let steam = ui::steam(&self.prefs.theme);
+            // Steam names this window by what is in it.
+            let title = if mode == WindowMode::Small && steam { i18n::t!("Aurora Games List") } else { i18n::BRAND };
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.into()));
+            let (base_size, base_min, resizable) = window_size(mode, steam);
             let desired = if mode == WindowMode::Main { at_least(self.prefs.win_size.unwrap_or(base_size), base_min) } else { base_size };
             let (size, min) = match monitor_size {
                 Some(mon) => {

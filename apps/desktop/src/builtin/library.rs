@@ -3824,9 +3824,6 @@ impl Library {
 
     /// Compact single-column game list for `View -> Small Mode`.
     pub(crate) fn show_small_mode(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
-        if ui::steam(t) && self.steam_small_mode(ui, t, ctx) {
-            return;
-        }
         self.finish_uninstalls(ctx);
         self.downloading = ctx
             .state
@@ -3836,7 +3833,13 @@ impl Library {
             .map(|d| (d.app_id, d.paused))
             .collect();
         self.queued = ctx.state.download_queue.iter().copied().collect();
+        if !(ui::steam(t) && self.steam_small_mode(ui, t, ctx)) {
+            self.small_mode_list(ui, t, ctx);
+        }
+        self.small_mode_dialogs(ui, t, ctx);
+    }
 
+    fn small_mode_list(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         ui.add_space(4.0);
         let width = ui.available_width();
         w::search(ui, t, &mut self.search, t!("Search games"), width);
@@ -3923,7 +3926,9 @@ impl Library {
                 }
             }
         });
+    }
 
+    fn small_mode_dialogs(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         self.add_dialog(ui, t, ctx);
         self.import_dialog(ui, t, ctx);
         self.reader(ui, t, ctx);
