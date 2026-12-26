@@ -92,3 +92,28 @@
 # --- Sign-in and small windows ---
 
 # --- Store, community, profile, inventory ---
+
+# --- Proton, runtimes and redistributables ---
+"Proton and runtimes" = "Proton 与运行时"
+"Windows games run with Proton, which needs the folder of an installed Steam client. None was found on this computer." = "Windows 游戏通过 Proton 运行，它需要已安装的 Steam 客户端的文件夹。这台电脑上没有找到。"
+"What Steam uses to run games on Linux. Aurora and the official client share these files, so each one is installed once." = "Steam 在 Linux 上运行游戏所用的工具。Aurora 与官方客户端共用这些文件，因此每个只需安装一次。"
+"The list of versions comes from Steam when you are online." = "版本列表在您联网时由 Steam 提供。"
+"Show older versions ({n})" = "显示旧版本（{n}）"
+"Your games need more of these" = "您的游戏还需要其他组件"
+"Needed by {name}" = "{name} 需要它"
+"This frees {size}. Games that use it ask for it again the next time you start them." = "这将释放 {size}。使用它的游戏下次启动时会再次要求安装。"
+"Install what {name} needs?" = "安装 {name} 所需的组件？"
+"Steam's own files are missing for this game:" = "此游戏缺少以下 Steam 组件："
+"Aurora downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished." = "Aurora 会将它们下载到您的 Steam 文件夹，官方客户端也会使用它们。下载完成后请再次点击“开始游戏”。"
+"The game may also start with what is there, but some of it may not work." = "游戏也可以用现有的组件启动，但部分功能可能无法使用。"
+"Start without them" = "不安装直接启动"
+"{name} is installed" = "{name} 已安装"
+"{name} is uninstalled" = "{name} 已卸载"
+"{name} wasn't uninstalled" = "{name} 未能卸载"
+"What this game runs with is being downloaded. You can play when that finishes." = "运行此游戏所需的组件正在下载。下载完成后即可开始游戏。"
+"This tool is being downloaded." = "该工具正在下载。"
+"The official Steam client has started to update this tool. Let it finish there first." = "官方 Steam 客户端已开始更新此工具。请先让它完成。"
+"Close your game first: it may be using this tool." = "请先关闭游戏：它可能正在使用此工具。"
+"Close the official Steam client first. While it is open, it updates this tool by itself." = "请先关闭官方 Steam 客户端。它打开时会自行更新此工具。"
+"Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Aurora uses the same files." = "Steam 不允许此帐户下载该工具。请在官方 Steam 客户端中安装（库，筛选“工具”）：Aurora 使用相同的文件。"
+"No Proton is installed. The settings list the versions you can install." = "未安装 Proton。设置中列出了可以安装的版本。"
