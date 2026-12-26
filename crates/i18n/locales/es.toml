@@ -564,7 +564,7 @@
 "Change" = "Cambiar"
 "Reset" = "Restablecer"
 "Open steam:// links with Aurora" = "Abrir los enlaces steam:// con Aurora"
-"Store buttons, desktop shortcuts and links like steam://rungameid/570 will open here. Turning it off gives them back to the official Steam client." = "Los botones de la tienda, los accesos directos y los enlaces como steam://rungameid/570 se abrirán aquí. Al desactivarlo vuelven al cliente oficial de Steam."
+"Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Aurora can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client." = "Los botones de la Tienda, los accesos directos del escritorio y los enlaces de páginas web se abrirán aquí. Un enlace como steam://rungameid/570 inicia el juego sin volver a preguntar. Aurora no puede seguir algunos enlaces de Steam, como las invitaciones a partidas, y lo avisa. Al desactivarlo, todos vuelven al cliente oficial de Steam."
 "steam:// links now open in Aurora" = "Los enlaces steam:// ahora se abren en Aurora"
 "steam:// links handed back" = "Enlaces steam:// devueltos a Steam"
 "Cart" = "Carro"

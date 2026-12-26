@@ -559,7 +559,7 @@
 "Change" = "更改"
 "Reset" = "重置"
 "Open steam:// links with Aurora" = "使用 Aurora 打开 steam:// 链接"
-"Store buttons, desktop shortcuts and links like steam://rungameid/570 will open here. Turning it off gives them back to the official Steam client." = "商店按钮、桌面快捷方式以及 steam://rungameid/570 之类的链接将在此处打开。关闭后会交还给官方 Steam 客户端。"
+"Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Aurora can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client." = "商店按钮、桌面快捷方式和网页上的链接将在这里打开。steam://rungameid/570 这样的链接会直接启动游戏，不再询问。Aurora 无法处理某些 Steam 链接（例如游戏邀请），并会给出提示。关闭后，所有链接交还给官方 Steam 客户端。"
 "steam:// links now open in Aurora" = "steam:// 链接现在会在 Aurora 中打开"
 "steam:// links handed back" = "steam:// 链接已交还"
 "Cart" = "购物车"

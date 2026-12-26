@@ -1143,7 +1143,7 @@ fn steam_links(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, handler: &mut Option<bool>
             ui.vertical(|ui| {
                 ui.set_max_width(ui.available_width() - 60.0); // the switch
                 ui.label(w::text_semibold(t!("Open steam:// links with Aurora"), 14.5, t.text));
-                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links like steam://rungameid/570 will open here. Turning it off gives them back to the official Steam client."), 12.5, t.text_dim)).wrap());
+                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Aurora can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client."), 12.5, t.text_dim)).wrap());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(toggle(&mut on)).changed() {

@@ -1228,6 +1228,9 @@ impl SteamApp {
 
     fn handle_links(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, actions: &mut Vec<Action>) {
         while let Ok(request) = self.links.try_recv() {
+            if request.arg == crate::links::STAY_HIDDEN {
+                continue;
+            }
             let in_game = self.state.phase == Phase::LoggedIn
                 && crate::links::is_aurora_link(&request.arg)
                 && (self.overlay.is_visible() || self.overlay.game_has_focus(&self.local));
@@ -1347,6 +1350,10 @@ impl SteamApp {
             }
             Some(Link::Page(p)) => actions.push(nav(p, None)),
             Some(Link::Show) => {}
+            Some(Link::Unsupported) => {
+                let link: String = raw.chars().take(100).collect();
+                self.toast(ctx.input(|i| i.time), i18n::t!("This Steam link isn't supported."), link);
+            }
             None => return false,
         }
         true
