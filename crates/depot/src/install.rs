@@ -51,6 +51,9 @@ pub struct Progress {
     /// With `cancel`: another download goes first and this one goes on later,
     /// so what has arrived stays on the disk.
     pub set_aside: AtomicBool,
+    /// Somebody waits for this download, such as the start of a game: a network
+    /// cut ends it after one round of attempts, and is not waited out.
+    pub waited_for: AtomicBool,
     /// The folder is this download's own: what is in it was downloaded before.
     pub fresh: AtomicBool,
     /// The download ended (done, failed or cancelled): progress updates stop.
@@ -561,6 +564,7 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
                                 cut = None;
                                 until_ended(&ended, wait_while_paused(&progress)).await?;
                             }
+                            Err(e) if progress.waited_for.load(Ordering::Relaxed) => return Err(e),
                             Err(e) if cut.get_or_insert_with(Instant::now).elapsed() >= CUT_LIMIT => return Err(e),
                             Err(_) => {}
                         }
@@ -1319,6 +1323,18 @@ mod stop_tests {
         assert!(begun.elapsed() > CUT_LIMIT);
         // Two or three rounds of five attempts for four chunks. The others are never started.
         assert!(game.server.asked() <= 60, "{}", game.server.asked());
+    }
+
+    #[tokio::test]
+    async fn a_cut_ends_a_download_that_somebody_waits_for() {
+        let game = Game::new("waited-for", 40);
+        game.server.set(Answer::HangUp);
+        let progress = progress(0);
+        progress.waited_for.store(true, Ordering::Relaxed);
+        let result = game.start(&progress).await.unwrap();
+        assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+        // One round of five attempts for four chunks.
+        assert!(game.server.asked() <= 20, "{}", game.server.asked());
     }
 
     #[tokio::test]

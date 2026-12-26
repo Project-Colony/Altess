@@ -163,11 +163,14 @@ pub async fn sync(
     Ok(report)
 }
 
+/// A game waits for its items, and nobody can pause or cancel this download, so
+/// a network cut ends it. `depot::install` goes on from there the next time.
 fn workshop_progress(concurrency: u32, limit_kbps: u64) -> Arc<depot::Progress> {
     let progress = Arc::new(depot::Progress::default());
     let concurrency = if concurrency == 0 { 16 } else { concurrency.clamp(1, 64) };
     progress.concurrency.store(concurrency, std::sync::atomic::Ordering::Relaxed);
     progress.limit_kbps.store(limit_kbps, std::sync::atomic::Ordering::Relaxed);
+    progress.waited_for.store(true, std::sync::atomic::Ordering::Relaxed);
     progress
 }
 
@@ -637,6 +640,7 @@ mod tests {
         let p0 = workshop_progress(0, 0);
         assert_eq!(p0.concurrency.load(Ordering::Relaxed), 16);
         assert_eq!(p0.limit_kbps.load(Ordering::Relaxed), 0);
+        assert!(p0.waited_for.load(Ordering::Relaxed), "a network cut isn't waited out");
 
         let p_valid = workshop_progress(24, 5_000);
         assert_eq!(p_valid.concurrency.load(Ordering::Relaxed), 24);
