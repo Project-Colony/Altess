@@ -2748,3 +2748,8 @@
 "Same as last time" = "与上次相同"
 "Status when Aurora starts" = "Aurora 启动时的状态"
 "With Invisible, friends see you as offline, and you can still chat." = "选择“隐身”后，好友会看到您处于离线状态，但您仍可聊天。"
+"Launch route" = "启动方式"
+"Choose whether this game starts through the windowless Steam host or the official Steam client." = "选择此游戏是通过无窗口的 Steam 宿主启动，还是通过官方 Steam 客户端启动。"
+"Official Steam client" = "官方 Steam 客户端"
+"Windowless Steam host" = "无窗口的 Steam 宿主"
+"Start through official Steam" = "通过官方 Steam 启动"

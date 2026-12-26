@@ -2750,3 +2750,8 @@
 "Same as last time" = "Igual que la última vez"
 "Status when Aurora starts" = "Estado al iniciar Aurora"
 "With Invisible, friends see you as offline, and you can still chat." = "Con Invisible, tus amigos te ven desconectado y puedes seguir chateando."
+"Launch route" = "Ruta de lanzamiento"
+"Choose whether this game starts through the windowless Steam host or the official Steam client." = "Elige si este juego se inicia mediante el host de Steam sin ventana o el cliente oficial de Steam."
+"Official Steam client" = "Cliente oficial de Steam"
+"Windowless Steam host" = "Host de Steam sin ventana"
+"Start through official Steam" = "Iniciar con Steam oficial"

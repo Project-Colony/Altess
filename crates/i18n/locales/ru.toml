@@ -2859,3 +2859,8 @@
 "Same as last time" = "Как в прошлый раз"
 "Status when Aurora starts" = "Статус при запуске Aurora"
 "With Invisible, friends see you as offline, and you can still chat." = "В режиме «Невидимка» друзья видят вас не в сети, но вы можете общаться в чате."
+"Launch route" = "Способ запуска"
+"Choose whether this game starts through the windowless Steam host or the official Steam client." = "Выберите, запускать ли эту игру через фоновый хост Steam без окна или через официальный клиент Steam."
+"Official Steam client" = "Официальный клиент Steam"
+"Windowless Steam host" = "Фоновый хост Steam без окна"
+"Start through official Steam" = "Запустить через официальный Steam"
