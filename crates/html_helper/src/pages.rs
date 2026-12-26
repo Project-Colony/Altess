@@ -124,6 +124,7 @@ library! {
     soup_cookie_free(Ptr);
 
     webkit_web_context_new_ephemeral() -> Ptr;
+    webkit_web_context_set_sandbox_enabled(Ptr, c_int);
     webkit_web_context_get_website_data_manager(Ptr) -> Ptr;
     webkit_web_context_get_cookie_manager(Ptr) -> Ptr;
     webkit_web_context_set_preferred_languages(Ptr, *const Str);
@@ -962,6 +963,10 @@ pub fn run() {
         (api.gtk_style_context_add_provider_for_screen)((api.gdk_screen_get_default)(), css, above_the_theme);
 
         let context = (api.webkit_web_context_new_ephemeral)();
+        // The process that draws the pages, with frames of other sites in them, cannot
+        // read the player's files. Where that is impossible WebKit ends this process,
+        // and the app goes on with the browser.
+        (api.webkit_web_context_set_sandbox_enabled)(context, 1);
         let fail = 1;
         (api.webkit_website_data_manager_set_tls_errors_policy)((api.webkit_web_context_get_website_data_manager)(context), fail);
         connect(context, c"download-started", on_download as *const c_void, std::ptr::null_mut());
