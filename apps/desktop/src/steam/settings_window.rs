@@ -36,8 +36,11 @@ pub struct State {
     pub open: bool,
     /// The window was asked for: it comes to the front, also when it is open.
     asked: bool,
-    /// It has been on screen.
+    /// It is on screen.
     seen: bool,
+    /// A button here opened something in the main window, which has to come to
+    /// the front, or out of the tray.
+    pub to_main: bool,
 }
 
 impl State {
@@ -48,10 +51,12 @@ impl State {
         !std::mem::replace(&mut self.open, true) && arg.is_none()
     }
 
-    /// Nobody is signed in: the window goes with the account it was about. One
-    /// that was asked for before the sign-in stays.
-    pub fn signed_out(&mut self) {
-        self.open &= !std::mem::take(&mut self.seen);
+    /// Nobody is signed in: the window goes with the account it was about, and
+    /// then this is true. One that was asked for before the sign-in stays.
+    pub fn signed_out(&mut self) -> bool {
+        let gone = std::mem::take(&mut self.seen) && self.open;
+        self.open &= !gone;
+        gone
     }
 }
 
@@ -73,23 +78,30 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         app.current_arg = None;
         app.steam.settings.open = true;
     }
+    // And they were a step of its history, which leads to pages only.
+    app.back.retain(|step| step.0 != "settings");
+    app.forward.retain(|step| step.0 != "settings");
     // Big Picture has settings of its own and covers the screen.
     if !app.steam.settings.open || app.bigpicture.active {
         return;
     }
-    if std::mem::take(&mut app.steam.settings.asked) {
-        ctx.send_viewport_cmd_to(window_id(), egui::ViewportCommand::Focus);
+    let title = t!("Aurora Settings");
+    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), title) {
+        // A new window opens in front: this one is closed for the length of a frame.
+        reopen(ctx, window_id());
+        return;
     }
-    app.steam.settings.seen = true;
     let mut asked = Vec::new();
-    app.steam.settings.open = window(ctx, window_id(), t!("Aurora Settings"), SIZE, |ui| {
+    let open = window(ctx, window_id(), title, SIZE, |ui| {
         let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut asked };
         app.registry.show_page("settings", ui, env);
     });
+    (app.steam.settings.open, app.steam.settings.seen) = (open, open);
     for action in asked {
         // What opens in the main window brings it to the front.
         if let Action::Navigate { page, .. } = &action {
-            ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Focus);
+            app.steam.settings.to_main = true;
+            ctx.request_repaint_of(ViewportId::ROOT);
             if page == ACTIVATE {
                 app.activate = Some(Default::default());
                 continue;
@@ -416,11 +428,10 @@ mod tests {
         let mut state = State::default();
         assert!(state.show(None), "a new window begins at the first page");
         assert!(!state.show(None), "one that is open stays where it is");
-        state.signed_out();
-        assert!(state.open);
+        assert!(!state.signed_out() && state.open);
         state.seen = true;
-        state.signed_out();
-        assert!(!state.open);
+        assert!(state.signed_out() && !state.open);
+        assert!(!state.signed_out(), "only once");
         assert!(!state.show(Some("family")), "a link names the page");
     }
 

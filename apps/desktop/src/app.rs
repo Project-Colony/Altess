@@ -838,6 +838,9 @@ impl SteamApp {
     }
 
     pub fn navigate(&mut self, page: String, arg: Option<String>) {
+        if self.own_window(&page, arg.as_deref()) {
+            return;
+        }
         if page != self.prefs.page || arg != self.current_arg {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.forward.clear();
@@ -846,9 +849,6 @@ impl SteamApp {
     }
 
     fn go(&mut self, page: String, arg: Option<String>) {
-        if self.own_window(&page, arg.as_deref()) {
-            return;
-        }
         self.overlay.desktop_navigation_changed();
         self.registry.navigate(&page, arg.as_deref());
         self.prefs.page = page;
@@ -1573,6 +1573,13 @@ impl eframe::App for SteamApp {
             self.show_window(ctx, frame, None);
         }
         self.settle_in_tray(ctx, frame);
+        if std::mem::take(&mut self.steam.settings.to_main) {
+            let hidden = self.hidden;
+            self.show_window(ctx, frame, None);
+            if !hidden && !crate::chrome::to_front(ctx, self.tray.wayland(), egui::ViewportId::ROOT, i18n::BRAND) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
         if frame.is_window_attached() || self.tray.available() || self.tray_start.is_some() {
             self.tray_restore_retry_at = None;
         } else {
@@ -1721,6 +1728,10 @@ impl eframe::App for SteamApp {
             self.confirm_exit = true;
         }
         self.exit_dialog(&ctx);
+        // The sign-out was in the settings, which close: the sign-in takes their place.
+        if !signed_in_now && self.steam.settings.signed_out() {
+            self.show_window(&ctx, frame, None);
+        }
         let visible = !self.hidden && frame.is_window_attached();
         if !visible {
             // Keep the friends window, overlay and notifications alive while hidden.
@@ -2014,7 +2025,6 @@ impl eframe::App for SteamApp {
             }
             crate::tray::show(self, &ctx);
         } else {
-            self.steam.settings.signed_out();
             crate::login::show(self, ui);
             crate::tray::show(self, &ctx);
         }

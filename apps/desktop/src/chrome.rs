@@ -59,6 +59,20 @@ pub fn fills_screen(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Brings an open window to the front. On Wayland a program can only ask for
+/// that with a token of the desktop, but Hyprland takes the wish on its own
+/// socket. False where nothing could be done.
+pub fn to_front(ctx: &egui::Context, wayland: bool, id: egui::ViewportId, title: &str) -> bool {
+    ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+    #[cfg(target_os = "linux")]
+    if wayland {
+        return crate::hyprland::is_available()
+            && crate::hyprland::bring_to_front(title).inspect_err(|e| tracing::warn!("{e}")).is_ok();
+    }
+    let _ = (wayland, title);
+    true
+}
+
 fn trim_after_frame_id() -> Id {
     Id::unique("trim-after-frame")
 }
