@@ -1444,6 +1444,9 @@ impl SteamApp {
                 actions.push(nav("servers", Some(target)));
             }
             Some(Link::Page(p)) => actions.push(nav(p, None)),
+            // Over a game the page opens in the overlay.
+            Some(Link::Friends) if ui::steam(&self.prefs.theme) && !self.bigpicture.active && !self.overlay.is_visible() => crate::steam::friends::open(self),
+            Some(Link::Friends) => actions.push(nav("community", None)),
             Some(Link::Show) => {}
             Some(Link::Unsupported) => {
                 let link: String = raw.chars().take(100).collect();

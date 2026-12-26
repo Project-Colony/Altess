@@ -190,6 +190,8 @@ pub enum Link {
     Store(u32),
     Connect { addr: String, password: Option<String> },
     Page(&'static str),
+    /// The friends list: a window in the Steam interface, a page elsewhere.
+    Friends,
     Show,
     /// A command Aurora doesn't have, or one with a target it can't read.
     Unsupported,
@@ -259,7 +261,7 @@ fn parse_command(command: &str) -> Option<Link> {
         },
         "nav" | "open" => match parts.next().unwrap_or_default() {
             "downloads" => Link::Page("downloads"),
-            "friends" => Link::Page("community"),
+            "friends" => Link::Friends,
             "settings" => Link::Page("settings"),
             "games" | "library" => Link::Page("library"),
             "servers" => Link::Page("servers"),
@@ -267,7 +269,7 @@ fn parse_command(command: &str) -> Option<Link> {
             "" | "main" => Link::Show,
             _ => return None,
         },
-        "friends" => Link::Page("community"),
+        "friends" => Link::Friends,
         "" => Link::Show,
         _ => return None,
     })
@@ -909,6 +911,7 @@ mod tests {
         assert_eq!(parse("steam://install/440"), Some(Link::Install(440)));
         assert_eq!(parse("steam://store/620"), Some(Link::Store(620)));
         assert_eq!(parse("steam://open/downloads"), Some(Link::Page("downloads")));
+        assert_eq!((parse("steam://open/friends"), parse("steam://friends")), (Some(Link::Friends), Some(Link::Friends)));
         assert_eq!(
             parse("steam://connect/198.51.100.1:27015"),
             Some(Link::Connect { addr: "198.51.100.1:27015".into(), password: None })
