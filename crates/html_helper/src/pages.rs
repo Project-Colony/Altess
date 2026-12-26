@@ -127,6 +127,9 @@ library! {
     webkit_cookie_manager_add_cookie(Ptr, Ptr, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
     webkit_web_view_new_with_context(Ptr) -> Ptr;
     webkit_web_view_new_with_related_view(Ptr) -> Ptr;
+    webkit_web_view_get_user_content_manager(Ptr) -> Ptr;
+    webkit_user_content_manager_add_style_sheet(Ptr, Ptr);
+    webkit_user_style_sheet_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
     webkit_web_view_load_uri(Ptr, Str);
     webkit_web_view_load_alternate_html(Ptr, Str, Str, Str);
     webkit_web_view_stop_loading(Ptr);
@@ -319,6 +322,14 @@ menu menuitem:disabled { color: #8b929a; }
 menu separator { background: #67707b; min-height: 1px; margin: 0; }
 ";
 
+/// Steam's client shows its pages without the header of the website, which has
+/// the logo, the sign-out and a link to install Steam. The second line is for
+/// the pages in the newer style, such as the Market.
+const PAGE_CSS: &CStr = c"
+#global_header, .responsive_header, #responsive_page_menu { display: none !important; }
+header:has(> div > a[href='https://store.steampowered.com/']) { display: none !important; }
+";
+
 /// Aurora's glyphs on a square of 16, in the CSS color of their button.
 #[derive(Clone, Copy)]
 enum Glyph {
@@ -473,7 +484,16 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         (api.gtk_widget_set_halign)(address, start);
         (api.gtk_box_pack_start)(bar, address, 1, 1, 0);
 
-        let view = if opener.is_null() { (api.webkit_web_view_new_with_context)(app.context.get()) } else { (api.webkit_web_view_new_with_related_view)(opener) };
+        let view = if opener.is_null() {
+            let view = (api.webkit_web_view_new_with_context)(app.context.get());
+            let (top_frame, user) = (1, 0);
+            let sheet = (api.webkit_user_style_sheet_new)(PAGE_CSS.as_ptr(), top_frame, user, std::ptr::null(), std::ptr::null());
+            (api.webkit_user_content_manager_add_style_sheet)((api.webkit_web_view_get_user_content_manager)(view), sheet);
+            view
+        } else {
+            // It takes over the style sheet as well.
+            (api.webkit_web_view_new_with_related_view)(opener)
+        };
         let all = (api.gtk_box_new)(column, 0);
         (api.gtk_box_pack_start)(all, bar, 0, 0, 0);
         (api.gtk_box_pack_start)(all, view, 1, 1, 0);
