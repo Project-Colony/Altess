@@ -454,10 +454,16 @@ struct Card {
     k: f32,
 }
 
-/// How much of a toast that stays until `until` shows at `now`.
-fn shown(until: f64, now: f64) -> f32 {
-    let (since, left) = (now - (until - Toast::TIME), until + SLIDE - now);
-    (since.min(left) / SLIDE).clamp(0.0, 1.0) as f32
+/// How much of a toast that came up at `since` and stays until `until` shows at `now`.
+fn shown(since: f64, until: f64, now: f64) -> f32 {
+    ((now - since).min(until + SLIDE - now) / SLIDE).clamp(0.0, 1.0) as f32
+}
+
+/// How many of these heights fit into `room`, counted from the last one, which
+/// always shows.
+fn fitting(heights: impl DoubleEndedIterator<Item = f32>, room: f32) -> usize {
+    let mut sum = 0.0;
+    heights.rev().take_while(|h| { sum += h; sum <= room }).count().max(1)
 }
 
 /// The head and the lines of a toast. Pop-ups that only have a text are
@@ -501,18 +507,19 @@ fn words(state: &client::State, toast: &Toast) -> (Option<(Sign, String)>, Vec<L
     }
 }
 
-fn card(p: &Painter, state: &client::State, toast: &Toast, now: f64) -> Card {
+/// `width` is that of the box: a window can be narrower than Steam's 283 points.
+fn card(p: &Painter, state: &client::State, toast: &Toast, now: f64, width: f32) -> Card {
     let person = match &toast.news {
         News::Message { from: id, .. } | News::Friend(id, _) => Some(state.persona(*id)),
         News::Steam(n) if n.kind == 5 => n.from.map(|id| state.persona(id)),
         _ => None,
     };
     let (head, lines) = words(state, toast);
-    let room = TOAST.x - 10.0 - 44.0 - 12.0 - 10.0 - if person.is_some() { 3.0 } else { 0.0 };
+    let room = width - 10.0 - 44.0 - 12.0 - 10.0 - if person.is_some() { 3.0 } else { 0.0 };
     let lines: Vec<_> = lines.iter().filter(|l| !l.text().trim().is_empty()).map(|l| (l.layout(p, room - if l.sign.is_some() { 18.0 } else { 0.0 }), l.sign)).collect();
     // Steam's texts always fit. Aurora's can be longer, and then the box grows.
     let text = lines.iter().map(|l| l.0.size().y).sum::<f32>() + if head.is_some() { 16.0 } else { 0.0 };
-    Card { person, head, lines, height: TOAST.y.max(text + 16.0), k: shown(toast.until, now) }
+    Card { person, head, lines, height: TOAST.y.max(text + 16.0), k: shown(toast.since, toast.until, now) }
 }
 
 /// The boxes that slide in at the lower right. Steam has them in the corner of
@@ -531,18 +538,22 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) -> b
     let floor = screen.bottom() - keyboard_inset.max(foot);
     let id = egui::Id::unique("steam-toasts");
     let probe = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id));
-    // The last four, the newest at the bottom.
-    let first = app.toasts.len().saturating_sub(4);
-    let cards: Vec<Card> = app.toasts[first..].iter().map(|t| card(&probe, &app.state, t, now)).collect();
+    let width = TOAST.x.min(screen.width());
+    // The last ones, the newest at the bottom, as many as there is room for under the title row.
+    let mut first = app.toasts.len().saturating_sub(Toast::SHOWN);
+    let mut cards: Vec<Card> = app.toasts[first..].iter().map(|t| card(&probe, &app.state, t, now, width)).collect();
+    let over = cards.len() - fitting(cards.iter().map(|c| c.height), floor - screen.top() - 32.0);
+    cards.drain(..over);
+    first += over;
     let height: f32 = cards.iter().map(|c| (c.height * c.k).ceil()).sum();
-    let corner = pos2(screen.right() - TOAST.x, floor - height);
+    let corner = pos2(screen.right() - width, floor - height);
     let mut picked = None;
     egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(corner).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(screen.with_max_y(floor));
-        let (whole, _) = ui.allocate_exact_size(vec2(TOAST.x, height), Sense::hover());
+        let (whole, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let mut top = whole.top();
         for (i, card) in cards.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(whole.left(), top), vec2(TOAST.x, card.height));
+            let rect = Rect::from_min_size(pos2(whole.left(), top), vec2(width, card.height));
             top += (card.height * card.k).ceil();
             let part = match (i, cards.len()) {
                 (0, 2..) => -10.0,
@@ -741,15 +752,25 @@ mod tests {
 
     #[test]
     fn a_toast_slides_in_stays_and_leaves() {
-        let until = 105.0;
-        assert_eq!([99.9, 100.0, 100.3, 102.0, 105.0, 105.3, 106.0].map(|now| shown(until, now)), [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
-        assert!((shown(until, 100.15) - 0.5).abs() < 0.01 && (shown(until, 105.15) - 0.5).abs() < 0.01);
+        let at = |now| shown(100.0, 105.0, now);
+        assert_eq!([99.9, 100.0, 100.3, 102.0, 105.0, 105.3, 106.0].map(at), [0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+        assert!((at(100.15) - 0.5).abs() < 0.01 && (at(105.15) - 0.5).abs() < 0.01);
+        assert_eq!(shown(100.0, 109.0, 104.0), 1.0, "a second message came at 104: the box stays");
+    }
+
+    #[test]
+    fn only_as_many_toasts_show_as_there_is_room_for() {
+        assert_eq!(fitting([70.0; 4].into_iter(), 700.0), 4);
+        // The window of Small Mode, 300 high.
+        assert_eq!(fitting([70.0; 4].into_iter(), 268.0), 3);
+        assert_eq!(fitting([200.0, 70.0, 70.0].into_iter(), 268.0), 2, "the newest ones");
+        assert_eq!(fitting([70.0; 4].into_iter(), 20.0), 1);
     }
 
     #[test]
     fn a_toast_is_as_large_as_steams_and_grows_for_a_long_text() {
         let state = state();
-        let toast = |news, title: &str, body: &str| Toast { title: title.into(), body: body.into(), until: 105.0, news, serial: 0 };
+        let toast = |news, title: &str, body: &str| Toast { title: title.into(), body: body.into(), since: 100.0, until: 105.0, news, serial: 0 };
         let long = "The saved sign-in for this account isn't available on this computer any more. ".repeat(3);
         let ctx = steam();
         let mut heights = Vec::new();
@@ -761,8 +782,11 @@ mod tests {
                 toast(News::Message { from: FRIEND, to: ChatTarget::Friend(FRIEND), text: long.clone() }, "Ferris", &long),
                 toast(News::Download(620), "Portal 2", ""),
             ]
-            .map(|t| card(ui.painter(), &state, &t, 102.0).height)
+            .map(|t| card(ui.painter(), &state, &t, 102.0, TOAST.x).height)
             .to_vec();
+            // In a window of 230 points the words stop at its edge.
+            let narrow = card(ui.painter(), &state, &toast(News::Text, &"word ".repeat(30), ""), 102.0, 230.0);
+            assert!(narrow.lines.iter().all(|l| l.0.size().x <= 230.0 - 76.0) && narrow.height > 70.0);
         });
         assert_eq!((heights[0], heights[2], heights[3], heights[4]), (70.0, 70.0, 70.0, 70.0));
         assert!(heights[1] > 90.0, "{heights:?}");

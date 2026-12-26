@@ -237,6 +237,8 @@ pub struct Activate {
 pub struct Toast {
     pub title: String,
     pub body: String,
+    /// When it came up, and when it goes.
+    pub since: f64,
     pub until: f64,
     pub news: News,
     /// Tells it from the others on screen, which can say the same.
@@ -246,6 +248,21 @@ pub struct Toast {
 impl Toast {
     /// Seconds that one stays.
     pub const TIME: f64 = 5.0;
+    /// How many the window shows at most.
+    pub const SHOWN: usize = 4;
+
+    /// Adds it to `toasts`. With `join`, a message takes the place of the one
+    /// before it in the same chat while that is in sight, as in the
+    /// notifications of the desktop.
+    fn add(self, toasts: &mut Vec<Toast>, join: bool) {
+        let first = toasts.len().saturating_sub(Self::SHOWN);
+        let chat = |news: &News| if let News::Message { to, .. } = news { Some(*to) } else { None };
+        let same = toasts[first..].iter_mut().find(|t| join && t.until > self.since && chat(&t.news).is_some() && chat(&t.news) == chat(&self.news));
+        match same {
+            Some(old) => *old = Toast { since: old.since, serial: old.serial, ..self },
+            None => toasts.push(self),
+        }
+    }
 }
 
 /// What to do about a download when the app is to exit.
@@ -631,7 +648,7 @@ impl SteamApp {
 
     fn toast_about(&mut self, now: f64, title: String, body: String, news: News) {
         let serial = self.toasts.last().map_or(0, |t| t.serial + 1);
-        self.toasts.push(Toast { title, body, until: now + Toast::TIME, news, serial });
+        Toast { title, body, since: now, until: now + Toast::TIME, news, serial }.add(&mut self.toasts, ui::steam(&self.prefs.theme));
     }
 
     /// A pop-up in the window, or one of the desktop while the window is hidden.
@@ -2349,7 +2366,29 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, clamp_position_to_monitor, clamp_window_to_monitor, safe_work_area};
+    use super::{ChatTarget, News, Prefs, Toast, clamp_position_to_monitor, clamp_window_to_monitor, safe_work_area};
+
+    #[test]
+    fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
+        let mut toasts = Vec::new();
+        let mut say = |now: f64, to: Option<ChatTarget>, text: &str, join: bool| {
+            let news = to.map_or(News::Text, |to| News::Message { from: 7, to, text: text.into() });
+            let serial = toasts.last().map_or(0, |t: &Toast| t.serial + 1);
+            Toast { title: text.into(), body: String::new(), since: now, until: now + Toast::TIME, news, serial }.add(&mut toasts, join);
+            toasts.iter().map(|t| (t.title.clone(), t.since, t.until)).collect::<Vec<_>>()
+        };
+        let (ferris, group) = (Some(ChatTarget::Friend(7)), Some(ChatTarget::Group(7)));
+        say(0.0, ferris, "one", true);
+        say(1.0, None, "saved", true);
+        say(2.0, None, "saved", true);
+        let seen = say(3.0, ferris, "two", true);
+        // It stays where it is, does not slide in again and has its time anew.
+        assert_eq!(seen[0], ("two".into(), 0.0, 8.0));
+        assert_eq!(seen.len(), 3, "a text of Aurora's own never joins: {seen:?}");
+        assert_eq!(say(4.0, group, "another chat", true).len(), 4);
+        assert_eq!(say(8.5, ferris, "after it was gone", true).len(), 5);
+        assert_eq!(say(8.6, ferris, "the other interfaces", false).len(), 6);
+    }
 
     #[test]
     fn steam_deck_1280x800_window_clamping_clears_kde_taskbar() {
