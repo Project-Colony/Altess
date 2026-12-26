@@ -707,7 +707,7 @@ impl Extension for Library {
         });
         if !cfg!(windows) {
             let before = self.through_steam;
-            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Aurora uses the windowless Steam host by default. Turn this on for games that need the official Steam client."), &mut self.through_steam);
+            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Aurora uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game."), &mut self.through_steam);
             if self.through_steam != before {
                 client::launch_through_steam(self.through_steam);
             }

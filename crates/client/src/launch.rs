@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchRoute {
-    /// Follow Aurora's automatic detection and global preference.
+    /// The official client for games with anti-cheat; for the others Aurora's
+    /// detection and the global preference.
     #[default]
     Auto,
     /// Always start this game through the official Steam client.
@@ -63,24 +64,15 @@ pub(crate) fn mode_with_options(
     route: LaunchRoute,
     global_prefer_official: bool,
 ) -> LaunchMode {
+    let ac = anti_cheat(app, install_dir);
     let force_official = match route {
-        LaunchRoute::Auto => {
-            #[cfg(not(windows))]
-            {
-                global_prefer_official
-            }
-            #[cfg(windows)]
-            {
-                false
-            }
-        }
+        LaunchRoute::Auto => ac.is_some() || (cfg!(not(windows)) && global_prefer_official),
         LaunchRoute::OfficialSteam => true,
         LaunchRoute::WindowlessHost => false,
     };
 
     let executable = launch_exe(app, install_dir).filter(|path| path.is_file());
     let use_host = host_ready && !force_official && executable.is_some();
-    let ac = anti_cheat(app, install_dir);
     if !use_host {
         if let Some(ac) = ac {
             return LaunchMode::OfficialSteam { anti_cheat: ac };
@@ -90,8 +82,9 @@ pub(crate) fn mode_with_options(
     if use_host {
         // Demand-driven hybrid routing (without OfficialSteam):
         // Keep HeadlessHost as default when no controller translation/custom
-        // layout is needed, or whenever Steam DRM or anti-cheat requires Valve's
-        // engine (those launches use our external OS virtual gamepad instead).
+        // layout is needed, or whenever Steam DRM or anti-cheat (host chosen for
+        // the game) requires Valve's engine (those launches use our external OS
+        // virtual gamepad instead).
         // For non-DRM, non-anti-cheat Windows/Proton games that actively need
         // Steam Input translation or custom bindings, route to Aurora's
         // steamclient so ISteamInput + layouts + XInput SHM run natively.
@@ -3774,7 +3767,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_headless_for_regular_and_anti_cheat_games() {
+    fn defaults_to_headless_for_regular_games_and_official_for_anti_cheat() {
         let dir = std::env::temp_dir().join(format!("aurora-headless-default-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (executable, os) = if cfg!(windows) { ("game.exe", "windows") } else { ("game", "linux") };
@@ -3794,7 +3787,7 @@ mod tests {
         let fallback = mode_with_host(&app, &dir, 2, false);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(regular, LaunchMode::HeadlessHost { steam_drm: false });
-        assert_eq!(protected, LaunchMode::HeadlessHost { steam_drm: false });
+        assert_eq!(protected, LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() });
         assert_eq!(fallback, LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() });
     }
 
@@ -3846,22 +3839,19 @@ mod tests {
         let expected_official_vac = LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() };
         let expected_host = LaunchMode::HeadlessHost { steam_drm: false };
 
-        // Auto + global_prefer_official=false + host_ready=true -> HeadlessHost
-        assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, false), expected_host);
-        assert_eq!(mode_with_options(&vac, &dir, 2, true, LaunchRoute::Auto, false), expected_host);
-
-        // Auto + global_prefer_official=true + host_ready=true -> OfficialSteam on non-Windows, HeadlessHost on Windows
-        if cfg!(windows) {
-            assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, true), expected_host);
-            assert_eq!(mode_with_options(&vac, &dir, 2, true, LaunchRoute::Auto, true), expected_host);
-        } else {
-            assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, true), expected_official_regular);
-            assert_eq!(mode_with_options(&vac, &dir, 2, true, LaunchRoute::Auto, true), expected_official_vac);
+        // Auto -> anti-cheat goes to the official client whatever the rest says.
+        for global_prefer in [false, true] {
+            for host_ready in [false, true] {
+                assert_eq!(mode_with_options(&vac, &dir, 2, host_ready, LaunchRoute::Auto, global_prefer), expected_official_vac);
+            }
         }
 
-        // Auto + host_ready=false -> VAC falls back to OfficialSteam; regular is not HeadlessHost
-        assert_eq!(mode_with_options(&vac, &dir, 2, false, LaunchRoute::Auto, false), expected_official_vac);
-        assert_eq!(mode_with_options(&vac, &dir, 2, false, LaunchRoute::Auto, true), expected_official_vac);
+        // Auto + regular game -> HeadlessHost, or OfficialSteam with the global preference (not on Windows)
+        assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, false), expected_host);
+        let preferred = if cfg!(windows) { &expected_host } else { &expected_official_regular };
+        assert_eq!(&mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, true), preferred);
+
+        // Auto + host_ready=false -> regular is not HeadlessHost
         assert!(!matches!(
             mode_with_options(&regular, &dir, 2, false, LaunchRoute::Auto, false),
             LaunchMode::HeadlessHost { .. }
@@ -3914,8 +3904,11 @@ mod tests {
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::WindowlessHost);
         assert_eq!(mode_with_host(&vac, &dir, 2, true), expected_host);
 
+        assert!(needs_anti_cheat_warning(&vac, &dir, &mode_with_host(&vac, &dir, 2, true)));
+
         set_app_launch_route(vac.app_id, LaunchRoute::Auto);
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::Auto);
+        assert_eq!(mode_with_host(&vac, &dir, 2, true), expected_official_vac);
 
         std::fs::remove_dir_all(dir).unwrap();
     }

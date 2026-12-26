@@ -1738,7 +1738,7 @@
 "Home" = "Главная"
 "My profile" = "Мой профиль"
 "Start games through the official Steam client" = "Запускать игры через официальный клиент Steam"
-"Aurora uses the windowless Steam host by default. Turn this on for games that need the official Steam client." = "По умолчанию Aurora использует хост Steam без окна. Включите эту настройку для игр, которым нужен официальный клиент Steam."
+"Aurora uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game." = "По умолчанию Aurora использует хост Steam без окна, а для игр с античитом — официальный клиент. Включите эту настройку, чтобы запускать все игры через официальный клиент."
 
 # Steam-DRM games on the headless host / background Steam (Linux & Windows)
 "Your Steam (no window)" = "Ваш Steam (без окна)"
@@ -2860,7 +2860,7 @@
 "Status when Aurora starts" = "Статус при запуске Aurora"
 "With Invisible, friends see you as offline, and you can still chat." = "В режиме «Невидимка» друзья видят вас не в сети, но вы можете общаться в чате."
 "Launch route" = "Способ запуска"
-"Choose whether this game starts through the windowless Steam host or the official Steam client." = "Выберите, запускать ли эту игру через фоновый хост Steam без окна или через официальный клиент Steam."
+"Choose whether this game starts through the windowless Steam host or the official Steam client. Auto uses the official client when the game has anti-cheat." = "Выберите, запускать ли эту игру через фоновый хост Steam без окна или через официальный клиент Steam. «Авто» выбирает официальный клиент, если в игре есть античит."
 "Official Steam client" = "Официальный клиент Steam"
 "Windowless Steam host" = "Фоновый хост Steam без окна"
 "Start through official Steam" = "Запустить через официальный Steam"

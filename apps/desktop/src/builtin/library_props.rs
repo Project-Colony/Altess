@@ -670,7 +670,7 @@ impl Library {
             ui,
             t,
             t!("Launch route"),
-            t!("Choose whether this game starts through the windowless Steam host or the official Steam client."),
+            t!("Choose whether this game starts through the windowless Steam host or the official Steam client. Auto uses the official client when the game has anti-cheat."),
             |ui| {
                 let label = |route: client::LaunchRoute| match route {
                     client::LaunchRoute::Auto => t!("Auto"),
