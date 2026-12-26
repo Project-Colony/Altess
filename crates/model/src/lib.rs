@@ -1890,6 +1890,15 @@ pub struct Achievement {
     pub global_percent: f32,
 }
 
+/// A game's achievements in the order of its page: the ones you have, newest
+/// first, then the ones you don't, most common first and hidden ones last.
+pub fn achievements_by_state(list: &[Achievement]) -> (Vec<&Achievement>, Vec<&Achievement>) {
+    let (mut unlocked, mut locked): (Vec<_>, Vec<_>) = list.iter().partition(|a| a.unlocked);
+    unlocked.sort_by_key(|a| std::cmp::Reverse(a.unlock_time));
+    locked.sort_by(|a, b| a.hidden.cmp(&b.hidden).then(b.global_percent.total_cmp(&a.global_percent)));
+    (unlocked, locked)
+}
+
 /// A game on someone's profile, with their playtime.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlayerGame {
@@ -1985,6 +1994,21 @@ pub fn currency_country(code: i32) -> Option<&'static str> {
 pub fn store_country(wallet_currency: Option<i32>, ip_country: &str) -> Option<String> {
     let wallet = wallet_currency.and_then(currency_country).map(str::to_string);
     wallet.or_else(|| Some(ip_country.to_lowercase()).filter(|c| !c.is_empty()))
+}
+
+#[cfg(test)]
+mod achievement_tests {
+    use super::*;
+
+    #[test]
+    fn unlocked_newest_first_then_locked_common_first_hidden_last() {
+        let a = |name: &str, unlock_time, global_percent, hidden| Achievement { name: name.into(), unlocked: unlock_time > 0, unlock_time, global_percent, hidden, ..Default::default() };
+        let list = [a("rare", 0, 1.0, false), a("old", 5, 90.0, false), a("secret", 0, 80.0, true), a("new", 9, 2.0, true), a("common", 0, 60.0, false)];
+        let (unlocked, locked) = achievements_by_state(&list);
+        let names = |l: Vec<&Achievement>| l.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(unlocked), ["new", "old"]);
+        assert_eq!(names(locked), ["common", "rare", "secret"]);
+    }
 }
 
 #[cfg(test)]

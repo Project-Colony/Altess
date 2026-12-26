@@ -61,6 +61,7 @@ Steam's website" still works; it just isn't native yet.
 | Every owned game (all licenses through PICS) and installed games | Done |
 | Search, filters (genre, features, Steam Deck status, installed, played), sort by name, recent, hours, size | Done |
 | Home with recent games and shelves, game page with art, play bar, news and achievements | Done |
+| Game page: friends who play or played it with their hours, the DLC you own and the rest of the store's | Written from the message definitions, not tried with Steam's servers yet |
 | Collections, including your Steam Favorites and Hidden | Read from Steam. Edits stay local for now |
 | Non-Steam games | Done |
 | Install states everywhere: list row with progress, game page, right-click menu, Properties | Done |
