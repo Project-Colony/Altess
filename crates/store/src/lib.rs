@@ -116,8 +116,8 @@ pub struct Details {
     pub price: Option<Price>,
     pub price_text: Option<String>,
     pub screenshots: Vec<Screenshot>,
-    pub requirements_min: Vec<html::Block>,
-    pub requirements_rec: Vec<html::Block>,
+    /// One for each system the game runs on, when its makers wrote something there.
+    pub requirements: Vec<Requirements>,
     pub metacritic: Option<u32>,
     pub recommendations: Option<u64>,
     pub platforms: (bool, bool, bool),
@@ -133,6 +133,33 @@ pub struct Details {
     pub dlc: Vec<AppId>,
     /// The game that an add-on, a soundtrack or a demo belongs to.
     pub base_game: Option<(AppId, String)>,
+}
+
+/// A system with builds of its own, in the order of Steam's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    Windows,
+    Mac,
+    Linux,
+}
+
+impl System {
+    /// The one Aurora runs on.
+    pub const HERE: System = if cfg!(windows) {
+        System::Windows
+    } else if cfg!(target_os = "macos") {
+        System::Mac
+    } else {
+        System::Linux
+    };
+}
+
+/// What a game needs on one system. One of the two lists can be empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Requirements {
+    pub system: System,
+    pub minimum: Vec<html::Block>,
+    pub recommended: Vec<html::Block>,
 }
 
 #[derive(Debug, Clone)]
@@ -326,13 +353,17 @@ impl StoreClient {
 impl RawDetails {
     fn read(self, id: AppId) -> Details {
         let d = self;
-        let (min, rec) = match d.pc_requirements {
-            serde_json::Value::Object(m) => (
-                m.get("minimum").and_then(|v| v.as_str()).map(requirements).unwrap_or_default(),
-                m.get("recommended").and_then(|v| v.as_str()).map(requirements).unwrap_or_default(),
-            ),
-            _ => Default::default(),
-        };
+        let platforms = d.platforms.map(|p| (p.windows, p.mac, p.linux)).unwrap_or((true, false, false));
+        // Steam also sends lists without a line, for systems the game does not run on.
+        let needs = [(System::Windows, platforms.0, &d.pc_requirements), (System::Mac, platforms.1, &d.mac_requirements), (System::Linux, platforms.2, &d.linux_requirements)]
+            .into_iter()
+            .filter(|(_, runs, _)| *runs)
+            .map(|(system, _, raw)| {
+                let list = |key: &str| raw[key].as_str().map(requirements).unwrap_or_default();
+                Requirements { system, minimum: list("minimum"), recommended: list("recommended") }
+            })
+            .filter(|r| !(r.minimum.is_empty() && r.recommended.is_empty()))
+            .collect();
         Details {
             app_id: id,
             name: d.name,
@@ -361,11 +392,10 @@ impl RawDetails {
                 .into_iter()
                 .filter_map(|s| Some(Screenshot { thumb: html::valid_http_url(&s.path_thumbnail)?, full: html::valid_http_url(&s.path_full)? }))
                 .collect(),
-            requirements_min: min,
-            requirements_rec: rec,
+            requirements: needs,
             metacritic: d.metacritic.map(|m| m.score),
             recommendations: d.recommendations.map(|r| r.total),
-            platforms: d.platforms.map(|p| (p.windows, p.mac, p.linux)).unwrap_or((true, false, false)),
+            platforms,
             languages: html::text(&d.supported_languages),
             website: d.website.and_then(|w| html::valid_http_url(&w)),
             content_descriptors: d.content_descriptors.as_ref().map(|c| c.ids.clone()).unwrap_or_default(),
@@ -554,6 +584,10 @@ struct RawDetails {
     screenshots: Vec<RawShot>,
     #[serde(default)]
     pc_requirements: serde_json::Value,
+    #[serde(default)]
+    mac_requirements: serde_json::Value,
+    #[serde(default)]
+    linux_requirements: serde_json::Value,
     metacritic: Option<RawMeta>,
     recommendations: Option<RawRecs>,
     platforms: Option<RawPlatforms>,
@@ -676,6 +710,27 @@ mod tests {
         assert_eq!(dlc.base_game, Some((1245620, "ELDEN RING".to_owned())));
         assert_eq!(dlc.categories, [(2, "Solo".to_owned()), (62, "Partage familial".to_owned())]);
         assert_eq!(read(r#"{"name":"Game","fullgame":[]}"#).base_game, None);
+    }
+
+    #[test]
+    fn requirements_stand_apart_for_each_system() {
+        let read = |json: &str| serde_json::from_str::<super::RawDetails>(json).unwrap().read(1).requirements;
+        let text = |blocks: &[super::html::Block]| format!("{blocks:?}");
+        // Cut down from real appdetails answers. The first game has a Linux build.
+        let all = read(
+            r#"{"name":"Farm","platforms":{"windows":true,"mac":true,"linux":true},
+                "pc_requirements":{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Windows Vista or greater<br></li></ul>"},
+                "mac_requirements":{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Mac OSX 10.10+<br></li></ul>"},
+                "linux_requirements":{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Ubuntu 12.04 LTS<br></li></ul>","recommended":"<strong>Recommended:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> SteamOS</li></ul>"}}"#,
+        );
+        assert_eq!(all.iter().map(|r| r.system).collect::<Vec<_>>(), [super::System::Windows, super::System::Mac, super::System::Linux]);
+        assert!(text(&all[2].minimum).contains("Ubuntu 12.04 LTS") && !text(&all[2].minimum).contains("Minimum"), "{all:?}");
+        assert!(all[0].recommended.is_empty() && text(&all[2].recommended).contains("SteamOS"));
+        // No Linux build: a list without a line, or no list at all.
+        for linux in [r#"{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"></ul>"}"#, "[]"] {
+            let some = read(&format!(r#"{{"name":"Game","platforms":{{"windows":true}},"pc_requirements":{{"minimum":"Any PC"}},"mac_requirements":[],"linux_requirements":{linux}}}"#));
+            assert_eq!(some.iter().map(|r| r.system).collect::<Vec<_>>(), [super::System::Windows]);
+        }
     }
 
     #[test]

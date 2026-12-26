@@ -6,6 +6,7 @@ use super::*;
 use client::Command;
 use store::events::GameEvent;
 use store::query::QueryItem;
+use store::{Requirements, System};
 
 /// Steam's two columns under the bar, and the grey of labels.
 const LEFT: f32 = 780.0;
@@ -35,6 +36,8 @@ pub(in super::super) struct State {
     addons: Slot<QueryItem>,
     /// The announcement that is open over the page.
     post: Option<GameEvent>,
+    /// The system that was chosen for the requirements of a game.
+    system: Option<(AppId, System)>,
 }
 
 fn ready<T>(slot: &Slot<T>, id: AppId) -> Option<Arc<[T]>> {
@@ -455,21 +458,7 @@ impl Store {
         blocks(ui, &reading(t), &d.about, wide);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.add_space(28.0);
-        if !(d.requirements_min.is_empty() && d.requirements_rec.is_empty()) {
-            web::section(ui, t!("System requirements|store"), None);
-            ui.columns(2, |cols| {
-                for (col, title, list) in [(0, t!("Minimum"), &d.requirements_min), (1, t!("Recommended"), &d.requirements_rec)] {
-                    let ui = &mut cols[col];
-                    if list.is_empty() {
-                        continue;
-                    }
-                    ui.label(w::text(format!("{}:", title.to_uppercase()), 11.0, web::GREY));
-                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-                    blocks(ui, &reading(t), list, wide / 2.0 - 10.0);
-                }
-            });
-            ui.add_space(28.0);
-        }
+        self.requirements(ui, t, id, &d.requirements);
         if !d.is_free {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             self.price_history(ui, t, id);
@@ -477,6 +466,55 @@ impl Store {
             ui.add_space(12.0);
         }
         self.game_reviews(ui, ctx, id, d);
+    }
+
+    /// What the computer needs. Tabs choose the system of a game with several.
+    fn requirements(&mut self, ui: &mut Ui, t: &Theme, id: AppId, list: &[Requirements]) {
+        let wanted = self.steam.game.system.filter(|s| s.0 == id).map_or(System::HERE, |s| s.1);
+        let Some(shown) = list.iter().find(|r| r.system == wanted).or(list.first()) else { return };
+        web::section(ui, t!("System requirements|store"), None);
+        if list.len() > 1 {
+            // The band hangs on the line under the heading.
+            ui.add_space(-10.0);
+            let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            w::gradient(ui.painter(), band, hex(0x213649), web::GROUND, true);
+            let mut x = band.left() + 5.0;
+            for r in list {
+                let name = match r.system {
+                    System::Windows => "Windows",
+                    System::Mac => "macOS",
+                    System::Linux => "SteamOS + Linux",
+                };
+                let wide = ui.painter().layout_no_wrap(name.to_owned(), w::font(12.0), web::LINK).size().x + 20.0;
+                let tab = Rect::from_min_size(pos2(x, band.top() + 8.0), vec2(wide.round(), 20.0));
+                let resp = web::spot(ui, ("system", name), tab, name);
+                let color = if r.system == shown.system {
+                    ui.painter().rect_filled(tab, web::SQUARE, hex(0x18222e));
+                    web::LINK
+                } else {
+                    w::mix(hex(0x3b6e8c), Color32::WHITE, web::over(ui, &resp))
+                };
+                s::line(ui.painter(), tab.center(), Align::Center, name, w::font(12.0), color);
+                if resp.clicked() {
+                    self.steam.game.system = Some((id, r.system));
+                }
+                x = tab.right() + 10.0;
+            }
+            ui.add_space(15.0);
+        }
+        // Two columns of 300, or one over the whole width.
+        let all = ui.available_rect_before_wrap();
+        let lists = [(t!("Minimum:|store"), &shown.minimum), (t!("Recommended:|store"), &shown.recommended)];
+        let both = lists.iter().all(|l| !l.1.is_empty());
+        let mut bottom = all.top();
+        for (i, (title, list)) in lists.into_iter().filter(|l| !l.1.is_empty()).enumerate() {
+            let rect = if both { Rect::from_min_size(all.min + vec2(308.0 * i as f32, 0.0), vec2(300.0, all.height())) } else { all };
+            let mut column = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+            needs(&mut column, t, title, list);
+            bottom = bottom.max(column.min_rect().bottom());
+        }
+        ui.allocate_rect(all.with_max_y(bottom), Sense::hover());
+        ui.add_space(28.0);
     }
 
     /// The box with the name, the price and the button. It hangs half over the lower edge.
@@ -967,6 +1005,28 @@ fn show_post(ctx: &egui::Context, t: &Theme, id: AppId, post: &GameEvent) -> boo
     close || shown.should_close()
 }
 
+/// One list of requirements. What is bold in it is the name of a line; Steam
+/// writes that in a darker grey.
+fn needs(ui: &mut Ui, t: &Theme, title: &str, list: &[Block]) {
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    s::line(ui.painter(), head.left_center(), Align::Min, &title.to_uppercase(), w::font(10.0), hex(0xbcc6cd));
+    for block in list {
+        let (Block::Bullet(runs) | Block::Paragraph(runs)) = block else {
+            let wide = ui.available_width();
+            blocks(ui, &reading(t), std::slice::from_ref(block), wide);
+            continue;
+        };
+        let mut line = egui::text::LayoutJob::default();
+        for (i, (text, bold)) in runs.iter().enumerate() {
+            let format = egui::TextFormat { line_height: Some(18.0), ..egui::TextFormat::simple(w::font(12.0), if *bold { hex(0x61686d) } else { SOFT }) };
+            line.append(text, if i > 0 { 4.0 } else { 0.0 }, format);
+        }
+        ui.add(egui::Label::new(line).wrap());
+        ui.add_space(2.0);
+    }
+}
+
 /// `t` with the lighter grey that Steam has for long texts.
 fn reading(t: &Theme) -> Theme {
     Theme { text_dim: SOFT, ..t.clone() }
@@ -1045,6 +1105,30 @@ mod tests {
         // Single-player, surround sound, VR only, Remote Play on TV, online PvP, DualSense.
         let glyphs = [2, 70, 54, 43, 36, 57].map(|id| feature(id).0);
         assert_eq!(glyphs, [glyphs::PERSON, glyphs::INFO, glyphs::HEADSET, glyphs::CAST, glyphs::PEOPLE, glyphs::PAD].map(|g| g.0));
+    }
+
+    #[test]
+    fn the_requirements_start_with_the_system_of_this_computer() {
+        let needs = |system, name: &str| Requirements { system, minimum: vec![Block::Bullet(vec![("OS:".into(), true), (name.into(), false)])], recommended: vec![] };
+        let draw = |bench: &mut Bench, list: &[Requirements]| -> Vec<String> {
+            bench.frame(|store, ui, t, _| store.requirements(ui, t, 1, list)).1.into_iter().map(|t| t.1).collect()
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t.contains(text));
+        let all = [needs(System::Windows, "Windows Vista"), needs(System::Mac, "OSX 10.10"), needs(System::Linux, "Ubuntu 12.04")];
+
+        let mut bench = Bench::new();
+        let texts = draw(&mut bench, &all);
+        assert!(has(&texts, "SteamOS + Linux") && has(&texts, "macOS") && has(&texts, "MINIMUM:") && !has(&texts, "RECOMMENDED:"), "{texts:?}");
+        let here = all.iter().find(|r| r.system == System::HERE).unwrap();
+        let Block::Bullet(runs) = &here.minimum[0] else { unreachable!() };
+        assert!(has(&texts, &runs[1].0), "{texts:?}");
+        // The choice holds for this game.
+        bench.store.steam.game.system = Some((1, System::Mac));
+        assert!(has(&draw(&mut bench, &all), "OSX 10.10"));
+        // Without a Linux build: what there is, and no tabs for a single system.
+        let texts = draw(&mut Bench::new(), &all[..1]);
+        assert!(has(&texts, "Windows Vista") && !texts.iter().any(|t| t == "Windows"), "{texts:?}");
+        assert!(draw(&mut Bench::new(), &[]).is_empty());
     }
 
     #[test]

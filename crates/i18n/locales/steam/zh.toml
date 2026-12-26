@@ -1546,6 +1546,8 @@
 "Forums for your recent games" = "您最近游戏的论坛"
 "Recycling|footer" = "回收"
 "Accessibility|footer" = "无障碍"
+"Minimum:|store" = "最低配置："
+"Recommended:|store" = "推荐配置："
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton 与运行时"

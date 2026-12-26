@@ -1546,6 +1546,8 @@
 "Forums for your recent games" = "Foros de tus juegos recientes"
 "Recycling|footer" = "Reciclaje"
 "Accessibility|footer" = "Accesibilidad"
+"Minimum:|store" = "Mínimo:"
+"Recommended:|store" = "Recomendado:"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton y entornos de ejecución"

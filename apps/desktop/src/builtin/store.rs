@@ -1768,11 +1768,12 @@ impl Store {
                     blocks(ui, t, &d.about, left_w);
                     ui.add_space(24.0);
                     w::section(ui, t, t!("System requirements"), None);
+                    let needs = d.requirements.iter().find(|r| r.system == store::System::Windows);
                     ui.columns(2, |cols| {
                         cols[0].label(w::text_semibold(t!("Minimum"), 14.0, t.text_dim));
-                        blocks(&mut cols[0], t, &d.requirements_min, left_w / 2.0);
+                        blocks(&mut cols[0], t, needs.map_or(&[], |r| &r.minimum), left_w / 2.0);
                         cols[1].label(w::text_semibold(t!("Recommended"), 14.0, t.text_dim));
-                        blocks(&mut cols[1], t, &d.requirements_rec, left_w / 2.0);
+                        blocks(&mut cols[1], t, needs.map_or(&[], |r| &r.recommended), left_w / 2.0);
                     });
                 });
                 ui.vertical(|ui| {
