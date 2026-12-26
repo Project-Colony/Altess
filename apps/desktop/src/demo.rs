@@ -8,6 +8,7 @@ use model::{
 };
 
 mod game_page;
+mod tools;
 
 const BASE: u64 = 76561197960265728;
 const ME: u64 = BASE + 1;
@@ -55,6 +56,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     }
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
+    apps.extend(tools::apps());
 
     let friends = [
         ("Ferris", PersonaState::Online, Some(620)),
@@ -91,6 +93,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::Level(27),
         Event::Licenses { count: apps.len() },
         Event::Apps(apps),
+        tools::list(),
         Event::PrivateApps(Some(vec![570])),
         Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).collect()),
         Event::Personas(personas),
@@ -807,6 +810,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
+                Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));

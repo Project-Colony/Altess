@@ -81,10 +81,10 @@ pub(in super::super) struct Kept {
     /// Its width as a part of the page's, 0 until the grip is moved.
     share: f32,
     /// The types that are listed. None is the same as all.
-    kinds: BTreeSet<Kind>,
+    pub(super) kinds: BTreeSet<Kind>,
     /// Only games that run on Linux, only games that are ready to play.
-    linux: bool,
-    ready: bool,
+    pub(super) linux: bool,
+    pub(super) ready: bool,
     /// Sorted by recent activity. The two groupings rest meanwhile.
     recent: bool,
     grouped: bool,
@@ -127,7 +127,7 @@ pub(super) struct State {
     /// The keyboard came to the list by itself, not by a click.
     tabbed: bool,
     /// The key of the collection that is about to be removed.
-    removing: Option<String>,
+    pub(super) removing: Option<String>,
     /// The pointer holds a game over the card that leads to the collections since then.
     held: Option<f64>,
     /// It holds one over a group that takes it.
@@ -168,7 +168,7 @@ impl Row<'_> {
     }
 
     /// Steam lists what has a Linux build, and what it has not found to fail on SteamOS.
-    fn runs_on_linux(&self) -> bool {
+    pub(super) fn runs_on_linux(&self) -> bool {
         self.owned.is_none_or(|a| a.steam_os != 1 || a.launch.iter().any(|l| l.os_list.split(',').any(|os| os.trim() == "linux")))
     }
 }
@@ -700,7 +700,7 @@ impl Library {
     // ---------- the groups ----------
 
     /// Everything that can be listed, by name.
-    fn rows<'a>(&self, ctx: &Ctx<'a>) -> Vec<Row<'a>> {
+    pub(super) fn rows<'a>(&self, ctx: &Ctx<'a>) -> Vec<Row<'a>> {
         let owned = super::super::entries(ctx.state, ctx.local).into_iter();
         let mut rows: Vec<Row> = owned.map(|e| Row { id: e.app_id, name: Cow::Borrowed(e.name), owned: e.owned, installed: e.installed, custom: None, kind: Kind::of(e.owned) }).collect();
         rows.extend(self.custom.iter().enumerate().map(|(i, g)| Row { id: g.id, name: Cow::Owned(g.name.clone()), owned: None, installed: None, custom: Some(i), kind: Kind::Games }));

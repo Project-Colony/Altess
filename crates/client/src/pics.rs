@@ -488,6 +488,9 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         cloud: parse_cloud(info),
         store_assets: common.obj("header_image").is_some() || common.str("store_asset_mtime").is_some() || common.obj("library_assets").is_some(),
         art: art_paths(common),
+        released: common.u64("original_release_date").filter(|t| *t > 0).or(common.u64("steam_release_date")).filter(|t| *t > 0),
+        metacritic: common.u64("metacritic_score").map(|n| n.min(100) as u8),
+        reviews: (common.u64("review_score").unwrap_or(0).min(9) as u8, common.u64("review_percentage").unwrap_or(0).min(100) as u8),
         acquired_at: None,
         categories: common.obj("category").map(|c| c.iter().filter_map(|(k, _)| k.strip_prefix("category_")?.parse().ok()).collect()).unwrap_or_default(),
         genres: ids(common, "genres"),
@@ -619,6 +622,10 @@ fn parse_cloud(info: &vdf::Obj) -> Option<model::CloudConfig> {
 
 fn parse_depots(info: &vdf::Obj) -> Vec<model::DepotInfo> {
     let Some(depots) = info.obj("depots") else { return Vec::new() };
+    // Proton Experimental keeps a part of itself in a depot of another app,
+    // in its own folder. In a game such depots are redistributables, or
+    // content that this parser has always left out.
+    let tool = info.path(&["common"]).and_then(|c| c.str("type")).is_some_and(|t| t.eq_ignore_ascii_case("tool"));
     depots
         .iter()
         .filter_map(|(id, v)| {
@@ -647,7 +654,8 @@ fn parse_depots(info: &vdf::Obj) -> Vec<model::DepotInfo> {
                 realm: c("realm"),
                 low_violence: c("lowviolence") == "1",
                 dlc_app: o.u64("dlcappid").map(|d| d as AppId),
-                shared_install: o.str("sharedinstall") == Some("1") || o.u64("depotfromapp").is_some(),
+                shared_install: o.str("sharedinstall") == Some("1") || (!tool && o.u64("depotfromapp").is_some()),
+                from_app: o.u64("depotfromapp").map(|a| a as AppId),
                 manifests,
             })
         })
@@ -702,6 +710,16 @@ mod tests {
         assert_eq!(app.kind, "game");
         assert_eq!(app.launch[0].executable, "tf_win64.exe");
         assert_eq!(app.launch[0].beta_key, "");
+    }
+
+    #[test]
+    fn parses_what_the_library_sorts_by() {
+        let text = r#""appinfo" { "common" { "name" "Game" "type" "Game" "steam_release_date" "1600000000" "original_release_date" "1500000000"
+            "metacritic_score" "87" "review_score" "8" "review_percentage" "91" } }"#;
+        let app = super::parse_app(1, text).unwrap();
+        assert_eq!((app.released, app.metacritic, app.reviews), (Some(1_500_000_000), Some(87), (8, 91)));
+        let app = super::parse_app(1, r#""appinfo" { "common" { "name" "Game" "type" "Game" "original_release_date" "0" "steam_release_date" "1600000000" } }"#).unwrap();
+        assert_eq!((app.released, app.metacritic, app.reviews), (Some(1_600_000_000), None, (0, 0)));
     }
 
     #[test]
@@ -764,6 +782,19 @@ mod tests {
         assert!(!d(431966).is_global_realm());
         assert_eq!(d(431967).realm, "steamglobal");
         assert!(d(431967).is_global_realm());
+    }
+
+    #[test]
+    fn a_tool_keeps_its_borrowed_depot_and_a_game_names_the_shared_one() {
+        let text = |id: u32, kind: &str, depot: &str| format!(r#""appinfo" {{ "appid" "{id}" "common" {{ "name" "X" "type" "{kind}" }} "depots" {{ {depot} }} }}"#);
+        let borrowed = r#""4862111" { "manifests" { "public" { "gid" "917133174890760973" "size" "65657608" } } "depotfromapp" "4862110" }"#;
+        let depot = |id, text: &str| super::parse_app(id, text).unwrap().depots.remove(0);
+        let d = depot(1493710, &text(1493710, "Tool", borrowed));
+        assert_eq!((d.id, d.shared_install, d.from_app), (4862111, false, Some(4862110)));
+        assert!(depot(10, &text(10, "Game", borrowed)).shared_install);
+        let shared = r#""228988" { "config" { "oslist" "windows" } "depotfromapp" "228980" "sharedinstall" "1" }"#;
+        let d = depot(10, &text(10, "Game", shared));
+        assert_eq!((d.id, d.shared_install, d.from_app, d.manifests.len()), (228988, true, Some(228980), 0));
     }
 
     #[test]

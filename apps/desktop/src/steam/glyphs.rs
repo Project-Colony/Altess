@@ -28,6 +28,14 @@ glyph!(LOCK, r##"<path d="M3.6 7.2h8.8c1 0 1.6.6 1.6 1.6v1.6c0 2.8-1.6 4.4-4.4 4
 glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
+glyph!(COG, r##"<path d="M6.4 2.9L6.6 1.1L9.4 1.1L9.6 2.9L10.5 3.3L11.9 2.2L13.8 4.1L12.7 5.5L13.1 6.4L14.9 6.6L14.9 9.4L13.1 9.6L12.7 10.5L13.8 11.9L11.9 13.8L10.5 12.7L9.6 13.1L9.4 14.9L6.6 14.9L6.4 13.1L5.5 12.7L4.1 13.8L2.2 11.9L3.3 10.5L2.9 9.6L1.1 9.4L1.1 6.6L2.9 6.4L3.3 5.5L2.2 4.1L4.1 2.2L5.5 3.3zM8 5.8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4z"/>"##);
+glyph!(ADD_ROUND, r##"<path d="M8 .4a7.6 7.6 0 1 0 0 15.2A7.6 7.6 0 1 0 8 .4zm0 .9a6.7 6.7 0 1 1 0 13.4A6.7 6.7 0 1 1 8 1.3z"/><path d="M7.5 3.8h1v3.7h3.7v1H8.5v3.7h-1V8.5H3.8v-1h3.7z"/>"##);
+glyph!(READY, r##"<path d="M8 1.2a6.8 6.8 0 1 0 0 13.6A6.8 6.8 0 1 0 8 1.2zm0 1.7a5.1 5.1 0 1 1 0 10.2A5.1 5.1 0 1 1 8 2.9z"/><path d="M6.4 5v6l4.8-3z"/>"##);
+glyph!(GRIP, r##"<path d="M0 3h16v2H0zM0 7h16v2H0zM0 11h16v2H0z"/>"##);
+glyph!(UNFOLD, r##"<path d="m2.6 1.8 5.4 5 5.4-5M2.6 8.4l5.4 5 5.4-5" fill="none" stroke="#fff" stroke-width="1.6"/>"##);
+glyph!(FOLD, r##"<path d="m2.6 7.6 5.4-5 5.4 5M2.6 14.2l5.4-5 5.4 5" fill="none" stroke="#fff" stroke-width="1.6"/>"##);
+glyph!(PENCIL, r##"<path d="m10.9 1.6 3.5 3.5-8.8 8.8L1.2 15l1-4.5zM12 .7l.7-.6c.5-.4 1-.3 1.4.1l1.7 1.7c.4.4.5 1 .1 1.4l-.6.7z"/>"##);
+glyph!(INSTALL, r##"<path d="M7 1h2v5.6h3L8 10.8 4 6.6h3z"/><path d="M.6 8.8h2.2v4h10.4v-4h2.2V15H.6z"/>"##);
 glyph!(CLOSE, r##"<path d="m2.75 2.75 10.5 10.5m0-10.5-10.5 10.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
 glyph!(PENGUIN, r##"<path d="M8 0C5.6 0 4.6 1.8 4.6 4.2c0 2-3 4.4-3 7.6C1.6 14.6 4.2 16 8 16s6.4-1.4 6.4-4.2c0-3.2-3-5.6-3-7.6C11.4 1.8 10.4 0 8 0zM8 5.4c1.6 0 4.6 3 4.6 6.2 0 2-1.8 2.9-4.6 2.9s-4.6-.9-4.6-2.9C3.4 8.4 6.4 5.4 8 5.4z"/><path d="M3.4 7.4 1 11l1.6 1zM12.6 7.4 15 11l-1.6 1z"/>"##);
 glyph!(PLAYER, r##"<path d="M4.7 4.3a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 1 0-6.6 0z"/><path d="M8 8.4c3.2 0 5.2 1.8 5.2 4.4 0 2-1.6 3-5.2 3s-5.2-1-5.2-3c0-2.6 2-4.4 5.2-4.4z"/>"##);
@@ -58,7 +66,6 @@ glyph!(INFO, r##"<path d="M1.2 8a6.8 6.8 0 1 0 13.6 0A6.8 6.8 0 1 0 1.2 8zM6.9 3
 // On the pages of the settings.
 glyph!(CARD, r##"<path d="M.6 3.4h14.8v2.3H.6zM.6 7.1h14.8v6H.6zM1.7 9.3v.9h4.5v-.9zM1.7 10.8v.9h2.6v-.9z"/>"##);
 glyph!(HIDDEN, r##"<mask id="m"><path d="M0 0h16v16H0z"/><path d="M3.4 13.7 12.8 2.3" stroke="#000" stroke-width="3.2"/></mask><path mask="url(#m)" d="M0 8c2.2-3.3 4.9-5 8-5s5.8 1.7 8 5c-2.2 3.3-4.9 5-8 5s-5.8-1.7-8-5zM4.9 8a3.1 3.1 0 1 0 6.2 0 3.1 3.1 0 1 0-6.2 0z"/><path d="M3 14 13 2" stroke="#fff" stroke-width="1.3"/>"##);
-glyph!(PENCIL, r##"<path d="m10 3.5 2.5 2.5-7.7 7.7-3.5 1 1-3.5zM11.2 2.3l1.3-1.3L15 3.5l-1.3 1.3z"/>"##);
 glyph!(CLOCK, r##"<path d="M1.2 8a6.8 6.8 0 1 0 13.6 0A6.8 6.8 0 1 0 1.2 8zM7.2 3.5h1.6v4.1l2.6 1.9-.9 1.3-3.3-2.4z"/>"##);
 glyph!(DOTS, r##"<path d="M2 6.7h2.8v2.8H2zM6.6 6.7h2.8v2.8H6.6zM11.2 6.7H14v2.8h-2.8z"/>"##);
 
@@ -76,8 +83,9 @@ mod tests {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         for (uri, svg) in [
-            BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, ACCOUNT, PEOPLE,
-            FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD, PLAYING, WRENCH, PERSON, PAD, PALETTE, PLUG, INFO, CARD, HIDDEN, PENCIL, CLOCK, DOTS,
+            BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, ACCOUNT,
+            PEOPLE, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD, PLAYING, WRENCH, PERSON, PAD, PALETTE, PLUG, INFO, CARD, HIDDEN,
+            PENCIL, CLOCK, DOTS, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, INSTALL,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

@@ -520,6 +520,8 @@ fn library(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     }
     #[cfg(not(windows))]
     proton_version(ui, t);
+    #[cfg(target_os = "linux")]
+    super::tools::section(ui, t, ctx);
 }
 
 /// Linux: pick which Proton Aurora runs Windows games with.
