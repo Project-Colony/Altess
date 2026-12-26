@@ -299,7 +299,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     server_msg: None,
                     reactions: vec![
                         MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 3, reacted: true },
-                        MessageReaction { reaction_type: 1, reaction: "🎉".into(), count: 2, reacted: false },
+                        MessageReaction { reaction_type: 1, reaction: "❤️".into(), count: 2, reacted: false },
                     ],
                     mentioned_me: true,
                     media: vec![],
@@ -315,7 +315,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     group_invite: None,
                     deleted: false,
                     server_msg: None,
-                    reactions: vec![MessageReaction { reaction_type: 1, reaction: "🔥".into(), count: 1, reacted: false }],
+                    reactions: vec![MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 1, reacted: false }],
                     mentioned_me: false,
                     media: vec![],
                 },

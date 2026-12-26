@@ -1190,7 +1190,7 @@ fn group_message(ui: &mut Ui, t: &Theme, links: &Theme, state: &Client, client: 
                 message_entries(rows, &m.text, &m.media);
                 if m.ordinal > 0 {
                     rows.submenu(t!("React"), |rows| {
-                        for reaction in QUICK_REACTIONS {
+                        for reaction in QUICK_REACTIONS.into_iter().filter(|r| has_outline(rows.ui(), r)).collect::<Vec<_>>() {
                             if rows.item(reaction) {
                                 react(reaction, 1, !m.reactions.iter().any(|r| r.reaction == reaction && r.reacted));
                             }
@@ -1237,9 +1237,19 @@ fn group_message(ui: &mut Ui, t: &Theme, links: &Theme, state: &Client, client: 
     }
 }
 
+/// Whether the fonts can draw `sign`. Most of them are only in a font of color
+/// pictures, which leaves their place blank.
+fn has_outline(ui: &Ui, sign: &str) -> bool {
+    let font = w::font(12.0);
+    let known = sign.chars().next().is_some_and(|c| ui.fonts_mut(|f| f.has_glyph(&font, c)));
+    let drawn = ui.painter().layout_no_wrap(sign.to_owned(), font, Color32::WHITE);
+    known && drawn.rows.iter().flat_map(|r| &r.glyphs).any(|g| !g.uv_rect.is_nothing())
+}
+
 /// A reaction under a message with how many chose it.
 fn reaction(ui: &mut Ui, sign: &str, n: u32, mine: bool) -> bool {
-    let words = ui.painter().layout_no_wrap(format!("{sign} {n}"), w::font(12.0), Color32::PLACEHOLDER);
+    let shown = if has_outline(ui, sign) { sign } else { "?" };
+    let words = ui.painter().layout_no_wrap(format!("{shown} {n}"), w::font(12.0), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(words.size().x + 14.0, 22.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, mine, sign));
     let k = over(ui, &resp);
