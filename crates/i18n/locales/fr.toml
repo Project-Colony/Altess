@@ -2763,3 +2763,7 @@
 "xdg-mime is missing. Install the xdg-utils package." = "xdg-mime est introuvable. Installez le paquet xdg-utils."
 "Your desktop kept its own choice for steam:// links." = "Votre bureau a gardé son propre choix pour les liens steam://."
 "Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now." = "Aurora n’ouvre plus les liens steam://. Le client Steam officiel est introuvable : rien ne les ouvre pour le moment."
+"Start Aurora with the computer" = "Lancer Aurora au démarrage de l’ordinateur"
+"Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting." = "Votre bureau le lance après l’ouverture de votre session. Un gestionnaire de fenêtres seul, comme Hyprland ou Sway, peut demander son propre réglage."
+"Start in the tray" = "Démarrer dans la zone de notification"
+"The window stays closed until you open it from the tray icon." = "La fenêtre reste fermée jusqu’à ce que vous l’ouvriez depuis l’icône de la zone de notification."

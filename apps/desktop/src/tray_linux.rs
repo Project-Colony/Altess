@@ -43,12 +43,13 @@ const STATES: [PersonaState; 4] = [PersonaState::Online, PersonaState::Away, Per
 
 impl LinuxTray {
     /// `None` when no tray host is running (e.g. GNOME without the
-    /// AppIndicator extension): closing then quits as before.
-    pub fn spawn(tx: mpsc::Sender<TrayEvent>, ctx: egui::Context, wayland: bool) -> Option<Self> {
+    /// AppIndicator extension): closing then quits as before. With `wait` the
+    /// icon appears once a host does (`available` says when).
+    pub fn spawn(tx: mpsc::Sender<TrayEvent>, ctx: egui::Context, wayland: bool, wait: bool) -> Option<Self> {
         let online = Arc::new(AtomicBool::new(true));
         let icons = [22, 32, 48, 64].into_iter().map(icon).collect();
         let sni = Sni { tx, ctx, info: MenuInfo::default(), icons, wayland, online: online.clone() };
-        match sni.spawn() {
+        match sni.assume_sni_available(wait).spawn() {
             Ok(handle) => Some(Self { handle, online, shown: MenuInfo::default() }),
             Err(e) => {
                 tracing::info!("no tray icon: {e}");

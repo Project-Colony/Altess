@@ -1070,6 +1070,7 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         let row = |ui: &mut Ui, title: &str, body: &str, value: &mut bool| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width() - 60.0); // the switch
                     ui.label(w::text_semibold(title, 14.5, t.text));
                     ui.label(w::text(body, 12.5, t.text_dim));
                 });
@@ -1082,6 +1083,20 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
+        #[cfg(target_os = "linux")]
+        if crate::desktop_entry::supported() {
+            use crate::desktop_entry::{autostart, set_autostart};
+            let was = autostart();
+            let (mut on, mut tray) = (was.is_some(), was.unwrap_or_default());
+            row(ui, t!("Start Aurora with the computer"), t!("Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting."), &mut on);
+            if on {
+                row(ui, t!("Start in the tray"), t!("The window stays closed until you open it from the tray icon."), &mut tray);
+            }
+            let now = on.then_some(tray);
+            if now != was && let Err(e) = set_autostart(now) {
+                ctx.toast(e);
+            }
+        }
     });
     *flags.lock().unwrap() = f;
     ui.add_space(12.0);

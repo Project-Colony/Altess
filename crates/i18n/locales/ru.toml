@@ -2872,3 +2872,7 @@
 "xdg-mime is missing. Install the xdg-utils package." = "Не найдена программа xdg-mime. Установите пакет xdg-utils."
 "Your desktop kept its own choice for steam:// links." = "Рабочий стол оставил свой выбор для ссылок steam://."
 "Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now." = "Aurora больше не открывает ссылки steam://. Официальный клиент Steam не найден, поэтому сейчас их ничто не открывает."
+"Start Aurora with the computer" = "Запускать Aurora вместе с компьютером"
+"Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting." = "Рабочий стол запускает её после входа в систему. Отдельному оконному менеджеру, например Hyprland или Sway, может понадобиться своя настройка."
+"Start in the tray" = "Запускать в трее"
+"The window stays closed until you open it from the tray icon." = "Окно не открывается, пока вы не откроете его через значок в трее."

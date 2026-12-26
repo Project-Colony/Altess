@@ -1,5 +1,5 @@
 //! Linux desktop entries Aurora writes for its user: the handler of
-//! `steam://` links, and the autostart entry.
+//! `steam://` links, and the one that starts Aurora with the session.
 //!
 //! The packaged entry has no `MimeType` on purpose: a desktop may pick any
 //! installed handler, so installing Aurora could take the links away from the
@@ -127,6 +127,27 @@ pub fn unregister() -> Result<(), String> {
     if next.is_some() { Ok(()) } else { Err("Aurora no longer opens steam:// links. The official Steam client wasn't found, so nothing opens them now.".into()) }
 }
 
+// -------------------------------------------------------- start with the computer
+
+fn autostart_file() -> Result<PathBuf, String> {
+    Ok(base()?.config_dir().join("autostart").join("aurora.desktop"))
+}
+
+/// Whether Aurora starts with the session, and then whether in the tray.
+pub fn autostart() -> Option<bool> {
+    let text = std::fs::read_to_string(autostart_file().ok()?).ok()?;
+    // Desktops turn an entry off with one of these instead of deleting it.
+    let off = text.lines().any(|l| matches!(l.trim(), "Hidden=true" | "X-GNOME-Autostart-enabled=false"));
+    (!off).then(|| text.lines().any(|l| l.starts_with("Exec=") && l.trim_end().ends_with(crate::tray::START_ARG)))
+}
+
+/// Start with the session (`Some(true)`: in the tray), or no longer (`None`).
+pub fn set_autostart(tray: Option<bool>) -> Result<(), String> {
+    let Some(tray) = tray else { return remove(&autostart_file()?) };
+    let exec = exec_line(&program()?, if tray { crate::tray::START_ARG } else { "" })?;
+    write(&autostart_file()?, &["[Desktop Entry]", "Type=Application", "Name=Aurora", "Comment=Unofficial Steam client written in Rust", &exec, "Terminal=false"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +228,29 @@ mod tests {
         std::fs::remove_file(system.join("steam.desktop")).unwrap();
         assert!(unregister().is_err());
         assert!(!is_default_handler());
+    }
+
+    #[test]
+    fn autostart_is_what_its_file_says() {
+        if in_private_home("autostart_is_what_its_file_says").is_some() {
+            return;
+        }
+        assert_eq!(autostart(), None);
+        set_autostart(None).unwrap(); // nothing to remove is fine
+        for tray in [false, true, false] {
+            set_autostart(Some(tray)).unwrap();
+            assert_eq!(autostart(), Some(tray));
+        }
+        let file = autostart_file().unwrap();
+        assert!(file.ends_with("config/autostart/aurora.desktop"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        // Turned off with the desktop's own tool.
+        std::fs::write(&file, format!("{text}X-GNOME-Autostart-enabled=false\n")).unwrap();
+        assert_eq!(autostart(), None);
+        set_autostart(Some(true)).unwrap();
+        assert_eq!(autostart(), Some(true));
+        set_autostart(None).unwrap();
+        assert!(autostart().is_none() && !file.exists());
     }
 
     #[test]

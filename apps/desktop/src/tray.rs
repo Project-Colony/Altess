@@ -40,6 +40,10 @@ impl From<TrayCmd> for TrayEvent {
     }
 }
 
+/// `aurora --tray` starts without a window (Settings > Interface > start with
+/// the computer).
+pub const START_ARG: &str = "--tray";
+
 const MENU_W: f32 = 270.0;
 const MENU_ID: &str = "tray-menu";
 
@@ -82,7 +86,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(cc: &eframe::CreationContext) -> Self {
+    /// `at_login`: the desktop may still be starting, so wait for its tray.
+    pub fn new(cc: &eframe::CreationContext, at_login: bool) -> Self {
         let ctx = &cc.egui_ctx;
         let (tx, rx) = mpsc::channel();
         #[cfg(windows)]
@@ -113,11 +118,11 @@ impl Tray {
             use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
             let wayland = cc.display_handle().is_ok_and(|d| matches!(d.as_raw(), RawDisplayHandle::Wayland(_)));
             let activator = wayland.then(|| crate::wayland_activate::Activator::new(cc)).flatten();
-            (crate::tray_linux::LinuxTray::spawn(tx.clone(), ctx.clone(), wayland), activator, wayland)
+            (crate::tray_linux::LinuxTray::spawn(tx.clone(), ctx.clone(), wayland, at_login), activator, wayland)
         };
         #[cfg(not(target_os = "linux"))]
         let wayland = false;
-        let _ = ctx;
+        let _ = (ctx, at_login);
         let menu = MenuState { height: 400.0, ..Default::default() };
         Self {
             #[cfg(windows)]

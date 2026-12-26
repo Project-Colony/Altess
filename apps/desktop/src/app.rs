@@ -207,6 +207,9 @@ impl Default for Prefs {
     }
 }
 
+/// How long a start in the tray waits for the desktop to bring up its tray.
+const TRAY_HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[derive(Default)]
 pub struct Activate {
     pub key: String,
@@ -289,6 +292,9 @@ pub struct SteamApp {
     /// Main window is hidden in the tray.
     hidden: bool,
     tray_restore_retry_at: Option<std::time::Instant>,
+    /// Started in the tray (`--tray`) and not settled there yet: until when a
+    /// tray host may still show up.
+    tray_start: Option<std::time::Instant>,
     pending_memory_trim: u8,
     applied_theme: Option<Theme>,
     applied_zoom: f32,
@@ -458,6 +464,11 @@ impl SteamApp {
         if (prefs.bigpicture_start || auto_deck_bp) && !bigpicture.active && !desktop_flag {
             bigpicture.enter(&cc.egui_ctx);
         }
+        // Without an account that signs in by itself, the window has to show.
+        let start_in_tray = std::env::args().any(|a| a == crate::tray::START_ARG) && !bigpicture.active && (demo || auto_account.is_some());
+        if start_in_tray {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         let (local_tx, local_rx) = mpsc::channel();
         let mut app = Self {
             _rt: rt,
@@ -492,7 +503,7 @@ impl SteamApp {
             pending_size: None,
             monitor_clamped: false,
             last_ime_allowed: None,
-            tray: crate::tray::Tray::new(cc),
+            tray: crate::tray::Tray::new(cc, start_in_tray),
             taskbar: crate::taskbar::Taskbar::new(cc),
             flags,
             friends_window: Default::default(),
@@ -500,8 +511,9 @@ impl SteamApp {
             launch_popup: None,
             launch_notices: VecDeque::new(),
             pending_links: link.into_iter().collect(),
-            hidden: false,
+            hidden: start_in_tray,
             tray_restore_retry_at: None,
+            tray_start: start_in_tray.then(|| std::time::Instant::now() + TRAY_HOST_WAIT),
             pending_memory_trim: 0,
             applied_theme: None,
             applied_zoom: 0.0,
@@ -1130,6 +1142,24 @@ impl SteamApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    /// After `--tray`: show the window after all if the sign-in needs the
+    /// player, or if no tray appears that could bring the window back.
+    fn settle_in_tray(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let Some(until) = self.tray_start else { return };
+        let now = std::time::Instant::now();
+        let signed_in = self.state.phase == Phase::LoggedIn;
+        let asks = !signed_in && (self.login.signing_in.is_none() || matches!(self.state.phase, Phase::Guard(_)));
+        let tray = self.tray.available();
+        if self.hidden && (asks || (!tray && now >= until)) {
+            self.show_window(ctx, frame, None);
+        }
+        if !self.hidden || (signed_in && tray) {
+            self.tray_start = None;
+        } else if !tray {
+            ctx.request_repaint_after_for(until.saturating_duration_since(now), egui::ViewportId::ROOT);
+        }
+    }
+
     /// Hide the main window while a tray host can bring it back.
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
         ctx.forget_all_images();
@@ -1419,7 +1449,8 @@ impl eframe::App for SteamApp {
         if !self.launch_notices.is_empty() && (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) {
             self.show_window(ctx, frame, None);
         }
-        if frame.is_window_attached() || self.tray.available() {
+        self.settle_in_tray(ctx, frame);
+        if frame.is_window_attached() || self.tray.available() || self.tray_start.is_some() {
             self.tray_restore_retry_at = None;
         } else {
             let now = std::time::Instant::now();
