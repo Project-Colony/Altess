@@ -127,7 +127,7 @@ pub fn group_title(ui: &mut Ui, title: &str) {
     ui.add_space(if ui.min_rect().height() > 0.0 { 26.0 } else { 8.0 });
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
     let format = egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(FontId::new(15.0, medium()), TEXT) };
-    let text = ui.painter().layout_job(egui::text::LayoutJob::single_section(title.to_owned(), format));
+    let text = cut_job(ui.painter(), egui::text::LayoutJob::single_section(title.to_owned(), format), rect.width());
     galley(ui.painter(), rect.left_center(), Align::Min, text, TEXT);
     gap(ui, 8.0);
 }
