@@ -927,7 +927,7 @@ async fn online(
             if let Err(e) = launch::safe_connect_args(&args.connect) {
                 sink(Event::Error(e));
             } else {
-                let sync = st.apps.get(&app_id).is_some_and(|app| st.game_launch_mode(app, &install_dir, args.controller).uses_aurora_sync());
+                let sync = st.apps.get(&app_id).is_some_and(|app| st.game_launch_mode(app, &install_dir, args.controller).uses_aurora_cloud());
                 match st.cloud_target(app_id, &install_dir).filter(|_| sync) {
                     // Offline: play with the saves on this PC; they go up once online.
                     Some(_) if st.link != Link::Online && !st.running.contains_key(&app_id) => {
@@ -1086,7 +1086,7 @@ async fn online(
                                 sink(why);
                                 continue;
                             }
-                            mode.uses_aurora_sync()
+                            mode.uses_aurora_workshop()
                         } else {
                             false
                         };
@@ -3699,7 +3699,7 @@ impl Online {
         sink(Event::GameLaunching { app_id });
         // If an earlier run left the game behind, this one settles its saves.
         self.leftover.retain(|(app, _)| *app != app_id);
-        if mode.uses_aurora_sync() {
+        if mode.uses_aurora_cloud() {
             if self.cloud_target(app_id, dir).is_some() {
                 // After a question that ended in "play without a sync", Steam
                 // hasn't noted this start.
@@ -3731,7 +3731,7 @@ impl Online {
                 });
                 return Ok(());
             }
-            crate::LaunchMode::HeadlessHost { steam_drm } => {
+            crate::LaunchMode::HeadlessHost { .. } => {
                 // The user's own Steam engine, headless, signs in on a second
                 // CM session and reports ClientGamesPlayed itself once the game
                 // connects via Steamworks. Do NOT call games_played() on
@@ -3789,8 +3789,7 @@ impl Online {
                     let overlay_sink = sink.clone();
                     let profile = move |target: SteamId| overlay_sink(Event::GameOverlay { app_id, dialog: "user:steamid".into(), target: target.to_string() });
                     let cloud_dir = match launch::run_through_host_cancellable(&app, &dir2, &args, &account, &token, me, persona, ov, vpad_started, Some(&stop_flag), started, profile) {
-                        Ok(()) if !steam_drm => Some(dir2),
-                        Ok(()) => None,
+                        Ok(()) => Some(dir2),
                         Err(e) => {
                             sink(Event::Error(e));
                             None
