@@ -1022,7 +1022,11 @@ pub fn library_scroll_bar(ui: &mut Ui) {
 pub fn tip_under(resp: Response, text: &str) -> Response {
     let mut tip = egui::Tooltip::for_enabled(&resp);
     // [`tooltip`] paints the box 1 point higher than egui places it.
-    tip.popup = tip.popup.align(RectAlign::BOTTOM).gap(9.0);
+    // Near the side of the window it moves in until it fits, as in Steam.
+    let font = egui::TextStyle::Body.resolve(&resp.ctx.global_style());
+    let wide = resp.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, TEXT).size().x);
+    let out = resp.rect.center().x + (wide / 2.0).min(142.0) + 8.0 - resp.ctx.content_rect().right();
+    tip.popup = tip.popup.anchor(resp.rect.translate(vec2(-out.max(0.0), 0.0))).align(RectAlign::BOTTOM).gap(9.0);
     tip.show(|ui| ui.label(text));
     resp
 }
