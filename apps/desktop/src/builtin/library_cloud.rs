@@ -75,7 +75,7 @@ impl Library {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), Sense::hover());
-                    glyphs::paint(ui, mark, glyphs::ATTENTION, Color32::WHITE);
+                    glyphs::paint(ui, mark, glyphs::NOTICE, Color32::WHITE);
                     ui.vertical(|ui| {
                         ui.add_space(1.0); // its line is 28 high, in the middle of the mark
                         s::dialog_title(ui, &title, false);

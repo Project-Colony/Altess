@@ -161,6 +161,15 @@ pub fn tr_dyn(english: &str) -> String {
     }
 }
 
+/// `value` with `digits` decimals, after the decimal sign of the language.
+pub fn decimal(value: f64, digits: usize) -> String {
+    let text = format!("{value:.digits$}");
+    match language() {
+        Lang::French | Lang::Spanish | Lang::Russian => text.replace('.', ","),
+        Lang::English | Lang::Chinese => text,
+    }
+}
+
 /// Translate and fill `{name}` placeholders in a single scan without temporary format strings.
 pub fn trf(english: &'static str, args: &[(&str, String)]) -> String {
     let tmpl = tr(english);
@@ -205,9 +214,11 @@ mod tests {
         assert_eq!(t!("Sign in"), "Sign in");
         assert_eq!(t!("Playing {game}", game = "Dota 2"), "Playing Dota 2");
         assert_eq!(t!("Recommended|review"), "Recommended");
+        assert_eq!(decimal(82.44, 1), "82.4");
         set_language(Lang::Russian);
         assert_eq!(t!("Sign in"), "Войти");
         assert_eq!(t!("Playing {game}", game = "Dota 2"), "Играет в Dota 2");
+        assert_eq!(decimal(82.44, 1), "82,4");
         // Every language survives the round trip through the stored number.
         for lang in Lang::ALL {
             set_language(lang);

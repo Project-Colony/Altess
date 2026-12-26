@@ -56,7 +56,32 @@ glyph!(PENGUIN, r##"<path d="M8 0C5.6 0 4.6 1.8 4.6 4.2c0 2-3 4.4-3 7.6C1.6 14.6
 glyph!(PLAYER, r##"<path d="M4.7 4.3a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 1 0-6.6 0z"/><path d="M8 8.4c3.2 0 5.2 1.8 5.2 4.4 0 2-1.6 3-5.2 3s-5.2-1-5.2-3c0-2.6 2-4.4 5.2-4.4z"/>"##);
 glyph!(TOOL, r##"<path d="M10.8 1.2a4 4 0 0 0-4.9 5l-4.5 4.5a2.2 2.2 0 1 0 3.1 3.1L9 9.3a4 4 0 0 0 5-4.9l-2.4 2.3-2.2-.6-.6-2.2z"/>"##);
 glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
-glyph!(ATTENTION, r##"<path d="M8 1.3a6.7 6.7 0 1 1 0 13.4A6.7 6.7 0 0 1 8 1.3zM6.6 4l.5 4.8h1.8L9.4 4zM8 9.9a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 1 0 0-2.2z"/>"##);
+
+// The list of the settings window.
+glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
+glyph!(CONTACTS, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
+glyph!(FAMILY, r##"<circle cx="3.9" cy="3.4" r="2"/><circle cx="12.1" cy="3.4" r="2"/><circle cx="8" cy="8" r="1.8"/><path d="M4.6 14.6v-1.3c0-1.7 1.2-2.6 3.4-2.6s3.4.9 3.4 2.6v1.3z"/><path d="M.8 13.4V9.4c0-2.2 1.1-3.2 3-3.2.9 0 1.6.2 2.1.6-.7.9-.8 2.1-.4 3.1-1.1.6-1.7 1.6-1.8 3.5zM15.2 13.4V9.4c0-2.2-1.1-3.2-3-3.2-.9 0-1.6.2-2.1.6.7.9.8 2.1.4 3.1 1.1.6 1.7 1.6 1.8 3.5z"/>"##);
+// The grown-up in front, or the child.
+glyph!(ADULT, r##"<circle cx="5.2" cy="3" r="2.4"/><path d="M1 15v-4.4c0-2.7 1.4-4 4.2-4s4.2 1.3 4.2 4V15z"/><g opacity=".35"><circle cx="12.3" cy="7.4" r="1.8"/><path d="M10.4 15v-3c0-1.4.5-2 1.9-2s2.3.7 2.3 2.2V15z"/></g>"##);
+glyph!(CHILD, r##"<g opacity=".35"><circle cx="5.2" cy="3" r="2.4"/><path d="M1 15v-4.4c0-2.7 1.4-4 4.2-4s4.2 1.3 4.2 4V15z"/></g><circle cx="12.3" cy="7.4" r="1.8"/><path d="M10.4 15v-3c0-1.4.5-2 1.9-2s2.3.7 2.3 2.2V15z"/>"##);
+glyph!(SHIELD, r##"<path d="M8 .8c1.9 1.3 4.1 2 6.6 2.2v4.6c0 3.6-2.6 6.3-6.6 7.7C4 13.9 1.4 11.2 1.4 7.6V3C3.9 2.8 6.1 2.1 8 .8z"/>"##);
+glyph!(NOTICE, r##"<path d="M1.2 8a6.8 6.8 0 1 0 13.6 0A6.8 6.8 0 1 0 1.2 8zM6.7 3.6h2.6L8.9 9H7.1zM6.8 10.3h2.4v2.2H6.8z"/>"##);
+glyph!(CART, r##"<path d="M.8 2h2.7l.8 2h10.9l-2 6.4H5.3L2.5 3.5H.8z"/><circle cx="6.5" cy="12.8" r="1.2"/><circle cx="12" cy="12.8" r="1.2"/>"##);
+glyph!(GRID, r##"<path d="M1.6 1.6h5.8v5.8H1.6zM8.6 1.6h5.8v5.8H8.6zM1.6 8.6h5.8v5.8H1.6zM8.6 8.6h5.8v5.8H8.6z"/>"##);
+glyph!(SAVE, r##"<path d="M.8 10h1.9v2.7h10.6V10h1.9v4.5H.8z"/><path d="M7 1h2v5l1.9-1.8 1.3 1.4L8 9.7 3.8 5.6l1.3-1.4L7 6z"/>"##);
+glyph!(DRIVE, r##"<path d="M3.3 2h9.4l2 6.6H1.3z"/><path d="M.8 9.8h14.4V14H.8zM9.4 11.1v1.6H11v-1.6zM12.2 11.1v1.6h1.6v-1.6z"/>"##);
+glyph!(CLOUD_SYNC, r##"<path d="M4.4 14.2C2.2 14.2.8 12.7.8 10.8c0-1.6 1-2.9 2.5-3.3C3.4 4.4 5.3 1.8 8 1.8s4.6 2.6 4.7 5.7c1.5.4 2.5 1.7 2.5 3.3 0 1.9-1.4 3.4-3.6 3.4zM5.1 12h1.4V8.4h1.3L5.8 6 3.8 8.4h1.3zM9.5 6h1.4v3.6h1.3L10.2 12l-2-2.4h1.3z"/>"##);
+glyph!(PLAYING, r##"<path d="M.6 1.8h13.8v4.1h-1.7V3.6H2.4v7.1h3.2v1.8h-5z"/><path d="M9 7.4h4.6c1 0 1.5.5 1.7 1.5l.6 3.2c.1 1-.3 1.6-1 1.6-.6 0-1.1-.4-1.6-1.3H9.3c-.5.9-1 1.3-1.6 1.3-.7 0-1.1-.6-1-1.6l.6-3.2c.2-1 .7-1.5 1.7-1.5zM8.9 8.9v.7h-.7v.9h.7v.7h.9v-.7h.7v-.9h-.7v-.7zM12.6 9.4v1.3h1.3V9.4z"/>"##);
+glyph!(WRENCH, r##"<path d="M14.5 4.4a4.2 4.2 0 0 1-5.5 5l-4.9 4.9a1.7 1.7 0 0 1-2.4-2.4l4.9-4.9a4.2 4.2 0 0 1 5-5.5L9.2 3.9l.4 2.5 2.5.4z"/>"##);
+glyph!(ACCESS, r##"<path d="M8 .8a7.2 7.2 0 1 0 0 14.4A7.2 7.2 0 1 0 8 .8zM8 2.2a5.8 5.8 0 1 1 0 11.6A5.8 5.8 0 1 1 8 2.2z"/><circle cx="8" cy="4.5" r="1.1"/><path d="M4.3 6h7.4v1.1l-2.3.5v1.6l1.1 3.2-1.2.4L8.2 10h-.4l-1.1 2.8-1.2-.4 1.1-3.2V7.6l-2.3-.5z"/>"##);
+glyph!(CONTROLLER, r##"<path d="M3.5 2.8h9c1.5 0 2.3.7 2.6 2.3l.9 5.6c.2 1.7-.4 2.7-1.6 2.7-1 0-1.7-.6-2.7-2.3H4.3c-1 1.7-1.7 2.3-2.7 2.3C.4 13.4-.2 12.4 0 10.7l.9-5.6c.3-1.6 1.1-2.3 2.6-2.3zM4 5v1.2H2.8v1.3H4v1.2h1.3V7.5h1.2V6.2H5.3V5zM10.9 4.7v1.5h1.5V4.7zM9.3 6.6v1.5h1.5V6.6zM12.2 6.9v1.5h1.5V6.9z"/>"##);
+glyph!(PALETTE, r##"<path d="M8 1.2c4 0 7 2.5 7 5.9 0 2.3-1.7 3.8-4 3.8H9.6c-.9 0-1.3.8-.8 1.6.7 1 .1 2.3-1.3 2.3C3.9 14.8 1 11.9 1 8.1 1 4.2 4.1 1.2 8 1.2zM3.3 8.5a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0zM4.4 5a1.2 1.2 0 1 0 2.4 0A1.2 1.2 0 1 0 4.4 5zM8 3.9a1.2 1.2 0 1 0 2.4 0A1.2 1.2 0 1 0 8 3.9zM10.9 6.3a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0z"/>"##);
+glyph!(PLUG, r##"<path d="M4.3 1h1.8v3.3h3.8V1h1.8v3.3h1.6v3.3c0 2.2-1.7 4-4 4.4v3H6.7v-3c-2.3-.4-4-2.2-4-4.4V4.3h1.6z"/>"##);
+glyph!(ABOUT, r##"<path d="M1.2 8a6.8 6.8 0 1 0 13.6 0A6.8 6.8 0 1 0 1.2 8zM6.9 3.5h2.2v2H6.9zM6.9 6.9h2.2v5.5H6.9z"/>"##);
+// On the pages of the settings.
+glyph!(CARD, r##"<path d="M.6 3.4h14.8v2.3H.6zM.6 7.1h14.8v6H.6zM1.7 9.3v.9h4.5v-.9zM1.7 10.8v.9h2.6v-.9z"/>"##);
+glyph!(PRIVACY, r##"<mask id="m"><path d="M0 0h16v16H0z"/><path d="M3.4 13.7 12.8 2.3" stroke="#000" stroke-width="3.2"/></mask><path mask="url(#m)" d="M0 8c2.2-3.3 4.9-5 8-5s5.8 1.7 8 5c-2.2 3.3-4.9 5-8 5s-5.8-1.7-8-5zM4.9 8a3.1 3.1 0 1 0 6.2 0 3.1 3.1 0 1 0-6.2 0z"/><path d="M3 14 13 2" stroke="#fff" stroke-width="1.3"/>"##);
+glyph!(DOTS, r##"<path d="M2 6.7h2.8v2.8H2zM6.6 6.7h2.8v2.8H6.6zM11.2 6.7H14v2.8h-2.8z"/>"##);
 
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
@@ -71,7 +96,12 @@ mod tests {
     fn every_glyph_is_an_svg_that_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
-        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL, INSTALL, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, ATTENTION, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE] {
+        for (uri, svg) in [
+            BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
+            INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
+            PLAYER, TOOL, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
+            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS,
+        ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
             match image {

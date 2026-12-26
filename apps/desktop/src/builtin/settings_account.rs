@@ -11,6 +11,10 @@ use i18n::t;
 use model::{FamilyActionDone, FamilyRole, Relationship, SteamId, art};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/settings_family.rs"]
+mod steam;
+pub(crate) use steam::doing;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccountView {
     #[default]
@@ -32,6 +36,8 @@ enum FamilyConfirm {
 pub struct AccountPages {
     pub view: AccountView,
     license_filter: String,
+    /// The heights of the lines of the licenses, for that filter and width.
+    license_heights: ((String, f32), Vec<f32>),
     shared_filter: String,
     /// Loads already asked for this visit: security, purchases, licenses, family.
     asked: [bool; 4],
@@ -53,6 +59,7 @@ impl Default for AccountPages {
         Self {
             view: AccountView::Home,
             license_filter: String::new(),
+            license_heights: Default::default(),
             shared_filter: String::new(),
             asked: [false; 4],
             loading_more: false,
@@ -98,6 +105,9 @@ fn not_ready<T>(ui: &mut Ui, t: &Theme, r: Option<&Result<T, String>>) -> bool {
 }
 
 fn section(ui: &mut Ui, t: &Theme, title: &str) {
+    if ui::steam(t) {
+        return ui::steam_style::group_title(ui, title);
+    }
     ui.add_space(14.0);
     ui.label(w::caption_text(t, title));
     ui.add_space(6.0);
@@ -112,8 +122,11 @@ fn row(ui: &mut Ui, t: &Theme, widths: &[f32], striped: bool, mut cell: impl FnM
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                for (i, wdt) in widths.iter().enumerate() {
-                    let width = if i + 1 == widths.len() { ui.available_width().max(*wdt) } else { *wdt };
+                // The settings window of the Steam interface is narrower than a table.
+                let room = ui.available_width() - 12.0 * (widths.len() - 1) as f32;
+                let scale = (room / widths.iter().sum::<f32>()).min(1.0);
+                for (i, wdt) in widths.iter().map(|w| w * scale).enumerate() {
+                    let width = if i + 1 == widths.len() { ui.available_width().max(wdt) } else { wdt };
                     ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(width);
                         cell(i, ui);
@@ -132,6 +145,10 @@ fn wrapped(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
 impl AccountPages {
     /// Back to the account overview, above each page.
     fn header(&mut self, ui: &mut Ui, t: &Theme, title: &str, subtitle: Option<&str>) {
+        if ui::steam(t) {
+            // The window has the title and the way back.
+            return ui::steam_style::note(ui, subtitle.unwrap_or_default());
+        }
         if w::button(ui, t, Some(icons::CARET_LEFT), t!("Account"), w::Kind::Ghost, w::Size::Sm).clicked() {
             self.view = AccountView::Home;
         }
@@ -334,12 +351,29 @@ impl AccountPages {
         row(ui, t, &WIDTHS, false, |i, ui| {
             ui.label(w::text_bold([t!("DATE"), t!("ITEM"), t!("ACQUISITION METHOD")][i], 10.5, t.text_faint));
         });
+        // An old account has thousands of them: a line out of sight only takes the height it had.
+        let size = (needle.clone(), ui.available_width());
+        if self.license_heights.0 != size {
+            self.license_heights = (size, Vec::new());
+        }
         for (n, l) in list.iter().filter(|l| needle.is_empty() || l.name.to_lowercase().contains(&needle)).enumerate() {
-            row(ui, t, &WIDTHS, n % 2 == 0, |i, ui| match i {
+            let known = self.license_heights.1.get(n).copied();
+            if let Some(height) = known {
+                let size = vec2(ui.available_width(), height);
+                if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+                    ui.allocate_space(size);
+                    continue;
+                }
+            }
+            let height = row(ui, t, &WIDTHS, n % 2 == 0, |i, ui| match i {
                 0 => wrapped(ui, w::text(&l.date, 12.5, t.text_dim)),
                 1 => wrapped(ui, w::text(&l.name, 13.0, t.text)),
                 _ => wrapped(ui, w::text(&l.method, 12.5, t.text_dim)),
-            });
+            }).height();
+            match known {
+                Some(_) => self.license_heights.1[n] = height,
+                None => self.license_heights.1.push(height),
+            }
         }
     }
 
