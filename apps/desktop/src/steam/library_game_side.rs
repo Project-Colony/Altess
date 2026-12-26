@@ -8,7 +8,7 @@ use super::*;
 pub(super) struct State {
     /// Games whose achievements and review were asked for.
     asked: BTreeSet<AppId>,
-    /// The game whose first note is being written.
+    /// The game whose note is being written.
     writing: Option<AppId>,
 }
 
@@ -194,18 +194,18 @@ impl Library {
     fn steam_notes(&mut self, ui: &mut Ui, game: &Shown) {
         let state = &mut self.steam.game.side.writing;
         let note = self.games.get(&game.id).map_or("", |s| s.notes.as_str());
-        let first = *state == Some(game.id);
-        if note.is_empty() && !first {
+        // A note that is emptied keeps its field until the keyboard leaves it.
+        if note.is_empty() && *state != Some(game.id) {
             if boxed(ui, t!("Notes|steam"), Links { right: t!("New Note"), ..Default::default() }, |_| {}).is_some() {
                 *state = Some(game.id);
+                ui.memory_mut(|m| m.request_focus(note_id(game.id)));
             }
             return;
         }
-        let mut left = false;
         let note = &mut self.games.entry(game.id).or_default().notes;
         boxed(ui, t!("Notes|steam"), Links::default(), |ui| {
             let edit = egui::TextEdit::multiline(note)
-                .id_salt(("steam-note", game.id))
+                .id(note_id(game.id))
                 .font(w::font(13.0))
                 .text_color(hex(0xcacbcd))
                 .hint_text(t!("Write a note for yourself…"))
@@ -214,14 +214,12 @@ impl Library {
                 .desired_rows(1)
                 .desired_width(f32::INFINITY);
             let resp = ui.add(edit).with_edit_menu();
-            if first && note.is_empty() && !resp.lost_focus() {
-                resp.request_focus();
+            if resp.has_focus() {
+                *state = Some(game.id);
+            } else if resp.lost_focus() {
+                *state = None;
             }
-            left = resp.lost_focus();
         });
-        if left {
-            *state = None;
-        }
     }
 
     fn steam_dlc(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
@@ -321,6 +319,11 @@ impl Library {
     }
 }
 
+/// The field of a note. The link "New Note" gives it the keyboard.
+fn note_id(game: AppId) -> egui::Id {
+    egui::Id::unique(("steam-note", game))
+}
+
 /// A person with a line under the name, 36 points high.
 pub(super) fn person(ui: &mut Ui, p: &model::Persona, status: Color32, about: &str) -> Response {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
@@ -377,7 +380,35 @@ fn medals(ui: &mut Ui, list: &[model::Achievement], space: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builtin::library::steam::game::tests::{painted, texts};
+    use crate::builtin::library::steam::game::tests::{Bench, button, key, painted, texts};
+
+    #[test]
+    fn a_note_keeps_its_field_while_it_is_written() {
+        let mut bench = Bench::new(true);
+        bench.frame(vec![]);
+        let words = texts(&bench.frame(vec![]).1);
+        let at = words.iter().find(|t| t.0 == "New Note").expect("the link").1 + vec2(5.0, 5.0);
+        bench.frame(vec![egui::Event::PointerMoved(at)]);
+        bench.frame(vec![button(at, true)]);
+        bench.frame(vec![button(at, false)]);
+        let write = |bench: &mut Bench, text: &str| bench.frame(vec![egui::Event::Text(text.into())]);
+        bench.frame(vec![]);
+        write(&mut bench, "a");
+        assert_eq!(bench.library.games[&620].notes, "a");
+        bench.frame(vec![key(egui::Key::Backspace)]);
+        assert_eq!(bench.library.games[&620].notes, "");
+        for letter in ["n", "e", "w"] {
+            write(&mut bench, letter);
+        }
+        assert_eq!(bench.library.games[&620].notes, "new", "written after it was empty");
+        // Emptied and left: the box with the link is back.
+        for _ in 0..3 {
+            bench.frame(vec![key(egui::Key::Backspace)]);
+        }
+        bench.frame(vec![key(egui::Key::Escape)]);
+        bench.frame(vec![]);
+        assert!(texts(&bench.frame(vec![]).1).iter().any(|t| t.0 == "New Note"));
+    }
 
     #[test]
     fn progress_comes_from_the_count_or_from_the_list() {
