@@ -88,6 +88,17 @@ pub fn line(p: &Painter, at: Pos2, align: Align, text: &str, font: FontId, color
     galley(p, at, align, p.layout_no_wrap(text.to_owned(), font, color), color)
 }
 
+/// One line that ends with three dots where it is longer than `width`. Paint it with [`galley`].
+pub fn cut(p: &Painter, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    cut_job(p, egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color), width)
+}
+
+/// [`cut`] for a line with parts of different colors.
+pub fn cut_job(p: &Painter, mut job: egui::text::LayoutJob, width: f32) -> Arc<Galley> {
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    p.layout_job(job)
+}
+
 /// Capitals with space between the letters, for titles of groups and sections
 /// and for the Play button. Paint it with [`galley`].
 pub fn capitals(p: &Painter, text: &str, font: FontId, spacing: f32, color: Color32) -> Arc<Galley> {
@@ -515,6 +526,20 @@ fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2
     (resp.with_edit_menu(), rect)
 }
 
+/// An [`input`] for a value that is kept elsewhere, now `now`. What is typed
+/// stays in the field until it is left, also when it is no value yet. Returns
+/// the text when it changed.
+pub fn input_of(ui: &mut Ui, id: Id, now: &str, hint: &str, width: f32) -> Option<String> {
+    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| now.to_owned());
+    let field = input(ui, &mut text, hint, width, false);
+    if field.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    field.changed().then_some(text)
+}
+
 /// The title over a field: capitals, light, with the space under it.
 pub fn field_title(ui: &mut Ui, title: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
@@ -689,9 +714,7 @@ impl List {
 /// Open it with [`drop_list`]. For a plain choice take [`choose`].
 pub fn drop_field(ui: &mut Ui, shown: &str) -> Response {
     let most = (ui.available_width() - 57.0).max(20.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(shown.to_owned(), font(13.0), Color32::PLACEHOLDER);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(most);
-    let text = ui.painter().layout_job(job);
+    let text = cut(ui.painter(), shown, font(13.0), Color32::PLACEHOLDER, most);
     let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 57.0).ceil(), 34.0), Sense::click());
     let enabled = ui.is_enabled();
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, shown));
@@ -1059,6 +1082,13 @@ pub fn setting_row<R>(ui: &mut Ui, label: &str, value: &str, help: &str, control
         ui.allocate_space(vec2(row.width(), height));
         out
     })
+}
+
+/// The controls of a [`setting`] that are not all of one height: they stand in
+/// the middle of `height`, which is 42 with an [`input`] among them.
+pub fn centered<R>(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), height);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add).inner
 }
 
 /// A setting that is a switch: [`setting`] with a [`switch`]. True when it changed.
