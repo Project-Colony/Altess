@@ -865,6 +865,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     password_changed: Some(1_720_000_000),
                     ..Default::default()
                 }))),
+                Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {
                     let license = |date: &str, name: &str, method: &str| model::License { date: date.into(), name: name.into(), method: method.into(), package_id: None };
