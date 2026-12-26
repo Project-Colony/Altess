@@ -373,11 +373,12 @@ pub fn border(ctx: &egui::Context, t: &Theme) {
 /// thin edge strips sit on top of the window's content.
 pub fn resize_edges(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    if system_frame(&ctx) || ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+    if system_frame(&ctx) || fills_screen(&ctx) {
         return;
     }
     let screen = ctx.content_rect();
-    let (e, c) = (5.0, 12.0);
+    // As in [`resize_handles`]: clear of Steam's scroll bars, and as large as its grip.
+    let (e, c) = if ui::steam_in(&ctx) { (4.0, 16.0) } else { (5.0, 12.0) };
     let (l, r, tp, b) = (screen.left(), screen.right(), screen.top(), screen.bottom());
     let buttons = 3.0 * 46.0 + 8.0;
     let handles = [

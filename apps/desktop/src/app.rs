@@ -826,6 +826,16 @@ impl SteamApp {
         }
     }
 
+    /// What the Steam interface opens in a window of its own instead of a page.
+    fn own_window(&mut self, page: &str, arg: Option<&str>) -> bool {
+        if page != "settings" || !ui::steam(&self.prefs.theme) {
+            return false;
+        }
+        let arg = if self.steam.settings.show(arg) { Some("account") } else { arg };
+        self.registry.navigate(page, arg);
+        true
+    }
+
     pub fn navigate(&mut self, page: String, arg: Option<String>) {
         if page != self.prefs.page || arg != self.current_arg {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
@@ -835,6 +845,9 @@ impl SteamApp {
     }
 
     fn go(&mut self, page: String, arg: Option<String>) {
+        if self.own_window(&page, arg.as_deref()) {
+            return;
+        }
         self.overlay.desktop_navigation_changed();
         self.registry.navigate(&page, arg.as_deref());
         self.prefs.page = page;
@@ -864,6 +877,9 @@ impl SteamApp {
         for a in actions {
             match a {
                 Action::Navigate { page, arg } => {
+                    if !self.bigpicture.active && self.own_window(&page, arg.as_deref()) {
+                        continue;
+                    }
                     if self.prefs.small_mode && !self.bigpicture.active {
                         self.prefs.small_mode = false;
                     }
@@ -1990,6 +2006,7 @@ impl eframe::App for SteamApp {
             }
             crate::tray::show(self, &ctx);
         } else {
+            self.steam.settings.signed_out();
             crate::login::show(self, ui);
             crate::tray::show(self, &ctx);
         }

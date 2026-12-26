@@ -168,6 +168,11 @@ impl Extension for Settings {
     fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
         use super::settings_account::AccountView;
         match arg {
+            Some("account") => {
+                self.section = Section::Account;
+                self.acct.open(AccountView::Home);
+            }
+            Some("cloud") => self.section = Section::Cloud,
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
