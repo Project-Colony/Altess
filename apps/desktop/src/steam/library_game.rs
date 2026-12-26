@@ -82,8 +82,16 @@ pub(super) struct Primary {
     /// Nothing can be done: the button is dead.
     pub dead: bool,
     press: Press,
-    /// What is going on, and how far it is: shown beside the button.
-    status: Option<(String, Option<f32>)>,
+    status: Option<Status>,
+}
+
+/// What is going on with the game, beside the main button.
+struct Status {
+    text: String,
+    /// The line under it, when `part` does not stand there.
+    about: String,
+    /// How much is done.
+    part: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -96,7 +104,8 @@ enum Press {
     /// End its start.
     Stop,
     CancelCheck,
-    Dequeue,
+    /// To the front of the queue.
+    First,
     Buy,
 }
 
@@ -292,6 +301,14 @@ fn link(ui: &Ui, id: impl AsIdSalt, at: Pos2, right: bool, label: &str, rest: Co
     s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(rest, Color32::WHITE, k));
     s::focus(ui, &resp, rect, 2);
     resp
+}
+
+/// One line of text that ends in three dots where `width` does.
+fn cut(p: &Painter, text: &str, font: egui::FontId, spacing: f32, width: f32) -> Arc<egui::Galley> {
+    let format = egui::TextFormat { extra_letter_spacing: spacing, ..egui::TextFormat::simple(font, Color32::PLACEHOLDER) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    p.layout_job(job)
 }
 
 /// Text of 13 or 14 points that wraps, its lines `height` apart. Returns where it ends.
@@ -575,7 +592,7 @@ impl Library {
         use s::Action as Look;
         let make = |label, look, press| Primary { label, look, dead: false, press, status: None };
         let dead = |label, look| Primary { dead: true, ..make(label, look, Press::Main) };
-        let with = |p: Primary, text: String, part: Option<f32>| Primary { status: Some((text, part)), ..p };
+        let with = |p: Primary, text: String, part: Option<f32>| Primary { status: Some(Status { text, about: String::new(), part }), ..p };
         if self.custom_index(id).is_some() {
             return make(t!("Play"), Look::Play, Press::Main);
         }
@@ -590,8 +607,8 @@ impl Library {
             MainAction::Syncing => with(dead(t!("Play"), Look::Play), t!("Synchronizing with Steam Cloud").into(), None),
             MainAction::Preparing => {
                 if let Some(step) = ctx.state.install_script.get(&id) {
-                    let text = if step.is_empty() { t!("Running install script…").to_owned() } else { t!("Running install script: {step}", step = step) };
-                    with(dead(t!("Play"), Look::Play), text, None)
+                    let status = Status { text: t!("Running install script…").into(), about: step.clone(), part: None };
+                    Primary { status: Some(status), ..dead(t!("Play"), Look::Play) }
                 } else if let Some(&(done, total)) = ctx.state.shader_compiling.get(&id) {
                     let part = done.min(total) as f32 / total.max(1) as f32;
                     with(dead(t!("Play"), Look::Play), t!("Compiling shaders…").into(), (total > 0).then_some(part))
@@ -605,7 +622,10 @@ impl Library {
                 let part = self.uninstalling.get(&id).map(|job| job.progress.fraction());
                 with(dead(t!("Uninstall|steam"), Look::Stop), t!("Uninstalling|steam").into(), part)
             }
-            MainAction::Queued => with(make(t!("Cancel|steam"), Look::Stop, Press::Dequeue), of(t!("Update Queued"), t!("Download Queued")), None),
+            MainAction::Queued => {
+                let label = if installed { t!("Update|steam") } else { t!("Download") };
+                with(make(label, Look::Install, Press::First), of(t!("Update Queued"), t!("Download Queued")), None)
+            }
             MainAction::Busy { fraction, verifying: true, .. } => with(make(t!("Cancel|steam"), Look::Stop, Press::CancelCheck), t!("Validating").into(), Some(fraction)),
             MainAction::Busy { fraction, paused: true, .. } => with(make(t!("Resume|steam"), Look::Install, Press::Main), of(t!("Update Paused"), t!("Download Paused")), Some(fraction)),
             MainAction::Busy { fraction, .. } => with(make(t!("Pause|steam"), Look::Pause, Press::Main), of(t!("Updating|steam"), t!("Downloading|steam")), Some(fraction)),
@@ -628,7 +648,17 @@ impl Library {
             Press::AskStop => self.dialog = Some(Dialog::Stop(id)),
             Press::Stop => ctx.send(Command::StopGame { app_id: id }),
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
-            Press::Dequeue => ctx.send(Command::CancelDownload { app_id: id }),
+            // shortcut: Steam puts the running download back into the queue and starts this one; here it comes next.
+            // When the session can swap them, do that.
+            Press::First => {
+                let mut order = ctx.state.download_queue.clone();
+                if order.first() == Some(&id) {
+                    return ctx.navigate("downloads", None); // it is the next one already
+                }
+                order.retain(|other| *other != id);
+                order.insert(0, id);
+                ctx.send(Command::ReorderDownloads(order));
+            }
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
         }
     }
@@ -741,9 +771,7 @@ impl Library {
             if !w::paint_cover_first(&child, icon, &pictures, CornerRadius::same(3)) {
                 child.painter().rect_filled(icon, CornerRadius::same(3), s::MENU);
             }
-            let mut job = egui::text::LayoutJob::simple_singleline(game.name.clone(), w::font(16.0), hex(0xb8bcbf));
-            job.wrap = egui::text::TextWrapping::truncate_at_width((room.right() - icon.right() - 6.0).max(0.0));
-            let name = child.painter().layout_job(job);
+            let name = cut(child.painter(), &game.name, w::font(16.0), 0.0, room.right() - icon.right() - 6.0);
             s::galley(child.painter(), pos2(icon.right() + 6.0, icon.center().y), Align::Min, name, hex(0xb8bcbf));
         }
         if k < 1.0 {
@@ -759,31 +787,37 @@ impl Library {
         let fonts = if narrow { [13.0, 12.0] } else { [14.0, 13.0] };
         let title = |ui: &Ui, text: &str| s::capitals(ui.painter(), text, w::font(fonts[0]), 1.0, white(0x85));
         let mut x = room.left();
-        if let Some((text, part)) = &primary.status {
-            let head = title(ui, text);
+        if let Some(Status { text, about, part }) = &primary.status {
+            let compiling = ctx.state.shader_compiling.contains_key(&game.id);
+            // It is always there, cut when the room is small; then there is none for "Skip" either.
+            let most = (room.width() - 10.0).max(0.0);
+            let skip = compiling && most >= 200.0;
+            let most = if skip { most - 132.0 } else { most };
             let (bar, thick) = if narrow { (128.0, 2.0) } else { (170.0, 4.0) };
-            let width = head.size().x.max(if part.is_some() { bar } else { 0.0 });
+            let bar = if part.is_some() { most.min(bar) } else { 0.0 };
+            let head = cut(ui.painter(), &text.to_uppercase(), w::font(fonts[0]), 1.0, most);
+            let about = part.map_or_else(|| about.clone(), |part| t!("{n}% Complete", n = (part * 100.0) as u32));
+            let about = cut(ui.painter(), &about, w::font(fonts[1]), 0.0, most);
+            let width = head.size().x.max(about.size().x).max(bar);
             let rect = Rect::from_min_size(pos2(x, room.top()), vec2(width + 10.0, room.height()));
-            if rect.right() <= room.right() {
-                let (at, p) = (rect.min + vec2(5.0, 0.0), ui.painter());
-                s::galley(p, at + vec2(0.0, lines[0]), Align::Min, head, white(0x85));
-                if let Some(part) = part {
-                    s::line(p, at + vec2(0.0, lines[1] - 1.0), Align::Min, &t!("{n}% Complete", n = (part * 100.0) as u32), w::font(fonts[1]), white(0x66));
-                    progress(p, Rect::from_min_size(at + vec2(0.0, room.height() - thick), vec2(bar, thick)), *part);
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            let (at, p) = (rect.min + vec2(5.0, 0.0), ui.painter());
+            s::galley(p, at + vec2(0.0, lines[0]), Align::Min, head, white(0x85));
+            s::galley(p, at + vec2(0.0, lines[1] - 1.0), Align::Min, about, white(0x66));
+            if let Some(part) = part {
+                progress(p, Rect::from_min_size(at + vec2(0.0, room.height() - thick), vec2(bar, thick)), *part);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            }
+            let resp = spot(ui, "status", rect, text);
+            s::focus(ui, &resp, rect, 2);
+            if compiling {
+                if resp.on_hover_text(t!("Start the game now; it compiles what's missing while you play")).clicked() {
+                    ctx.send(Command::SkipShaderCompile { app_id: game.id });
                 }
-                let resp = spot(ui, "status", rect, text);
-                s::focus(ui, &resp, rect, 2);
-                if ctx.state.shader_compiling.contains_key(&game.id) {
-                    if resp.on_hover_text(t!("Start the game now; it compiles what's missing while you play")).clicked() {
-                        ctx.send(Command::SkipShaderCompile { app_id: game.id });
-                    }
-                } else if resp.clicked() && part.is_some() {
-                    ctx.navigate("downloads", None);
-                }
+            } else if resp.clicked() && part.is_some() {
+                ctx.navigate("downloads", None);
             }
             x = rect.right();
-            if ctx.state.shader_compiling.contains_key(&game.id) {
+            if skip {
                 let at = Rect::from_min_size(pos2(x + 6.0, room.center().y - 16.0), vec2(120.0, 32.0));
                 let mut child = ui.new_child(UiBuilder::new().id_salt("skip").max_rect(at));
                 let skip = s::button(&mut child, t!("Skip"), s::Look::Grey).on_hover_text(t!("Start the game now; it compiles what's missing while you play"));
@@ -1529,6 +1563,27 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn what_is_going_on_is_shown_in_every_width() {
+        let script = client::Event::InstallScript { app_id: 620, step: Some("Microsoft Visual C++ 2019 Redistributable (x64)".into()) };
+        let shaders = client::Event::ShaderCompile { app_id: 620, done: 1, total: 2 };
+        let download = model::DownloadStatus { app_id: 620, phase: model::DownloadPhase::Downloading, downloaded: 3, download_total: 10, ..Default::default() };
+        for (event, head, about) in [(script, "RUNNING", "Microsoft"), (shaders, "COMPILING", "50% Complete"), (client::Event::Download(download), "UPDATING", "30% Complete")] {
+            for width in [1008.0, 751.0, 600.0, 480.0] {
+                let mut bench = Bench::new(true);
+                bench.size = vec2(width, 800.0);
+                bench.apply(event.clone());
+                bench.frame(vec![]);
+                let shapes = bench.frame(vec![]).1;
+                for start in [head, about] {
+                    let place = shapes.iter().find_map(|s| if let Shape::Text(t) = s && t.galley.text().starts_with(start) { Some(s.visual_bounding_rect()) } else { None });
+                    let place = place.unwrap_or_else(|| panic!("no {start} at {width}"));
+                    assert!(place.width() > 20.0 && place.left() > 184.0 && place.right() < width - 158.0, "{start} at {width}: {place:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_logo_stands_where_the_game_wants_it() {
         let room = Rect::from_min_size(pos2(26.0, 16.0), vec2(944.0, 200.0));
         assert_eq!(logo_place(room, None), (Rect::from_min_size(pos2(26.0, 116.0), vec2(472.0, 100.0)), Align2::LEFT_BOTTOM));
@@ -1566,6 +1621,18 @@ pub(super) mod tests {
             let mut of = |id| library.steam_primary(cx, id);
             let play = of(620);
             assert_eq!((play.label, play.look, play.press, play.dead), ("Play", s::Action::Play, Press::Main, false));
+            // A queued one starts next, or shows the queue when it does so already.
+            for (installed, label) in [(true, "Update"), (false, "Download")] {
+                let mut bench = Bench::new(installed);
+                let press = |bench: &mut Bench| bench.with(|library, cx| {
+                    assert_eq!(library.steam_primary(cx, 620).label, label);
+                    library.steam_press(cx, 620);
+                });
+                bench.apply(client::Event::DownloadQueue(vec![570, 440, 620]));
+                assert_eq!(press(&mut bench), ["ReorderDownloads([620, 570, 440])"]);
+                bench.apply(client::Event::DownloadQueue(vec![620, 570]));
+                assert_eq!(press(&mut bench), ["open downloads"]);
+            }
             // Not in the account: only the store has it.
             assert_eq!((of(570).label, of(570).press), ("Purchase", Press::Buy));
         });
