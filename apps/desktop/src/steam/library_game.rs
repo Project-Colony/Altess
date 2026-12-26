@@ -441,10 +441,10 @@ impl Library {
             if jump {
                 ui.scroll_to_rect(hero, Some(Align::TOP));
             }
-            // What the keyboard comes to is shown, and not under the bar.
+            // What the keyboard comes to on the page is shown, and not under the bar.
             let focus = ui.memory(|m| m.focused());
             if focus != std::mem::replace(&mut self.steam.game.focus, focus)
-                && let Some(resp) = focus.and_then(|id| ui.ctx().read_response(id)).filter(|r| r.layer_id == ui.layer_id())
+                && let Some(resp) = focus.and_then(|id| ui.ctx().read_response(id)).filter(|r| r.layer_id == ui.layer_id() && hero.x_range().contains(r.rect.center().x))
             {
                 ui.scroll_to_rect(resp.rect.expand2(vec2(0.0, BAR[1] + 12.0)), None);
             }
