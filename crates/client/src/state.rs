@@ -69,6 +69,8 @@ pub struct State {
     pub points_balance: Option<u64>,
     /// Games you follow in the store.
     pub followed_apps: std::collections::HashSet<AppId>,
+    /// Games marked as private (`None`: unknown, Steam hasn't said).
+    pub private_apps: Option<std::collections::HashSet<AppId>>,
     /// Your own review of each game looked up (`None`: none written).
     pub my_reviews: HashMap<AppId, Result<Option<model::UserReview>, String>>,
     /// The store's personal picks for this account (after sign-in).
@@ -217,6 +219,7 @@ impl State {
                 if self.steam_id != *steam_id {
                     self.family = None;
                     self.family_action = None;
+                    self.private_apps = None;
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -322,6 +325,14 @@ impl State {
                 }
             }
             Event::AppFollowed { .. } | Event::WishlistChanging { .. } => {}
+            Event::PrivateApps(ids) => self.private_apps = ids.as_ref().map(|ids| ids.iter().copied().collect()),
+            Event::PrivateAppsChanging { app_ids, private } => {
+                if let Some(apps) = &mut self.private_apps {
+                    for id in app_ids {
+                        if *private { apps.insert(*id) } else { apps.remove(id) };
+                    }
+                }
+            }
             Event::StoreRecommendations(r) => self.store_recs = Some(r.clone()),
             Event::TradeOfferSent { .. } => {}
             Event::Groups { steam_id, result } => {
@@ -964,6 +975,12 @@ impl State {
         self.typing.get(&id).is_some_and(|t| now().saturating_sub(*t) < 8)
     }
 
+    /// Whether a game is marked as private. `None` while that can't be read or
+    /// changed: not connected, or Steam didn't give the list.
+    pub fn app_private(&self, id: AppId) -> Option<bool> {
+        self.private_apps.as_ref().filter(|_| self.link == crate::Link::Online).map(|apps| apps.contains(&id))
+    }
+
     pub fn app_name(&self, id: AppId) -> Option<&str> {
         self.apps.as_ref().and_then(|a| a.get(&id)).map(|a| a.name.as_str()).or_else(|| self.app_names.get(&id).map(|s| s.as_str()))
     }
@@ -1100,6 +1117,35 @@ mod family_tests {
         assert!(state.family.is_none());
         state.apply(&snapshot(30));
         assert!(state.family.is_some());
+    }
+
+    #[test]
+    fn private_games_are_known_only_from_steam_and_while_connected() {
+        let mut state = State::default();
+        state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
+        // Nothing heard yet: a change in flight doesn't make up a list.
+        state.apply(&Event::PrivateAppsChanging { app_ids: vec![620], private: true });
+        assert_eq!(state.app_private(620), None);
+
+        state.apply(&Event::PrivateApps(Some(vec![570])));
+        assert_eq!((state.app_private(570), state.app_private(620)), (Some(true), Some(false)));
+        state.apply(&Event::PrivateAppsChanging { app_ids: vec![620, 621], private: true });
+        state.apply(&Event::PrivateAppsChanging { app_ids: vec![570], private: false });
+        assert_eq!((state.app_private(570), state.app_private(621)), (Some(false), Some(true)));
+        // Steam refused: its list comes back.
+        state.apply(&Event::PrivateApps(Some(vec![570])));
+        assert_eq!((state.app_private(570), state.app_private(620)), (Some(true), Some(false)));
+
+        state.apply(&Event::Link(crate::Link::Offline));
+        assert_eq!(state.app_private(570), None);
+        state.apply(&Event::Link(crate::Link::Online));
+        assert_eq!(state.app_private(570), Some(true));
+        // It can't be read any more, or somebody else signs in.
+        state.apply(&Event::PrivateApps(None));
+        assert_eq!(state.app_private(570), None);
+        state.apply(&Event::PrivateApps(Some(vec![570])));
+        state.apply(&Event::LoggedIn { steam_id: 30, account: "other".into() });
+        assert_eq!(state.app_private(570), None);
     }
 
     #[test]

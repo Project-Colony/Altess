@@ -277,6 +277,13 @@ mod compatibility_tests {
     }
 }
 
+/// Mark a game and the DLC you own for it as private, or take the mark off.
+pub(super) fn set_private(ctx: &mut Ctx, app: AppId, private: bool) {
+    let dlc = ctx.state.apps.iter().flat_map(|apps| apps.values()).filter(|a| a.is_dlc() && a.parent == Some(app)).map(|a| a.app_id);
+    let app_ids = std::iter::once(app).chain(dlc).collect();
+    ctx.send(Command::SetAppsPrivate { app_ids, private });
+}
+
 impl Library {
     pub(super) fn properties_window(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx) {
         let Some(app_id) = self.props.as_ref().map(|p| p.app) else { return };
@@ -327,7 +334,7 @@ impl Library {
                         PropTab::Controller => self.tab_controller(ui, t, ctx, app_id),
                         PropTab::Dlc => self.tab_dlc(ui, t, ctx, app_id, installed.as_ref(), owned.as_ref()),
                         PropTab::Workshop => self.tab_workshop(ui, t, ctx, app_id, installed.as_ref()),
-                        PropTab::Privacy => self.tab_privacy(ui, t, app_id),
+                        PropTab::Privacy => self.tab_privacy(ui, t, ctx, app_id),
                         PropTab::Customization => self.tab_custom(ui, t, app_id, custom.is_some()),
                     }
                 });
@@ -1261,7 +1268,7 @@ impl Library {
         }
     }
 
-    fn tab_privacy(&mut self, ui: &mut Ui, t: &Theme, app: AppId) {
+    fn tab_privacy(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId) {
         let mut hidden = self.hidden.contains(&app);
         section(ui, t, t!("Hide in library"), t!("Hidden games only show when you turn on “Show hidden games”."), |ui| {
             if ui.add(crate::builtin::settings::toggle(&mut hidden)).changed() {
@@ -1272,10 +1279,14 @@ impl Library {
                 }
             }
         });
-        let s = self.settings_mut(app);
-        section(ui, t, t!("Mark as private"), t!("Don't show this game as “now playing” in your status while you play."), |ui| {
-            ui.add(crate::builtin::settings::toggle(&mut s.private));
-        });
+        // Kept by Steam, so only there while connected and Steam gives the list.
+        if let Some(mut private) = ctx.state.app_private(app) {
+            section(ui, t, t!("Mark as private"), t!("Nobody else sees that you play this game. It isn't shown on your profile or in your friends' activity either."), |ui| {
+                if ui.add(crate::builtin::settings::toggle(&mut private)).changed() {
+                    set_private(ctx, app, private);
+                }
+            });
+        }
     }
 
     fn tab_custom(&mut self, ui: &mut Ui, t: &Theme, app: AppId, non_steam: bool) {

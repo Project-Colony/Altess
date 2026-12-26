@@ -50,6 +50,7 @@ pub(crate) fn http() -> reqwest::Client {
     HTTP.clone()
 }
 pub mod offline;
+mod private_apps;
 pub mod support;
 mod pics;
 mod session;
@@ -272,6 +273,9 @@ pub enum Command {
     IgnoreApp { app_id: AppId, ignore: bool },
     /// Follow or unfollow a game's store hub.
     FollowApp { app_id: AppId, follow: bool },
+    /// Mark games as private (nobody else sees them or that you play them),
+    /// or take the mark off.
+    SetAppsPrivate { app_ids: Vec<AppId>, private: bool },
     /// Your own review of a game, if any.
     LoadMyReview { app_id: AppId },
     /// Write or replace your review of a game.
@@ -493,6 +497,7 @@ impl std::fmt::Debug for Command {
             Command::SkipDiscoveryQueueItem { app_id } => f.debug_struct("SkipDiscoveryQueueItem").field("app_id", app_id).finish(),
             Command::IgnoreApp { app_id, ignore } => f.debug_struct("IgnoreApp").field("app_id", app_id).field("ignore", ignore).finish(),
             Command::FollowApp { app_id, follow } => f.debug_struct("FollowApp").field("app_id", app_id).field("follow", follow).finish(),
+            Command::SetAppsPrivate { app_ids, private } => f.debug_struct("SetAppsPrivate").field("app_ids", app_ids).field("private", private).finish(),
             Command::LoadMyReview { app_id } => f.debug_struct("LoadMyReview").field("app_id", app_id).finish(),
             Command::PostReview { app_id, text, recommended, public, allow_comments, language } => f.debug_struct("PostReview").field("app_id", app_id).field("text", text).field("recommended", recommended).field("public", public).field("allow_comments", allow_comments).field("language", language).finish(),
             Command::DeleteReview { app_id } => f.debug_struct("DeleteReview").field("app_id", app_id).finish(),
@@ -783,6 +788,10 @@ pub enum Event {
     WorkshopTags { app_id: AppId, result: Result<Vec<model::WorkshopTagCategory>, String> },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// The games marked as private; `None` when Steam didn't give the list.
+    PrivateApps(Option<Vec<AppId>>),
+    /// A change of that list is in flight ([`Event::PrivateApps`] follows).
+    PrivateAppsChanging { app_ids: Vec<AppId>, private: bool },
     /// A wishlist add/remove is in flight.
     WishlistChanging { app_id: AppId, add: bool },
     Cart(Vec<model::CartLine>),

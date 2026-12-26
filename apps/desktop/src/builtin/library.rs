@@ -43,7 +43,6 @@ struct GameSettings {
     controller: u8,
     #[serde(default = "yes")]
     overlay_on: bool,
-    private: bool,
     /// Download language ("" = interface language).
     language: String,
     notes: String,
@@ -66,7 +65,6 @@ impl Default for GameSettings {
             background: 0,
             controller: 0,
             overlay_on: true,
-            private: false,
             language: String::new(),
             notes: String::new(),
             cloud_off: false,
@@ -199,6 +197,7 @@ enum MenuAct {
     CancelDownload,
     Favorite,
     Hide,
+    Private(bool),
     Shortcut,
     Browse,
     #[cfg(not(windows))]
@@ -1126,6 +1125,11 @@ impl Library {
             w::menu_separator(ui, t);
             item(ui, icons::STAR, if fav { t!("Remove from favorites") } else { t!("Add to favorites") }, MenuAct::Favorite);
             item(ui, icons::EYE, if hid { t!("Unhide") } else { t!("Hide this game") }, MenuAct::Hide);
+            let private_item = |ui: &mut Ui| {
+                if let Some(private) = ctx.state.app_private(id) {
+                    item(ui, icons::LOCK, if private { t!("Unmark as private") } else { t!("Mark as private") }, MenuAct::Private(!private));
+                }
+            };
             if installed {
                 let manage = w::submenu_item(ui, t, icons::GEAR, t!("Manage"));
                 SubMenu::new().show(ui, &manage, |ui| {
@@ -1141,6 +1145,7 @@ impl Library {
                     item(ui, icons::DRIVES, t!("Move install folder…"), MenuAct::Move);
                     item(ui, icons::PACKAGE, t!("Back up game files…"), MenuAct::Backup);
                     item(ui, icons::RESTORE, t!("Restore game backup…"), MenuAct::Restore);
+                    private_item(ui);
                     #[cfg(not(windows))]
                     proton_submenu(ui, t, ctx, id, id);
                     w::menu_separator(ui, t);
@@ -1151,6 +1156,7 @@ impl Library {
                 });
             } else {
                 item(ui, icons::RESTORE, t!("Restore game backup…"), MenuAct::Restore);
+                private_item(ui);
             }
             if !self.hide_collections {
                 let add = w::submenu_item(ui, t, icons::STACK, t!("Add to collection"));
@@ -1207,6 +1213,7 @@ impl Library {
                     self.hidden.insert(id);
                 }
             }
+            MenuAct::Private(on) => props::set_private(ctx, id, on),
             MenuAct::Shortcut => {
                 if let Some(g) = local {
                     self.add_shortcut(ctx, id, &g);
@@ -3078,6 +3085,11 @@ impl Library {
         }
         if item(ui, icons::RESTORE, t!("Restore game backup…"), t.text) {
             self.storage_dialog = Some(super::storage_ui::StorageDialog::Restore(super::storage_ui::RestoreDialog::new(ctx)));
+        }
+        if let Some(private) = ctx.state.app_private(id)
+            && item(ui, icons::LOCK, if private { t!("Unmark as private") } else { t!("Mark as private") }, t.text)
+        {
+            props::set_private(ctx, id, !private);
         }
         #[cfg(not(windows))]
         proton_submenu(ui, t, ctx, id, id);
