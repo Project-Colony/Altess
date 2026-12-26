@@ -680,11 +680,27 @@ pub fn footer(ui: &mut Ui, fill: Option<Color32>) {
                 (t!("Gift Cards"), web("digitalgiftcards/")),
             ],
         ),
-        (t!("Valve|footer"), 582.0, vec![(t!("About Valve"), "https://www.valvesoftware.com/about".into()), (t!("Jobs|footer"), "https://www.valvesoftware.com/jobs".into())]),
+        (
+            t!("Valve|footer"),
+            582.0,
+            vec![
+                (t!("About Valve"), "https://www.valvesoftware.com/about".into()),
+                // It leads to Valve's front page, which has the list of open jobs.
+                (t!("Jobs|footer"), "https://www.valvesoftware.com/jobs".into()),
+                (t!("Hardware|store"), web("hardware")),
+                (t!("Recycling|footer"), web("hardware_recycling/")),
+            ],
+        ),
         (
             t!("Legal|footer"),
             756.0,
-            vec![(t!("Privacy Policy|footer"), web("privacy_agreement/")), (t!("Legal|store"), web("legal/")), (t!("Cookies|footer"), web("account/cookiepreferences/")), (t!("Refunds"), web("steam_refunds/"))],
+            vec![
+                (t!("Privacy Policy|footer"), web("privacy_agreement/")),
+                (t!("Accessibility|footer"), "https://help.steampowered.com/faqs/view/10BB-D27A-6378-4436".into()),
+                (t!("Legal|store"), web("legal/")),
+                (t!("Cookies|footer"), web("account/cookiepreferences/")),
+                (t!("Refunds"), web("steam_refunds/")),
+            ],
         ),
         (
             t!("More|store"),
