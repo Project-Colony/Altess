@@ -1,10 +1,11 @@
 //! The questions about friends: nicknames, categories, removing, blocking.
 
+use super::friends::{main_name, nickname};
 use crate::app::SteamApp;
 use client::{Client, Command, LaunchArgs, State as Steam};
 use egui::{Id, Key, ScrollArea, Ui};
 use i18n::t;
-use model::{AppId, Relationship, SteamId};
+use model::{AppId, GroupChatId, Relationship, SteamId};
 use std::collections::BTreeSet;
 use ui::steam_style::{self as s, Look, hex};
 use ui::widgets::{self as w, EditMenu};
@@ -19,10 +20,22 @@ pub enum Dialog {
     IgnoreAll(Vec<SteamId>),
     /// The server that a friend plays on.
     Server { name: String, game: AppId, addr: String },
-    /// The categories that a friend is in.
-    Categorize { id: SteamId, on: BTreeSet<i32> },
+    /// The categories that a friend is in: those that are ticked, and those that
+    /// were when the dialog opened.
+    Categorize { id: SteamId, on: BTreeSet<i32>, was: BTreeSet<i32> },
     /// A category, or a new one.
-    Category { id: Option<i32>, name: String, members: BTreeSet<SteamId>, filter: String },
+    Category { name: String, members: BTreeSet<SteamId>, filter: String, was: Option<Before> },
+    /// Ask a friend into a group chat, onto which they were pulled.
+    Invite { friend: SteamId, group: GroupChatId },
+}
+
+/// A category as it was when its dialog opened. Another client may change it
+/// meanwhile, and only what was changed in the dialog goes to Steam.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Before {
+    id: i32,
+    name: String,
+    members: BTreeSet<SteamId>,
 }
 
 impl Dialog {
@@ -31,16 +44,18 @@ impl Dialog {
         if state.friend_categories.is_empty() {
             return Self::new_category(Some(id));
         }
-        Self::Categorize { id, on: state.friend_categories.iter().filter(|c| c.members.contains(&id)).map(|c| c.id).collect() }
+        let on: BTreeSet<i32> = state.friend_categories.iter().filter(|c| c.members.contains(&id)).map(|c| c.id).collect();
+        Self::Categorize { id, was: on.clone(), on }
     }
 
     pub fn new_category(first: Option<SteamId>) -> Self {
-        Self::Category { id: None, name: String::new(), members: first.into_iter().collect(), filter: String::new() }
+        Self::Category { name: String::new(), members: first.into_iter().collect(), filter: String::new(), was: None }
     }
 
     pub fn edit(state: &Steam, id: i32) -> Option<Self> {
         let c = state.friend_categories.iter().find(|c| c.id == id)?;
-        Some(Self::Category { id: Some(id), name: c.name.clone(), members: c.members.iter().copied().collect(), filter: String::new() })
+        let was = Before { id, name: c.name.clone(), members: c.members.iter().copied().collect() };
+        Some(Self::Category { name: was.name.clone(), members: was.members.clone(), filter: String::new(), was: Some(was) })
     }
 }
 
@@ -85,7 +100,8 @@ fn contents(ui: &mut Ui, state: &Steam, client: &Client, local: &local::LocalSta
             let field = s::input(ui, text, t!("Enter a nickname"), ui.available_width(), false).with_edit_menu();
             w::autofocus(&field, true);
             let picked = choice(ui, (t!("OK"), Look::Blue, true));
-            if picked == Some(true) || enter {
+            // Enter counts in the field; on a button it is a click on that one.
+            if picked == Some(true) || (enter && field.lost_focus()) {
                 let nickname = Some(text.trim().to_owned()).filter(|n| !n.is_empty());
                 client.send(Command::SetNickname { steam_id: *id, nickname });
                 return Next::Close;
@@ -117,7 +133,7 @@ fn contents(ui: &mut Ui, state: &Steam, client: &Client, local: &local::LocalSta
             confirm(ui, (t!("Confirm"), Look::Red, true), || ids.iter().for_each(|id| client.send(Command::RemoveFriend { steam_id: *id })))
         }
         Dialog::Server { name, game, addr } => server(ui, state, client, local, name, *game, addr),
-        Dialog::Categorize { id, on } => {
+        Dialog::Categorize { id, on, was } => {
             s::dialog_title(ui, &format!("{} {}", t!("MANAGE CATEGORIES FOR"), name(*id)), false);
             s::field_title(ui, t!("CATEGORIES"));
             ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 330.0).clamp(80.0, 300.0)).show(ui, |ui| {
@@ -134,8 +150,8 @@ fn contents(ui: &mut Ui, state: &Steam, client: &Client, local: &local::LocalSta
             let picked = choice(ui, (t!("OK"), Look::Blue, true));
             if picked == Some(true) {
                 for c in &state.friend_categories {
-                    let (is, was) = (on.contains(&c.id), c.members.contains(id));
-                    if is != was {
+                    let is = on.contains(&c.id);
+                    if is != was.contains(&c.id) && is != c.members.contains(id) {
                         let (add, remove) = if is { (vec![*id], vec![]) } else { (vec![], vec![*id]) };
                         client.send(Command::EditFriendCategory { id: c.id, name: c.name.clone(), add, remove });
                     }
@@ -143,39 +159,76 @@ fn contents(ui: &mut Ui, state: &Steam, client: &Client, local: &local::LocalSta
             }
             closes(picked)
         }
-        Dialog::Category { id, name, members, filter } => {
-            s::dialog_title(ui, if id.is_some() { t!("Manage Category") } else { t!("Create Category") }, false);
+        Dialog::Category { name, members, filter, was } => {
+            let now = was.as_ref().and_then(|was| state.friend_categories.iter().find(|c| c.id == was.id));
+            if was.is_some() && now.is_none() {
+                // It was removed elsewhere.
+                return Next::Close;
+            }
+            s::dialog_title(ui, if was.is_some() { t!("Manage Category") } else { t!("Create Category") }, false);
             let field = s::field(ui, t!("Category Name"), name, false).with_edit_menu();
             w::autofocus(&field, true);
             s::field_title(ui, t!("Friends in Category"));
             s::search(ui, filter, t!("Search Friends"), ui.available_width(), 32.0);
-            ScrollArea::vertical().auto_shrink([false, true]).max_height((ui.ctx().content_rect().height() - 390.0).clamp(80.0, 260.0)).show(ui, |ui| {
-                for (friend, persona) in state.friend_refs() {
-                    let Some(p) = persona.filter(|p| model::contains_ignore_case(&p.name, filter.trim()) || p.nickname.as_deref().is_some_and(|n| model::contains_ignore_case(n, filter.trim()))) else { continue };
-                    let mut checked = members.contains(&friend);
-                    if s::check(ui, &mut checked, p.display_name()).changed() && !members.remove(&friend) {
-                        members.insert(friend);
-                    }
-                }
-            });
+            tick_friends(ui, state, filter, members, |_| true, 390.0);
             let ready = !name.trim().is_empty();
             let picked = choice(ui, (t!("OK"), Look::Blue, ready));
             if picked == Some(true) || (enter && ready && field.lost_focus()) {
                 let name = name.trim().to_owned();
-                client.send(match id.and_then(|id| state.friend_categories.iter().find(|c| c.id == id)) {
-                    Some(c) => Command::EditFriendCategory {
-                        id: c.id,
-                        name,
-                        add: members.iter().copied().filter(|m| !c.members.contains(m)).collect(),
-                        remove: c.members.iter().copied().filter(|m| !members.contains(m)).collect(),
-                    },
-                    None => Command::CreateFriendCategory { name, friends: members.iter().copied().collect() },
-                });
+                match (was, now) {
+                    (Some(was), Some(c)) => {
+                        let add: Vec<_> = members.difference(&was.members).copied().filter(|m| !c.members.contains(m)).collect();
+                        let remove: Vec<_> = was.members.difference(members).copied().filter(|m| c.members.contains(m)).collect();
+                        let name = if name == was.name { c.name.clone() } else { name };
+                        if name != c.name || !add.is_empty() || !remove.is_empty() {
+                            client.send(Command::EditFriendCategory { id: c.id, name, add, remove });
+                        }
+                    }
+                    _ => client.send(Command::CreateFriendCategory { name, friends: members.iter().copied().collect() }),
+                }
                 return Next::Close;
             }
             closes(picked)
         }
+        Dialog::Invite { friend, group } => {
+            let Some(g) = state.chat_groups.get(group) else { return Next::Close };
+            let group_name = state.group_display_name(g);
+            s::dialog_title(ui, t!("Invite to Group Chat"), false);
+            let refused = if g.members.iter().any(|m| m.steam_id == *friend) {
+                Some(t!("{name} is already a member of '{group}'", name = name(*friend), group = group_name))
+            } else if !g.effective_permissions(model::steam_id_to_account(state.steam_id)).can_invite {
+                Some(t!("You do not have permission to invite new members to this Group Chat.").to_owned())
+            } else {
+                None
+            };
+            if let Some(refused) = refused {
+                s::dialog_text(ui, &refused);
+                return closes(s::dialog_choice(ui, &[(t!("OK"), Look::Blue, true)], Some(0)).map(|_| true));
+            }
+            s::dialog_text(ui, &t!("Invite {name} to the group chat '{group}'?", name = name(*friend), group = group_name));
+            let picked = choice(ui, (t!("Invite"), Look::Blue, true));
+            if picked == Some(true) {
+                client.send(Command::InviteToChatGroup { group_id: *group, chat_id: None, friend: *friend });
+            }
+            closes(picked)
+        }
     }
+}
+
+/// The friends that `filter` finds and `shown` lets through, each with a box to
+/// tick. `rest` is the height of all the other parts of the dialog.
+pub(super) fn tick_friends(ui: &mut Ui, state: &Steam, filter: &str, ticked: &mut BTreeSet<SteamId>, shown: impl Fn(SteamId) -> bool, rest: f32) {
+    let has = |name: &str| model::contains_ignore_case(name, filter.trim());
+    ScrollArea::vertical().auto_shrink([false, true]).max_height((ui.ctx().content_rect().height() - rest).clamp(80.0, 260.0)).show(ui, |ui| {
+        for (friend, persona) in state.friend_refs().into_iter().filter(|(id, _)| shown(*id)) {
+            let Some(p) = persona.filter(|p| has(&p.name) || nickname(p).is_some_and(has)) else { continue };
+            let label = nickname(p).map_or_else(|| main_name(p).to_owned(), |nick| format!("{} ({nick})", main_name(p)));
+            let mut on = ticked.contains(&friend);
+            if s::check(ui, &mut on, label).changed() && !ticked.remove(&friend) {
+                ticked.insert(friend);
+            }
+        }
+    });
 }
 
 fn closes(picked: Option<bool>) -> Next {
@@ -194,7 +247,7 @@ fn confirm(ui: &mut Ui, main: (&str, Look, bool), yes: impl FnOnce()) -> Next {
 
 /// The main button and "Cancel", as `dialog_buttons` has them, or one over the
 /// other in a window where they do not fit. True for the main one.
-fn choice(ui: &mut Ui, (label, look, ready): (&str, Look, bool)) -> Option<bool> {
+pub(super) fn choice(ui: &mut Ui, (label, look, ready): (&str, Look, bool)) -> Option<bool> {
     let cancel = t!("Cancel");
     let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), w::font(14.0), hex(0)).size().x + 32.0;
     // The title says it too: in the narrowest window a short word will do.
@@ -276,18 +329,19 @@ mod tests {
     #[test]
     fn a_friend_without_any_category_gets_the_first_one() {
         assert_eq!(Dialog::categorize(&Steam::default(), 7), Dialog::new_category(Some(7)));
-        assert_eq!(Dialog::categorize(&steam(), 7), Dialog::Categorize { id: 7, on: [1].into() });
-        assert_eq!(Dialog::edit(&steam(), 1), Some(Dialog::Category { id: Some(1), name: "Raid".into(), members: [7, 8].into(), filter: String::new() }));
+        assert_eq!(Dialog::categorize(&steam(), 7), Dialog::Categorize { id: 7, on: [1].into(), was: [1].into() });
+        let was = Before { id: 1, name: "Raid".into(), members: [7, 8].into() };
+        assert_eq!(Dialog::edit(&steam(), 1), Some(Dialog::Category { name: "Raid".into(), members: [7, 8].into(), filter: String::new(), was: Some(was) }));
         assert_eq!(Dialog::edit(&steam(), 9), None);
     }
 
     /// Shows `dialog` and clicks the button with this label.
-    fn click(dialog: &mut Dialog, width: f32, label: &str) -> Vec<String> {
+    fn click(state: &Steam, dialog: &mut Dialog, width: f32, label: &str) -> Vec<String> {
         let ctx = egui::Context::default();
         ui::install_fonts(&ctx);
         ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() }.apply(&ctx);
         let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
-        let (client, state, local) = (Client::from_sender(tx), steam(), local::LocalState::default());
+        let (client, local) = (Client::from_sender(tx), local::LocalState::default());
         let mut at = egui::Pos2::ZERO;
         for step in 0..5 {
             let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -300,7 +354,7 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, time: Some(step as f64 * 0.1), ..Default::default() }, |ui| {
                 ui.set_width(width);
-                contents(ui, &state, &client, &local, dialog);
+                contents(ui, state, &client, &local, dialog);
             });
             out.textures_delta.clear();
             let texts = super::super::settings_window::texts(&out.shapes);
@@ -311,24 +365,99 @@ mod tests {
         std::iter::from_fn(|| sent.try_recv().ok()).map(|c| format!("{c:?}")).collect()
     }
 
+    /// Presses these keys in `dialog`, one after the other, until it closes.
+    fn press(dialog: &mut Dialog, keys: &[Key]) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() }.apply(&ctx);
+        let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (client, state, local) = (Client::from_sender(tx), steam(), local::LocalState::default());
+        let mut time = 0.0;
+        let mut frame = |key: Option<Key>| {
+            time += 0.1;
+            let events = key.map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).into_iter().collect();
+            let mut closed = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, time: Some(time), ..Default::default() }, |ui| {
+                ui.set_width(372.0);
+                closed |= matches!(contents(ui, &state, &client, &local, dialog), Next::Close);
+            });
+            out.textures_delta.clear();
+            closed
+        };
+        frame(None);
+        for key in keys {
+            frame(None);
+            if frame(Some(*key)) {
+                break;
+            }
+        }
+        std::iter::from_fn(|| sent.try_recv().ok()).map(|c| format!("{c:?}")).collect()
+    }
+
+    #[test]
+    fn enter_saves_a_nickname_but_not_on_cancel() {
+        let mut dialog = Dialog::Nickname { id: 7, text: "Pix".into() };
+        let saved = ["SetNickname { steam_id: 7, nickname: Some(\"Pix\") }"];
+        assert_eq!(press(&mut dialog, &[Key::Enter]), saved);
+        // Tab goes from the field over one button to the other.
+        let sent = [1, 2].map(|n| press(&mut dialog, &[&vec![Key::Tab; n][..], &[Key::Enter]].concat()));
+        assert_eq!(sent.iter().filter(|s| **s == saved).count(), 1, "{sent:?}");
+        assert_eq!(sent.iter().filter(|s| s.is_empty()).count(), 1, "{sent:?}");
+    }
+
     #[test]
     fn only_what_changed_goes_to_steam() {
-        let mut dialog = Dialog::Categorize { id: 7, on: [2].into() };
-        assert_eq!(click(&mut dialog, 372.0, "OK"), [
+        let state = steam();
+        let mut dialog = Dialog::Categorize { id: 7, on: [2].into(), was: [1].into() };
+        assert_eq!(click(&state, &mut dialog, 372.0, "OK"), [
             "EditFriendCategory { id: 1, name: \"Raid\", add: [], remove: [7] }",
             "EditFriendCategory { id: 2, name: \"Chess\", add: [7], remove: [] }",
         ]);
-        let mut dialog = Dialog::Category { id: Some(1), name: " Raids ".into(), members: [8, 9].into(), filter: String::new() };
-        assert_eq!(click(&mut dialog, 372.0, "OK"), ["EditFriendCategory { id: 1, name: \"Raids\", add: [9], remove: [7] }"]);
-        let mut dialog = Dialog::Category { id: None, name: "New".into(), members: [8].into(), filter: String::new() };
-        assert_eq!(click(&mut dialog, 372.0, "Cancel"), Vec::<String>::new());
-        assert_eq!(click(&mut dialog, 372.0, "OK"), ["CreateFriendCategory { name: \"New\", friends: [8] }"]);
+        let mut dialog = Dialog::edit(&state, 1).unwrap();
+        let Dialog::Category { name, members, .. } = &mut dialog else { panic!() };
+        (*name, *members) = (" Raids ".into(), [8, 9].into());
+        assert_eq!(click(&state, &mut dialog, 372.0, "OK"), ["EditFriendCategory { id: 1, name: \"Raids\", add: [9], remove: [7] }"]);
+        let mut dialog = Dialog::Category { name: "New".into(), members: [8].into(), filter: String::new(), was: None };
+        assert_eq!(click(&state, &mut dialog, 372.0, "Cancel"), Vec::<String>::new());
+        assert_eq!(click(&state, &mut dialog, 372.0, "OK"), ["CreateFriendCategory { name: \"New\", friends: [8] }"]);
+    }
+
+    #[test]
+    fn a_change_from_another_client_is_not_undone() {
+        let mut state = steam();
+        let (mut edit, mut which) = (Dialog::edit(&state, 1).unwrap(), Dialog::categorize(&state, 5));
+        let mut mine = edit.clone();
+        state.apply(&client::Event::FriendCategoryChanged { id: 1, name: Some("Raiders".into()), add: vec![5, 9], remove: vec![] });
+        assert_eq!(click(&state, &mut edit, 372.0, "OK"), Vec::<String>::new());
+        assert_eq!(click(&state, &mut which, 372.0, "OK"), Vec::<String>::new());
+        // What was changed here goes out under the new name.
+        let Dialog::Category { members, .. } = &mut mine else { panic!() };
+        members.remove(&8);
+        assert_eq!(click(&state, &mut mine, 372.0, "OK"), ["EditFriendCategory { id: 1, name: \"Raiders\", add: [], remove: [8] }"]);
+        // Without the category there is nothing left to edit.
+        state.apply(&client::Event::FriendCategoryDeleted(1));
+        let ctx = egui::Context::default();
+        let (tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (client, local) = (Client::from_sender(tx), local::LocalState::default());
+        let mut out = ctx.run_ui(Default::default(), |ui| assert!(matches!(contents(ui, &state, &client, &local, &mut mine), Next::Close)));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_friend_is_asked_into_a_group_chat_only_where_that_works() {
+        let mut state = Steam { steam_id: 1, ..steam() };
+        state.chat_groups.insert(3, model::ChatGroup { id: 3, name: "Squad".into(), members: vec![model::ChatGroupMember { steam_id: 8, ..Default::default() }], role_actions: vec![Default::default()], ..Default::default() });
+        let mut dialog = Dialog::Invite { friend: 7, group: 3 };
+        assert_eq!(click(&state, &mut dialog, 372.0, "OK"), Vec::<String>::new(), "no permission");
+        state.chat_groups.get_mut(&3).unwrap().my_rank = 50;
+        assert_eq!(click(&state, &mut dialog, 372.0, "Invite"), ["InviteToChatGroup { group_id: 3, chat_id: None, friend: 7 }"]);
+        assert_eq!(click(&state, &mut Dialog::Invite { friend: 8, group: 3 }, 372.0, "OK"), Vec::<String>::new(), "a member already");
     }
 
     #[test]
     fn the_buttons_fit_in_the_narrowest_window() {
         let mut dialog = Dialog::Block { id: 7, block: true };
-        assert_eq!(click(&mut dialog, 170.0, "Cancel"), Vec::<String>::new());
-        assert_eq!(click(&mut dialog, 170.0, "Confirm"), ["BlockFriend { steam_id: 7, block: true }"]);
+        assert_eq!(click(&steam(), &mut dialog, 170.0, "Cancel"), Vec::<String>::new());
+        assert_eq!(click(&steam(), &mut dialog, 170.0, "Confirm"), ["BlockFriend { steam_id: 7, block: true }"]);
     }
 }
