@@ -751,16 +751,39 @@ extern "C" fn a_installed(_t: This, app: u32) -> bool {
 extern "C" fn a_build_id(_t: This) -> i32 {
     with_session(|s| s.build_id as i32).unwrap_or(0)
 }
-/// FileDetailsResult_t: result, size, SHA-1, flags. The size is that of the
-/// file on the disk and the SHA-1 stays zero: Steam gives both from the
-/// depot's manifest, which this DLL doesn't have. Not tried with a real game.
+/// FileDetailsResult_t: result, size, SHA-1, flags. Steam gives them from the
+/// depot's manifest, which this DLL doesn't have. Size and SHA-1 are those of
+/// the file on the disk: the same for a file that nobody changed, but a game
+/// can't find a changed one this way. The flags stay zero. Not tried with a
+/// real game.
 extern "C" fn a_file_details(_t: This, name: *const c_char) -> u64 {
-    let mut b = Bytes::new(40);
-    match std::fs::metadata(game_file(name)) {
-        Ok(m) if m.is_file() => b.i32(0, state::RESULT_OK).u64(8, m.len()),
-        _ => b.i32(0, state::RESULT_FILE_NOT_FOUND),
-    };
-    lock().call_now(cb::FILE_DETAILS_RESULT, b.0)
+    let path = game_file(name);
+    let call = lock().new_call();
+    std::thread::spawn(move || {
+        let mut b = Bytes::new(40);
+        match size_and_sha1(&path) {
+            Ok((size, sha1)) => {
+                b.i32(0, state::RESULT_OK).u64(8, size);
+                b.0[16..36].copy_from_slice(&sha1);
+            }
+            Err(_) if !path.is_file() => {
+                b.i32(0, state::RESULT_FILE_NOT_FOUND);
+            }
+            Err(e) => {
+                crate::log!("GetFileDetails {}: {e}", path.display());
+                b.i32(0, state::RESULT_FAIL);
+            }
+        }
+        lock().complete(call, cb::FILE_DETAILS_RESULT, b.0, false);
+    });
+    call
+}
+
+fn size_and_sha1(path: &std::path::Path) -> std::io::Result<(u64, [u8; 20])> {
+    use sha1::Digest;
+    let mut hash = sha1::Sha1::new();
+    let size = std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    Ok((size, hash.finalize().into()))
 }
 
 // ---------------------------------------------------------- ISteamFriends
@@ -1518,7 +1541,11 @@ mod tests {
     fn answer(ask: extern "C" fn(This, *const c_char) -> u64, name: &str) -> (i32, Vec<u8>) {
         let name = std::ffi::CString::new(name).unwrap();
         let call = ask(std::ptr::null_mut(), name.as_ptr());
-        assert!(ut_call_completed(std::ptr::null_mut(), call, std::ptr::null_mut()), "a game waits for ever on this call");
+        let since = std::time::Instant::now();
+        while !ut_call_completed(std::ptr::null_mut(), call, std::ptr::null_mut()) {
+            assert!(since.elapsed().as_secs() < 10, "a game waits for ever on this call");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let done = lock().calls.remove(&call).unwrap();
         (done.callback, done.data)
     }
@@ -1538,6 +1565,9 @@ mod tests {
         assert_eq!((id, details.len()), (1023, 40));
         assert_eq!(details[..4], state::RESULT_OK.to_le_bytes());
         assert_eq!(details[8..16], 5u64.to_le_bytes());
+        // SHA-1 of "12345", as sha1sum gives it.
+        assert_eq!(details[16..36].iter().map(|b| format!("{b:02x}")).collect::<String>(), "8cb2237d0679ca88db6464eac60da96345513964");
+        assert_eq!(details[36..], [0; 4]);
         assert_eq!(answer(a_file_details, &missing).1[..4], state::RESULT_FILE_NOT_FOUND.to_le_bytes());
 
         // A relative path starts in the game's folder.
