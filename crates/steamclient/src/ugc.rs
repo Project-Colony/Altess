@@ -804,35 +804,48 @@ fn item_dir(id: u64) -> Option<PathBuf> {
     workshop_dir().map(|d| d.join(id.to_string()))
 }
 
-/// Installed: the folder exists and has something in it (and isn't downloading).
+/// Installed: the folder exists and has something in it, more than the start of
+/// a download (and isn't downloading).
 fn installed(id: u64) -> bool {
     if u().downloading.contains_key(&id) {
         return false;
     }
-    item_dir(id).and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|mut rd| rd.next().is_some())
+    item_dir(id).and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|rd| rd.flatten().any(|e| !e.file_name().to_string_lossy().ends_with(".sirpart")))
 }
 
 fn dir_size(p: &std::path::Path) -> u64 {
     std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| if e.path().is_dir() { dir_size(&e.path()) } else { e.metadata().map(|m| m.len()).unwrap_or(0) }).sum()).unwrap_or(0)
 }
 
-/// A legacy item's file: the record (`appworkshop_<app>.acf`, written by
-/// Aurora) marks it `legacy`, and its folder holds that one file.
+/// A legacy item's one file. The record of the installed items
+/// (`appworkshop_<app>.acf`) has its handle, whether Steam or Aurora wrote it.
 fn legacy_file(id: u64) -> Option<PathBuf> {
     legacy_file_of(&workshop_dir()?, id)
 }
 
 fn legacy_file_of(content: &std::path::Path, id: u64) -> Option<PathBuf> {
     let app = content.file_name()?.to_str()?;
-    let record = content.parent()?.parent()?.join(format!("appworkshop_{app}.acf"));
-    let doc = vdf::parse(&std::fs::read_to_string(record).ok()?).ok()?;
-    let detail = doc.path(&["AppWorkshop", "WorkshopItemDetails", &id.to_string()])?;
-    if detail.str("legacy") != Some("1") {
-        return None;
+    let handle = legacy_handle(content.parent()?.parent()?.join(format!("appworkshop_{app}.acf")), id)?;
+    let file = content.join(id.to_string()).join(format!("{handle}_legacy.bin"));
+    file.is_file().then_some(file)
+}
+
+/// The `ugchandle` of an item in this record. Games ask for the state of all
+/// their items again and again, so the file is only read when it has changed.
+fn legacy_handle(record: PathBuf, id: u64) -> Option<u64> {
+    /// The path, time and size of the record, and its handles.
+    type Known = ((PathBuf, std::time::SystemTime, u64), HashMap<u64, u64>);
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let meta = std::fs::metadata(&record).ok()?;
+    let stamp = (record, meta.modified().ok()?, meta.len());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known.as_ref().is_none_or(|k| k.0 != stamp) {
+        let doc = vdf::parse(&std::fs::read_to_string(&stamp.0).ok()?).ok()?;
+        let items = doc.path(&["AppWorkshop", "WorkshopItemDetails"]);
+        let handles = items.into_iter().flat_map(|o| o.iter()).filter_map(|(id, item)| Some((id.parse().ok()?, item.as_obj()?.u64("ugchandle")?))).collect();
+        *known = Some((stamp, handles));
     }
-    let mut files = std::fs::read_dir(content.join(id.to_string())).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
-    let one = files.next()?.path();
-    files.next().is_none().then_some(one)
+    known.as_ref()?.1.get(&id).copied()
 }
 
 extern "C" fn install_info(_t: This, id: u64, size: *mut u64, folder: *mut c_char, folder_size: u32, stamp: *mut u32) -> bool {
@@ -955,19 +968,27 @@ mod tests {
     fn legacy_item_is_its_one_file() {
         let ws = std::env::temp_dir().join(format!("sir-ugc-legacy-{}", std::process::id()));
         let content = ws.join("content/457140");
-        std::fs::create_dir_all(content.join("42")).unwrap();
-        std::fs::create_dir_all(content.join("7")).unwrap();
-        std::fs::write(content.join("7/mod.txt"), b"x").unwrap();
-        let record = r#""AppWorkshop" { "WorkshopItemDetails" { "42" { "manifest" "1" "legacy" "1" } "7" { "manifest" "2" } } }"#;
-        std::fs::write(ws.join("appworkshop_457140.acf"), record).unwrap();
-        assert_eq!(legacy_file_of(&content, 42), None);
-        let file = content.join("42/mod_publish_data_file.zip");
-        std::fs::write(&file, b"zip").unwrap();
-        assert_eq!(legacy_file_of(&content, 42), Some(file));
-        assert_eq!(legacy_file_of(&content, 7), None, "no mark in the record");
-        // Two files: not a legacy item's folder.
-        std::fs::write(content.join("42/other.txt"), b"x").unwrap();
-        assert_eq!(legacy_file_of(&content, 42), None);
+        for id in ["42", "7"] {
+            std::fs::create_dir_all(content.join(id)).unwrap();
+            std::fs::write(content.join(id).join("11_legacy.bin"), b"zip").unwrap();
+        }
+        let acf = ws.join("appworkshop_457140.acf");
+        let write = |handle: u32, seconds: u64| {
+            let record = format!(r#""AppWorkshop" {{ "WorkshopItemDetails" {{ "42" {{ "manifest" "-1" "ugchandle" "{handle}" }} "7" {{ "manifest" "2" }} }} }}"#);
+            std::fs::write(&acf, record).unwrap();
+            std::fs::File::options().write(true).open(&acf).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)).unwrap();
+        };
+        write(11, 1000);
+        assert_eq!(legacy_file_of(&content, 42), Some(content.join("42/11_legacy.bin")));
+        assert_eq!(legacy_file_of(&content, 7), None, "no handle in the record");
+        assert_eq!(legacy_file_of(&content, 8), None);
+        // Not read again while its time and size are the same.
+        write(22, 1000);
+        assert_eq!(legacy_file_of(&content, 42), Some(content.join("42/11_legacy.bin")));
+        write(22, 1001);
+        assert_eq!(legacy_file_of(&content, 42), None, "the file of that handle isn't there");
+        std::fs::write(content.join("42/22_legacy.bin"), b"zip").unwrap();
+        assert_eq!(legacy_file_of(&content, 42), Some(content.join("42/22_legacy.bin")));
         let _ = std::fs::remove_dir_all(&ws);
     }
 
