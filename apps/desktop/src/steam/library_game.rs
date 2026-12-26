@@ -44,6 +44,8 @@ pub(super) struct State {
     details_height: f32,
     /// Go back to the top of the page.
     jump: bool,
+    /// What had the keyboard in the last frame.
+    focus: Option<egui::Id>,
     /// What the store says about the games opened so far.
     store: HashMap<AppId, StoreSlot>,
     /// The blurred picture behind the page, as it is and with stronger colors.
@@ -401,6 +403,12 @@ impl Library {
             let narrow = width + GUTTER <= NARROW;
             let hero = Rect::from_min_size(top, vec2(width, ((width + GUTTER) / 3.0).min(320.0).round()));
             let bar = Rect::from_min_size(hero.left_bottom(), vec2(width, BAR[narrow as usize]));
+            // First, so that the keyboard comes to it first; in a layer of its
+            // own, so that it lies over what is scrolled under it.
+            let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("bar"));
+            ui.ctx().set_sublayer(ui.layer_id(), layer);
+            let mut above = ui.new_child(UiBuilder::new().id_salt("bar").layer_id(layer).max_rect(bar));
+            self.steam_bar(&mut above, game, bar, narrow, ctx);
             self.steam_hero(ui, game, hero);
             ui.allocate_space(vec2(width, hero.height() + bar.height()));
             self.steam_details(ui, game, t, ctx);
@@ -411,10 +419,15 @@ impl Library {
             ui.add_space(20.0);
             self.steam_body(ui, game, t, ctx);
             ui.add_space(20.0);
-            // Last, so that it lies over what is scrolled under it.
-            self.steam_bar(ui, game, bar, narrow, ctx);
             if jump {
                 ui.scroll_to_rect(hero, Some(Align::TOP));
+            }
+            // What the keyboard comes to is shown, and not under the bar.
+            let focus = ui.memory(|m| m.focused());
+            if focus != std::mem::replace(&mut self.steam.game.focus, focus)
+                && let Some(resp) = focus.and_then(|id| ui.ctx().read_response(id)).filter(|r| r.layer_id == ui.layer_id())
+            {
+                ui.scroll_to_rect(resp.rect.expand2(vec2(0.0, BAR[1] + 12.0)), None);
             }
         });
         self.steam.game.jump |= to_top(ui, area.with_max_x(area.right() - GUTTER), shown.state.offset().y > TO_TOP);
@@ -698,8 +711,8 @@ impl Library {
         let rect = if stuck { Rect::from_min_size(pos2(place.left(), top), vec2(place.width(), BAR[1])) } else { place };
         let p = ui.painter().clone();
         if stuck {
-            // Nothing under the bar can be clicked.
-            ui.interact(rect, ui.scope_id().with("bar"), Sense::CLICK);
+            // Nothing under the bar can be clicked or dragged.
+            ui.interact(rect, ui.scope_id().with("bar"), Sense::CLICK | Sense::DRAG);
             bands(&p, rect, &[(0.0, hex(0x29353e)), (22.0, hex(0x293139)), (32.0, hex(0x272e37)), (48.0, hex(0x262c35))]);
             let shade = Rect::from_min_size(rect.left_bottom(), vec2(rect.width(), 12.0));
             w::gradient(&p, shade, Color32::from_black_alpha(100), Color32::TRANSPARENT, false);
@@ -726,42 +739,47 @@ impl Library {
             self.steam_press(ctx, game.id);
         }
 
-        // Buttons at the right, the last one first.
-        let round = |right: f32| Rect::from_min_size(pos2(right - 32.0, row.center().y - 16.0), Vec2::splat(32.0));
-        let mut right = row.right();
-        let fav = self.favorites.contains(&game.id);
-        if game.custom.is_none() {
-            let heart = round_button(ui, "heart", round(right), glyphs::HEART, if fav { t!("Is in Favorites") } else { t!("Add to Favorites|steam") }, false, fav.then_some(hex(0x67b3ff)));
-            if heart.clicked() {
-                self.menu_request = Some((game.id, MenuAct::Favorite));
+        // Buttons at the right.
+        let heart = game.custom.is_none();
+        let round = |back: f32| Rect::from_min_size(pos2(row.right() - 32.0 - 42.0 * back, row.center().y - 16.0), Vec2::splat(32.0));
+        let last = if heart { 1.0 } else { 0.0 };
+        let private = ctx.state.app_private(game.id) == Some(true);
+        let place = round(last + 1.0);
+        let badge = Rect::from_min_size(place.min - Vec2::splat(8.0), Vec2::splat(17.0));
+        let on_badge = private && ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| badge.contains(at));
+        let secret = t!("Marked Private - Your activity in this game is not visible to others.");
+        let cog = round_button(ui, "cog", place, glyphs::COG, if on_badge { secret } else { t!("Manage|steam") }, false, None);
+        if private {
+            ui.painter().circle_filled(badge.center(), 8.5, hex(0xd94126));
+            glyphs::paint(ui, badge.shrink(2.5), glyphs::HIDDEN, Color32::WHITE);
+            // Half of it is beside the button.
+            let about = ui.interact(badge, ui.scope_id().with("private"), Sense::hover());
+            if !cog.hovered() {
+                about.on_hover_text(secret);
             }
-            right -= 42.0;
         }
+        self.steam_cog_menu(ctx, &cog, game.id);
         let open = self.steam_details_open(game);
         let (glyph, tip) = match (stuck, open) {
             (true, _) => (glyphs::TO_TOP, t!("Scroll to top")),
             (false, true) => (glyphs::INFO, t!("Hide game details")),
             (false, false) => (glyphs::INFO, t!("Show game details")),
         };
-        if round_button(ui, "info", round(right), glyph, tip, open && !stuck, None).clicked() {
+        if round_button(ui, "info", round(last), glyph, tip, open && !stuck, None).clicked() {
             if stuck {
                 self.steam.game.jump = true;
             } else {
                 self.steam_toggle_details(game);
             }
         }
-        right -= 42.0;
-        let private = ctx.state.app_private(game.id) == Some(true);
-        let cog = round_button(ui, "cog", round(right), glyphs::COG, t!("Manage|steam"), false, None);
-        if private {
-            let badge = Rect::from_min_size(cog.rect.min - Vec2::splat(8.0), Vec2::splat(17.0));
-            ui.painter().circle_filled(badge.center(), 8.5, hex(0xd94126));
-            glyphs::paint(ui, badge.shrink(2.5), glyphs::HIDDEN, Color32::WHITE);
-            let about = ui.interact(badge, ui.scope_id().with("private"), Sense::hover());
-            about.on_hover_text(t!("Marked Private - Your activity in this game is not visible to others."));
+        if heart {
+            let fav = self.favorites.contains(&game.id);
+            let tip = if fav { t!("Is in Favorites") } else { t!("Add to Favorites|steam") };
+            if round_button(ui, "heart", round(0.0), glyphs::HEART, tip, false, fav.then_some(hex(0x67b3ff))).clicked() {
+                self.menu_request = Some((game.id, MenuAct::Favorite));
+            }
         }
-        self.steam_cog_menu(ctx, &cog, game.id);
-        right -= 42.0;
+        let mut right = place.left() - 10.0;
         // What plugins add to a game.
         let extras = Rect::from_min_max(pos2(main.rect.right() + 26.0, row.top()), pos2(right, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("extras").max_rect(extras).layout(Layout::right_to_left(Align::Center)));
@@ -1266,7 +1284,8 @@ fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
     let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
     let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
-    let resp = ui.interact(rect, ui.scope_id().with("main"), if primary.dead { Sense::hover() } else { Sense::click() });
+    // A dead one keeps the keyboard: it is dead for a moment only.
+    let resp = ui.interact(rect, ui.scope_id().with("main"), if primary.dead { Sense::focusable_noninteractive() } else { Sense::click() });
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.label));
     let k = over(ui, &resp, 0.2);
     let round = CornerRadius::same(2);
@@ -1547,6 +1566,78 @@ pub(super) mod tests {
         assert!((at("Store Page").x - 42.0).abs() <= 1.0, "{:?}", at("Store Page"));
         assert_eq!(at("ACTIVITY").x, 20.0);
         assert_eq!(at("NOTES").x, 674.0, "the right column");
+    }
+
+    fn posts(count: u64) -> Arc<Mutex<Option<Arc<Vec<store::events::GameEvent>>>>> {
+        let post = |i: u64| store::events::GameEvent {
+            gid: i.to_string(), title: format!("Post {i}"), kind: store::events::EventKind::SmallUpdate, time: now() - 86_400 * i,
+            capsule: None, header: None, body: vec![], summary: String::new(), votes_up: 3, comments: 1,
+        };
+        Arc::new(Mutex::new(Some(Arc::new((0..count).map(post).collect()))))
+    }
+
+    #[test]
+    fn the_keyboard_starts_at_the_main_button_and_the_page_follows_it() {
+        let mut bench = Bench::new(true);
+        bench.library.events.insert(620, posts(12));
+        let main = Rect::from_min_size(pos2(20.0, 330.0), vec2(164.0, 46.0));
+        let mut reached = Vec::new();
+        for _ in 0..4 {
+            bench.frame(vec![key(egui::Key::Tab)]);
+            reached.push(bench.focused().expect("a focus").center());
+        }
+        assert_eq!(reached, [main.center(), pos2(876.0, 353.0), pos2(918.0, 353.0), pos2(960.0, 353.0)], "main, cog, details, heart");
+        // Everything that gets the keyboard comes into view, below the bar.
+        for _ in 0..30 {
+            bench.frame(vec![key(egui::Key::Tab)]);
+            for _ in 0..12 {
+                bench.frame(vec![]);
+            }
+            let at = bench.focused().expect("a focus");
+            assert!(at.top() >= 0.0 && at.bottom() <= bench.size.y && (at.top() >= 48.0 || at.height() <= 48.0), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn the_main_button_keeps_the_keyboard_while_it_is_dead() {
+        let mut bench = Bench::new(true);
+        bench.frame(vec![key(egui::Key::Tab)]);
+        let main = bench.focused();
+        bench.apply(client::Event::CloudSyncing { app_id: 620 });
+        for _ in 0..3 {
+            let (said, _) = bench.frame(vec![key(egui::Key::Enter)]);
+            assert!(!said.iter().any(|c| c.starts_with("Launch")), "{said:?}");
+        }
+        assert!(main.is_some());
+        assert_eq!(bench.focused(), main);
+    }
+
+    #[test]
+    fn a_drag_on_the_stuck_bar_does_not_reach_the_page() {
+        let mut bench = Bench::new(true);
+        bench.library.events.insert(620, posts(12));
+        let field = pos2(300.0, 20.0);
+        let wheel = |y: f32| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() };
+        bench.frame(vec![]);
+        bench.frame(vec![egui::Event::PointerMoved(pos2(500.0, 900.0))]);
+        // The wheel works over the bar, too.
+        for at in [pos2(500.0, 900.0), field] {
+            bench.frame(vec![egui::Event::PointerMoved(at)]);
+            bench.frame(vec![wheel(-250.0)]);
+            for _ in 0..12 {
+                bench.frame(vec![]);
+            }
+        }
+        let shapes = bench.frame(vec![]).1;
+        let status = texts(&shapes).into_iter().find(|t| t.0.starts_with("Say something")).expect("the status field").1;
+        assert!(status.y < 48.0, "it is under the bar: {status:?}");
+        let over = pos2(300.0, status.y.max(2.0) + 6.0);
+        bench.frame(vec![egui::Event::PointerMoved(over)]);
+        bench.frame(vec![button(over, true)]);
+        bench.frame(vec![egui::Event::PointerMoved(over + vec2(80.0, 0.0))]);
+        assert_eq!(bench.focused(), None);
+        assert_eq!(bench.egui.dragged_id().and_then(|id| bench.egui.read_response(id)).map(|r| r.rect.height()), Some(BAR[1]), "the bar is what is dragged");
+        bench.frame(vec![button(over + vec2(80.0, 0.0), false)]);
     }
 
     #[test]
