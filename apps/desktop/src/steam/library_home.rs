@@ -6,7 +6,7 @@
 use super::side::Kind;
 use super::*;
 use crate::steam::cover::{self, Big, Cover, Facts, Size};
-use crate::steam::{clock_offset, glyphs};
+use crate::steam::glyphs;
 use egui::emath::easing::cubic_in_out;
 use egui::{Id, Mesh, Painter, Popup, Pos2, RectAlign, Role, Shape, Vec2, WidgetInfo};
 use store::events::{EventKind, GameEvent};

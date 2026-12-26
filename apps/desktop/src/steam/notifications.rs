@@ -3,7 +3,7 @@
 //! notifications, whose rows are larger.
 
 use super::glyphs::{self, Glyph};
-use super::{clock_offset, shell};
+use super::shell;
 use crate::app::{News, SteamApp, Toast};
 use crate::builtin::group_chat::ChatTarget;
 use crate::notify::FriendNews;
@@ -348,7 +348,7 @@ fn list(ui: &mut Ui, state: &client::State, client: &client::Client, data: &mode
     }
     ui.add_space(4.0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let ahead = clock_offset(now);
+    let ahead = crate::bigpicture::system::clock_offset(now);
     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
         for (sign, text, kind) in waiting {
             if count_row(ui, sign, &text) {
