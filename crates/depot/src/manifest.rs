@@ -18,6 +18,8 @@ const FLAG_EXECUTABLE: u32 = 32;
 /// EDepotFileFlag::InstallScript: what Steam runs once before the first start.
 const FLAG_INSTALL_SCRIPT: u32 = 256;
 const FLAG_SYMLINK: u32 = 512;
+/// Those that [`FileEntry`] has a field for.
+const KNOWN_FLAGS: u32 = FLAG_DIRECTORY | FLAG_EXECUTABLE | FLAG_INSTALL_SCRIPT | FLAG_SYMLINK;
 const MAX_MANIFEST_SIZE: usize = 256 * 1024 * 1024;
 const MAX_MANIFEST_PREALLOC: usize = 1024 * 1024;
 
@@ -45,6 +47,9 @@ pub struct FileEntry {
     pub install_script: bool,
     /// Where a symbolic link leads, from its own folder.
     pub link: Option<String>,
+    /// Steam's flags without a field here, only kept for [`Manifest::to_bytes`]:
+    /// a file the player may change, say (1), a read-only (8) or a hidden one (16).
+    pub other_flags: u32,
     /// Steam's checksum of the name, only kept for [`Manifest::to_bytes`].
     pub name_sha: Vec<u8>,
 }
@@ -117,6 +122,7 @@ impl Manifest {
                     executable: f.flags() & FLAG_EXECUTABLE != 0,
                     install_script: f.flags() & FLAG_INSTALL_SCRIPT != 0,
                     link: Some(f.linktarget().to_string()).filter(|l| !l.is_empty()),
+                    other_flags: f.flags() & !KNOWN_FLAGS,
                     name_sha: f.sha_filename().to_vec(),
                 }
             })
@@ -161,7 +167,8 @@ impl Manifest {
                         [(f.directory, FLAG_DIRECTORY), (f.executable, FLAG_EXECUTABLE), (f.install_script, FLAG_INSTALL_SCRIPT), (f.link.is_some(), FLAG_SYMLINK)]
                             .iter()
                             .map(|(set, flag)| if *set { *flag } else { 0 })
-                            .sum(),
+                            .sum::<u32>()
+                            | f.other_flags,
                     ),
                     sha_filename: Some(f.name_sha.clone()).filter(|s| !s.is_empty()),
                     sha_content: Some(f.sha.clone()),
@@ -246,6 +253,21 @@ mod tests {
             ("bin/libfoo.so", false, false, Some("../lib/libfoo.so.1")),
             ("UnityPlayer.so", false, false, None),
         ]);
+    }
+
+    /// Also those that mean nothing to us: Steam reads them in our copy.
+    #[test]
+    fn keeps_all_of_steams_flags() {
+        use proto::content_manifest_payload::FileMapping;
+        // UserConfig, VersionedUserConfig, Encrypted, ReadOnly, Hidden, Executable, Directory, CustomExecutable, InstallScript, Symlink.
+        let flags: Vec<u32> = (0..10).map(|bit| 1 << bit).chain([0, 1 | 32, 8 | 16 | 256]).collect();
+        let mappings = flags.iter().map(|&f| FileMapping { filename: Some("a".into()), flags: Some(f), linktarget: (f & FLAG_SYMLINK != 0).then(|| "b".into()), ..Default::default() }).collect();
+        let payload = proto::ContentManifestPayload { mappings }.encode_to_vec();
+        let steams = [&PAYLOAD.to_le_bytes()[..], &(payload.len() as u32).to_le_bytes(), &payload, &END.to_le_bytes()].concat();
+        let ours = Manifest::parse(&steams).unwrap().to_bytes();
+        let len = u32::from_le_bytes(ours[4..8].try_into().unwrap()) as usize;
+        let back = proto::ContentManifestPayload::decode(&ours[8..8 + len]).unwrap();
+        assert_eq!(back.mappings.iter().map(|m| m.flags()).collect::<Vec<_>>(), flags);
     }
 
     /// As in the files that Steam writes to `depotcache`.

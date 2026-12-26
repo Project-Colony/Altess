@@ -389,11 +389,21 @@ pub async fn run(
     let cache = req.steam_root.join("depotcache");
     let _ = std::fs::create_dir_all(&cache);
     for m in &manifests {
-        let _ = std::fs::write(cache.join(format!("{}_{}.manifest", m.depot, m.gid)), m.to_bytes());
+        cache_manifest(&cache, m);
     }
     let scripts = install_scripts(&req, &manifests, &kept);
     write_app_manifest(&req, &app, &folder, &installed, &scripts, need, owner).map_err(|e| e.to_string())?;
     Ok(report)
+}
+
+/// Keep a manifest in Steam's `depotcache`. One that is there already is
+/// Steam's own or as good, unless an older version of Aurora wrote it: those
+/// lack the time the manifest was made, among other things.
+fn cache_manifest(cache: &Path, m: &depot::Manifest) {
+    let path = cache.join(format!("{}_{}.manifest", m.depot, m.gid));
+    if !std::fs::read(&path).is_ok_and(|b| depot::Manifest::parse(&b).is_ok_and(|there| there.created != 0)) {
+        let _ = std::fs::write(path, m.to_bytes());
+    }
 }
 
 /// Whether `need` bytes are something to install, and fit into `room`. A new
@@ -765,6 +775,25 @@ mod tests {
         assert_eq!(check_size(9, true, Some(9)), Ok(()));
         assert_eq!(check_size(9, true, None), Ok(()));
         assert_eq!(check_size(5 << 20, true, Some(2 << 20)).unwrap_err(), "Not enough disk space: needs 3 MB more");
+    }
+
+    #[test]
+    fn a_manifest_that_steam_wrote_stays() {
+        let cache = tempfile::tempdir().unwrap();
+        let path = cache.path().join("11_42.manifest");
+        let of = |file: &str, created| depot::Manifest { depot: 11, gid: 42, created, files: vec![depot::manifest::FileEntry { name: file.into(), ..Default::default() }], ..Default::default() };
+        let there = |before: &[u8]| {
+            std::fs::write(&path, before).unwrap();
+            cache_manifest(cache.path(), &of("ours", 9));
+            depot::Manifest::parse(&std::fs::read(&path).unwrap()).unwrap().files[0].name.clone()
+        };
+        assert_eq!(there(&of("steam's", 9).to_bytes()), "steam's");
+        // Incomplete, as older versions wrote them, or cut short.
+        assert_eq!(there(&of("old", 0).to_bytes()), "ours");
+        assert_eq!(there(&of("steam's", 9).to_bytes()[..20]), "ours");
+        std::fs::remove_file(&path).unwrap();
+        cache_manifest(cache.path(), &of("ours", 9));
+        assert!(path.is_file());
     }
 
     /// An update keeps what the player chose in Steam, and leaves nothing that
