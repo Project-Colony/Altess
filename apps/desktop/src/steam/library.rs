@@ -82,7 +82,7 @@ mod bench {
     }
 
     impl Painted {
-        fn walk(&mut self, shape: &Shape) {
+        pub fn walk(&mut self, shape: &Shape) {
             match shape {
                 Shape::Rect(r) => self.rects.push((r.rect, r.fill)),
                 Shape::Text(t) => self.texts.push((t.visual_bounding_rect(), t.galley.job.text.clone())),

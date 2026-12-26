@@ -1022,35 +1022,38 @@ impl Library {
             });
         });
         match done {
-            Some(true) => {
-                let (index, name, game) = self.naming.take().expect("open");
-                let name = name.trim().to_string();
-                match index {
-                    Some(i) => {
-                        if let Some(c) = self.collections.get_mut(i) {
-                            c.name = name;
-                        }
-                    }
-                    None => {
-                        let from_game = game.is_some();
-                        let col = Collection { name, games: game.into_iter().collect(), steam_id: Some(client::collections::new_id()) };
-                        self.collapsed_groups.remove(&collection_key(&col));
-                        self.collections.push(col);
-                        let new_idx = self.collections.len() - 1;
-                        if matches!(self.filter, Filter::Collection(_)) {
-                            self.filter = Filter::All;
-                        }
-                        if !from_game {
-                            self.selected = None;
-                            self.custom_selected = None;
-                            self.collections_view = Some(CollectionsView::Detail(new_idx));
-                        }
-                    }
-                }
-            }
+            Some(true) => self.named(),
             Some(false) => self.naming = None,
             None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => self.naming = None,
             None => {}
+        }
+    }
+
+    /// Give the collection the name that was typed, or make a new one with it.
+    fn named(&mut self) {
+        let Some((index, name, game)) = self.naming.take() else { return };
+        let name = name.trim().to_string();
+        match index {
+            Some(i) => {
+                if let Some(c) = self.collections.get_mut(i) {
+                    c.name = name;
+                }
+            }
+            None => {
+                let from_game = game.is_some();
+                let col = Collection { name, games: game.into_iter().collect(), steam_id: Some(client::collections::new_id()) };
+                self.collapsed_groups.remove(&collection_key(&col));
+                self.collections.push(col);
+                let new_idx = self.collections.len() - 1;
+                if matches!(self.filter, Filter::Collection(_)) {
+                    self.filter = Filter::All;
+                }
+                if !from_game {
+                    self.selected = None;
+                    self.custom_selected = None;
+                    self.collections_view = Some(CollectionsView::Detail(new_idx));
+                }
+            }
         }
     }
 
@@ -1062,8 +1065,6 @@ impl Library {
         let Some(hold) = &self.cloud_hold else { return };
         let app = hold.app;
         let name = ctx.state.app_name(app).unwrap_or_default().to_string();
-        let dir = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone());
-        let names: Vec<String> = hold.report.conflicts.iter().map(|c| c.name.clone()).collect();
         let mut choice = ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(0);
         ui::widgets::modal(ui.ctx(), egui::Id::unique(("cloud-conflict", app))).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
@@ -1111,9 +1112,18 @@ impl Library {
                 }
             });
         });
-        let Some(choice) = choice else { return };
-        let hold = self.cloud_hold.take().expect("checked above");
-        let Some(dir) = dir else { return };
+        if let Some(choice) = choice {
+            self.settle_saves(ctx, choice);
+        }
+    }
+
+    /// The answer to [`Library::cloud_conflict_dialog`]: 1 the saves of the
+    /// cloud, 2 those of this PC, 3 play without syncing, else don't start.
+    fn settle_saves(&mut self, ctx: &mut Ctx, choice: u8) {
+        let Some(hold) = self.cloud_hold.take() else { return };
+        let app = hold.app;
+        let Some(dir) = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()) else { return };
+        let names: Vec<String> = hold.report.conflicts.iter().map(|c| c.name.clone()).collect();
         match choice {
             1 => ctx.send(Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: names, then_launch: Some(hold.args) }),
             2 => ctx.send(Command::CloudSync { app_id: app, install_dir: dir, mode: client::cloud::Mode::Sync, keep_local: names, keep_cloud: vec![], then_launch: Some(hold.args) }),
@@ -4203,6 +4213,9 @@ impl Library {
     }
 
     fn verify_question(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, g: &InstalledGame) {
+        if ui::steam(t) && self.steam_verify_question(ui, ctx, g) {
+            return;
+        }
         let (mut go, mut cancel) = (false, false);
         let modal = w::modal(ui.ctx(), egui::Id::unique(("verify", g.app_id))).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
@@ -6173,7 +6186,7 @@ mod themed_library_tests {
         let mut asked = |big_picture| {
             let mut out = egui.run_ui(egui::RawInput::default(), |ui| with_ctx(&theme, &[620], |ctx| library.background_dialogs(ui, ctx, big_picture)));
             out.textures_delta.clear();
-            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Uninstall Game 620?"))
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Would you like to uninstall Game 620 from this device?")))
         };
         // egui measures the dialog in the first frame.
         asked(false);

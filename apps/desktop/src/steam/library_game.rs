@@ -1393,12 +1393,16 @@ fn question(ui: &Ui, id: egui::Id, title: &str, text: &str, yes: &str) -> Option
         s::dialog_title(ui, title, false);
         s::dialog_text(ui, text);
         let button = s::dialog_buttons(ui, &[(yes, s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]);
-        // Not when the key is still down from the press that asked.
-        let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
-        let yes = ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(enter));
-        button.map(|b| b == 0).or(yes.then_some(true))
+        button.map(|b| b == 0).or(enter(ui).then_some(true))
     });
     modal.inner.or(modal.should_close().then_some(false))
+}
+
+/// Enter was pressed for the main button of a dialog: no other one has the
+/// keyboard, and the key is not still down from the press that asked.
+pub(super) fn enter(ui: &Ui) -> bool {
+    let press = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+    ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(press))
 }
 
 /// What the line about a shared game says, with "{name}" for the person after
