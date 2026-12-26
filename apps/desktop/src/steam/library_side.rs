@@ -759,7 +759,7 @@ impl Library {
                     groups.push(group(FAVORITES, t!("Favorites|steam"), Of::Favorites, some(&self.favorites)));
                 }
                 let mut order: Vec<usize> = (0..self.collections.len()).collect();
-                order.sort_by_key(|i| self.collections[*i].name.to_lowercase());
+                order.sort_by(|a, b| model::cmp_ignore_case(&self.collections[*a].name, &self.collections[*b].name));
                 for i in order {
                     let c = &self.collections[i];
                     groups.push(group(&collection_key(c), &c.name, Of::Collection(i), some(&c.games)));
