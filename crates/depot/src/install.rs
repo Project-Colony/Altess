@@ -218,10 +218,10 @@ fn is_valid_segment(seg: &str) -> bool {
 }
 
 /// Validate a single folder name (e.g. `<library>/steamapps/common/<folder>`).
-/// The rules of Windows count on every system here, as they do where the
-/// installed games are read (`local::is_valid_folder_name`).
+/// The same names pass where the installed games are read
+/// (`local::is_valid_folder_name`).
 pub fn validate_folder_name(name: &str) -> Result<String> {
-    if !is_valid_segment(name) || is_bad_on_windows(name) {
+    if !is_valid_segment(name) {
         return Err(Error::Format(format!("unsafe folder name: {name:?}")));
     }
     Ok(name.to_string())
@@ -1022,8 +1022,9 @@ mod security_tests {
             assert_eq!(res.is_ok(), !cfg!(windows), "{name:?}: {res:?}");
             assert_eq!(dir.join(name.replace('\\', "/")).is_file(), !cfg!(windows), "{name:?}");
         }
-        // A game's own folder keeps to the rules everywhere.
-        assert!(["CON", "etc.", "a:b"].iter().all(|name| validate_folder_name(name).is_err()));
+        // The same goes for a game's own folder.
+        assert!(["CON", "etc.", "a:b"].iter().all(|name| validate_folder_name(name).is_err() == cfg!(windows)));
+        assert!(["..", ".", "", "a/b", r"a\b"].iter().all(|name| validate_folder_name(name).is_err()));
         let _ = fs::remove_dir_all(&root);
     }
 

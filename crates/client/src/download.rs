@@ -796,6 +796,30 @@ mod tests {
         assert!(path.is_file());
     }
 
+    /// The names that only Windows refuses are files like any other here, for
+    /// the download and for the check of the installed game.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_game_with_names_that_windows_refuses_is_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let app = OwnedApp { app_id: 10, name: "Game".into(), ..Default::default() };
+        let req = crate::tools::request(10, root.path(), vec![]);
+        for folder in ["steamapps/common", "depotcache"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        // The SHA-1 of nothing: the files are empty.
+        let sha = vec![0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55, 0xbf, 0xef, 0x95, 0x60, 0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09];
+        let files = ["lua/aux.lua", "shot 12:30.png", "plain.txt"].map(|n| depot::manifest::FileEntry { name: n.into(), sha: sha.clone(), ..Default::default() });
+        let manifest = depot::Manifest { depot: 11, gid: 42, created: 9, files: files.to_vec(), ..Default::default() };
+        let job = depot::DepotJob { depot: 11, manifest: manifest.clone(), key: vec![0; 32], old: None };
+        depot::install(Arc::new(depot::Cdn::new(vec![])), &game_folder(&req, &app).unwrap(), vec![job], Default::default()).await.unwrap();
+        cache_manifest(&root.path().join("depotcache"), &manifest);
+        write_app_manifest(&req, &app, "Game", &[(11, 42, 0, None)], &vdf::Obj::default(), 0, 7).unwrap();
+        let game = local::scan_library(root.path()).pop().unwrap();
+        let report = local::manage::verify(root.path(), &game, &Default::default());
+        assert_eq!((report.files, report.ok, report.corrupt, report.missing), (3, 3, vec![], vec![]));
+    }
+
     /// An update keeps what the player chose in Steam, and leaves nothing that
     /// says that one is under way.
     #[test]
@@ -1049,12 +1073,14 @@ mod cancel_tests {
             name: name.into(),
             ..Default::default()
         };
-        for bad in ["..", ".", "../outside", "a/b", r"a\b", "/etc", r"C:\Windows", "CON", "game.sirpart"] {
+        for bad in ["..", ".", "../outside", "a/b", r"a\b", "/etc", r"C:\Windows", "game.sirpart"] {
             assert!(install_folder_name(&mk(bad, "Good")).is_err(), "accepted {bad:?}");
         }
+        // Only Windows can't have a folder of this name.
+        assert_eq!(install_folder_name(&mk("CON", "Good")).is_err(), cfg!(windows));
         assert!(install_folder_name(&mk("", "..")).is_err());
         assert!(install_folder_name(&mk("", "../outside")).is_err());
-        assert!(install_folder_name(&mk("", "NUL")).is_err());
+        assert_eq!(install_folder_name(&mk("", "NUL")).is_err(), cfg!(windows));
         assert_eq!(install_folder_name(&mk("Half-Life 2", "HL2")).unwrap(), "Half-Life 2");
         assert_eq!(install_folder_name(&mk("", "Half-Life: Source")).unwrap(), "Half-Life_ Source");
     }
