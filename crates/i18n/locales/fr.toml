@@ -2754,6 +2754,8 @@
 "Official Steam client" = "Client Steam officiel"
 "Windowless Steam host" = "Hôte Steam sans fenêtre"
 "Start through official Steam" = "Lancer via Steam officiel"
+"Close the game using the windowless Steam host before starting another." = "Fermez le jeu qui utilise l’hôte Steam sans fenêtre avant d’en lancer un autre."
+"Previous headless Steam host is still shutting down; try again in a moment." = "L’hôte Steam sans fenêtre du jeu précédent se ferme encore ; réessayez dans un moment."
 "Aurora doesn't know this version of Steam" = "Aurora ne connaît pas cette version de Steam"
 "{name} was about to start through the windowless Steam host. The host only uses versions of Steam's engine that were checked with Aurora, and yours isn't one of them. This happens after Steam updates itself." = "{name} allait démarrer via l’hôte Steam sans fenêtre. Cet hôte n’utilise que les versions du moteur de Steam vérifiées avec Aurora, et la vôtre n’en fait pas partie. Cela arrive après une mise à jour de Steam."
 "The official Steam client can start the game. Aurora then keeps that choice for this game; you can change it under Manage › Launch route." = "Le client Steam officiel peut lancer le jeu. Aurora garde alors ce choix pour ce jeu ; vous pouvez le changer dans Gérer › Mode de lancement."

@@ -2863,6 +2863,8 @@
 "Official Steam client" = "Официальный клиент Steam"
 "Windowless Steam host" = "Фоновый хост Steam без окна"
 "Start through official Steam" = "Запустить через официальный Steam"
+"Close the game using the windowless Steam host before starting another." = "Закройте игру, которая работает через хост Steam без окна, прежде чем запускать другую."
+"Previous headless Steam host is still shutting down; try again in a moment." = "Хост Steam без окна от прошлой игры ещё завершает работу. Попробуйте чуть позже."
 "Aurora doesn't know this version of Steam" = "Aurora не знает эту версию Steam"
 "{name} was about to start through the windowless Steam host. The host only uses versions of Steam's engine that were checked with Aurora, and yours isn't one of them. This happens after Steam updates itself." = "{name} должна была запуститься через хост Steam без окна. Он использует только версии движка Steam, проверенные с Aurora, а ваша к ним не относится. Так бывает после обновления Steam."
 "The official Steam client can start the game. Aurora then keeps that choice for this game; you can change it under Manage › Launch route." = "Игру может запустить официальный клиент Steam. Aurora запомнит этот выбор для игры; изменить его можно в меню «Управление › Способ запуска»."

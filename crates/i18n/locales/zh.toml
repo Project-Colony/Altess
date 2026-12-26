@@ -2752,6 +2752,8 @@
 "Official Steam client" = "官方 Steam 客户端"
 "Windowless Steam host" = "无窗口的 Steam 宿主"
 "Start through official Steam" = "通过官方 Steam 启动"
+"Close the game using the windowless Steam host before starting another." = "请先关闭正在使用无窗口 Steam 宿主的游戏，再启动另一个。"
+"Previous headless Steam host is still shutting down; try again in a moment." = "上一个游戏的无窗口 Steam 宿主仍在关闭，请稍后再试。"
 "Aurora doesn't know this version of Steam" = "Aurora 不认识这个版本的 Steam"
 "{name} was about to start through the windowless Steam host. The host only uses versions of Steam's engine that were checked with Aurora, and yours isn't one of them. This happens after Steam updates itself." = "{name} 原本要通过无窗口的 Steam 宿主启动。该宿主只使用经 Aurora 检查过的 Steam 引擎版本，而您的版本不在其中。Steam 自动更新后会出现这种情况。"
 "The official Steam client can start the game. Aurora then keeps that choice for this game; you can change it under Manage › Launch route." = "官方 Steam 客户端可以启动该游戏。之后 Aurora 会为此游戏保留这一选择；您可以在“管理 › 启动方式”中更改。"

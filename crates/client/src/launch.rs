@@ -1393,6 +1393,7 @@ fn wait_until(limit: Duration, f: impl FnMut() -> bool) -> bool {
 /// Errors are for the player to read.
 pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offline: bool, started: impl FnOnce()) -> Result<(), String> {
     let connect = safe_connect_args(&args.connect)?;
+    drop(idle_host()?);
     swap_restore_now();
     // However this ends, Steam's sign-in settings go back once it closes.
     struct RestoreLogin;
@@ -1593,32 +1594,36 @@ pub fn apply_steam_prefs() {
     *SETTINGS_CACHE.lock().unwrap() = None;
 }
 
+/// The host's state, once no host runs. Waits for one that is shutting down:
+/// only one global Steam, the host or the official client, can exist.
+fn idle_host() -> Result<std::sync::MutexGuard<'static, HostLifecycle>, &'static str> {
+    let (lock, cv) = &*HOST_STATE;
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        match *state {
+            HostLifecycle::Idle => return Ok(state),
+            HostLifecycle::Running => {
+                return Err("Close the game using the windowless Steam host before starting another.");
+            }
+            HostLifecycle::Stopping => {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err("Previous headless Steam host is still shutting down; try again in a moment.");
+                };
+                let (next, _) = cv.wait_timeout(state, rem).unwrap_or_else(|e| e.into_inner());
+                state = next;
+            }
+        }
+    }
+}
+
 /// Tracks the active headless host lifecycle in [`HOST_STATE`] while alive.
 struct HostCount;
 
 impl HostCount {
     fn acquire() -> Result<Self, &'static str> {
-        let (lock, cv) = &*HOST_STATE;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let deadline = Instant::now() + Duration::from_secs(6);
-        loop {
-            match *state {
-                HostLifecycle::Idle => {
-                    *state = HostLifecycle::Running;
-                    return Ok(Self);
-                }
-                HostLifecycle::Running => {
-                    return Err("Close the game using the windowless Steam host before starting another.");
-                }
-                HostLifecycle::Stopping => {
-                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                        return Err("Previous headless Steam host is still shutting down; try again in a moment.");
-                    };
-                    let (next, _) = cv.wait_timeout(state, rem).unwrap_or_else(|e| e.into_inner());
-                    state = next;
-                }
-            }
-        }
+        *idle_host()? = HostLifecycle::Running;
+        Ok(Self)
     }
 
     fn begin_stopping(&self) {
@@ -4591,6 +4596,9 @@ mod tests {
     fn host_count_waits_for_stopping_host_and_rejects_running_host() {
         let first = HostCount::acquire().expect("idle host acquires");
         assert!(HostCount::acquire().is_err(), "running host must reject concurrent acquire");
+        // Nor may the official client start beside it, for an anti-cheat game say.
+        let official = run_through_steam(480, &LaunchArgs::default(), 1, true, || {});
+        assert!(official.unwrap_err().contains("windowless Steam host"));
         first.begin_stopping();
         let releaser = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
