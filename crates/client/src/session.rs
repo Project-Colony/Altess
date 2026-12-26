@@ -597,6 +597,8 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
+    /// Aurora's window for Steam's web pages. It closes with the session.
+    web_window: crate::web_window::Window,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
     /// Each running game's token on that pipe.
@@ -754,6 +756,7 @@ async fn online(
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
+        web_window: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
         launch_layouts: HashMap::new(),
@@ -1622,6 +1625,15 @@ async fn online(
                         Ok(page) => sink(Event::Comments { steam_id, result: Ok(page) }),
                         Err(e) => sink(Event::Error(format!("Couldn't delete the comment: {e}"))),
                     }
+                    });
+                }
+                Some(Command::OpenWebPage(page)) => {
+                    let window = st.web_window.clone();
+                    st.with_web(sink, move |web, sink| async move {
+                        if let Err(e) = web.and_then(|web| window.open(&web, &page, &sink)) {
+                            tracing::info!("web window: {e}");
+                            sink(Event::WebPageFailed(page.url));
+                        }
                     });
                 }
                 Some(Command::LoadBadges { steam_id }) => st.with_web(sink, move |web, sink| async move {
@@ -5481,6 +5493,7 @@ mod reorder_tests {
             concurrency: 16,
             refresh_token: String::new(),
             web: Default::default(),
+            web_window: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
             launch_layouts: HashMap::new(),

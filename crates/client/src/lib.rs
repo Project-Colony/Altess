@@ -20,6 +20,7 @@ mod launch;
 pub mod shaders;
 mod installscript;
 pub mod market;
+pub mod web_window;
 pub mod profile_edit;
 pub mod social;
 pub mod showcases;
@@ -419,6 +420,8 @@ pub enum Command {
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Show a page of Steam's website in a window of Aurora, signed in.
+    OpenWebPage(web_window::WebPage),
     LogOut,
 }
 
@@ -601,6 +604,7 @@ impl std::fmt::Debug for Command {
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -608,6 +612,10 @@ impl std::fmt::Debug for Command {
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// An address in the web window that isn't Steam's, a file or `steam://`.
+    WebLink(String),
+    /// The web window can't open, so this page is for the browser.
+    WebPageFailed(String),
     ChatAttachmentFailed(String),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).

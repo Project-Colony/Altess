@@ -17,19 +17,21 @@ pub struct Web {
     pub http: reqwest::Client,
     pub me: SteamId,
     pub session_id: String,
+    /// The value of the `steamLoginSecure` cookie.
+    pub(crate) login: String,
 }
 
 impl Web {
     /// A signed-out session, for public pages.
     pub fn anonymous() -> Web {
-        Web { http: crate::http(), me: 0, session_id: String::new() }
+        Web { http: crate::http(), me: 0, session_id: String::new(), login: String::new() }
     }
 }
 
 pub type WebCache = Arc<tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>>;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
-const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
+pub(crate) const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
 
 /// The signed-in web session, made on first use and renewed every 20 minutes.
 pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache) -> Result<Arc<Web>, String> {
@@ -46,19 +48,19 @@ pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache
         return Err("Steam didn't give a web sign-in".into());
     }
     let session_id = new_session_id();
-    let jar = build_cookie_jar(me, r.access_token(), &session_id);
-    let http = build_web_http(jar)?;
-    let w = Arc::new(Web { http, me, session_id });
+    let login = format!("{me}%7C%7C{}", r.access_token());
+    let http = build_web_http(build_cookie_jar(&login, &session_id))?;
+    let w = Arc::new(Web { http, me, session_id, login });
     *slot = Some((w.clone(), Instant::now()));
     Ok(w)
 }
 
-fn build_cookie_jar(me: SteamId, access_token: &str, session_id: &str) -> Arc<reqwest::cookie::Jar> {
+fn build_cookie_jar(login: &str, session_id: &str) -> Arc<reqwest::cookie::Jar> {
     let jar = Arc::new(reqwest::cookie::Jar::default());
     for host in STEAM_WEB_HOSTS.into_iter().chain([crate::chat_attachments::HOST]) {
         let url: reqwest::Url = format!("https://{host}").parse().unwrap();
         // Omit Domain= so cookies stay host-only and cannot be sent to subdomains.
-        jar.add_cookie_str(&format!("steamLoginSecure={me}%7C%7C{access_token}; Path=/; Secure; HttpOnly"), &url);
+        jar.add_cookie_str(&format!("steamLoginSecure={login}; Path=/; Secure; HttpOnly"), &url);
         jar.add_cookie_str(&format!("sessionid={session_id}; Path=/; Secure"), &url);
     }
     jar
@@ -610,7 +612,7 @@ var g_strInventoryLoadURL = "x";</script>"#;
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
-        let jar = super::build_cookie_jar(76561198000000001, "tok", "deadbeef");
+        let jar = super::build_cookie_jar("76561198000000001%7C%7Ctok", "deadbeef");
         for host in super::STEAM_WEB_HOSTS.into_iter().chain([crate::chat_attachments::HOST]) {
             let root: reqwest::Url = format!("https://{host}/market/").parse().unwrap();
             let sub: reqwest::Url = format!("https://evil.{host}/market/").parse().unwrap();
