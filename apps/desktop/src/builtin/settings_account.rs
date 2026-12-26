@@ -45,6 +45,8 @@ enum JoinStep {
 
 pub struct AccountPages {
     pub view: AccountView,
+    /// Whose pages these are.
+    account: SteamId,
     license_filter: String,
     /// The heights of the lines of the licenses, for that filter and width.
     license_heights: ((String, f32), Vec<f32>),
@@ -69,6 +71,7 @@ impl Default for AccountPages {
     fn default() -> Self {
         Self {
             view: AccountView::Home,
+            account: 0,
             license_filter: String::new(),
             license_heights: Default::default(),
             shared_filter: String::new(),
@@ -178,6 +181,22 @@ impl AccountPages {
     pub fn open(&mut self, view: AccountView) {
         self.view = view;
         self.asked = [false; 4];
+        // A question that was left open doesn't come back with its tick set.
+        self.family_join.take_if(|(_, step)| matches!(step, JoinStep::Ask { .. }));
+        self.family_confirm = None;
+    }
+
+    /// What was asked, typed or answered belongs to one account. A new
+    /// connection signs the same one in again, and everything stays.
+    pub fn on_event(&mut self, event: &client::Event) {
+        let account = match event {
+            client::Event::LoggedOut { .. } => 0,
+            client::Event::LoggedIn { steam_id, .. } => *steam_id,
+            _ => return,
+        };
+        if account != self.account {
+            *self = Self { view: self.view, account, ..Default::default() };
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
@@ -396,11 +415,7 @@ impl AccountPages {
     }
 
     fn sync_family_action(&mut self, ctx: &Ctx) {
-        let Some((seq, result)) = &ctx.state.family_action else {
-            // Another account counts from the start.
-            self.family_seen_seq = 0;
-            return;
-        };
+        let Some((seq, result)) = &ctx.state.family_action else { return };
         if *seq <= self.family_seen_seq {
             return;
         }
@@ -1076,7 +1091,23 @@ mod tests {
             let nova = model::Persona { steam_id: 2, name: "Nova".into(), ..Default::default() };
             let status = model::FamilyStatus { invites: vec![invite], ..Default::default() };
             let state = client::State { steam_id: 1, family: Some(Ok(status)), personas: [(2, nova)].into_iter().collect(), ..Default::default() };
-            Self { egui, theme, state, pages: AccountPages { asked: [true; 4], ..Default::default() }, size: size.into() }
+            Self { egui, theme, state, pages: AccountPages { account: 1, asked: [true; 4], ..Default::default() }, size: size.into() }
+        }
+
+        fn event(&mut self, event: client::Event) {
+            self.state.apply(&event);
+            self.pages.on_event(&event);
+        }
+
+        /// Account 55 signs in. Rex has invited it into another family, as a child.
+        fn change_account(&mut self) {
+            self.event(client::Event::LoggedOut { reason: String::new() });
+            self.frame(vec![]);
+            self.event(client::Event::LoggedIn { steam_id: 55, account: "other".into() });
+            self.state.personas.insert(3, model::Persona { steam_id: 3, name: "Rex".into(), ..Default::default() });
+            let invite = FamilyInvite { family_id: 8, inviter: 3, role: FamilyRole::Child, awaiting_2fa: false, invite_id: 10 };
+            let status = model::FamilyStatus { invites: vec![invite], ..Default::default() };
+            self.event(client::Event::Family { steam_id: 55, result: Ok(status) });
         }
 
         /// A frame: the texts that can be seen, with their places, and what Steam was asked for.
@@ -1114,7 +1145,7 @@ mod tests {
         }
 
         fn answer(&mut self, result: Result<FamilyActionDone, String>) {
-            self.state.apply(&client::Event::FamilyAction(result));
+            self.event(client::Event::FamilyAction(result));
         }
     }
 
@@ -1143,6 +1174,58 @@ mod tests {
             let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
             assert!(bench.frame(vec![key(Key::Enter)]).1.is_empty() && bench.frame(vec![key(Key::Escape)]).1.is_empty());
             assert!(!bench.has(ACCEPT));
+        }
+    }
+
+    #[test]
+    fn another_account_starts_with_a_clean_family_page() {
+        for theme in themes() {
+            // How far account 1 gets: the tick, the join on its way, the field for the code.
+            for reached in 0..3 {
+                let mut bench = Bench::new(theme.clone(), [1010.0, 800.0], FamilyRole::Adult);
+                bench.press("Accept");
+                bench.press(TICK);
+                if reached > 0 {
+                    bench.press(ACCEPT);
+                }
+                if reached > 1 {
+                    bench.answer(Ok(FamilyActionDone::Joined(FamilyOutcome::ConfirmByEmail)));
+                    bench.frame(vec![]);
+                }
+                let step = |bench: &Bench| bench.pages.family_join.as_ref().map(|j| std::mem::discriminant(&j.1));
+                let before = step(&bench);
+                bench.event(client::Event::LoggedIn { steam_id: 1, account: "me".into() });
+                assert!(before.is_some() && step(&bench) == before, "a new connection of the same account changes nothing");
+
+                bench.change_account();
+                assert!(!bench.has("Nova") && !bench.has("Confirm joining the family") && !bench.has("Updating Steam Family"), "{reached}");
+                bench.press("Accept");
+                assert!(bench.has("Join Rex's family?"), "{reached}");
+                assert!(bench.press(ACCEPT).is_empty(), "the tick is not set");
+                bench.press(TICK);
+                assert!(matches!(&bench.press(ACCEPT)[..], [Command::JoinFamily { family_id: 8, .. }]));
+                bench.answer(Err("busy".into()));
+                assert!(bench.has("busy") && !bench.has("Updating Steam Family"), "its first answer counts");
+            }
+        }
+    }
+
+    #[test]
+    fn another_page_takes_the_question_away_and_keeps_the_field_for_the_code() {
+        for theme in themes() {
+            let mut bench = Bench::new(theme, [1010.0, 800.0], FamilyRole::Adult);
+            bench.press("Accept");
+            bench.press(TICK);
+            bench.pages.open(AccountView::Home);
+            assert!(!bench.has(ACCEPT));
+            bench.press("Accept");
+            assert!(bench.press(ACCEPT).is_empty(), "the tick is not set");
+            bench.press(TICK);
+            bench.press(ACCEPT);
+            bench.answer(Ok(FamilyActionDone::Joined(FamilyOutcome::ConfirmByEmail)));
+            bench.frame(vec![]);
+            bench.pages.open(AccountView::Home);
+            assert!(bench.has("Confirm joining the family"));
         }
     }
 
