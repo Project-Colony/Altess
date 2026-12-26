@@ -595,6 +595,8 @@ struct Online {
     unconnected_play: HashMap<AppId, (u64, bool)>,
     /// The running download was paused because the connection dropped.
     auto_paused: bool,
+    /// The player paused all downloads.
+    held: bool,
     /// Automatic downloads are allowed (the "Automatic updates" setting). When
     /// off, downloads aren't resumed by themselves on startup.
     auto_downloads: bool,
@@ -728,6 +730,7 @@ async fn online(
         persona_state: starting_status(startup_status(), store::find(&account.account_name).and_then(|a| a.persona_state)),
         unconnected_play: HashMap::new(),
         auto_paused: false,
+        held: false,
         auto_downloads: true,
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
@@ -1762,7 +1765,23 @@ async fn online(
                     st.auto_paused = false;
                     st.with_progress(app_id, |p| p.paused.store(true, std::sync::atomic::Ordering::Relaxed));
                 }
-                Some(Command::ResumeDownload { app_id }) => st.with_progress(app_id, |p| p.paused.store(false, std::sync::atomic::Ordering::Relaxed)),
+                Some(Command::ResumeDownload { app_id }) => {
+                    st.with_progress(app_id, |p| p.paused.store(false, std::sync::atomic::Ordering::Relaxed));
+                    if st.held && st.active.as_ref().is_some_and(|a| a.0 == app_id) {
+                        st.hold_downloads(false, sink);
+                    }
+                }
+                Some(Command::HoldDownloads(on)) => {
+                    st.hold_downloads(on, sink);
+                    st.pump(sink, &dl_tx);
+                }
+                Some(Command::StartDownload { app_id }) => {
+                    if st.start_download(app_id, sink) {
+                        st.pump(sink, &dl_tx);
+                    }
+                    st.save_downloads();
+                }
+                Some(Command::ClearDownloads(ids)) => sink(Event::DownloadsCleared(ids)),
                 Some(Command::SetAutoDownloads(on)) => {
                     st.auto_downloads = on;
                     // Turned back on: pick up anything saved and get it going
@@ -1773,7 +1792,10 @@ async fn online(
                 }
                 Some(Command::CancelDownload { app_id }) => {
                     st.queue.retain(|q| q.app_id != app_id);
-                    st.with_progress(app_id, |p| p.cancel.store(true, std::sync::atomic::Ordering::Relaxed));
+                    st.with_progress(app_id, |p| {
+                        p.set_aside.store(false, std::sync::atomic::Ordering::Relaxed);
+                        p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    });
                     if st.active_req.as_ref().is_some_and(|r| r.app_id == app_id) {
                         st.active_req = None;
                     }
@@ -1939,10 +1961,7 @@ async fn online(
             }
             Some(()) = flush_rx.recv() => st.flush_cloud(sink),
             Some((app_id, result)) = dl_rx.recv() => {
-                st.active = None;
-                st.active_req = None;
-                st.auto_paused = false;
-                sink(Event::DownloadFinished { app_id, result });
+                sink(st.download_ended(app_id, result));
                 st.pump(sink, &dl_tx);
                 st.save_downloads();
             }
@@ -2602,11 +2621,68 @@ impl Online {
         }
     }
 
+    /// Pause the running download and the queue behind it, or let both go on.
+    fn hold_downloads(&mut self, on: bool, sink: &Sink) {
+        self.held = on;
+        if on {
+            self.auto_paused = false;
+        }
+        if let Some((_, p)) = &self.active {
+            p.paused.store(on, std::sync::atomic::Ordering::Relaxed);
+        }
+        sink(Event::DownloadsHeld(on));
+    }
+
+    /// Put a queued game first. The one that is downloading makes room: it goes
+    /// into the queue behind it and stops, see [`Self::download_ended`]. True
+    /// when the queue can move at once.
+    fn start_download(&mut self, app_id: AppId, sink: &Sink) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.held {
+            self.hold_downloads(false, sink);
+        }
+        self.queue = reorder(std::mem::take(&mut self.queue), &[app_id]);
+        let first = self.queue.front().is_some_and(|q| q.app_id == app_id);
+        let free = match &self.active {
+            Some((_, p)) if first => {
+                if let Some(req) = self.active_req.take() {
+                    self.queue.insert(1, req);
+                    p.set_aside.store(true, Relaxed);
+                    p.cancel.store(true, Relaxed);
+                }
+                false
+            }
+            // It is the one that runs.
+            Some((id, p)) if *id == app_id => {
+                p.paused.store(false, Relaxed);
+                false
+            }
+            active => active.is_none(),
+        };
+        sink(Event::DownloadQueue(self.queue.iter().map(|q| q.app_id).collect()));
+        free
+    }
+
+    /// The running download has stopped: what that means for the player.
+    fn download_ended(&mut self, app_id: AppId, result: Result<String, String>) -> Event {
+        let made_room = self.active.take().is_some_and(|(_, p)| p.set_aside.load(std::sync::atomic::Ordering::Relaxed));
+        self.active_req = None;
+        self.auto_paused = false;
+        if result.as_ref().is_err_and(|e| e == crate::download::SET_ASIDE) {
+            return Event::DownloadsCleared(vec![app_id]);
+        }
+        if made_room {
+            // It got to its end, or failed, before it could stop.
+            self.queue.retain(|q| q.app_id != app_id);
+        }
+        Event::DownloadFinished { app_id, result }
+    }
+
     /// Start the next queued download if nothing is running.
     fn pump(&mut self, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
         // The queue is reported after the next game leaves it, so the one
         // that's downloading isn't also listed as "queued".
-        if self.active.is_some() || self.link != Link::Online || !self.apps_fresh {
+        if self.active.is_some() || self.held || self.link != Link::Online || !self.apps_fresh {
             sink(Event::DownloadQueue(self.queue.iter().map(|q| q.app_id).collect()));
             return;
         }
@@ -2630,8 +2706,9 @@ impl Online {
         }
         let changing = tool.then(|| crate::tools::Changing::start(app_id, crate::tools::DOWNLOADING));
         let (library, steam_open, playing) = (req.library.clone(), launch::steam_running(), self.playing());
-        self.active_req = Some(req.clone());
         let dest = req.library.join("steamapps").join("common").join(if app.install_dir.is_empty() { &app.name } else { &app.install_dir });
+        req.fresh |= !dest.exists();
+        self.active_req = Some(req.clone());
         let progress = std::sync::Arc::new(depot::Progress::default());
         progress.limit_kbps.store(self.limit_kbps, std::sync::atomic::Ordering::Relaxed);
         progress.concurrency.store(self.concurrency, std::sync::atomic::Ordering::Relaxed);
@@ -5018,7 +5095,7 @@ mod reorder_tests {
     use super::reorder;
 
     fn q(ids: &[u32]) -> std::collections::VecDeque<crate::download::InstallRequest> {
-        ids.iter().map(|&app_id| crate::download::InstallRequest { app_id, library: Default::default(), steam_root: Default::default(), branch: String::new(), language: String::new(), skip_dlc: Vec::new(), add_dlc: Vec::new(), platform: String::new(), depots: Vec::new() }).collect()
+        ids.iter().map(|&app_id| crate::download::InstallRequest { app_id, library: Default::default(), steam_root: Default::default(), branch: String::new(), language: String::new(), skip_dlc: Vec::new(), add_dlc: Vec::new(), platform: String::new(), depots: Vec::new(), fresh: false }).collect()
     }
     fn ids(q: &std::collections::VecDeque<crate::download::InstallRequest>) -> Vec<u32> {
         q.iter().map(|r| r.app_id).collect()
@@ -5178,6 +5255,7 @@ mod reorder_tests {
             persona_state: model::PersonaState::Online,
             unconnected_play: HashMap::new(),
             auto_paused: false,
+            held: false,
             auto_downloads: true,
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
@@ -5188,6 +5266,64 @@ mod reorder_tests {
             prefix_setups: Default::default(),
             preparing: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_queued_download_that_starts_at_once_changes_places_with_the_running_one() {
+        use crate::Event;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::{Arc, Mutex};
+        let log: Arc<Mutex<Vec<String>>> = Default::default();
+        let seen = log.clone();
+        let sink: crate::Sink = Arc::new(move |e| {
+            log.lock().unwrap().push(match e {
+                Event::DownloadQueue(q) => format!("{q:?}"),
+                Event::DownloadsHeld(on) => format!("held {on}"),
+                Event::DownloadsCleared(ids) => format!("cleared {ids:?}"),
+                Event::DownloadFinished { app_id, result } => format!("{app_id} {}", result.is_ok()),
+                _ => "?".into(),
+            })
+        });
+        let told = || std::mem::take(&mut *seen.lock().unwrap());
+        let mut st = session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999);
+        let running = |st: &mut super::Online, id: u32| {
+            let progress = Arc::new(depot::Progress::default());
+            st.active = Some((id, progress.clone()));
+            st.active_req = q(&[id]).pop_front();
+            progress
+        };
+        let one = running(&mut st, 1);
+        st.queue = q(&[2, 3]);
+        assert!(!st.start_download(3, &sink), "the running one has to stop first");
+        assert_eq!((ids(&st.queue), told()), (vec![3, 1, 2], vec!["[3, 1, 2]".to_string()]));
+        assert!(one.cancel.load(Relaxed) && one.set_aside.load(Relaxed) && st.active_req.is_none());
+        // It stops: no failure, and it is only in the queue.
+        sink(st.download_ended(1, Err(crate::download::SET_ASIDE.into())));
+        assert_eq!((ids(&st.queue), told(), st.active.is_none()), (vec![3, 1, 2], vec!["cleared [1]".to_string()], true));
+
+        // One that gets to its end before it can stop is done.
+        running(&mut st, 4);
+        st.queue = q(&[5]);
+        st.start_download(5, &sink);
+        told();
+        sink(st.download_ended(4, Ok(String::new())));
+        assert_eq!((ids(&st.queue), told()), (vec![5], vec!["4 true".to_string()]));
+
+        // All are paused: nothing starts, until one is asked for.
+        let six = running(&mut st, 6);
+        st.hold_downloads(true, &sink);
+        assert!(six.paused.load(Relaxed));
+        assert!(!st.start_download(6, &sink), "it runs already");
+        assert!(!six.paused.load(Relaxed) && !six.cancel.load(Relaxed));
+        assert_eq!(told(), ["held true", "held false", "[5]"]);
+        sink(st.download_ended(6, Err("no server".into())));
+        (st.link, st.apps_fresh) = (crate::Link::Online, true);
+        st.hold_downloads(true, &sink);
+        told();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        st.pump(&sink, &tx);
+        assert_eq!((told(), ids(&st.queue), st.active.is_none()), (vec!["[5]".to_string()], vec![5], true));
+        assert!(st.start_download(5, &sink), "nothing is in its way");
     }
 
     /// Tools of an invented Steam folder, and games that run with them. The

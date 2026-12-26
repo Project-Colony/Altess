@@ -30,6 +30,10 @@ pub struct InstallRequest {
     /// Which of the common redistributables to add ([`crate::tools`]).
     #[serde(default)]
     pub depots: Vec<u32>,
+    /// The game's folder is this download's own: if the player cancels it, also
+    /// after it was interrupted and went on, the whole folder goes.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 /// The build an install or update downloads: the one asked for, else the
@@ -213,6 +217,7 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
         notes: p.notes.lock().map(|n| n.clone()).unwrap_or_default(),
         install_dir: None,
         disk_speed: 0,
+        ended: None,
     }
 }
 
@@ -231,6 +236,10 @@ pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
     let trimmed = sanitized.trim_end_matches([' ', '.']);
     depot::install::validate_folder_name(trimmed).map_err(|e| e.to_string())
 }
+
+/// How a download ends that makes room for another one. It is in the queue
+/// again by then, and its files stay.
+pub(crate) const SET_ASIDE: &str = "set aside";
 
 /// Run one install/update to completion.
 pub async fn run(
@@ -331,9 +340,10 @@ pub async fn run(
     }
     installed.extend(kept.iter().copied());
     // A new install creates its folder; an update writes into the game's.
-    let fresh = !dir.exists();
-    let report = match depot::install(cdn, &dir, jobs, progress).await {
+    let fresh = req.fresh || !dir.exists();
+    let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
+        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => return Err(SET_ASIDE.into()),
         Err(depot::Error::Cancelled) => {
             // Unfinished files are reserved at full size: give the space back.
             remove_unfinished(&req, &dir, fresh);
@@ -590,7 +600,7 @@ mod tests {
             depots: vec![d(11, "windows", "64", "", None), d(12, "windows", "32", "", None), d(13, "linux", "", "", None), d(14, "", "", "german", None), d(15, "windows", "", "", Some(99))],
             ..Default::default()
         };
-        let req = InstallRequest { app_id: 10, library: ".".into(), steam_root: ".".into(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![] };
+        let req = InstallRequest { app_id: 10, library: ".".into(), steam_root: ".".into(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![], fresh: false };
         let fresh = HashSet::new();
         let ids: Vec<u32> = pick_depots(&app, &HashSet::new(), &req, &fresh).iter().map(|d| d.id).collect();
         assert_eq!(ids, vec![11]);
@@ -717,6 +727,7 @@ mod tests {
             add_dlc: vec![],
             platform: String::new(),
             depots: vec![],
+            fresh: false,
         };
         // Fresh install picks only global/unrestricted depots, never Steam China
         // (even through the English language fallback).
@@ -761,6 +772,7 @@ mod uninstall_tests {
             add_dlc: vec![],
             platform: String::new(),
             depots: vec![],
+            fresh: false,
         };
 
         for bad_dir in [common.join(".."), common.join("."), common.join("sub").join("..")] {
@@ -808,7 +820,7 @@ mod cancel_tests {
         std::fs::create_dir_all(game.join("data")).unwrap();
         std::fs::write(game.join("game.exe"), b"done").unwrap();
         std::fs::write(game.join("data").join("big.pak.sirpart"), b"half").unwrap();
-        let req = InstallRequest { app_id: 1, library: lib.clone(), steam_root: lib.clone(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![] };
+        let req = InstallRequest { app_id: 1, library: lib.clone(), steam_root: lib.clone(), branch: "public".into(), language: "english".into(), skip_dlc: vec![], add_dlc: vec![], platform: String::new(), depots: vec![], fresh: false };
         // An update: the finished file stays, the unfinished one goes.
         remove_unfinished(&req, &game, false);
         assert!(game.join("game.exe").exists());
@@ -874,6 +886,7 @@ mod cancel_tests {
             add_dlc: vec![],
             platform: String::new(),
             depots: vec![],
+            fresh: false,
         };
         remove_dropped(&req, &game, &[(77, 1)], &[]);
         assert!(victim.exists(), "remove_dropped deleted outside install dir!");

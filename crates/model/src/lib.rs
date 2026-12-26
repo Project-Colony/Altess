@@ -380,6 +380,9 @@ pub struct DownloadStatus {
     /// Bytes per second landing on disk (downloaded, reused or copied).
     #[serde(default)]
     pub disk_speed: u64,
+    /// When it finished or failed (Unix time).
+    #[serde(default)]
+    pub ended: Option<u64>,
 }
 
 impl DownloadStatus {

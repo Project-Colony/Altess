@@ -114,6 +114,8 @@ pub struct State {
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
+    /// All downloads are paused, and the queue waits with them.
+    pub downloads_held: bool,
     /// Proton versions and runtimes that Steam lists for Linux.
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
@@ -811,6 +813,8 @@ impl State {
                 self.downloads.insert(d.app_id, d.clone());
             }
             Event::DownloadQueue(q) => self.download_queue = q.clone(),
+            Event::DownloadsHeld(on) => self.downloads_held = *on,
+            Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
             Event::VerifyFinished { app_id, .. } => {
                 if self.downloads.get(app_id).is_some_and(|d| d.verifying()) {
                     self.downloads.remove(app_id);
@@ -841,6 +845,7 @@ impl State {
             }
             Event::DownloadFinished { app_id, result } => {
                 if let Some(d) = self.downloads.get_mut(app_id) {
+                    d.ended = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|t| t.as_secs());
                     match result {
                         Ok(_) => d.phase = model::DownloadPhase::Done,
                         Err(e) => {
