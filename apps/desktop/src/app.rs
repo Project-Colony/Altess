@@ -238,6 +238,26 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub until: f64,
+    pub news: News,
+    /// Tells it from the others on screen, which can say the same.
+    pub serial: u64,
+}
+
+impl Toast {
+    /// Seconds that one stays.
+    pub const TIME: f64 = 5.0;
+}
+
+/// What a pop-up is about. The Steam interface has a picture for it, and a
+/// click opens it.
+#[derive(Debug, Clone)]
+pub enum News {
+    /// Only what its text says.
+    Text,
+    Message { from: model::SteamId, to: ChatTarget, text: String },
+    Friend(model::SteamId, crate::notify::FriendNews),
+    Steam(Box<model::Notification>),
+    Download(model::AppId),
 }
 
 struct AntiCheatNotice {
@@ -595,12 +615,17 @@ impl SteamApp {
     }
 
     pub fn toast(&mut self, now: f64, title: impl Into<String>, body: impl Into<String>) {
-        self.toasts.push(Toast { title: title.into(), body: body.into(), until: now + 5.0 });
+        self.toast_about(now, title.into(), body.into(), News::Text);
+    }
+
+    fn toast_about(&mut self, now: f64, title: String, body: String, news: News) {
+        let serial = self.toasts.last().map_or(0, |t| t.serial + 1);
+        self.toasts.push(Toast { title, body, until: now + Toast::TIME, news, serial });
     }
 
     /// A pop-up in the window, or one of the desktop while the window is hidden.
     /// In a game with Aurora's overlay, the overlay shows the pop-up.
-    fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd) {
+    fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd, news: News) {
         let about = match open {
             TrayCmd::Chat(ChatTarget::Friend(id)) => Some(crate::notify::About::Chat(id)),
             TrayCmd::Chat(ChatTarget::Group(id)) => Some(crate::notify::About::GroupChat(id)),
@@ -608,39 +633,53 @@ impl SteamApp {
         };
         let notice = crate::notify::Notice { title: title.clone(), body: body.clone(), open, about };
         if !(hidden && self.overlay.ingame.is_none() && self.notifier.send(notice)) {
-            self.toast(now, title, body);
+            self.toast_about(now, title, body, news);
         }
     }
 
     /// What the window shows by itself, and is worth a notification without it.
-    /// Called before the event changes the state.
-    fn notify_hidden(&mut self, e: &Event) {
+    /// Steam has a pop-up for it either way, so in its interface a window that
+    /// is not `hidden` shows one too. Called before the event changes the state.
+    fn notify(&mut self, now: f64, hidden: bool, e: &Event) {
         use crate::notify::{About, FriendNews, Notice, friend_news};
         let mut notices = Vec::new();
         match e {
             Event::Personas(list) if self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
                 for p in list.iter().filter(|p| self.state.friends.get(&p.steam_id) == Some(&model::Relationship::Friend)) {
                     let name = p.display_name();
-                    match friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game) {
-                        Some(FriendNews::CameOnline) => notices.push(Notice { title: i18n::t!("{name} came online", name = name), body: String::new(), open: TrayCmd::Friends, about: Some(About::Friend(p.steam_id)) }),
-                        Some(FriendNews::Plays(app)) => {
+                    let news = friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game);
+                    let kind = |news| News::Friend(p.steam_id, news);
+                    match news {
+                        Some(news @ FriendNews::CameOnline) => notices.push((Notice { title: i18n::t!("{name} came online", name = name), body: String::new(), open: TrayCmd::Friends, about: Some(About::Friend(p.steam_id)) }, kind(news))),
+                        Some(news @ FriendNews::Plays(app)) => {
                             let game = app.and_then(|id| self.state.app_name(id)).or(p.game_name.as_deref());
                             // Its name may still be on the way from Steam.
                             let body = game.map_or_else(|| i18n::t!("In game").to_string(), |game| i18n::t!("Playing {game}", game = game));
-                            notices.push(Notice { title: name, body, open: TrayCmd::Friends, about: Some(About::Friend(p.steam_id)) });
+                            notices.push((Notice { title: name, body, open: TrayCmd::Friends, about: Some(About::Friend(p.steam_id)) }, kind(news)));
                         }
                         None => {}
                     }
                 }
             }
-            Event::DownloadFinished { app_id, result: Ok(_) } if self.prefs.notify_download => {
+            // The library tells of a tool in the window.
+            Event::DownloadFinished { app_id, result: Ok(_) }
+                if self.prefs.notify_download && (hidden || !self.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool)) =>
+            {
                 let title = self.state.app_name(*app_id).unwrap_or(i18n::BRAND).to_string();
-                notices.push(Notice { title, body: i18n::t!("Download finished").to_string(), open: TrayCmd::Page("downloads"), about: None });
+                notices.push((Notice { title, body: i18n::t!("Download finished").to_string(), open: TrayCmd::Page("downloads"), about: None }, News::Download(*app_id)));
             }
             _ => {}
         }
-        for notice in notices.into_iter().filter(|_| self.overlay.ingame.is_none()) {
-            self.notifier.send(notice);
+        // The overlay in a game has pop-ups of its own.
+        if self.overlay.ingame.is_some() {
+            return;
+        }
+        for (notice, news) in notices {
+            if hidden {
+                self.notifier.send(notice);
+            } else {
+                self.toast_about(now, notice.title, notice.body, news);
+            }
         }
     }
 
@@ -676,7 +715,9 @@ impl SteamApp {
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages {
                     let name = self.state.persona(m.from).name;
                     let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
-                    self.alert(now, hidden, name, body, TrayCmd::Chat(ChatTarget::Friend(m.friend)));
+                    let to = ChatTarget::Friend(m.friend);
+                    let news = News::Message { from: m.from, to, text: body.clone() };
+                    self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);
                 }
             }
             if let Event::GroupMessage(m) = &e {
@@ -696,7 +737,9 @@ impl SteamApp {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
                             let preview = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
-                            self.alert(now, hidden, group_name, format!("{sender}: {preview}"), TrayCmd::Chat(ChatTarget::Group(m.group_id)));
+                            let to = ChatTarget::Group(m.group_id);
+                            let news = News::Message { from: m.from, to, text: preview.clone() };
+                            self.alert(now, hidden, group_name, format!("{sender}: {preview}"), TrayCmd::Chat(to), news);
                         }
                     }
                 }
@@ -704,11 +747,11 @@ impl SteamApp {
             if let (Event::NotificationsArrived(list), true) = (&e, self.prefs.toast_notifications) {
                 for n in list.iter().filter(|n| !n.read).take(3) {
                     let (_, text) = crate::shell::notification_text(&self.state, n);
-                    self.alert(now, hidden, i18n::tr_dyn("Notification"), text, TrayCmd::Show);
+                    self.alert(now, hidden, i18n::tr_dyn("Notification"), text, TrayCmd::Show, News::Steam(Box::new(n.clone())));
                 }
             }
-            if hidden {
-                self.notify_hidden(&e);
+            if hidden || ui::steam(&self.prefs.theme) {
+                self.notify(now, hidden, &e);
             }
             crate::offline_ui::on_event(self, &e, now);
             self.state.apply(&e);

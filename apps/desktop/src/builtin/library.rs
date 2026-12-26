@@ -631,7 +631,12 @@ impl Extension for Library {
                 match result {
                     Ok(_) => {
                         let name = ctx.state.app_name(*app_id).unwrap_or_default();
-                        ctx.toast(if ctx.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool) { t!("{name} is installed", name = name) } else { t!("{name} is ready to play", name = name) });
+                        if ctx.state.apps.as_ref().and_then(|a| a.get(app_id)).is_some_and(client::tools::is_tool) {
+                            ctx.toast(t!("{name} is installed", name = name));
+                        } else if !ui::steam(ctx.theme) {
+                            // The Steam interface has a pop-up of its own for a game, see `SteamApp::notify`.
+                            ctx.toast(t!("{name} is ready to play", name = name));
+                        }
                         ctx.act(extensions::Action::ReloadLocal);
                         self.shortcut_for_finished(ctx, *app_id);
                     }
