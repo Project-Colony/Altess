@@ -184,6 +184,9 @@ struct Saved {
     /// Collections as Steam last had them, for the account they belong to:
     /// the base of the three-way merge at sign-in.
     collections_base: Option<(u64, client::collections::Collections)>,
+    /// The home page of the Steam interface: its shelves and news.
+    #[serde(deserialize_with = "steam::lenient")]
+    steam_home: steam::Home,
     /// Linux: start every game through the official Steam client.
     through_steam: bool,
     /// Kept across restarts so a shortcut still appears if the app was
@@ -763,6 +766,7 @@ impl Extension for Library {
             recent_order: self.recent_order,
             sidebar_grouping: self.sidebar_grouping,
             collections_base: self.collections_base.clone(),
+            steam_home: self.steam.home.saved.clone(),
             through_steam: self.through_steam,
             pending_shortcuts: self.shortcut_after_install.clone(),
         })
@@ -791,6 +795,7 @@ impl Extension for Library {
         self.recent_order = saved.recent_order;
         self.sidebar_grouping = saved.sidebar_grouping.or_else(|| saved.recent_order.then_some(themes::LibraryGrouping::LastPlayed));
         self.collections_base = saved.collections_base;
+        self.steam.home.saved = saved.steam_home;
         self.through_steam = saved.through_steam;
         client::launch_through_steam(self.through_steam);
         self.sync_controller_overrides();
@@ -1725,6 +1730,7 @@ impl Library {
         }
         let removed = self.collections.remove(index);
         self.collapsed_groups.remove(&collection_key(&removed));
+        self.steam.home.saved.forget_collection(&collection_key(&removed));
         match self.filter {
             Filter::Collection(j) if j == index => self.filter = Filter::All,
             Filter::Collection(j) if j > index => self.filter = Filter::Collection(j - 1),
