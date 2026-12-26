@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-/// Paying needs the session as well.
-const CHECKOUT: &str = "checkout.steampowered.com";
 /// Shown in the window without the session: it only passes sign-ins on.
 const SIGN_IN: &str = "login.steampowered.com";
+/// Paying stays in the browser: some ways to pay go through another site, and
+/// that one returns to the browser. So does the host of the checkout itself.
+const PAYING: [&str; 3] = ["store.steampowered.com/cart", "store.steampowered.com/checkout", "store.steampowered.com/steamaccount/addfunds"];
 
 /// A page of Steam's website to show in Aurora's own window.
 #[derive(Clone, Debug)]
@@ -32,8 +33,10 @@ pub struct WebPage {
 
 /// Whether this is a page for the window, once its scheme is `https`.
 pub fn is_steam_page(url: &reqwest::Url) -> bool {
-    let named = url.host_str().is_some_and(|host| STEAM_WEB_HOSTS.contains(&host) || host == CHECKOUT);
-    named && matches!(url.scheme(), "https" | "http") && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+    let host = url.host_str().unwrap_or_default();
+    let page = format!("{host}{}", url.path());
+    let paying = PAYING.iter().any(|p| page.strip_prefix(p).is_some_and(|more| more.is_empty() || more.starts_with('/')));
+    STEAM_WEB_HOSTS.contains(&host) && !paying && matches!(url.scheme(), "https" | "http") && url.port().is_none() && url.username().is_empty() && url.password().is_none()
 }
 
 struct Helper {
@@ -70,9 +73,10 @@ impl Window {
                 return Ok(());
             }
         }
-        let hosts: String = STEAM_WEB_HOSTS.iter().chain([&CHECKOUT, &SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
-        let language: String = signed_hosts().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
-        let first = format!("{hosts}{}{language}LANGUAGES {} en\nWORDS {}\n{load}", cookies(web, true), page.code, page.words);
+        let hosts: String = STEAM_WEB_HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
+        let browser: String = PAYING.iter().map(|page| format!("BROWSER {page}\n")).collect();
+        let language: String = STEAM_WEB_HOSTS.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
+        let first = format!("{hosts}{browser}{}{language}LANGUAGES {} en\nWORDS {}\n{load}", cookies(web, true), page.code, page.words);
 
         let mut child = Command::new(helper)
             .arg("--pages")
@@ -119,14 +123,10 @@ impl Window {
     }
 }
 
-fn signed_hosts() -> impl Iterator<Item = &'static str> {
-    STEAM_WEB_HOSTS.into_iter().chain([CHECKOUT])
-}
-
 /// The lines that hand over the session. None for a signed-out one.
 fn cookies(web: &Web, first: bool) -> String {
     let mut lines = String::new();
-    for host in signed_hosts().filter(|_| !web.login.is_empty()) {
+    for host in STEAM_WEB_HOSTS.iter().filter(|_| !web.login.is_empty()) {
         lines += &format!("COOKIE {host} steamLoginSecure {}\n", web.login);
         if first {
             lines += &format!("COOKIE {host} sessionid {}\n", web.session_id);
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn only_the_pages_of_steam_open_in_the_window() {
         let shown = |url: &str| is_steam_page(&url.parse().unwrap());
-        for page in ["https://steamcommunity.com/market/", "http://steamcommunity.com/app/440", "https://help.steampowered.com/", "https://store.steampowered.com:443/account"] {
+        for page in ["https://steamcommunity.com/market/", "http://steamcommunity.com/app/440", "https://help.steampowered.com/", "https://store.steampowered.com:443/account", "https://store.steampowered.com/cartoons"] {
             assert!(shown(page), "{page}");
         }
         for other in [
@@ -160,6 +160,10 @@ mod tests {
             "https://me@steamcommunity.com/",
             "https://example.com/?https://steamcommunity.com/",
             "ftp://steamcommunity.com/",
+            "https://store.steampowered.com/cart",
+            "http://store.steampowered.com/cart/?snr=1",
+            "https://store.steampowered.com/steamaccount/addfunds",
+            "https://checkout.steampowered.com/checkout/",
         ] {
             assert!(!shown(other), "{other}");
         }
@@ -213,11 +217,12 @@ mod tests {
         assert_eq!(read("args"), "--pages\n");
         assert!(!read("env").contains("secret"));
         let input = read("input");
-        for host in ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com", CHECKOUT] {
+        for host in STEAM_WEB_HOSTS {
             assert_eq!(input.matches(&format!("COOKIE {host} steamLoginSecure 765%7C%7Csecret-token\n")).count(), 2, "{host}");
             assert_eq!(input.matches(&format!("COOKIE {host} sessionid secret-session\n")).count(), 1, "{host}");
         }
         assert!(input.contains("HOST login.steampowered.com\n") && !input.contains("COOKIE login"));
+        assert!(input.contains("BROWSER store.steampowered.com/cart\n"));
         assert!(input.contains("WORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
         assert!(input.ends_with("LOAD https://help.steampowered.com/\n"));
         assert!(rx.try_recv().is_err(), "nothing has failed when Aurora closes the window itself");

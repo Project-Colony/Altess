@@ -9,6 +9,7 @@
 //!
 //! One line each, UTF-8:
 //!   stdin  <- `HOST <host>`: its https pages are shown here
+//!             `BROWSER <host/path>`: but not this page and those below it
 //!             `COOKIE <host> <name> <value>`: only for a host named before
 //!             `LANGUAGES <fr en ...>`, `WORDS <tab between them, see Word>`
 //!             `LOAD <url>` | `CLOSE`
@@ -198,6 +199,7 @@ enum Word {
 
 enum Line {
     Host(String),
+    Browser(String),
     Cookie { host: String, name: CString, value: CString },
     Languages(Vec<CString>),
     Words(Vec<CString>),
@@ -210,6 +212,7 @@ fn parse(line: &str) -> Option<Line> {
     let c = |s: &str| CString::new(s).ok();
     Some(match verb {
         "HOST" if !rest.is_empty() => Line::Host(rest.into()),
+        "BROWSER" if !rest.is_empty() => Line::Browser(rest.into()),
         "COOKIE" => {
             let mut parts = rest.splitn(3, ' ');
             let (host, name, value) = (parts.next()?, parts.next()?, parts.next()?);
@@ -236,9 +239,11 @@ enum Place {
 }
 
 /// WebKit has already written `url` in its normal form, so the host is exact:
-/// a port, a user name or a host that only looks alike is elsewhere.
-fn place(url: &str, hosts: &[String]) -> Place {
-    let named = |rest: &str| hosts.iter().any(|h| Some(h.as_str()) == rest.split(['/', '?', '#']).next());
+/// a port, a user name or a host that only looks alike is elsewhere. So are the
+/// pages for the `browser`.
+fn place(url: &str, hosts: &[String], browser: &[String]) -> Place {
+    let below = |rest: &str, page: &String| rest.strip_prefix(page.as_str()).is_some_and(|more| more.is_empty() || more.starts_with(['/', '?', '#']));
+    let named = |rest: &str| hosts.iter().any(|h| below(rest, h)) && !browser.iter().any(|b| below(rest, b));
     if let Some(rest) = url.strip_prefix("https://") {
         if named(rest) { Place::Here } else { Place::Elsewhere }
     } else if let Some(rest) = url.strip_prefix("http://") {
@@ -254,6 +259,7 @@ fn place(url: &str, hosts: &[String]) -> Place {
 struct App {
     context: Cell<Ptr>,
     hosts: RefCell<Vec<String>>,
+    browser: RefCell<Vec<String>>,
     words: RefCell<Vec<CString>>,
     /// The window that `LOAD` uses, as Steam has one. The others were opened by pages.
     main: Cell<Option<&'static Page>>,
@@ -273,7 +279,7 @@ fn word(word: Word) -> CString {
 
 /// The place of an address that WebKit gave.
 fn place_of(url: &str) -> Place {
-    APP.with(|app| place(url, &app.hosts.borrow()))
+    APP.with(|app| place(url, &app.hosts.borrow(), &app.browser.borrow()))
 }
 
 /// One window. It is never freed, so that a late callback finds `closed`.
@@ -921,6 +927,7 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
     let (api, line) = (api(), unsafe { Box::from_raw(line.cast::<Line>()) });
     APP.with(|app| match *line {
         Line::Host(host) => app.hosts.borrow_mut().push(host),
+        Line::Browser(page) => app.browser.borrow_mut().push(page),
         Line::Cookie { host, name, value } if app.hosts.borrow().contains(&host) => {
             let Ok(host) = CString::new(host) else { return };
             unsafe {
@@ -1014,8 +1021,9 @@ mod tests {
     #[test]
     fn only_https_pages_of_named_hosts_stay_here() {
         let hosts = ["steamcommunity.com".to_string(), "store.steampowered.com".to_string()];
-        let at = |url: &str| place(url, &hosts);
-        for here in ["https://steamcommunity.com", "https://steamcommunity.com/market/", "https://store.steampowered.com?x=1", "about:blank", "blob:https://steamcommunity.com/1"] {
+        let browser = ["store.steampowered.com/cart".to_string()];
+        let at = |url: &str| place(url, &hosts, &browser);
+        for here in ["https://steamcommunity.com", "https://steamcommunity.com/market/", "https://store.steampowered.com?x=1", "https://store.steampowered.com/cartoons", "https://steamcommunity.com/cart", "about:blank", "blob:https://steamcommunity.com/1"] {
             assert_eq!(at(here), Place::Here, "{here}");
         }
         assert_eq!(at("http://steamcommunity.com/market/"), Place::Secure("https://steamcommunity.com/market/".into()));
@@ -1027,6 +1035,10 @@ mod tests {
             "https://steamcommunity.com:8443/",
             "https://steamcommunlty.com/",
             "http://example.com/",
+            "https://store.steampowered.com/cart",
+            "https://store.steampowered.com/cart/?snr=1",
+            "https://store.steampowered.com/cart?l=french",
+            "http://store.steampowered.com/cart/",
         ] {
             assert_eq!(at(elsewhere), Place::Elsewhere, "{elsewhere}");
         }
@@ -1038,12 +1050,13 @@ mod tests {
     #[test]
     fn reads_the_lines_of_the_app() {
         assert!(matches!(parse("HOST steamcommunity.com"), Some(Line::Host(h)) if h == "steamcommunity.com"));
+        assert!(matches!(parse("BROWSER store.steampowered.com/cart"), Some(Line::Browser(p)) if p == "store.steampowered.com/cart"));
         assert!(matches!(parse("COOKIE steamcommunity.com sessionid ab cd"), Some(Line::Cookie { host, name, value })
             if host == "steamcommunity.com" && name.as_c_str() == c"sessionid" && value.as_c_str() == c"ab cd"));
         assert!(matches!(parse("WORDS Back\tGo on"), Some(Line::Words(w)) if w.len() == 2 && w[1].as_c_str() == c"Go on"));
         assert!(matches!(parse("LOAD https://steamcommunity.com/"), Some(Line::Load(_))));
         assert!(matches!(parse("CLOSE"), Some(Line::Close)));
-        for bad in ["", "LOAD ", "LOAD", "HOST ", "COOKIE steamcommunity.com sessionid", "SIZE 1 2", "LOAD a\0b"] {
+        for bad in ["", "LOAD ", "LOAD", "HOST ", "BROWSER ", "COOKIE steamcommunity.com sessionid", "SIZE 1 2", "LOAD a\0b"] {
             assert!(parse(bad).is_none(), "{bad}");
         }
     }

@@ -340,7 +340,7 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut super::settings_ac
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if tile(ui, t, icons::COINS, t!("Add funds"), &t!("Current balance: {amount}", amount = balance), width) {
-            crate::links::open_in_browser("https://store.steampowered.com/steamaccount/addfunds");
+            web("https://store.steampowered.com/steamaccount/addfunds");
         }
         if tile(ui, t, icons::EYE_SLASH, t!("Privacy settings"), t!("Profile, games, inventory and more"), width) {
             ctx.navigate("profile", Some("edit/privacy".into()));

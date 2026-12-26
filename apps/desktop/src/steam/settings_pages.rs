@@ -165,7 +165,7 @@ fn account(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, pages: &mut AccountPages) {
         (g::PENCIL, t!("Account Details|steam"), t!("Store, Security, Family, Devices")),
     ]);
     match clicked {
-        Some(0) => _ = crate::links::open_in_browser("https://store.steampowered.com/steamaccount/addfunds"),
+        Some(0) => _ = web("https://store.steampowered.com/steamaccount/addfunds"),
         Some(1) => ctx.navigate("profile", Some("edit/privacy".into())),
         Some(_) => pages.open(AccountView::Details),
         None => {}

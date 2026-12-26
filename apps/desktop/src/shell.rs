@@ -814,7 +814,7 @@ pub(crate) fn wallet_button(ui: &mut Ui, t: &Theme, balance: i64, currency: i32,
         ui.separator();
         let item = |ui: &mut Ui, icon: &str, label: &str| w::menu_item(ui, t, icon, label).clicked();
         if item(ui, icons::PLUS, t!("Add funds…")) {
-            crate::links::open_in_browser("https://store.steampowered.com/steamaccount/addfunds");
+            crate::links::open_http("https://store.steampowered.com/steamaccount/addfunds");
         }
         if item(ui, icons::TAG, t!("Redeem a Steam Wallet code…")) {
             crate::links::open_http("https://store.steampowered.com/account/redeemwalletcode");
