@@ -2560,6 +2560,13 @@ impl Online {
                     sink(Event::PrivateApps(Some(crate::private_apps::ids(n.private_apps))));
                 } else if name.starts_with("FriendMessagesClient.IncomingMessage") {
                     let n: CFriendMessagesIncomingMessageNotification = p.body()?;
+                    if !self.personas.contains_key(&n.steamid_friend()) {
+                        // Somebody who is no friend: Steam does not tell who they are by itself.
+                        self.conn.send(
+                            emsg::CLIENT_REQUEST_FRIEND_DATA,
+                            &CMsgClientRequestFriendData { persona_state_requested: Some(PERSONA_FLAGS), friends: vec![n.steamid_friend()] },
+                        )?;
+                    }
                     match n.chat_entry_type() {
                         1 => {
                             // The markup keeps invites (game, lobby, group); the plain text loses them.
