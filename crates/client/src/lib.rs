@@ -616,6 +616,8 @@ pub enum Event {
     WebLink(String),
     /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
+    /// The page for the web window still waits for Steam's web sign-in.
+    WebPageWaits,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),

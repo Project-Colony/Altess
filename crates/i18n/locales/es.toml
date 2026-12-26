@@ -668,6 +668,8 @@
 "Reload it to try again." = "Vuelve a cargarla para intentarlo de nuevo."
 "Opened in your browser" = "Abierto en tu navegador"
 "Aurora could not show this page in its own window." = "Aurora no ha podido mostrar esta página en su propia ventana."
+"Opening Steam's website…" = "Abriendo el sitio web de Steam…"
+"Aurora is waiting for Steam to sign the page in." = "Aurora espera a que Steam inicie sesión en la página."
 "Start {name}?" = "¿Iniciar {name}?"
 "A page of Steam's website wants to start this game." = "Una página del sitio web de Steam pide iniciar este juego."
 "Trade offers" = "Ofertas de intercambio"

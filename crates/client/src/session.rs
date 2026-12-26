@@ -1628,8 +1628,14 @@ async fn online(
                     });
                 }
                 Some(Command::OpenWebPage(page)) => {
-                    let window = st.web_window.clone();
+                    let (window, waits) = (st.web_window.clone(), sink.clone());
+                    // A new sign-in can take a while, and nothing shows it until then.
+                    let waits = tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        waits(Event::WebPageWaits);
+                    });
                     st.with_web(sink, move |web, sink| async move {
+                        waits.abort();
                         if let Err(e) = web.and_then(|web| window.open(&web, &page, &sink)) {
                             tracing::info!("web window: {e}");
                             sink(Event::WebPageFailed(page.url));
