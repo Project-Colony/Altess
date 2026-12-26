@@ -5,7 +5,9 @@ area. Last checked against the code on 8 November 2026 (v0.3.0).
 
 Scores: **0** not started · **0.25** started · **0.5** usable, big parts
 missing · **0.75** mostly there · **1** complete. Anything marked "opens
-Steam's website" still works; it just isn't native yet.
+Steam's website" still works; it just isn't native yet. On Linux with
+WebKitGTK those pages open in a signed-in window of Aurora, except the cart
+and adding funds, which open in the browser.
 
 | Area | Score | Main gaps |
 | --- | ---: | --- |
