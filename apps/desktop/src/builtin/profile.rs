@@ -88,10 +88,10 @@ pub struct Profile {
     games_sort: GameSort,
     showcase_requested: HashSet<SteamId>,
     classic_inventory_requested: HashSet<SteamId>,
-    /// Last request for an item showcase inventory: (profile, app, context).
-    /// Failed inventory RPCs need a retry; keeping only a set left the tiles
-    /// shimmering forever after one transient Steam failure.
-    showcase_inventories: HashMap<(SteamId, model::AppId, u64), std::time::Instant>,
+    /// Inventories of the item showcases: (profile, app, context). `None`
+    /// until Steam has answered, then when it failed. A failed one needs
+    /// another try, or its tiles stay empty after one bad moment.
+    showcase_inventories: HashMap<(SteamId, model::AppId, u64), Option<std::time::Instant>>,
     /// Steam profile pages and name histories asked for.
     page_requested: HashSet<SteamId>,
     aliases_requested: HashSet<SteamId>,
@@ -122,6 +122,15 @@ impl Extension for Profile {
 
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         match event {
+            // Nobody answers what the account that has gone asked for.
+            client::Event::LoggedOut { .. } => self.showcase_inventories.clear(),
+            client::Event::Inventory(inv) => {
+                let key = (inv.steam_id, inv.app_id, inv.context_id);
+                self.showcase_inventories.remove(&key);
+                if inv.error.is_some() {
+                    self.showcase_inventories.insert(key, Some(std::time::Instant::now()));
+                }
+            }
             client::Event::Profile(p) => { self.requested.remove(&p.steam_id); }
             client::Event::PlayerGames { steam_id, .. } => { self.games_requested.remove(steam_id); }
             client::Event::Reviews { steam_id, page, .. } => { self.lists_requested.remove(&(*steam_id, Section::Reviews, *page)); }
