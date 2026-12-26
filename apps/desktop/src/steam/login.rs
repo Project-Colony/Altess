@@ -6,7 +6,7 @@ use super::{cover, glyphs, shell};
 use crate::app::SteamApp;
 use crate::login::{self, LoginField};
 use client::{Command, Guard, SavedAccount, state::Phase};
-use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Pos2, Rangef, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use i18n::t;
 use model::{AppId, art};
 use ui::Theme;
@@ -643,18 +643,19 @@ pub(super) const TILES: f32 = 152.0;
 /// The accounts beside each other and the plus after them, around `top`, within `room` points.
 pub(super) fn choose(ui: &mut Ui, top: Pos2, room: f32, saved: &[SavedAccount]) -> Option<Pick> {
     let width = tile_width(room, saved.len());
+    let sides = Rangef::new(top.x - room / 2.0, top.x + room / 2.0);
     let whole = saved.len() as f32 * (width + 20.0) + 0.6 * width;
     let mut at = pos2((top.x - whole / 2.0).round(), top.y + 6.0);
     let mut pick = None;
     for account in saved {
-        match tile(ui, at, width, account) {
+        match tile(ui, at, width, sides, account) {
             Some(true) => pick = Some(Pick::Use(account.account_name.clone())),
             Some(false) => pick = Some(Pick::Forget(account.account_name.clone())),
             None => {}
         }
         at.x += width + 20.0;
     }
-    if plus(ui, at, width) {
+    if plus(ui, at, width, sides) {
         pick = Some(Pick::Add);
     }
     pick
@@ -677,27 +678,37 @@ fn lifted(ui: &Ui, resp: &Response, held: bool) -> f32 {
     egui::emath::easing::quadratic_in_out(ui.ctx().animate_bool_with_time(resp.id.with("up"), resp.hovered() || resp.has_focus() || held, 0.24))
 }
 
-/// The names under a tile, which show once it is lifted.
-fn names(ui: &Ui, center: f32, top: f32, k: f32, first: &str, second: &str) {
-    if k > 0.0 {
-        s::line(ui.painter(), pos2(center, top + 16.0), Align::Center, first, w::font_medium(18.0), Color32::WHITE.gamma_multiply(k));
-        s::line(ui.painter(), pos2(center, top + 36.0), Align::Center, second, w::font(14.0), s::TEXT_DIM.gamma_multiply(k));
+/// The names under a tile, which show once it is lifted. Long ones of the outer
+/// tiles move in until they are within `room`.
+fn names(ui: &Ui, center: f32, top: f32, k: f32, room: Rangef, first: &str, second: &str) {
+    if k <= 0.0 {
+        return;
+    }
+    for (y, text, font, color) in [(16.0, first, w::font_medium(18.0), Color32::WHITE), (36.0, second, w::font(14.0), s::TEXT_DIM)] {
+        let text = s::cut(ui.painter(), text, font, color.gamma_multiply(k), room.span());
+        let half = text.size().x / 2.0;
+        let x = center.max(room.min + half).min(room.max - half);
+        s::galley(ui.painter(), pos2(x, top + y), Align::Center, text, Color32::WHITE);
     }
 }
 
 /// An account. `Some(true)`: sign in with it, `Some(false)`: remove it.
-fn tile(ui: &mut Ui, at: Pos2, width: f32, account: &SavedAccount) -> Option<bool> {
+fn tile(ui: &mut Ui, at: Pos2, width: f32, room: Rangef, account: &SavedAccount) -> Option<bool> {
     let place = Rect::from_min_size(at, Vec2::splat(width));
     let name = if account.persona_name.is_empty() { &account.account_name } else { &account.persona_name };
     let id = ui.scope_id().with(("account", &account.account_name));
     let resp = ui.interact(place, id, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name} ({})", account.account_name)));
-    let dots = Rect::from_min_max(place.max - Vec2::splat(30.0), place.max);
-    let more = shell::hand(ui.interact(dots, id.with("more"), Sense::click()));
-    more.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Remove Account")));
-    let held = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more));
-    let over = more.hovered() || more.has_focus();
+    // The button stands on the picture and goes up with it, so its place needs
+    // to know first how far that is out: the state is the one of the last frame.
+    let more_id = id.with("more");
+    let before = ui.ctx().read_response(more_id);
+    let held = before.as_ref().is_some_and(|more| egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(more)));
+    let over = before.is_some_and(|more| more.hovered() || more.has_focus());
     let k = lifted(ui, &resp, held || over);
+    let dots = Rect::from_min_size(place.max - vec2(32.0, 32.0 + 6.0 * k), Vec2::splat(30.0));
+    let more = shell::hand(ui.interact(dots, more_id, Sense::click()));
+    more.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Remove Account")));
 
     let rect = place.translate(vec2(0.0, -6.0 * k));
     let p = ui.painter();
@@ -705,15 +716,14 @@ fn tile(ui: &mut Ui, at: Pos2, width: f32, account: &SavedAccount) -> Option<boo
     p.rect_filled(rect, 0, hex(0x1c1c21));
     w::paint_cover(ui, rect, &art::avatar_full(account.avatar_hash.as_deref()), CornerRadius::ZERO);
     p.rect_stroke(rect, 0, Stroke::new(2.0, w::mix(s::CARD, Color32::WHITE, k)), StrokeKind::Inside);
-    names(ui, rect.center().x, place.bottom(), k, name, &account.account_name);
+    names(ui, rect.center().x, place.bottom(), k, room, name, &account.account_name);
     if k > 0.0 {
-        let dots = dots.translate(vec2(-2.0, -6.0 * k - 2.0));
         let light = Color32::WHITE.gamma_multiply(k * if over || held { 1.0 } else { 0.7 });
         p.rect_filled(dots, ROUND, s::MENU.gamma_multiply(k * if over || held { 1.0 } else { 0.7 }));
         glyphs::paint(ui, dots.shrink(7.0), glyphs::MORE, light);
     }
     let mut remove = false;
-    s::menu_under(&more.with_new_rect(dots), 0, |ui| {
+    s::menu_under(&more, 0, |ui| {
         let word = ui.painter().layout_no_wrap(account.account_name.clone(), w::font(13.0), s::TEXT);
         let (head, _) = ui.allocate_exact_size(vec2(word.size().x + 78.0, 48.0), Sense::hover());
         s::avatar_in(ui, Rect::from_min_size(head.min + vec2(18.0, 8.0), Vec2::splat(32.0)), &art::avatar(account.avatar_hash.as_deref()), None);
@@ -730,7 +740,7 @@ fn tile(ui: &mut Ui, at: Pos2, width: f32, account: &SavedAccount) -> Option<boo
 }
 
 /// "Add Account", 0.6 times as wide as an account.
-fn plus(ui: &Ui, at: Pos2, width: f32) -> bool {
+fn plus(ui: &Ui, at: Pos2, width: f32, room: Rangef) -> bool {
     let place = Rect::from_min_size(at + vec2(0.0, 0.2 * width), Vec2::splat(0.6 * width));
     let resp = shell::spot(ui, "add-account", place, t!("Add account"));
     let k = lifted(ui, &resp, false);
@@ -744,7 +754,7 @@ fn plus(ui: &Ui, at: Pos2, width: f32) -> bool {
     let cross = rect.shrink(rect.width() / 6.0);
     p.hline(cross.x_range(), cross.center().y, Stroke::new(3.0, Color32::WHITE));
     p.vline(cross.center().x, cross.y_range(), Stroke::new(3.0, Color32::WHITE));
-    names(ui, rect.center().x, at.y + width, k, t!("Add account"), "");
+    names(ui, rect.center().x, at.y + width, k, room, t!("Add account"), "");
     shell::hand(resp).clicked()
 }
 
@@ -900,6 +910,55 @@ mod tests {
         assert!(needs_password(&saved, "demo", "The saved sign-in for demo isn't available. Sign in with your password."));
         assert!(needs_password(&[], "demo", "Access denied"));
         assert!(!needs_password(&saved, "demo", "Steam is busy"));
+    }
+
+    fn account(name: &str, persona: &str) -> SavedAccount {
+        SavedAccount { account_name: name.into(), steam_id: 1, persona_name: persona.into(), avatar_hash: None, persona_state: None, refresh_token: String::new(), guard_data: None }
+    }
+
+    /// Frames of the list of accounts, 0.1 s apart, with these events: what was
+    /// picked in them, and what the last one painted.
+    fn chooser(ctx: &egui::Context, saved: &[SavedAccount], frames: Vec<Vec<egui::Event>>) -> (Option<Pick>, Vec<egui::Shape>) {
+        ui::install_fonts(ctx);
+        egui_extras::install_image_loaders(ctx);
+        Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }.apply(ctx);
+        let (mut pick, mut shapes) = (None, Vec::new());
+        for (i, events) in frames.into_iter().enumerate() {
+            let screen = Rect::from_min_size(Pos2::ZERO, SIZE.into());
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), focused: true, time: Some(i as f64 * 0.1), events, ..Default::default() }, |ui| {
+                pick = pick.take().or(choose(ui, pos2(350.0, 171.0), 618.0, saved));
+            });
+            out.textures_delta.clear();
+            shapes = out.shapes.into_iter().map(|s| s.shape).collect();
+        }
+        (pick, shapes)
+    }
+
+    #[test]
+    fn the_whole_button_on_an_account_opens_its_menu() {
+        let saved = [account("demo", ""), account("ferris", "")];
+        let moved = |to: Pos2| [vec![egui::Event::PointerMoved(to)], vec![], vec![], vec![], vec![]];
+        // The button that a lifted tile paints.
+        let (_, shapes) = chooser(&egui::Context::default(), &saved, moved(pos2(250.0, 220.0)).to_vec());
+        let button = shapes.iter().find_map(|s| if let egui::Shape::Rect(r) = s { (r.rect.size() == vec2(30.0, 30.0)).then_some(r.rect) } else { None }).unwrap();
+        for at in [button.center_top() + vec2(0.0, 1.0), button.center(), button.center_bottom() - vec2(0.0, 1.0)] {
+            let ctx = egui::Context::default();
+            let press = |pressed| vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+            let frames = [moved(pos2(250.0, 220.0)), moved(at)].concat().into_iter().chain([press(true), press(false), vec![]]).collect();
+            assert!(chooser(&ctx, &saved, frames).0.is_none(), "{at:?} on {button:?} signs in");
+            assert!(egui::Popup::is_any_open(&ctx), "{at:?} on {button:?}");
+        }
+    }
+
+    #[test]
+    fn long_names_stay_inside_the_window() {
+        let saved: Vec<_> = (1..=5).map(|n| account(&format!("a_rather_long_account_name_{n}"), "A nickname of thirty-two signs..")).collect();
+        for x in [90.0, 350.0, 540.0] {
+            let (_, shapes) = chooser(&egui::Context::default(), &saved, [vec![egui::Event::PointerMoved(pos2(x, 220.0))]].into_iter().chain(vec![vec![]; 4]).collect());
+            let names: Vec<Rect> = shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { t.galley.text().starts_with("A nick").then_some(Rect::from_min_size(t.pos, t.galley.size())) } else { None }).collect();
+            assert_eq!(names.len(), 1, "at {x}");
+            assert!(names[0].left() >= 40.9 && names[0].right() <= 659.1, "at {x}: {names:?}");
+        }
     }
 
     #[test]
