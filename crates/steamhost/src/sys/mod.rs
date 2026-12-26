@@ -1,5 +1,9 @@
 //! What differs per OS: loading Valve's library, reading its RTTI class
 //! names, spotting a running official client, and leaving the process.
+//! Shared: which builds of that library may be used at all.
+
+use sha2::{Digest, Sha256};
+use std::path::Path;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -10,3 +14,57 @@ pub use linux::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+/// SHA-256 of the engine files whose slot numbers in `engine` were checked.
+/// Valve reorders the methods between builds without renaming the classes, so
+/// a build that isn't here is refused before it is loaded.
+///
+/// To add one, look up every slot number used in `engine` in the new file:
+/// each method of the `IClient…Map` classes passes its own interface and
+/// method name to the IPC code, `CreateGlobalUser` names itself, the export
+/// `Steam_CreateSteamPipe` calls `CREATE_STEAM_PIPE`, and the three getters
+/// only look an object up.
+const KNOWN_BUILDS: &[&str] = &[
+    // linux64/steamclient.so, public beta 1798075442 (24 December 2026).
+    // Checked by reading the file, not by a sign-in.
+    "2bba9e0b2a02e5232ae7e98568203630bf17290733c2320b8acccb620918b815",
+    // steamclient64.dll 11.23.65.88, the build `windows_profile` is made for.
+    "669fa08e259277fbf5a1dfe15ce88afe734e89151194304b44d92f418dcc985b",
+];
+
+/// How the errors about a build the host can't use begin.
+pub const UNSUPPORTED: &str = "unsupported Steam build";
+
+/// Refuse an engine file that isn't one of [`KNOWN_BUILDS`].
+pub fn check_build(engine: &Path) -> Result<(), String> {
+    let mut sha = Sha256::new();
+    std::fs::File::open(engine)
+        .and_then(|mut file| std::io::copy(&mut file, &mut sha))
+        .map_err(|e| format!("{}: {e}", engine.display()))?;
+    let hash: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if KNOWN_BUILDS.contains(&hash.as_str()) {
+        return Ok(());
+    }
+    Err(format!("{UNSUPPORTED}: {} has SHA-256 {hash}, which isn't a checked build", engine.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_listed_builds_are_accepted() {
+        let file = std::env::temp_dir().join(format!("steamhost-build-{}", std::process::id()));
+        std::fs::write(&file, b"abc").unwrap();
+        let err = check_build(&file).unwrap_err();
+        std::fs::remove_file(&file).unwrap();
+        assert!(err.starts_with(UNSUPPORTED), "{err}");
+        // The SHA-256 of "abc", as a line to add to the list would have it.
+        assert!(err.contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), "{err}");
+        // No file: an ordinary error, not a build we don't know.
+        assert!(!check_build(&file).unwrap_err().starts_with(UNSUPPORTED));
+        for build in KNOWN_BUILDS {
+            assert!(build.len() == 64 && build.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{build}");
+        }
+    }
+}

@@ -2755,3 +2755,6 @@
 "Official Steam client" = "Cliente oficial de Steam"
 "Windowless Steam host" = "Host de Steam sin ventana"
 "Start through official Steam" = "Iniciar con Steam oficial"
+"Aurora doesn't know this version of Steam" = "Aurora no conoce esta versión de Steam"
+"{name} was about to start through the windowless Steam host. The host only uses versions of Steam's engine that were checked with Aurora, and yours isn't one of them. This happens after Steam updates itself." = "{name} iba a iniciarse mediante el host de Steam sin ventana. Ese host solo usa las versiones del motor de Steam comprobadas con Aurora, y la tuya no es una de ellas. Ocurre después de que Steam se actualice."
+"The official Steam client can start the game. Aurora then keeps that choice for this game; you can change it under Manage › Launch route." = "El cliente oficial de Steam puede iniciar el juego. Aurora mantiene después esa elección para este juego; puedes cambiarla en Administrar › Ruta de lanzamiento."

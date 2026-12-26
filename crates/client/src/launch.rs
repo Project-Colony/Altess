@@ -1638,6 +1638,14 @@ impl Drop for HostCount {
     }
 }
 
+/// What `steamhost` exits with when it doesn't know the installed build of
+/// Valve's engine (it refuses to call it then).
+const UNKNOWN_BUILD_EXIT: i32 = 3;
+
+/// The error of a launch through the host that ended with
+/// [`UNKNOWN_BUILD_EXIT`]. The app offers the official client for it.
+pub(crate) const UNKNOWN_BUILD: &str = "The windowless Steam host doesn't know this version of Steam.";
+
 /// Printed by `steamhost serve` once it is signed in and serving.
 const STEAMHOST_READY: &str = "STEAMHOST-READY";
 
@@ -1659,6 +1667,17 @@ fn read_steamhost_messages(mut reader: impl std::io::BufRead, ready: impl FnOnce
             profile(target);
         }
         line.clear();
+    }
+}
+
+/// Why the host stopped before it was ready, from its exit code and last line.
+fn host_error(exit: Option<i32>, why: &str) -> String {
+    if exit == Some(UNKNOWN_BUILD_EXIT) {
+        UNKNOWN_BUILD.into()
+    } else if why.starts_with("Steam is running") {
+        "Close the official Steam first: only one Steam can run at a time.".into()
+    } else {
+        format!("the headless Steam host didn't sign in ({why}). Check that this account is signed in to Aurora, then press Play again.")
     }
 }
 
@@ -1807,14 +1826,10 @@ pub(crate) fn run_through_host_cancellable(
     }
     if !ready {
         let _ = host.kill();
-        let _ = host.wait();
+        let exit = host.wait();
         let why = last_err.lock().unwrap().trim_start_matches("steamhost: ").to_string();
         tracing::warn!("headless Steam host failed: {why}");
-        return Err(if why.starts_with("Steam is running") {
-            "Close the official Steam first: only one Steam can run at a time.".into()
-        } else {
-            format!("the headless Steam host didn't sign in ({why}). Check that this account is signed in to Aurora, then press Play again.")
-        });
+        return Err(host_error(exit.ok().and_then(|status| status.code()), &why));
     }
     // Windows: steam_api finds Steam through this registry entry; point it at
     // the host (and Valve's own DLLs) while the game runs.
@@ -3545,6 +3560,14 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_host_that_refuses_the_build_leads_to_the_official_client() {
+        assert_eq!(host_error(Some(UNKNOWN_BUILD_EXIT), "unsupported Steam build: ..."), UNKNOWN_BUILD);
+        // Another failure keeps its own message, whatever its text says.
+        assert!(host_error(Some(1), "unsupported Steam build: ...").contains("didn't sign in"));
+        assert!(host_error(None, "Steam is running (pid 1)").starts_with("Close the official Steam"));
+    }
+
     #[test]
     fn host_profile_messages_preserve_the_target_after_ready() {
         let ready = std::cell::Cell::new(false);

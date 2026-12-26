@@ -3495,6 +3495,10 @@ impl Online {
                     let cloud_dir = match launch::run_through_host_cancellable(&app, &dir2, &args, &account, &token, me, persona, ov, vpad_started, Some(&stop_flag), started, profile) {
                         Ok(()) if !steam_drm => Some(dir2),
                         Ok(()) => None,
+                        Err(e) if e == launch::UNKNOWN_BUILD => {
+                            sink(Event::UnknownSteamBuild { app_id, install_dir: dir2, args });
+                            None
+                        }
                         Err(e) => {
                             sink(Event::Error(e));
                             None

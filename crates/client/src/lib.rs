@@ -615,6 +615,9 @@ pub enum Event {
     GameOverlay { app_id: AppId, dialog: String, target: String },
     /// Launch paused before a detected anti-cheat game uses the headless host.
     AntiCheatWarning { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool },
+    /// The headless host refused to start a game: it doesn't know the
+    /// installed build of Valve's engine.
+    UnknownSteamBuild { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
     /// How a game is being started.
     LaunchMode { app_id: AppId, mode: LaunchMode },
     /// A game's shaders are compiling before it starts (`done` of `total`

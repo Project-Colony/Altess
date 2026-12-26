@@ -38,7 +38,8 @@ fn main() {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("steamhost: {e}");
-            1
+            // The app offers the official client then (`launch::UNKNOWN_BUILD_EXIT`).
+            if e.starts_with(sys::UNSUPPORTED) { 3 } else { 1 }
         }
     };
     // Valve's engine threads are still running: leave without them.
