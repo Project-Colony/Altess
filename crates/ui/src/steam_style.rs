@@ -678,6 +678,24 @@ pub fn menu_under<R>(button: &Response, pad: i8, add: impl FnOnce(&mut Ui) -> R)
     Popup::menu(button).anchor(button.rect).frame(menu_frame(pad)).width(button.rect.width()).show(add)
 }
 
+/// The panel that a click on `button` opens under its `rect`, `width` points
+/// wide with its black border and with its right edge under that of the button.
+/// It is lit from its top left corner, as dialogs are.
+pub fn panel_under<R>(button: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+    let frame = Frame::new().fill(DIALOG).stroke(Stroke::new(1.0, Color32::BLACK)).inner_margin(2);
+    let popup = Popup::menu(button).anchor(button.rect).align(RectAlign::BOTTOM_END).gap(0.0).frame(frame);
+    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(width).show(|ui| {
+        let ground = ui.painter().add(Shape::Noop);
+        ui.set_width(width - 6.0);
+        let out = add(ui);
+        let rect = ui.min_rect().expand(2.0);
+        let edge = |rect: Rect| Shape::rect_filled(rect, CornerRadius::ZERO, mix(DIALOG, MENU, 0.75));
+        let (top, left) = (rect.with_max_y(rect.top() + 1.0), rect.with_max_x(rect.left() + 1.0));
+        ui.painter().set(ground, Shape::Vec(vec![Shape::mesh(corner_light(rect)), edge(top), edge(left)]));
+        out
+    })
+}
+
 /// A title of the menu row at the top of the window, `height` high down to the
 /// edge where its menu opens. While one menu of the row is open, the pointer
 /// opens the others by passing over their titles. All titles have to be added
@@ -1104,11 +1122,16 @@ fn frame_of(shape: &mut Shape, fill: Color32) -> Option<(&mut Vec<Shape>, Rect)>
     Some((parts, rect))
 }
 
-fn dialog_frame(shape: &mut Shape, danger: bool) {
-    let Some((parts, rect)) = frame_of(shape, DIALOG) else { return };
+/// The light over a dialog, from its top left corner to 60 % of the diagonal.
+fn corner_light(rect: Rect) -> Mesh {
     let reach = 0.6 * rect.size().length();
     let light = |p: Pos2| Color32::from_rgba_unmultiplied(0x4a, 0x51, 0x5c, (102.0 * (1.0 - p.distance(rect.min) / reach).max(0.0)) as u8);
-    parts.push(Shape::mesh(shaded(rect, 16, 12, 0.0, light)));
+    shaded(rect, 16, 12, 0.0, light)
+}
+
+fn dialog_frame(shape: &mut Shape, danger: bool) {
+    let Some((parts, rect)) = frame_of(shape, DIALOG) else { return };
+    parts.push(Shape::mesh(corner_light(rect)));
     let (a, b) = if danger { (0xc44848, 0xc44848) } else { (0x00ccff, 0x3366ff) };
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
     parts.push(Shape::mesh(shaded(top, 1, 1, 0.0, |p| mix(hex(a), hex(b), (p.x - rect.left()) / rect.width()))));

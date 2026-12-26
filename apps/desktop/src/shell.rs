@@ -665,23 +665,7 @@ fn notification_picture(ui: &Ui, t: &Theme, state: &client::State, n: &model::No
 
 pub(crate) fn notification_picture_scaled(ui: &Ui, t: &Theme, state: &client::State, n: &model::Notification, icon: &str, rect: Rect, s: f32) {
     let radius = egui::CornerRadius::same((6.0 * s).round().clamp(4.0, 255.0) as u8);
-    let game = match n.kind {
-        4 if n.app_id == Some(753) => n.source_app,
-        _ => n.app_id,
-    }
-    .filter(|a| *a != 0 && *a != 753);
-    let person = n.from.filter(|id| *id != state.steam_id);
-    // People first where the person is the point; the game otherwise.
-    let person_first = matches!(n.kind, 3 | 5 | 9 | 13 | 15 | 16 | 18);
-    let draw_person = |id: u64| w::paint_cover(ui, rect, &art::avatar(state.persona(id).avatar_hash.as_deref()), radius);
-    // Portrait library art crops well to a square; fall back to the header.
-    let draw_game = |app: model::AppId| w::paint_cover(ui, rect, &art::capsule(app), radius) || w::paint_cover(ui, rect, &art::header(app), radius);
-    let drawn = match (person, game) {
-        (Some(p), _) if person_first => draw_person(p),
-        (_, Some(g)) => draw_game(g),
-        (Some(p), None) => draw_person(p),
-        (None, None) => false,
-    };
+    let drawn = notification_cover(ui, state, n, rect, radius);
     let p = ui.painter();
     if !drawn {
         p.rect_filled(rect, radius, t.raised);
@@ -695,6 +679,27 @@ pub(crate) fn notification_picture_scaled(ui: &Ui, t: &Theme, state: &client::St
     p.text(c, Align2::CENTER_CENTER, icon, w::font(10.5 * s), if n.read { t.text_dim } else { t.on_accent });
 }
 
+/// The game or the person a notification is about. False: neither, or not loaded yet.
+pub(crate) fn notification_cover(ui: &Ui, state: &client::State, n: &model::Notification, rect: Rect, radius: egui::CornerRadius) -> bool {
+    let game = match n.kind {
+        4 if n.app_id == Some(753) => n.source_app,
+        _ => n.app_id,
+    }
+    .filter(|a| *a != 0 && *a != 753);
+    let person = n.from.filter(|id| *id != state.steam_id);
+    // People first where the person is the point; the game otherwise.
+    let person_first = matches!(n.kind, 3 | 5 | 9 | 13 | 15 | 16 | 18);
+    let draw_person = |id: u64| w::paint_cover(ui, rect, &art::avatar(state.persona(id).avatar_hash.as_deref()), radius);
+    // Portrait library art crops well to a square; fall back to the header.
+    let draw_game = |app: model::AppId| w::paint_cover(ui, rect, &art::capsule(app), radius) || w::paint_cover(ui, rect, &art::header(app), radius);
+    match (person, game) {
+        (Some(p), _) if person_first => draw_person(p),
+        (_, Some(g)) => draw_game(g),
+        (Some(p), None) => draw_person(p),
+        (None, None) => false,
+    }
+}
+
 /// The bell: Steam notifications with an unread badge.
 fn notifications_button(app: &SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>) {
     let Some(data) = &app.state.notifications else { return };
@@ -702,6 +707,22 @@ fn notifications_button(app: &SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Ve
     let badge = (data.unread + waiting) as usize;
     let r = w::icon_button_sized(ui, t, icons::BELL, t!("Notifications"), false, badge, CTRL);
     notifications_popup(app, &r, t, data, actions);
+}
+
+/// Things waiting for you, like the summary rows in Steam's bell: icon, text
+/// and the kind of notification they stand for.
+pub(crate) fn notifications_waiting(data: &model::Notifications) -> Vec<(&'static str, String, i32)> {
+    let mut summary = Vec::new();
+    if data.pending_gifts > 0 {
+        summary.push((icons::GIFT, t!("{n} gifts waiting for you", n = data.pending_gifts), 2));
+    }
+    if data.pending_friends > 0 {
+        summary.push((icons::USER_PLUS, t!("{n} friend requests", n = data.pending_friends), 5));
+    }
+    if data.confirmations > 0 {
+        summary.push((icons::SHIELD, t!("{n} confirmations waiting in the Steam Mobile app", n = data.confirmations), 26));
+    }
+    summary
 }
 
 pub(crate) fn notifications_popup(app: &SteamApp, r: &egui::Response, t: &Theme, data: &model::Notifications, actions: &mut Vec<Action>) {
@@ -718,18 +739,7 @@ pub(crate) fn notifications_popup(app: &SteamApp, r: &egui::Response, t: &Theme,
                     }
                 });
             });
-            // Things waiting for you, like the summary rows in Steam's bell.
-            let mut summary = Vec::new();
-            if data.pending_gifts > 0 {
-                summary.push((icons::GIFT, t!("{n} gifts waiting for you", n = data.pending_gifts), 2));
-            }
-            if data.pending_friends > 0 {
-                summary.push((icons::USER_PLUS, t!("{n} friend requests", n = data.pending_friends), 5));
-            }
-            if data.confirmations > 0 {
-                summary.push((icons::SHIELD, t!("{n} confirmations waiting in the Steam Mobile app", n = data.confirmations), 26));
-            }
-            for (icon, text, kind) in summary {
+            for (icon, text, kind) in notifications_waiting(data) {
                 if ui.add(egui::Button::new(w::text_semibold(format!("{icon}  {text}"), 13.0, t.accent)).frame(false)).clicked() {
                     let row = model::Notification { kind, ..Default::default() };
                     open_notification(&app.state, &row, actions);

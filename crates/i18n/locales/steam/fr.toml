@@ -69,6 +69,9 @@
 "Sign Out of Account…" = "Se déconnecter du compte…"
 
 # --- Notifications ---
+"View All" = "Tout voir"
+"You have no new notifications at this time." = "Vous n'avez aucune nouvelle notification pour le moment."
+"This is where you'll be able to see Steam notifications regarding your Wishlist, Friends, Games, Inventory, and more." = "Toutes les notifications Steam vous concernant s'afficheront ici : liste de souhaits, contacts, jeux, inventaire et plus encore."
 
 # --- Library column and filter panel ---
 

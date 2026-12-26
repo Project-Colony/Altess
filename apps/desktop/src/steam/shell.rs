@@ -293,7 +293,7 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     };
     let rect = ending(rect.left() - 8.0, 48.0);
     let bell = chip(ui, t!("View Notifications"), rect, glyphs::BELL, 14.0, tint);
-    crate::shell::notifications_popup(app, &bell, t, data, actions);
+    crate::shell::notifications_popup(app, &bell.with_new_rect(raised(rect)), t, data, actions);
 
     // Steam turns this one blue when there is news. Aurora does not ask for that.
     let tint = Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, Color32::WHITE] };
