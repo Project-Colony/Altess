@@ -759,6 +759,7 @@ mod cancel_tests {
                     chunks: vec![],
                     directory: false,
                     executable: false,
+                    install_script: false,
                     link: None,
                 },
                 depot::manifest::FileEntry {
@@ -768,6 +769,7 @@ mod cancel_tests {
                     chunks: vec![],
                     directory: false,
                     executable: false,
+                    install_script: false,
                     link: None,
                 },
             ],
