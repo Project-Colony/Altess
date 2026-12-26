@@ -581,24 +581,44 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
     if req.branch != "public" {
         user = user.with("BetaKey", &req.branch);
     }
-    let mut state = vdf::Obj::default()
-        .with("appid", app.app_id.to_string())
-        .with("universe", "1")
+    let path = req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id));
+    // The player's choices and the last start, as Steam or we wrote them before.
+    let old = std::fs::read_to_string(&path).ok().and_then(|t| vdf::parse(&t).ok());
+    let old = |key: &str| old.as_ref().and_then(|d| d.obj("AppState")?.str(key));
+    let mut state = vdf::Obj::default().with("appid", app.app_id.to_string()).with("universe", "1");
+    if let Some(launcher) = old("LauncherPath") {
+        state = state.with("LauncherPath", launcher);
+    }
+    state = state
         .with("name", &app.name)
         .with("StateFlags", "4")
         .with("installdir", install_dir)
         .with("LastUpdated", now.to_string())
+        .with("LastPlayed", old("LastPlayed").unwrap_or("0"))
         .with("SizeOnDisk", size.to_string())
+        .with("StagingSize", "0")
         .with("buildid", build.to_string())
         .with("LastOwner", owner.to_string())
-        .with("AutoUpdateBehavior", "0")
+        .with("UpdateResult", "0")
+        .with("BytesToDownload", "0")
+        .with("BytesDownloaded", "0")
+        .with("BytesToStage", "0")
+        .with("BytesStaged", "0")
+        .with("TargetBuildID", build.to_string())
+        .with("AutoUpdateBehavior", old("AutoUpdateBehavior").unwrap_or("0"))
+        .with("AllowOtherDownloadsWhileRunning", old("AllowOtherDownloadsWhileRunning").unwrap_or("0"))
+        .with("ScheduledAutoUpdate", "0")
         .with_obj("InstalledDepots", installed);
     if !scripts.0.is_empty() {
         state = state.with_obj("InstallScripts", scripts.clone());
     }
     let state = state.with_obj("UserConfig", user.clone()).with_obj("MountedConfig", user);
     let doc = vdf::Obj::default().with_obj("AppState", state);
-    std::fs::write(req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id)), vdf::write(&doc))
+    // Never half a file under the name that both clients read.
+    let tmp = path.with_extension("acf.tmp");
+    std::fs::write(&tmp, vdf::write(&doc)).and_then(|()| std::fs::rename(&tmp, &path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -728,6 +748,36 @@ mod tests {
         assert!(state.obj("UserConfig").unwrap().0.is_empty(), "a tool has no language");
         assert_eq!(crate::tools::redistributables(&root).unwrap().size_on_disk, 131);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An update keeps what the player chose in Steam, and leaves nothing that
+    /// says that one is under way.
+    #[test]
+    fn an_update_keeps_the_choices_in_the_app_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let acf = root.path().join("steamapps/appmanifest_10.acf");
+        std::fs::create_dir_all(acf.parent().unwrap()).unwrap();
+        let app = OwnedApp { app_id: 10, name: "Game".into(), branches: vec![model::Branch { name: "public".into(), build_id: 222, ..Default::default() }], ..Default::default() };
+        let req = crate::tools::request(10, root.path(), vec![]);
+        let keys = [
+            "LauncherPath", "LastPlayed", "AutoUpdateBehavior", "AllowOtherDownloadsWhileRunning", "StateFlags", "buildid", "TargetBuildID", "ScheduledAutoUpdate",
+            "UpdateResult", "StagingSize", "BytesToDownload", "BytesDownloaded", "BytesToStage", "BytesStaged",
+        ];
+        let write = || {
+            write_app_manifest(&req, &app, "Game", &[(11, 42, 100, None)], &vdf::Obj::default(), 100, 7).unwrap();
+            let doc = vdf::parse(&std::fs::read_to_string(&acf).unwrap()).unwrap();
+            assert_eq!(std::fs::read_dir(acf.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
+            keys.map(|k| doc.obj("AppState").unwrap().str(k).unwrap_or("-").to_string())
+        };
+        assert_eq!(write(), ["-", "0", "0", "0", "4", "222", "222", "0", "0", "0", "0", "0", "0", "0"]);
+        std::fs::write(
+            &acf,
+            r#""AppState" { "LauncherPath" "C:\\Steam\\steam.exe" "StateFlags" "1030" "LastPlayed" "1700000000" "StagingSize" "5" "buildid" "111" "UpdateResult" "4"
+                "BytesToDownload" "9" "BytesDownloaded" "3" "BytesToStage" "8" "BytesStaged" "2" "TargetBuildID" "222" "AutoUpdateBehavior" "2"
+                "AllowOtherDownloadsWhileRunning" "1" "ScheduledAutoUpdate" "1700000999" }"#,
+        )
+        .unwrap();
+        assert_eq!(write(), [r"C:\Steam\steam.exe", "1700000000", "2", "1", "4", "222", "222", "0", "0", "0", "0", "0", "0", "0"]);
     }
 
     #[test]
