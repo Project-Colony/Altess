@@ -14,6 +14,8 @@ pub(super) struct State {
     /// What the last menu was opened on, and its game. Some lists number their
     /// rows: when a game comes or goes above, the row is another game's.
     opened: Option<(egui::Id, AppId)>,
+    /// The covers that are being drawn are suggestions of "Play Next".
+    pub(super) suggested: bool,
 }
 
 /// Something else than a line of the menu that the player picked.
@@ -21,6 +23,63 @@ pub(super) struct State {
 enum Pick {
     Act(MenuAct),
     Route(client::LaunchRoute),
+    /// Not to be suggested any more.
+    Dismiss,
+}
+
+/// What can be done with several games at once.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ForAll {
+    /// Install, update, go on with a download: whatever each one waits for.
+    Main,
+    Favorite(bool),
+    Put(usize),
+    Take(usize),
+    NewCollection,
+    Hide(bool),
+    Shortcuts,
+    Private(bool),
+    RemoveByHand,
+    Uninstall,
+}
+
+/// Several games, sorted by what can be done with them.
+#[derive(Default)]
+struct Several {
+    /// From Steam, and added by hand.
+    steam: Vec<AppId>,
+    by_hand: Vec<AppId>,
+    /// Installed ones of Steam.
+    here: Vec<AppId>,
+    install: Vec<AppId>,
+    update: Vec<AppId>,
+    resume: Vec<AppId>,
+    /// Whether all are private, where Steam has said which ones are.
+    private: Option<bool>,
+}
+
+impl Several {
+    fn of(library: &mut Library, ctx: &Ctx, games: &[AppId]) -> Self {
+        let mut all = Self::default();
+        for &id in games {
+            if library.custom_index(id).is_some() {
+                all.by_hand.push(id);
+                continue;
+            }
+            all.steam.push(id);
+            if ctx.local.games.iter().any(|g| g.app_id == id) {
+                all.here.push(id);
+            }
+            match library.main_action(ctx, id) {
+                MainAction::Install => all.install.push(id),
+                MainAction::Update => all.update.push(id),
+                MainAction::Busy { paused: true, .. } => all.resume.push(id),
+                _ => {}
+            }
+        }
+        all.private = all.steam.iter().map(|id| ctx.state.app_private(*id)).reduce(|a, b| Some(a? && b?)).flatten();
+        all
+    }
 }
 
 impl Library {
@@ -59,7 +118,124 @@ impl Library {
         match pick {
             Some(Pick::Act(act)) => self.menu_request = Some((id, act)),
             Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
+            Some(Pick::Dismiss) => self.steam.home.saved.dismissed.push(id),
             None => {}
+        }
+    }
+
+    /// The menu of several games at once. Each line is for those it fits.
+    pub(super) fn steam_several_menu(&mut self, ctx: &mut Ctx, resp: &egui::Response, games: &[AppId]) {
+        // The games are looked at only while the menu is open: there can be thousands.
+        let lines = |ui: &mut Ui| {
+            let all = Several::of(self, ctx, games);
+            self.steam_several_lines(ui, &all).map(|what| (all, what))
+        };
+        let pick = egui::Popup::context_menu(resp).show(lines).and_then(|r| r.inner);
+        if let Some((all, what)) = pick {
+            self.steam_for_several(ctx, all, what);
+        }
+    }
+
+    fn steam_several_lines(&self, ui: &mut Ui, all: &Several) -> Option<ForAll> {
+        let pick = Cell::new(None);
+        let line = |ui: &mut Ui, label: &str, what: ForAll| {
+            if s::menu_item(ui, label).clicked() {
+                pick.set(Some(what));
+                ui.close();
+            }
+        };
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let main = all.install.len() + all.update.len() + all.resume.len();
+        if main > 0 {
+            let label = if all.update.len() == main { t!("Update selected") } else if all.resume.len() == main { t!("Resume selected") } else { t!("Install selected") };
+            line(ui, label, ForAll::Main);
+        }
+        if all.steam.iter().any(|id| self.favorites.contains(id)) {
+            line(ui, t!("Remove selected from Favorites"), ForAll::Favorite(false));
+        }
+        if all.steam.iter().any(|id| !self.favorites.contains(id)) {
+            line(ui, t!("Add selected to Favorites"), ForAll::Favorite(true));
+        }
+        if !self.hide_collections && !all.steam.is_empty() {
+            s::submenu(ui, t!("Add selected to"), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, c) in self.collections.iter().enumerate() {
+                    ui.add_enabled_ui(all.steam.iter().any(|id| !c.games.contains(id)), |ui| line(ui, &c.name, ForAll::Put(i)));
+                }
+                if !self.collections.is_empty() {
+                    s::menu_line(ui);
+                }
+                line(ui, &format!("+  {}", t!("New collection…|steam")), ForAll::NewCollection);
+            });
+            let has = |c: &Collection| all.steam.iter().any(|id| c.games.contains(id));
+            if self.collections.iter().any(has) {
+                s::submenu(ui, t!("Remove selected from"), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (i, c) in self.collections.iter().enumerate().filter(|(_, c)| has(c)) {
+                        line(ui, &c.name, ForAll::Take(i));
+                    }
+                });
+            }
+        }
+        s::submenu(ui, t!("Manage|steam"), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if all.steam.iter().any(|id| self.hidden.contains(id)) {
+                line(ui, t!("Remove selected from Hidden"), ForAll::Hide(false));
+            }
+            if !all.here.is_empty() {
+                line(ui, t!("Add Desktop Shortcuts"), ForAll::Shortcuts);
+            }
+            if all.steam.iter().any(|id| !self.hidden.contains(id)) {
+                line(ui, t!("Hide selected games"), ForAll::Hide(true));
+            }
+            if let Some(private) = all.private {
+                let label = if private { t!("Unmark as Private|several") } else { t!("Mark as Private|several") };
+                if all.by_hand.is_empty() {
+                    line(ui, label, ForAll::Private(!private));
+                } else {
+                    let label = format!("{label} {}", t!("(Not available for non-Steam games)"));
+                    ui.add_enabled_ui(false, |ui| s::menu_item(ui, &label));
+                }
+            }
+            if !all.by_hand.is_empty() {
+                line(ui, t!("Remove selected non-Steam games from your library"), ForAll::RemoveByHand);
+            }
+            if !all.here.is_empty() {
+                s::menu_line(ui);
+                line(ui, t!("Uninstall selected"), ForAll::Uninstall);
+            }
+        });
+        pick.get()
+    }
+
+    fn steam_for_several(&mut self, ctx: &mut Ctx, all: Several, what: ForAll) {
+        match what {
+            ForAll::Main => {
+                for id in all.update.iter().chain(&all.resume) {
+                    self.run_main_action(ctx, *id);
+                }
+                if let Some((first, more)) = all.install.split_first() {
+                    self.install_dialog = Some(InstallDialog { also: more.to_vec(), ..InstallDialog::new(*first, ctx) });
+                }
+            }
+            ForAll::Favorite(true) => self.favorites.extend(all.steam),
+            ForAll::Favorite(false) => self.favorites.retain(|id| !all.steam.contains(id)),
+            ForAll::Put(i) => self.put_into(Some(i), &all.steam, ctx),
+            ForAll::Take(i) => {
+                if let Some(c) = self.collections.get_mut(i) {
+                    all.steam.iter().filter(|id| c.games.contains(id)).copied().collect::<Vec<_>>().into_iter().for_each(|id| c.take(id));
+                }
+            }
+            ForAll::NewCollection => self.naming = Some(Naming { games: all.steam.into_iter().collect(), ..Default::default() }),
+            ForAll::Hide(true) => self.hidden.extend(all.steam),
+            ForAll::Hide(false) => self.hidden.retain(|id| !all.steam.contains(id)),
+            ForAll::Shortcuts => all.here.into_iter().for_each(|id| self.apply_menu(ctx, id, MenuAct::Shortcut)),
+            ForAll::Private(on) => {
+                let other: Vec<AppId> = all.steam.into_iter().filter(|id| ctx.state.app_private(*id) != Some(on)).collect();
+                props::set_all_private(ctx, &other, on);
+            }
+            ForAll::RemoveByHand => self.steam.side.leaving = all.by_hand,
+            ForAll::Uninstall => self.steam.side.uninstalling = all.here,
         }
     }
 
@@ -119,6 +295,9 @@ impl Library {
         }
         if installed.is_some() {
             line(ui, t!("Add desktop shortcut|steam"), MenuAct::Shortcut);
+        }
+        if self.steam.game_menu.suggested {
+            entry(ui, t!("Dismiss from Play Next suggestions"), Pick::Dismiss, pick);
         }
         if cover {
             line(ui, artwork(id), MenuAct::Art("capsule"));
@@ -238,7 +417,7 @@ mod tests {
         assert_eq!(menu(&mut library, &[620], 620, true), ["PLAY", "Add to Favorites", "Add to", "Manage", "Properties…"]);
         assert_eq!(menu(&mut library, &[620], 620, false), ["Add to Favorites", "Add to", "Manage", "Properties…"], "the cog");
         library.favorites.insert(620);
-        library.collections.push(Collection { name: "Co-op".into(), games: [620].into(), steam_id: None });
+        library.collections.push(Collection { name: "Co-op".into(), games: [620].into(), steam_id: None, ..Default::default() });
         assert_eq!(menu(&mut library, &[], 620, false), ["Remove from Favorites", "Add to", "Remove from", "Manage", "Properties…"]);
 
         // "Mark as Private" needs Steam's answer, which is not there.
@@ -247,6 +426,44 @@ mod tests {
         assert_eq!(manage(&mut library, &[], true), ["Set custom artwork", "Hide this game"]);
         library.hidden.insert(620);
         assert_eq!(manage(&mut library, &[], false), ["Remove from Hidden"]);
+    }
+
+    #[test]
+    fn several_games_have_a_menu_of_their_own() {
+        let mut library = Library::default();
+        library.custom = vec![CustomGame { name: "Tool".into(), exe: "/bin/tool".into(), id: CUSTOM_ID_BIT | 7, ..Default::default() }];
+        library.collections.push(Collection { name: "Co-op".into(), games: [620].into(), ..Default::default() });
+        library.favorites = [620].into();
+        let games = [620, 440, CUSTOM_ID_BIT | 7];
+        let shown = lines(&mut library, &[620], |l, ui, cx| {
+            let all = Several::of(l, cx, &games);
+            assert_eq!((all.here.as_slice(), all.by_hand.as_slice(), all.steam.len()), (&[620][..], &[CUSTOM_ID_BIT | 7][..], 2));
+            l.steam_several_lines(ui, &all);
+        });
+        let wanted = ["Remove selected from Favorites", "Add selected to Favorites", "Add selected to", "Remove selected from", "Manage"];
+        assert_eq!(shown[shown.len() - 5..], wanted, "{shown:?}");
+
+        let mut apply = |library: &mut Library, what| with_ctx(&steam(), &[620], |cx| {
+            let all = Several::of(library, cx, &games);
+            library.steam_for_several(cx, all, what);
+        });
+        apply(&mut library, ForAll::Favorite(true));
+        assert_eq!(library.favorites, [440, 620].into(), "not the one that was added by hand");
+        apply(&mut library, ForAll::Put(0));
+        assert_eq!(library.collections[0].games, [440, 620].into());
+        apply(&mut library, ForAll::Take(0));
+        assert!(library.collections[0].games.is_empty());
+        apply(&mut library, ForAll::Hide(true));
+        assert_eq!(library.hidden, [440, 620].into());
+        apply(&mut library, ForAll::Hide(false));
+        apply(&mut library, ForAll::Favorite(false));
+        assert!(library.hidden.is_empty() && library.favorites.is_empty());
+        apply(&mut library, ForAll::NewCollection);
+        assert_eq!(library.naming.as_ref().unwrap().games, [440, 620].into());
+        apply(&mut library, ForAll::Uninstall);
+        assert_eq!(library.steam.side.uninstalling, [620], "asked first, and only for what is installed");
+        apply(&mut library, ForAll::RemoveByHand);
+        assert_eq!((library.steam.side.leaving.as_slice(), library.custom.len()), (&[CUSTOM_ID_BIT | 7][..], 1));
     }
 
     #[test]

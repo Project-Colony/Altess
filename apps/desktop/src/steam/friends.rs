@@ -189,8 +189,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
         return true;
     }
     let title = t!("Friends List|steam");
-    if std::mem::take(&mut app.steam.friends.asked) && app.steam.friends.seen && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), title) {
-        settings_window::reopen(ctx, window_id());
+    if std::mem::take(&mut app.steam.friends.asked) && app.steam.friends.seen && settings_window::raise(ctx, app.tray.wayland(), window_id(), title) {
         return true;
     }
     app.steam.friends.seen = true;

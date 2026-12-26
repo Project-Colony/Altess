@@ -19,6 +19,9 @@ pub struct InstallRequest {
     pub branch: String,
     /// Steam language name, e.g. "english", "russian".
     pub language: String,
+    /// The player chose the language for this game, so the files of another one go.
+    #[serde(default)]
+    pub language_chosen: bool,
     pub skip_dlc: Vec<AppId>,
     /// DLC the user turned on after installing: added on this update.
     #[serde(default)]
@@ -38,6 +41,17 @@ pub struct InstallRequest {
     /// for another download.
     #[serde(default)]
     pub fetched: (u64, u64),
+    /// It took the place of a request for other files, which may have left some.
+    #[serde(default)]
+    pub recheck: bool,
+}
+
+impl InstallRequest {
+    /// Whether it asks for all that `before` did, and maybe for more DLC.
+    pub(crate) fn covers(&self, before: &Self) -> bool {
+        let of = |r: &Self| (r.branch.clone(), r.platform.clone(), r.language.clone(), r.language_chosen);
+        of(self) == of(before) && before.add_dlc.iter().all(|d| self.add_dlc.contains(d)) && self.skip_dlc.iter().all(|d| before.skip_dlc.contains(d))
+    }
 }
 
 /// The build an install or update downloads: the one asked for, else the
@@ -71,10 +85,12 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     let lang_ok = |d: &&model::DepotInfo| d.language.is_empty() || d.language == req.language;
     // An update keeps every depot already installed (its language, 32 or
     // 64-bit), like Steam; the OS/language/arch choice is for new content.
-    let was = |d: &&model::DepotInfo| installed.contains(&d.id);
+    // Only a language that the player chose replaces another one.
+    let was = |d: &&model::DepotInfo| installed.contains(&d.id) && (lang_ok(d) || !req.language_chosen);
+    let has_part = |dlc| app.depots.iter().any(|d| d.dlc_app == Some(dlc) && installed.contains(&d.id));
     let base_ok = |d: &&model::DepotInfo| !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
     let dlc_ok = |d: &&model::DepotInfo| match d.dlc_app {
-        Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc)),
+        Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc) || req.language_chosen && has_part(dlc)),
         None => true,
     };
     let mut out: Vec<&model::DepotInfo> = app
@@ -104,16 +120,24 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     out
 }
 
+/// The depots that `req` takes, with what is on the disk now.
+pub(crate) fn depots_of(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest) -> HashSet<u32> {
+    let on_disk = installed_manifests(req).into_iter().map(|d| d.0).collect();
+    pick_depots(app, owned, req, &on_disk).iter().map(|d| d.id).collect()
+}
+
 /// Depots installed before that should be removed on this update: DLC the user
-/// turned off / no longer owns, or depots restricted to another Steam realm
-/// (such as Steam China depots installed by an older version). Anything else
-/// not picked (e.g. unknown to Steam's current app info) is left alone.
+/// turned off / no longer owns, a language they replaced, or depots restricted
+/// to another Steam realm (such as Steam China depots installed by an older
+/// version). Anything else not picked (e.g. unknown to Steam's current app
+/// info) is left alone.
 fn dropped_depots(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest, old: &[(u32, u64)], picked: &HashSet<u32>) -> Vec<(u32, u64)> {
     old.iter()
         .filter(|(d, _)| !picked.contains(d))
         .filter(|(d, _)| {
             app.depots.iter().find(|x| x.id == *d).is_some_and(|x| {
-                !x.is_global_realm() || x.dlc_app.is_some_and(|dlc| req.skip_dlc.contains(&dlc) || !owned.contains(&dlc))
+                let replaced = req.language_chosen && !x.language.is_empty() && x.language != req.language;
+                replaced || !x.is_global_realm() || x.dlc_app.is_some_and(|dlc| req.skip_dlc.contains(&dlc) || !owned.contains(&dlc))
             })
         })
         .copied()
@@ -364,9 +388,17 @@ pub async fn run(
     // A new install creates its folder; an update writes into the game's.
     let fresh = (req.fresh || !dir.exists()) && !recorded(&req);
     progress.fresh.store(fresh, Ordering::Relaxed);
+    // Files of the language that goes may stand in place of the game's own.
+    let other_language = dropped.iter().any(|(id, _)| app.depots.iter().any(|d| d.id == *id && !d.language.is_empty()));
+    progress.recheck.store(req.recheck || other_language, Ordering::Relaxed);
     let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
-        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => return Err(SET_ASIDE.into()),
+        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => {
+            if let Some(next) = &*progress.next.lock().unwrap() {
+                remove_unwanted(&req, &dir, &manifests, &old, next);
+            }
+            return Err(SET_ASIDE.into());
+        }
         Err(depot::Error::Cancelled) => {
             // The official client may have installed the game in the meantime.
             let fresh = fresh && !recorded(&req);
@@ -422,6 +454,17 @@ fn remove_dropped(req: &InstallRequest, dir: &Path, dropped: &[(u32, u64)], kept
             removed += usize::from(depot::install::remove_entry(dir, f));
         }
         tracing::info!("depot {depot} no longer installed: removed {removed} files");
+    }
+}
+
+/// Another choice takes the place of a download: delete the files of depots it
+/// was adding that are not in `next`.
+/// shortcut: files that a new version adds to a depot that was installed before
+/// stay, as after a cancelled update.
+fn remove_unwanted(req: &InstallRequest, dir: &Path, manifests: &[depot::Manifest], before: &[(u32, u64)], next: &HashSet<u32>) {
+    let given_up: Vec<&depot::Manifest> = manifests.iter().filter(|m| !next.contains(&m.depot) && !before.iter().any(|(d, _)| *d == m.depot)).collect();
+    if !given_up.is_empty() {
+        remove_added(req, dir, &given_up, before);
     }
 }
 
@@ -675,6 +718,27 @@ mod tests {
         assert_eq!(ids, vec![13]);
         assert_eq!(platform_for(&app, &req, &installed), "windows");
         assert!(has_build(&app, "linux") && has_build(&app, "windows") && !has_build(&app, "macos"));
+    }
+
+    #[test]
+    fn a_language_the_player_chose_replaces_the_installed_one() {
+        let d = |id, lang: &str, dlc| model::DepotInfo { id, language: lang.into(), dlc_app: dlc, manifests: vec![("public".into(), 1, 1)], ..Default::default() };
+        let app = OwnedApp { app_id: 10, depots: vec![d(11, "", None), d(12, "french", None), d(13, "german", None), d(14, "french", Some(99)), d(15, "german", Some(99)), d(16, "german", Some(98))], ..Default::default() };
+        let owned: HashSet<u32> = [98, 99].into();
+        let old = [(11, 1), (12, 1), (14, 1)];
+        let on_disk: HashSet<u32> = old.iter().map(|d| d.0).collect();
+        let change = |language: &str, language_chosen| {
+            let req = InstallRequest { app_id: 10, branch: "public".into(), language: language.into(), language_chosen, ..Default::default() };
+            let picked: Vec<u32> = pick_depots(&app, &owned, &req, &on_disk).iter().map(|d| d.id).collect();
+            let gone: Vec<u32> = dropped_depots(&app, &owned, &req, &old, &picked.iter().copied().collect()).iter().map(|d| d.0).collect();
+            (picked, gone)
+        };
+        // The DLC that is there changes too. The other one is not fetched for that.
+        assert_eq!(change("german", true), (vec![11, 13, 15], vec![12, 14]));
+        // The files of English have no mark of their own in this game.
+        assert_eq!(change("english", true), (vec![11], vec![12, 14]));
+        // Aurora's own language is no reason to remove anything.
+        assert_eq!(change("english", false), (vec![11, 12, 14], vec![]));
     }
 
     #[test]
@@ -932,6 +996,24 @@ mod cancel_tests {
         remove_added(&req, &game, &[&bad_manifest], &[]);
         assert!(victim.exists(), "remove_added deleted outside install dir!");
         assert!(!game.join("dlc.pak").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_dlc_that_is_given_up_goes() {
+        let root = std::env::temp_dir().join(format!("sir-unwanted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("steamapps/common/Game");
+        std::fs::create_dir_all(&game).unwrap();
+        let depot_of = |depot, name: &str| {
+            std::fs::write(game.join(name), b"x").unwrap();
+            let file = depot::manifest::FileEntry { name: name.into(), size: 1, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: None };
+            depot::Manifest { depot, gid: 1, files: vec![file], ..Default::default() }
+        };
+        let all = [depot_of(11, "game.exe"), depot_of(71, "first.pak"), depot_of(72, "second.pak")];
+        // The game was there before, the first DLC is still wanted.
+        remove_unwanted(&crate::tools::request(1, &root, vec![]), &game, &all, &[(11, 1)], &[71].into());
+        assert!(game.join("game.exe").exists() && game.join("first.pak").exists() && !game.join("second.pak").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

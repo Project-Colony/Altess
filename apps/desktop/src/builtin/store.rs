@@ -386,8 +386,7 @@ impl Store {
     /// Follow the wallet's country (prices) and the interface language.
     /// `false` while signed in but Steam hasn't said the country yet.
     fn sync_locale(&mut self, ctx: &Ctx) -> bool {
-        let wallet = ctx.state.wallet.map(|w| w.1);
-        let Some(country) = model::store_country(wallet, &ctx.state.country) else {
+        let Some(country) = ctx.state.store_country() else {
             if ctx.state.steam_id != 0 {
                 return false;
             }
@@ -401,6 +400,8 @@ impl Store {
         if (self.locale.0.as_str(), self.locale.1.as_str()) != (country.as_str(), language) {
             self.api = self.api.with_locale(&country, language);
             self.locale = (country, language.to_string());
+            // The cart has prices too.
+            self.lists_requested = false;
             self.front = None;
             self.details.clear();
             self.browse.clear();

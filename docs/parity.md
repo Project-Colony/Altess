@@ -63,9 +63,11 @@ Steam's website" still works; it just isn't native yet.
 | Home with recent games and shelves, game page with art, play bar, news and achievements | Done |
 | Game page: friends who play or played it with their hours, the DLC you own and the rest of the store's | Written from the message definitions, not tried with Steam's servers yet |
 | Collections, including your Steam Favorites and Hidden | Read from Steam. Edits stay local for now |
-| Non-Steam games | Done |
+| Non-Steam games, each with its start folder, icon and pictures | Done |
+| A name to sort a game by, in the lists of the library and in Big Picture | Done. It stays on this computer |
+| Place and size of the logo on the page of a game | Done under the Steam theme. It stays on this computer |
 | Install states everywhere: list row with progress, game page, right-click menu, Properties | Done |
-| Properties: general, launch options, language, updates, installed files, versions and betas (with private beta codes), DLC, Steam Cloud, Workshop, controller, privacy | Done |
+| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code), DLC, Steam Cloud, Workshop, controller, privacy | Done |
 | Verify files, uninstall, desktop shortcuts, browse local files (also while installing) | Done |
 | Achievements with rarity, sorting and comparing with a friend | Done |
 

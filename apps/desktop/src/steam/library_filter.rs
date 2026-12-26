@@ -3,6 +3,9 @@
 
 use super::side::Row;
 use super::*;
+use crate::steam::glyphs;
+use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 use ui::steam_style::{self as s, hex};
 
@@ -16,6 +19,10 @@ const TEXT: Color32 = hex(0xc7c8ca);
 pub(super) const ON: Color32 = hex(0x1e90ff);
 /// From one line of choices to the next.
 const LINE: f32 = 21.0;
+/// How long after a request that was not answered, or failed, the next one goes out.
+const AGAIN: Duration = Duration::from_secs(3600);
+/// The id of account 0: in a filter Steam keeps only the account of a friend.
+const FIRST_ACCOUNT: SteamId = 76_561_197_960_265_728;
 
 /// One filter. A game is listed when it meets all that are on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +59,9 @@ pub(super) enum Choice {
     Language(usize),
     /// An accessibility feature, by its store category.
     Eased(u32),
+    /// Only in the filter of a dynamic collection, without a line in the panel:
+    /// its group and its number there.
+    Other(usize, u32),
 }
 
 use Choice::*;
@@ -69,7 +79,7 @@ const AUDIO: [Choice; 4] = [Eased(68), Eased(69), Eased(70), Eased(71)];
 const INPUT: [Choice; 7] = [Eased(75), Eased(76), Eased(77), Eased(74), Eased(80), Eased(72), Eased(73)];
 
 /// Steam's languages in its order: the name in the app info, the one to show.
-fn languages() -> [(&'static str, &'static str); 31] {
+pub(in crate::builtin::library) fn languages() -> [(&'static str, &'static str); 31] {
     [
         ("english", t!("English")),
         ("german", t!("German")),
@@ -164,7 +174,103 @@ impl Choice {
             Eased(80) => t!("Playable at Your Own Pace"),
             Eased(81) => t!("Playable without Vision"),
             Eased(82) => t!("Contrast Controls"),
-            Tag(_) | Friend(_) | Eased(_) => "",
+            Other(1, 5) => t!("Runs on Linux"),
+            Other(2, 17) => t!("DualShock Controller"),
+            Other(2, 19) => t!("DualSense Controller"),
+            Other(2, 10) => "Steam Cloud",
+            Other(2, 22) => "HDR",
+            Other(2, 24) => t!("Compatible|steam"),
+            Other(2, 25) => t!("Compatible and Untested"),
+            Tag(_) | Friend(_) => "",
+            Eased(_) | Other(..) => t!("Unknown|filter"),
+        }
+    }
+
+    /// What Steam says about it under the pointer. Tags and friends have a text with their name.
+    fn help(self) -> &'static str {
+        match self {
+            SinglePlayer => t!("Include games with single player mode."),
+            Multiplayer => t!("Include games with multiplayer mode."),
+            Cooperative => t!("Include games with cooperative multiplayer mode."),
+            LocalMultiplayer => t!("Include games which have a local multiplayer game mode"),
+            PrefersPad => t!("Include games that the developer has recommended playing via controller"),
+            FullPad => t!("Include games that can be played entirely with a game controller."),
+            Vr => t!("Include games that support virtual reality hardware."),
+            NotVr => t!("Include games that are non-VR Games."),
+            Xbox => t!("Include games that can be played with an Xbox controller, including games which may require mouse and keyboard for navigating launchers, text entry, or other parts of the game."),
+            DualShock | Other(2, 17) => t!("Include games that can be played with a Sony DualShock Wireless controller, including games which may require mouse and keyboard for navigating launchers, text entry, or other parts of the game."),
+            DualSense | Other(2, 19) => t!("Include games that can be played with a Sony DualSense Wireless controller, including games which may require mouse and keyboard for navigating launchers, text entry, or other parts of the game."),
+            SteamInput => t!("Include games that make full use of Steam Input API, which means it will work well with any of over 300 devices you connect."),
+            Deck(3) => t!("Include games that fully pass the Steam Deck Verified testing process."),
+            Deck(2) => t!("Include all Steam Deck Verified titles, plus games that are playable but might require extra effort to interact with or configure."),
+            Deck(_) => t!("Include all Steam Deck Verified and Playable titles, plus games that haven't yet been tested for Deck compatibility."),
+            Cards => t!("Include games that feature Steam trading cards."),
+            Workshop => t!("Include games with Steam Workshop integration."),
+            Achievements => t!("Include games that award Steam achievements."),
+            PlayTogether => t!("Include games that support Remote Play Together."),
+            FamilySharing => t!("Include games that support Steam Family Library Sharing"),
+            // Steam's text for the first one also names streaming, which Aurora does not have.
+            Ready | Installed => t!("Include games that are installed on this computer."),
+            Played => t!("Include games that you have already played."),
+            Unplayed => t!("Include games that you have not yet played."),
+            Private => t!("Marked as Private"),
+            Other(2, 10) => t!("Include games that save to Steam Cloud."),
+            Other(2, 22) => t!("Include games that support HDR output."),
+            Other(2, 24) => t!("Include games that have been tested to support SteamOS"),
+            Other(2, 25) => t!("Include games that have been tested to support SteamOS, plus games that haven't yet been tested for SteamOS compatibility"),
+            Other(1, 5) => t!("Show only games that run on Linux"),
+            Other(..) => t!("Aurora can't tell which games meet this filter, so it finds none."),
+            Tag(_) | Friend(_) | Language(_) | Eased(_) => "",
+        }
+    }
+
+    /// The group and the number under which Steam keeps it in the filter of a
+    /// dynamic collection.
+    fn stored(self) -> (usize, u32) {
+        match self {
+            Installed => (1, 1),
+            Ready => (1, 2),
+            Played => (1, 3),
+            Unplayed => (1, 4),
+            Private => (1, 6),
+            FullPad => (2, 1),
+            Xbox => (2, 2),
+            Vr => (2, 3),
+            Cards => (2, 4),
+            Workshop => (2, 5),
+            Achievements => (2, 6),
+            SinglePlayer => (2, 7),
+            Multiplayer => (2, 8),
+            Cooperative => (2, 9),
+            PlayTogether => (2, 11),
+            Deck(3) => (2, 12),
+            Deck(2) => (2, 13),
+            Deck(_) => (2, 14),
+            DualShock => (2, 16),
+            DualSense => (2, 18),
+            SteamInput => (2, 20),
+            PrefersPad => (2, 21),
+            FamilySharing => (2, 23),
+            NotVr => (2, 26),
+            LocalMultiplayer => (2, 27),
+            Tag(tag) => (4, tag),
+            Friend(id) => (6, model::account_id(id)),
+            // 29 is the Chinese of the client for China.
+            Language(i) => (7, i as u32 + u32::from(i >= 29)),
+            Eased(category) => (8, category),
+            Other(group, number) => (group, number),
+        }
+    }
+
+    fn read(group: usize, number: u32) -> Self {
+        let mut panel = [&PLAYERS[..], &STATES, &HARDWARE, &FEATURES, &PADS, &DECK].into_iter().flatten();
+        match (group, number) {
+            (4, tag) => Tag(tag),
+            (6, account) => Friend(FIRST_ACCOUNT + SteamId::from(account)),
+            (7, 0..=28) => Language(number as usize),
+            (7, 30 | 31) => Language(number as usize - 1),
+            (8, category) => Eased(category),
+            _ => panel.find(|c| c.stored() == (group, number)).copied().unwrap_or(Other(group, number)),
         }
     }
 
@@ -187,7 +293,27 @@ impl Choice {
             Achievements => &[22],
             PlayTogether => &[44],
             FamilySharing => &[62],
+            Other(2, 10) => &[23],
+            Other(2, 17) => &[56],
+            Other(2, 19) => &[58],
+            Other(2, 22) => &[61],
             _ => &[],
+        }
+    }
+
+    /// Whether Aurora can tell which games meet it.
+    fn followed(self) -> bool {
+        !matches!(self, Other(..)) || !self.categories().is_empty() || matches!(self, Other(1, 5) | Other(2, 24 | 25))
+    }
+
+    /// Whether Steam has told what this filter goes by. A failure is no answer,
+    /// but in the library of a friend that is private nothing is found.
+    fn answered(self, state: &client::State) -> bool {
+        match self {
+            Played | Unplayed => matches!(state.player_games.get(&state.steam_id), Some(Ok(_))),
+            Friend(id) => state.friend_apps.get(&id).is_some_and(|apps| apps.as_ref().err().is_none_or(|e| e == "private")),
+            Private => state.private_apps.is_some(),
+            _ => true,
         }
     }
 
@@ -207,7 +333,9 @@ impl Choice {
     fn excludes(self, other: Choice) -> bool {
         let both = |a: Choice, b: Choice| (self, other) == (a, b) || (other, self) == (a, b);
         let same = |set: &[Choice]| set.contains(&self) && set.contains(&other);
-        both(Vr, NotVr) || both(Played, Unplayed) || same(&PADS) || same(&DECK) || matches!((self, other), (Language(_), Language(_)))
+        // The ratings for SteamOS, the Steam Machine and the Steam Frame share the list of the Steam Deck.
+        let rating = |c: Choice| matches!(c, Deck(_) | Other(2, 24 | 25 | 29..=34));
+        both(Vr, NotVr) || both(Played, Unplayed) || same(&PADS) || rating(self) && rating(other) || matches!((self, other), (Language(_), Language(_)))
     }
 }
 
@@ -220,29 +348,152 @@ fn set(choices: &mut Vec<Choice>, choice: Choice, on: bool) {
     }
 }
 
-/// A search, prepared for one frame.
-pub(super) struct Sieve<'a> {
+/// What a list goes by: a text, and groups of filters. A game has to meet all
+/// filters of a group or, where the flag is set, one of them.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(super) struct Rules {
     text: String,
-    choices: &'a [Choice],
+    groups: Vec<(bool, Vec<Choice>)>,
+    /// Types or genres of old: a collection of Steam does not go by them, but
+    /// with them its filter is not empty.
+    idle: bool,
+}
+
+impl Rules {
+    pub(super) fn all(text: &str, choices: &[Choice]) -> Self {
+        Self { text: text.trim().to_lowercase(), groups: vec![(false, choices.to_vec())], idle: false }
+    }
+
+    /// The filter of a dynamic collection. `None` if it is of another version
+    /// than the one Steam has now; Steam does not use such a filter either.
+    pub(super) fn read(filter: &Value) -> Option<Self> {
+        if filter["nFormatVersion"] != 2 {
+            return None;
+        }
+        let mut rules = Self::all(filter["strSearchText"].as_str().unwrap_or_default(), &[]);
+        for (i, group) in filter["filterGroups"].as_array().into_iter().flatten().enumerate() {
+            // What is no number is an option that this version does not know.
+            let numbers = group["rgOptions"].as_array().into_iter().flatten().map(|n| n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+            // Steam takes "all games", the last line of the list for the Steam Deck, out of the filter.
+            let choices: Vec<Choice> = numbers.filter(|n| (i, *n) != (2, 15)).map(|n| Choice::read(i, n)).collect();
+            if matches!(i, 0 | 3) {
+                rules.idle |= !choices.is_empty();
+            } else {
+                rules.groups.push((group["bAcceptUnion"] == true, choices));
+            }
+        }
+        Some(rules)
+    }
+
+    fn choices(&self) -> impl Iterator<Item = Choice> {
+        self.groups.iter().flat_map(|g| &g.1).copied()
+    }
+
+    /// In the order of the chips.
+    pub(super) fn sorted(&self) -> Vec<Choice> {
+        let mut choices: Vec<Choice> = self.choices().collect();
+        choices.sort_by_key(|c| c.rank());
+        choices
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Why a collection with the filter `spec` may hold more in Steam than here, if so.
+    pub(super) fn gap(spec: &Value, state: &client::State) -> Option<&'static str> {
+        let Some(rules) = Self::read(spec) else {
+            return Some(t!("This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added."));
+        };
+        if !rules.choices().all(Choice::followed) {
+            return Some(t!("Aurora can't tell which games meet this filter, so it finds none."));
+        }
+        let answered = state.apps.is_some() && rules.choices().all(|c| c.answered(state));
+        (!answered).then(|| t!("Steam hasn't sent everything this filter needs yet."))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.choices().next().is_none() && !self.idle
+    }
+}
+
+fn blank_group(i: usize) -> Value {
+    json!({ "rgOptions": [], "bAcceptUnion": i == 0 })
+}
+
+/// The filter of a new dynamic collection, as Steam writes it.
+pub(super) fn blank() -> Value {
+    let groups: Vec<Value> = (0..9).map(blank_group).collect();
+    json!({ "nFormatVersion": 2, "strSearchText": "", "filterGroups": groups, "setSuggestions": {} })
+}
+
+/// Puts into a filter of Steam what is in `after` and not in `before`, and takes
+/// out what is only in `before`. All else in it stays. True if it changed.
+pub(super) fn store(filter: &mut Value, before: &[Choice], after: &[Choice]) -> bool {
+    let changes = before.iter().filter(|c| !after.contains(c)).map(|c| (c, false)).chain(after.iter().filter(|c| !before.contains(c)).map(|c| (c, true)));
+    let mut changed = false;
+    for (choice, on) in changes {
+        let (group, number) = choice.stored();
+        let Some(groups) = filter.get_mut("filterGroups").and_then(Value::as_array_mut) else { continue };
+        // Languages and accessibility came later: an old filter ends before them.
+        while groups.len() <= group {
+            groups.push(blank_group(groups.len()));
+        }
+        let Some(whole) = groups[group].as_object_mut() else { continue };
+        let Some(options) = whole.entry("rgOptions").or_insert_with(|| json!([])).as_array_mut() else { continue };
+        options.retain(|n| *n != number);
+        if on {
+            options.push(number.into());
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// [`Rules`], prepared for one frame.
+pub(super) struct Sieve<'a> {
+    rules: &'a Rules,
     played: HashSet<AppId>,
     private: Option<&'a HashSet<AppId>>,
-    friends: HashMap<SteamId, HashSet<AppId>>,
+    /// What is in the library of each friend, and what of it that friend lends to the player.
+    friends: HashMap<SteamId, (&'a HashSet<AppId>, HashSet<AppId>)>,
+}
+
+/// The games of the family that `friend` lends to the player. Where several own
+/// a game and the player prefers none of them, it is not known whose copy Steam
+/// gives: such a game is left out here.
+fn lent(state: &client::State, friend: SteamId) -> HashSet<AppId> {
+    let Some(family) = super::home::family(state) else { return HashSet::new() };
+    let borrowed = family.shared.iter().filter(|a| !a.owners.contains(&state.steam_id));
+    let lends = |a: &&model::SharedApp| match family.preferred.iter().find(|p| p.0 == a.app_id) {
+        Some((_, lender)) => *lender == friend,
+        None => a.owners == [friend],
+    };
+    borrowed.filter(lends).map(|a| a.app_id).collect()
 }
 
 impl<'a> Sieve<'a> {
-    pub(super) fn new(text: &str, choices: &'a [Choice], state: &'a client::State, local: &local::LocalState) -> Self {
-        let theirs = |id: SteamId| state.player_games.get(&id).and_then(|g| g.as_ref().ok()).into_iter().flatten();
+    pub(super) fn new(rules: &'a Rules, state: &'a client::State, local: &local::LocalState) -> Self {
         let mut played = HashSet::new();
-        if choices.iter().any(|c| matches!(c, Played | Unplayed)) {
-            played.extend(theirs(state.steam_id).filter(|g| g.last_played.is_some() || g.playtime_minutes > 0).map(|g| g.app_id));
+        if rules.choices().any(|c| matches!(c, Played | Unplayed)) {
+            let mine = state.player_games.get(&state.steam_id).and_then(|g| g.as_ref().ok()).into_iter().flatten();
+            played.extend(mine.filter(|g| g.last_played.is_some() || g.playtime_minutes > 0).map(|g| g.app_id));
             played.extend(local.games.iter().filter(|g| g.last_played.is_some() || g.playtime_minutes.is_some_and(|m| m > 0)).map(|g| g.app_id));
         }
-        let friends = choices.iter().filter_map(|c| if let Friend(id) = c { Some((*id, theirs(*id).map(|g| g.app_id).collect())) } else { None });
-        Self { text: text.trim().to_lowercase(), choices, played, private: state.private_apps.as_ref(), friends: friends.collect() }
+        let friends = rules.choices().filter_map(|c| {
+            let Friend(id) = c else { return None };
+            Some((id, (state.friend_apps.get(&id)?.as_ref().ok()?, lent(state, id))))
+        });
+        Self { rules, played, private: state.private_apps.as_ref(), friends: friends.collect() }
     }
 
     pub(super) fn passes(&self, row: &Row) -> bool {
-        (model::contains_ignore_case(&row.name, &self.text) || row.id.to_string() == self.text) && self.choices.iter().all(|c| self.meets(row, *c))
+        let text = &self.rules.text;
+        let meets = |(one, choices): &(bool, Vec<Choice>)| match one {
+            true => choices.is_empty() || choices.iter().any(|c| self.meets(row, *c)),
+            false => choices.iter().all(|c| self.meets(row, *c)),
+        };
+        (model::contains_ignore_case(&row.name, text) || row.id.to_string() == *text) && self.rules.groups.iter().all(meets)
     }
 
     fn meets(&self, row: &Row, choice: Choice) -> bool {
@@ -254,14 +505,108 @@ impl<'a> Sieve<'a> {
             Unplayed => !self.played.contains(&row.id),
             Private => self.private.is_some_and(|p| p.contains(&row.id)),
             NotVr => !has(&[54]),
-            Deck(0) => app.is_some_and(|a| a.deck != 1),
+            // Also what has no rating, such as a game that was added by hand.
+            Deck(0) => app.is_none_or(|a| a.deck != 1),
             Deck(least) => app.is_some_and(|a| a.deck >= least),
             Tag(tag) => app.is_some_and(|a| a.tags.contains(&tag)),
-            Friend(id) => self.friends.get(&id).is_some_and(|games| games.contains(&row.id)),
+            Friend(id) => self.friends.get(&id).is_some_and(|(apps, lent)| apps.contains(&row.id) && !lent.contains(&row.id)),
             Language(i) => app.is_some_and(|a| a.languages.iter().any(|l| l == languages()[i].0)),
             Eased(category) => has(&[category]),
+            // "Runs on this computer".
+            Other(1, 5) => !cfg!(target_os = "linux") || row.runs_on_linux(),
+            Other(2, 24) => app.is_some_and(|a| a.steam_os >= 2),
+            Other(2, 25) => app.is_none_or(|a| a.steam_os != 1),
+            // Nothing meets a filter that is not known, as in Steam.
             _ => has(choice.categories()),
         }
+    }
+}
+
+/// Chips beside and under each other, from the left end of `room`.
+pub(super) struct Chips {
+    room: Rect,
+    at: egui::Pos2,
+}
+
+#[derive(Default)]
+pub(super) struct ChipLook {
+    pub fill: Color32,
+    /// The picture before the name: the first one of these that loads.
+    pub faces: Vec<String>,
+    /// The picture is that of a game, else of a friend.
+    pub of_game: bool,
+    /// A game that was taken out: red and crossed out.
+    pub removed: bool,
+    pub cross: bool,
+}
+
+impl Chips {
+    /// `room` is one line high.
+    pub(super) fn new(room: Rect) -> Self {
+        Self { room, at: room.min + vec2(4.0, 4.0) }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.at == self.room.min + vec2(4.0, 4.0)
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        (self.at.y + 26.0 - self.room.top()).max(self.room.height())
+    }
+
+    /// One more chip. Returns it, and whether its cross was clicked.
+    pub(super) fn add(&mut self, ui: &mut Ui, id: impl egui::AsIdSalt, name: &str, look: &ChipLook) -> (egui::Response, bool) {
+        let color = if look.removed { hex(0x8f3636) } else { Color32::WHITE };
+        // Where the picture begins, and the name.
+        let (picture, words) = match (look.faces.is_empty(), look.of_game) {
+            (true, _) => (0.0, 6.0),
+            (_, true) => (2.0, 24.0),
+            (_, false) => (6.0, 30.0),
+        };
+        let end = if look.cross { 20.0 } else { 6.0 };
+        // Steam cuts only the names of friends. Others end with the line at the latest.
+        let friend = !look.faces.is_empty() && !look.of_game;
+        let text = match friend {
+            true => ui.painter().layout_no_wrap(name.to_owned(), w::font(13.0), color),
+            false => s::cut(ui.painter(), name, w::font(13.0), color, self.room.width() - 6.0 - words - end),
+        };
+        let shown = text.size().x.min(if friend { 120.0 } else { f32::INFINITY }).ceil();
+        let size = vec2(words + shown + end, 22.0);
+        if self.at.x + size.x + 2.0 > self.room.right() && self.at.x > self.room.left() + 4.0 {
+            self.at = pos2(self.room.left() + 4.0, self.at.y + 26.0);
+        }
+        let rect = Rect::from_min_size(self.at, size);
+        self.at.x += size.x + 4.0;
+        let id = ui.scope_id().with(id);
+        let body = ui.interact(rect, id, Sense::hover());
+        body.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
+        ui.painter().rect_filled(rect, CornerRadius::same(3), look.fill);
+        if !look.faces.is_empty() {
+            let picture = Rect::from_min_size(rect.min + vec2(picture, 2.0), egui::Vec2::splat(18.0));
+            let faces: Vec<&str> = look.faces.iter().map(String::as_str).collect();
+            w::paint_cover_first(ui, picture, &faces, CornerRadius::same(if look.of_game { 3 } else { 2 }));
+            if look.removed {
+                ui.painter().rect_filled(picture, 3, Color32::from_rgba_unmultiplied(0x83, 0, 0, 0x80));
+            }
+        }
+        let words = Rect::from_min_size(rect.min + vec2(words, 0.0), vec2(shown, rect.height()));
+        s::galley(&ui.painter().with_clip_rect(words.intersect(ui.clip_rect())), words.left_center(), Align::Min, text, color);
+        if look.removed {
+            ui.painter().hline(words.x_range(), words.center().y + 1.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xc5, 0x4b, 0x4b, 0xb3)));
+        }
+        if !look.cross {
+            return (body, false);
+        }
+        let center = pos2(rect.right() - 11.0, rect.center().y);
+        let off = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id.with("off"), Sense::click());
+        off.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", t!("Remove|steam"))));
+        let color = Color32::from_white_alpha(if off.hovered() || off.has_focus() { 255 } else { 77 });
+        for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
+            ui.painter().line_segment([center - d, center + d], Stroke::new(1.5, color));
+        }
+        let off = off.on_hover_cursor(egui::CursorIcon::PointingHand);
+        // The help shows over the cross as well.
+        (body.union(off.clone()), off.clicked())
     }
 }
 
@@ -280,6 +625,20 @@ pub(super) struct State {
     friend: String,
     /// Steam's names of the store tags, and when they were asked for.
     names: Option<(Instant, TagNames)>,
+    /// The installed games and those added by hand that the dynamic collections
+    /// were last filled from, as one number. `None`: they are to be filled again.
+    pub(super) filled: Option<u64>,
+    /// When a dynamic collection has asked for the games of a player since the
+    /// sign-in: the player's own, or a friend's. `None`: they have come.
+    asked: HashMap<SteamId, Option<Instant>>,
+}
+
+impl State {
+    /// The library itself asks for the player's own games then.
+    pub(super) fn signed_in(&mut self, me: SteamId) {
+        self.asked = [(me, Some(Instant::now()))].into();
+        self.filled = None;
+    }
 }
 
 /// A line of text to write in, without a frame, in the middle of `rect`.
@@ -320,6 +679,72 @@ fn group_title(ui: &Ui, at: egui::Pos2, title: &str) -> f32 {
 }
 
 impl Library {
+    /// Fills the dynamic collections again when something they go by has changed.
+    pub(crate) fn fill_dynamic(&mut self, ctx: &Ctx) {
+        // Without the list of what is owned the games of the last time stay.
+        if ctx.state.apps.is_none() || self.collections.iter().all(|c| c.dynamic.is_none()) {
+            return;
+        }
+        let mut from = DefaultHasher::new();
+        ctx.local.games.iter().for_each(|g| (g.app_id, g.last_played, g.playtime_minutes).hash(&mut from));
+        self.custom.iter().for_each(|g| (g.id, &g.name).hash(&mut from));
+        let from = Some(from.finish());
+        let late = |asked: &Option<Instant>| asked.is_some_and(|t| t.elapsed() >= AGAIN);
+        let again = ctx.state.online() && self.steam.filter.asked.values().any(late);
+        if self.steam.filter.filled == from && !again {
+            return;
+        }
+        self.steam.filter.filled = from;
+        if again {
+            self.steam.filter.asked.retain(|_, asked| !late(asked));
+        }
+        let rules = |c: &Collection| c.dynamic.as_ref().map(|d| Rules::read(&d.steam.filter).unwrap_or_default());
+        let rules: Vec<Option<Rules>> = self.collections.iter().map(rules).collect();
+        rules.iter().flatten().flat_map(Rules::choices).for_each(|c| self.ask_once(ctx, c));
+        let rows = self.unsorted_rows(ctx);
+        for (c, rules) in self.collections.iter_mut().zip(&rules) {
+            let (Some(d), Some(rules)) = (&c.dynamic, rules) else { continue };
+            // Until the answers are here, too.
+            if !rules.choices().all(|c| c.answered(ctx.state)) {
+                continue;
+            }
+            // An empty filter finds nothing, not everything.
+            let sieve = (!rules.is_empty()).then(|| Sieve::new(rules, ctx.state, ctx.local));
+            let found = rows.iter().filter(|r| sieve.as_ref().is_some_and(|s| s.passes(r))).map(|r| r.id);
+            c.games = found.chain(d.added.iter().copied()).filter(|id| !d.steam.removed.contains(id)).collect();
+        }
+    }
+
+    /// Asks for the games that a filter of a dynamic collection goes by, unless
+    /// they are here or were asked for lately.
+    fn ask_once(&mut self, ctx: &Ctx, choice: Choice) {
+        let who = match choice {
+            Played | Unplayed => ctx.state.steam_id,
+            Friend(id) => id,
+            _ => return,
+        };
+        let asked = &mut self.steam.filter.asked;
+        if choice.answered(ctx.state) {
+            asked.insert(who, None);
+        } else if ctx.state.online() && !asked.contains_key(&who) {
+            asked.insert(who, Some(Instant::now()));
+            self.ask_for(ctx, choice);
+        }
+    }
+
+    fn ask_for(&mut self, ctx: &Ctx, choice: Choice) {
+        match choice {
+            Friend(steam_id) => {
+                ctx.send(Command::LoadFriendApps { steam_id });
+                // What the friend lends to the player does not count.
+                if ctx.state.family.is_none() {
+                    self.load_family(ctx);
+                }
+            }
+            _ => ctx.send(Command::LoadPlayerGames { steam_id: ctx.state.steam_id, language: i18n::language().steam_name().into() }),
+        }
+    }
+
     /// The name of a store tag, once Steam has sent them.
     fn tag_name(&self, tag: u32) -> Option<String> {
         self.steam.filter.names.as_ref()?.1.lock().unwrap().as_ref()?.get(&tag).cloned()
@@ -362,8 +787,22 @@ impl Library {
 
     fn set_choice(&mut self, ctx: &Ctx, choice: Choice, on: bool) {
         set(&mut self.steam.filter.choices, choice, on);
-        if let (Friend(steam_id), true) = (choice, on) {
-            ctx.send(Command::LoadPlayerGames { steam_id, language: i18n::language().steam_name().into() });
+        if on && matches!(choice, Friend(_)) {
+            self.ask_for(ctx, choice);
+        }
+    }
+
+    /// The line of help for a filter.
+    fn choice_help(&self, choice: Choice, state: &client::State) -> String {
+        let name = self.choice_name(choice, state);
+        match choice {
+            Friend(id) if state.friend_apps.get(&id).is_some_and(|g| g.is_err()) => t!("Access to this user's library is denied. Check that it is shared with you, or try again later.").to_owned(),
+            Friend(_) if !state.online() => t!("Include games in a friend's library. Friends' info may not be available in offline mode.").to_owned(),
+            Friend(_) => t!("Include games from {name}", name = name),
+            // Steam has one text for all that has a name of its own, tag or not.
+            Tag(_) | Eased(_) => t!("Include apps tagged {tag} on Steam.", tag = name),
+            Language(_) => name,
+            _ => choice.help().to_owned(),
         }
     }
 
@@ -371,50 +810,31 @@ impl Library {
     /// which is one line high. Returns the height they need.
     pub(super) fn chips(&mut self, ui: &mut Ui, ctx: &Ctx, room: Rect, mine: impl Fn(Choice) -> bool) -> f32 {
         let choices: Vec<Choice> = self.steam.filter.choices.iter().copied().filter(|c| mine(*c)).collect();
+        let mut row = Chips::new(room);
+        if let Some(choice) = self.choice_chips(ui, ctx, &mut row, &choices, true) {
+            self.set_choice(ctx, choice, false);
+        }
+        row.height()
+    }
+
+    /// A chip for each of `choices`. Returns the one whose cross was clicked.
+    pub(super) fn choice_chips(&mut self, ui: &mut Ui, ctx: &Ctx, row: &mut Chips, choices: &[Choice], cross: bool) -> Option<Choice> {
         if choices.iter().any(|c| matches!(c, Tag(_))) {
             self.load_tag_names();
         }
-        let mut at = room.min + vec2(4.0, 4.0);
-        for choice in choices {
+        let mut off = None;
+        for &choice in choices {
             let name = self.choice_name(choice, ctx.state);
-            let denied = matches!(choice, Friend(id) if ctx.state.player_games.get(&id).is_some_and(|g| g.is_err()));
-            let text = ui.painter().layout_no_wrap(name.clone(), w::font(13.0), Color32::WHITE);
-            let cut = text.size().x > 120.0;
-            let shown = text.size().x.min(120.0).ceil();
-            // The picture of a friend, 18 wide and 6 before the name.
-            let face = if matches!(choice, Friend(_)) { 24.0 } else { 0.0 };
-            let size = vec2(6.0 + face + shown + 4.0 + 10.0 + 6.0, 22.0);
-            if at.x + size.x + 2.0 > room.right() && at.x > room.left() + 4.0 {
-                at = pos2(room.left() + 4.0, at.y + 26.0);
-            }
-            let rect = Rect::from_min_size(at, size);
-            at.x += size.x + 4.0;
-            let id = ui.scope_id().with(("steam-chip", format!("{choice:?}")));
-            let body = ui.interact(rect, id, Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(3), if denied { hex(0x8f3636) } else { ON });
-            if let Friend(id) = choice {
-                let picture = Rect::from_min_size(rect.min + vec2(6.0, 2.0), egui::Vec2::splat(18.0));
-                w::paint_cover(ui, picture, &art::avatar(ctx.state.persona(id).avatar_hash.as_deref()), CornerRadius::same(2));
-            }
-            let words = Rect::from_min_size(rect.min + vec2(6.0 + face, 0.0), vec2(shown, rect.height()));
-            s::galley(&ui.painter().with_clip_rect(words.intersect(ui.clip_rect())), words.left_center(), Align::Min, text, Color32::WHITE);
-            let center = pos2(rect.right() - 11.0, rect.center().y);
-            let off = ui.interact(Rect::from_center_size(center, vec2(16.0, 16.0)), id.with("off"), Sense::click());
-            off.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", t!("Remove|steam"))));
-            let color = Color32::from_white_alpha(if off.hovered() || off.has_focus() { 255 } else { 77 });
-            for d in [vec2(4.0, 4.0), vec2(4.0, -4.0)] {
-                ui.painter().line_segment([center - d, center + d], Stroke::new(1.5, color));
-            }
-            if denied {
-                body.on_hover_text(t!("Access to this user's library is denied. Check that it is shared with you, or try again later."));
-            } else if cut {
-                body.on_hover_text(name);
-            }
-            if off.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.set_choice(ctx, choice, false);
+            let denied = matches!(choice, Friend(id) if ctx.state.friend_apps.get(&id).is_some_and(|g| g.is_err()));
+            let faces = if let Friend(id) = choice { vec![art::avatar(ctx.state.persona(id).avatar_hash.as_deref())] } else { Vec::new() };
+            let look = ChipLook { fill: if denied { hex(0x8f3636) } else { ON }, faces, cross, ..Default::default() };
+            let (body, clicked) = row.add(ui, ("steam-chip", format!("{choice:?}")), &name, &look);
+            s::tip_under(body, &self.choice_help(choice, ctx.state));
+            if clicked {
+                off = Some(choice);
             }
         }
-        (at.y + 26.0 - room.top()).max(room.height())
+        off
     }
 
     /// The panel, 42 points to the right of the left edge of its `button`. It
@@ -469,7 +889,9 @@ impl Library {
         if resp.changed() {
             self.set_choice(ctx, choice, on);
         }
-        resp.rect.right()
+        let right = resp.rect.right();
+        super::side::tip(resp, egui::RectAlign::RIGHT, &self.choice_help(choice, ctx.state));
+        right
     }
 
     /// A title and its lines, from `at` down. Returns the right end of the longest one.
@@ -507,7 +929,7 @@ impl Library {
             let most = ui.ctx().content_rect().height() - 60.0;
             egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 if s::drop_row(ui, list, none, now.is_none()).clicked() {
-                    self.steam.filter.choices.retain(|c| !choices.iter().any(|o| o.0 == *c));
+                    self.steam.filter.choices.retain(|c| !choices.iter().any(|o| o.0 == *c || o.0.excludes(*c)));
                     ui.close();
                 }
                 for &(choice, name) in choices {
@@ -589,13 +1011,32 @@ impl Library {
         found.into_iter().take(10).map(|(tag, _)| Tag(tag)).collect()
     }
 
+    /// The panel in the page of a dynamic collection. True once it has changed `choices`.
+    pub(super) fn edit_choices(&mut self, ui: &mut Ui, ctx: &Ctx, choices: &mut Vec<Choice>) -> bool {
+        let before = choices.clone();
+        std::mem::swap(&mut self.steam.filter.choices, choices);
+        self.filter_lines(ui, ctx, true);
+        std::mem::swap(&mut self.steam.filter.choices, choices);
+        *choices != before
+    }
+
     /// What is in the panel.
     pub(crate) fn steam_filter_panel(&mut self, ui: &mut Ui, _t: &Theme, ctx: &Ctx) -> bool {
+        self.filter_lines(ui, ctx, false);
+        true
+    }
+
+    /// The lines of the panel. In a page it has no title and nothing to save,
+    /// and the fields go over the whole width.
+    fn filter_lines(&mut self, ui: &mut Ui, ctx: &Ctx, in_page: bool) {
         self.load_tag_names();
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        let origin = ui.max_rect().min;
+        let top = ui.max_rect().min;
+        let origin = top - vec2(0.0, if in_page { 32.0 } else { 0.0 });
         let at = |x: f32, y: f32| origin + vec2(x, y);
-        s::line(ui.painter(), at(0.0, 14.0), Align::Min, t!("Library Filters"), egui::FontId::new(22.0, ui::theme::bold()), Color32::WHITE);
+        if !in_page {
+            s::line(ui.painter(), at(0.0, 14.0), Align::Min, t!("Library Filters"), egui::FontId::new(22.0, ui::theme::bold()), Color32::WHITE);
+        }
 
         // Three columns, each as wide as its longest line.
         let players = self.choice_group(ui, ctx, at(0.0, 32.0), t!("Players|filter"), &PLAYERS);
@@ -620,7 +1061,7 @@ impl Library {
         let list = self.choice_list(ui, ctx, at(third, 52.0), 195.0, t!("Any language"), t!("Any language"), &all);
         let genres = self.choice_group(ui, ctx, at(third, 93.0), t!("Genre"), &GENRES);
 
-        let width = list.max(genres).ceil() - origin.x;
+        let width = if in_page { ui.available_width() } else { list.max(genres).ceil() - origin.x };
         let half = ((width - 24.0) / 2.0).floor();
         let tags = self.choice_search(ui, ctx, at(0.0, 367.0), half, true);
         let friends = self.choice_search(ui, ctx, at(half + 24.0, 367.0), half, false);
@@ -651,8 +1092,49 @@ impl Library {
         if more.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.steam.filter.eased = !self.steam.filter.eased;
         }
-        ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, rect.bottom())), Sense::hover());
-        true
+        if !in_page && self.save_button(ui, pos2(origin.x + width, rect.center().y)) {
+            self.save_choices(ctx);
+        }
+        ui.allocate_rect(Rect::from_min_max(top, pos2(origin.x + width, rect.bottom())), Sense::hover());
+    }
+
+    /// "Save as Dynamic Collection", dead while no filter is on. `at`: the middle of its right edge.
+    fn save_button(&self, ui: &Ui, at: egui::Pos2) -> bool {
+        let on = !self.steam.filter.choices.is_empty();
+        let color = if on { hex(0xdfe3e6) } else { hex(0x9f9fa3) };
+        let label = t!("Save as {icon}Dynamic Collection", icon = "\0");
+        let (before, after) = label.split_once('\0').unwrap_or((&label, ""));
+        let [before, after] = [before.trim_end(), after.trim_start()].map(|part| ui.painter().layout_no_wrap(part.to_owned(), s::font_light(14.0), color));
+        // The glyph is 20 wide, with a space before it.
+        let glyph = 25.0;
+        let size = vec2((24.0 + before.size().x + glyph + after.size().x).ceil(), 32.0);
+        let rect = Rect::from_min_size(pos2(at.x - size.x, at.y - 16.0), size);
+        let resp = ui.interact(rect, ui.scope_id().with("steam-save"), if on { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, t!("Save as Dynamic Collection")));
+        let k = ui.ctx().animate_bool_with_time(resp.id, on && resp.hovered(), 0.2);
+        if on {
+            s::sliding(ui.painter(), rect, hex(0x47bfff), hex(0x1a44c2), 0.25 * (1.0 - k), CornerRadius::same(2));
+        } else {
+            ui.painter().rect_filled(rect, CornerRadius::same(2), hex(0x4b6ea3));
+        }
+        let end = s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, before, color).right();
+        let mark = Rect::from_min_size(pos2(end + 4.0, rect.center().y - 10.0), egui::Vec2::splat(20.0));
+        glyphs::paint(ui, mark, glyphs::DYNAMIC, if on { color } else { Color32::from_white_alpha(27) });
+        s::galley(ui.painter(), pos2(end + glyph, rect.center().y), Align::Min, after, color);
+        s::focus(ui, &resp, rect, 2);
+        let resp = s::tip_under(resp, t!("Dynamic collections use filters to create collections that update as your library grows."));
+        on && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    /// Asks for the name of a collection that the filters of the panel fill.
+    fn save_choices(&mut self, ctx: &Ctx) {
+        let mut filter = blank();
+        store(&mut filter, &[], &self.steam.filter.choices);
+        let names: Vec<String> = self.steam.filter.choices.iter().map(|c| self.choice_name(*c, ctx.state)).collect();
+        let name = super::side::listing(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let name = if name.chars().count() <= super::dialogs::LONGEST_NAME { name } else { String::new() };
+        self.steam.filter.open = false;
+        self.naming = Some(Naming { name, filter: Some(filter), ..Default::default() });
     }
 }
 
@@ -670,6 +1152,13 @@ mod tests {
         assert_eq!(on, [DualSense, NotVr, Deck(0), Cards, Unplayed, Tag(19), Language(0)]);
         set(&mut on, Cards, false);
         assert!(!on.contains(&Cards));
+
+        // One list for all ratings, of which the panel has only those of the Steam Deck.
+        for other in [24, 25, 29, 34] {
+            let mut on = vec![Other(2, other), Other(2, 10)];
+            set(&mut on, Deck(3), true);
+            assert_eq!(on, [Other(2, 10), Deck(3)], "{other}");
+        }
     }
 
     #[test]
@@ -679,10 +1168,11 @@ mod tests {
         let mut state = client::State { steam_id: 1, private_apps: Some([1].into()), ..Default::default() };
         let game = |id, minutes| model::PlayerGame { app_id: id, playtime_minutes: minutes, ..Default::default() };
         state.apply(&client::Event::PlayerGames { steam_id: 1, result: Ok(vec![game(620, 90), game(1, 0)]) });
-        state.apply(&client::Event::PlayerGames { steam_id: 7, result: Ok(vec![game(1, 5)]) });
+        state.apply(&client::Event::FriendApps { steam_id: 7, result: Ok(vec![1]) });
         let local = local::LocalState::default();
         let found = |text: &str, choices: &[Choice]| {
-            let sieve = Sieve::new(text, choices, &state, &local);
+            let rules = Rules::all(text, choices);
+            let sieve = Sieve::new(&rules, &state, &local);
             [(&portal, "Portal 2"), (&tilt, "Tilt")].map(|(app, name)| sieve.passes(&Row { id: app.app_id, name: name.into(), owned: Some(app), ..Default::default() }))
         };
         for (text, choices, both) in [
@@ -703,13 +1193,229 @@ mod tests {
         ] {
             assert_eq!(found(text, choices), both, "{text:?} {choices:?}");
         }
+
+        // A game that was added by hand has no rating and no categories.
+        let by_hand = |choice: Choice| {
+            let rules = Rules::all("", &[choice]);
+            Sieve::new(&rules, &state, &local).passes(&Row { id: 9, name: "Tool".into(), custom: Some(0), ..Default::default() })
+        };
+        assert!([Deck(0), Other(2, 25), NotVr].into_iter().all(by_hand), "these only leave out");
+        assert!(![Deck(2), Other(2, 24), Vr].into_iter().any(by_hand));
     }
 
     #[test]
-    fn every_filter_of_the_panel_has_a_name() {
+    fn every_filter_is_found_again_in_the_format_of_steam() {
+        let groups = [&PLAYERS[..], &STATES, &HARDWARE, &FEATURES, &GENRES, &PADS, &DECK, &GAMEPLAY, &VISUAL, &AUDIO, &INPUT];
+        let more = (0..languages().len()).map(Language).chain([Friend(FIRST_ACCOUNT + 100), Other(2, 10), Other(2, 99), Other(5, 4000)]);
+        let mut places = HashSet::new();
+        for choice in groups.into_iter().flatten().copied().chain(more) {
+            let (group, number) = choice.stored();
+            assert_eq!(Choice::read(group, number), choice);
+            assert!(places.insert((group, number)), "{choice:?} has the place of another one");
+        }
+        assert_eq!((Choice::read(7, 2), Choice::read(7, 30), Choice::read(7, 29)), (Language(2), Language(29), Other(7, 29)));
+    }
+
+    /// A filter of Steam with these numbers in some of its groups.
+    fn filter(text: &str, groups: &[(usize, bool, &[u32])]) -> Value {
+        let mut filter = blank();
+        filter["strSearchText"] = text.into();
+        for (group, one, numbers) in groups {
+            filter["filterGroups"][group] = json!({ "rgOptions": numbers, "bAcceptUnion": one });
+        }
+        filter
+    }
+
+    fn dynamic(filter: Value, added: &[AppId], removed: &[AppId]) -> Collection {
+        let steam = client::collections::Dynamic { filter, removed: removed.iter().copied().collect() };
+        Collection::of("uc-dyn".into(), client::collections::Entry { name: "Mine".into(), games: added.iter().copied().collect(), dynamic: Some(steam) })
+    }
+
+    /// Games 1 to 4: the first two are installed, the first and the third were
+    /// played, tag 19 is on the odd ones and tag 492 on the last two.
+    fn library() -> super::super::bench::Bench {
+        let mut bench = super::super::bench::Bench::new(&[(1, 90, 5), (2, 0, 0), (3, 10, 7), (4, 0, 0)], 2);
+        for app in bench.state.apps.as_mut().unwrap().values_mut() {
+            app.tags = [(19, app.app_id % 2 == 1), (492, app.app_id > 2)].into_iter().filter(|t| t.1).map(|t| t.0).collect();
+        }
+        bench
+    }
+
+    #[test]
+    fn a_dynamic_collection_holds_what_its_filter_finds() {
+        let mut bench = library();
+        let mut found = |c: Collection| {
+            bench.library.collections = vec![c];
+            bench.library.steam.refill();
+            bench.with(|library, ctx| library.fill_dynamic(ctx));
+            bench.library.collections[0].games.iter().copied().collect::<Vec<_>>()
+        };
+        assert_eq!(found(dynamic(filter("", &[(4, false, &[19, 492])]), &[], &[])), [3], "all of a group");
+        assert_eq!(found(dynamic(filter("", &[(4, true, &[19, 492])]), &[], &[])), [1, 3, 4], "one of a group");
+        assert_eq!(found(dynamic(filter("", &[(4, true, &[19, 492]), (1, false, &[1])]), &[], &[])), [1], "and every group");
+        assert_eq!(found(dynamic(filter("", &[(4, false, &[19])]), &[2], &[3])), [1, 2], "with those put in and without those taken out");
+        assert_eq!(found(dynamic(filter("", &[(1, false, &[4])]), &[], &[])), [2, 4]);
+        assert_eq!(found(dynamic(filter("me 4", &[]), &[], &[])), [4], "a text");
+        assert_eq!(found(dynamic(blank(), &[2], &[])), [2], "an empty filter finds nothing");
+        assert_eq!(found(dynamic(filter("", &[(2, false, &[15]), (1, false, &[4])]), &[], &[])), [2, 4], "all games of the list for the Steam Deck");
+        assert_eq!(found(dynamic(filter("", &[(0, true, &[4])]), &[], &[])), [1, 2, 3, 4], "types do not count in a collection");
+        assert_eq!(found(dynamic(filter("", &[(4, false, &[19]), (2, false, &[99])]), &[2], &[])), [2], "nothing meets an unknown filter");
+        let mut later = filter("", &[(4, false, &[19])]);
+        later["nFormatVersion"] = 3.into();
+        assert_eq!(found(dynamic(later, &[2], &[])), [2], "a filter of another version");
+    }
+
+    #[test]
+    fn a_dynamic_collection_follows_the_library() {
+        let mut bench = library();
+        bench.library.collections = vec![dynamic(filter("", &[(1, false, &[1]), (6, false, &[100])]), &[], &[])];
+        bench.library.collections[0].games = [2].into();
+        let friend = FIRST_ACCOUNT + 100;
+        let games = |bench: &mut super::super::bench::Bench| {
+            bench.with(|library, ctx| library.fill_dynamic(ctx));
+            bench.library.collections[0].games.iter().copied().collect::<Vec<_>>()
+        };
+        // The games of the friend are asked for once; until then all stays as it was.
+        bench.state.link = client::Link::Online;
+        assert_eq!((games(&mut bench), games(&mut bench)), (vec![2], vec![2]));
+        assert!(matches!(&bench.sent[..], [Command::LoadFriendApps { steam_id }, Command::LoadFamily { .. }] if *steam_id == friend));
+        let hear = |bench: &mut super::super::bench::Bench, answer: client::Event| {
+            bench.state.apply(&answer);
+            bench.library.steam.on_event(&answer);
+        };
+        hear(&mut bench, client::Event::FriendApps { steam_id: friend, result: Ok(vec![1, 3]) });
+        assert_eq!(games(&mut bench), [1]);
+        // Installed meanwhile.
+        bench.local.games.push(InstalledGame { app_id: 3, ..bench.local.games[0].clone() });
+        assert_eq!(games(&mut bench), [1, 3]);
+
+        // Game 1 is the friend's copy, of game 3 the player has one too.
+        bench.state.phase = client::state::Phase::LoggedIn;
+        let shared = |app_id, owners: &[SteamId]| model::SharedApp { app_id, owners: owners.into(), ..Default::default() };
+        let family = |owners: &[SteamId], preferred: &[(AppId, SteamId)]| {
+            let family = model::Family { shared_available: true, shared: vec![shared(1, owners), shared(3, &[0, friend])], preferred: preferred.into(), ..Default::default() };
+            client::Event::Family { steam_id: 0, result: Ok(model::FamilyStatus { family: Some(family), ..Default::default() }) }
+        };
+        for (owners, preferred, wanted) in [(&[friend][..], &[][..], vec![3]), (&[8, friend], &[(1, 8)], vec![1, 3]), (&[8, friend], &[(1, friend)], vec![3])] {
+            hear(&mut bench, family(owners, preferred));
+            assert_eq!(games(&mut bench), wanted, "{owners:?} {preferred:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_request_changes_no_dynamic_collection() {
+        let friend = FIRST_ACCOUNT + 100;
+        let mut bench = library();
+        bench.state.link = client::Link::Online;
+        bench.library.collections = vec![dynamic(filter("", &[(1, false, &[4])]), &[], &[]), dynamic(filter("", &[(6, false, &[100])]), &[], &[])];
+        for c in &mut bench.library.collections {
+            c.games = [2].into();
+        }
+        bench.state.player_games.clear();
+        let hear = |bench: &mut super::super::bench::Bench, answer: client::Event| {
+            bench.state.apply(&answer);
+            bench.library.steam.on_event(&answer);
+            bench.sent.clear();
+            bench.with(|library, ctx| library.fill_dynamic(ctx));
+            [0, 1].map(|i| bench.library.collections[i].games.iter().copied().collect::<Vec<_>>())
+        };
+        let mine = |result| client::Event::PlayerGames { steam_id: 0, result };
+        let theirs = |result| client::Event::FriendApps { steam_id: friend, result };
+        let requests = |bench: &super::super::bench::Bench| bench.sent.iter().filter(|c| matches!(c, Command::LoadPlayerGames { .. } | Command::LoadFriendApps { .. })).count();
+
+        bench.library.steam.on_event(&client::Event::LoggedIn { steam_id: 0, account: String::new() });
+        assert_eq!(hear(&mut bench, mine(Err("timeout".into()))), [[2], [2]]);
+        assert_eq!(requests(&bench), 1, "the library has asked for the player's own games at the sign-in");
+        assert_eq!(hear(&mut bench, theirs(Err("timeout".into()))), [[2], [2]]);
+        assert_eq!(requests(&bench), 0, "not at once");
+        // An hour later both are asked for again, once.
+        let hour = Instant::now().checked_sub(AGAIN).unwrap();
+        bench.library.steam.filter.asked.values_mut().for_each(|t| *t = Some(hour));
+        for wanted in [2, 0] {
+            bench.sent.clear();
+            bench.with(|library, ctx| library.fill_dynamic(ctx));
+            assert_eq!(requests(&bench), wanted);
+        }
+
+        let played = model::PlayerGame { app_id: 1, playtime_minutes: 5, ..Default::default() };
+        assert_eq!(hear(&mut bench, mine(Ok(vec![played]))), [vec![2, 3, 4], vec![2]]);
+        assert_eq!(hear(&mut bench, theirs(Ok(vec![1, 4]))), [vec![2, 3, 4], vec![1, 4]]);
+        assert_eq!(hear(&mut bench, mine(Err("timeout".into()))), [vec![2, 3, 4], vec![1, 4]]);
+        assert_eq!(hear(&mut bench, theirs(Err("timeout".into()))), [vec![2, 3, 4], vec![1, 4]]);
+        assert!(hear(&mut bench, theirs(Err("private".into())))[1].is_empty(), "nobody may see it any more");
+        assert_eq!(requests(&bench), 0, "that is an answer");
+    }
+
+    #[test]
+    fn a_dynamic_collection_goes_through_the_library_unchanged() {
+        let mut spec = filter("", &[(4, true, &[19, 492])]);
+        spec["later"] = json!({ "a": [1, null] });
+        spec["filterGroups"][2]["weight"] = 2.into();
+        spec["filterGroups"][2]["rgOptions"] = json!([99, "x"]);
+        let theirs = dynamic(spec, &[2], &[3]).entry();
+        let mut bench = library();
+        bench.library.account = Some(1);
+        bench.state.link = client::Link::Online;
+        let all: client::collections::Collections = [("favorite", Default::default()), ("hidden", Default::default()), ("uc-dyn", theirs.clone())].map(|(id, e)| (id.to_string(), e)).into();
+        bench.library.merge_steam_collections(all.clone());
+        bench.with(|library, ctx| library.tick(ctx));
+        let saved = bench.library.save().unwrap();
+        let file: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(file["collections"], json!([]), "an older Aurora would write it to Steam without its filter");
+        bench.library = Library { account: Some(1), ..Default::default() };
+        bench.library.load(&saved);
+        assert_eq!(bench.library.collections_local()["uc-dyn"], theirs);
+        // What it held stays until it is filled again.
+        bench.library.collections[0].games = [1, 2].into();
+        bench.library.merge_steam_collections(all);
+        assert_eq!(bench.library.collections[0].games, [1, 2].into());
+        bench.with(|library, ctx| library.sync_collections(ctx));
+        assert!(!bench.sent.iter().any(|c| matches!(c, Command::SaveSteamCollections { .. })), "nothing to write");
+
+        // A game that is taken out and one that is put in are the only change.
+        bench.library.collections[0].take(1);
+        bench.library.collections[0].put(4);
+        bench.with(|library, ctx| library.sync_collections(ctx));
+        let Some(Command::SaveSteamCollections { save, delete }) = bench.sent.last() else { panic!("{:?}", bench.sent) };
+        let mut wanted = theirs.clone();
+        wanted.games.insert(4);
+        wanted.dynamic.as_mut().unwrap().removed.insert(1);
+        assert_eq!((save.len(), &save[0].base, &save[0].now, delete.len()), (1, &Some(theirs), &wanted, 0));
+    }
+
+    #[test]
+    fn the_panel_changes_only_its_own_numbers_in_a_filter() {
+        let mut spec = filter("", &[(2, false, &[7, 99]), (4, true, &[19])]);
+        spec["filterGroups"][2]["rgOptions"].as_array_mut().unwrap().push("x".into());
+        let before: Vec<Choice> = Rules::read(&spec).unwrap().choices().collect();
+        let mut after = before.clone();
+        set(&mut after, Vr, true);
+        let was = spec.clone();
+        assert!(store(&mut spec, &before, &after));
+        assert_eq!(spec["filterGroups"][2]["rgOptions"], json!([7, 99, "x", 3]));
+        let vr = after.clone();
+        // The other one goes, because both cannot be on.
+        set(&mut after, NotVr, true);
+        store(&mut spec, &vr, &after);
+        assert_eq!(spec["filterGroups"][2]["rgOptions"], json!([7, 99, "x", 26]));
+        store(&mut spec, &after, &before);
+        assert_eq!(spec, was);
+        assert!(!store(&mut spec, &before, &before));
+
+        // A filter from before there were languages gets the missing groups.
+        let mut old = json!({ "nFormatVersion": 2, "strSearchText": "", "filterGroups": [{ "rgOptions": [], "bAcceptUnion": true }, {}] });
+        assert!(store(&mut old, &[], &[Language(2), Played]));
+        assert_eq!(Rules::read(&old).unwrap().sorted(), [Played, Language(2)]);
+        assert_eq!((old["filterGroups"].as_array().unwrap().len(), &old["filterGroups"][1]["rgOptions"]), (8, &json!([3])));
+    }
+
+    #[test]
+    fn every_filter_of_the_panel_has_a_name_and_a_line_of_help() {
         let groups = [&PLAYERS[..], &STATES, &HARDWARE, &FEATURES, &GENRES, &PADS, &DECK, &GAMEPLAY, &VISUAL, &AUDIO, &INPUT];
         for choice in groups.into_iter().flatten() {
             assert!(!choice.label().is_empty(), "{choice:?}");
+            // Tags and accessibility have a text with their name.
+            assert!(!choice.help().is_empty() || matches!(choice, Tag(_) | Eased(_)), "{choice:?}");
         }
     }
 
@@ -724,6 +1430,19 @@ mod tests {
             shapes.iter().find(|s| s.1 == ON && s.0.height() == 22.0).expect("a chip").0.width()
         };
         assert_eq!(width(Friend(7)), width(SinglePlayer) + 24.0);
+        // The name of a friend is cut after 120 points, that of a filter is not.
+        let long = model::Persona { steam_id: 7, name: Other(2, 25).label().into(), ..Default::default() };
+        bench.state.apply(&client::Event::Personas(vec![long]));
+        let mut width = |choice| {
+            bench.library.steam.filter.choices = vec![choice];
+            let shapes = bench.frame(0.2, vec![]);
+            shapes.iter().find(|s| s.1 == ON && s.0.height() == 22.0).expect("a chip").0
+        };
+        assert_eq!(width(Friend(7)).width(), 30.0 + 120.0 + 20.0);
+        assert!(width(Other(2, 25)).width() > 6.0 + 130.0 + 20.0);
+        // The longest one ends before the cross that leaves the search, which begins at 195.
+        let longest = width(Deck(0));
+        assert!((185.0..=193.0).contains(&longest.right()), "{longest:?}");
     }
 
     #[test]
@@ -741,6 +1460,18 @@ mod tests {
         let mut boxes: Vec<_> = shapes.iter().filter(|s| s.0.size() == vec2(16.0, 16.0) && s.0.left() == 285.0).map(|s| s.0.top()).collect();
         boxes.dedup();
         assert_eq!(boxes, [234.0, 255.0, 276.0, 297.0, 444.0, 465.0, 486.0, 507.0]);
+
+        // The chosen filters go into a new collection.
+        bench.library.steam.filter.choices = vec![Cooperative, Unplayed, Tag(19)];
+        let shapes = bench.frame(0.2, vec![]);
+        let access = shapes.iter().find(|s| s.1 == RAISED && s.0.height() == 36.0).expect("the button at the left").0;
+        bench.click(pos2(panel.right() - 60.0, access.center().y));
+        let naming = bench.library.naming.take().expect("the question for its name");
+        let filter = naming.filter.unwrap();
+        assert_eq!(filter["filterGroups"].as_array().unwrap().iter().map(|g| g["rgOptions"].to_string()).collect::<Vec<_>>(), ["[]", "[4]", "[9]", "[]", "[19]", "[]", "[]", "[]", "[]"]);
+        bench.library.steam.filter.choices.clear();
+        bench.library.steam.filter.open = true;
+        (0..4).for_each(|_| _ = bench.frame(0.2, vec![]));
 
         // A click beside it closes it and does nothing else.
         let at = pos2(120.0, 246.0);

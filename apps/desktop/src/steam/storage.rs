@@ -136,6 +136,10 @@ enum Step {
 /// Where a job stands. `part`: the engine says it runs. `done`: its result is
 /// on the disk. A job that never shows has failed before it began.
 fn step(job: &mut Option<Job>, part: Option<f32>, done: impl FnOnce() -> bool) -> Step {
+    if job.is_none() && part.is_some() {
+        // It was started in another dialog, which is closed.
+        *job = Some(Job { at: Instant::now(), seen: true });
+    }
     let Some(job) = job else { return Step::Ask };
     if let Some(part) = part {
         job.seen = true;
@@ -279,6 +283,9 @@ impl MoveDialog {
     fn steam(&mut self, ui: &Ui, ctx: &mut Ctx, salt: &str) -> bool {
         let app = self.game.app_id;
         let part = ctx.state.moving.get(&app).map(|p| p.fraction());
+        if self.job.is_none() && let Some(p) = ctx.state.moving.get(&app) {
+            self.dest = p.to.clone();
+        }
         // Only the record of the game in the other folder tells that all is there.
         let record = |lib: &Path| lib.join("steamapps").join(format!("appmanifest_{app}.acf")).is_file();
         let there = || self.dest.as_deref().is_some_and(record) && !record(&self.game.library);
@@ -346,6 +353,9 @@ impl BackupDialog {
             self.saved = self.target.as_deref().and_then(|t| local::manage::inspect_backup(t).ok()).map(|b| b.total_bytes);
         }
         let step = step(&mut self.job, part, || self.saved.is_some());
+        if step == Step::Failed && self.target.is_none() {
+            return false; // the dialog it was started in is closed, and a message has said how it ended
+        }
         let wait = held_up(ctx, app);
         let fits = self.folder.as_deref().and_then(available_space).is_none_or(|free| free >= self.game.size_on_disk);
         let mut pick = false;
@@ -356,7 +366,9 @@ impl BackupDialog {
                 text(ui, t!("Choose a directory to create the backup files:"), SOFT);
                 ui.add_space(6.0);
             }
-            pick = picked(ui, self.target.as_deref(), step == Step::Ask);
+            if step == Step::Ask || self.target.is_some() {
+                pick = picked(ui, self.target.as_deref(), step == Step::Ask);
+            }
             match step {
                 Step::Ask if wait.is_some() => notice(ui, wait.unwrap_or_default(), g::ALERT, YELLOW),
                 Step::Ask if !fits => notice(ui, t!("Not enough space|steam"), g::ALERT, YELLOW),
@@ -605,6 +617,7 @@ mod tests {
     fn a_job_that_leaves_without_a_result_has_failed() {
         let new = || Some(Job { at: Instant::now(), seen: false });
         assert_eq!(step(&mut None, None, || true), Step::Ask);
+        assert_eq!(step(&mut None, Some(0.5), || false), Step::Work(0.5), "it was started in another dialog");
         let mut job = new();
         assert_eq!(step(&mut job, None, || false), Step::Work(0.0), "the engine has not answered yet");
         assert_eq!(step(&mut job, Some(0.5), || false), Step::Work(0.5));

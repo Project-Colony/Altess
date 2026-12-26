@@ -593,6 +593,7 @@ fn library_fingerprint(bp: &BigPicture, f: &mut Frame) -> u64 {
         for name in lib.custom_names() {
             name.hash(&mut nh);
         }
+        lib.sort_names().into_iter().collect::<std::collections::BTreeMap<_, _>>().hash(&mut nh);
         (fh.finish(), hh.finish(), ch.finish(), nh.finish())
     })
     .unwrap_or_default();
@@ -624,8 +625,9 @@ fn ensure_library_cache(bp: &mut BigPicture, f: &mut Frame) {
     if bp.library_cache.as_ref().is_some_and(|c| c.fingerprint == fingerprint) {
         return;
     }
-    let (favorites, hidden, collections, non_steam) = with_library(f.app, f.actions, |lib, _| {
-        (lib.favorites_set(), lib.hidden_set(), lib.collections_summary(), lib.custom_names().enumerate().map(non_steam_entry).collect::<Vec<_>>())
+    let (favorites, hidden, collections, non_steam, sort_names) = with_library(f.app, f.actions, |lib, _| {
+        let sort_names: std::collections::HashMap<AppId, String> = lib.sort_names().into_iter().map(|(id, name)| (id, name.to_owned())).collect();
+        (lib.favorites_set(), lib.hidden_set(), lib.collections_summary(), lib.custom_names().enumerate().map(non_steam_entry).collect::<Vec<_>>(), sort_names)
     })
     .unwrap_or_default();
     let entries = crate::builtin::entries(&f.app.state, &f.app.local);
@@ -655,22 +657,26 @@ fn ensure_library_cache(bp: &mut BigPicture, f: &mut Frame) {
         })
         .collect();
     all_games.extend(non_steam);
+    let by_name = |a: &super::LibraryEntry, b: &super::LibraryEntry| {
+        // shortcut: a non-Steam game has no id here and goes by its own name; give the entry its id to sort it too.
+        model::cmp_ignore_case(sort_names.get(&a.id).unwrap_or(&a.name), sort_names.get(&b.id).unwrap_or(&b.name))
+    };
     match bp.library_sort {
-        super::LibrarySort::Title => all_games.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name)),
+        super::LibrarySort::Title => all_games.sort_by(by_name),
         super::LibrarySort::Recent => all_games.sort_by(|a, b| {
             b.last_played
                 .cmp(&a.last_played)
-                .then_with(|| model::cmp_ignore_case(&a.name, &b.name))
+                .then_with(|| by_name(a, b))
         }),
         super::LibrarySort::Playtime => all_games.sort_by(|a, b| {
             b.playtime_minutes
                 .cmp(&a.playtime_minutes)
-                .then_with(|| model::cmp_ignore_case(&a.name, &b.name))
+                .then_with(|| by_name(a, b))
         }),
         super::LibrarySort::Size => all_games.sort_by(|a, b| {
             b.size_on_disk
                 .cmp(&a.size_on_disk)
-                .then_with(|| model::cmp_ignore_case(&a.name, &b.name))
+                .then_with(|| by_name(a, b))
         }),
     }
     let n_installed = all_games.iter().filter(|g| g.installed).count();

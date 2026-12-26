@@ -31,7 +31,7 @@ impl Library {
         let mut list: Vec<WaitingUpdate> = ctx.local.games.iter().filter(due).map(|g| WaitingUpdate {
             id: g.app_id,
             name: ctx.state.app_name(g.app_id).unwrap_or(&g.name).to_owned(),
-            rule: self.steam_update_rule(g.app_id),
+            rule: self.update_rule(g.app_id),
             size: local::manage::pending_update(g),
             by_itself: g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id),
         }).collect();
@@ -42,13 +42,6 @@ impl Library {
     /// Leave an update that waits for its time to the player.
     pub(crate) fn steam_leave_out(&mut self, id: AppId) {
         self.auto_queued.insert(id);
-    }
-
-    /// When the game is updated, see [`WaitingUpdate::rule`]. With automatic
-    /// updates off, the usual choice is the next start too.
-    fn steam_update_rule(&self, id: AppId) -> u8 {
-        let off = self.flags.as_ref().is_some_and(|f| !f.lock().unwrap().auto_updates);
-        self.games.get(&id).map(|s| s.auto_update).filter(|rule| *rule != 0).unwrap_or(off.into())
     }
 
     /// Download the update of an installed game. For another one the player is
@@ -155,10 +148,18 @@ mod tests {
         flags.lock().unwrap().auto_updates = false;
         bench.library.flags = Some(flags);
         assert_eq!(list(&mut bench).iter().map(|u| u.1).collect::<Vec<_>>(), [1, 2, 1]);
+        bench.library.games.entry(4).or_default().auto_update = 3;
+        assert_eq!(list(&mut bench)[2].1, 0, "its own choice counts");
+        // The one before the others first, and not the one that waits.
+        bench.library.auto_queued.clear();
+        bench.sent.clear();
+        bench.with(|library, ctx| library.auto_update(ctx));
+        let queued = bench.sent.drain(..).filter_map(|c| if let Command::Install(r) = c { Some(r.app_id) } else { None });
+        assert_eq!(queued.collect::<Vec<_>>(), [3, 4]);
 
         bench.local.games.clear();
         assert!(!bench.with(|library, ctx| library.steam_fetch(ctx, 3, true)));
-        assert!(bench.sent.len() == 1 && bench.library.install_dialog.as_ref().is_some_and(|d| d.now));
+        assert!(bench.sent.is_empty() && bench.library.install_dialog.as_ref().is_some_and(|d| d.now));
     }
 
     #[test]

@@ -205,8 +205,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
         return;
     };
     let title = target_name(&app.state, front);
-    if let Some(known) = state.raise(&title) && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), &known) {
-        settings_window::reopen(ctx, window_id());
+    if let Some(known) = state.raise(&title) && settings_window::raise(ctx, app.tray.wayland(), window_id(), &known) {
         return;
     }
     state.seen = true;
