@@ -549,8 +549,9 @@ pub fn filter_row(ui: &mut Ui, label: &str, count: Option<u64>, on: bool) -> Res
     let end = s::galley(p, pos2(rect.left() + 41.0, y), Align::Min, cut(p, label, w::font(13.0), color, rect.width() - 90.0), color).right();
     if let Some(n) = count {
         let mut job = egui::text::LayoutJob::default();
-        job.append(&n.to_string(), 0.0, egui::TextFormat { italics: true, ..egui::TextFormat::simple(w::font(12.0), hex(0x6f8696)) });
-        s::galley(p, pos2(end + 5.0, y), Align::Min, p.layout_job(job), hex(0x6f8696));
+        let grey = if on { hex(0xd5e4ee) } else { hex(0x6f8696) };
+        job.append(&n.to_string(), 0.0, egui::TextFormat { italics: true, ..egui::TextFormat::simple(w::font(12.0), grey) });
+        s::galley(p, pos2(end + 5.0, y), Align::Min, p.layout_job(job), grey);
     }
     s::focus(ui, &resp, mark, SQUARE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
