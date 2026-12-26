@@ -262,7 +262,12 @@ impl Extension for Inventory {
                 if err == "private" {
                     w::empty(ui, &t, icons::LOCK_SIMPLE, t!("This inventory is private"), t!("Its owner has chosen not to show it."));
                 } else {
-                    w::empty(ui, &t, icons::WARNING, t!("Couldn't load this inventory"), err);
+                    w::empty(ui, &t, icons::WARNING, t!("Couldn't load this inventory"), &i18n::tr_dyn(err));
+                    ui.add_space(12.0);
+                    let retry = ui.vertical_centered(|ui| w::button(ui, &t, Some(icons::REFRESH), t!("Retry"), w::Kind::Secondary, w::Size::Sm).clicked());
+                    if retry.inner {
+                        ctx.send(Command::LoadInventory { steam_id: owner, app_id: app, context_id: cx, language: lang });
+                    }
                 }
                 return;
             }

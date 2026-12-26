@@ -49,9 +49,9 @@ impl Inventory {
         let Some(d) = &mut self.trade else { return };
         let mut close = false;
         let me = ctx.state.steam_id;
-        // Both inventories of this game, loaded once.
+        // Both inventories of this game, loaded once. One that failed before gets another try.
         let load = |who: SteamId, d: &mut TradeDialog| {
-            if !ctx.state.inventories.contains_key(&(who, d.app, d.context)) && d.asked.insert(who) {
+            if ctx.state.inventories.get(&(who, d.app, d.context)).is_none_or(|i| i.error.is_some()) && d.asked.insert(who) {
                 ctx.send(Command::LoadInventory { steam_id: who, app_id: d.app, context_id: d.context, language: i18n::language().steam_name().to_string() });
             }
         };
@@ -231,4 +231,59 @@ fn item_grid(ui: &mut Ui, t: &Theme, ctx: &Ctx, key: (SteamId, AppId, u64), pick
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    #[test]
+    fn a_trade_asks_for_the_items_of_the_partner_and_says_why_there_are_none() {
+        let (me, them, key) = (1, 2, (2, 730, 2));
+        let (tx, mut rx) = unbounded_channel();
+        let client = client::Client::from_sender(tx);
+        let (local, theme) = (local::LocalState::default(), Theme::default());
+        let mut state = client::State { steam_id: me, ..Default::default() };
+        let mut page = Inventory::default();
+        let wanted = InventoryItem { asset_id: 7, context_id: 2, tradable: true, name: "Blue pen".into(), ..Default::default() };
+        let mut open = |state: &client::State| {
+            page.trade = Some(TradeDialog::take(&wanted, 730, them, "Nova".into()));
+            let ctx = egui::Context::default();
+            ui::install_fonts(&ctx);
+            let mut shapes = Vec::new();
+            // A dialog is measured before it is painted.
+            for _ in 0..3 {
+                let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+                let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                    page.trade_dialog(ui, &theme, &mut Ctx::new(state, &local, &theme, 1.0, &client, &mut registry, &mut actions));
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let asked: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .map(|c| match c {
+                    Command::LoadInventory { steam_id, app_id, context_id, .. } => (steam_id, app_id, context_id),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let texts: Vec<_> = crate::steam::settings_window::texts(&shapes).into_iter().map(|t| t.0).collect();
+            (asked, texts)
+        };
+        let mut answer = |error: Option<&str>, items: Vec<InventoryItem>| {
+            state.inventories.insert(key, model::Inventory { steam_id: them, app_id: 730, context_id: 2, items, error: error.map(String::from), ..Default::default() });
+            open(&state)
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+
+        let (asked, texts) = answer(Some("private"), Vec::new());
+        assert_eq!(asked, [(me, 730, 2), key], "once each, although one had an answer: it was an error");
+        assert!(has(&texts, "This inventory is private."), "{texts:?}");
+        let (_, texts) = answer(Some("Steam didn't return this inventory"), Vec::new());
+        assert!(has(&texts, "Steam didn't return this inventory") && !has(&texts, "This inventory is private."), "{texts:?}");
+        let (asked, texts) = answer(None, vec![wanted.clone()]);
+        assert_eq!(asked, [(me, 730, 2)]);
+        assert!(!has(&texts, "No tradable items in this game."), "{texts:?}");
+    }
 }

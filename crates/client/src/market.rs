@@ -194,6 +194,96 @@ fn new_session_id() -> String {
     auth::random_hex(12)
 }
 
+/// A page of someone else's inventory, from the address Steam's own inventory
+/// page reads. The connection has a service for it (`Econ`), but SteamInRust
+/// reports that it refuses every account except your own, public or not.
+pub async fn others_inventory(web: &Web, steam_id: SteamId, app_id: AppId, context_id: u64, language: &str, start: Option<u64>) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {
+    let mut url = format!("{COMMUNITY}/inventory/{steam_id}/{app_id}/{context_id}?l={language}&count=2000");
+    if let Some(asset) = start {
+        url.push_str(&format!("&start_assetid={asset}"));
+    }
+    let r = web.http.get(url).send().await.map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    inventory_page(status, &r.text().await.map_err(|e| e.to_string())?)
+}
+
+/// The page has the fields of the service's answer, as JSON. `web` is signed
+/// in, so a 403 means private; signed out, Steam gives it for public ones too.
+fn inventory_page(status: u16, body: &str) -> Result<CEconGetInventoryItemsWithDescriptionsResponse, String> {
+    match status {
+        200 => {}
+        403 => return Err("private".into()),
+        429 => return Err("Steam is limiting inventory requests. Try again in a minute.".into()),
+        _ => return Err(format!("Steam answered {status}")),
+    }
+    let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    if !v.get("success").is_some_and(yes) {
+        return Err(Some(str_of(&v, "error")).filter(|e| !e.is_empty()).unwrap_or_else(|| "Steam didn't return this inventory".into()));
+    }
+    let id = |v: &Value, key: &str| v.get(key).and_then(num);
+    let text = |v: &Value, key: &str| Some(str_of(v, key));
+    let list = |v: &Value, key: &str| v.get(key).and_then(|l| l.as_array()).cloned().unwrap_or_default();
+    let lines = |v: &Value, key: &str| list(v, key).iter().map(|l| CEconItemDescriptionLine { value: text(l, "value"), color: text(l, "color"), ..Default::default() }).collect();
+    Ok(CEconGetInventoryItemsWithDescriptionsResponse {
+        assets: list(&v, "assets")
+            .iter()
+            .map(|a| CEconAsset {
+                contextid: id(a, "contextid"),
+                assetid: id(a, "assetid"),
+                classid: id(a, "classid"),
+                instanceid: id(a, "instanceid"),
+                amount: id(a, "amount").map(|n| n as i64),
+                ..Default::default()
+            })
+            .collect(),
+        descriptions: list(&v, "descriptions")
+            .iter()
+            .map(|d| CEconItemDescription {
+                classid: id(d, "classid"),
+                instanceid: id(d, "instanceid"),
+                background_color: text(d, "background_color"),
+                icon_url: text(d, "icon_url"),
+                icon_url_large: text(d, "icon_url_large"),
+                descriptions: lines(d, "descriptions"),
+                owner_descriptions: lines(d, "owner_descriptions"),
+                tradable: d.get("tradable").map(yes),
+                marketable: d.get("marketable").map(yes),
+                commodity: d.get("commodity").map(yes),
+                actions: list(d, "actions").iter().map(|x| CEconItemAction { link: text(x, "link"), name: text(x, "name") }).collect(),
+                name: text(d, "name"),
+                name_color: text(d, "name_color"),
+                r#type: text(d, "type"),
+                market_name: text(d, "market_name"),
+                market_hash_name: text(d, "market_hash_name"),
+                market_fee: text(d, "market_fee"),
+                market_tradable_restriction: id(d, "market_tradable_restriction").map(|n| n as i32),
+                market_marketable_restriction: id(d, "market_marketable_restriction").map(|n| n as i32),
+                tags: list(d, "tags")
+                    .iter()
+                    .map(|t| CEconItemTag {
+                        category: text(t, "category"),
+                        internal_name: text(t, "internal_name"),
+                        localized_category_name: text(t, "localized_category_name"),
+                        localized_tag_name: text(t, "localized_tag_name"),
+                        color: text(t, "color"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect(),
+        more_items: v.get("more_items").map(yes),
+        last_assetid: id(&v, "last_assetid"),
+        total_inventory_count: id(&v, "total_inventory_count").map(|n| n as u32),
+        ..Default::default()
+    })
+}
+
+/// Steam writes yes as `1` or as `true`.
+fn yes(v: &Value) -> bool {
+    v.as_bool().unwrap_or(num(v) == Some(1))
+}
+
 /// Every game with items in an account's inventory, read from the
 /// `g_rgAppContextData` list that Steam's inventory page is built from.
 pub async fn inventory_apps(web: Option<&Web>, steam_id: SteamId) -> (Result<Vec<model::InventoryApp>, String>, Option<model::fees::Rules>) {
@@ -655,6 +745,38 @@ mod tests {
         // What a signed-out session gets.
         let refused = super::all_rows(|_| async { Ok(json!({"eResult": 21, "cTotal": 0, "rgItems": []})) }).await;
         assert_eq!(refused, Err("Steam didn't return your listings".into()));
+    }
+
+    #[test]
+    fn reads_a_page_of_someone_elses_inventory() {
+        let page = json!({
+            "assets": [{"appid": 730, "contextid": "2", "assetid": "111", "classid": "9", "instanceid": "3", "amount": "1"}],
+            "descriptions": [{"appid": 730, "classid": "9", "instanceid": "3", "name": "Blue pen", "type": "Pen", "icon_url": "abc", "tradable": 1, "marketable": 0,
+                "market_hash_name": "Blue pen (New)", "market_tradable_restriction": 7, "name_color": "D2D2D2",
+                "descriptions": [{"type": "html", "value": "Writes blue", "color": "9da1a9"}],
+                "actions": [{"link": "steam://S%owner_steamid%A%assetid%", "name": "Look at it"}],
+                "tags": [{"category": "Rarity", "internal_name": "rare", "localized_category_name": "Rarity", "localized_tag_name": "Rare", "color": "4b69ff"}]}],
+            "total_inventory_count": 5, "more_items": 1, "last_assetid": "111", "success": 1, "rwgrsn": -2,
+        });
+        let r = super::inventory_page(200, &page.to_string()).unwrap();
+        assert_eq!((r.more_items(), r.last_assetid(), r.total_inventory_count()), (true, 111, 5));
+        let (a, d) = (&r.assets[0], &r.descriptions[0]);
+        assert_eq!((a.assetid(), a.contextid(), a.amount(), (a.classid(), a.instanceid())), (111, 2, 1, (d.classid(), d.instanceid())));
+        assert_eq!((d.name(), d.market_hash_name(), d.tradable(), d.marketable(), d.market_tradable_restriction()), ("Blue pen", "Blue pen (New)", true, false, 7));
+        assert_eq!((d.descriptions[0].value(), d.actions[0].name(), d.tags[0].localized_tag_name()), ("Writes blue", "Look at it", "Rare"));
+        // An inventory without items has no lists.
+        let empty = super::inventory_page(200, r#"{"total_inventory_count":0,"success":1,"rwgrsn":-2}"#).unwrap();
+        assert!(empty.assets.is_empty() && !empty.more_items());
+    }
+
+    #[test]
+    fn only_a_refusal_means_that_an_inventory_is_private() {
+        let why = |status, body: &str| super::inventory_page(status, body).unwrap_err();
+        assert_eq!(why(403, "null"), "private");
+        assert_eq!(why(429, "null"), "Steam is limiting inventory requests. Try again in a minute.");
+        assert_eq!(why(500, "null"), "Steam answered 500");
+        assert_eq!(why(200, "null"), "Steam didn't return this inventory");
+        assert_eq!(why(200, r#"{"success":false,"error":"No such app"}"#), "No such app");
     }
 
     #[test]

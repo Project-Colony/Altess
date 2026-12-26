@@ -3369,13 +3369,20 @@ impl Online {
         });
     }
 
+    /// Your own inventory comes over the connection, everybody else's from Steam's website.
     fn load_inventory(&self, steam_id: SteamId, app_id: AppId, context_id: u64, language: String, sink: &Sink) {
+        let inv = model::Inventory { steam_id, app_id, context_id, ..Default::default() };
+        if steam_id != self.me {
+            return self.with_web(sink, move |web, sink| async move {
+                sink(Event::Inventory(match web {
+                    Ok(w) => read_inventory(inv, |start| crate::market::others_inventory(&w, steam_id, app_id, context_id, &language, start)).await,
+                    Err(_) => model::Inventory { error: Some("Couldn't sign in to Steam Community to read this inventory".into()), ..inv },
+                }));
+            });
+        }
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let mut inv = model::Inventory { steam_id, app_id, context_id, ..Default::default() };
-            let mut start = None;
-            // Steam caps a page at 2000 items; stop at a sane total.
-            while inv.items.len() < 20_000 {
+            let inv = read_inventory(inv, |start| {
                 let req = CEconGetInventoryItemsWithDescriptionsRequest {
                     steamid: Some(steam_id),
                     appid: Some(app_id),
@@ -3386,34 +3393,15 @@ impl Online {
                     count: Some(2000),
                     ..Default::default()
                 };
-                match conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await {
-                    Ok(r) => {
-                        inv.total = r.total_inventory_count();
-                        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
-                        for a in &r.assets {
-                            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
-                            inv.items.push(econ_item(steam_id, a, d));
-                        }
-                        if r.more_items() && r.last_assetid() != 0 {
-                            start = Some(r.last_assetid());
-                        } else {
-                            break;
-                        }
-                    }
-                    Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => {
-                        inv.error = Some("private".into());
-                        break;
-                    }
-                    Err(e) => {
-                        inv.error = Some(e.to_string());
-                        break;
-                    }
+                let conn = conn.clone();
+                async move {
+                    conn.call::<_, CEconGetInventoryItemsWithDescriptionsResponse>("Econ.GetInventoryItemsWithDescriptions#1", &req).await.map_err(|e| match e {
+                        net::Error::EResult(code, _) if code == eresult::ACCESS_DENIED => "private".into(),
+                        e => e.to_string(),
+                    })
                 }
-            }
-            if inv.total == 0 {
-                inv.total = inv.items.len() as u32;
-            }
-            sink(Event::Inventory(inv));
+            });
+            sink(Event::Inventory(inv.await));
         });
     }
 
@@ -5096,6 +5084,36 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
     .unwrap_or_default()
 }
 
+/// Fill an inventory page by page. `page` answers with the items after an asset.
+async fn read_inventory<F: Future<Output = Result<CEconGetInventoryItemsWithDescriptionsResponse, String>>>(mut inv: model::Inventory, page: impl Fn(Option<u64>) -> F) -> model::Inventory {
+    let mut start = None;
+    // Steam caps a page at 2000 items; stop at a sane total.
+    while inv.items.len() < 20_000 {
+        let r = match page(start).await {
+            Ok(r) => r,
+            Err(e) => {
+                inv.error = Some(e);
+                break;
+            }
+        };
+        inv.total = r.total_inventory_count();
+        let descs: HashMap<(u64, u64), &CEconItemDescription> = r.descriptions.iter().map(|d| ((d.classid(), d.instanceid()), d)).collect();
+        for a in &r.assets {
+            let Some(d) = descs.get(&(a.classid(), a.instanceid())) else { continue };
+            inv.items.push(econ_item(inv.steam_id, a, d));
+        }
+        // The same last item again would ask for the same page for ever.
+        if !r.more_items() || r.last_assetid() == 0 || start == Some(r.last_assetid()) {
+            break;
+        }
+        start = Some(r.last_assetid());
+    }
+    if inv.total == 0 {
+        inv.total = inv.items.len() as u32;
+    }
+    inv
+}
+
 fn econ_item(owner: SteamId, a: &CEconAsset, d: &CEconItemDescription) -> model::InventoryItem {
     let color = |c: &str| Some(c.trim_start_matches('#').to_string()).filter(|c| !c.is_empty());
     model::InventoryItem {
@@ -5255,6 +5273,32 @@ mod tests {
         assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_inventory_is_read_to_its_last_page() {
+        use proto::{CEconAsset, CEconGetInventoryItemsWithDescriptionsResponse as Page, CEconItemAction, CEconItemDescription};
+        let page = |asset: u64, more: bool| Page {
+            assets: vec![CEconAsset { assetid: Some(asset), classid: Some(9), ..Default::default() }],
+            descriptions: vec![CEconItemDescription {
+                classid: Some(9),
+                name: Some("Blue pen".into()),
+                actions: vec![CEconItemAction { link: Some("steam://S%owner_steamid%A%assetid%".into()), name: Some("Look at it".into()) }],
+                ..Default::default()
+            }],
+            more_items: Some(more),
+            last_assetid: Some(asset),
+            total_inventory_count: Some(2),
+            ..Default::default()
+        };
+        let theirs = || model::Inventory { steam_id: 5, ..Default::default() };
+        let whole = super::read_inventory(theirs(), |start| std::future::ready(Ok(if start.is_none() { page(11, true) } else { page(12, false) }))).await;
+        assert_eq!((whole.items.iter().map(|i| i.asset_id).collect::<Vec<_>>(), whole.total, whole.error), (vec![11, 12], 2, None));
+        assert_eq!(whole.items[1].actions[0].1, "steam://S5A12");
+        let broken = super::read_inventory(theirs(), |start| std::future::ready(if start.is_none() { Ok(page(11, true)) } else { Err("private".into()) })).await;
+        assert_eq!((broken.items.len(), broken.error.as_deref()), (1, Some("private")));
+        // Steam that keeps sending the same page is asked twice, not for ever.
+        assert_eq!(super::read_inventory(theirs(), |_| std::future::ready(Ok(page(11, true)))).await.items.len(), 2);
     }
 
     #[test]
