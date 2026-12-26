@@ -288,7 +288,9 @@ impl Library {
                 s::galley(ui.painter(), pos2(right - 20.0, y), Align::Max, words, hex(0x09b9ff));
             }
             if games.is_empty() {
+                let gap = dynamic.and_then(|i| self.filter_gap(i, ctx.state));
                 let words = match (index, stock.len()) {
+                    (Some(_), 0) if gap.is_some() => gap.unwrap_or_default().to_owned(),
                     (Some(_), 0) if dynamic.is_some() => format!("{}\n{}", t!("No games match this filter!"), t!("Change the filter or drag games here to build this collection.")),
                     (Some(_), 0) => t!("Drag games here to build this collection.|steam").to_string(),
                     (_, 0) => t!("Nothing to see here").to_string(),
@@ -296,8 +298,14 @@ impl Library {
                     (_, n) => t!("{n} games in this collection are currently not shown due to your selected view filter.", n = n),
                 };
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.0), Sense::hover());
-                for (i, words) in words.lines().enumerate() {
-                    s::line(ui.painter(), row.center() + vec2(0.0, 25.0 * i as f32), Align::Center, words, w::font(14.0), Color32::from_white_alpha(204));
+                let color = Color32::from_white_alpha(204);
+                let mut y = row.center().y;
+                for words in words.lines() {
+                    // The longest of them does not fit into one line of a small window.
+                    let words = ui.painter().layout(words.to_owned(), w::font(14.0), color, row.width() - 52.0);
+                    let lines = words.rows.len();
+                    s::galley(ui.painter(), pos2(row.center().x, y), Align::Center, words, color);
+                    y += 25.0 * lines as f32;
                 }
                 return;
             }
@@ -434,9 +442,11 @@ impl Library {
         let Some(d) = self.collections[index].dynamic.clone() else { return };
         // Without rules the filter is of a later version of Steam: it is not changed here.
         let rules = Rules::read(&d.steam.filter);
+        // A snapshot of a list with a gap would take games out of the one in Steam.
+        let gap = self.filter_gap(index, ctx.state);
         let editing = self.steam.collections.editing;
         let top = ui.cursor().top();
-        let label = s::capitals(ui.painter(), t!("Snapshot"), w::font(14.0), 0.0, hex(0xd3d3d3));
+        let label = s::capitals(ui.painter(), t!("Snapshot"), w::font(14.0), 0.0, Color32::PLACEHOLDER);
         let freeze = Rect::from_min_size(pos2(side.max - label.size().x - 16.0, top + 2.0), vec2(label.size().x + 16.0, 23.0));
 
         let room = Rect::from_min_max(pos2(side.min, top), pos2(if editing { freeze.left() - 12.0 } else { side.max } - 24.0, top + 30.0));
@@ -481,14 +491,16 @@ impl Library {
         ui.add_space(if !row.is_empty() { row.height() } else if editing { 27.0 } else { 4.0 });
 
         if editing {
-            let resp = ui.interact(freeze, ui.scope_id().with("steam-freeze"), Sense::click());
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Snapshot")));
-            let fill = if resp.hovered() { Color32::from_rgba_unmultiplied(0xcd, 0xd5, 0xe2, 0x42) } else { Color32::from_rgba_unmultiplied(0xd3, 0xd8, 0xe0, 0x24) };
+            let live = gap.is_none();
+            let resp = ui.interact(freeze, ui.scope_id().with("steam-freeze"), if live { Sense::click() } else { Sense::hover() });
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, live, t!("Snapshot")));
+            let color = hex(0xd3d3d3).gamma_multiply(if live { 1.0 } else { 0.4 });
+            let fill = if live && resp.hovered() { Color32::from_rgba_unmultiplied(0xcd, 0xd5, 0xe2, 0x42) } else { Color32::from_rgba_unmultiplied(0xd3, 0xd8, 0xe0, 0x24) };
             ui.painter().rect_filled(freeze, CornerRadius::same(4), fill);
-            s::galley(ui.painter(), freeze.center(), Align::Center, label, hex(0xd3d3d3));
+            s::galley(ui.painter(), freeze.center(), Align::Center, label, color);
             s::focus(ui, &resp, freeze, CornerRadius::same(4));
-            let resp = s::tip_under(resp, t!("Convert this dynamic collection to a simple one, freezing the current game list."));
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let resp = s::tip_under(resp, gap.unwrap_or(t!("Convert this dynamic collection to a simple one, freezing the current game list.")));
+            if live && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.steam.collections.freezing = Some(collection_key(&self.collections[index]));
             }
             if rules.is_some() {
@@ -508,6 +520,11 @@ impl Library {
             self.steam.refill();
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Why a dynamic collection may not hold all its games here, if so.
+    fn filter_gap(&self, index: usize, state: &client::State) -> Option<&'static str> {
+        Rules::gap(&self.collections.get(index)?.dynamic.as_ref()?.steam.filter, state)
     }
 
     /// "Snapshot": the filter goes, the games stay.
@@ -846,6 +863,34 @@ mod tests {
         bench.library.steam.collections.editing = true;
         let page = shown(&mut bench);
         assert!(page.has("Unknown") && !page.has("PLAYERS") && page.has("SNAPSHOT"));
+    }
+
+    #[test]
+    fn a_list_that_is_not_complete_cannot_become_a_simple_collection() {
+        let friend = 76_561_197_960_265_728 + 100;
+        let mut bench = dynamic();
+        bench.library.collections[0].dynamic.as_mut().unwrap().added.clear();
+        bench.library.steam.collections.editing = true;
+        let mut asks = |bench: &mut Bench, group: usize, number: u32, version: u32| {
+            let d = bench.library.collections[0].dynamic.as_mut().unwrap();
+            d.steam.filter = filter::blank();
+            d.steam.filter["nFormatVersion"] = version.into();
+            d.steam.filter["filterGroups"][group]["rgOptions"] = serde_json::json!([number]);
+            bench.library.collections[0].games.clear();
+            bench.library.steam.refill();
+            let page = shown(bench);
+            assert!(!page.has("No games match this filter!"), "{group} {number}");
+            let page = bench.click(page.text("SNAPSHOT").center());
+            page.has("OK")
+        };
+        // A rating for the Steam Machine, EA Play, a later version, a friend whose games have not come.
+        for (group, number, version) in [(2, 29, 2), (5, 4000, 2), (1, 3, 3), (6, 100, 2)] {
+            assert!(!asks(&mut bench, group, number, version), "{group} {number}");
+            assert!(bench.library.steam.collections.freezing.is_none());
+        }
+        bench.state.apply(&client::Event::FriendApps { steam_id: friend, result: Ok(vec![3]) });
+        assert!(asks(&mut bench, 6, 100, 2), "now it is known what the filter finds");
+        assert_eq!(bench.library.collections[0].games, [3].into());
     }
 
     #[test]

@@ -301,6 +301,11 @@ impl Choice {
         }
     }
 
+    /// Whether Aurora can tell which games meet it.
+    fn followed(self) -> bool {
+        !matches!(self, Other(..)) || !self.categories().is_empty() || matches!(self, Other(1, 5) | Other(2, 24 | 25))
+    }
+
     /// Whether Steam has told what this filter goes by. A failure is no answer,
     /// but in the library of a friend that is private nothing is found.
     fn answered(self, state: &client::State) -> bool {
@@ -393,6 +398,18 @@ impl Rules {
 
     pub(super) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Why a collection with the filter `spec` may hold more in Steam than here, if so.
+    pub(super) fn gap(spec: &Value, state: &client::State) -> Option<&'static str> {
+        let Some(rules) = Self::read(spec) else {
+            return Some(t!("This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added."));
+        };
+        if !rules.choices().all(Choice::followed) {
+            return Some(t!("Aurora can't tell which games meet this filter, so it finds none."));
+        }
+        let answered = state.apps.is_some() && rules.choices().all(|c| c.answered(state));
+        (!answered).then(|| t!("Steam hasn't sent everything this filter needs yet."))
     }
 
     pub(super) fn is_empty(&self) -> bool {
