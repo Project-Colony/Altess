@@ -75,7 +75,7 @@ fn folder_row(ui: &mut Ui, folder: &Folder, on: bool, fits: bool) -> bool {
     let free = caps(p, &t!("{size} free", size = ui::bytes_short(folder.free, 2)), color, 200.0);
     let end = s::galley(p, pos2(rect.right() - 16.0, y), Align::Max, free, color).left();
     let room = end - rect.left() - 44.0 - 12.0 - if folder.usual { 28.0 } else { 0.0 };
-    let name = s::cut(p, &folder.name, w::font(16.0), color, room);
+    let name = folder.shown(p, egui::TextFormat::simple(w::font(16.0), color), room);
     let name = s::galley(p, pos2(rect.left() + 44.0, y), Align::Min, name, color);
     if folder.usual {
         g::paint(ui, Rect::from_center_size(pos2(name.right() + 16.0, y - 1.0), Vec2::splat(16.0)), g::STAR, if on { Color32::WHITE } else { YELLOW });
@@ -698,7 +698,8 @@ mod tests {
         open(&mut bench);
         let painted = draw(&mut bench, vec![], install);
         // The size of Steam's window, less 24 points at each side.
-        let row = |path: &PathBuf| painted.text(&path.display().to_string()).center();
+        // The start of a long path is cut, never its last folder.
+        let row = |path: &PathBuf| painted.texts.iter().find(|t| t.1.ends_with(&format!("/{}", path.file_name().unwrap().display()))).unwrap().0.center();
         assert!((row(&folders[1]).y - row(&folders[0]).y - 54.0).abs() < 1.0);
         assert!(painted.rects.iter().any(|r| r.0.size() == vec2(492.0, 46.0) && r.1 == s::BLUE));
         let button = painted.text("Install").center();

@@ -99,6 +99,19 @@ pub fn cut_job(p: &Painter, mut job: egui::text::LayoutJob, width: f32) -> Arc<G
     p.layout_job(job)
 }
 
+/// [`cut_job`] for a path or a line that begins with one: it loses its start,
+/// because the last folders tell two paths apart.
+pub fn cut_path(p: &Painter, path: &str, format: egui::TextFormat, width: f32) -> Arc<Galley> {
+    let line = |text: String| p.layout_job(egui::text::LayoutJob::single_section(text, format.clone()));
+    let whole = line(path.to_owned());
+    if whole.size().x <= width {
+        return whole;
+    }
+    let ends: Vec<&str> = path.char_indices().map(|(at, _)| &path[at..]).collect();
+    let first = ends.partition_point(|end| line(format!("…{end}")).size().x > width);
+    line(format!("…{}", ends.get(first).unwrap_or(&"")))
+}
+
 /// Capitals with space between the letters, for titles of groups and sections
 /// and for the Play button. Paint it with [`galley`].
 pub fn capitals(p: &Painter, text: &str, font: FontId, spacing: f32, color: Color32) -> Arc<Galley> {
@@ -1373,6 +1386,21 @@ mod tests {
         });
         out.textures_delta.clear();
         out
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        let (ctx, _) = steam();
+        frame(&ctx, 0.0, vec![], |ui| {
+            let cut = |width| {
+                let galley = cut_path(ui.painter(), "/home/somebody/games/library", egui::TextFormat::simple(font(16.0), TEXT), width);
+                assert!(galley.size().x <= width.max(20.0));
+                galley.text().to_owned()
+            };
+            assert_eq!(cut(900.0), "/home/somebody/games/library");
+            assert!(cut(120.0).starts_with('…') && cut(120.0).ends_with("s/library"));
+            assert_eq!(cut(0.0), "…");
+        });
     }
 
     /// The rectangles of a picture, those inside groups included.

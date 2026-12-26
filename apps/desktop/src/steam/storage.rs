@@ -30,6 +30,17 @@ pub(crate) struct Folder {
     pub usual: bool,
 }
 
+impl Folder {
+    /// Its name in at most `width` points.
+    pub(crate) fn shown(&self, p: &egui::Painter, format: egui::TextFormat, width: f32) -> std::sync::Arc<egui::Galley> {
+        if Path::new(&self.name).is_absolute() {
+            s::cut_path(p, &self.name, format, width)
+        } else {
+            s::cut_job(p, egui::text::LayoutJob::single_section(self.name.clone(), format), width)
+        }
+    }
+}
+
 /// The library folders, looked at again now and then.
 #[derive(Default)]
 pub(crate) struct Folders {
@@ -165,7 +176,7 @@ fn picked(ui: &mut Ui, path: Option<&Path>, enabled: bool) -> bool {
         let (rect, resp) = ui.allocate_exact_size(vec2(wide, 42.0), Sense::hover());
         ui.painter().rect_filled(rect, 3.0, hex(0x3b3f48).gamma_multiply(0.5));
         let shown = path.map(|p| p.display().to_string()).unwrap_or_default();
-        let galley = s::cut(ui.painter(), &shown, s::font_light(14.0), s::TEXT_DIM, wide - 20.0);
+        let galley = s::cut_path(ui.painter(), &shown, egui::TextFormat::simple(s::font_light(14.0), s::TEXT_DIM), wide - 20.0);
         s::galley(ui.painter(), pos2(rect.left() + 10.0, rect.center().y), Align::Min, galley, s::TEXT_DIM);
         if !shown.is_empty() {
             resp.on_hover_text(shown);
@@ -183,7 +194,7 @@ fn folder_field(ui: &mut Ui, folders: &[Folder], chosen: &mut Option<PathBuf>, e
     let field = field.on_hover_cursor(egui::CursorIcon::PointingHand);
     field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &shown));
     ui.painter().rect_filled(rect, 3.0, if field.hovered() { hex(0x464d58) } else { hex(0x3b3f48).gamma_multiply(0.5) });
-    let galley = s::cut(ui.painter(), &shown, w::font(14.0), s::TEXT, rect.width() - 50.0);
+    let galley = s::cut_path(ui.painter(), &shown, egui::TextFormat::simple(w::font(14.0), s::TEXT), rect.width() - 50.0);
     s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, galley, s::TEXT);
     s::arrow_down(ui.painter(), pos2(rect.right() - 20.0, rect.center().y), hex(0x189cff));
     s::focus(ui, &field, rect, 3.0);

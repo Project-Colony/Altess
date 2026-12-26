@@ -167,8 +167,9 @@ impl State {
         let (rect, ground) = ui.allocate_exact_size(vec2(ui.available_width(), 101.0 + at.y), Sense::hover());
         let inner = rect.shrink2(vec2(8.0, 0.0));
         let p = ui.painter();
-        let path = caps(p, 12.0, &[(&drive.path.display().to_string(), s::TEXT_DEAD)], inner.width());
-        let whole = !path.elided;
+        let shown = drive.path.display().to_string().to_uppercase();
+        let path = s::cut_path(p, &shown, bold(12.0, s::TEXT_DEAD), inner.width());
+        let whole = path.text() == shown;
         s::galley(p, pos2(inner.left(), rect.top() + 34.5), Align::Min, path, s::TEXT_DEAD);
         if !whole {
             ui.interact(inner.with_max_y(rect.top() + 46.0), ground.id.with("path"), Sense::hover()).on_hover_text(drive.path.display().to_string());
@@ -232,7 +233,8 @@ impl State {
         g::paint(ui, Rect::from_min_size(pos2(rect.left() + 16.0, y - 10.0), Vec2::splat(20.0)), g::DRIVE, Color32::WHITE);
         let text = caps(p, 12.0, &[(&room(drive), Color32::WHITE)], rect.width() - 43.0 - 65.0 - 20.0);
         let end = s::galley(p, pos2(rect.right() - 43.0, y), Align::Max, text, Color32::WHITE).left();
-        let name = short(p, &drive.name, end - rect.left() - 65.0 - if drive.usual { 20.0 } else { 0.0 });
+        let format = egui::TextFormat::simple(w::font_medium(14.0), Color32::WHITE);
+        let name = drive.shown(p, format, (end - rect.left() - 65.0 - if drive.usual { 20.0 } else { 0.0 }).max(20.0));
         let name = s::galley(p, pos2(rect.left() + 49.0, y), Align::Min, name, Color32::WHITE);
         p.hline(name.x_range(), y + 6.5, Stroke::new(1.0, Color32::WHITE));
         if drive.usual {
@@ -388,11 +390,15 @@ fn short(p: &egui::Painter, name: &str, width: f32) -> Arc<egui::Galley> {
     s::cut(p, name, w::font_medium(14.0), Color32::WHITE, width.max(20.0))
 }
 
+fn bold(size: f32, color: Color32) -> egui::TextFormat {
+    egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(w::font_bold(size), color) }
+}
+
 /// Bold capitals in at most `width` points.
 fn caps(p: &egui::Painter, size: f32, parts: &[(&str, Color32)], width: f32) -> Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     for (text, color) in parts {
-        job.append(&text.to_uppercase(), 0.0, egui::TextFormat { extra_letter_spacing: 0.5, ..egui::TextFormat::simple(w::font_bold(size), *color) });
+        job.append(&text.to_uppercase(), 0.0, bold(size, *color));
     }
     s::cut_job(p, job, width)
 }
