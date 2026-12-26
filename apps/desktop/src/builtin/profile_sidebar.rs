@@ -113,6 +113,9 @@ impl Profile {
             Some(Ok(p)) => Some(p),
             _ => None,
         };
+        if ui::steam(t) {
+            return self.steam_head_side(ui, t, ctx, id, mine, page.as_ref());
+        }
         // Level.
         let level = page.as_ref().and_then(|p| p.level).or(if mine { ctx.state.level } else { None });
         if let Some(level) = level {
@@ -230,7 +233,11 @@ impl Profile {
                 ui.add_space(14.0);
                 count_header(ui, t, ctx, id, mine, c);
                 in_common(ui, t, ctx, &page.groups_in_common);
-                for g in &page.groups {
+                for (i, g) in page.groups.iter().enumerate() {
+                    if ui::steam(t) {
+                        super::steam::group(ui, t, g, i == 0);
+                        continue;
+                    }
                     let resp = ui
                         .horizontal(|ui| {
                             // Steam's group rows: a 64 px avatar, bold name.
@@ -386,12 +393,12 @@ fn status_block(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, page: &ProfilePage, perso
     let live = persona.state != PersonaState::Offline || persona.last_logoff.is_some_and(|l| l > 0);
     let (class, header, detail) = if live && persona.in_game() {
         let game = persona.game_name.clone().or_else(|| persona.game_app_id.and_then(|g| ctx.state.app_name(g).map(String::from))).unwrap_or_default();
-        ("in-game", t!("Currently In-Game").to_string(), game)
+        ("in-game", if ui::steam(t) { t!("Currently In-Game|steam") } else { t!("Currently In-Game") }.to_string(), game)
     } else if live && persona.state != PersonaState::Offline {
-        ("online", t!("Currently Online").to_string(), String::new())
+        ("online", if ui::steam(t) { t!("Currently Online|steam") } else { t!("Currently Online") }.to_string(), String::new())
     } else if live {
         let when = persona.last_logoff.filter(|l| *l > 0).map(|l| t!("Last Online {when}", when = ui::ago(l))).unwrap_or_default();
-        ("offline", t!("Currently Offline").to_string(), when)
+        ("offline", if ui::steam(t) { t!("Currently Offline|steam") } else { t!("Currently Offline") }.to_string(), when)
     } else {
         (page.status.as_str(), page.status_header.clone(), page.status_detail.clone())
     };
@@ -399,7 +406,7 @@ fn status_block(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, page: &ProfilePage, perso
         return;
     }
     let color = status_color(t, class);
-    ui.label(w::text(header, 20.0, color));
+    ui.label(super::steam::large(t, header, 20.0, 20.0, color));
     if !detail.is_empty() {
         let r = ui.add(egui::Label::new(w::text(&detail, 15.0, color)).sense(Sense::click()));
         if let Some(game) = persona.game_app_id.filter(|_| class == "in-game") {
@@ -505,7 +512,7 @@ fn count_header(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool, 
         .horizontal(|ui| {
             ui.label(w::text(&c.label, 14.5, t.text));
             if let Some(n) = c.count {
-                ui.label(w::text(n.to_string(), 22.0, t.text_dim));
+                ui.label(super::steam::number(t, n));
             }
         })
         .response
