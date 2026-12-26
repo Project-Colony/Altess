@@ -841,6 +841,22 @@
 "own layout|theme" = "disposición propia"
 "script|theme" = "script"
 "Show all compatibility tools" = "Mostrar todas las herramientas de compatibilidad"
+"Join {name}'s family?" = "¿Unirte a la familia de {name}?"
+"You'd join as: {role}" = "Te unirías como: {role}"
+"Once you accept, you can't join a different Steam Family for one year, even if you leave." = "Cuando aceptes, no podrás unirte a otra Familia de Steam durante un año, aunque salgas."
+"Any adult in the family gets full control over a child's account: playtime, games, store and community." = "Cualquier adulto de la familia obtiene control total sobre la cuenta del menor: tiempo de juego, juegos, tienda y comunidad."
+"A child can't leave a family; only an adult in it or Steam Support can remove them." = "Un menor no puede salir de una familia; solo un adulto de ella o el Soporte de Steam pueden quitarlo."
+"Only join as a child if a parent or guardian you trust invited you. Steam Support will never ask you to." = "Únete como menor solo si te invita un padre, madre o tutor de confianza. El Soporte de Steam nunca te lo pedirá."
+"Only join people you know and trust, in your household." = "Únete solo a personas de tu hogar que conozcas y en las que confíes."
+"Steam may ask you to confirm in the Steam Mobile app or by email." = "Steam puede pedirte que confirmes en la app móvil o por correo."
+"I understand I can't join another family for a year" = "Entiendo que no podré unirme a otra familia durante un año"
+"Accept and join" = "Aceptar y unirse"
+"Confirm joining the family" = "Confirma que te unes a la familia"
+"Steam emailed you a confirmation code. Enter it to join this family." = "Steam te ha enviado un código de confirmación por correo. Introdúcelo para unirte a esta familia."
+"Confirmation code" = "Código de confirmación"
+"Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam ha enviado una solicitud a tu app móvil. Apruébala allí para unirte a esta familia."
+"A confirmation request has already been sent. Approve it to join this family." = "Ya se ha enviado una solicitud de confirmación. Apruébala para unirte a esta familia."
+"Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam pide otra confirmación que esta app no puede mostrar. Termínala en el sitio de Steam."
 
 # --- Properties of a game ---
 

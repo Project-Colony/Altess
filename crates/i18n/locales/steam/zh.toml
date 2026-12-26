@@ -841,6 +841,22 @@
 "own layout|theme" = "自带布局"
 "script|theme" = "脚本"
 "Show all compatibility tools" = "显示所有兼容性工具"
+"Join {name}'s family?" = "加入 {name} 的家庭？"
+"You'd join as: {role}" = "您将以此身份加入：{role}"
+"Once you accept, you can't join a different Steam Family for one year, even if you leave." = "接受后，一年内您无法加入其他 Steam 家庭，即使您已退出。"
+"Any adult in the family gets full control over a child's account: playtime, games, store and community." = "家庭中的任何成人都将完全控制儿童账户：游戏时间、游戏、商店和社区。"
+"A child can't leave a family; only an adult in it or Steam Support can remove them." = "儿童无法自行退出家庭，只有家庭中的成人或 Steam 客服才能将其移除。"
+"Only join as a child if a parent or guardian you trust invited you. Steam Support will never ask you to." = "只有在您信任的父母或监护人邀请时才以儿童身份加入。Steam 客服绝不会要求您这样做。"
+"Only join people you know and trust, in your household." = "只加入您认识并信任的同住家人。"
+"Steam may ask you to confirm in the Steam Mobile app or by email." = "Steam 可能会要求您在 Steam 手机应用中或通过电子邮件确认。"
+"I understand I can't join another family for a year" = "我明白一年内无法加入其他家庭"
+"Accept and join" = "接受并加入"
+"Confirm joining the family" = "确认加入家庭"
+"Steam emailed you a confirmation code. Enter it to join this family." = "Steam 已通过电子邮件向您发送确认码。输入后即可加入此家庭。"
+"Confirmation code" = "确认码"
+"Steam sent a request to your Steam Mobile app. Approve it there to join this family." = "Steam 已向您的 Steam 手机应用发送请求。请在应用中批准以加入此家庭。"
+"A confirmation request has already been sent. Approve it to join this family." = "确认请求已发送。请批准后加入此家庭。"
+"Steam wants another confirmation that this app can't show. Finish it on Steam's site." = "Steam 需要此应用无法显示的其他确认。请在 Steam 网站上完成。"
 
 # --- Properties of a game ---
 

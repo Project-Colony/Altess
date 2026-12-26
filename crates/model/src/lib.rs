@@ -1755,6 +1755,22 @@ pub struct FamilyInvite {
     pub inviter: SteamId,
     pub role: FamilyRole,
     pub awaiting_2fa: bool,
+    /// Goes back to Steam with the code from its email.
+    pub invite_id: u64,
+}
+
+/// How far you are in a family once you have accepted its invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FamilyOutcome {
+    Done,
+    /// Waiting for approval in the Steam Mobile app.
+    ConfirmOnPhone,
+    /// Waiting for the code that Steam has sent by email.
+    ConfirmByEmail,
+    /// Accepted before: a confirmation request is waiting.
+    AlreadyAccepted,
+    /// Steam asked for a confirmation this app doesn't know.
+    ConfirmOther,
 }
 
 /// Outcome of a Steam Family management action.
@@ -1765,7 +1781,7 @@ pub enum FamilyActionDone {
     Invited { needs_2fa: bool },
     InviteCancelled,
     InviteResent,
-    Joined { needs_2fa: bool },
+    Joined(FamilyOutcome),
     Removed,
     Left,
     Deleted,

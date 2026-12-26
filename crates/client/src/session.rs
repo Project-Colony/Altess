@@ -1757,8 +1757,20 @@ async fn online(
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move {
                         match crate::account::join_family(&conn, family_id).await {
-                            Ok(needs_2fa) => {
-                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined { needs_2fa })));
+                            Ok(outcome) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(outcome))));
+                                reload_family(&family_gate, &conn, &sink, me, &language).await;
+                            }
+                            Err(e) => sink(Event::FamilyAction(Err(e))),
+                        }
+                    });
+                }
+                Some(Command::ConfirmJoinFamily { family_id, invite_id, code, language }) => {
+                    let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
+                    tokio::spawn(async move {
+                        match crate::account::confirm_join_family(&conn, family_id, invite_id, code).await {
+                            Ok(()) => {
+                                sink(Event::FamilyAction(Ok(model::FamilyActionDone::Joined(model::FamilyOutcome::Done))));
                                 reload_family(&family_gate, &conn, &sink, me, &language).await;
                             }
                             Err(e) => sink(Event::FamilyAction(Err(e))),
