@@ -826,6 +826,20 @@ mod tests {
     }
 
     #[test]
+    fn the_list_of_the_steam_deck_takes_a_rating_for_steamos_out() {
+        let mut bench = dynamic();
+        bench.library.collections[0].dynamic.as_mut().unwrap().steam.filter["filterGroups"][2]["rgOptions"] = serde_json::json!([24, 10]);
+        bench.library.steam.collections.editing = true;
+        let page = shown(&mut bench);
+        assert!(page.has("Compatible"), "{:?}", page.texts);
+        let list = bench.click(page.text("Steam Deck Support").center());
+        bench.click(list.text("All Games").center());
+        shown(&mut bench);
+        let spec = &bench.library.collections[0].dynamic.as_ref().unwrap().steam.filter;
+        assert_eq!(spec["filterGroups"][2]["rgOptions"], serde_json::json!([10]));
+    }
+
+    #[test]
     fn a_filter_of_a_later_version_is_not_changed() {
         let mut bench = dynamic();
         bench.library.collections[0].dynamic.as_mut().unwrap().steam.filter["nFormatVersion"] = 3.into();

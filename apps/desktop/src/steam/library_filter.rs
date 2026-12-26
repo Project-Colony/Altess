@@ -315,7 +315,9 @@ impl Choice {
     fn excludes(self, other: Choice) -> bool {
         let both = |a: Choice, b: Choice| (self, other) == (a, b) || (other, self) == (a, b);
         let same = |set: &[Choice]| set.contains(&self) && set.contains(&other);
-        both(Vr, NotVr) || both(Played, Unplayed) || same(&PADS) || same(&DECK) || matches!((self, other), (Language(_), Language(_)))
+        // The ratings for SteamOS, the Steam Machine and the Steam Frame share the list of the Steam Deck.
+        let rating = |c: Choice| matches!(c, Deck(_) | Other(2, 24 | 25 | 29..=34));
+        both(Vr, NotVr) || both(Played, Unplayed) || same(&PADS) || rating(self) && rating(other) || matches!((self, other), (Language(_), Language(_)))
     }
 }
 
@@ -466,7 +468,8 @@ impl<'a> Sieve<'a> {
             Unplayed => !self.played.contains(&row.id),
             Private => self.private.is_some_and(|p| p.contains(&row.id)),
             NotVr => !has(&[54]),
-            Deck(0) => app.is_some_and(|a| a.deck != 1),
+            // Also what has no rating, such as a game that was added by hand.
+            Deck(0) => app.is_none_or(|a| a.deck != 1),
             Deck(least) => app.is_some_and(|a| a.deck >= least),
             Tag(tag) => app.is_some_and(|a| a.tags.contains(&tag)),
             Friend(id) => self.friends.get(&id).is_some_and(|games| games.contains(&row.id)),
@@ -475,7 +478,7 @@ impl<'a> Sieve<'a> {
             // "Runs on this computer".
             Other(1, 5) => !cfg!(target_os = "linux") || row.runs_on_linux(),
             Other(2, 24) => app.is_some_and(|a| a.steam_os >= 2),
-            Other(2, 25) => app.is_some_and(|a| a.steam_os != 1),
+            Other(2, 25) => app.is_none_or(|a| a.steam_os != 1),
             // Nothing meets a filter that is not known, as in Steam.
             _ => has(choice.categories()),
         }
@@ -836,7 +839,7 @@ impl Library {
             let most = ui.ctx().content_rect().height() - 60.0;
             egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 if s::drop_row(ui, list, none, now.is_none()).clicked() {
-                    self.steam.filter.choices.retain(|c| !choices.iter().any(|o| o.0 == *c));
+                    self.steam.filter.choices.retain(|c| !choices.iter().any(|o| o.0 == *c || o.0.excludes(*c)));
                     ui.close();
                 }
                 for &(choice, name) in choices {
@@ -1060,6 +1063,13 @@ mod tests {
         assert_eq!(on, [DualSense, NotVr, Deck(0), Cards, Unplayed, Tag(19), Language(0)]);
         set(&mut on, Cards, false);
         assert!(!on.contains(&Cards));
+
+        // One list for all ratings, of which the panel has only those of the Steam Deck.
+        for other in [24, 25, 29, 34] {
+            let mut on = vec![Other(2, other), Other(2, 10)];
+            set(&mut on, Deck(3), true);
+            assert_eq!(on, [Other(2, 10), Deck(3)], "{other}");
+        }
     }
 
     #[test]
@@ -1094,6 +1104,14 @@ mod tests {
         ] {
             assert_eq!(found(text, choices), both, "{text:?} {choices:?}");
         }
+
+        // A game that was added by hand has no rating and no categories.
+        let by_hand = |choice: Choice| {
+            let rules = Rules::all("", &[choice]);
+            Sieve::new(&rules, &state, &local).passes(&Row { id: 9, name: "Tool".into(), custom: Some(0), ..Default::default() })
+        };
+        assert!([Deck(0), Other(2, 25), NotVr].into_iter().all(by_hand), "these only leave out");
+        assert!(![Deck(2), Other(2, 24), Vr].into_iter().any(by_hand));
     }
 
     #[test]
