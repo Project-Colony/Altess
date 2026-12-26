@@ -168,9 +168,9 @@ pub fn tr_dyn(english: &str) -> String {
     }
 }
 
-/// Errors of a download that have a value in them. They come as whole
+/// Errors of a download or a move that have a value in them. They come as whole
 /// sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 7] = [
+const WITH_VALUES: [&str; 10] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -178,6 +178,9 @@ const WITH_VALUES: [&str; 7] = [
     "bad data: {why}",
     "bad manifest: {why}",
     "decryption failed: {why}",
+    "{path} is a link that would break in another folder. Nothing was moved.",
+    "{path} changed while it was copied. Nothing was moved.",
+    "Could not make the link {path} ({why}). Drives with exFAT or FAT can't hold links.",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
@@ -273,6 +276,9 @@ mod tests {
         assert_eq!(of("Not enough disk space: needs 12 MB more"), Some(vec![("n", "12".into())]));
         assert_eq!(of("Half-Life: Source has no downloadable content for Linux"), Some(vec![("name", "Half-Life: Source".into()), ("system", "Linux".into())]));
         assert_eq!(of("disk error: No space left (os error 28)"), Some(vec![("why", "No space left (os error 28)".into())]));
+        assert_eq!(of("/games/a: b/pfx changed while it was copied. Nothing was moved."), Some(vec![("path", "/games/a: b/pfx".into())]));
+        let link = "Could not make the link pfx/dosdevices/c: (Operation not permitted (os error 1)). Drives with exFAT or FAT can't hold links.";
+        assert_eq!(of(link), Some(vec![("path", "pfx/dosdevices/c:".into()), ("why", "Operation not permitted (os error 1)".into())]));
         assert_eq!(of("no content servers available"), None);
         for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
             assert!(WITH_VALUES.iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
