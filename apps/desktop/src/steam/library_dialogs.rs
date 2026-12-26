@@ -14,6 +14,14 @@ const SOFT: Color32 = hex(0xb8bcbf);
 const PALE: Color32 = hex(0xacb2b8);
 /// The window for a program, as Steam opens it. Steam lets it shrink to 600 x 400.
 const PROGRAMS: [f32; 2] = [700.0, 650.0];
+/// The letters that Steam's field for the name of a collection takes.
+pub(super) const LONGEST_NAME: usize = 32;
+
+/// Whether one of Steam's own lists has this name. Steam refuses it for a collection.
+pub(super) fn is_steams_own(name: &str) -> bool {
+    let lists = [t!("Favorites|steam"), t!("Uncategorized|steam"), t!("Hidden|steam"), t!("All"), t!("Recent"), t!("Ready to play|steam"), t!("Remote Play Optimized"), "EA Play"];
+    lists.into_iter().any(|list| model::cmp_ignore_case(list, name.trim()).is_eq())
+}
 
 /// What these views remember between frames.
 #[derive(Default)]
@@ -123,10 +131,16 @@ impl Library {
         let Some(mut naming) = self.naming.take() else { return true };
         if naming.taken {
             let name = naming.name.trim().to_owned();
+            let refused = is_steams_own(&name);
+            let dynamic = naming.dynamic || naming.filter.is_some() || naming.index.and_then(|i| self.collections.get(i)).is_some_and(|c| c.dynamic.is_some());
             let modal = w::modal(ui.ctx(), egui::Id::unique("steam-collection-overwrite")).show(ui.ctx(), |ui| {
                 ui.set_width(s::dialog_width(ui.ctx(), 500.0));
                 ui.spacing_mut().item_spacing.y = 0.0;
-                s::dialog_title(ui, if naming.filter.is_some() { t!("Save as Dynamic Collection") } else { t!("Save as Collection") }, true);
+                s::dialog_title(ui, if dynamic { t!("Save as Dynamic Collection") } else { t!("Save as Collection") }, !refused);
+                if refused {
+                    s::dialog_text(ui, &t!("Cannot overwrite collection “{name}”. Please choose a new name.", name = name));
+                    return s::dialog_buttons(ui, &[(t!("OK"), Look::Blue, true)]).map(|_| 1);
+                }
                 s::dialog_text(ui, &t!("Collection “{name}” already exists. Overwrite?", name = name));
                 s::dialog_buttons(ui, &[(t!("OK"), Look::Red, true), (t!("Cancel"), Look::Grey, true)])
             });
@@ -135,9 +149,11 @@ impl Library {
                     self.delete_collection(i);
                 }
                 self.steam_made(naming);
-            } else {
-                naming.taken = modal.inner.is_none() && !modal.should_close();
+            } else if modal.inner.is_none() && !modal.should_close() {
                 self.naming = Some(naming);
+            } else if naming.index.is_none() {
+                // Back to the dialog as it was. One that is there already keeps its old name, as in Steam.
+                self.naming = Some(Naming { taken: false, dynamic: false, ..naming });
             }
             return true;
         }
@@ -166,7 +182,12 @@ impl Library {
             let missing = name.trim().is_empty();
             let k = ui.ctx().animate_bool_with_time(label_id(ui), missing, 0.21);
             s::line(ui.painter(), pos2(end + 10.0, at.y), Align::Min, &t!("( REQUIRED )").to_uppercase(), w::font(13.0), hex(0xb96363).gamma_multiply(0.6 * k));
+            // A longer name from elsewhere can only become shorter.
+            let most = LONGEST_NAME.max(name.chars().count());
             let field = s::input(ui, name, "", ui.available_width(), false);
+            if let Some((end, _)) = name.char_indices().nth(most) {
+                name.truncate(end);
+            }
             w::autofocus(&field, name.is_empty() || chosen.is_some());
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !missing;
             if chosen.is_some() {
@@ -212,13 +233,9 @@ impl Library {
         });
         let (done, dynamic, cancel) = modal.inner;
         if done {
-            if dynamic {
-                naming.filter = Some(filter::blank());
-                // Its filters are chosen on its page.
-                self.steam.collections.editing = true;
-            }
-            if !rename && self.collection_named(&naming.name).is_some() {
-                naming.taken = true;
+            naming.dynamic = dynamic;
+            naming.taken = is_steams_own(&naming.name) || !rename && self.collection_named(&naming.name).is_some();
+            if naming.taken {
                 self.naming = Some(naming);
             } else {
                 self.steam_made(naming);
@@ -235,8 +252,12 @@ impl Library {
     }
 
     /// The name is given. A new collection shows its page, as in Steam.
-    fn steam_made(&mut self, naming: Naming) {
+    fn steam_made(&mut self, mut naming: Naming) {
         let new = naming.index.is_none();
+        if naming.dynamic {
+            naming.filter = Some(filter::blank());
+            self.steam.collections.editing = true;
+        }
         self.naming = Some(naming);
         self.named();
         if new {
@@ -859,6 +880,56 @@ mod tests {
         click(&mut bench, question.text("OK").center(), naming);
         assert_eq!(bench.library.collections.len(), 1);
         assert_eq!((bench.library.collections[0].name.as_str(), &bench.library.collections[0].dynamic.as_ref().unwrap().steam.filter), ("later", &spec));
+    }
+
+    #[test]
+    fn the_dialog_for_a_name_is_the_same_after_a_question() {
+        let mut bench = Bench::new(&[(1, 0, 0)], 0);
+        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, cx| l.steam_naming_dialog(ui, t, cx);
+        bench.library.collections = vec![Collection { name: "Later".into(), games: [1].into(), ..Default::default() }];
+        // A name that is taken, and two that Steam has for lists of its own.
+        for (name, button) in [("Later", "Cancel"), ("favorites", "OK"), ("EA Play ", "OK")] {
+            bench.library.naming = Some(Naming { name: name.into(), ..Default::default() });
+            let painted = draw(&mut bench, vec![], naming);
+            click(&mut bench, painted.text("CREATE DYNAMIC COLLECTION").center(), naming);
+            let question = draw(&mut bench, vec![], naming);
+            assert!(question.has("Save as Dynamic Collection"));
+            assert_eq!(question.has(&format!("Cannot overwrite collection “{}”. Please choose a new name.", name.trim())), button == "OK", "{name}");
+            click(&mut bench, question.text(button).center(), naming);
+            let painted = draw(&mut bench, vec![], naming);
+            assert!(painted.has("New Collection") && painted.has(name) && painted.has("CREATE COLLECTION") && painted.has("CREATE DYNAMIC COLLECTION"), "{:?}", painted.texts);
+            assert!(!bench.library.steam.collections.editing);
+        }
+        assert_eq!(bench.library.collections.len(), 1);
+        // The other choice is still open.
+        bench.library.naming.as_mut().unwrap().name = "Sooner".into();
+        let painted = draw(&mut bench, vec![], naming);
+        click(&mut bench, painted.text("CREATE COLLECTION").center(), naming);
+        assert!(bench.library.collections[1].name == "Sooner" && bench.library.collections[1].dynamic.is_none());
+
+        // A new name for one that is there already is given up.
+        bench.library.naming = Some(Naming { index: Some(1), name: "Hidden".into(), ..Default::default() });
+        let painted = draw(&mut bench, vec![], naming);
+        click(&mut bench, painted.text("Save").center(), naming);
+        let question = draw(&mut bench, vec![], naming);
+        assert!(question.has("Save as Collection"));
+        click(&mut bench, question.text("OK").center(), naming);
+        assert!(bench.library.naming.is_none());
+        assert_eq!(bench.library.collections[1].name, "Sooner");
+    }
+
+    #[test]
+    fn a_name_has_as_many_letters_as_steam_takes() {
+        let mut bench = Bench::new(&[(1, 0, 0)], 0);
+        let naming: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = |l, ui, t, cx| l.steam_naming_dialog(ui, t, cx);
+        for (name, typed, wanted) in [("", 40, 32), ("é", 40, 32), ("a name of forty letters that came from el", 1, 41)] {
+            bench.library.naming = Some(Naming { name: name.into(), ..Default::default() });
+            let painted = draw(&mut bench, vec![], naming);
+            let over = painted.text("ENTER A NAME FOR THE COLLECTION");
+            click(&mut bench, over.left_bottom() + vec2(20.0, 24.0), naming);
+            draw(&mut bench, vec![Event::Text("x".repeat(typed))], naming);
+            assert_eq!(bench.library.naming.as_ref().unwrap().name.chars().count(), wanted);
+        }
     }
 
     #[test]

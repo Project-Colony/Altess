@@ -1126,8 +1126,7 @@ impl Library {
         store(&mut filter, &[], &self.steam.filter.choices);
         let names: Vec<String> = self.steam.filter.choices.iter().map(|c| self.choice_name(*c, ctx.state)).collect();
         let name = super::side::listing(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        // Steam's names have at most 32 characters.
-        let name = if name.chars().count() <= 32 { name } else { String::new() };
+        let name = if name.chars().count() <= super::dialogs::LONGEST_NAME { name } else { String::new() };
         self.steam.filter.open = false;
         self.naming = Some(Naming { name, filter: Some(filter), ..Default::default() });
     }

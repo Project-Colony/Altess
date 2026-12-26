@@ -333,10 +333,16 @@ impl Library {
     /// Take the name that was typed. An empty one changes nothing.
     fn steam_rename(&mut self) {
         let Some(Renaming { key, text, .. }) = self.steam.collections.renaming.take() else { return };
-        if let Some(c) = self.collections.iter_mut().find(|c| collection_key(c) == key)
-            && !text.trim().is_empty()
-        {
-            c.name = text.trim().to_owned();
+        let Some(i) = self.collections.iter().position(|c| collection_key(c) == key) else { return };
+        let name = text.trim().to_owned();
+        if name.is_empty() || name == self.collections[i].name {
+            return;
+        }
+        if super::dialogs::is_steams_own(&name) {
+            // The dialog says so.
+            self.naming = Some(Naming { index: Some(i), name, taken: true, ..Default::default() });
+        } else {
+            self.collections[i].name = name;
         }
     }
 
@@ -361,7 +367,7 @@ impl Library {
             renaming.drawn = (ui.ctx().clone(), ui.ctx().cumulative_pass_nr());
             let field = Rect::from_min_size(row.min - vec2(8.0, 0.0), vec2(340.0, 28.0));
             ui.painter().rect_filled(field, CornerRadius::same(3), Color32::from_black_alpha(64));
-            let edit = egui::TextEdit::singleline(&mut renaming.text).id(id.with("field")).font(w::font(16.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::LEFT_CENTER);
+            let edit = egui::TextEdit::singleline(&mut renaming.text).id(id.with("field")).char_limit(super::dialogs::LONGEST_NAME).font(w::font(16.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::LEFT_CENTER);
             // In a ui of its own: the covers under the title stay where they are.
             let inside = field.shrink2(vec2(8.0, 0.0));
             let resp = ui.new_child(egui::UiBuilder::new().max_rect(inside)).put(inside, edit).with_edit_menu();
@@ -910,6 +916,13 @@ mod tests {
         bench.frame(vec![]);
         assert_eq!(bench.library.collections[0].name, "Co-op 2");
         assert!(bench.library.steam.collections.renaming.is_none());
+
+        // Steam has a list with this name itself.
+        bench.library.collections[0].name = "Recen".into();
+        type_more(&mut bench, "t");
+        bench.click(pos2(500.0, 900.0));
+        assert_eq!(bench.library.collections[0].name, "Recen");
+        assert!(bench.library.naming.as_ref().is_some_and(|n| n.taken), "the dialog says why");
     }
 
     /// Opens the page of the first collection, clicks its pencil and types after the name.

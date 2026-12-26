@@ -219,6 +219,8 @@ struct Naming {
     games: BTreeSet<AppId>,
     /// The filter that fills the new one, if it is a dynamic collection.
     filter: Option<serde_json::Value>,
+    /// The new one is a dynamic collection whose filter is chosen on its page.
+    dynamic: bool,
     /// There is one with this name: whether it goes is asked.
     taken: bool,
 }
