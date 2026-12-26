@@ -732,6 +732,12 @@
 "Pre-Purchase {name}" = "预购 {name}"
 "Unavailable in your Region" = "在您所在的地区不可用"
 "Browse all ({n})" = "浏览全部 ({n})"
+"Welcome to the Steam Discussions" = "欢迎来到 Steam 讨论区"
+"Search discussions" = "搜索讨论"
+"Links & Resources" = "链接及资源"
+"View Discussion Guidelines" = "查看讨论指南"
+"View Online Conduct Rules" = "查看《Steam 在线行为准则》"
+"Forums for your recent games" = "您最近游戏的论坛"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton 与运行时"

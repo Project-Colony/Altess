@@ -29,6 +29,8 @@ pub(super) struct State {
     /// The page shows what friends do, not the wall.
     pub(super) activity: bool,
     people: String,
+    /// What is written in the field of the discussions.
+    topic: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -43,11 +45,11 @@ impl CommunityHome {
         if !ui::steam(t) {
             return false;
         }
-        web::ground(ui);
         if self.view == View::Discussions {
-            self.discussions(ui, t, ctx);
+            self.steam_discussions(ui, t, ctx);
             return true;
         }
+        web::ground(ui);
         let top = ui.cursor().top();
         w::centered(ui, WIDE, 20.0, |ui| {
             if self.steam.activity {
@@ -57,9 +59,7 @@ impl CommunityHome {
             } else {
                 self.wall(ui, t, ctx);
             }
-            // A page that fits the window has no scroll bar, and its middle would lie elsewhere.
-            let short = ui.clip_rect().height() + 1.0 - (ui.cursor().top() - top);
-            ui.add_space(short.max(40.0));
+            web::end(ui, top, 40.0);
         });
         self.to_top |= to_top(ui, top);
         true
@@ -148,11 +148,7 @@ impl CommunityHome {
                 let slot = Rect::from_min_size(pos2(x, row.top() + 36.0 + 46.0 * i as f32), vec2(292.0 * k, 28.0));
                 let resp = web::spot(ui, ("game", x as i32, i), slot, name);
                 let icon = slot.with_max_x(slot.left() + 28.0);
-                let own = state.apps.as_ref().and_then(|a| a.get(id)).and_then(|a| a.icon.as_ref()).map(|hash| art::icon(*id, hash));
-                let header = art::header(*id);
-                if !w::paint_cover_first(ui, icon, &[own.as_deref().unwrap_or(&header), &header], CornerRadius::ZERO) {
-                    ui.painter().rect_filled(icon, CornerRadius::ZERO, t.raised);
-                }
+                game_icon(ui, t, state, *id, icon);
                 let k = web::over(ui, &resp);
                 let p = ui.painter();
                 let room = slot.width() - 36.0;
@@ -173,7 +169,17 @@ impl CommunityHome {
         caption(ui, x, 17.5, t!("Find hubs"));
         let resp = field(ui, "steam-community-hubs", pos2(x, row.top() + 36.0), right.width() - 20.0, &mut self.search, t!("Search for products"));
         if !self.search.trim().is_empty() {
-            let matches = game_matches(ctx.state, &self.search, 8);
+            let state = ctx.state;
+            let mut matches = game_matches(state, &self.search, 8);
+            // Then games that are not in the library, from the store.
+            let now = ui.input(|i| i.time);
+            let (found, loading) = ctx
+                .with_ext::<crate::builtin::store::Store, _>("store", |store, ctx| (store.suggestions_for(ctx, &self.search, now).unwrap_or_default(), store.suggestions_loading(&self.search)))
+                .unwrap_or_default();
+            // While Steam looks, the store still has the answer to the words before.
+            if !loading {
+                add_games(&mut matches, &found, 8);
+            }
             if resp.lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 && let Some((app, _)) = matches.first()
@@ -181,9 +187,11 @@ impl CommunityHome {
                 ctx.navigate("hub", Some(app.to_string()));
                 self.search.clear();
             }
-            egui::Area::new(Id::unique("steam-community-found")).order(egui::Order::Foreground).fixed_pos(resp.rect.left_bottom() + vec2(-6.0, 4.0)).show(ui.ctx(), |ui| {
-                search_menu(ui, t, ctx, &mut self.search, right.width() - 20.0, &matches);
-            });
+            if !(loading && matches.is_empty()) {
+                egui::Area::new(Id::unique("steam-community-found")).order(egui::Order::Foreground).fixed_pos(resp.rect.left_bottom() + vec2(-6.0, 4.0)).show(ui.ctx(), |ui| {
+                    search_menu(ui, t, ctx, &mut self.search, right.width() - 20.0, &matches);
+                });
+            }
         }
         ui.painter().hline(x..=right.right() - 10.0, row.top() + 100.5, Stroke::new(1.0, Color32::BLACK));
         caption(ui, x, 145.0, t!("Search for people"));
@@ -192,6 +200,115 @@ impl CommunityHome {
             // Steam looks for people on its page only.
             crate::links::open_http(&crate::links::with_query("https://steamcommunity.com/search/users/", &[("text", self.steam.people.trim())]).replace('?', "#"));
         }
+    }
+}
+
+/// Fill `games` up to `max` with those of the store that it does not have.
+fn add_games<'a>(games: &mut Vec<(AppId, &'a str)>, found: &'a [store::Item], max: usize) {
+    for item in found {
+        if games.len() < max && games.iter().all(|g| g.0 != item.app_id) {
+            games.push((item.app_id, &item.name));
+        }
+    }
+}
+
+impl CommunityHome {
+    /// The front page of the discussions: how to behave, a search and the
+    /// forums of the games. Steam's own forums and the numbers of topics are
+    /// not known to Aurora.
+    fn steam_discussions(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        let state = ctx.state;
+        if state.steam_id != 0 && !state.player_games.contains_key(&state.steam_id) {
+            let (me, language) = (state.steam_id, i18n::language().steam_name().to_owned());
+            self.send(ctx, "player-games".into(), || Command::LoadPlayerGames { steam_id: me, language });
+        }
+        let top = ui.cursor().top();
+        w::centered(ui, WIDE, 20.0, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let all = ui.available_rect_before_wrap();
+            let k = all.width() / WIDE;
+            const BLUE: Color32 = hex(0x66c0f4);
+
+            // How to go about it, at the left.
+            let place = Rect::from_min_max(all.min + vec2(5.0, 20.0), pos2(all.left() + (621.0 * k).round(), f32::INFINITY));
+            let mut intro = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Min)));
+            intro.spacing_mut().item_spacing = Vec2::ZERO;
+            web::paragraph(&mut intro, t!("Welcome to the Steam Discussions"), w::font(24.0), 28.0, BLUE, 0);
+            intro.add_space(14.0);
+            for (head, rest) in [
+                (t!("Everyone is invited!"), t!("The discussions are for everyone, new and advanced players alike.")),
+                (t!("Searching is key!"), t!("Before you post a question, search the forum to see whether it has been answered.")),
+                (t!("Be kind."), t!("If someone is spamming or harassing, report the post and let the moderators take a look.")),
+            ] {
+                let text = |color| egui::TextFormat { line_height: Some(16.0), ..egui::TextFormat::simple(w::font(14.0), color) };
+                let mut job = egui::text::LayoutJob::single_section(format!("{head} "), text(web::TEXT));
+                job.append(rest, 0.0, text(web::GREY));
+                job.wrap.max_width = intro.available_width();
+                let galley = intro.painter().layout_job(job);
+                let (rect, _) = intro.allocate_exact_size(galley.size(), Sense::hover());
+                intro.painter().galley(rect.min, galley, web::TEXT);
+                intro.add_space(14.0);
+            }
+            let (frame, _) = intro.allocate_exact_size(vec2(294.0, 44.0), Sense::hover());
+            w::gradient_rounded(intro.painter(), frame, hex(0x225069), hex(0x084c71), false, CornerRadius::same(3));
+            let resp = field(&mut intro, "steam-discussions-search", frame.min + vec2(7.0, 7.0), 280.0, &mut self.steam.topic, t!("Search discussions"));
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.steam.topic.trim().is_empty() {
+                // Aurora has no page for the topics that are found.
+                crate::links::open_http(&crate::links::with_query("https://steamcommunity.com/discussions/forum/search/", &[("q", self.steam.topic.trim())]));
+            }
+
+            let side = Rect::from_min_max(pos2(all.right() - (295.0 * k).round(), all.top() + 10.0), pos2(all.right(), all.top() + 144.0));
+            w::gradient(ui.painter(), side, hex(0x121924), hex(0x0b1017), true);
+            s::line(ui.painter(), side.min + vec2(14.0, 17.5), Align::Min, &t!("Links & Resources").to_uppercase(), w::font(12.0), hex(0x61696d));
+            ui.painter().hline(side.x_range().shrink(5.0), side.top() + 36.5, Stroke::new(1.0, hex(0x1e323f)));
+            for (y, label, url) in [
+                (66.0, t!("View Discussion Guidelines"), "https://support.steampowered.com/kb_article.php?ref=4045-USHJ-3810"),
+                (98.0, t!("View Online Conduct Rules"), "https://store.steampowered.com/online_conduct/"),
+            ] {
+                let at = side.min + vec2(14.0, y);
+                glyphs::paint(ui, Rect::from_center_size(at + vec2(8.0, 0.0), Vec2::splat(16.0)), glyphs::INFO, hex(0xe1e1e1));
+                let text = web::cut(ui.painter(), label, w::font(14.0), Color32::PLACEHOLDER, side.width() - 50.0).text().to_owned();
+                if web::link_at(ui, label, at + vec2(22.0, 0.0), &text, w::font(14.0), hex(0xe1e1e1)).clicked() {
+                    crate::links::open_http(url);
+                }
+            }
+            ui.allocate_rect(all.with_max_y(intro.min_rect().bottom().max(side.bottom())), Sense::hover());
+
+            ui.add_space(24.0);
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 45.0), Sense::hover());
+            s::line(ui.painter(), head.min + vec2(0.0, 16.0), Align::Min, t!("Forums for your recent games"), w::font(18.0), BLUE);
+            let games = my_games(state);
+            if games.is_empty() {
+                return w::empty(ui, t, icons::CHATS, t!("No games yet"), t!("The forums of the games you own show here."));
+            }
+            let wide = ((ui.available_width() - 40.0) / 3.0).floor();
+            for (r, row) in games.iter().take(24).collect::<Vec<_>>().chunks(3).enumerate() {
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+                for (i, (app, name)) in row.iter().enumerate() {
+                    let rect = Rect::from_min_size(line.min + vec2(i as f32 * (wide + 20.0), 0.0), vec2(wide, 42.0));
+                    let resp = web::spot(ui, ("forum", r, i), rect, name);
+                    let k = web::over(ui, &resp);
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, w::mix(hex(0x273b52), hex(0x3d5f82), k));
+                    game_icon(ui, t, state, *app, Rect::from_min_size(rect.min + vec2(3.0, 3.0), Vec2::splat(36.0)));
+                    let color = w::mix(hex(0xe1e1e1), Color32::WHITE, k);
+                    let text = web::cut(ui.painter(), name, w::font_bold(14.0), color, rect.width() - 60.0);
+                    s::galley(ui.painter(), rect.left_center() + vec2(47.0, 0.0), Align::Min, text, color);
+                    if resp.clicked() {
+                        ctx.navigate("discussions", Some(app.to_string()));
+                    }
+                }
+            }
+            web::end(ui, top, 40.0);
+        });
+    }
+}
+
+/// The small picture of a game: its icon, else its wide picture.
+fn game_icon(ui: &Ui, t: &Theme, state: &ClientState, app: AppId, rect: Rect) {
+    let own = state.apps.as_ref().and_then(|a| a.get(&app)).and_then(|a| a.icon.as_ref()).map(|hash| art::icon(app, hash));
+    let header = art::header(app);
+    if !w::paint_cover_first(ui, rect, &[own.as_deref().unwrap_or(&header), &header], CornerRadius::ZERO) {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, t.raised);
     }
 }
 
@@ -372,5 +489,14 @@ mod layout {
                 assert!(rects[i + 1..].iter().all(|b| !a.intersects(*b)), "{count}: {a:?}");
             }
         }
+    }
+
+    #[test]
+    fn games_of_the_store_come_after_those_of_the_library() {
+        let item = |id, name: &str| store::Item { app_id: id, name: name.into(), header: String::new(), large: None, small: None, tall: None, price: Default::default(), windows: true };
+        let found = [item(620, "Portal 2"), item(400, "Portal"), item(281990, "Stellaris")];
+        let mut games = vec![(620, "Portal 2")];
+        add_games(&mut games, &found, 2);
+        assert_eq!(games, [(620, "Portal 2"), (400, "Portal")]);
     }
 }

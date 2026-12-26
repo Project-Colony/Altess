@@ -730,6 +730,13 @@ pub fn ground(ui: &Ui) {
     ui.painter().add(mesh);
 }
 
+/// The end of a page that began at `top`: `least` points, or as many as it takes
+/// for the page to need its scroll bar. Without one its middle would lie elsewhere.
+pub fn end(ui: &mut Ui, top: f32, least: f32) {
+    let short = ui.clip_rect().height() + 1.0 - (ui.cursor().top() - top);
+    ui.add_space(short.max(least));
+}
+
 /// For the tests of these pages: the rectangles that `add` paints in a frame
 /// of the Steam theme, on a page of the width of Steam's.
 #[cfg(test)]

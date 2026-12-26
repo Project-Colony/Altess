@@ -422,6 +422,7 @@ impl HubView {
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false])).show(ui, |ui| {
             let pad = if io.overlay { 4.0 } else { 24.0 };
             let wide = if ui::steam(t) && !io.overlay { steam::WIDE } else { 1240.0 };
+            let top = ui.cursor().top();
             match &view {
                 View::Hub { app, tab } => {
                     self.hub_header(ui, t, io, *app, *tab);
@@ -446,7 +447,11 @@ impl HubView {
                 View::UserFiles { user, kind } => w::centered(ui, wide, pad, |ui| files::user_files(self, ui, t, io, *user, *kind)),
                 View::Page(..) => {}
             }
-            ui.add_space(30.0);
+            if ui::steam(t) && !io.overlay {
+                crate::steam::web_style::end(ui, top, 30.0);
+            } else {
+                ui.add_space(30.0);
+            }
         });
         self.show_lightbox(ui, t);
     }

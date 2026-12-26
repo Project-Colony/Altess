@@ -732,6 +732,12 @@
 "Pre-Purchase {name}" = "Précommander {name}"
 "Unavailable in your Region" = "Non disponible dans votre pays/région"
 "Browse all ({n})" = "Tout parcourir ({n})"
+"Welcome to the Steam Discussions" = "Bienvenue dans les discussions Steam"
+"Search discussions" = "Rechercher dans les discussions"
+"Links & Resources" = "Liens & ressources"
+"View Discussion Guidelines" = "Voir les règles des discussions"
+"View Online Conduct Rules" = "Voir les règles de conduite en ligne"
+"Forums for your recent games" = "Forums de vos jeux récents"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton et environnements d'exécution"
