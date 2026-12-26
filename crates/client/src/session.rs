@@ -616,6 +616,8 @@ struct Online {
     country: String,
     /// The wallet's Steam currency code, once known (prices and cart country).
     wallet_currency: Option<i32>,
+    /// The wallet's country; empty until Steam has named it.
+    wallet_country: std::sync::Arc<std::sync::Mutex<String>>,
     /// Auth session tickets for games with our steamclient.
     auth: crate::ipc::SharedAuth,
     /// Online, offline mode or reconnecting.
@@ -765,6 +767,7 @@ async fn online(
         drm_relaunch: Default::default(),
         country: String::new(),
         wallet_currency: None,
+        wallet_country: Default::default(),
         auth: crate::ipc::Auth::new(info.public_ip),
         link: if offline_start { Link::Offline } else { Link::Online },
         want_online: !offline_start,
@@ -1437,13 +1440,7 @@ async fn online(
                 Some(Command::LoadSteamCollections) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
                     tokio::spawn(async move {
-                        let req = proto::webui::CCloudConfigStoreDownloadRequest { versions: vec![proto::webui::CCloudConfigStoreNamespaceVersion { enamespace: Some(1), version: Some(0) }] };
-                        let result = conn
-                            .call::<_, proto::webui::CCloudConfigStoreDownloadResponse>("CloudConfigStore.Download#1", &req)
-                            .await
-                            .map_err(|e| e.to_string())
-                            .map(|r| crate::social::collections(r.data.iter().flat_map(|d| d.entries.iter()).map(|e| (e.key(), e.is_deleted(), e.value()))));
-                        sink(Event::SteamCollections(result));
+                        sink(Event::SteamCollections(crate::collections::load(&conn).await));
                     });
                 }
                 Some(Command::SaveSteamCollections { save, delete }) => {
@@ -1454,6 +1451,14 @@ async fn online(
                             tracing::warn!("saving collections to Steam failed: {e}");
                         }
                         sink(Event::SteamCollectionsSaved { save, delete, result });
+                    });
+                }
+                Some(Command::LoadPlayNext { ignore }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let req = proto::CPlayerGetPlayNextRequest { ignore_appids: ignore, ..Default::default() };
+                        let answer = conn.call::<_, proto::CPlayerGetPlayNextResponse>("Player.GetPlayNext#1", &req).await;
+                        sink(Event::PlayNext(answer.map(|r| r.appids).map_err(|e| e.to_string())));
                     });
                 }
                 Some(Command::LoadComments { steam_id, start }) => st.with_web(sink, move |web, sink| async move {
@@ -1831,6 +1836,15 @@ async fn online(
                 Some(Command::CancelListing { listing_id }) => st.cancel_listing(listing_id, sink),
                 Some(Command::CancelBuyOrder { order_id }) => st.cancel_buy_order(order_id, sink),
                 Some(Command::LoadPlayerGames { steam_id, language }) => st.load_player_games(steam_id, language, sink),
+                Some(Command::LoadFriendApps { steam_id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        // What the Steam client asks for when a friend is in a filter.
+                        let req = CPlayerGetOwnedGamesRequest { steamid: Some(steam_id), include_all_free_games: Some(true), skip_unvetted_apps: Some(false), ..Default::default() };
+                        let result = owned_games(&conn, &req).await.map(|games| games.iter().map(|g| g.appid() as AppId).collect());
+                        sink(Event::FriendApps { steam_id, result });
+                    });
+                }
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
@@ -2529,7 +2543,11 @@ impl Online {
                 let info: CMsgClientAccountInfo = p.body()?;
                 let name = info.persona_name().to_string();
                 store::update(&self.account, |a| a.persona_name = name.clone());
+                let before = self.store_country();
                 self.country = info.ip_country().to_string();
+                if self.store_country() != before {
+                    self.pages.forget_prices();
+                }
                 self.cache_dirty = true;
                 sink(Event::AccountInfo { persona_name: name, country: info.ip_country().into() });
                 // Ask for our own persona so the avatar shows up.
@@ -2596,6 +2614,7 @@ impl Online {
                         self.pages.forget_prices();
                     }
                     sink(Event::Wallet { balance, currency: w.currency(), pending });
+                    self.load_wallet_country(sink);
                 }
             }
             emsg::CLIENT_PLAYING_SESSION_STATE => {
@@ -3224,10 +3243,32 @@ impl Online {
         });
     }
 
+    fn store_country(&self) -> Option<String> {
+        model::store_country(&self.wallet_country.lock().unwrap(), self.wallet_currency, &self.country)
+    }
+
     /// The country the cart prices in: the wallet's (like Steam's client),
     /// else where Steam sees us. Steam needs it to add anything.
     fn cart_country(&self) -> Option<String> {
-        model::store_country(self.wallet_currency, &self.country).map(|c| c.to_uppercase())
+        self.store_country().map(|c| c.to_uppercase())
+    }
+
+    /// Asked with every news of the wallet: a purchase abroad can move it to
+    /// another country. After a failure the country known before stays.
+    fn load_wallet_country(&self, sink: &Sink) {
+        let (conn, sink, known, pages) = (self.conn.clone(), sink.clone(), self.wallet_country.clone(), self.pages.clone());
+        tokio::spawn(async move {
+            match crate::account::wallet_country(&conn).await {
+                Ok(Some(country)) => {
+                    if std::mem::replace(&mut *known.lock().unwrap(), country.clone()) != country {
+                        pages.forget_prices();
+                        sink(Event::WalletCountry(country));
+                    }
+                }
+                Ok(None) => tracing::info!("Steam names no country for the wallet"),
+                Err(e) => tracing::warn!("country of the wallet: {e}"),
+            }
+        });
     }
 
     fn load_cart(&self, sink: &Sink) {
@@ -3606,7 +3647,7 @@ impl Online {
         self.page_block(app_id, Block::Friends, sink, async move { page::friends(&c, app_id).await });
         // Steam names the country and the wallet shortly after the sign-in.
         // Prices of another country would stay for an hour.
-        if let Some(country) = model::store_country(self.wallet_currency, &self.country) {
+        if let Some(country) = self.store_country() {
             let lang = language.clone();
             self.page_block(app_id, Block::Dlc, sink, async move { page::dlc(&country, app_id, &lang).await });
         }
@@ -3715,24 +3756,15 @@ impl Online {
                 language: Some(language),
                 ..Default::default()
             };
-            let result = match conn.call::<_, CPlayerGetOwnedGamesResponse>("Player.GetOwnedGames#1", &req).await {
-                // Steam answers a private profile with an empty reply.
-                Ok(r) if r.game_count.is_none() && r.games.is_empty() => Err("private".to_string()),
-                Ok(r) => Ok(r
-                    .games
-                    .iter()
-                    .map(|g| model::PlayerGame {
-                        app_id: g.appid() as AppId,
-                        name: g.name().to_string(),
-                        playtime_minutes: g.playtime_forever().max(0) as u64,
-                        playtime_2weeks: g.playtime_2weeks().max(0) as u64,
-                        last_played: Some(g.rtime_last_played() as u64).filter(|t| *t > 0),
-                        icon: Some(g.img_icon_url().to_string()).filter(|s| !s.is_empty()),
-                    })
-                    .collect()),
-                Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => Err("private".to_string()),
-                Err(e) => Err(e.to_string()),
+            let game = |g: &c_player_get_owned_games_response::Game| model::PlayerGame {
+                app_id: g.appid() as AppId,
+                name: g.name().to_string(),
+                playtime_minutes: g.playtime_forever().max(0) as u64,
+                playtime_2weeks: g.playtime_2weeks().max(0) as u64,
+                last_played: Some(g.rtime_last_played() as u64).filter(|t| *t > 0),
+                icon: Some(g.img_icon_url().to_string()).filter(|s| !s.is_empty()),
             };
+            let result = owned_games(&conn, &req).await.map(|games| games.iter().map(game).collect());
             sink(Event::PlayerGames { steam_id, result });
         });
     }
@@ -5585,6 +5617,7 @@ mod reorder_tests {
             drm_relaunch: Default::default(),
             country: String::new(),
             wallet_currency: None,
+            wallet_country: Default::default(),
             auth: crate::ipc::Auth::new(0),
             link: crate::Link::Online,
             want_online: true,
@@ -5978,6 +6011,80 @@ mod reorder_tests {
         }
     }
 
+    /// Hands the session a packet from Steam.
+    fn receive(st: &mut super::Online, kind: u32, body: &impl proto::Message, sink: &crate::Sink) {
+        let raw = net::Packet::encode(kind, &proto::CMsgProtoBufHeader::default(), body);
+        st.handle(net::Packet::decode(&raw).unwrap().unwrap(), sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+    }
+
+    #[tokio::test]
+    async fn prices_follow_the_country_of_the_wallet() {
+        use crate::game_page::Block;
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut countries) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| {
+            if let crate::Event::WalletCountry(c) = e {
+                let _ = tx.send(c);
+            }
+        });
+        let asks_again = |st: &super::Online| st.pages.due(440, Block::Dlc, std::time::Instant::now());
+        assert!(asks_again(&st));
+
+        // A dollar wallet that signs in from Turkey keeps the American store.
+        let wallet = proto::CMsgClientWalletInfoUpdate { has_wallet: Some(true), currency: Some(1), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_WALLET_INFO_UPDATE, &wallet, &sink);
+        assert!(asks_again(&st));
+        let from = |ip: &str| proto::CMsgClientAccountInfo { ip_country: Some(ip.into()), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &from("TR"), &sink);
+        assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("US"), false));
+
+        // Steam names the wallet's country.
+        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()) };
+        let mut reply = |code: i32, country: &str| {
+            let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
+            let p = asked.find(|p| p.header.target_job_name() == "UserAccount.GetClientWalletDetails#1").expect("not asked");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+            conn.receive(net::Packet { header, body: proto::Message::encode_to_vec(&answer(country)), ..p });
+        };
+        tokio::task::yield_now().await;
+        reply(1, "AR");
+        assert_eq!(countries.recv().await.as_deref(), Some("AR"));
+        assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), true));
+        // From then on the connection doesn't matter.
+        receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &from("US"), &sink);
+        assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false));
+
+        // The next news of the wallet asks again; an error or the same country changes nothing.
+        for (code, country) in [(2, "US"), (1, "AR"), (1, ""), (1, "a country")] {
+            receive(&mut st, net::emsg::CLIENT_WALLET_INFO_UPDATE, &wallet, &sink);
+            tokio::task::yield_now().await;
+            reply(code, country);
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
+        }
+        assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn another_sign_in_country_asks_for_the_prices_again() {
+        use crate::game_page::Block;
+        let (conn, _sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        st.country = "NL".into();
+        st.wallet_currency = Some(3);
+        st.load_game_page(440, "english".into(), &sink);
+        // The same network again, one in France, one in a country with other prices.
+        for (ip, cart, again) in [("NL", "NL", false), ("FR", "FR", true), ("CH", "DE", true), ("US", "DE", false)] {
+            let info = proto::CMsgClientAccountInfo { ip_country: Some(ip.into()), ..Default::default() };
+            receive(&mut st, net::emsg::CLIENT_ACCOUNT_INFO, &info, &sink);
+            assert_eq!(st.cart_country().as_deref(), Some(cart));
+            assert_eq!(st.pages.due(440, Block::Dlc, std::time::Instant::now()), again, "{ip}");
+        }
+    }
+
     #[tokio::test]
     async fn presence_resync_and_playing_session_state_unblock() {
         let me: model::SteamId = 76561198000000123;
@@ -6065,6 +6172,17 @@ fn wishlist_in_order(items: &[proto::webui::CWishlistGetWishlistResponseWishlist
         items.iter().map(|i| crate::wishlist::Ranked { app_id: i.appid(), priority: i.priority(), added: i.date_added() as u64 }).collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+/// The games of an account, or why Steam does not tell them ("private").
+async fn owned_games(conn: &Connection, req: &CPlayerGetOwnedGamesRequest) -> Result<Vec<c_player_get_owned_games_response::Game>, String> {
+    match conn.call::<_, CPlayerGetOwnedGamesResponse>("Player.GetOwnedGames#1", req).await {
+        // Steam answers a private profile with an empty reply.
+        Ok(r) if r.game_count.is_none() && r.games.is_empty() => Err("private".to_string()),
+        Ok(r) => Ok(r.games),
+        Err(net::Error::EResult(code, _)) if code == eresult::ACCESS_DENIED => Err("private".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Fetch the signed-in user's Steam Points balance via `ILoyaltyRewardsService/GetSummary/v1/`.

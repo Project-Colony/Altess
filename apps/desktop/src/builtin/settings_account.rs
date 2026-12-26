@@ -233,8 +233,8 @@ impl AccountPages {
         if info_row(ui, t, t!("Phone number"), &phone, Some(t!("Manage phone number"))) {
             web("https://store.steampowered.com/phone/manage");
         }
-        // The store country follows the wallet's currency, like Steam's page.
-        let country = model::store_country(ctx.state.wallet.map(|(_, c)| c), &ctx.state.country).map(|c| c.to_uppercase()).unwrap_or_else(|| "—".into());
+        // The store country follows the wallet, like Steam's page.
+        let country = ctx.state.store_country().map(|c| c.to_uppercase()).unwrap_or_else(|| "—".into());
         info_row(ui, t, t!("Store country"), &country, None);
 
         section(ui, t, t!("Security"));

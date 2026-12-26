@@ -28,7 +28,7 @@ pub enum WishSort {
 }
 
 impl WishSort {
-    const ALL: [WishSort; 7] = [
+    pub(super) const ALL: [WishSort; 7] = [
         WishSort::Rank,
         WishSort::Discount,
         WishSort::PriceLow,
@@ -38,7 +38,7 @@ impl WishSort {
         WishSort::Reviews,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             WishSort::Rank => "Your rank",
             WishSort::Discount => "Discount",
@@ -71,6 +71,37 @@ pub struct WishView {
     rank_edit: Option<(AppId, String, bool)>,
     /// Optimistic order while Steam saves a move (and local order in `--demo`).
     pub pending: Option<Vec<AppId>>,
+}
+
+impl WishView {
+    /// Whether the filters let `item` through.
+    pub(super) fn keeps(&self, item: &QueryItem) -> bool {
+        let (windows, mac, linux) = item.platforms;
+        model::contains_ignore_case(&item.name, &self.query.trim().to_lowercase())
+            && match self.platform {
+                1 => windows,
+                2 => mac,
+                3 => linux,
+                _ => true,
+            }
+            && !(self.on_sale && item.price.discount == 0)
+            && self.max_price.is_none_or(|max| item.is_free || item.price.final_.is_some_and(|p| p <= max))
+    }
+
+    /// Forget last frame's rows. `movable`: they can be dragged to another place.
+    pub(super) fn start_rows(&mut self, movable: bool) {
+        self.rows.clear();
+        self.reorderable = movable;
+    }
+
+    /// A row of this frame that can be dragged, with its place from 0.
+    pub(super) fn track(&mut self, id: AppId, place: usize, rect: Rect, picked_up: bool) {
+        self.rows.push((id, place, rect));
+        if picked_up {
+            self.drag = Some(id);
+            self.rank_edit = None;
+        }
+    }
 }
 
 pub struct Gift {
@@ -154,6 +185,9 @@ impl Store {
             };
             let Some(s) = personal.iter().find(|s| s.id == id) else { return };
             let items: Vec<_> = s.items.iter().filter(|i| self.safe(i.app_id) == Some(true)).collect();
+            if ui::steam(t) {
+                return self.steam_list(ui, id, &s.title, &items.into_iter().cloned().collect::<Vec<_>>(), None);
+            }
             w::page_title(ui, t, &s.title, Some(&t!("{n} games", n = items.len())));
             self.grid(ui, t, &items);
             return;
@@ -178,6 +212,10 @@ impl Store {
             }
             Some(Ok(result)) => {
                 let (items, rest) = result.as_ref();
+                if ui::steam(t) {
+                    let cards: Vec<_> = items.iter().filter(|i| self.safe(i.app_id) != Some(false)).cloned().map(super::query_card).collect();
+                    return self.steam_list(ui, id, &title, &cards, Some(*rest));
+                }
                 let count = if let Rest::Total(n) = rest { Some(t!("{n} games", n = super::thousands(*n))) } else { None };
                 w::page_title(ui, t, &title, count.as_deref());
                 // Steam already left out the hidden kinds of content.
@@ -209,6 +247,9 @@ impl Store {
                 Ok(std::sync::Arc::new((items, rest)))
             });
             self.query = Some((f.clone(), self.browse_page, slot));
+        }
+        if ui::steam(t) {
+            return self.steam_browse(ui);
         }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;
@@ -281,7 +322,7 @@ impl Store {
             w::check(ui, t, &mut f.only_discounted, t!("Special offers only"));
             ui.add_space(10.0);
             ui.label(w::caption_text(t, t!("REVIEWS")));
-            for (min, label) in [(None, "Any reviews"), (Some(7), "Mostly positive and up"), (Some(8), "Very positive and up")] {
+            for (min, label) in [(None, "Any reviews"), (Some(6), "Mostly positive and up"), (Some(8), "Very positive and up")] {
                 if w::radio(ui, t, f.min_review_score == min, i18n::tr_dyn(label)).clicked() {
                     f.min_review_score = min;
                 }
@@ -514,7 +555,7 @@ impl Store {
 
     /// Drag handle + editable place number for reordering a wishlist row.
     #[allow(clippy::too_many_arguments)]
-    fn rank_column(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, pos: usize, total: usize, col: Rect) {
+    pub(super) fn rank_column(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, pos: usize, total: usize, col: Rect) {
         let grip = Rect::from_min_size(pos2(col.left(), col.center().y - 26.0), vec2(col.width(), 24.0));
         let g = ui.interact(grip, ui.scope_id().with(("wish-grip", id)), Sense::drag());
         let drag_color = if g.hovered() || self.wish.drag == Some(id) { t.text } else { t.text_faint };
@@ -572,7 +613,9 @@ impl Store {
     // ---------- wishlist ----------
 
     pub(super) fn wishlist_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
-        w::page_title(ui, t, t!("Your wishlist"), None);
+        if !ui::steam(t) {
+            w::page_title(ui, t, t!("Your wishlist"), None);
+        }
         let Some(list) = self.wishlist_entries(ctx) else {
             w::loading(ui, t, t!("Loading…"));
             return;
@@ -609,6 +652,9 @@ impl Store {
         if order.is_empty() {
             order = list.iter().map(|(id, _)| *id).collect();
         }
+        if ui::steam(t) {
+            return self.steam_wishes(ui, t, ctx, &items, &order);
+        }
         let rank_of: std::collections::HashMap<AppId, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         let total_ranked = order.len();
         let on_sale = items.iter().filter(|i| i.price.discount > 0).count();
@@ -641,23 +687,7 @@ impl Store {
         });
         ui.add_space(10.0);
 
-        let q = self.wish.query.trim().to_lowercase();
-        let mut shown: Vec<_> = items
-            .iter()
-            .filter(|i| model::contains_ignore_case(&i.name, &q))
-            .filter(|i| match self.wish.platform {
-                1 => i.platforms.0,
-                2 => i.platforms.1,
-                3 => i.platforms.2,
-                _ => true,
-            })
-            .filter(|i| !self.wish.on_sale || i.price.discount > 0)
-            .filter(|i| match self.wish.max_price {
-                Some(0) => i.is_free || i.price.final_ == Some(0),
-                Some(max) => i.is_free || i.price.final_.is_some_and(|p| p <= max),
-                None => true,
-            })
-            .collect();
+        let mut shown: Vec<_> = items.iter().filter(|i| self.wish.keeps(i)).collect();
         match self.wish.sort {
             WishSort::Rank => shown.sort_by_key(|i| rank_of.get(&i.app_id).copied().unwrap_or(usize::MAX)),
             WishSort::Discount => shown.sort_by(|a, b| (std::cmp::Reverse(a.price.discount)).cmp(&(std::cmp::Reverse(b.price.discount))).then_with(|| model::cmp_ignore_case(&a.name, &b.name))),
@@ -743,7 +773,7 @@ impl Store {
         });
     }
 
-    fn wish_drag(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, order: &[AppId], shown: &[&QueryItem]) {
+    pub(super) fn wish_drag(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, order: &[AppId], shown: &[&QueryItem]) {
         let Some(dragged) = self.wish.drag else { return };
         let Some(pos) = ui.ctx().pointer_latest_pos() else {
             if !ui.input(|i| i.pointer.primary_down()) {
@@ -826,7 +856,9 @@ impl Store {
     // ---------- cart ----------
 
     pub(super) fn cart_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
-        w::page_title(ui, t, t!("Your cart"), None);
+        if !ui::steam(t) {
+            w::page_title(ui, t, t!("Your cart"), None);
+        }
         let Some(lines) = ctx.state.cart.clone() else {
             w::loading(ui, t, t!("Loading…"));
             return;
@@ -842,6 +874,9 @@ impl Store {
             self.cart_names = Some((pkgs.clone(), slot));
         }
         let names = self.cart_names.as_ref().and_then(|(_, s)| snapshot(s)).and_then(|r| r.ok()).unwrap_or_default();
+        if ui::steam(t) {
+            return self.steam_cart_lines(ui, ctx, &lines, &names);
+        }
         let mut acts = Vec::new();
         for l in &lines {
             let (name, art, app) = names.iter().find(|n| n.0 == l.package_id).map(|n| (n.1.clone(), n.2.clone(), n.3)).unwrap_or_else(|| (String::new(), String::new(), 0));
@@ -1076,7 +1111,11 @@ impl Store {
     }
 
     pub(super) fn price_history(&mut self, ui: &mut Ui, t: &Theme, id: AppId) {
-        w::section(ui, t, t!("Price history"), None);
+        if ui::steam(t) {
+            crate::steam::web_style::section(ui, t!("Price history"), None);
+        } else {
+            w::section(ui, t, t!("Price history"), None);
+        }
         w::card(t).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if self.itad_key.trim().is_empty() {
@@ -1313,7 +1352,7 @@ fn browse_filter_count(f: &store::query::Filters, hide_owned: bool) -> usize {
         + usize::from(hide_owned)
 }
 
-fn wishlist_filter_count(v: &WishView) -> usize {
+pub(super) fn wishlist_filter_count(v: &WishView) -> usize {
     usize::from(v.platform != 0) + usize::from(v.max_price.is_some()) + usize::from(v.on_sale) + usize::from(!v.query.trim().is_empty())
 }
 

@@ -43,6 +43,19 @@ pub async fn security(conn: &Connection) -> Result<AccountSecurity, String> {
     })
 }
 
+/// The country Steam has for your wallet, in capitals. Its store has your
+/// prices, wherever you connect from. Not tried with a real account yet.
+pub async fn wallet_country(conn: &Connection) -> Result<Option<String>, String> {
+    conn.call("UserAccount.GetClientWalletDetails#1", &CUserAccountGetClientWalletDetailsRequest {}).await.map(country_of).map_err(|e| e.to_string())
+}
+
+/// Steam gives two countries. `user_country_code` isn't used: nothing in its
+/// interface files says whether that one follows the connection.
+fn country_of(r: CUserAccountGetWalletDetailsResponse) -> Option<String> {
+    let c = r.wallet_country_code();
+    (r.has_wallet() && c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic())).then(|| c.to_uppercase())
+}
+
 /// Your Steam Family, its members and the games shared in it.
 pub async fn family(conn: &Connection, me: SteamId, language: &str) -> Result<FamilyStatus, String> {
     let r: CFamilyGroupsGetFamilyGroupForUserResponse = conn

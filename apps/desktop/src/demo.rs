@@ -9,6 +9,7 @@ use model::{
 
 mod cloud;
 mod game_page;
+mod profile_page;
 mod tools;
 
 const BASE: u64 = 76561197960265728;
@@ -100,6 +101,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
+        // For "Play Next": those that are in the library show.
+        Event::PlayNext(Ok(vec![1091500, 1203220, 413150, 367520, 730, 646570, 588650, 440])),
         Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).collect()),
         Event::Personas(personas),
     ];
@@ -154,6 +157,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     events.push(Event::CloudReport { report: model::CloudReport { app_id: 620, up_to_date: 4, cloud_files: 4, finished: now - 3600, ..Default::default() }, held_launch: None });
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
+    events.extend(profile_page::events(now));
     events.extend(crate::builtin::hub::demo::events());
     events.extend(crate::builtin::community_home::demo_events());
     events
@@ -848,6 +852,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         media: parsed.media,
                     }));
                 }
+                Command::LoadFriendApps { steam_id } => sink(Event::FriendApps { steam_id, result: Ok(vec![440, 570, 620, 730, 1145360]) }),
                 Command::LoadFamily { .. } => sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) }),
                 Command::RemoveFromFamily { steam_id, .. } if steam_id == me => {
                     sink(Event::FamilyAction(Ok(model::FamilyActionDone::Left)));
