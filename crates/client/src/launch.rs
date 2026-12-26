@@ -4292,6 +4292,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// As `local::programs` writes them for a program of the desktop's menu.
+    #[test]
+    fn quotes_inside_of_an_argument_stay() {
+        assert_eq!(shell_words(r#""-c" 'say "hello" now' 'it'"'"'s "b"' 'C:\x'"#), ["-c", r#"say "hello" now"#, r#"it's "b""#, r"C:\x"]);
+    }
+
     #[test]
     fn splits_quoted_args() {
         assert_eq!(split_args(r#"-a "b c" d"#), vec!["-a", "b c", "d"]);

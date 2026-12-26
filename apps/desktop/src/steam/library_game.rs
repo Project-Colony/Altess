@@ -112,7 +112,7 @@ enum Press {
     /// End its start.
     Stop,
     CancelCheck,
-    /// To the front of the queue.
+    /// Out of the queue, at once.
     First,
     Buy,
 }
@@ -703,17 +703,7 @@ impl Library {
             Press::AskStop => self.dialog = Some(Dialog::Stop(id)),
             Press::Stop => ctx.send(Command::StopGame { app_id: id }),
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
-            // shortcut: Steam puts the running download back into the queue and starts this one; here it comes next.
-            // When the session can swap them, do that.
-            Press::First => {
-                let mut order = ctx.state.download_queue.clone();
-                if order.first() == Some(&id) {
-                    return ctx.navigate("downloads", None); // it is the next one already
-                }
-                order.retain(|other| *other != id);
-                order.insert(0, id);
-                ctx.send(Command::ReorderDownloads(order));
-            }
+            Press::First => ctx.send(Command::StartDownload { app_id: id }),
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
         }
     }
@@ -1411,12 +1401,16 @@ fn question(ui: &Ui, id: egui::Id, title: &str, text: &str, yes: &str) -> Option
         s::dialog_title(ui, title, false);
         s::dialog_text(ui, text);
         let button = s::dialog_buttons(ui, &[(yes, s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)]);
-        // Not when the key is still down from the press that asked.
-        let enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
-        let yes = ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(enter));
-        button.map(|b| b == 0).or(yes.then_some(true))
+        button.map(|b| b == 0).or(enter(ui).then_some(true))
     });
     modal.inner.or(modal.should_close().then_some(false))
+}
+
+/// Enter was pressed for the main button of a dialog: no other one has the
+/// keyboard, and the key is not still down from the press that asked.
+pub(super) fn enter(ui: &Ui) -> bool {
+    let press = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
+    ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(press))
 }
 
 /// What the line about a shared game says, with "{name}" for the person after
@@ -1455,7 +1449,7 @@ fn flow(widths: &[f32], room: f32, gap: f32, most: usize, dots: f32) -> (Vec<Opt
 }
 
 /// The large button at the left of the bar.
-fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
+pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
     let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
     let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
@@ -2030,17 +2024,15 @@ pub(super) mod tests {
             let mut of = |id| library.steam_primary(cx, id);
             let play = of(620);
             assert_eq!((play.label, play.look, play.press, play.dead), ("Play", s::Action::Play, Press::Main, false));
-            // A queued one starts next, or shows the queue when it does so already.
+            // A queued one starts at once.
             for (installed, label) in [(true, "Update"), (false, "Download")] {
                 let mut bench = Bench::new(installed);
                 let press = |bench: &mut Bench| bench.with(|library, cx| {
                     assert_eq!(library.steam_primary(cx, 620).label, label);
                     library.steam_press(cx, 620);
                 });
-                bench.apply(client::Event::DownloadQueue(vec![570, 440, 620]));
-                assert_eq!(press(&mut bench), ["ReorderDownloads([620, 570, 440])"]);
-                bench.apply(client::Event::DownloadQueue(vec![620, 570]));
-                assert_eq!(press(&mut bench), ["open downloads"]);
+                bench.apply(client::Event::DownloadQueue([570, 440, 620].map(|app_id| client::download::InstallRequest { app_id, ..Default::default() }).into()));
+                assert_eq!(press(&mut bench), ["StartDownload { app_id: 620 }"]);
             }
             // Not in the account: only the store has it.
             assert_eq!((of(570).label, of(570).press), ("Purchase", Press::Buy));

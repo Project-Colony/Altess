@@ -270,6 +270,14 @@ impl Game {
         text.map(|text| (text, None))
     }
 
+    /// What the card beside its cover tells.
+    pub(super) fn facts(&self, download: Option<(String, f32)>) -> Facts<'_> {
+        // Aurora does not count how long a game added by hand is played.
+        // Steam says nothing of the kind about a soundtrack.
+        let lines = if self.custom || self.kind == Kind::Soundtracks { Vec::new() } else { self.play_time().into() };
+        Facts { friends: &self.friends, download, lines }
+    }
+
     /// The two lines under "Time played".
     fn play_time(&self) -> [String; 2] {
         [
@@ -291,16 +299,6 @@ fn hours(minutes: u64) -> String {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-/// Seconds between the clock of this computer and UTC.
-fn clock_offset(now: u64) -> i64 {
-    let (clock, _) = crate::bigpicture::system::local_clock_hm();
-    let minutes = clock.split_once(':').and_then(|(h, m)| Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?));
-    let ahead = minutes.map_or(0, |m| m - (now / 60 % 1440) as i64);
-    // Time zones go from 12 hours behind to 14 hours ahead, in quarters of an hour.
-    let ahead = if ahead <= -720 { ahead + 1440 } else if ahead > 840 { ahead - 1440 } else { ahead };
-    (ahead as f64 / 15.0).round() as i64 * 900
 }
 
 /// A day in Steam's words: today, yesterday, this week, some weeks ago, a month.
@@ -329,7 +327,7 @@ pub(super) fn played_group(time: u64) -> String {
         (_, 0) => t!("Never|steam").into(),
         (11.., _) => t!("10+ years ago").into(),
         _ => {
-            let ahead = clock_offset(now);
+            let ahead = crate::bigpicture::system::clock_offset(now);
             day_name(time.saturating_add_signed(ahead), now.saturating_add_signed(ahead))
         }
     }
@@ -757,10 +755,7 @@ impl Library {
     /// Clicks, drags, the menu and the card of a cover.
     fn steam_cover_input(&mut self, t: &Theme, ctx: &mut Ctx, resp: &egui::Response, game: &Game, c: &Cover, leaning: bool, download: Option<(String, f32)>) {
         if self.dragging_game.is_none() {
-            // Aurora does not count how long a game added by hand is played.
-            // Steam says nothing of the kind about a soundtrack.
-            let lines = if game.custom || game.kind == Kind::Soundtracks { Vec::new() } else { game.play_time().into() };
-            cover::card(resp, c, leaning, || Facts { friends: &game.friends, download, lines });
+            cover::card(resp, c, leaning, || game.facts(download));
         }
         // Collections go to Steam, which does not know a game added by hand.
         if !game.custom && resp.drag_started_by(egui::PointerButton::Primary) && !self.hide_collections {
@@ -965,7 +960,7 @@ impl Library {
             strip.go(ui, right);
         }
 
-        let (now, ahead) = (now(), clock_offset(now()));
+        let (now, ahead) = (now(), crate::bigpicture::system::clock_offset(now()));
         let there = |t: u64| t.saturating_add_signed(ahead);
         let mut act = None;
         strip.show(ui, |y| down_at(&NEWS, (y - rect.top()) / rect.height()), |ui, i, x| {
@@ -1446,7 +1441,7 @@ impl Library {
                 if let Some(HeadAct::Page(right)) = act {
                     strip.go(ui, right);
                 }
-                let (now, ahead) = (now(), clock_offset(now()));
+                let (now, ahead) = (now(), crate::bigpicture::system::clock_offset(now()));
                 let day = |g: &Game| day_name(g.active().saturating_add_signed(ahead), now.saturating_add_signed(ahead));
                 strip.show(ui, ground, |ui, i, x| {
                     let game = games[i];
@@ -1543,7 +1538,7 @@ impl Library {
             return;
         }
         let (over, dropped) = self.check_drop_on_rect(ui, rect);
-        ui.painter().set(border, drop_frame(rect, over, 8.0));
+        ui.painter().set(border, cover::drop_frame(rect, over, 8.0));
         if let Some(game) = dropped {
             match index {
                 Some(i) => self.add_game_to_collection(i, game, ctx),
@@ -1850,21 +1845,6 @@ fn empty_shelf(ui: &Ui, rect: Rect) {
     ui.painter().extend(shapes);
 }
 
-/// The frame of a place where a dragged game can be dropped.
-pub(super) fn drop_frame(rect: Rect, over: bool, radius: f32) -> Shape {
-    if !over {
-        let blue = Stroke::new(2.0, hex(0x1e90ff));
-        let r = rect.shrink(1.0);
-        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-        return Shape::Vec(Shape::dashed_line(&corners, blue, 6.0, 5.0));
-    }
-    let radius = CornerRadius::same(radius as u8);
-    Shape::Vec(vec![
-        Shape::rect_filled(rect, radius, w::mix(hex(0x115994), hex(0x08253d), 0.5)),
-        Shape::rect_stroke(rect, radius, Stroke::new(2.0, hex(0x6eb6ff)), egui::StrokeKind::Inside),
-    ])
-}
-
 /// The arrow of a list in a heading, 10 wide.
 fn chevron(p: &Painter, c: Pos2, color: Color32) {
     p.add(Shape::line(vec![c + vec2(-4.5, -2.0), c + vec2(0.0, 2.7), c + vec2(4.5, -2.0)], Stroke::new(1.5, color)));
@@ -1994,7 +1974,7 @@ mod tests {
 
         let mut download = model::DownloadStatus {
             app_id: 2, phase: model::DownloadPhase::Downloading, downloaded: 40, download_total: 100, disk_done: 40, disk_total: 100, speed: 9, paused: false, error: None, reused: 0,
-            notes: vec![], install_dir: None, disk_speed: 0,
+            notes: vec![], install_dir: None, disk_speed: 0, ended: None,
         };
         bench.state.downloads.insert(2, download.clone());
         bench.sent.clear();

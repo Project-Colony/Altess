@@ -31,16 +31,27 @@ impl Library {
             self.steam.game_menu.opened = Some((resp.id, id));
         }
         let id = self.steam.game_menu.opened.filter(|o| o.0 == resp.id).map_or(id, |o| o.1);
-        let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover)).and_then(|r| r.inner);
+        let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover, |_| {})).and_then(|r| r.inner);
         self.steam_pick(id, pick);
         true
+    }
+
+    /// The menu of a game elsewhere, on a right click on `resp`: `more` adds
+    /// lines after the first one.
+    pub(super) fn steam_menu_with(&mut self, ctx: &Ctx, resp: &egui::Response, id: AppId, more: impl FnOnce(&mut Ui)) {
+        let lines = |ui: &mut Ui| self.steam_menu_lines(ui, ctx, id, true, false, |ui| {
+            more(ui);
+            s::menu_line(ui);
+        });
+        let pick = egui::Popup::context_menu(resp).show(lines).and_then(|r| r.inner);
+        self.steam_pick(id, pick);
     }
 
     /// The menu of the cog: the same without its first line. Its right edge is
     /// under that of the button.
     pub(super) fn steam_cog_menu(&mut self, ctx: &Ctx, cog: &egui::Response, id: AppId) {
         let menu = egui::Popup::menu(cog).align(egui::RectAlign::BOTTOM_END).gap(0.0);
-        let pick = menu.show(|ui| self.steam_menu_lines(ui, ctx, id, false, false)).and_then(|r| r.inner);
+        let pick = menu.show(|ui| self.steam_menu_lines(ui, ctx, id, false, false, |_| {})).and_then(|r| r.inner);
         self.steam_pick(id, pick);
     }
 
@@ -53,7 +64,8 @@ impl Library {
     }
 
     /// The lines of the menu, with or without the first one, the main button.
-    fn steam_menu_lines(&mut self, ui: &mut Ui, ctx: &Ctx, id: AppId, main: bool, cover: bool) -> Option<Pick> {
+    /// `more` comes after that one.
+    fn steam_menu_lines(&mut self, ui: &mut Ui, ctx: &Ctx, id: AppId, main: bool, cover: bool, more: impl FnOnce(&mut Ui)) -> Option<Pick> {
         if let Some(i) = self.custom_index(id) {
             return custom_lines(ui, &self.custom[i], main, cover).map(Pick::Act);
         }
@@ -68,6 +80,7 @@ impl Library {
                 ui.close();
             }
         }
+        more(ui);
         let fav = self.favorites.contains(&id);
         line(ui, if fav { t!("Remove from Favorites|steam") } else { t!("Add to Favorites|steam") }, MenuAct::Favorite);
         if !self.hide_collections {
@@ -211,7 +224,7 @@ mod tests {
 
     fn menu(library: &mut Library, installed: &[AppId], id: AppId, main: bool) -> Vec<String> {
         lines(library, installed, |l, ui, cx| {
-            l.steam_menu_lines(ui, cx, id, main, false);
+            l.steam_menu_lines(ui, cx, id, main, false, |_| {});
         })
     }
 

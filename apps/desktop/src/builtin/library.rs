@@ -223,6 +223,7 @@ struct Saved {
 }
 
 pub(crate) use news::Reader;
+pub(crate) use steam::WaitingUpdate;
 
 #[derive(Clone, Copy)]
 enum MenuAct {
@@ -653,6 +654,8 @@ impl Extension for Library {
         if let client::Event::DownloadFinished { app_id, result } = event {
             {
                 self.seen_finished.insert(*app_id);
+                // Read again which build is installed: there may be another one now.
+                self.builds.remove(app_id);
                 match result {
                     Ok(_) => {
                         let name = ctx.state.app_name(*app_id).unwrap_or_default();
@@ -717,8 +720,8 @@ impl Extension for Library {
         self.paint_drag_preview(ui, &t, ctx);
         self.add_dialog(ui, &t, ctx);
         self.import_dialog(ui, &t, ctx);
-        self.reader(ui, &t, ctx);
         if !self.in_background(ui, &t) {
+            self.over_any_page(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
             self.steam_questions(ui, ctx);
         }
@@ -726,12 +729,6 @@ impl Extension for Library {
             self.properties_window(ui, &t, ctx);
         }
         self.run_pending(ctx);
-        self.naming_dialog(ui, &t);
-        if let Some(mut dlg) = self.storage_dialog.take()
-            && dlg.show(ui, &t, ctx, "library")
-        {
-            self.storage_dialog = Some(dlg);
-        }
         if let Some(r) = &mut self.reviews {
             if !r.show(ui, &t, ctx) {
                 self.reviews = None;
@@ -1055,35 +1052,38 @@ impl Library {
             });
         });
         match done {
-            Some(true) => {
-                let (index, name, game) = self.naming.take().expect("open");
-                let name = name.trim().to_string();
-                match index {
-                    Some(i) => {
-                        if let Some(c) = self.collections.get_mut(i) {
-                            c.name = name;
-                        }
-                    }
-                    None => {
-                        let from_game = game.is_some();
-                        let col = Collection { name, games: game.into_iter().collect(), steam_id: Some(client::collections::new_id()) };
-                        self.collapsed_groups.remove(&collection_key(&col));
-                        self.collections.push(col);
-                        let new_idx = self.collections.len() - 1;
-                        if matches!(self.filter, Filter::Collection(_)) {
-                            self.filter = Filter::All;
-                        }
-                        if !from_game {
-                            self.selected = None;
-                            self.custom_selected = None;
-                            self.collections_view = Some(CollectionsView::Detail(new_idx));
-                        }
-                    }
-                }
-            }
+            Some(true) => self.named(),
             Some(false) => self.naming = None,
             None if ui.input(|i| i.key_pressed(egui::Key::Escape)) => self.naming = None,
             None => {}
+        }
+    }
+
+    /// Give the collection the name that was typed, or make a new one with it.
+    fn named(&mut self) {
+        let Some((index, name, game)) = self.naming.take() else { return };
+        let name = name.trim().to_string();
+        match index {
+            Some(i) => {
+                if let Some(c) = self.collections.get_mut(i) {
+                    c.name = name;
+                }
+            }
+            None => {
+                let from_game = game.is_some();
+                let col = Collection { name, games: game.into_iter().collect(), steam_id: Some(client::collections::new_id()) };
+                self.collapsed_groups.remove(&collection_key(&col));
+                self.collections.push(col);
+                let new_idx = self.collections.len() - 1;
+                if matches!(self.filter, Filter::Collection(_)) {
+                    self.filter = Filter::All;
+                }
+                if !from_game {
+                    self.selected = None;
+                    self.custom_selected = None;
+                    self.collections_view = Some(CollectionsView::Detail(new_idx));
+                }
+            }
         }
     }
 
@@ -1342,7 +1342,13 @@ impl Library {
             MenuAct::Stop => ctx.send(Command::StopGame { app_id: id }),
             MenuAct::PauseDownload => ctx.send(Command::PauseDownload { app_id: id }),
             MenuAct::ResumeDownload => ctx.send(Command::ResumeDownload { app_id: id }),
-            MenuAct::CancelDownload => ctx.send(Command::CancelDownload { app_id: id }),
+            MenuAct::CancelDownload => {
+                ctx.send(Command::CancelDownload { app_id: id });
+                // An update that was taken out doesn't come back by itself.
+                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                    self.auto_queued.insert(id);
+                }
+            }
             MenuAct::Install => self.install_dialog = Some(InstallDialog::new(id, ctx)),
             MenuAct::Favorite => {
                 if !self.favorites.remove(&id) {
@@ -1439,9 +1445,13 @@ impl Library {
 
     /// Like Steam: queue games that need an update, unless auto-updates are
     /// off (globally, or "only when I launch it" for the game).
-    fn auto_update(&mut self, ctx: &mut Ctx) {
+    pub(crate) fn auto_update(&mut self, ctx: &mut Ctx) {
         let on = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().auto_updates);
         if !on || ctx.state.apps.is_none() {
+            return;
+        }
+        // Only in the hours that were chosen for it. The downloads ask again when these begin.
+        if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
         let due: Vec<(AppId, std::path::PathBuf)> = ctx
@@ -1449,14 +1459,21 @@ impl Library {
             .games
             .iter()
             .filter(|g| g.state == model::InstallState::UpdateRequired)
-            .filter(|g| self.games.get(&g.app_id).is_none_or(|s| s.auto_update != 1))
-            .filter(|g| !ctx.state.downloads.contains_key(&g.app_id) && !ctx.state.download_queue.contains(&g.app_id))
-            .filter(|g| self.auto_queued.insert(g.app_id))
+            .filter(|g| self.updates_by_itself(ctx, g.app_id))
             .map(|g| (g.app_id, g.library.clone()))
             .collect();
         for (id, lib) in due {
+            self.auto_queued.insert(id);
             self.queue_install(ctx, id, Some(lib));
         }
+    }
+
+    /// Not "only when I launch it", not in the downloads and not queued before.
+    fn updates_by_itself(&self, ctx: &Ctx, id: AppId) -> bool {
+        self.games.get(&id).is_none_or(|s| s.auto_update != 1)
+            && !ctx.state.downloads.contains_key(&id)
+            && !ctx.state.download_queue.contains(&id)
+            && !self.auto_queued.contains(&id)
     }
 
     fn filtered<'a>(&self, ctx: &'a Ctx) -> Vec<Entry<'a>> {
@@ -3476,7 +3493,7 @@ impl Library {
     /// the installed one, else Windows).
     fn queue_install_as(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String) {
         let s = self.games.get(&id).cloned().unwrap_or_default();
-        let library = library.or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
+        let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
         let language = if s.language.is_empty() { i18n::language().steam_name().to_string() } else { s.language.clone() };
         ctx.send(Command::Install(client::download::InstallRequest {
@@ -3489,6 +3506,7 @@ impl Library {
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
             depots: Vec::new(),
+            ..Default::default()
         }));
         ctx.toast(t!("Added to downloads"));
     }
@@ -4066,6 +4084,18 @@ impl Library {
         ui::steam(t) && ui.ctx().viewport_id() == egui::ViewportId::ROOT && self.egui.as_ref() == Some(ui.ctx())
     }
 
+    /// What a menu or Properties of a game opens: a post, the name of a
+    /// collection, moving, backing up and restoring.
+    fn over_any_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        self.reader(ui, t, ctx);
+        self.naming_dialog(ui, t);
+        if let Some(mut dlg) = self.storage_dialog.take()
+            && dlg.show(ui, t, ctx, "library")
+        {
+            self.storage_dialog = Some(dlg);
+        }
+    }
+
     /// Questions the library may need answered whatever page is open (a
     /// Steam Cloud conflict before a game starts): the app draws these
     /// every frame, so a launch from a shortcut, a plugin or another page
@@ -4082,6 +4112,7 @@ impl Library {
         if ui::steam(&t) && !big_picture {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
+            self.over_any_page(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
             self.steam_questions(ui, ctx);
             if let Some(Dialog::Uninstall(id) | Dialog::Verify(id)) = self.dialog {
@@ -4226,6 +4257,9 @@ impl Library {
     }
 
     fn verify_question(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, g: &InstalledGame) {
+        if ui::steam(t) && self.steam_verify_question(ui, ctx, g) {
+            return;
+        }
         let (mut go, mut cancel) = (false, false);
         let modal = w::modal(ui.ctx(), egui::Id::unique(("verify", g.app_id))).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
@@ -4414,6 +4448,8 @@ pub(crate) struct InstallDialog {
     platform: String,
     /// Offer the choice: a Linux system and a game with both builds.
     choose_platform: bool,
+    /// It goes before the other downloads.
+    now: bool,
 }
 
 impl InstallDialog {
@@ -4426,9 +4462,8 @@ impl InstallDialog {
         }
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
-        // Pick the library with the most free space.
-        let library = libraries.iter().max_by_key(|l| fs4_free(l).unwrap_or(0)).cloned().unwrap_or_default();
-        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform }
+        let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
+        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false }
     }
 
     /// Download size of the chosen build (base game, no DLC).
@@ -6216,7 +6251,7 @@ mod themed_library_tests {
         let mut asked = |big_picture| {
             let mut out = egui.run_ui(egui::RawInput::default(), |ui| with_ctx(&theme, &[620], |ctx| library.background_dialogs(ui, ctx, big_picture)));
             out.textures_delta.clear();
-            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Uninstall Game 620?"))
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Would you like to uninstall Game 620 from this device?")))
         };
         // egui measures the dialog in the first frame.
         asked(false);

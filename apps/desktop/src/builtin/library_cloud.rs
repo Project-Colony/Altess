@@ -210,7 +210,10 @@ mod tests {
                 out.textures_delta.clear();
                 for s in &out.shapes {
                     if let Shape::Text(t) = &s.shape {
-                        texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                        let seen = t.visual_bounding_rect().intersect(s.clip_rect);
+                        if seen.is_positive() {
+                            texts.push((t.galley.text().to_string(), seen));
+                        }
                     }
                 }
             });
