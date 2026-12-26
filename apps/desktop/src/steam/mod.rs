@@ -22,6 +22,7 @@ mod friends_card;
 mod friends_dialogs;
 mod friends_menu;
 pub mod glyphs;
+pub mod group_dialogs;
 pub mod launch;
 pub mod login;
 pub mod menus;

@@ -822,7 +822,7 @@ fn group_header(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup
     }
     let tip = if may_invite { t!("Invite a friend to this group chat") } else { t!("You do not have permission to invite users to this group") };
     if button(ui, "group-invite", tip, glyphs::ADD_PERSON, may_invite) {
-        ui_state.modal = Some(GroupModal::InviteFriends { group_id: g.id, chat_id: ui_state.chat_id, filter: String::new() });
+        ui_state.modal = Some(GroupModal::invite(g.id, ui_state.chat_id));
     }
     // Steam opens a page with the kinds of notifications. Aurora knows on and off.
     let tip = if g.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
@@ -848,7 +848,8 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
         s::line(ui.painter(), all.center(), Align::Center, t!("Group chat closed"), w::font(14.0), s::TEXT_DIM);
         return true;
     };
-    let channel = group_chat::follow_channel(state, client, g, ui_state, actions);
+    let channel = group_chat::follow_channel(state, client, g, ui_state);
+    group_chat::mark_channel(g, channel, actions);
     let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
     // A chat without a name has one channel: Steam leaves out the column.
     let mut middle = all;
@@ -870,11 +871,10 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
     }
 
     let id = ui.scope_id().with(("steam-group", group, channel));
-    let mut input = std::mem::take(&mut ui_state.input);
-    let field = entry(ui, id, middle, &mut input, perms.can_chat, ChatRecipient::Group { group_id: g.id, chat_id: channel }, t, client, in_overlay, |ui, input| {
+    let input = ui_state.drafts.entry((g.id, channel)).or_default();
+    let field = entry(ui, id, middle, input, perms.can_chat, ChatRecipient::Group { group_id: g.id, chat_id: channel }, t, client, in_overlay, |ui, input| {
         suggestions(ui, t, state, g, perms.can_mention_all, input, middle);
     });
-    ui_state.input = input;
     if let Some(text) = field.send {
         client.send(Command::SendGroupMessage { group_id: g.id, chat_id: channel, text: group_chat::with_mentions(state, g, &text) });
     }
@@ -1402,5 +1402,25 @@ mod tests {
         assert_eq!(b.sent.take(), ["OpenChatGroup { group_id: 7 }", "LoadGroupHistory { group_id: 7, chat_id: 1, before: None }"].map(|s| s.to_owned()).to_vec());
         let narrow = seen(&mut b, 420.0);
         assert!(narrow.iter().any(|t| t == "General") && !narrow.iter().any(|t| t == "Text Channels" || t == "Group members"), "{narrow:?}");
+    }
+
+    #[test]
+    fn each_channel_keeps_its_own_draft() {
+        let mut b = Bench::new();
+        let room = |id, name: &str| model::ChatRoomChannel { id, name: name.into(), ..Default::default() };
+        b.state.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), rooms: vec![room(1, "General"), room(2, "Raids")], default_chat_id: 1, my_rank: 50, ..Default::default() });
+        let mut ui_state = GroupUiState::default();
+        let mut type_in = |channel, text: &str| {
+            ui_state.chat_id = Some(channel);
+            for events in [vec![], vec![], vec![egui::Event::Text(text.into())]] {
+                b.run(vec2(1000.0, 600.0), events, |ui, t, state, client, _| assert!(group(ui, t, state, client, 7, &mut ui_state, &mut Vec::new(), false, 600.0)));
+                // The field of the other channel is another one.
+                b.egui.data_mut(|d| d.insert_temp(wants_field(), true));
+            }
+            [1, 2].map(|c| ui_state.drafts.get(&(7, c)).cloned().unwrap_or_default())
+        };
+        assert_eq!(type_in(1, "one"), ["one", ""]);
+        assert_eq!(type_in(2, "two"), ["one", "two"]);
+        assert_eq!(type_in(1, "!"), ["one!", "two"]);
     }
 }

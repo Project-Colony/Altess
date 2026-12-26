@@ -11,7 +11,7 @@ use model::{
     ChatGroup, ChatGroupMember, ChatRoomId, GroupChatId, GroupInviteRef, GroupMessage, GroupServerMessage, Persona, PersonaState, SteamId, art,
     account_to_steam_id, steam_id_to_account,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use ui::widgets::EditMenu;
 use ui::{Theme, icons, widgets as w};
 
@@ -25,9 +25,11 @@ pub enum ChatTarget {
 
 #[derive(Clone)]
 pub enum GroupModal {
-    CreateGroup { name: String, filter: String, selected: HashSet<SteamId> },
+    /// `with`: out of the chat with this friend, who is in it too.
+    CreateGroup { name: String, filter: String, selected: BTreeSet<SteamId>, with: Option<SteamId> },
     JoinByLink { input: String },
-    InviteFriends { group_id: GroupChatId, chat_id: Option<ChatRoomId>, filter: String },
+    /// `selected` is for the Steam interface, which invites them all at once.
+    InviteFriends { group_id: GroupChatId, chat_id: Option<ChatRoomId>, filter: String, selected: BTreeSet<SteamId> },
     GroupSettings { group_id: GroupChatId, name: String, tagline: String, unread_muted: bool, links_requested: bool, bans_requested: bool },
     CreateChannel { group_id: GroupChatId, name: String, allow_voice: bool },
     RenameChannel { group_id: GroupChatId, chat_id: ChatRoomId, name: String },
@@ -36,9 +38,20 @@ pub enum GroupModal {
     ConfirmBan { group_id: GroupChatId, steam_id: SteamId, name: String },
 }
 
+impl GroupModal {
+    pub fn invite(group_id: GroupChatId, chat_id: Option<ChatRoomId>) -> Self {
+        Self::InviteFriends { group_id, chat_id, filter: String::new(), selected: BTreeSet::new() }
+    }
+
+    pub fn with_friend(friend: SteamId) -> Self {
+        Self::CreateGroup { name: String::new(), filter: String::new(), selected: BTreeSet::new(), with: Some(friend) }
+    }
+}
+
 pub struct GroupUiState {
     pub chat_id: Option<ChatRoomId>,
-    pub input: String,
+    /// What is written in the field of each channel.
+    pub drafts: HashMap<(GroupChatId, ChatRoomId), String>,
     pub show_members: bool,
     pub member_filter: String,
     pub loaded_groups: HashSet<GroupChatId>,
@@ -51,7 +64,7 @@ impl Default for GroupUiState {
     fn default() -> Self {
         Self {
             chat_id: None,
-            input: String::new(),
+            drafts: HashMap::new(),
             show_members: true,
             member_filter: String::new(),
             loaded_groups: HashSet::new(),
@@ -64,7 +77,7 @@ impl Default for GroupUiState {
 
 impl GroupUiState {
     pub fn open_create(&mut self) {
-        self.modal = Some(GroupModal::CreateGroup { name: String::new(), filter: String::new(), selected: HashSet::new() });
+        self.modal = Some(GroupModal::CreateGroup { name: String::new(), filter: String::new(), selected: BTreeSet::new(), with: None });
     }
 
     pub fn open_join_link(&mut self) {
@@ -184,7 +197,7 @@ pub fn group_list_section(
                 }
                 if g_clone.effective_permissions(steam_id_to_account(state.steam_id)).can_invite {
                     if ui.button(format!("{}  {}", icons::USER_PLUS, t!("Invite friends…"))).clicked() {
-                        ui_state.modal = Some(GroupModal::InviteFriends { group_id: g_clone.id, chat_id: None, filter: String::new() });
+                        ui_state.modal = Some(GroupModal::invite(g_clone.id, None));
                         ui.close();
                     }
                 }
@@ -246,7 +259,7 @@ pub fn header_actions(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sende
         ui_state.show_members = !ui_state.show_members;
     }
     if perms.can_invite && w::icon_button(ui, t, icons::USER_PLUS, t!("Invite friends"), false, 0).clicked() {
-        ui_state.modal = Some(GroupModal::InviteFriends { group_id: g.id, chat_id: ui_state.chat_id, filter: String::new() });
+        ui_state.modal = Some(GroupModal::invite(g.id, ui_state.chat_id));
     }
     if !g.is_saved() && w::button(ui, t, None, t!("Save group"), w::Kind::Secondary, w::Size::Sm).clicked() {
         ui_state.open_settings(g);
@@ -274,7 +287,8 @@ pub fn group_view(
         w::empty(ui, t, icons::USERS_THREE, t!("Group chat closed"), t!("Pick a friend or group chat from the list."));
         return;
     };
-    let active_chat_id = follow_channel(state, client, &g, ui_state, actions);
+    let active_chat_id = follow_channel(state, client, &g, ui_state);
+    mark_channel(&g, active_chat_id, actions);
 
     let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
     let total_h = height.max(80.0);
@@ -313,8 +327,8 @@ pub fn group_view(
 }
 
 /// The channel in front. Asks Steam for the group and for what was said in the
-/// channel, and marks it as read.
-pub(crate) fn follow_channel(state: &State, client: &impl Sender, g: &ChatGroup, ui_state: &mut GroupUiState, actions: &mut Vec<Action>) -> ChatRoomId {
+/// channel.
+pub(crate) fn follow_channel(state: &State, client: &impl Sender, g: &ChatGroup, ui_state: &mut GroupUiState) -> ChatRoomId {
     let group_id = g.id;
     if ui_state.loaded_groups.insert(group_id) || (!g.full_loaded && g.members.is_empty()) {
         client.send(Command::OpenChatGroup { group_id });
@@ -335,10 +349,14 @@ pub(crate) fn follow_channel(state: &State, client: &impl Sender, g: &ChatGroup,
         ui_state.loaded_channels.insert(channel, std::time::Instant::now());
         client.send(Command::LoadGroupHistory { group_id, chat_id: active_chat_id, before: None });
     }
-    if g.channel(active_chat_id).is_some_and(|ch| ch.has_unread()) {
-        actions.push(Action::MarkGroupRead { group_id, chat_id: active_chat_id });
-    }
     active_chat_id
+}
+
+/// Marks what was said in a channel as read.
+pub(crate) fn mark_channel(g: &ChatGroup, chat_id: ChatRoomId, actions: &mut Vec<Action>) {
+    if g.channel(chat_id).is_some_and(|ch| ch.has_unread()) {
+        actions.push(Action::MarkGroupRead { group_id: g.id, chat_id });
+    }
 }
 
 fn channel_bar(
@@ -505,8 +523,9 @@ fn message_feed(
         .corner_radius(t.corner())
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
+            let input = ui_state.drafts.entry((g.id, chat_id)).or_default();
             // Inline @mention suggestions while typing "@..."
-            mention_suggestions(ui, t, state, g, perms.can_mention_all, &mut ui_state.input);
+            mention_suggestions(ui, t, state, g, perms.can_mention_all, input);
             let ch_name = g
                 .channel(chat_id)
                 .map(|c| c.name.trim())
@@ -521,7 +540,7 @@ fn message_feed(
                 ui.add_enabled_ui(perms.can_chat, |ui| {
                     let edit = ui
                         .add(
-                            egui::TextEdit::singleline(&mut ui_state.input)
+                            egui::TextEdit::singleline(input)
                                 .hint_text(w::text(hint, 14.0, t.text_faint))
                                 .font(w::font(14.5))
                                 .frame(egui::Frame::NONE)
@@ -531,10 +550,10 @@ fn message_feed(
                     let send = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     chat_attachment_menu(ui, t, client, ChatRecipient::Group { group_id: g.id, chat_id }, in_overlay);
                     let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
-                    if (send || clicked) && !ui_state.input.trim().is_empty() {
-                        let encoded = with_mentions(state, g, ui_state.input.trim());
+                    if (send || clicked) && !input.trim().is_empty() {
+                        let encoded = with_mentions(state, g, input.trim());
                         client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text: encoded });
-                        ui_state.input.clear();
+                        input.clear();
                         edit.request_focus();
                     }
                 });
@@ -944,6 +963,9 @@ pub fn parse_invite_code(raw: &str) -> Option<String> {
 
 /// Group chat modals (Create, Join by link, Invite friends, Settings/Links/Bans, Channels, Confirmations).
 pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sender, ui_state: &mut GroupUiState) {
+    if ui::steam(t) && crate::steam::group_dialogs::show(ctx, state, client, ui_state) {
+        return;
+    }
     let Some(mut modal) = ui_state.modal.clone() else { return };
     let mut close = false;
     let width = (ctx.content_rect().width() - 64.0).clamp(260.0, 460.0);
@@ -951,7 +973,7 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
     ui::widgets::modal(ctx, egui::Id::unique("group-chat-modal")).show(ctx, |ui| {
         ui.set_width(width);
         match &mut modal {
-            GroupModal::CreateGroup { name, filter, selected } => {
+            GroupModal::CreateGroup { name, filter, selected, .. } => {
                 ui.label(w::text_bold(t!("Create group chat"), 18.0, t.text));
                 ui.add_space(6.0);
                 ui.label(w::text(t!("Group name (optional)"), 12.5, t.text_dim));
@@ -1009,7 +1031,7 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                     }
                 });
             }
-            GroupModal::InviteFriends { group_id, chat_id, filter } => {
+            GroupModal::InviteFriends { group_id, chat_id, filter, .. } => {
                 ui.label(w::text_bold(t!("Invite friends to group"), 18.0, t.text));
                 ui.add_space(6.0);
                 w::search(ui, t, filter, t!("Search friends"), ui.available_width());
