@@ -89,6 +89,19 @@ impl State {
         (std::mem::take(&mut self.asked) && self.seen).then_some(known)
     }
 
+    /// Whether something in a chat waits to be read. In the one in front, what
+    /// has just come is not marked as read yet, but it is on screen.
+    fn unread(&self, state: &Client, target: ChatTarget, front: bool) -> bool {
+        let seen = front && self.read;
+        match target {
+            ChatTarget::Friend(id) => !seen && state.unread.get(&id).is_some_and(|n| *n > 0),
+            ChatTarget::Group(id) => state.chat_groups.get(&id).is_some_and(|g| {
+                let channel = self.groups.get(&id).and_then(|s| s.chat_id).filter(|_| seen);
+                g.unread_count() > channel.and_then(|c| g.channel(c)).map_or(0, |c| c.unread_badge())
+            }),
+        }
+    }
+
     /// Notes whether the chat in front is read in this frame.
     fn read_now(&mut self, read: bool) -> bool {
         self.read = read;
@@ -410,7 +423,8 @@ fn tabs(ui: &mut Ui, view: &mut State, cx: &mut Cx, front: &mut Option<ChatTarge
             for (n, &target) in view.tabs.iter().enumerate() {
                 let next_is_front = *front == Some(target) || n > 0 && *front == Some(view.tabs[n - 1]);
                 let is_front = *front == Some(target);
-                let (resp, wish) = tab(ui, cx, target, is_front, !is_front || !view.read, n > 0 && !next_is_front, n + 1 == view.tabs.len() && !is_front);
+                let new = view.unread(cx.state, target, is_front);
+                let (resp, wish) = tab(ui, cx, target, is_front, new, n > 0 && !next_is_front, n + 1 == view.tabs.len() && !is_front);
                 if let ChatTarget::Friend(id) = target {
                     view.card.hover(ui, id, resp.rect, resp.hovered() && !resp.dragged(), true);
                 }
@@ -483,7 +497,7 @@ fn selector(ui: &mut Ui, view: &State, cx: &Cx, front: &mut Option<ChatTarget>, 
     });
 }
 
-/// One tab: picture, name and cross. `new`: messages that wait in it show.
+/// One tab: picture, name and cross. `new`: messages wait in it.
 #[allow(clippy::too_many_arguments)]
 fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, line: bool, last_line: bool) -> (egui::Response, Option<Wish>) {
     let (rect, _) = ui.allocate_exact_size(TAB, Sense::hover());
@@ -505,7 +519,7 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
     let y = rect.center().y;
     let face = Rect::from_min_size(pos2(rect.left() + 10.0, y - 12.0), Vec2::splat(24.0));
     let cross = Rect::from_center_size(pos2(rect.right() - 18.0, y), Vec2::splat(12.0));
-    let (unread, left, person) = match target {
+    let (left, person) = match target {
         ChatTarget::Friend(id) => {
             let p = cx.state.persona(id);
             if !w::paint_cover(ui, face, &art::avatar(p.avatar_hash.as_deref()), SQUARE) {
@@ -514,14 +528,13 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
             if let Some(color) = tone(&p).bar {
                 state_line(ui.painter(), Rect::from_min_size(face.right_top(), vec2(2.0, 24.0)), color, list::away(&p));
             }
-            (cx.state.unread.get(&id).copied().unwrap_or(0), face.right() + 10.0, Some(p))
+            (face.right() + 10.0, Some(p))
         }
         ChatTarget::Group(id) => {
-            let g = cx.state.chat_groups.get(&id);
-            if let Some(g) = g {
+            if let Some(g) = cx.state.chat_groups.get(&id) {
                 list::chat_picture(ui, cx.state, g, face);
             }
-            (g.map_or(0, |g| g.unread_count() as usize), face.right() + 6.0, None)
+            (face.right() + 6.0, None)
         }
     };
     let room = cross.left() - 8.0 - left;
@@ -534,7 +547,7 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
     if let Some((game, color)) = game {
         s::galley(ui.painter(), pos2(left, y + 8.0), Align::Min, game, color);
     }
-    if unread > 0 && new {
+    if new {
         let corner = rect.right_bottom();
         ui.painter().add(s::shaded(Rect::from_min_max(corner - vec2(100.0, 36.0), corner), 16, 8, 0.0, |p| {
             let d = ((p - corner + vec2(2.0, 4.0)) / vec2(70.0, 36.0)).length();
@@ -1689,6 +1702,25 @@ mod tests {
         state.forget_account();
         assert!(state.tabs.is_empty() && state.drafts.is_empty() && state.groups.is_empty() && state.allowed.is_empty() && !state.reads());
         assert!(state.seen, "the window is still to be closed");
+    }
+
+    #[test]
+    fn a_tab_lights_up_for_what_is_not_on_screen() {
+        let mut client = Client { steam_id: 1, ..Default::default() };
+        client.unread.insert(2, 1);
+        let room = |id, unread| model::ChatRoomChannel { id, unread, ..Default::default() };
+        client.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), rooms: vec![room(1, 1), room(2, 0)], ..Default::default() });
+        let mut state = State { read: true, ..Default::default() };
+        state.groups.entry(7).or_default().chat_id = Some(1);
+        let lit = |state: &State, client: &Client| [Friend(2), Group(7)].map(|t| [true, false].map(|front| state.unread(client, t, front)));
+        assert_eq!(lit(&state, &client), [[false, true], [false, true]]);
+        // Another channel of the group in front.
+        client.chat_groups.get_mut(&7).unwrap().rooms[1].unread = 1;
+        assert_eq!(lit(&state, &client)[1], [true, true]);
+        // The window has lost the keyboard.
+        state.read = false;
+        assert_eq!(lit(&state, &client), [[true, true], [true, true]]);
+        assert!(!state.unread(&client, Friend(3), true));
     }
 
     #[test]
