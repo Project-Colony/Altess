@@ -151,7 +151,7 @@ pub fn with_query(base: &str, params: &[(&str, &str)]) -> String {
 
 /// Whether Aurora can open this Steam destination.
 pub(crate) fn is_aurora_link(url: &str) -> bool {
-    in_app(url).is_some() || parse(url).is_some_and(|link| link != Link::Show) || big_picture_mode(url).is_some()
+    in_app(url).is_some() || parse(url).is_some_and(|link| !matches!(link, Link::Show | Link::Unsupported)) || big_picture_mode(url).is_some()
 }
 
 /// Keep the destination of a Steam link without re-running its command.
@@ -190,8 +190,11 @@ pub enum Link {
     Connect { addr: String, password: Option<String> },
     Page(&'static str),
     Show,
+    /// A command Aurora doesn't have, or one with a target it can't read.
+    Unsupported,
 }
 
+/// `host:port`; without a port, the one Source games listen on, like Steam.
 fn valid_connect_addr(raw: &str) -> Option<String> {
     let addr = raw.trim();
     if addr.is_empty()
@@ -200,6 +203,7 @@ fn valid_connect_addr(raw: &str) -> Option<String> {
     {
         return None;
     }
+    let addr = if addr.contains(':') && !addr.ends_with(']') { addr.to_string() } else { format!("{addr}:27015") };
     let (host, port) = addr.rsplit_once(':')?;
     if host.is_empty() {
         return None;
@@ -221,7 +225,7 @@ fn valid_connect_addr(raw: &str) -> Option<String> {
             return None;
         }
     }
-    Some(addr.to_string())
+    Some(addr)
 }
 
 fn valid_connect_password(raw: Option<&str>) -> Option<String> {
@@ -232,10 +236,14 @@ fn valid_connect_password(raw: Option<&str>) -> Option<String> {
     Some(p.to_string())
 }
 
+/// What a link asks for. `None` when it isn't a `steam://` link.
 pub fn parse(url: &str) -> Option<Link> {
-    let rest = url.trim().trim_matches('"');
-    let rest = rest.strip_prefix("steam://")?.trim_end_matches('/');
-    let mut parts = rest.split('/');
+    let command = url.trim().trim_matches('"').strip_prefix("steam://")?;
+    Some(parse_command(command.trim_end_matches('/')).unwrap_or(Link::Unsupported))
+}
+
+fn parse_command(command: &str) -> Option<Link> {
+    let mut parts = command.split('/');
     let verb = parts.next()?.to_lowercase();
     let id = || parts.clone().next().and_then(|p| p.parse::<u32>().ok());
     Some(match verb.as_str() {
@@ -255,10 +263,12 @@ pub fn parse(url: &str) -> Option<Link> {
             "games" | "library" => Link::Page("library"),
             "servers" => Link::Page("servers"),
             "screenshots" => Link::Page("screenshots"),
-            _ => Link::Show,
+            "" | "main" => Link::Show,
+            _ => return None,
         },
         "friends" => Link::Page("community"),
-        _ => Link::Show,
+        "" => Link::Show,
+        _ => return None,
     })
 }
 
@@ -351,6 +361,8 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Sent by a second start that shows no window (`--tray`): nothing to do.
+pub(crate) const STAY_HIDDEN: &str = "tray";
 pub(crate) const BIG_PICTURE: &str = "bigpicture";
 pub(crate) const BIG_PICTURE_WINDOW: &str = "bigpicture-window";
 pub(crate) const DECK_PREVIEW: &str = "deck-preview";
@@ -398,7 +410,7 @@ pub(crate) fn desktop_requested(args: impl IntoIterator<Item = impl AsRef<str>>)
 
 pub(crate) fn is_allowed_payload(payload: &str) -> bool {
     let p = payload.trim();
-    p == "show" || big_picture_mode(p).is_some() || parse(p).is_some()
+    matches!(p, "show" | STAY_HIDDEN) || big_picture_mode(p).is_some() || parse(p).is_some()
 }
 
 pub struct LinkRequest {
@@ -460,11 +472,11 @@ fn forward_line(addr: SocketAddr, line: &str) -> std::io::Result<bool> {
 }
 
 fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token: Option<&str>) -> bool {
-    let arg = arg.trim();
-    if arg.contains(['\r', '\n']) || !is_allowed_payload(arg) {
-        return false;
-    }
     let Some(token) = read_token_file(token_file) else { return false };
+    let fits = |arg: &str| (token.len() + arg.len() + 2) as u64 <= MAX_LINE_BYTES;
+    // What the running copy wouldn't take brings up its window: starting a
+    // second Aurora on the same settings is worse than losing the link.
+    let arg = Some(arg.trim()).filter(|arg| fits(arg) && !arg.contains(['\r', '\n']) && is_allowed_payload(arg)).unwrap_or("show");
     if let Some(activation_token) = activation_token.filter(|token| valid_activation_token(token))
         && let Ok(encoded) = serde_json::to_string(&(arg, activation_token))
     {
@@ -612,15 +624,18 @@ pub fn unregister() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::desktop_entry::{is_default_handler, register, unregister};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_default_handler() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn register() -> Result<(), String> {
-    Err("Only supported on Windows for now".into())
+    Err("Only supported on Windows and Linux for now".into())
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn unregister() -> Result<(), String> {
     Ok(())
 }
@@ -781,7 +796,7 @@ mod ipc_auth_tests {
         assert!(t0.elapsed() < Duration::from_secs(3), "idle client hung listener!");
         drop(idle);
         assert!(forward_with(addr, &tok_path, "steam://rungameid/570", Some("desktop-123")));
-        assert!(!forward_with(addr, &tok_path, "https://evil.example", Some("desktop-123")));
+        assert!(forward_with(addr, &tok_path, "https://evil.example", None));
 
         let legacy = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(legacy.arg, "show");
@@ -789,8 +804,43 @@ mod ipc_auth_tests {
         let activated = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(activated.arg, "steam://rungameid/570");
         assert_eq!(activated.activation_token.as_deref(), Some("desktop-123"));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap().arg, "show", "only links are passed on");
         assert!(rx.try_recv().is_err(), "no invalid/unauthenticated messages may pass");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_running_copy_takes_every_link() {
+        let dir = std::env::temp_dir().join(format!("sir-links-odd-test-{}", std::process::id()));
+        let path = dir.join("links.token");
+        let token = generate_token();
+        write_token_file(&path, &token).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
+        let gets = |link: &str| {
+            assert!(forward_with(addr, &path, link, None), "a second Aurora would start for {link:?}");
+            rx.recv_timeout(Duration::from_secs(1)).unwrap().arg
+        };
+
+        // Passed on as they are; the running copy names those it can't follow.
+        for link in [
+            "steam://connect/1.2.3.4", "steam://connect/play.example.com", "steam://rungameid/13835128424026865664", "steam://run/x",
+            "steam://install/abc", "steam://store/", "steam://run/440?x=1", "steam://joinlobby/440/1/2", STAY_HIDDEN,
+        ] {
+            assert_eq!(gets(link), link);
+        }
+        // Too long for one request, or two lines: only the window comes up.
+        let link = |len: usize| format!("steam://run/440//{}", "a".repeat(len));
+        assert_eq!(gets(&link(1900)), link(1900));
+        assert_eq!(gets(&link(2100)), "show");
+        assert_eq!(gets("steam://run/440\n--demo"), "show");
+        // The longest link that fits, and one byte more.
+        let longest = MAX_LINE_BYTES as usize - 64 - 2 - link(0).len();
+        assert_eq!(gets(&link(longest)), link(longest));
+        assert_eq!(gets(&link(longest + 1)), "show");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -866,8 +916,19 @@ mod tests {
             parse("steam://connect/play.example.com:27015/secret"),
             Some(Link::Connect { addr: "play.example.com:27015".into(), password: Some("secret".into()) })
         );
-        assert_eq!(parse("steam://connect/1.2.3.4:27015;quit"), None);
-        assert_eq!(parse("steam://connect/notaport"), None);
+        let connect = |addr: &str| Some(Link::Connect { addr: addr.into(), password: None });
+        assert_eq!(parse("steam://connect/1.2.3.4"), connect("1.2.3.4:27015"));
+        assert_eq!(parse("steam://connect/play.example.com/"), connect("play.example.com:27015"));
+        assert_eq!(parse("steam://connect/[2001:db8::1]"), connect("[2001:db8::1]:27015"));
+        assert_eq!(parse("steam://connect/[2001:db8::1]:27016"), connect("[2001:db8::1]:27016"));
+        assert_eq!(parse("steam://open/main"), Some(Link::Show));
+        for link in [
+            "steam://connect/1.2.3.4:27015;quit", "steam://connect/1.2.3.4:", "steam://connect/2001:db8::1", "steam://connect/", "steam://run/x",
+            "steam://rungameid/13835128424026865664", "steam://joinlobby/440/1/2", "steam://rungame/440/1/+connect", "steam://nav/console",
+        ] {
+            assert_eq!(parse(link), Some(Link::Unsupported), "{link}");
+            assert!(!is_aurora_link(link), "{link}");
+        }
         assert_eq!(parse("https://example.com"), None);
         assert!(shortcut_runs("[InternetShortcut]\r\nURL=steam://rungameid/570\r\n", 570));
         assert!(!shortcut_runs("[InternetShortcut]\r\nURL=steam://rungameid/5700\r\n", 570));
@@ -880,6 +941,7 @@ mod tests {
         assert_eq!(retained_page_arg("library", Some("verify:440")), Some("440"));
         assert_eq!(retained_page_arg("library", Some("resetargs:440")), Some("440"));
         assert_eq!(retained_page_arg("library", Some("col:uc-1")), Some("col:uc-1"));
+        assert_eq!(retained_page_arg("library", Some("ask-verify:440")), Some("440"));
         assert_eq!(retained_page_arg("servers", Some("connect:play.example.com:27015")), None);
         assert_eq!(retained_page_arg("store", Some("app:440")), Some("app:440"));
     }

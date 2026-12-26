@@ -88,6 +88,7 @@ impl Lib {
         if let Some(pid) = steam_running() {
             return Err(format!("Steam is running (pid {pid}); only one global instance can exist"));
         }
+        super::check_build(&root.join("steamclient64.dll"))?;
         for_client(root)
     }
 

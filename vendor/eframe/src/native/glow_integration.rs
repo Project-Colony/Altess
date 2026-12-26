@@ -1023,6 +1023,21 @@ impl GlowWinitRunning<'_> {
 
         glutin.remove_viewports_not_in(&viewport_output);
 
+        // Aurora: a root window that hides itself in its very first pass
+        // (started in the tray) is never painted, so it never shows.
+        let starts_hidden = viewport_id == ViewportId::ROOT
+            && integration.is_first_frame()
+            && viewport_output.get(&ViewportId::ROOT).is_some_and(|output| {
+                output
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, egui::ViewportCommand::Visible(false)))
+            });
+        if starts_hidden {
+            integration.skip_first_show();
+        }
+        let is_visible = is_visible && !starts_hidden;
+
         let GlutinWindowContext {
             viewports,
             current_gl_context,

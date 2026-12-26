@@ -93,6 +93,10 @@ pub struct AppFlags {
     /// Pop-ups for new chat messages / Steam notifications.
     pub toast_messages: bool,
     pub toast_notifications: bool,
+    /// Desktop notifications while the window is hidden.
+    pub notify_friend_game: bool,
+    pub notify_friend_online: bool,
+    pub notify_download: bool,
     /// Multiple of egui's scroll distance per wheel notch / touchpad move.
     pub scroll_speed: f32,
     /// Glide each mouse-wheel notch over a few frames (off: jump at once).
@@ -475,6 +479,15 @@ fn notifications(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     let mut f = *flags.lock().unwrap();
     switch(ui, t, t!("New chat messages"), t!("Show a pop-up when a friend messages you."), &mut f.toast_messages);
     switch(ui, t, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
+    if cfg!(target_os = "linux") {
+        ui.add_space(12.0);
+        ui.label(w::text_semibold(t!("While the window is hidden"), 15.0, t.text));
+        ui.add(egui::Label::new(w::text(t!("Your desktop shows these while Aurora is in the tray, and on X11 also while it is minimized. Chat messages and Steam notifications go there too, if they are on above."), 12.5, t.text_dim)).wrap());
+        ui.add_space(6.0);
+        switch(ui, t, t!("A friend starts a game"), "", &mut f.notify_friend_game);
+        switch(ui, t, t!("A friend comes online"), "", &mut f.notify_friend_online);
+        switch(ui, t, t!("A download finishes"), "", &mut f.notify_download);
+    }
     *flags.lock().unwrap() = f;
 }
 
@@ -1107,31 +1120,31 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
+        #[cfg(target_os = "linux")]
+        if crate::desktop_entry::supported() {
+            use crate::desktop_entry::{autostart, set_autostart};
+            let was = autostart();
+            let (mut on, mut tray) = (was.is_some(), was.unwrap_or_default());
+            row(ui, t!("Start Aurora with the computer"), t!("Your desktop starts it after you sign in. A window manager on its own, like Hyprland or Sway, may need its own setting."), &mut on);
+            if on {
+                row(ui, t!("Start in the tray"), t!("The window stays closed until you open it from the tray icon."), &mut tray);
+            }
+            let now = on.then_some(tray);
+            if now != was && let Err(e) = set_autostart(now) {
+                ctx.toast(i18n::tr_dyn(&e));
+            }
+        }
     });
     *flags.lock().unwrap() = f;
     ui.add_space(12.0);
-    let mut on = *handler.get_or_insert_with(crate::links::is_default_handler);
-    w::card(t).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                beside_switch(ui);
-                ui.label(w::text_semibold(t!("Open steam:// links with Aurora"), 14.5, t.text));
-                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links like steam://rungameid/570 will open here. Turning it off gives them back to the official Steam client."), 12.5, t.text_dim)).wrap());
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(toggle(&mut on)).changed() {
-                    let r = if on { crate::links::register() } else { crate::links::unregister() };
-                    match r {
-                        Ok(()) => ctx.toast(if on { t!("steam:// links now open in Aurora") } else { t!("steam:// links handed back") }),
-                        Err(e) => ctx.toast(e),
-                    }
-                    *handler = None;
-                }
-            });
-        });
-    });
-    ui.add_space(12.0);
+    #[cfg(target_os = "linux")]
+    let can_handle = crate::desktop_entry::supported();
+    #[cfg(not(target_os = "linux"))]
+    let can_handle = true;
+    if can_handle {
+        steam_links(ui, t, ctx, handler);
+        ui.add_space(12.0);
+    }
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(w::text_semibold(t!("Language"), 15.0, t.text));
@@ -1142,6 +1155,30 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
                     ctx.act(Action::SetLanguage(lang.code().into()));
                 }
             }
+        });
+    });
+}
+
+fn steam_links(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, handler: &mut Option<bool>) {
+    let mut on = *handler.get_or_insert_with(crate::links::is_default_handler);
+    w::card(t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                beside_switch(ui);
+                ui.label(w::text_semibold(t!("Open steam:// links with Aurora"), 14.5, t.text));
+                ui.add(egui::Label::new(w::text(t!("Store buttons, desktop shortcuts and links on web pages will open here. A link like steam://rungameid/570 starts the game without asking again. Aurora can't follow some of Steam's links, such as game invites, and says so. Turning it off gives them all back to the official Steam client."), 12.5, t.text_dim)).wrap());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(toggle(&mut on)).changed() {
+                    let r = if on { crate::links::register() } else { crate::links::unregister() };
+                    match r {
+                        Ok(()) => ctx.toast(if on { t!("steam:// links now open in Aurora") } else { t!("steam:// links handed back") }),
+                        Err(e) => ctx.toast(i18n::tr_dyn(&e)),
+                    }
+                    *handler = None;
+                }
+            });
         });
     });
 }

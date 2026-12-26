@@ -89,12 +89,10 @@ optionally IsThereAnyDeal if you supply your own API key. You can also test
 everything safely first with `aurora --demo` without signing in.
 
 ### Will Aurora get me banned in VAC, Easy Anti-Cheat, or BattlEye games?
-Aurora does not modify games or inject into anti-cheat. By default on Linux,
-Aurora launches games through the windowless Steam host using Valve's own
-installed Steam engine; the first time you try an anti-cheat title on the
-headless host, Aurora shows an explicit warning about potential launch
-failures, kicks, or bans. Valve's official Steam client remains available
-whenever you prefer to run anti-cheat titles through the standard Steam UI.
+Aurora does not modify games or inject into anti-cheat. Games with anti-cheat
+start through Valve's official Steam client by default. You can pick the
+windowless Steam host for a single game under **Manage › Launch route**; Aurora
+then warns you once about launch failures, kicks and bans before it starts.
 
 ### Why do I still need Steam installed on Linux?
 Aurora reuses your existing Steam installation on disk for **Proton**, shader
@@ -127,10 +125,10 @@ On Linux, games with both builds installed use the native build by default.
 **Manage › Compatibility** switches a game to Proton or to a specific Proton
 version. On Windows, games run natively.
 
-The first time you try an anti-cheat game on the headless host, Aurora asks
-you to acknowledge the risk of launch failures, kicks or bans. The official
-Steam client is still available for games that need it. Compatible games can
-also start when the host is unavailable.
+Games with anti-cheat start through the official Steam client. **Manage ›
+Launch route** changes that for one game; the first launch on the windowless
+host then asks you to acknowledge the risk of launch failures, kicks or bans.
+Compatible games can also start when the host is unavailable.
 
 ## Benchmarks
 
@@ -206,11 +204,11 @@ and package.
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
 | Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
-| Game launch and Proton | 1 | Native Linux launches and per-game Proton selection. The windowless Steam host is the default when available. Anti-cheat games show a first-launch warning. |
+| Game launch and Proton | 1 | Native Linux launches and per-game Proton selection. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
 | In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Aurora's own implementation lacks Steam Datagram Relay for modern multiplayer. |
 | Steam Input | 0.5 | Controller testing, calibration, per-game overrides, community layouts, and binding editing. In-game support depends on the game and launch route. |
 | Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Aurora's scope. |
-| Desktop integration | 0.75 | Desktop notifications and tray menus on Windows and supported Linux desktops. Registering Aurora as the `steam://` link handler is Windows-only. |
+| Desktop integration | 0.75 | Tray menus and a `steam://` link handler on Windows and Linux. On Linux also notifications through the desktop while the window is hidden, and starting with the session, in the tray if you like. The Flatpak has no link handler or autostart switch. |
 | Settings, languages, and updates | 0.75 | English, French, Spanish, Russian, and Simplified Chinese UI. Windows installer updates automatically; Linux AppImage supports Gear Lever / `.zsync` updates. |
 | Steam Broadcast | 0.25 | Aurora can watch live broadcasts on Linux. Hosting broadcasts is unavailable. |
 | Big Picture | 0.75 | Fullscreen Library, Store, Downloads, Friends, text chat, and settings with controller and keyboard navigation. |

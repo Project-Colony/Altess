@@ -50,6 +50,7 @@ pub(crate) fn http() -> reqwest::Client {
     HTTP.clone()
 }
 pub mod offline;
+mod private_apps;
 pub mod support;
 mod pics;
 mod session;
@@ -73,7 +74,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -272,6 +273,9 @@ pub enum Command {
     IgnoreApp { app_id: AppId, ignore: bool },
     /// Follow or unfollow a game's store hub.
     FollowApp { app_id: AppId, follow: bool },
+    /// Mark games as private (nobody else sees them or that you play them),
+    /// or take the mark off.
+    SetAppsPrivate { app_ids: Vec<AppId>, private: bool },
     /// Your own review of a game, if any.
     LoadMyReview { app_id: AppId },
     /// Write or replace your review of a game.
@@ -493,6 +497,7 @@ impl std::fmt::Debug for Command {
             Command::SkipDiscoveryQueueItem { app_id } => f.debug_struct("SkipDiscoveryQueueItem").field("app_id", app_id).finish(),
             Command::IgnoreApp { app_id, ignore } => f.debug_struct("IgnoreApp").field("app_id", app_id).field("ignore", ignore).finish(),
             Command::FollowApp { app_id, follow } => f.debug_struct("FollowApp").field("app_id", app_id).field("follow", follow).finish(),
+            Command::SetAppsPrivate { app_ids, private } => f.debug_struct("SetAppsPrivate").field("app_ids", app_ids).field("private", private).finish(),
             Command::LoadMyReview { app_id } => f.debug_struct("LoadMyReview").field("app_id", app_id).finish(),
             Command::PostReview { app_id, text, recommended, public, allow_comments, language } => f.debug_struct("PostReview").field("app_id", app_id).field("text", text).field("recommended", recommended).field("public", public).field("allow_comments", allow_comments).field("language", language).finish(),
             Command::DeleteReview { app_id } => f.debug_struct("DeleteReview").field("app_id", app_id).finish(),
@@ -780,6 +785,10 @@ pub enum Event {
     WorkshopTags { app_id: AppId, result: Result<Vec<model::WorkshopTagCategory>, String> },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// The games marked as private; `None` when Steam didn't give the list.
+    PrivateApps(Option<Vec<AppId>>),
+    /// A change of that list is in flight ([`Event::PrivateApps`] follows).
+    PrivateAppsChanging { app_ids: Vec<AppId>, private: bool },
     /// A wishlist add/remove is in flight.
     WishlistChanging { app_id: AppId, add: bool },
     Cart(Vec<model::CartLine>),

@@ -32,6 +32,11 @@ the in-game overlay responsive on Wayland.
   release any pointer buttons egui still considers pressed when
   `WindowEvent::Focused(false)` arrives.
 
+- `native/glow_integration.rs` `run_viewport`, `native/epi_integration.rs`
+  `skip_first_show`: a root window that asks for `Visible(false)` in its first
+  pass (`aurora --tray`) is neither painted nor shown. Upstream reveals the
+  window after the first frame whatever the app asked for.
+
 ## epaint
 
 - `FontData::lcd` (+ `FontData::lcd(bool)` builder): rasterize this font per

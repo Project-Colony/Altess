@@ -1,6 +1,6 @@
 //! Calling the engine interface of Valve's steamclient (loaded by `sys`).
 //!
-//! Slot numbers are for the pinned build only (see `layout`): Valve reorders
+//! Slot numbers are for the builds in `sys::check_build` only: Valve reorders
 //! these interfaces between builds, so nothing here may run on another one.
 
 use crate::sys::{self, Lib, class_name};
@@ -47,7 +47,7 @@ fn engine(lib: &Lib) -> Result<*mut c_void, String> {
     }
     match class_name(e).as_deref() {
         Some(c) if c == sys::ENGINE_CLASS => Ok(e),
-        other => Err(format!("unexpected engine class {other:?}: not the pinned build")),
+        other => Err(format!("{}: unexpected engine class {other:?}", sys::UNSUPPORTED)),
     }
 }
 

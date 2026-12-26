@@ -7,6 +7,8 @@ mod bigpicture;
 mod builtin;
 mod chrome;
 mod demo;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod friends_window;
 mod image_cache;
 mod sized_images;
@@ -15,6 +17,7 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod notify;
 mod offline_ui;
 mod overlay;
 mod shell;
@@ -50,7 +53,8 @@ fn main() -> eframe::Result {
         .filter(|t| !t.is_empty());
     #[cfg(not(target_os = "linux"))]
     let activation_token: Option<String> = None;
-    let request = link.as_deref().or_else(|| links::big_picture_request(std::env::args().skip(1))).unwrap_or("show");
+    let in_tray = std::env::args().any(|a| a == tray::START_ARG).then_some(links::STAY_HIDDEN);
+    let request = link.as_deref().or_else(|| links::big_picture_request(std::env::args().skip(1))).or(in_tray).unwrap_or("show");
     if !separate && links::forward_to_running(request, activation_token.as_deref()) {
         return Ok(());
     }

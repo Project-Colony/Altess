@@ -45,7 +45,6 @@ struct GameSettings {
     controller: u8,
     #[serde(default = "yes")]
     overlay_on: bool,
-    private: bool,
     /// Download language ("" = interface language).
     language: String,
     notes: String,
@@ -68,7 +67,6 @@ impl Default for GameSettings {
             background: 0,
             controller: 0,
             overlay_on: true,
-            private: false,
             language: String::new(),
             notes: String::new(),
             cloud_off: false,
@@ -83,6 +81,8 @@ fn yes() -> bool {
 
 enum Dialog {
     Uninstall(AppId),
+    /// A `steam://validate` link: any web page can hold one.
+    Verify(AppId),
     /// One-time notice before the first Steam-DRM game launches: it starts
     /// through a background Steam instance. Play confirms and launches.
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
@@ -201,6 +201,7 @@ enum MenuAct {
     CancelDownload,
     Favorite,
     Hide,
+    Private(bool),
     Shortcut,
     Browse,
     #[cfg(not(windows))]
@@ -433,7 +434,7 @@ impl Extension for Library {
             self.pending = Some("restore".into());
             return;
         }
-        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID".
+        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID".
         if arg == Some("add") {
             self.adding = Some(CustomGame::default());
             return;
@@ -731,7 +732,7 @@ impl Extension for Library {
         });
         if !cfg!(windows) {
             let before = self.through_steam;
-            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Aurora uses the windowless Steam host by default. Turn this on for games that need the official Steam client."), &mut self.through_steam);
+            super::settings::switch(ui, &t, t!("Start games through the official Steam client"), t!("Aurora uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game."), &mut self.through_steam);
             if self.through_steam != before {
                 client::launch_through_steam(self.through_steam);
             }
@@ -808,6 +809,7 @@ impl Library {
             ("install", None) => self.install_dialog = Some(InstallDialog::new(id, ctx)),
             ("uninstall", Some(_)) => self.dialog = Some(Dialog::Uninstall(id)),
             ("verify", Some(g)) => self.start_verify(ctx, &g),
+            ("ask-verify", Some(_)) => self.dialog = Some(Dialog::Verify(id)),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
@@ -1159,6 +1161,11 @@ impl Library {
             w::menu_separator(ui, t);
             item(ui, icons::STAR, if fav { t!("Remove from favorites") } else { t!("Add to favorites") }, MenuAct::Favorite);
             item(ui, icons::EYE, if hid { t!("Unhide") } else { t!("Hide this game") }, MenuAct::Hide);
+            let private_item = |ui: &mut Ui| {
+                if let Some(private) = ctx.state.app_private(id) {
+                    item(ui, icons::LOCK, if private { t!("Unmark as private") } else { t!("Mark as private") }, MenuAct::Private(!private));
+                }
+            };
             if installed {
                 let manage = w::submenu_item(ui, t, icons::GEAR, t!("Manage"));
                 SubMenu::new().show(ui, &manage, |ui| {
@@ -1174,6 +1181,7 @@ impl Library {
                     item(ui, icons::DRIVES, t!("Move install folder…"), MenuAct::Move);
                     item(ui, icons::PACKAGE, t!("Back up game files…"), MenuAct::Backup);
                     item(ui, icons::RESTORE, t!("Restore game backup…"), MenuAct::Restore);
+                    private_item(ui);
                     #[cfg(not(windows))]
                     proton_submenu(ui, t, ctx, id, id);
                     w::menu_separator(ui, t);
@@ -1184,6 +1192,7 @@ impl Library {
                 });
             } else {
                 item(ui, icons::RESTORE, t!("Restore game backup…"), MenuAct::Restore);
+                private_item(ui);
             }
             if !self.hide_collections {
                 let add = w::submenu_item(ui, t, icons::STACK, t!("Add to collection"));
@@ -1240,6 +1249,7 @@ impl Library {
                     self.hidden.insert(id);
                 }
             }
+            MenuAct::Private(on) => props::set_private(ctx, id, on),
             MenuAct::Shortcut => {
                 if let Some(g) = local {
                     self.add_shortcut(ctx, id, &g);
@@ -2992,12 +3002,19 @@ impl Library {
                                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                             }
                             if let Some(mode) = mode {
-                                let (mode, why) = match mode {
+                                // These start on the host whenever it can run.
+                                let no_host = client::steam_build_unknown()
+                                    && (is_steam_drm(&mode) || matches!(mode, client::LaunchMode::Aurora | client::LaunchMode::NoSteam { .. }));
+                                let (mode, mut why) = match mode {
                                     client::LaunchMode::Aurora => (t!("Aurora"), t!("Achievements, cloud saves and friends work through Aurora.").to_string()),
                                     client::LaunchMode::OfficialSteam { anti_cheat } => (if anti_cheat == client::STEAM_DRM { t!("Runs through Steam (Steam DRM)") } else if cfg!(windows) && anti_cheat != "Steam" { t!("Runs through Steam (anti-cheat)") } else { t!("Runs through Steam") }, t!("Uses {name}: starts through the official Steam client, which opens in the background.", name = anti_cheat)),
                                     client::LaunchMode::HeadlessHost { .. } => (t!("Your Steam (no window)"), t!("Starts a limited, windowless instance of your own installed Steam in the background, with no store or friends. It signs in and closes when the game does.").to_string()),
                                     client::LaunchMode::NoSteam { reason } => (t!("Starts without Steam"), i18n::tr_dyn(&reason)),
                                 };
+                                if no_host {
+                                    why.push_str("\n\n");
+                                    why.push_str(t!("Aurora doesn't know the installed version of Steam yet, so its windowless Steam host is off. This happens after Steam updates itself."));
+                                }
                                 ui.add_space(20.0);
                                 ui.scope(|ui| w::stat(ui, t, t!("Steam features"), mode)).response.on_hover_text(why);
                             }
@@ -3166,6 +3183,11 @@ impl Library {
         }
         if item(ui, icons::RESTORE, t!("Restore game backup…"), t.text) {
             self.storage_dialog = Some(super::storage_ui::StorageDialog::Restore(super::storage_ui::RestoreDialog::new(ctx)));
+        }
+        if let Some(private) = ctx.state.app_private(id)
+            && item(ui, icons::LOCK, if private { t!("Unmark as private") } else { t!("Mark as private") }, t.text)
+        {
+            props::set_private(ctx, id, !private);
         }
         #[cfg(not(windows))]
         proton_submenu(ui, t, ctx, id, id);
@@ -3939,7 +3961,7 @@ impl Library {
             self.finish_uninstalls(ctx);
             self.properties_window(ui, &t, ctx);
             self.install_window(ui, &t, ctx);
-            if let Some(Dialog::Uninstall(id)) = self.dialog {
+            if let Some(Dialog::Uninstall(id) | Dialog::Verify(id)) = self.dialog {
                 let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
                 let name = ctx.state.app_name(id).map(String::from).or_else(|| installed.as_ref().map(|g| g.name.clone())).unwrap_or_default();
                 self.dialogs(ui, &t, ctx, id, &name, installed.as_ref());
@@ -4080,7 +4102,36 @@ impl Library {
         }
     }
 
+    fn verify_question(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, g: &InstalledGame) {
+        let (mut go, mut cancel) = (false, false);
+        let modal = w::modal(ui.ctx(), egui::Id::unique(("verify", g.app_id))).show(ui.ctx(), |ui| {
+            ui.set_width(460.0);
+            ui.label(w::text(icons::SHIELD, 28.0, t.accent));
+            ui.label(w::text_bold(t!("Verify the files of {name}?", name = g.name), 20.0, t.text));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(w::text(t!("A steam:// link asked for this. Files that differ from Steam's copy are downloaded again, so mods and edits made to them are lost."), 14.0, t.text_dim)).wrap());
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                go = w::button(ui, t, Some(icons::SHIELD), t!("Verify game files"), w::Kind::Primary, w::Size::Md).clicked();
+                let button = w::button(ui, t, None, t!("Cancel"), w::Kind::Secondary, w::Size::Md);
+                w::autofocus(&button, true);
+                cancel = button.clicked();
+            });
+        });
+        if go {
+            self.start_verify(ctx, g);
+        }
+        if go || cancel || modal.should_close() {
+            self.dialog = None;
+        }
+    }
+
     fn dialogs(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, name: &str, installed: Option<&InstalledGame>) {
+        if let (Some(Dialog::Verify(app)), Some(g)) = (&self.dialog, installed)
+            && *app == id
+        {
+            return self.verify_question(ui, t, ctx, g);
+        }
         if ui::steam(t) && self.steam_uninstall_dialog(ui, t, ctx, id, name, installed) {
             return;
         }
@@ -5825,6 +5876,44 @@ impl crate::theme_renderer::LibraryHost for Library {
 #[cfg(test)]
 mod themed_library_tests {
     use super::*;
+
+    #[test]
+    fn a_link_asks_before_it_checks_a_games_files() {
+        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let client = client::Client::from_sender(tx);
+        let game = InstalledGame {
+            app_id: 440, name: "Game".into(), install_dir: "/none/game".into(), library: "/none".into(), size_on_disk: 0,
+            last_updated: None, last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        };
+        let local = local::LocalState { games: vec![game.clone()], ..Default::default() };
+        let (theme, mut registry, state, mut actions) = (Theme::default(), extensions::Registry::default(), client::State::default(), Vec::new());
+        let mut ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+        let egui = egui::Context::default();
+        let mut library = Library::default();
+        let mut frame = |library: &mut Library, ctx: &mut Ctx, key: Option<egui::Key>| {
+            let event = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let input = egui::RawInput { events: key.map(event).into_iter().collect(), ..Default::default() };
+            let mut out = egui.run_ui(input, |ui| library.dialogs(ui, &theme, ctx, 440, "Game", Some(&game)));
+            out.textures_delta.clear();
+        };
+
+        library.on_navigate("library", Some("ask-verify:440"));
+        library.run_pending(&mut ctx);
+        for _ in 0..3 {
+            frame(&mut library, &mut ctx, None);
+        }
+        assert!(matches!(library.dialog, Some(Dialog::Verify(440))));
+        assert!(commands.try_recv().is_err(), "nothing starts before the answer");
+        // Enter presses the button that has the focus: Cancel.
+        frame(&mut library, &mut ctx, Some(egui::Key::Enter));
+        frame(&mut library, &mut ctx, None);
+        assert!(library.dialog.is_none() && commands.try_recv().is_err());
+
+        // Aurora's own buttons don't ask.
+        library.on_navigate("library", Some("verify:440"));
+        library.run_pending(&mut ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::VerifyGame { game, .. }) if game.app_id == 440));
+    }
 
     #[test]
     fn game_page_requests_family_again_after_account_switch() {

@@ -19,6 +19,7 @@ impl Lib {
         if let Some(pid) = steam_running() {
             return Err(format!("Steam is running (pid {pid}); only one global instance can exist"));
         }
+        super::check_build(&root.join("linux64/steamclient.so"))?;
         let root = steam_env(root)?;
         // steamclient writes some files to the working directory.
         std::env::set_current_dir(&root).map_err(|e| format!("chdir {}: {e}", root.display()))?;

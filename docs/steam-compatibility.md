@@ -6,7 +6,9 @@ Aurora found no Steam and said "no connection to Steam" (or quit).
 
 The game page shows how a Steam game will start. Aurora prefers the
 windowless host when online and with Steam's engine and the host helper
-available. On Linux, the official-client setting overrides that default.
+available. Games with anti-cheat are the exception: they start through the
+official client. On Linux, the official-client setting does the same for every
+game.
 
 | Route | Steam features from |
 |---|---|
@@ -15,7 +17,15 @@ available. On Linux, the official-client setting overrides that default.
 | Aurora fallback for supported games without anti-cheat or Steam DRM | Aurora's own 32-bit or 64-bit `steamclient` |
 | Plain start for compatible games | None |
 
-Aurora asks for confirmation the first time it starts each detected anti-cheat
+The host calls Valve's engine by method number, and those numbers change
+between builds. It compares the SHA-256 of the installed engine with the builds
+listed in `crates/steamhost/src/sys/mod.rs` before loading it. With any other
+build the host stays off: Aurora asks it with `steamhost check` before it picks a
+route, and games start the way they do without a host. The game page says so
+under **Steam features**.
+
+**Manage › Launch route** picks the host or the official client for one game.
+Aurora asks for confirmation the first time it starts a detected anti-cheat
 game through the host. Continuing saves that acknowledgement for the game.
 
 ## 1. Our steamclient (games without anti-cheat)
@@ -304,9 +314,9 @@ While developing, the launcher also finds
 
 ## 2. Anti-cheat and the official Steam fallback
 
-Detected anti-cheat games use Valve's engine through the windowless host or
-the official Steam client. The headless launch warning covers launch failures,
-kicks and bans.
+Detected anti-cheat games start through the official Steam client, unless you
+chose the windowless host for the game. The warning before such a launch covers
+launch failures, kicks and bans.
 
 Detection (`launch::anti_cheat`), safe side when unsure:
 

@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchRoute {
-    /// Follow Aurora's automatic detection and global preference.
+    /// The official client for games with anti-cheat; for the others Aurora's
+    /// detection and the global preference.
     #[default]
     Auto,
     /// Always start this game through the official Steam client.
@@ -63,24 +64,15 @@ pub(crate) fn mode_with_options(
     route: LaunchRoute,
     global_prefer_official: bool,
 ) -> LaunchMode {
+    let ac = anti_cheat(app, install_dir);
     let force_official = match route {
-        LaunchRoute::Auto => {
-            #[cfg(not(windows))]
-            {
-                global_prefer_official
-            }
-            #[cfg(windows)]
-            {
-                false
-            }
-        }
+        LaunchRoute::Auto => ac.is_some() || (cfg!(not(windows)) && global_prefer_official),
         LaunchRoute::OfficialSteam => true,
         LaunchRoute::WindowlessHost => false,
     };
 
     let executable = launch_exe(app, install_dir).filter(|path| path.is_file());
     let use_host = host_ready && !force_official && executable.is_some();
-    let ac = anti_cheat(app, install_dir);
     if !use_host {
         if let Some(ac) = ac {
             return LaunchMode::OfficialSteam { anti_cheat: ac };
@@ -90,8 +82,9 @@ pub(crate) fn mode_with_options(
     if use_host {
         // Demand-driven hybrid routing (without OfficialSteam):
         // Keep HeadlessHost as default when no controller translation/custom
-        // layout is needed, or whenever Steam DRM or anti-cheat requires Valve's
-        // engine (those launches use our external OS virtual gamepad instead).
+        // layout is needed, or whenever Steam DRM or anti-cheat (host chosen for
+        // the game) requires Valve's engine (those launches use our external OS
+        // virtual gamepad instead).
         // For non-DRM, non-anti-cheat Windows/Proton games that actively need
         // Steam Input translation or custom bindings, route to Aurora's
         // steamclient so ISteamInput + layouts + XInput SHM run natively.
@@ -1400,6 +1393,7 @@ fn wait_until(limit: Duration, f: impl FnMut() -> bool) -> bool {
 /// Errors are for the player to read.
 pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offline: bool, started: impl FnOnce()) -> Result<(), String> {
     let connect = safe_connect_args(&args.connect)?;
+    drop(idle_host()?);
     swap_restore_now();
     // However this ends, Steam's sign-in settings go back once it closes.
     struct RestoreLogin;
@@ -1485,9 +1479,49 @@ fn steamhost_bin() -> Option<PathBuf> {
 }
 
 /// The headless host can run games here: we have the helper and a
-/// Steam install with the engine it loads.
+/// Steam install with a build of the engine that it accepts.
 fn headless_host_available() -> bool {
-    steamhost_bin().is_some() && local::find_steam_root().is_some_and(|r| r.join(ENGINE_LIB).is_file())
+    steamhost_bin().zip(local::find_steam_root()).is_some_and(|(bin, root)| host_knows_engine(&bin, root.join(ENGINE_LIB)))
+}
+
+/// The engine file the host was asked about last (path, size, time), and
+/// whether it knows that build.
+static ENGINE_CHECK: Mutex<Option<((PathBuf, u64, Option<std::time::SystemTime>), bool)>> = Mutex::new(None);
+
+/// Ask `steamhost`, which has the list, about the engine file. Reading the
+/// file takes a moment, so it is asked again only once Steam replaced it.
+fn host_knows_engine(bin: &Path, engine: PathBuf) -> bool {
+    let Some(meta) = std::fs::metadata(&engine).ok().filter(|m| m.is_file()) else { return false };
+    let file = (engine, meta.len(), meta.modified().ok());
+    if let Some((_, known)) = ENGINE_CHECK.lock().unwrap().as_ref().filter(|(checked, _)| *checked == file) {
+        return *known;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.arg("check").arg(&file.0);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let known = match quiet(&mut cmd).status() {
+        // Any other failure shows its own message at the launch.
+        Ok(status) => status.code() != Some(UNKNOWN_BUILD_EXIT),
+        Err(e) => {
+            tracing::warn!("couldn't start the steamhost helper: {e}");
+            return false;
+        }
+    };
+    if !known {
+        tracing::warn!("the windowless Steam host doesn't know this build of {}; games start without it", file.0.display());
+    }
+    *ENGINE_CHECK.lock().unwrap() = Some((file, known));
+    known
+}
+
+/// The host is off because it doesn't know the installed build of Steam's
+/// engine, as of the last launch route worked out.
+pub fn steam_build_unknown() -> bool {
+    ENGINE_CHECK.lock().unwrap().as_ref().is_some_and(|(_, known)| !known)
 }
 
 /// Valve's engine library in the Steam folder, which the host loads.
@@ -1600,32 +1634,36 @@ pub fn apply_steam_prefs() {
     *SETTINGS_CACHE.lock().unwrap() = None;
 }
 
+/// The host's state, once no host runs. Waits for one that is shutting down:
+/// only one global Steam, the host or the official client, can exist.
+fn idle_host() -> Result<std::sync::MutexGuard<'static, HostLifecycle>, &'static str> {
+    let (lock, cv) = &*HOST_STATE;
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        match *state {
+            HostLifecycle::Idle => return Ok(state),
+            HostLifecycle::Running => {
+                return Err("Close the game using the windowless Steam host before starting another.");
+            }
+            HostLifecycle::Stopping => {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    return Err("Previous headless Steam host is still shutting down; try again in a moment.");
+                };
+                let (next, _) = cv.wait_timeout(state, rem).unwrap_or_else(|e| e.into_inner());
+                state = next;
+            }
+        }
+    }
+}
+
 /// Tracks the active headless host lifecycle in [`HOST_STATE`] while alive.
 struct HostCount;
 
 impl HostCount {
     fn acquire() -> Result<Self, &'static str> {
-        let (lock, cv) = &*HOST_STATE;
-        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let deadline = Instant::now() + Duration::from_secs(6);
-        loop {
-            match *state {
-                HostLifecycle::Idle => {
-                    *state = HostLifecycle::Running;
-                    return Ok(Self);
-                }
-                HostLifecycle::Running => {
-                    return Err("Close the game using the windowless Steam host before starting another.");
-                }
-                HostLifecycle::Stopping => {
-                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                        return Err("Previous headless Steam host is still shutting down; try again in a moment.");
-                    };
-                    let (next, _) = cv.wait_timeout(state, rem).unwrap_or_else(|e| e.into_inner());
-                    state = next;
-                }
-            }
-        }
+        *idle_host()? = HostLifecycle::Running;
+        Ok(Self)
     }
 
     fn begin_stopping(&self) {
@@ -1644,6 +1682,14 @@ impl Drop for HostCount {
         cv.notify_all();
     }
 }
+
+/// What `steamhost` exits with when it doesn't know the installed build of
+/// Valve's engine (it refuses to call it then).
+const UNKNOWN_BUILD_EXIT: i32 = 3;
+
+/// The error for it. Rare: [`headless_host_available`] asks before the host is
+/// chosen, so Steam has updated itself in between.
+const UNKNOWN_BUILD: &str = "The windowless Steam host doesn't know this version of Steam. Press Play again, or choose the official Steam client under Manage › Launch route.";
 
 /// Printed by `steamhost serve` once it is signed in and serving.
 const STEAMHOST_READY: &str = "STEAMHOST-READY";
@@ -1666,6 +1712,17 @@ fn read_steamhost_messages(mut reader: impl std::io::BufRead, ready: impl FnOnce
             profile(target);
         }
         line.clear();
+    }
+}
+
+/// Why the host stopped before it was ready, from its exit code and last line.
+fn host_error(exit: Option<i32>, why: &str) -> String {
+    if exit == Some(UNKNOWN_BUILD_EXIT) {
+        UNKNOWN_BUILD.into()
+    } else if why.starts_with("Steam is running") {
+        "Close the official Steam first: only one Steam can run at a time.".into()
+    } else {
+        format!("the headless Steam host didn't sign in ({why}). Check that this account is signed in to Aurora, then press Play again.")
     }
 }
 
@@ -1814,14 +1871,10 @@ pub(crate) fn run_through_host_cancellable(
     }
     if !ready {
         let _ = host.kill();
-        let _ = host.wait();
+        let exit = host.wait();
         let why = last_err.lock().unwrap().trim_start_matches("steamhost: ").to_string();
         tracing::warn!("headless Steam host failed: {why}");
-        return Err(if why.starts_with("Steam is running") {
-            "Close the official Steam first: only one Steam can run at a time.".into()
-        } else {
-            format!("the headless Steam host didn't sign in ({why}). Check that this account is signed in to Aurora, then press Play again.")
-        });
+        return Err(host_error(exit.ok().and_then(|status| status.code()), &why));
     }
     // Windows: steam_api finds Steam through this registry entry; point it at
     // the host (and Valve's own DLLs) while the game runs.
@@ -3553,6 +3606,39 @@ mod win {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_host_that_refuses_the_build_says_so() {
+        assert_eq!(host_error(Some(UNKNOWN_BUILD_EXIT), "unsupported Steam build: ..."), UNKNOWN_BUILD);
+        // Another failure keeps its own message, whatever its text says.
+        assert!(host_error(Some(1), "unsupported Steam build: ...").contains("didn't sign in"));
+        assert!(host_error(None, "Steam is running (pid 1)").starts_with("Close the official Steam"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_host_is_asked_once_about_each_engine_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("aurora-engine-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bin, engine, calls) = (dir.join("steamhost"), dir.join("steamclient.so"), dir.join("calls"));
+        std::fs::write(&bin, format!("#!/bin/sh\necho \"$1\" >> '{}'\ngrep -q checked \"$2\" || exit 3\n", calls.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ask = || host_knows_engine(&bin, engine.clone());
+        assert!(!ask(), "there is no engine");
+
+        std::fs::write(&engine, "a build nobody looked at").unwrap();
+        assert!(!ask() && !ask());
+        assert!(steam_build_unknown());
+        std::fs::write(&engine, "a checked build").unwrap(); // Steam or Aurora was updated
+        assert!(ask() && ask());
+        assert!(!steam_build_unknown());
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "check\ncheck\n");
+
+        // A helper that can't start runs no games either.
+        assert!(!host_knows_engine(&dir.join("gone"), bin.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn host_profile_messages_preserve_the_target_after_ready() {
         let ready = std::cell::Cell::new(false);
         let mut profiles = Vec::new();
@@ -3774,7 +3860,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_headless_for_regular_and_anti_cheat_games() {
+    fn defaults_to_headless_for_regular_games_and_official_for_anti_cheat() {
         let dir = std::env::temp_dir().join(format!("aurora-headless-default-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (executable, os) = if cfg!(windows) { ("game.exe", "windows") } else { ("game", "linux") };
@@ -3794,7 +3880,7 @@ mod tests {
         let fallback = mode_with_host(&app, &dir, 2, false);
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(regular, LaunchMode::HeadlessHost { steam_drm: false });
-        assert_eq!(protected, LaunchMode::HeadlessHost { steam_drm: false });
+        assert_eq!(protected, LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() });
         assert_eq!(fallback, LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() });
     }
 
@@ -3846,22 +3932,19 @@ mod tests {
         let expected_official_vac = LaunchMode::OfficialSteam { anti_cheat: "Valve Anti-Cheat".into() };
         let expected_host = LaunchMode::HeadlessHost { steam_drm: false };
 
-        // Auto + global_prefer_official=false + host_ready=true -> HeadlessHost
-        assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, false), expected_host);
-        assert_eq!(mode_with_options(&vac, &dir, 2, true, LaunchRoute::Auto, false), expected_host);
-
-        // Auto + global_prefer_official=true + host_ready=true -> OfficialSteam on non-Windows, HeadlessHost on Windows
-        if cfg!(windows) {
-            assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, true), expected_host);
-            assert_eq!(mode_with_options(&vac, &dir, 2, true, LaunchRoute::Auto, true), expected_host);
-        } else {
-            assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, true), expected_official_regular);
-            assert_eq!(mode_with_options(&vac, &dir, 2, true, LaunchRoute::Auto, true), expected_official_vac);
+        // Auto -> anti-cheat goes to the official client whatever the rest says.
+        for global_prefer in [false, true] {
+            for host_ready in [false, true] {
+                assert_eq!(mode_with_options(&vac, &dir, 2, host_ready, LaunchRoute::Auto, global_prefer), expected_official_vac);
+            }
         }
 
-        // Auto + host_ready=false -> VAC falls back to OfficialSteam; regular is not HeadlessHost
-        assert_eq!(mode_with_options(&vac, &dir, 2, false, LaunchRoute::Auto, false), expected_official_vac);
-        assert_eq!(mode_with_options(&vac, &dir, 2, false, LaunchRoute::Auto, true), expected_official_vac);
+        // Auto + regular game -> HeadlessHost, or OfficialSteam with the global preference (not on Windows)
+        assert_eq!(mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, false), expected_host);
+        let preferred = if cfg!(windows) { &expected_host } else { &expected_official_regular };
+        assert_eq!(&mode_with_options(&regular, &dir, 2, true, LaunchRoute::Auto, true), preferred);
+
+        // Auto + host_ready=false -> regular is not HeadlessHost
         assert!(!matches!(
             mode_with_options(&regular, &dir, 2, false, LaunchRoute::Auto, false),
             LaunchMode::HeadlessHost { .. }
@@ -3914,8 +3997,11 @@ mod tests {
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::WindowlessHost);
         assert_eq!(mode_with_host(&vac, &dir, 2, true), expected_host);
 
+        assert!(needs_anti_cheat_warning(&vac, &dir, &mode_with_host(&vac, &dir, 2, true)));
+
         set_app_launch_route(vac.app_id, LaunchRoute::Auto);
         assert_eq!(app_launch_route(vac.app_id), LaunchRoute::Auto);
+        assert_eq!(mode_with_host(&vac, &dir, 2, true), expected_official_vac);
 
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -4575,6 +4661,9 @@ mod tests {
     fn host_count_waits_for_stopping_host_and_rejects_running_host() {
         let first = HostCount::acquire().expect("idle host acquires");
         assert!(HostCount::acquire().is_err(), "running host must reject concurrent acquire");
+        // Nor may the official client start beside it, for an anti-cheat game say.
+        let official = run_through_steam(480, &LaunchArgs::default(), 1, true, || {});
+        assert!(official.unwrap_err().contains("windowless Steam host"));
         first.begin_stopping();
         let releaser = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));

@@ -1804,6 +1804,7 @@ async fn online(
                     }
                     sink(Event::AppIgnored { app_id, ignored: ignore, result });
                 }),
+                Some(Command::SetAppsPrivate { app_ids, private }) => st.load_private_apps(Some((app_ids, private)), sink),
                 Some(Command::FollowApp { app_id, follow }) => st.with_web(sink, move |web, sink| async move {
                     let result = match web {
                         Ok(w) => crate::discovery::follow(&w, app_id, follow).await,
@@ -2395,6 +2396,9 @@ impl Online {
                         sink(Event::NotificationsArrived(items));
                     }
                     self.load_notifications(sink);
+                } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
+                    let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
+                    sink(Event::PrivateApps(Some(crate::private_apps::ids(n.private_apps))));
                 } else if name.starts_with("FriendMessagesClient.IncomingMessage") {
                     let n: CFriendMessagesIncomingMessageNotification = p.body()?;
                     match n.chat_entry_type() {
@@ -2776,6 +2780,25 @@ impl Online {
             if let Ok(followed) = crate::discovery::followed(&conn, me).await {
                 sink(Event::FollowedApps(followed));
             }
+        });
+    }
+
+    /// Change which games are private, if asked, then read the list. After a
+    /// refusal that puts the old marks back.
+    fn load_private_apps(&self, change: Option<(Vec<AppId>, bool)>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if let Some((app_ids, private)) = change.clone() {
+            sink(Event::PrivateAppsChanging { app_ids, private });
+        }
+        tokio::spawn(async move {
+            if let Some((app_ids, private)) = change
+                && let Err(e) = crate::private_apps::set(&conn, &app_ids, private).await
+            {
+                tracing::warn!("private games: {e}");
+                sink(Event::StoreError("Steam didn't change the game's privacy. Try again in a moment.".into()));
+            }
+            let list = crate::private_apps::list(&conn).await.inspect_err(|e| tracing::warn!("private games: {e}"));
+            sink(Event::PrivateApps(list.ok()));
         });
     }
 
@@ -4300,8 +4323,8 @@ impl Online {
         }
     }
 
-    /// What a fresh connection needs: our status, the game we're in, level
-    /// and notifications. Steam sends licenses, friends and personas itself.
+    /// What a fresh connection needs: our status, the game we're in, level,
+    /// notifications and private games. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
         let _ = set_persona(&self.conn, self.persona_state);
         self.sync_playing_presence();
@@ -4313,6 +4336,7 @@ impl Online {
             }
         });
         self.load_notifications(sink);
+        self.load_private_apps(None, sink);
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
 
