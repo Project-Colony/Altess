@@ -843,7 +843,8 @@ impl Extension for Store {
                     let full = ui.max_rect();
                     let bg = Rect::from_min_size(full.min, vec2(full.width(), 580.0));
                     if w::paint_cover(ui, bg, &url, CornerRadius::ZERO) {
-                        ui.painter().rect_filled(bg, CornerRadius::ZERO, t.bg.gamma_multiply(0.55));
+                        // Steam's own picture behind the page is much darker than the raw one.
+                        ui.painter().rect_filled(bg, CornerRadius::ZERO, t.bg.gamma_multiply(if ui::steam(&t) { 0.85 } else { 0.55 }));
                     }
                     w::fade_down(ui, bg, t.bg, 0.0);
                 }

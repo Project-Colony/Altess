@@ -726,6 +726,12 @@
 "Post Comment|steam" = "Оставить комментарий"
 "It isn't in the store, or not in the store of your country." = "Его нет в магазине или нет в магазине вашей страны."
 "Any price|store" = "Любая цена"
+"Downloadable Content|store" = "Доп. контент"
+"This content requires the base game {name} on Steam in order to play." = "Для запуска требуется Steam-версия игры {name}."
+"Coming {date}" = "Выходит {date}"
+"Pre-Purchase {name}" = "Предзаказ {name}"
+"Unavailable in your Region" = "Недоступно в вашем регионе"
+"Browse all ({n})" = "Просмотреть все ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton и среды выполнения"

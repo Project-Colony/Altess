@@ -237,7 +237,7 @@ pub fn price_text(price: &Price) -> String {
 }
 
 /// Paint a price that is struck out, its right edge and middle at `at`. Returns its left edge.
-fn old_price(p: &Painter, at: Pos2, text: &str, size: f32, color: Color32) -> f32 {
+pub fn old_price(p: &Painter, at: Pos2, text: &str, size: f32, color: Color32) -> f32 {
     let rect = s::line(p, at, Align::Max, text, w::font(size), color);
     p.hline(rect.x_range(), at.y + 0.5, Stroke::new(1.0, color));
     rect.left()

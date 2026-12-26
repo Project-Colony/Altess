@@ -726,6 +726,12 @@
 "Post Comment|steam" = "Publicar comentario"
 "It isn't in the store, or not in the store of your country." = "No está en la tienda, o no en la de tu país."
 "Any price|store" = "Cualquier precio"
+"Downloadable Content|store" = "Contenido descargable"
+"This content requires the base game {name} on Steam in order to play." = "Este contenido requiere el juego base {name} en Steam para poder jugar."
+"Coming {date}" = "Lanzamiento: {date}"
+"Pre-Purchase {name}" = "Precomprar «{name}»"
+"Unavailable in your Region" = "No disponible en tu región"
+"Browse all ({n})" = "Ver todos ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton y entornos de ejecución"

@@ -726,6 +726,12 @@
 "Post Comment|steam" = "发表留言"
 "It isn't in the store, or not in the store of your country." = "商店中没有此产品，或您所在国家/地区的商店中没有。"
 "Any price|store" = "任意价格"
+"Downloadable Content|store" = "DLC"
+"This content requires the base game {name} on Steam in order to play." = "此内容需要在 Steam 上拥有基础游戏 {name} 才能畅玩。"
+"Coming {date}" = "即将推出：{date}"
+"Pre-Purchase {name}" = "预购 {name}"
+"Unavailable in your Region" = "在您所在的地区不可用"
+"Browse all ({n})" = "浏览全部 ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton 与运行时"
