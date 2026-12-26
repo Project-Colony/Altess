@@ -121,6 +121,9 @@ pub struct OwnedApp {
     /// "<hash>/header.jpg" (see [`art::remember`]).
     #[serde(default)]
     pub art: Vec<String>,
+    /// Where the logo stands on the library picture (`None`: Steam's usual place).
+    #[serde(default)]
+    pub logo: Option<LogoPlace>,
     /// When the account acquired the app (the newest license containing it),
     /// Unix seconds. Package-level because Steam exposes license times per package.
     #[serde(default)]
@@ -143,6 +146,18 @@ pub struct OwnedApp {
     /// (app info `config/app_mappings`), so it doesn't expect scout's libraries.
     #[serde(default)]
     pub newer_linux_runtime: bool,
+}
+
+/// The place of a game's logo on its library picture, from its app info
+/// (`library_assets/logo_position`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LogoPlace {
+    /// The edge or corner it keeps to: "BottomLeft", "UpperLeft",
+    /// "CenterCenter", "UpperCenter" or "BottomCenter".
+    pub pin: String,
+    /// Its size in percent of the room for it.
+    pub width: f32,
+    pub height: f32,
 }
 
 /// A game's Steam Cloud setup, from its app info (`ufs`).

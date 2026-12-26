@@ -488,6 +488,7 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         cloud: parse_cloud(info),
         store_assets: common.obj("header_image").is_some() || common.str("store_asset_mtime").is_some() || common.obj("library_assets").is_some(),
         art: art_paths(common),
+        logo: logo_place(common),
         acquired_at: None,
         categories: common.obj("category").map(|c| c.iter().filter_map(|(k, _)| k.strip_prefix("category_")?.parse().ok()).collect()).unwrap_or_default(),
         genres: common.obj("genres").map(|g| g.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default(),
@@ -530,6 +531,12 @@ fn art_paths(common: &vdf::Obj) -> Vec<String> {
     found.sort_by_key(|(english, _)| !*english);
     let mut seen = std::collections::HashSet::new();
     found.into_iter().filter(|(_, p)| seen.insert(p.rsplit('/').next().unwrap_or("").to_string())).map(|(_, p)| p).collect()
+}
+
+fn logo_place(common: &vdf::Obj) -> Option<model::LogoPlace> {
+    let place = common.path(&["library_assets", "logo_position"]).or_else(|| common.path(&["library_assets_full", "library_logo", "logo_position"]))?;
+    let percent = |key| place.str(key)?.parse::<f32>().ok().filter(|p| (1.0..=100.0).contains(p));
+    Some(model::LogoPlace { pin: place.str("pinned_position")?.to_owned(), width: percent("width_pct")?, height: percent("height_pct")? })
 }
 
 /// The `ufs` section: Steam Cloud quota and Auto-Cloud save folders.
@@ -682,6 +689,18 @@ mod tests {
         assert!(model::art::header(3891560).ends_with("/store_item_assets/steam/apps/3891560/3833/header.jpg"));
         // Old-style apps keep the classic address.
         assert!(model::art::logo(3891560).ends_with("/steam/apps/3891560/logo.png"));
+    }
+
+    #[test]
+    fn finds_the_place_of_the_logo() {
+        let place = |position: &str| {
+            let text = format!(r#""appinfo" {{ "common" {{ "name" "Game" "type" "Game" "library_assets" {{ "library_logo" "en" "logo_position" {{ {position} }} }} }} }}"#);
+            super::parse_app(620, &text).unwrap().logo
+        };
+        let place_at = |pin: &str, width, height| Some(model::LogoPlace { pin: pin.into(), width, height });
+        assert_eq!(place(r#""pinned_position" "CenterCenter" "width_pct" "38.5" "height_pct" "100""#), place_at("CenterCenter", 38.5, 100.0));
+        assert_eq!(place(r#""pinned_position" "BottomLeft" "width_pct" "nan" "height_pct" "50""#), None);
+        assert_eq!(place(r#""pinned_position" "BottomLeft""#), None);
     }
 
     #[test]
