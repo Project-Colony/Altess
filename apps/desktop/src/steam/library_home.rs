@@ -184,6 +184,8 @@ pub(in crate::builtin::library) struct State {
     asked: Option<Asked>,
     /// The shelf that something was chosen for last: it shows also when it is empty.
     chosen: Option<u32>,
+    /// The shelf that the keyboard has just moved, to be scrolled into view.
+    stepped: Option<u32>,
 }
 
 /// A question for the games of "Play Next".
@@ -1260,6 +1262,8 @@ enum HeadAct {
     Move(f32),
     /// Suggest this game again, or all.
     Unhide(Option<AppId>),
+    /// One place down (true) or up, by the keyboard.
+    Step(bool),
 }
 
 /// What stands at the end of a heading.
@@ -1320,8 +1324,12 @@ impl Library {
                 add = add_shelf(ui, rect.shrink2(vec2(24.0, 0.0)), !empty);
             }
             let column = Rect::from_x_y_ranges(left + 16.0..=left + width - 16.0, 0.0..=0.0);
+            // Without a suggestion that shelf is away, unless it was just chosen.
+            let home = &self.steam.home;
+            let away = |s: &Shelf| s.show == Some(Show::PlayNext) && home.chosen != Some(s.id) && self.steam_shelf_games(&Show::PlayNext, stock).is_empty();
+            let seen: Vec<usize> = seen.into_iter().filter(|i| !away(&home.saved.shelves[*i])).collect();
             let mut act = None;
-            for i in seen {
+            for &i in &seen {
                 let shelf = self.steam.home.saved.shelves[i].clone();
                 // The same game can stand on several shelves.
                 let asked = ui.push_id(shelf.id, |ui| self.steam_shelf(ui, t, ctx, size, stock, &shelf, column, &ground)).inner;
@@ -1329,7 +1337,14 @@ impl Library {
                     act = Some((i, asked));
                 }
             }
-            if let Some((i, act)) = act {
+            if let Some((i, HeadAct::Step(down))) = act {
+                let place = seen.iter().position(|s| *s == i).unwrap_or(0);
+                if let Some(other) = if down { seen.get(place + 1) } else { place.checked_sub(1).and_then(|p| seen.get(p)) } {
+                    self.steam.home.saved.shelves.swap(i, *other);
+                    self.steam.home.stepped = Some(self.steam.home.saved.shelves[*other].id);
+                    ui.ctx().request_repaint();
+                }
+            } else if let Some((i, act)) = act {
                 self.steam_shelf_act(i, act, ctx, ui);
             }
             if add {
@@ -1362,7 +1377,7 @@ impl Library {
             }
             HeadAct::Sort(order) => shelf.order = order,
             HeadAct::Fold => shelf.open = !shelf.open,
-            HeadAct::Page(_) => {} // the shelf has done it
+            HeadAct::Page(_) | HeadAct::Step(_) => {} // the shelf, and all of them, have done it
             HeadAct::Open => match shelf.show.clone() {
                 Some(Show::Collection(key)) => {
                     let index = self.collections.iter().position(|c| collection_key(c) == key);
@@ -1475,10 +1490,6 @@ impl Library {
     fn steam_shelf(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, size: Size, stock: &[Game], shelf: &Shelf, column: Rect, ground: &impl Fn(f32) -> Color32) -> Option<HeadAct> {
         let id = ui.scope_id().with(("steam-shelf", shelf.id));
         let title = self.steam_shelf_title(ctx, &shelf.show)?;
-        // Without a suggestion the shelf is away, unless it was just chosen.
-        if shelf.show == Some(Show::PlayNext) && self.steam.home.chosen != Some(shelf.id) && self.steam_shelf_games(&Show::PlayNext, stock).is_empty() {
-            return None;
-        }
         // A game that is dragged can be dropped on a shelf that is a collection.
         let border = ui.painter().add(Shape::Noop);
         // The heading is 22 high, and one more with the list of orders. It has the
@@ -1488,6 +1499,9 @@ impl Library {
         let row = Rect::from_x_y_ranges(column.left()..=column.right(), head.top() + 7.0..=head.bottom() - 5.0);
         let content = Rect::from_x_y_ranges(column.left() + 8.0..=column.right() - 8.0, head.bottom()..=head.bottom());
         let fixed = self.steam.home.saved.shelves.len() < 2 || shelf.show.is_none();
+        if self.steam.home.stepped.take_if(|id| *id == shelf.id).is_some() {
+            ui.scroll_to_rect(head.expand2(vec2(0.0, 40.0)), None);
+        }
         let ready = self.steam.kept.ready;
         let blank = Head { title, count: String::new(), hint: None, ready: false, order: None, tail: Tail::Nothing, show: &shelf.show, page: None, hidden: Vec::new(), fixed };
         let act;
@@ -1706,6 +1720,16 @@ impl Library {
         s::galley(&p, pos2(end + 6.0, y), Align::Min, count, hex(0x999999));
         chevron(&p, pos2(name.right() - 6.0, y), hex(0x969696));
         s::focus(ui, &resp, name.expand2(vec2(3.0, 0.0)), CornerRadius::same(2));
+        // Steam moves shelves with the mouse only. Here Alt and an arrow do it as well.
+        if !head.fixed && resp.has_focus() && ui.input(|i| i.modifiers.alt) {
+            let arrows = egui::EventFilter { vertical_arrows: true, ..Default::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, arrows));
+            for (key, down) in [(egui::Key::ArrowUp, false), (egui::Key::ArrowDown, true)] {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key)) {
+                    act = Some(HeadAct::Step(down));
+                }
+            }
+        }
         let rows = s::List { indent: 15.0, ..s::List::SHELF };
         list_under(&resp, pos2(name.left() - 13.0, row.bottom()), row.top(), 200.0, |ui| {
             let mut first = true;
@@ -2183,6 +2207,38 @@ mod tests {
         let row = pos2(600.0, page.text("Uncategorized").center().y);
         bench.drag(row, row - vec2(0.0, 56.0));
         assert_eq!(order(&bench), [3, 2, 4, 1]);
+    }
+
+    #[test]
+    fn alt_and_an_arrow_move_the_shelf_that_has_the_keyboard() {
+        let mut bench = three_shelves();
+        // The one that belongs to another account and one without games are not in the way.
+        bench.library.steam.home.saved.shelves.insert(2, shelf(9, Show::PlayNext));
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let name = page.text("Recent Games").center();
+        let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let there = (0..40).any(|_| {
+            bench.frame(vec![tab(true)]);
+            bench.frame(vec![tab(false)]);
+            let resp = bench.egui.memory(|m| m.focused()).and_then(|id| bench.egui.read_response(id));
+            resp.is_some_and(|r| r.rect.contains(name) && r.rect.height() < 40.0)
+        });
+        assert!(there, "the keyboard reaches the name");
+        let before = order(&bench);
+        let alt = egui::Modifiers::ALT;
+        let mut step = |bench: &mut Bench, key| {
+            bench.frame(vec![egui::Event::ModifiersChanged(alt)]);
+            bench.frame(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: alt }]);
+            bench.frame(vec![egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: alt }]);
+            order(bench)
+        };
+        let recent = |order: &[u32]| order.iter().filter(|id| ![2, 9].contains(id)).position(|id| *id == before[0]);
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowDown)), Some(1));
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowDown)), Some(2));
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowDown)), Some(2), "it is the last one");
+        assert_eq!(recent(&step(&mut bench, egui::Key::ArrowUp)), Some(1), "the keyboard stays with the shelf");
+        assert_eq!(order(&bench)[1..3], [2, 9]);
     }
 
     #[test]
