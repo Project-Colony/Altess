@@ -13,6 +13,11 @@ pub use theme::{CustomFonts, Theme, WeightPreset, WidgetStyle, install_fonts, in
 
 use i18n::t;
 
+/// The active theme asks for the look of the Steam desktop client.
+pub fn steam(t: &Theme) -> bool {
+    t.widget_style == WidgetStyle::Steam
+}
+
 /// Format minutes as "12.5 hrs" / "45 min".
 pub fn playtime(minutes: u64) -> String {
     if minutes < 60 {

@@ -156,7 +156,7 @@ font_scale = 0.96
 | `play`, `online`, `in_game`, `away`, `danger`, `discount` | `color` | Semantic status and action colors. |
 | `radius` | `u8` | Default widget corner radius in logical pixels (`0`–`255`). |
 | `weight_preset` | `"heavy"` \| `"balanced"` | `"heavy"` uses Aurora's bold Geist styling; `"balanced"` loads crisp **Inter Regular / Medium / SemiBold / Bold**. |
-| `widget_style` | `"aurora"` \| `"adwaita"` | Control geometry and interaction styling, independently of palette; native Adwaita selects `"adwaita"` automatically. |
+| `widget_style` | `"aurora"` \| `"adwaita"` \| `"steam"` | Control geometry and interaction styling, independently of palette; native Adwaita selects `"adwaita"` automatically. `"steam"` also replaces the pages that have a Steam version. |
 | `font_scale` | `f32` (`0.75`–`1.5`) | Global UI font size multiplier. |
 
 ### `[fonts]`, `[background]`, `[logo]`, and `layout_file`
@@ -166,7 +166,9 @@ font_scale = 0.96
 layout_file = "layout.toml"
 
 [fonts]
+light = "assets/fonts/Inter-Light.ttf"     # optional, falls back to regular
 regular = "assets/fonts/Inter-Regular.ttf"
+medium = "assets/fonts/Inter-Medium.ttf"   # optional, falls back to regular
 bold = "assets/fonts/Inter-Bold.ttf"
 mono = "assets/fonts/JetBrainsMono-Regular.ttf"
 

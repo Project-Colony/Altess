@@ -619,14 +619,14 @@ fn load_custom_fonts(dir: &Path, cfg: &FontsConfig) -> Option<ui::CustomFonts> {
         let p = safe_rel_path(dir, rel.as_deref()?)?;
         read_bounded_bytes(dir, &p, MAX_FONT_BYTES).ok()
     };
-    let regular = load(&cfg.regular);
-    let bold = load(&cfg.bold);
-    let mono = load(&cfg.mono);
-    if regular.is_none() && bold.is_none() && mono.is_none() {
-        None
-    } else {
-        Some(ui::CustomFonts { regular, bold, mono })
-    }
+    let fonts = ui::CustomFonts {
+        light: load(&cfg.light),
+        regular: load(&cfg.regular),
+        medium: load(&cfg.medium),
+        bold: load(&cfg.bold),
+        mono: load(&cfg.mono),
+    };
+    [&fonts.light, &fonts.regular, &fonts.medium, &fonts.bold, &fonts.mono].iter().any(|f| f.is_some()).then_some(fonts)
 }
 
 fn theme_dir_mtime(dir: &Path, layout_file: Option<&str>) -> Option<SystemTime> {
@@ -658,6 +658,14 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn saved_preferences_never_hold_the_widget_style() {
+        let theme = ui::Theme { widget_style: ui::WidgetStyle::Steam, ..Default::default() };
+        let saved = toml::to_string(&theme).unwrap();
+        assert!(!saved.contains("widget_style"), "{saved}");
+        assert_eq!(toml::from_str::<ui::Theme>(&saved).unwrap().widget_style, ui::WidgetStyle::Aurora);
+    }
 
     #[test]
     fn native_adwaita_light_manifest_uses_adwaita_window_palette() {
