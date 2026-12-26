@@ -7,7 +7,9 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod cloud;
 mod game_page;
+mod profile_page;
 mod tools;
 
 const BASE: u64 = 76561197960265728;
@@ -88,7 +90,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         (ferris, "nice. I'll send an invite around 8", 500),
     ];
     // The page of an installed game shows how its saves are (`--page=library --arg=620`).
-    if let Some(a) = apps.iter_mut().find(|a| a.app_id == 620) {
+    for a in apps.iter_mut().filter(|a| a.app_id == 620 || a.app_id == cloud::WITCHER_3) {
         a.cloud = Some(model::CloudConfig { quota: 100_000_000, max_files: 100, ..Default::default() });
     }
     let mut events = vec![
@@ -99,6 +101,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
+        // For "Play Next": those that are in the library show.
+        Event::PlayNext(Ok(vec![1091500, 1203220, 413150, 367520, 730, 646570, 588650, 440])),
         Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).collect()),
         Event::Personas(personas),
     ];
@@ -153,6 +157,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     events.push(Event::CloudReport { report: model::CloudReport { app_id: 620, up_to_date: 4, cloud_files: 4, finished: now - 3600, ..Default::default() }, held_launch: None });
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
+    events.extend(profile_page::events(now));
     events.extend(crate::builtin::hub::demo::events());
     events.extend(crate::builtin::community_home::demo_events());
     events
@@ -815,6 +820,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
+                Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
@@ -839,6 +845,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         media: parsed.media,
                     }));
                 }
+                Command::LoadFriendApps { steam_id } => sink(Event::FriendApps { steam_id, result: Ok(vec![440, 570, 620, 730, 1145360]) }),
                 Command::LoadFamily { .. } => sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) }),
                 Command::LoadAccountSecurity => sink(Event::AccountSecurity(Ok(model::AccountSecurity {
                     steam_guard: true,

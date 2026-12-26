@@ -35,7 +35,7 @@ pub(crate) fn changed(egui: &egui::Context) {
 /// The rows as they were last read. Reading looks at the app manifest of
 /// everything installed, so it happens on a thread of its own: after a change
 /// that Aurora hears of ([`changed`]), else every 30 seconds.
-fn rows(ui: &Ui, ctx: &Ctx) -> Arc<Vec<Row>> {
+pub(crate) fn rows(ui: &Ui, ctx: &Ctx) -> Arc<Vec<Row>> {
     let list = list(ui.ctx());
     let mut now = list.lock().unwrap();
     if !now.reading && now.read.is_none_or(|at| at.elapsed() > Duration::from_secs(30)) {
@@ -111,7 +111,7 @@ pub(crate) fn section(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         }
         Some((row, Do::Cancel)) => ctx.send(Command::CancelDownload { app_id: row.app_id }),
         Some((Row { installed: Some(tool), .. }, Do::Uninstall)) => {
-            ui.data_mut(|d| d.insert_temp(removing(), Some(tool)));
+            ask_removal(ui.ctx(), &tool);
         }
         _ => {}
     }
@@ -201,7 +201,12 @@ fn removing() -> egui::Id {
     egui::Id::unique("steam-tool-to-uninstall")
 }
 
-fn confirm_removal(egui: &egui::Context, t: &Theme, ctx: &mut Ctx) {
+/// Ask before `tool` is uninstalled. The page has to call [`confirm_removal`].
+pub(crate) fn ask_removal(egui: &egui::Context, tool: &InstalledGame) {
+    egui.data_mut(|d| d.insert_temp(removing(), Some(tool.clone())));
+}
+
+pub(crate) fn confirm_removal(egui: &egui::Context, t: &Theme, ctx: &mut Ctx) {
     let Some(tool) = egui.data(|d| d.get_temp::<Option<InstalledGame>>(removing())).flatten() else { return };
     let title = t!("Uninstall {name}?", name = tool.name);
     let text = t!("This frees {size}. Games that use it ask for it again the next time you start them.", size = ui::bytes(tool.size_on_disk));
@@ -253,13 +258,7 @@ pub(crate) fn notice(app: &mut SteamApp, ctx: &egui::Context) {
 
     let Notice { app_id, install_dir, mut args, skip_cloud, missing } = app.tools_notices.pop_front().unwrap();
     let start = missing.optional && answer == usize::from(!coming);
-    if let Some(popup) = app.launch_popup.as_mut().filter(|p| p.app_id == app_id) {
-        if start {
-            popup.since = ctx.input(|i| i.time);
-        } else {
-            app.launch_popup = None;
-        }
-    }
+    crate::launch_popup::answered(app, ctx.input(|i| i.time), app_id, start);
     if start {
         args.without_tools = true;
         app.client.send(if skip_cloud { Command::LaunchWithoutCloud { app_id, install_dir, args } } else { Command::Launch { app_id, install_dir, args } });

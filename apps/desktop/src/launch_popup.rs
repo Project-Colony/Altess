@@ -40,6 +40,18 @@ pub fn window_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("launch-popup")
 }
 
+/// A question that held the start back is over. The window goes on, or closes
+/// if the game doesn't start.
+pub fn answered(app: &mut SteamApp, now: f64, app_id: AppId, starts: bool) {
+    if let Some(popup) = app.launch_popup.as_mut().filter(|p| p.app_id == app_id) {
+        if starts {
+            popup.since = now;
+        } else {
+            app.launch_popup = None;
+        }
+    }
+}
+
 pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
     if ui::steam(&app.prefs.theme) && crate::steam::launch::popup(app, ctx) {
         return;

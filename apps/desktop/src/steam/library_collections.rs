@@ -1,10 +1,11 @@
 //! The collections, and the lists that look like one: hidden games and soundtracks.
 
-use super::home::{Game, Order, cut, drop_frame, scroll_page, sort_by};
+use super::filter::{self, ChipLook, Chips, Choice, Rules};
+use super::home::{Game, Order, cut, scroll_page, sort_by};
 use super::*;
 use crate::steam::cover::{self, Size};
 use crate::steam::glyphs;
-use egui::{Mesh, Pos2, Role, Shape, Vec2, WidgetInfo};
+use egui::{Id, Mesh, Pos2, Role, Shape, Vec2, WidgetInfo};
 use ui::steam_style::{self as s, hex};
 
 const SQUARE: CornerRadius = CornerRadius::ZERO;
@@ -13,6 +14,11 @@ const SQUARE: CornerRadius = CornerRadius::ZERO;
 #[derive(Default)]
 pub(super) struct State {
     renaming: Option<Renaming>,
+    /// The pages of the dynamic collections show their filters to change them,
+    /// all of them until one is closed, as in Steam.
+    pub(super) editing: bool,
+    /// The question before the dynamic collection with this key becomes a simple one.
+    freezing: Option<String>,
 }
 
 /// The name that is typed for a collection.
@@ -75,7 +81,9 @@ impl Library {
             let resp = ui.interact(help, ui.scope_id().with("steam-collections-help"), Sense::hover());
             ui.painter().circle_filled(help.center(), 8.0, Color32::from_white_alpha(42));
             s::line(ui.painter(), help.center(), Align::Center, "?", w::font_medium(12.0), hex(0xabaeb3));
-            resp.on_hover_text(t!("Create collections to organize your games as you like."));
+            let (simple, dynamic) = (t!("Collections|help"), t!("Dynamic Collections|help"));
+            // Steam's text goes on about its favorites, which have no tile here.
+            resp.on_hover_text(t!("Create {collections} to organize your titles as you see fit, or create {dynamic} to group titles by a set of filters. {favorites}", collections = simple, dynamic = dynamic, favorites = "").trim_end());
             rule(ui, help.right() + 16.0, right, y, Color32::from_white_alpha(51));
 
             let (side, gap) = match size {
@@ -110,30 +118,35 @@ impl Library {
         let resp = ui.interact(rect, ui.scope_id().with("steam-new-collection"), Sense::click());
         let dragging = self.dragging_game.is_some();
         let (over, dropped) = self.check_drop_on_rect(ui, rect);
-        let label = if dragging { t!("Drag here to create a new collection") } else { t!("Create a new collection|steam") };
+        // The words change as soon as several games are picked, the border once they are dragged.
+        let label = if dragging || !self.picked().is_empty() { t!("Drag here to create a new collection") } else { t!("Create a new collection|steam") };
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.2);
         let radius = CornerRadius::same(5);
         if dragging {
-            ui.painter().add(drop_frame(rect, over, 5.0));
+            ui.painter().add(cover::drop_frame(rect, over, 5.0));
         } else {
             // The border is white at 13 %, 53 % under the pointer.
             ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, Color32::from_white_alpha((34.0 + 102.0 * k) as u8)), egui::StrokeKind::Inside);
         }
-        let plus = pos2(rect.center().x + 0.5, rect.top() + rect.height() * 0.434 + 0.5);
+        let (text, spacing) = if size == Size::Small { (12.0, 1.0) } else { (14.0, 2.0) };
+        let foot = rect.bottom() - if size == Size::Small { 14.0 } else { 40.0 };
+        let name = tile_name(ui, rect, foot, label, w::font_medium(text), spacing);
+        let mut plus = pos2(rect.center().x + 0.5, rect.top() + rect.height() * 0.434 + 0.5);
+        // By Steam's stylesheet the plus lies on a text of four lines or more. Here it makes room.
+        if name.min < plus.y + 7.0 {
+            plus.y = (name.min - 12.0).max(rect.top() + 16.0);
+        }
         let arm = 10.5 * (1.0 + 0.2 * k);
         let stroke = Stroke::new(3.0, w::mix(s::TEXT, Color32::WHITE, k));
         ui.painter().line_segment([plus - vec2(arm, 0.0), plus + vec2(arm, 0.0)], stroke);
         ui.painter().line_segment([plus - vec2(0.0, arm), plus + vec2(0.0, arm)], stroke);
-        let (text, spacing) = if size == Size::Small { (12.0, 1.0) } else { (14.0, 2.0) };
-        let foot = rect.bottom() - if size == Size::Small { 14.0 } else { 40.0 };
-        tile_name(ui, rect, foot, label, w::font_medium(text), spacing);
         s::focus(ui, &resp, rect, radius);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.naming = Some((None, String::new(), None));
+            self.naming = Some(Naming::default());
         }
         if let Some(game) = dropped {
-            self.naming = Some((None, String::new(), Some(game)));
+            self.naming = Some(Naming { games: self.dropped(game).into_iter().collect(), ..Default::default() });
         }
     }
 
@@ -151,7 +164,7 @@ impl Library {
         let count = if listed == games.len() { format!("( {listed} )") } else { format!("( {listed}/{} )", games.len()) };
         let resp = ui.interact(rect, ui.scope_id().with(("steam-collection", index)), Sense::click());
         resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &name));
-        let held = self.dragging_game.as_ref().is_some_and(|(id, _)| !self.collections[index].games.contains(id));
+        let held = self.takes_dragged(Some(index));
         let (over, dropped) = if held { self.check_drop_on_rect(ui, rect) } else { (false, None) };
 
         let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), 0.2);
@@ -168,7 +181,7 @@ impl Library {
         let pictures: Vec<String> = art.iter().map(|id| props::capsule_for(*id, &ctx.local.steam_root, ctx.state.steam_id, &ctx.local.accounts)).collect();
         collage(ui, rect.shrink(2.0), &pictures, k, shelf);
         if held {
-            p.add(drop_frame(rect, over, 5.0));
+            p.add(cover::drop_frame(rect, over, 5.0));
         }
         let (text, spacing) = match size {
             _ if shelf => (if size == Size::Small { 10.0 } else { 13.0 }, if size == Size::Small { 1.0 } else { 2.0 }),
@@ -176,14 +189,21 @@ impl Library {
             Size::Medium => (14.0, 2.0),
             Size::Large => (18.0, 2.0),
         };
-        let below = tile_name(ui, rect, rect.bottom() - 28.0 - text * 1.4, &name, w::font_medium(text), spacing);
+        let below = tile_name(ui, rect, rect.bottom() - 28.0 - text * 1.4, &name, w::font_medium(text), spacing).max;
         s::line(p, pos2(rect.center().x, below), Align::Center, &count, w::font(text.min(16.0)), Color32::from_white_alpha(170));
         s::focus(ui, &resp, rect, radius);
+        let dynamic = self.collections[index].dynamic.is_some();
+        if dynamic {
+            let mark = Rect::from_min_size(rect.max - vec2(34.0, 34.0), Vec2::splat(24.0));
+            p.rect_filled(mark, CornerRadius::same(4), Color32::from_black_alpha(0x77));
+            glyphs::paint(ui, mark, glyphs::DYNAMIC, Color32::WHITE);
+            ui.interact(mark, resp.id.with("dynamic"), Sense::hover()).on_hover_text(t!("Dynamic Collection"));
+        }
 
-        let mut rename = false;
-        let mut remove = false;
+        let (mut edit, mut rename, mut remove) = (false, false, false);
         resp.context_menu(|ui| {
-            for (label, chosen) in [(t!("Rename Collection|steam"), &mut rename), (t!("Remove collection"), &mut remove)] {
+            let filters = dynamic.then_some((t!("Edit collection filters"), &mut edit));
+            for (label, chosen) in filters.into_iter().chain([(t!("Rename Collection|steam"), &mut rename), (t!("Remove collection"), &mut remove)]) {
                 if s::menu_item(ui, label).clicked() {
                     *chosen = true;
                     ui.close();
@@ -191,9 +211,12 @@ impl Library {
             }
         });
         if let Some(game) = dropped {
-            self.add_game_to_collection(index, game, ctx);
+            self.drop_into(Some(index), game, ctx);
         }
-        if remove {
+        if edit {
+            self.steam.collections.editing = true;
+            self.collections_view = Some(CollectionsView::Detail(index));
+        } else if remove {
             self.steam.side.removing = self.collections.get(index).map(collection_key);
         } else if rename {
             // Steam goes to the page of the collection and changes the name there.
@@ -215,6 +238,7 @@ impl Library {
         let mut stock = self.steam_stock(ctx);
         stock.retain(|g| ids.contains(&g.id));
         self.steam_list(ui, t, ctx, &name, &stock, Some(index));
+        self.steam_freeze_dialog(ui);
         true
     }
 
@@ -238,10 +262,10 @@ impl Library {
         let page = ui.max_rect();
         let size = Size::of(page.size());
         backdrop(ui, page);
-        let held = index.is_some_and(|i| self.dragging_game.as_ref().is_some_and(|(id, _)| !self.collections[i].games.contains(id)));
+        let held = index.is_some_and(|i| self.takes_dragged(Some(i)));
         let (over, dropped) = if held { self.check_drop_on_rect(ui, page) } else { (false, None) };
         if held {
-            ui.painter().add(drop_frame(page.with_max_x(page.right() - 12.0), over, 10.0));
+            ui.painter().add(cover::drop_frame(page.with_max_x(page.right() - 12.0), over, 10.0));
         }
         let order = self.steam.home.saved.order;
         let mut games: Vec<&Game> = stock.iter().filter(|g| g.listed).collect();
@@ -250,11 +274,16 @@ impl Library {
         let key = index.map_or_else(|| name.to_owned(), |i| collection_key(&self.collections[i]));
         self.steam_know(order, ctx);
         scroll_page(ui, &key, 1000.0, |ui| {
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
             let (left, right) = (head.left() + 26.0, head.right() - 26.0);
             let count = if games.len() == stock.len() { format!("({})", games.len()) } else { format!("({}/{})", games.len(), stock.len()) };
             self.steam_list_title(ui, Rect::from_min_max(pos2(left, head.top() + 26.0), pos2(right, head.top() + 54.0)), name, &count, index, stock.len() - games.len());
-            let y = head.top() + 88.0;
+            let dynamic = index.filter(|i| self.collections[*i].dynamic.is_some());
+            if let Some(i) = dynamic {
+                self.steam_filter_rows(ui, ctx, egui::Rangef::new(left, right), i);
+            }
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+            let y = row.top() + 34.0;
             let (_, picked) = sort_by(ui, ui.scope_id().with("steam-list"), pos2(left, y), order);
             if let Some(order) = picked {
                 self.steam.home.saved.order = order;
@@ -264,14 +293,25 @@ impl Library {
                 s::galley(ui.painter(), pos2(right - 20.0, y), Align::Max, words, hex(0x09b9ff));
             }
             if games.is_empty() {
+                let gap = dynamic.and_then(|i| self.filter_gap(i, ctx.state));
                 let words = match (index, stock.len()) {
+                    (Some(_), 0) if gap.is_some() => gap.unwrap_or_default().to_owned(),
+                    (Some(_), 0) if dynamic.is_some() => format!("{}\n{}", t!("No games match this filter!"), t!("Change the filter or drag games here to build this collection.")),
                     (Some(_), 0) => t!("Drag games here to build this collection.|steam").to_string(),
                     (_, 0) => t!("Nothing to see here").to_string(),
                     (_, 1) => t!("{n} game in this collection is currently not shown due to your selected view filter.", n = 1),
                     (_, n) => t!("{n} games in this collection are currently not shown due to your selected view filter.", n = n),
                 };
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.0), Sense::hover());
-                s::line(ui.painter(), row.center(), Align::Center, &words, w::font(14.0), Color32::from_white_alpha(204));
+                let color = Color32::from_white_alpha(204);
+                let mut y = row.center().y;
+                for words in words.lines() {
+                    // The longest of them does not fit into one line of a small window.
+                    let words = ui.painter().layout(words.to_owned(), w::font(14.0), color, row.width() - 52.0);
+                    let lines = words.rows.len();
+                    s::galley(ui.painter(), pos2(row.center().x, y), Align::Center, words, color);
+                    y += 25.0 * lines as f32;
+                }
                 return;
             }
             let cell = if self.soundtracks_only && index.is_none() { Vec2::splat(size.cover().x) } else { size.cover() };
@@ -291,17 +331,23 @@ impl Library {
             }
         });
         if let (Some(i), Some(game)) = (index, dropped) {
-            self.add_game_to_collection(i, game, ctx);
+            self.drop_into(Some(i), game, ctx);
         }
     }
 
     /// Take the name that was typed. An empty one changes nothing.
     fn steam_rename(&mut self) {
         let Some(Renaming { key, text, .. }) = self.steam.collections.renaming.take() else { return };
-        if let Some(c) = self.collections.iter_mut().find(|c| collection_key(c) == key)
-            && !text.trim().is_empty()
-        {
-            c.name = text.trim().to_owned();
+        let Some(i) = self.collections.iter().position(|c| collection_key(c) == key) else { return };
+        let name = text.trim().to_owned();
+        if name.is_empty() || name == self.collections[i].name {
+            return;
+        }
+        if super::dialogs::is_steams_own(&name) {
+            // The dialog says so.
+            self.naming = Some(Naming { index: Some(i), name, taken: true, ..Default::default() });
+        } else {
+            self.collections[i].name = name;
         }
     }
 
@@ -326,7 +372,7 @@ impl Library {
             renaming.drawn = (ui.ctx().clone(), ui.ctx().cumulative_pass_nr());
             let field = Rect::from_min_size(row.min - vec2(8.0, 0.0), vec2(340.0, 28.0));
             ui.painter().rect_filled(field, CornerRadius::same(3), Color32::from_black_alpha(64));
-            let edit = egui::TextEdit::singleline(&mut renaming.text).id(id.with("field")).font(w::font(16.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::LEFT_CENTER);
+            let edit = egui::TextEdit::singleline(&mut renaming.text).id(id.with("field")).char_limit(super::dialogs::LONGEST_NAME).font(w::font(16.0)).text_color(Color32::WHITE).frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::LEFT_CENTER);
             // In a ui of its own: the covers under the title stay where they are.
             let inside = field.shrink2(vec2(8.0, 0.0));
             let resp = ui.new_child(egui::UiBuilder::new().max_rect(inside)).put(inside, edit).with_edit_menu();
@@ -370,7 +416,148 @@ impl Library {
         if unlisted > 0 {
             ui.interact(spot, id.with("count"), Sense::hover()).on_hover_text(t!("{n} not listed due to your view filter", n = unlisted));
         }
-        rule(ui, spot.right() + 16.0, row.right(), y, Color32::from_white_alpha(51));
+        let end = match index.filter(|i| self.collections[*i].dynamic.is_some()) {
+            Some(_) => self.steam_filters_button(ui, row),
+            None => row.right(),
+        };
+        rule(ui, spot.right() + 16.0, end, y, Color32::from_white_alpha(51));
+    }
+
+    /// "Dynamic Collection" at the end of the title, which shows the filters to
+    /// change them. Returns where it begins.
+    fn steam_filters_button(&mut self, ui: &Ui, row: Rect) -> f32 {
+        let y = row.center().y;
+        let text = s::capitals(ui.painter(), t!("Dynamic Collection"), w::font(16.0), 2.0, Color32::PLACEHOLDER);
+        let width = (8.0 + 28.0 + text.size().x + 26.0 + 8.0).round();
+        let rect = Rect::from_min_max(pos2(row.right() - width, y - 13.0), pos2(row.right(), y + 13.0));
+        let resp = ui.interact(rect, ui.scope_id().with("steam-edit-filters"), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, self.steam.collections.editing, t!("Edit collection filters")));
+        let lit = resp.hovered();
+        let color = |rest| if lit { Color32::WHITE } else { rest };
+        if lit {
+            ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_white_alpha(34));
+        }
+        glyphs::paint(ui, Rect::from_center_size(pos2(rect.left() + 19.0, y), Vec2::splat(22.0)), glyphs::DYNAMIC, color(hex(0x55aaff)));
+        s::galley(ui.painter(), pos2(rect.left() + 36.0, y), Align::Min, text, color(hex(0xd3d3d3)));
+        glyphs::paint(ui, Rect::from_center_size(pos2(rect.right() - 17.0, y), Vec2::splat(16.0)), glyphs::PENCIL, color(hex(0xa9a9a9)));
+        s::focus(ui, &resp, rect, CornerRadius::same(2));
+        if s::tip_under(resp, t!("Edit collection filters")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.steam.collections.editing = !self.steam.collections.editing;
+        }
+        rect.left()
+    }
+
+    /// Under the title of a dynamic collection: its filters, the games put in
+    /// and taken out by hand and, while it is edited, the panel of the filters.
+    fn steam_filter_rows(&mut self, ui: &mut Ui, ctx: &Ctx, side: egui::Rangef, index: usize) {
+        let Some(d) = self.collections[index].dynamic.clone() else { return };
+        // Without rules the filter is of a later version of Steam: it is not changed here.
+        let rules = Rules::read(&d.steam.filter);
+        // A snapshot of a list with a gap would take games out of the one in Steam.
+        let gap = self.filter_gap(index, ctx.state);
+        let editing = self.steam.collections.editing;
+        let top = ui.cursor().top();
+        let label = s::capitals(ui.painter(), t!("Snapshot"), w::font(14.0), 0.0, Color32::PLACEHOLDER);
+        let freeze = Rect::from_min_size(pos2(side.max - label.size().x - 16.0, top + 2.0), vec2(label.size().x + 16.0, 23.0));
+
+        let room = Rect::from_min_max(pos2(side.min, top), pos2(if editing { freeze.left() - 12.0 } else { side.max } - 24.0, top + 30.0));
+        let mut row = Chips::new(room);
+        let mut part = ui.new_child(egui::UiBuilder::new().id_salt("steam-rules").max_rect(room));
+        // They are paler while they cannot be changed.
+        part.set_opacity(if editing { 1.0 } else { 0.75 });
+        let plain = ChipLook { fill: filter::ON, ..Default::default() };
+        if let Some(text) = rules.as_ref().map(Rules::text).filter(|t| !t.is_empty()) {
+            row.add(&mut part, "steam-rules-text", &t!("Contains “{text}”", text = text), &plain);
+        }
+        if rules.is_none() {
+            let (chip, _) = row.add(&mut part, "steam-rules-later", t!("Unknown|filter"), &plain);
+            s::tip_under(chip, t!("This filter is of a newer version of Steam. Aurora keeps it as it is and shows only the games you added."));
+        }
+        let before: Vec<Choice> = rules.as_ref().map(Rules::sorted).unwrap_or_default();
+        let mut choices = before.clone();
+        if let Some(off) = self.choice_chips(&mut part, ctx, &mut row, &before, editing) {
+            choices.retain(|c| *c != off);
+        }
+        // The games: those put in always, those taken out one by one only while it is edited.
+        let taken = Color32::from_rgba_unmultiplied(0x55, 0x06, 0x06, 0x66);
+        let mut undone = None;
+        let shown = [(false, &d.added), (true, &d.steam.removed)].into_iter().filter(|(removed, _)| editing || !removed);
+        for (removed, id) in shown.flat_map(|(removed, games)| games.iter().map(move |id| (removed, *id))) {
+            let app = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id));
+            let name = app.map_or_else(|| t!("Unknown App {id}", id = id), |a| a.name.clone());
+            let icon = app.and_then(|a| a.icon.as_deref()).map(|hash| art::icon(id, hash));
+            let look = ChipLook { fill: if removed { taken } else { filter::ON }, faces: icon.into_iter().chain([art::header(id)]).collect(), of_game: true, removed, cross: editing };
+            let (chip, off) = row.add(&mut part, ("steam-by-hand", removed, id), &name, &look);
+            s::tip_under(chip, if removed { t!("This game was removed from this collection.") } else { t!("This game was added to the collection manually.") });
+            if off {
+                undone = Some((removed, id));
+            }
+        }
+        let gone = d.steam.removed.len();
+        if !editing && gone > 0 {
+            let look = ChipLook { fill: taken, removed: true, ..Default::default() };
+            let (chip, _) = row.add(&mut part, "steam-removed", &t!("{n} removed", n = gone), &look);
+            s::tip_under(chip, &t!("{n} games were removed from this collection.", n = gone));
+        }
+        ui.add_space(if !row.is_empty() { row.height() } else if editing { 27.0 } else { 4.0 });
+
+        if editing {
+            let live = gap.is_none();
+            let resp = ui.interact(freeze, ui.scope_id().with("steam-freeze"), if live { Sense::click() } else { Sense::hover() });
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, live, t!("Snapshot")));
+            let color = hex(0xd3d3d3).gamma_multiply(if live { 1.0 } else { 0.4 });
+            let fill = if live && resp.hovered() { Color32::from_rgba_unmultiplied(0xcd, 0xd5, 0xe2, 0x42) } else { Color32::from_rgba_unmultiplied(0xd3, 0xd8, 0xe0, 0x24) };
+            ui.painter().rect_filled(freeze, CornerRadius::same(4), fill);
+            s::galley(ui.painter(), freeze.center(), Align::Center, label, color);
+            s::focus(ui, &resp, freeze, CornerRadius::same(4));
+            let resp = s::tip_under(resp, gap.unwrap_or(t!("Convert this dynamic collection to a simple one, freezing the current game list.")));
+            if live && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.steam.collections.freezing = Some(collection_key(&self.collections[index]));
+            }
+            if rules.is_some() {
+                let inside = Rect::from_min_max(pos2(side.min + 24.0, ui.cursor().top() + 12.0), pos2(side.max - 24.0, ui.max_rect().bottom()));
+                let mut panel = ui.new_child(egui::UiBuilder::new().id_salt("steam-filters-page").max_rect(inside));
+                self.edit_choices(&mut panel, ctx, &mut choices);
+                ui.add_space(panel.min_rect().height() + 24.0);
+            }
+        }
+
+        let Some(d) = &mut self.collections[index].dynamic else { return };
+        let mut changed = filter::store(&mut d.steam.filter, &before, &choices);
+        if let Some((removed, id)) = undone {
+            changed |= if removed { d.steam.removed.remove(&id) } else { d.added.remove(&id) };
+        }
+        if changed {
+            self.steam.refill();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Why a dynamic collection may not hold all its games here, if so.
+    fn filter_gap(&self, index: usize, state: &client::State) -> Option<&'static str> {
+        Rules::gap(&self.collections.get(index)?.dynamic.as_ref()?.steam.filter, state)
+    }
+
+    /// "Snapshot": the filter goes, the games stay.
+    fn steam_freeze_dialog(&mut self, ui: &Ui) {
+        let Some(key) = &self.steam.collections.freezing else { return };
+        let Some(c) = self.collections.iter_mut().find(|c| collection_key(c) == *key) else {
+            self.steam.collections.freezing = None;
+            return;
+        };
+        let modal = w::modal(ui.ctx(), Id::unique("steam-freeze")).show(ui.ctx(), |ui| {
+            ui.set_width(s::dialog_width(ui.ctx(), 500.0));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            s::dialog_title(ui, t!("Snapshot Collection"), true);
+            s::dialog_text(ui, t!("Are you sure you want to convert this collection? It will no longer dynamically update when you add matching games to your library."));
+            s::dialog_buttons(ui, &[(t!("OK"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)])
+        });
+        if modal.inner == Some(0) {
+            c.dynamic = None;
+        }
+        if modal.inner.is_some() || modal.should_close() {
+            self.steam.collections.freezing = None;
+        }
     }
 }
 
@@ -424,25 +611,24 @@ fn group_name(game: &Game, order: Order) -> String {
     name.to_owned()
 }
 
-/// The name of a tile in capitals, centered on `y`, in one line or two. Where
-/// the line under it goes.
-fn tile_name(ui: &Ui, rect: Rect, y: f32, name: &str, font: egui::FontId, spacing: f32) -> f32 {
+/// The name of a tile in capitals, centered on `y`, in as many lines as it
+/// needs: from its top to where the line under it goes.
+fn tile_name(ui: &Ui, rect: Rect, y: f32, name: &str, font: egui::FontId, spacing: f32) -> egui::Rangef {
     let size = font.size;
     let format = egui::TextFormat { extra_letter_spacing: spacing, line_height: Some(size * 1.4), ..egui::TextFormat::simple(font, Color32::WHITE) };
     let mut job = egui::text::LayoutJob::single_section(name.to_uppercase(), format);
     job.wrap.max_width = rect.width() - 40.0;
-    job.wrap.max_rows = 3;
-    job.wrap.overflow_character = Some('…');
     job.halign = Align::Center;
     let text = ui.painter().layout_job(job);
-    // More lines grow upwards.
+    // More lines grow upwards, at most to the top of the tile.
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let at = pos2(rect.center().x, y - 1.0 + size * 0.7 - text.size().y);
     // A soft shadow: the same letters in black, a little to every side.
     for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (2.0, 1.0), (1.0, 2.0)] {
-        ui.painter().galley_with_override_text_color(at + vec2(dx, dy), text.clone(), Color32::from_black_alpha(56));
+        p.galley_with_override_text_color(at + vec2(dx, dy), text.clone(), Color32::from_black_alpha(56));
     }
-    ui.painter().galley(at, text, Color32::WHITE);
-    y + size * 1.4
+    p.galley(at, text, Color32::WHITE);
+    egui::Rangef::new(at.y, y + size * 1.4)
 }
 
 /// Covers that lean into a tile: Steam lays them out in rows, turns the whole
@@ -515,7 +701,7 @@ mod tests {
 
     fn bench() -> Bench {
         let mut bench = Bench::new(&[(1, 7000, 0), (2, 90, 0), (3, 0, 0), (4, 0, 0)], 2);
-        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3].into(), steam_id: None }];
+        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3].into(), steam_id: None, ..Default::default() }];
         bench
     }
 
@@ -572,7 +758,7 @@ mod tests {
         for (id, kind) in [(2, "application"), (3, "tool"), (4, "music")] {
             bench.state.apps.as_mut().unwrap().get_mut(&id).unwrap().kind = kind.into();
         }
-        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3, 4].into(), steam_id: None }];
+        bench.library.collections = vec![Collection { name: "Co-op".into(), games: [1, 2, 3, 4].into(), steam_id: None, ..Default::default() }];
         let counts = |bench: &mut Bench| {
             bench.frame(vec![]);
             bench.frame(vec![]).texts.into_iter().map(|t| t.1).filter(|t| t.starts_with('(')).collect::<Vec<_>>()
@@ -596,9 +782,23 @@ mod tests {
     }
 
     #[test]
+    fn the_first_tile_asks_for_the_games_that_are_picked() {
+        let mut bench = bench();
+        bench.library.collections_view = Some(CollectionsView::Overview);
+        (bench.column, bench.size) = (true, vec2(1266.0, 1256.0));
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        assert!(page.has("CREATE A NEW COLLECTION") && !page.has("DRAG HERE TO CREATE A NEW COLLECTION"));
+        bench.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND)]);
+        bench.click(page.text("Game 1").center());
+        let page = bench.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert!(page.has("DRAG HERE TO CREATE A NEW COLLECTION") && !page.has("CREATE A NEW COLLECTION"));
+    }
+
+    #[test]
     fn a_collection_can_be_removed_from_its_tile_on_the_home_page() {
         let mut bench = bench();
-        bench.library.collections = ["Co-op", "RPG"].map(|name| Collection { name: name.into(), games: [1].into(), steam_id: Some(format!("uc-{name}")) }).into();
+        bench.library.collections = ["Co-op", "RPG"].map(|name| Collection { name: name.into(), games: [1].into(), steam_id: Some(format!("uc-{name}")), ..Default::default() }).into();
         bench.library.steam.home.saved = serde_json::from_str(r#"{"shelves":[{"id":1,"show":"Collections"}]}"#).unwrap();
         bench.column = true;
         bench.size = vec2(1266.0, 1256.0);
@@ -614,6 +814,118 @@ mod tests {
         assert_eq!(bench.library.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Co-op"]);
     }
 
+    /// The first collection is dynamic: all that was played, without game 2 and with game 4.
+    fn dynamic() -> Bench {
+        let mut bench = bench();
+        let mut spec = filter::blank();
+        spec["filterGroups"][1]["rgOptions"] = serde_json::json!([3]);
+        let steam = client::collections::Dynamic { filter: spec, removed: [2].into() };
+        bench.library.collections[0] = Collection { name: "Played".into(), dynamic: Some(Dynamic { added: [4].into(), steam }), ..Default::default() };
+        bench.library.collections_view = Some(CollectionsView::Detail(0));
+        bench
+    }
+
+    /// Two frames, with the collections filled before each.
+    fn shown(bench: &mut Bench) -> super::super::bench::Painted {
+        bench.with(|library, ctx| library.tick(ctx));
+        bench.frame(vec![]);
+        bench.with(|library, ctx| library.tick(ctx));
+        bench.frame(vec![])
+    }
+
+    #[test]
+    fn a_dynamic_collection_is_changed_on_its_page() {
+        let mut bench = dynamic();
+        let page = shown(&mut bench);
+        assert_eq!(bench.library.collections[0].games, [1, 4].into());
+        assert!(page.has("DYNAMIC COLLECTION") && page.has("Played") && page.has("1 removed") && !page.has("PLAYERS"));
+        // Its button is 26 high and ends with the title.
+        assert!((page.text("DYNAMIC COLLECTION").center().y - page.text("PLAYED").center().y).abs() < 2.0);
+
+        bench.click(page.text("DYNAMIC COLLECTION").center());
+        let page = shown(&mut bench);
+        assert!(page.has("PLAYERS") && page.has("Game 2") && !page.has("LIBRARY FILTERS") && !page.has("Library Filters"));
+        // "Unplayed" takes the place of "Played".
+        bench.click(page.text("Unplayed").center());
+        let page = shown(&mut bench);
+        let spec = &bench.library.collections[0].dynamic.as_ref().unwrap().steam.filter;
+        assert_eq!(spec["filterGroups"][1]["rgOptions"], serde_json::json!([4]));
+        assert_eq!(bench.library.collections[0].games, [3, 4].into());
+        // The cross of a game that was taken out brings it back.
+        bench.click(pos2(page.text("Game 2").right() + 9.0, page.text("Game 2").center().y));
+        shown(&mut bench);
+        assert_eq!(bench.library.collections[0].games, [3, 4].into(), "it was played");
+        assert!(bench.library.collections[0].dynamic.as_ref().unwrap().steam.removed.is_empty());
+        assert!(bench.library.steam.filter.choices.is_empty(), "the filters of the column are others");
+
+        let page = bench.click(page.text("SNAPSHOT").center());
+        assert!(bench.library.collections[0].dynamic.is_some(), "nothing happens before the answer");
+        bench.click(page.text("OK").center());
+        let page = shown(&mut bench);
+        assert!(bench.library.collections[0].dynamic.is_none() && !page.has("DYNAMIC COLLECTION"));
+        assert_eq!(bench.library.collections[0].games, [3, 4].into());
+    }
+
+    #[test]
+    fn the_list_of_the_steam_deck_takes_a_rating_for_steamos_out() {
+        let mut bench = dynamic();
+        bench.library.collections[0].dynamic.as_mut().unwrap().steam.filter["filterGroups"][2]["rgOptions"] = serde_json::json!([24, 10]);
+        bench.library.steam.collections.editing = true;
+        let page = shown(&mut bench);
+        assert!(page.has("Compatible"), "{:?}", page.texts);
+        let list = bench.click(page.text("Steam Deck Support").center());
+        bench.click(list.text("All Games").center());
+        shown(&mut bench);
+        let spec = &bench.library.collections[0].dynamic.as_ref().unwrap().steam.filter;
+        assert_eq!(spec["filterGroups"][2]["rgOptions"], serde_json::json!([10]));
+    }
+
+    #[test]
+    fn a_filter_of_a_later_version_is_not_changed() {
+        let mut bench = dynamic();
+        bench.library.collections[0].dynamic.as_mut().unwrap().steam.filter["nFormatVersion"] = 3.into();
+        bench.library.steam.collections.editing = true;
+        let page = shown(&mut bench);
+        assert!(page.has("Unknown") && !page.has("PLAYERS") && page.has("SNAPSHOT"));
+    }
+
+    #[test]
+    fn a_list_that_is_not_complete_cannot_become_a_simple_collection() {
+        let friend = 76_561_197_960_265_728 + 100;
+        let mut bench = dynamic();
+        bench.library.collections[0].dynamic.as_mut().unwrap().added.clear();
+        bench.library.steam.collections.editing = true;
+        let asks = |bench: &mut Bench, group: usize, number: u32, version: u32| {
+            let d = bench.library.collections[0].dynamic.as_mut().unwrap();
+            d.steam.filter = filter::blank();
+            d.steam.filter["nFormatVersion"] = version.into();
+            d.steam.filter["filterGroups"][group]["rgOptions"] = serde_json::json!([number]);
+            bench.library.collections[0].games.clear();
+            bench.library.steam.refill();
+            let page = shown(bench);
+            assert!(!page.has("No games match this filter!"), "{group} {number}");
+            let page = bench.click(page.text("SNAPSHOT").center());
+            page.has("OK")
+        };
+        // A rating for the Steam Machine, EA Play, a later version, a friend whose games have not come.
+        for (group, number, version) in [(2, 29, 2), (5, 4000, 2), (1, 3, 3), (6, 100, 2)] {
+            assert!(!asks(&mut bench, group, number, version), "{group} {number}");
+            assert!(bench.library.steam.collections.freezing.is_none());
+        }
+        bench.state.apply(&client::Event::FriendApps { steam_id: friend, result: Ok(vec![3]) });
+        assert!(asks(&mut bench, 6, 100, 2), "now it is known what the filter finds");
+        assert_eq!(bench.library.collections[0].games, [3].into());
+    }
+
+    #[test]
+    fn an_empty_dynamic_collection_says_so() {
+        let mut bench = dynamic();
+        let d = bench.library.collections[0].dynamic.as_mut().unwrap();
+        (d.added, d.steam.filter) = (BTreeSet::new(), filter::blank());
+        let page = shown(&mut bench);
+        assert!(page.has("No games match this filter!") && page.has("Change the filter or drag games here to build this collection."));
+    }
+
     #[test]
     fn a_collection_is_renamed_in_place() {
         let mut bench = bench();
@@ -622,6 +934,13 @@ mod tests {
         bench.frame(vec![]);
         assert_eq!(bench.library.collections[0].name, "Co-op 2");
         assert!(bench.library.steam.collections.renaming.is_none());
+
+        // Steam has a list with this name itself.
+        bench.library.collections[0].name = "Recen".into();
+        type_more(&mut bench, "t");
+        bench.click(pos2(500.0, 900.0));
+        assert_eq!(bench.library.collections[0].name, "Recen");
+        assert!(bench.library.naming.as_ref().is_some_and(|n| n.taken), "the dialog says why");
     }
 
     /// Opens the page of the first collection, clicks its pencil and types after the name.
@@ -637,7 +956,7 @@ mod tests {
     #[test]
     fn a_name_is_kept_when_its_page_is_left_without_a_click() {
         let mut bench = bench();
-        bench.library.collections.push(Collection { name: "RPG".into(), games: [2].into(), steam_id: None });
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [2].into(), steam_id: None, ..Default::default() });
         type_more(&mut bench, " 2");
         bench.library.collections_view = None; // the back button of the mouse
         bench.frame(vec![]);

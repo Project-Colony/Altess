@@ -25,6 +25,7 @@ glyph!(ADD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V
 glyph!(DOWNLOAD, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM7 2.4v3.4H4.4L8 9.2l3.6-3.4H9V2.4zM2.2 9.6v4h11.6v-4H12v2.2H4V9.6z"/>"##);
 glyph!(FRIENDS, r##"<path d="M1 0h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zM3.7 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM8.9 5.5a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0zM3 12V9.9C3 8.7 3.8 8 5 8h.8c1.2 0 1.8.7 1.8 1.9V12zM8.4 12V9.9C8.4 8.7 9 8 10.2 8h.8c1.2 0 2 .7 2 1.9V12z"/>"##);
 glyph!(LOCK, r##"<path d="M3.6 7.2h8.8c1 0 1.6.6 1.6 1.6v1.6c0 2.8-1.6 4.4-4.4 4.4H6.4C3.6 14.8 2 13.2 2 10.4V8.8c0-1 .6-1.6 1.6-1.6zM7.1 9.9v2.6h1.8V9.9z"/><path d="M5 7.6V5.4C5 3.7 6.2 2.6 8 2.6s3 1.1 3 2.8v2.2" fill="none" stroke="#fff" stroke-width="1.8"/>"##);
+glyph!(DYNAMIC, r##"<path fill-opacity=".2" d="M1.75 1.75h12.5v12.5H1.75zM5.9 0 2.9 9.7h2.7L3.2 16.4 13.6 5h-2.8L12.8 0z"/><path d="M6.8.8h4.5L9.3 6.2h2.5L5 15.2l1.7-6.3H4.4z"/>"##);
 glyph!(MINIMISE, r##"<path d="M1.5 8.4h13v1.1h-13z"/>"##);
 glyph!(MAXIMISE, r##"<path d="M1 2h14v12H1zM2 4.7V13h12V4.7z"/>"##);
 glyph!(RESTORE, r##"<path d="M1 5.4h9.8V14H1zM2 8v5h7.8V8z"/><path d="M4.4 2H15v8.6h-3.2v-1H14v-5H5.4v-.2h-1z"/>"##);
@@ -55,6 +56,12 @@ glyph!(MORE, r##"<path d="M2.2 6.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2zM8 6.
 glyph!(PENGUIN, r##"<path d="M8 0C5.6 0 4.6 1.8 4.6 4.2c0 2-3 4.4-3 7.6C1.6 14.6 4.2 16 8 16s6.4-1.4 6.4-4.2c0-3.2-3-5.6-3-7.6C11.4 1.8 10.4 0 8 0zM8 5.4c1.6 0 4.6 3 4.6 6.2 0 2-1.8 2.9-4.6 2.9s-4.6-.9-4.6-2.9C3.4 8.4 6.4 5.4 8 5.4z"/><path d="M3.4 7.4 1 11l1.6 1zM12.6 7.4 15 11l-1.6 1z"/>"##);
 glyph!(PLAYER, r##"<path d="M4.7 4.3a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 1 0-6.6 0z"/><path d="M8 8.4c3.2 0 5.2 1.8 5.2 4.4 0 2-1.6 3-5.2 3s-5.2-1-5.2-3c0-2.6 2-4.4 5.2-4.4z"/>"##);
 glyph!(TOOL, r##"<path d="M10.8 1.2a4 4 0 0 0-4.9 5l-4.5 4.5a2.2 2.2 0 1 0 3.1 3.1L9 9.3a4 4 0 0 0 5-4.9l-2.4 2.3-2.2-.6-.6-2.2z"/>"##);
+glyph!(DONE, r##"<path d="M1.6 8.4 6 12.8 14.6 3.6" fill="none" stroke="#fff" stroke-width="2.4"/>"##);
+glyph!(STAR, r##"<path d="m8 1 2.1 4.7 5.1.5-3.8 3.4 1.1 5L8 12l-4.5 2.6 1.1-5L.8 6.2l5.1-.5z"/>"##);
+glyph!(PUZZLE, r##"<path d="M1 5.2h3.6C3.6 3.4 4.6 1.6 6.4 1.6s2.8 1.8 1.8 3.6h3.4v3.4c1.8-1 3.6 0 3.6 1.8s-1.8 2.8-3.6 1.8V15H8.6c.8-1.6 0-2.8-1.6-2.8S4.6 13.4 5.4 15H1z"/>"##);
+glyph!(SPHERE, r##"<path fill-rule="evenodd" d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1zM5.8 3.4a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z"/>"##);
+glyph!(RETRY, r##"<path d="M12.9 5.2A5.9 5.9 0 1 0 13.9 9" fill="none" stroke="#fff" stroke-width="2"/><path d="M14.6 1.2v5.4H9.2z"/>"##);
+glyph!(PAPER, r##"<path d="M2.6 1h7.6l3.2 3.2V15H2.6zM4.6 5v1.4h6.8V5zM4.6 7.8v1.4h6.8V7.8zM4.6 10.6V12h4.6v-1.4z"/>"##);
 glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
 glyph!(RELOAD, r##"<path d="M13.2 8.9A5.3 5.3 0 1 1 11.6 4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><path d="M9.2 5.5h5.3V.2z"/>"##);
 glyph!(PHONE, r##"<path d="M4.6.6h6.8c.8 0 1.4.6 1.4 1.4v12c0 .8-.6 1.4-1.4 1.4H4.6c-.8 0-1.4-.6-1.4-1.4V2c0-.8.6-1.4 1.4-1.4zM4.7 2.6v9.2h6.6V2.6zM8 12.7a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/><path d="m6 7.2 1.5 1.5L10.2 5.6" fill="none" stroke="#fff" stroke-width="1"/>"##);
@@ -69,6 +76,17 @@ glyph!(GIFT, r##"<path d="M.8 5h6.4v3H.8zM8.8 5h6.4v3H8.8zM1.8 9h5.4v6H1.8zM8.8 
 glyph!(ADD_PERSON, r##"<path d="M6 1.4a2.900 2.900 0 1 1 0 5.800 2.900 2.900 0 0 1 0-5.800zM.6 14.600c0-3.800 1.900-6.200 5.400-6.200s5.400 2.400 5.400 6.200z"/><path d="M11.800 3.200h1.600v1.900h1.900v1.600h-1.900v1.900h-1.600V6.700H9.900V5.100h1.900z"/>"##);
 glyph!(SWAP, r##"<path d="M10 1.400 15 5l-5 3.600V6.200H1.400V3.800H10zM6 7.400v2.400h8.600v2.400H6v2.400L1 11z"/>"##);
 
+// On the pages of the web.
+glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
+glyph!(THUMB, r##"<path d="M.8 6.8h3v7.6h-3zM4.9 7l2.9-3.6L8.3.8c1.6-.4 2.6.7 2.4 2.4L10.2 6h3.6c1.1 0 1.6.9 1.3 1.8l-1.8 5.3c-.3.9-.9 1.3-1.8 1.3H7.1l-2.2-1z"/>"##);
+glyph!(THUMB_DOWN, r##"<path d="M15.2 9.2h-3V1.6h3zM11.1 9l-2.9 3.6-.5 2.6c-1.6.4-2.6-.7-2.4-2.4L5.8 10H2.2C1.1 10 .6 9.1.9 8.2l1.8-5.3c.3-.9.9-1.3 1.8-1.3h4.4l2.2 1z"/>"##);
+glyph!(BUBBLE, r##"<path d="M2.4 1.6h11.2c1 0 1.6.6 1.6 1.6v6.2c0 1-.6 1.6-1.6 1.6H8.6L4.4 14.8V11h-2C1.4 11 .8 10.4.8 9.4V3.2c0-1 .6-1.6 1.6-1.6z"/>"##);
+glyph!(SEARCH, r##"<path d="M6.6 1.4a5.2 5.2 0 1 1 0 10.4 5.2 5.2 0 0 1 0-10.4z" fill="none" stroke="#fff" stroke-width="2.4"/><path d="m10.4 10.4 4.4 4.4" fill="none" stroke="#fff" stroke-width="2.8"/>"##);
+glyph!(CALENDAR, r##"<path d="M3.4.8h1.8v1.6h5.6V.8h1.8v1.6h2.2v12.8H1.2V2.4h2.2zM2.7 6v7.7h10.6V6z"/><path d="M4 7.2h1.8v1.6H4zM7.1 7.2h1.8v1.6H7.1zM10.2 7.2H12v1.6h-1.8zM4 10.6h1.8v1.6H4zM7.1 10.6h1.8v1.6H7.1z"/>"##);
+glyph!(HANDHELD, r##"<path d="M1.6 4h12.8c.9 0 1.4.5 1.4 1.4v5.2c0 .9-.5 1.4-1.4 1.4H1.6C.7 12 .2 11.5.2 10.6V5.4C.2 4.5.7 4 1.6 4zM3.9 5.2v5.6h8.2V5.2zM1.4 6.2v1.4h1.4V6.2zM13.2 6.2v1.4h1.4V6.2z"/>"##);
+glyph!(CARDS, r##"<path d="M1.4 2.6h8.4v10.8H1.4zM3 4.2v7.6h5.2V4.2z"/><path d="M10.8 3.4l3.8 1-2.5 9.4-1.3-.3z"/>"##);
+glyph!(CAST, r##"<path d="M1 2.4h14v11.2H9.4v-2h3.6V4.4H3v2.2H1z"/><path d="M1 11.6a2 2 0 0 1 2 2H1zM1 8.2a5.4 5.4 0 0 1 5.4 5.4H5A4 4 0 0 0 1 9.6z"/>"##);
+glyph!(HEADSET, r##"<path d="M3.2 3.8h9.6c1 0 1.6.5 1.7 1.4h.7c.4 0 .6.3.6.6v2.6c0 .4-.2.6-.6.6h-.7c-.3 2-1.3 3.2-3 3.2-1.4 0-2-1.6-3.5-1.6s-2.1 1.6-3.5 1.6c-1.7 0-2.7-1.2-3-3.2H.8c-.4 0-.6-.2-.6-.6V5.8c0-.3.2-.6.6-.6h.7c.1-.9.7-1.4 1.7-1.4z"/>"##);
 // The list of the settings window.
 glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
 glyph!(CONTACTS, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
@@ -118,11 +136,11 @@ mod tests {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
         for (uri, svg) in [
-            BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
+            DYNAMIC, BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
-            PLAYER, TOOL, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
-            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, RELOAD, PHONE, MAIL,
-            COMMENT, MESSAGE, TAG, LAYERS, GIFT, ADD_PERSON, SWAP,
+            PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
+            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
+            RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, ADD_PERSON, SWAP,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

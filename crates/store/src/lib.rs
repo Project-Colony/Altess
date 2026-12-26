@@ -11,6 +11,7 @@ pub mod events;
 pub mod itad;
 pub mod points;
 pub mod query;
+pub mod search;
 pub mod html;
 
 use model::AppId;
@@ -23,7 +24,7 @@ const BASE: &str = "https://store.steampowered.com/api";
 pub enum Error {
     #[error("network error: {0}")]
     Http(#[from] reqwest::Error),
-    #[error("app {0} isn't available in the store")]
+    #[error("It isn't in the store, or not in the store of your country.")]
     NotFound(AppId),
     #[error("unexpected answer from Steam: {0}")]
     Json(#[from] serde_json::Error),
@@ -80,6 +81,10 @@ pub struct Item {
     pub header: String,
     /// 616x353 capsule, when the endpoint provides one.
     pub large: Option<String>,
+    /// 231x87 capsule for rows and the tall picture of the front page, 374x448.
+    /// Steam's own answers for lists leave them out; [`StoreClient::complete`] adds them.
+    pub small: Option<String>,
+    pub tall: Option<String>,
     pub price: Price,
     pub windows: bool,
 }
@@ -103,7 +108,8 @@ pub struct Details {
     pub developers: Vec<String>,
     pub publishers: Vec<String>,
     pub genres: Vec<String>,
-    pub categories: Vec<String>,
+    /// Features with Steam's number for each: 2 is single-player, 22 achievements.
+    pub categories: Vec<(u32, String)>,
     pub release_date: String,
     pub coming_soon: bool,
     pub is_free: bool,
@@ -125,6 +131,8 @@ pub struct Details {
     pub package_id: Option<u32>,
     /// DLC app ids.
     pub dlc: Vec<AppId>,
+    /// The game that an add-on, a soundtrack or a demo belongs to.
+    pub base_game: Option<(AppId, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -215,28 +223,22 @@ impl StoreClient {
                 sections.push(Section { id: key.into(), title: cat.name, items });
             }
         }
-        self.check_free(spotlight.iter_mut().chain(sections.iter_mut().flat_map(|s| s.items.iter_mut())).collect()).await;
+        self.complete(spotlight.iter_mut().chain(sections.iter_mut().flat_map(|s| s.items.iter_mut())).collect()).await;
         Ok((spotlight, sections))
     }
 
-    /// The front page and search answers give no price both for free games and
+    /// Fill in what the front page and search answers leave out: the small and
+    /// the tall picture, and prices. They give no price both for free games and
     /// for things that aren't sold here (hardware in some countries, games not
     /// out yet). Ask Steam which is which, so only free ones say "Free".
-    async fn check_free(&self, items: Vec<&mut Item>) {
-        let mut items: Vec<&mut Item> = items.into_iter().filter(|i| i.price.final_.unwrap_or(0) == 0).collect();
-        if items.is_empty() {
-            return;
-        }
+    async fn complete(&self, mut items: Vec<&mut Item>) {
         let mut ids: Vec<AppId> = items.iter().map(|i| i.app_id).collect();
         ids.sort_unstable();
         ids.dedup();
-        let known: HashMap<AppId, Price> = match self.items(&ids).await {
-            Ok(v) => v.into_iter().map(|q| (q.app_id, q.price)).collect(),
-            // Unknown: show no price rather than a wrong "Free".
-            Err(_) => HashMap::new(),
-        };
+        // Unknown: show no price rather than a wrong "Free".
+        let known: HashMap<AppId, query::QueryItem> = self.items(&ids).await.unwrap_or_default().into_iter().map(|q| (q.app_id, q)).collect();
         for i in &mut items {
-            i.price = known.get(&i.app_id).cloned().unwrap_or_default();
+            i.fill_in(known.get(&i.app_id));
         }
     }
 
@@ -245,37 +247,15 @@ impl StoreClient {
     pub async fn creator(&self, kind: &str, name: &str) -> Result<Vec<Item>> {
         let mut ids: Vec<AppId> = Vec::new();
         // Steam's search pages give 50 at a time; a few pages covers almost anyone.
-        for page in 0..4u32 {
-            let resp: serde_json::Value = self
-                .http
-                .get("https://store.steampowered.com/search/results/")
-                .query(&[
-                    (kind, name),
-                    ("json", "1"),
-                    ("infinite", "1"),
-                    ("start", &(page * 50).to_string()),
-                    ("count", "50"),
-                    ("cc", &self.country),
-                    ("l", &self.language),
-                ])
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            let html = resp.get("results_html").and_then(|h| h.as_str()).unwrap_or_default();
+        for page in 0..4 {
+            let (found, total) = self.results_page(&[(kind, name.to_owned())], page * search::PAGE).await?;
             let before = ids.len();
-            for part in html.split("data-ds-appid=\"").skip(1) {
-                // Bundles list several ids ("10,20"); the first is the main app.
-                let first = part.split(['"', ',']).next().unwrap_or_default();
-                if let Ok(id) = first.parse::<AppId>() {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
+            for id in found {
+                if !ids.contains(&id) {
+                    ids.push(id);
                 }
             }
-            let total = resp.get("total_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            if ids.len() == before || ids.len() >= total {
+            if ids.len() == before || ids.len() as u64 >= total {
                 break;
             }
         }
@@ -284,7 +264,7 @@ impl StoreClient {
         Ok(ids
             .iter()
             .filter_map(|id| cards.iter().find(|c| c.app_id == *id))
-            .map(|c| Item { app_id: c.app_id, name: c.name.clone(), header: c.header.clone(), large: None, price: c.price.clone(), windows: c.platforms.0 })
+            .map(|c| Item { app_id: c.app_id, name: c.name.clone(), header: c.header.clone(), large: None, small: c.small.clone(), tall: c.tall.clone(), price: c.price.clone(), windows: c.platforms.0 })
             .collect())
     }
 
@@ -306,6 +286,8 @@ impl StoreClient {
                 app_id: i.id,
                 header: model::art::header(i.id),
                 large: None,
+                small: None,
+                tall: None,
                 name: i.name,
                 windows: i.platforms.windows,
                 price: i
@@ -320,7 +302,7 @@ impl StoreClient {
                     .unwrap_or_default(),
             })
             .collect();
-        self.check_free(items.iter_mut().collect()).await;
+        self.complete(items.iter_mut().collect()).await;
         Ok(items)
     }
 
@@ -337,6 +319,13 @@ impl StoreClient {
         let url = format!("{BASE}/appdetails?appids={id}&cc={}&l={}", self.country, self.language);
         let mut raw: HashMap<String, RawEnvelope> = self.cached_json(self.http.get(&url), max_age).await?;
         let d = raw.remove(&id.to_string()).filter(|e| e.success).and_then(|e| e.data).ok_or(Error::NotFound(id))?;
+        Ok(d.read(id))
+    }
+}
+
+impl RawDetails {
+    fn read(self, id: AppId) -> Details {
+        let d = self;
         let (min, rec) = match d.pc_requirements {
             serde_json::Value::Object(m) => (
                 m.get("minimum").and_then(|v| v.as_str()).map(requirements).unwrap_or_default(),
@@ -344,7 +333,7 @@ impl StoreClient {
             ),
             _ => Default::default(),
         };
-        Ok(Details {
+        Details {
             app_id: id,
             name: d.name,
             kind: d.kind,
@@ -355,7 +344,7 @@ impl StoreClient {
             developers: d.developers,
             publishers: d.publishers,
             genres: d.genres.into_iter().map(|g| g.description).collect(),
-            categories: d.categories.into_iter().map(|g| g.description).collect(),
+            categories: d.categories.into_iter().map(|g| (whole(&g.id).unwrap_or(0), g.description)).collect(),
             release_date: d.release_date.as_ref().map(|r| r.date.clone()).unwrap_or_default(),
             coming_soon: d.release_date.map(|r| r.coming_soon).unwrap_or(false),
             is_free: d.is_free,
@@ -390,7 +379,8 @@ impl StoreClient {
                 .map(|s| s.packageid)
                 .or(d.packages.first().copied()),
             dlc: d.dlc,
-        })
+            base_game: whole(&d.fullgame["appid"]).map(|id| (id, d.fullgame["name"].as_str().unwrap_or_default().to_owned())),
+        }
     }
 }
 
@@ -412,7 +402,7 @@ fn dedup(items: &mut Vec<Item>) {
 }
 
 fn discount(initial: u64, final_: u64) -> u8 {
-    if initial == 0 || final_ >= initial { 0 } else { (100 - final_ * 100 / initial) as u8 }
+    if initial == 0 || final_ >= initial { 0 } else { (100 - (final_ * 100 + initial / 2) / initial) as u8 }
 }
 
 /// Store page URL, used for checkout in the browser.
@@ -457,12 +447,30 @@ struct RawItem {
     windows_available: bool,
 }
 
+impl Item {
+    /// Take from `known`, what Steam says about the game itself, what a list left out.
+    fn fill_in(&mut self, known: Option<&query::QueryItem>) {
+        if self.price.final_.unwrap_or(0) == 0 {
+            self.price = known.map(|q| q.price.clone()).unwrap_or_default();
+        }
+        let Some(q) = known else { return };
+        (self.small, self.tall) = (q.small.clone(), q.tall.clone());
+        // A search tells two prices only. Steam's own percentage goes before the
+        // one worked out from them.
+        if q.price.final_ == self.price.final_ {
+            self.price.discount = q.price.discount;
+        }
+    }
+}
+
 impl From<RawItem> for Item {
     fn from(i: RawItem) -> Self {
         Item {
             app_id: i.id,
             header: html::valid_http_url(&i.header_image).unwrap_or_else(|| model::art::header(i.id)),
             large: i.large_capsule_image.and_then(|s| html::valid_http_url(&s)),
+            small: None,
+            tall: None,
             name: i.name,
             windows: i.windows_available,
             price: Price {
@@ -559,6 +567,8 @@ struct RawDetails {
     package_groups: Vec<RawPackageGroup>,
     #[serde(default)]
     dlc: Vec<AppId>,
+    #[serde(default)]
+    fullgame: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -583,8 +593,16 @@ struct RawDescriptors {
 
 #[derive(Deserialize)]
 struct RawDesc {
+    #[serde(default)]
+    id: serde_json::Value,
     description: String,
 }
+
+/// Steam writes the same kind of id as a number in one place and as text in another.
+fn whole(v: &serde_json::Value) -> Option<u32> {
+    v.as_u64().and_then(|n| n.try_into().ok()).or_else(|| v.as_str()?.parse().ok())
+}
+
 #[derive(Deserialize)]
 struct RawRelease {
     #[serde(default)]
@@ -624,6 +642,40 @@ mod tests {
     fn discount_math() {
         assert_eq!(super::discount(2000, 1000), 50);
         assert_eq!(super::discount(0, 0), 0);
+        // $17.99 instead of $29.99 is 40.01 % less: Steam writes -40%.
+        assert_eq!(super::discount(2999, 1799), 40);
+    }
+
+    #[test]
+    fn a_list_takes_pictures_prices_and_discounts_from_the_games_themselves() {
+        use super::{Item, Price, query::QueryItem};
+        let price = |cents, discount| Price { final_: Some(cents), discount, ..Default::default() };
+        let item = |price| Item { app_id: 1, name: String::new(), header: String::new(), large: None, small: None, tall: None, price, windows: true };
+        let known = QueryItem { small: Some("small".into()), tall: Some("tall".into()), price: price(49, 50), ..Default::default() };
+        let mut sale = item(price(49, 51));
+        sale.fill_in(Some(&known));
+        assert_eq!((sale.price.discount, sale.small.as_deref(), sale.tall.as_deref()), (50, Some("small"), Some("tall")));
+        // Another price than the one of the list: the list keeps its own.
+        let mut other = item(price(300, 40));
+        other.fill_in(Some(&known));
+        assert_eq!(other.price, price(300, 40));
+        // No price: the one of the game, or none at all.
+        let mut unpriced = item(price(0, 0));
+        unpriced.fill_in(Some(&known));
+        assert_eq!(unpriced.price, price(49, 50));
+        let mut unknown = item(price(0, 0));
+        unknown.fill_in(None);
+        assert_eq!(unknown.price, Price::default());
+    }
+
+    #[test]
+    fn details_name_the_base_game_and_number_the_features() {
+        let read = |json: &str| serde_json::from_str::<super::RawDetails>(json).unwrap().read(1);
+        // Cut down from a real appdetails answer.
+        let dlc = read(r#"{"name":"Shadow","type":"dlc","fullgame":{"appid":"1245620","name":"ELDEN RING"},"categories":[{"id":2,"description":"Solo"},{"id":62,"description":"Partage familial"}]}"#);
+        assert_eq!(dlc.base_game, Some((1245620, "ELDEN RING".to_owned())));
+        assert_eq!(dlc.categories, [(2, "Solo".to_owned()), (62, "Partage familial".to_owned())]);
+        assert_eq!(read(r#"{"name":"Game","fullgame":[]}"#).base_game, None);
     }
 
     #[test]

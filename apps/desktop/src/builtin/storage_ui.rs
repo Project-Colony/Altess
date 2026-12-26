@@ -11,12 +11,15 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/storage.rs"]
 mod steam;
+pub(crate) use steam::{Folder, Folders, LibraryDialog, YELLOW};
 
 /// Modal state for moving, backing up, or restoring a game.
 pub(super) enum StorageDialog {
     Move(MoveDialog),
     Backup(BackupDialog),
     Restore(RestoreDialog),
+    /// Only the Steam interface asks for it.
+    Library(LibraryDialog),
 }
 
 impl StorageDialog {
@@ -28,6 +31,7 @@ impl StorageDialog {
             StorageDialog::Move(d) => d.show(ui, t, ctx, salt),
             StorageDialog::Backup(d) => d.show(ui, t, ctx, salt),
             StorageDialog::Restore(d) => d.show(ui, t, ctx, salt),
+            StorageDialog::Library(_) => false,
         }
     }
 }
@@ -37,6 +41,8 @@ pub(super) struct MoveDialog {
     name: String,
     libraries: Vec<PathBuf>,
     dest: Option<PathBuf>,
+    folders: Folders,
+    job: Option<steam::Job>,
 }
 
 impl MoveDialog {
@@ -52,7 +58,7 @@ impl MoveDialog {
             .iter()
             .max_by_key(|l| available_space(l).unwrap_or(0))
             .cloned();
-        Self { game, name, libraries, dest }
+        Self { game, name, libraries, dest, folders: Folders::default(), job: None }
     }
 
     fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
@@ -153,11 +159,14 @@ pub(super) struct BackupDialog {
     name: String,
     folder: Option<PathBuf>,
     target: Option<PathBuf>,
+    job: Option<steam::Job>,
+    /// How large the finished backup is.
+    saved: Option<u64>,
 }
 
 impl BackupDialog {
     pub(super) fn new(game: InstalledGame, name: String) -> Self {
-        Self { game, name, folder: None, target: None }
+        Self { game, name, folder: None, target: None, job: None, saved: None }
     }
 
     fn compute_target(base: &Path, name: &str, app_id: AppId) -> PathBuf {
@@ -248,16 +257,15 @@ pub(super) struct RestoreDialog {
     inspected: Option<Result<BackupInfo, String>>,
     libraries: Vec<PathBuf>,
     dest_library: Option<PathBuf>,
+    folders: Folders,
+    job: Option<steam::Job>,
 }
 
 impl RestoreDialog {
     pub(super) fn new(ctx: &Ctx) -> Self {
         let libraries = ctx.local.libraries.clone();
-        let dest_library = libraries
-            .iter()
-            .max_by_key(|l| available_space(l).unwrap_or(0))
-            .cloned();
-        Self { backup_dir: None, inspected: None, libraries, dest_library }
+        let dest_library = usual_library(&libraries);
+        Self { backup_dir: None, inspected: None, libraries, dest_library, folders: Folders::default(), job: None }
     }
 
     fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
@@ -431,6 +439,18 @@ pub(super) fn restore_progress_card(ui: &mut Ui, t: &Theme, ctx: &Ctx, p: &clien
         ui.add_space(4.0);
         w::progress(ui, t, p.fraction(), ui.available_width());
     });
+}
+
+/// The folder that the player chose for new games.
+pub(super) fn default_library(libraries: &[PathBuf]) -> Option<PathBuf> {
+    let chosen = local::libraries::default_library()?;
+    libraries.iter().find(|l| same_lib(l, &chosen)).cloned()
+}
+
+/// Where a new game goes: the folder the player chose for it, or the one with
+/// the most free space.
+pub(super) fn usual_library(libraries: &[PathBuf]) -> Option<PathBuf> {
+    default_library(libraries).or_else(|| libraries.iter().max_by_key(|l| available_space(l).unwrap_or(0)).cloned())
 }
 
 fn is_downloading(ctx: &Ctx, app_id: AppId) -> bool {

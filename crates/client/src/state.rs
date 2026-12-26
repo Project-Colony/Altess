@@ -30,6 +30,8 @@ pub struct State {
     pub wallet: Option<(i64, i32)>,
     /// Wallet money not released yet (recent Market sales, refunds), in cents.
     pub wallet_pending: i64,
+    /// The wallet's country; empty until Steam has named it.
+    pub wallet_country: String,
     pub profiles: crate::read_cache::ReadCache<SteamId, ProfileInfo, 64>,
     /// Loaded inventories by (account, app, context).
     pub inventories: crate::read_cache::ReadCache<(SteamId, AppId, u64), model::Inventory, 32>,
@@ -94,6 +96,8 @@ pub struct State {
     pub inventory_apps: HashMap<SteamId, Result<Vec<model::InventoryApp>, String>>,
     /// Games on profiles (yours and friends'), or why they're hidden.
     pub player_games: crate::read_cache::ReadCache<SteamId, Result<Vec<model::PlayerGame>, String>, 32>,
+    /// Every app in the library of the friends that a filter of the library asks for.
+    pub friend_apps: HashMap<SteamId, Result<std::collections::HashSet<AppId>, String>>,
     /// Your achievements per game: (unlocked, total).
     pub achievements: HashMap<AppId, (u32, u32)>,
     /// The last request for the progress in many games got no answer.
@@ -114,6 +118,10 @@ pub struct State {
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
     pub download_queue: Vec<AppId>,
+    /// What was asked for each game of the queue.
+    pub download_requests: Vec<crate::download::InstallRequest>,
+    /// All downloads are paused, and the queue waits with them.
+    pub downloads_held: bool,
     /// Proton versions and runtimes that Steam lists for Linux.
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
@@ -175,6 +183,8 @@ pub struct State {
 pub struct TransferProgress {
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// The library folder that gets the game, in a move.
+    pub to: Option<std::path::PathBuf>,
 }
 
 impl TransferProgress {
@@ -206,6 +216,11 @@ fn now() -> u64 {
 }
 
 impl State {
+    /// The `cc` of the store with this account's prices; `None` until known.
+    pub fn store_country(&self) -> Option<String> {
+        model::store_country(&self.wallet_country, self.wallet.map(|(_, currency)| currency), &self.country)
+    }
+
     pub fn apply(&mut self, e: &Event) {
         match e {
             Event::Connecting => {
@@ -226,6 +241,8 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.friend_apps.clear();
+                    self.wallet_country.clear();
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -240,6 +257,7 @@ impl State {
                 self.wallet = Some((*balance, *currency));
                 self.wallet_pending = *pending;
             }
+            Event::WalletCountry(c) => self.wallet_country = c.clone(),
             Event::Profile(p) => {
                 self.profiles.insert(p.steam_id, p.clone());
             }
@@ -360,7 +378,7 @@ impl State {
             Event::AppNames(list) => self.app_names.extend(list.iter().cloned()),
             Event::Email { address, validated } => self.email = Some((address.clone(), *validated)),
             Event::Regions(_) => {}
-            Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } => {}
+            Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } | Event::PlayNext(_) => {}
             Event::ShaderCompile { app_id, done, total } => {
                 self.shader_compiling.insert(*app_id, (*done, *total));
             }
@@ -383,7 +401,12 @@ impl State {
                 if held_launch.is_some() && self.launching == Some(report.app_id) {
                     self.launching = None;
                 }
-                self.cloud.insert(report.app_id, report.clone());
+                let mut report = report.clone();
+                // Only a start hears of other computers. What it heard holds until the cloud changes.
+                if let Some(old) = self.cloud.get(&report.app_id).filter(|old| !report.asked && old.change == report.change) {
+                    report.elsewhere = old.elsewhere.clone();
+                }
+                self.cloud.insert(report.app_id, report);
             }
             Event::Notifications(n) => {
                 let mut notifications = n.clone();
@@ -446,7 +469,14 @@ impl State {
                 self.inventory_apps.insert(*steam_id, result.clone());
             }
             Event::PlayerGames { steam_id, result } => {
-                self.player_games.insert(*steam_id, result.clone());
+                if !failed_after(self.player_games.get(steam_id), result) {
+                    self.player_games.insert(*steam_id, result.clone());
+                }
+            }
+            Event::FriendApps { steam_id, result } => {
+                if !failed_after(self.friend_apps.get(steam_id), result) {
+                    self.friend_apps.insert(*steam_id, result.clone().map(|apps| apps.into_iter().collect()));
+                }
             }
             // Asked for by an account that has signed out since.
             Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
@@ -782,7 +812,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -810,20 +840,25 @@ impl State {
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
             }
-            Event::DownloadQueue(q) => self.download_queue = q.clone(),
+            Event::DownloadQueue(q) => {
+                self.download_queue = q.iter().map(|r| r.app_id).collect();
+                self.download_requests = q.clone();
+            }
+            Event::DownloadsHeld(on) => self.downloads_held = *on,
+            Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
             Event::VerifyFinished { app_id, .. } => {
                 if self.downloads.get(app_id).is_some_and(|d| d.verifying()) {
                     self.downloads.remove(app_id);
                 }
             }
-            Event::MoveProgress { app_id, done_bytes, total_bytes } => {
-                self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes });
+            Event::MoveProgress { app_id, to, done_bytes, total_bytes } => {
+                self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: Some(to.clone()) });
             }
             Event::MoveFinished { app_id, .. } => {
                 self.moving.remove(app_id);
             }
             Event::BackupProgress { app_id, done_bytes, total_bytes } => {
-                self.backing_up.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes });
+                self.backing_up.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: None });
             }
             Event::BackupFinished { app_id, .. } => {
                 self.backing_up.remove(app_id);
@@ -841,6 +876,7 @@ impl State {
             }
             Event::DownloadFinished { app_id, result } => {
                 if let Some(d) = self.downloads.get_mut(app_id) {
+                    d.ended = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|t| t.as_secs());
                     match result {
                         Ok(_) => d.phase = model::DownloadPhase::Done,
                         Err(e) => {
@@ -1009,6 +1045,12 @@ fn hide_game(p: &mut Persona) {
     p.server = None;
     p.lobby = None;
     p.connect = None;
+}
+
+/// Whether a library could not be read after it was read before: what is known
+/// stays then, unless the library is private now.
+fn failed_after<A, B>(known: Option<&Result<A, String>>, answer: &Result<B, String>) -> bool {
+    matches!(known, Some(Ok(_))) && answer.as_ref().is_err_and(|e| e != "private")
 }
 
 fn same_group_msg(a: &GroupMessage, b: &GroupMessage) -> bool {
@@ -1267,7 +1309,7 @@ mod group_tests {
     #[test]
     fn tracks_storage_move_backup_and_restore_progress() {
         let mut s = State::default();
-        s.apply(&Event::MoveProgress { app_id: 620, done_bytes: 50, total_bytes: 100 });
+        s.apply(&Event::MoveProgress { app_id: 620, to: "/games".into(), done_bytes: 50, total_bytes: 100 });
         assert_eq!(s.moving.get(&620).unwrap().fraction(), 0.5);
         s.apply(&Event::MoveFinished { app_id: 620, result: Err("cancelled".into()) });
         assert!(s.moving.is_empty());
@@ -1361,5 +1403,40 @@ mod group_tests {
             skip_cloud: false,
         });
         assert_eq!(s.launching, None);
+
+        // So does Cancel.
+        s.apply(&Event::GameLaunching { app_id: 570 });
+        s.apply(&Event::LaunchCancelled { app_id: 570 });
+        assert_eq!(s.launching, None);
+    }
+
+    #[test]
+    fn a_library_that_was_read_stays_after_a_failure() {
+        let mut s = State::default();
+        s.apply(&Event::LoggedIn { steam_id: 1, account: "one".into() });
+        let games = |result: Result<(), &str>| Event::PlayerGames { steam_id: 1, result: result.map(|_| vec![model::PlayerGame::default()]).map_err(Into::into) };
+        let apps = |result: Result<(), &str>| Event::FriendApps { steam_id: 7, result: result.map(|_| vec![620]).map_err(Into::into) };
+        for (answer, known) in [(Err("timeout"), false), (Ok(()), true), (Err("timeout"), true), (Err("private"), false), (Err("timeout"), false)] {
+            s.apply(&games(answer));
+            s.apply(&apps(answer));
+            assert_eq!((s.player_games.get(&1).unwrap().is_ok(), s.friend_apps[&7].is_ok()), (known, known), "{answer:?}");
+        }
+        s.apply(&Event::LoggedIn { steam_id: 2, account: "two".into() });
+        assert!(s.friend_apps.is_empty(), "another account may see other libraries");
+    }
+
+    #[test]
+    fn a_look_at_the_cloud_does_not_forget_the_other_computer() {
+        let mut s = State::default();
+        let mut hear = |asked, change, computers| {
+            let report = model::CloudReport { app_id: 570, asked, change, elsewhere: vec![Default::default(); computers], ..Default::default() };
+            s.apply(&Event::CloudReport { report, held_launch: None });
+            s.cloud[&570].elsewhere.len()
+        };
+        assert_eq!(hear(true, 7, 1), 1);
+        assert_eq!(hear(false, 7, 0), 1, "a look, and nothing has come");
+        assert_eq!(hear(false, 8, 0), 0, "its saves are there");
+        assert_eq!(hear(true, 8, 1), 1);
+        assert_eq!(hear(true, 8, 0), 0, "Steam doesn't wait for it any more");
     }
 }

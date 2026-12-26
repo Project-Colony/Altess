@@ -56,6 +56,21 @@ fn cache_path(steam_id: model::SteamId) -> std::path::PathBuf {
     crate::offline::dir(steam_id).join("pics.json")
 }
 
+/// A saved library with one package, number 1, that holds these games.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn save_library(steam_id: model::SteamId, apps: Vec<OwnedApp>) {
+    let cache = Cache {
+        parse_version: PARSE_VERSION,
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        full_at: unix_now(),
+        change_number: 1,
+        packages: BTreeMap::from([(1, apps.iter().map(|a| a.app_id).collect())]),
+        apps,
+        others: BTreeSet::new(),
+    };
+    crate::offline::write(&cache_path(steam_id), &cache);
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -703,8 +718,23 @@ mod tests {
             model::art::remember(3891560, p);
         }
         assert!(model::art::header(3891560).ends_with("/store_item_assets/steam/apps/3891560/3833/header.jpg"));
+        assert!(model::art::capsule(3891560).ends_with("/3891560/ac2f/library_600x900.jpg"));
         // Old-style apps keep the classic address.
         assert!(model::art::logo(3891560).ends_with("/steam/apps/3891560/logo.png"));
+        assert!(model::art::capsule(3891561).ends_with("/steam/apps/3891561/library_600x900.jpg"));
+    }
+
+    #[test]
+    fn finds_the_newest_name_of_a_cover() {
+        let text = r#""appinfo" { "common" { "name" "New" "type" "Game"
+            "library_assets_full" { "library_capsule" { "image" { "english" "5d0e/library_capsule.jpg" } } } } }"#;
+        let app = super::parse_app(3891562, text).unwrap();
+        assert_eq!(app.art, ["5d0e/library_capsule.jpg"]);
+        model::art::remember(3891562, &app.art[0]);
+        assert!(model::art::capsule(3891562).ends_with("/store_item_assets/steam/apps/3891562/5d0e/library_capsule.jpg"));
+        // The usual name wins when app info has both.
+        model::art::remember(3891562, "77aa/library_600x900.jpg");
+        assert!(model::art::capsule(3891562).ends_with("/3891562/77aa/library_600x900.jpg"));
     }
 
     #[test]

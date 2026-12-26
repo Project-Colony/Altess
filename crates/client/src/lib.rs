@@ -25,6 +25,7 @@ pub mod social;
 pub mod showcases;
 pub mod profile_page;
 pub mod cloud;
+mod cloud_game;
 pub mod reviews;
 pub mod discovery;
 pub mod store_recs;
@@ -133,9 +134,9 @@ pub enum Command {
     SkipShaderCompile { app_id: AppId },
     /// Where Steam keeps `userdata`, and games with Steam Cloud turned off.
     CloudSettings { steam_root: Option<PathBuf>, disabled: Vec<AppId> },
-    /// Sync a game's saves now. Conflicts listed in `keep_local` are uploaded,
-    /// in `keep_cloud` downloaded. `then_launch` starts the game afterwards.
-    CloudSync { app_id: AppId, install_dir: PathBuf, mode: cloud::Mode, keep_local: Vec<String>, keep_cloud: Vec<String>, then_launch: Option<LaunchArgs> },
+    /// Sync a game's saves now. After a conflict, `keep` is the player's
+    /// answer. `then_launch` starts the game afterwards.
+    CloudSync { app_id: AppId, install_dir: PathBuf, mode: cloud::Mode, keep: Option<cloud::Keep>, then_launch: Option<LaunchArgs> },
     /// Delete files from a game's Steam Cloud (`CloudFile::raw` names),
     /// then report the cloud again.
     CloudDelete { app_id: AppId, install_dir: PathBuf, names: Vec<String> },
@@ -243,7 +244,9 @@ pub enum Command {
     LoadSteamCollections,
     /// Write library collections to Steam: `save` are created or replaced
     /// (by Steam id), `delete` removed.
-    SaveSteamCollections { save: Vec<(String, collections::Entry)>, delete: Vec<String> },
+    SaveSteamCollections { save: Vec<collections::Change>, delete: Vec<String> },
+    /// Games of the library that people with the same taste like, without those in `ignore`.
+    LoadPlayNext { ignore: Vec<AppId> },
     /// Comments on a profile (newest first), from `start`.
     LoadComments { steam_id: SteamId, start: u32 },
     /// A profile's showcases (favorite game, group, artwork…). `language` is Steam's name.
@@ -327,6 +330,10 @@ pub enum Command {
     CancelBuyOrder { order_id: u64 },
     /// Fetch the games on someone's profile with their playtime.
     LoadPlayerGames { steam_id: SteamId, language: String },
+    /// Fetch every app in a friend's library, for the filters of the library:
+    /// also free games never played and apps that Steam has not looked at yet,
+    /// which a profile leaves out.
+    LoadFriendApps { steam_id: SteamId },
     /// Your achievement progress (unlocked / total) for these games.
     LoadAchievementProgress { app_ids: Vec<AppId> },
     /// A game's achievements with which ones you've unlocked.
@@ -353,6 +360,14 @@ pub enum Command {
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
     ReorderDownloads(Vec<AppId>),
+    /// Start this queued game at once. The one that is downloading comes next,
+    /// and goes on from what it has. Ends a pause of all downloads.
+    StartDownload { app_id: AppId },
+    /// Pause all downloads, or let them go on: while they are paused the
+    /// queue doesn't move either.
+    HoldDownloads(bool),
+    /// Forget these finished or failed downloads.
+    ClearDownloads(Vec<AppId>),
     /// Whether downloads may resume by themselves on startup ("Automatic
     /// updates"). Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
@@ -430,7 +445,7 @@ impl std::fmt::Debug for Command {
             Command::LaunchWithoutCloud { app_id, install_dir, args } => f.debug_struct("LaunchWithoutCloud").field("app_id", app_id).field("install_dir", install_dir).field("args", args).finish(),
             Command::SkipShaderCompile { app_id } => f.debug_struct("SkipShaderCompile").field("app_id", app_id).finish(),
             Command::CloudSettings { steam_root, disabled } => f.debug_struct("CloudSettings").field("steam_root", steam_root).field("disabled", disabled).finish(),
-            Command::CloudSync { app_id, install_dir, mode, keep_local, keep_cloud, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep_local", keep_local).field("keep_cloud", keep_cloud).field("then_launch", then_launch).finish(),
+            Command::CloudSync { app_id, install_dir, mode, keep, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep", keep).field("then_launch", then_launch).finish(),
             Command::CloudDelete { app_id, install_dir, names } => f.debug_struct("CloudDelete").field("app_id", app_id).field("install_dir", install_dir).field("names", names).finish(),
             Command::StopGame { app_id } => f.debug_struct("StopGame").field("app_id", app_id).finish(),
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
@@ -492,6 +507,7 @@ impl std::fmt::Debug for Command {
             Command::SetProfileTheme(t) => f.debug_tuple("SetProfileTheme").field(t).finish(),
             Command::LoadLocations { country, state } => f.debug_struct("LoadLocations").field("country", country).field("state", state).finish(),
             Command::LoadSteamCollections => f.write_str("LoadSteamCollections"),
+            Command::LoadPlayNext { ignore } => f.debug_struct("LoadPlayNext").field("ignore", ignore).finish(),
             Command::SaveSteamCollections { save, delete } => f.debug_struct("SaveSteamCollections").field("save", save).field("delete", delete).finish(),
             Command::LoadComments { steam_id, start } => f.debug_struct("LoadComments").field("steam_id", steam_id).field("start", start).finish(),
             Command::LoadShowcases { steam_id, language } => f.debug_struct("LoadShowcases").field("steam_id", steam_id).field("language", language).finish(),
@@ -546,6 +562,7 @@ impl std::fmt::Debug for Command {
             Command::CancelListing { listing_id } => f.debug_struct("CancelListing").field("listing_id", listing_id).finish(),
             Command::CancelBuyOrder { order_id } => f.debug_struct("CancelBuyOrder").field("order_id", order_id).finish(),
             Command::LoadPlayerGames { steam_id, language } => f.debug_struct("LoadPlayerGames").field("steam_id", steam_id).field("language", language).finish(),
+            Command::LoadFriendApps { steam_id } => f.debug_struct("LoadFriendApps").field("steam_id", steam_id).finish(),
             Command::LoadAchievementProgress { app_ids } => f.debug_struct("LoadAchievementProgress").field("app_ids", app_ids).finish(),
             Command::LoadAchievements { app_id, language } => f.debug_struct("LoadAchievements").field("app_id", app_id).field("language", language).finish(),
             Command::LoadGamePage { app_id, language } => f.debug_struct("LoadGamePage").field("app_id", app_id).field("language", language).finish(),
@@ -558,6 +575,9 @@ impl std::fmt::Debug for Command {
             Command::CancelDownload { app_id } => f.debug_struct("CancelDownload").field("app_id", app_id).finish(),
             Command::RemoveTool { tool } => f.debug_struct("RemoveTool").field("app_id", &tool.app_id).finish(),
             Command::ReorderDownloads(ids) => f.debug_tuple("ReorderDownloads").field(ids).finish(),
+            Command::StartDownload { app_id } => f.debug_struct("StartDownload").field("app_id", app_id).finish(),
+            Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
+            Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
@@ -629,6 +649,8 @@ pub enum Event {
     AppNames(Vec<(AppId, String)>),
     /// A game has been asked to launch and is preparing (workshop/cloud/host startup).
     GameLaunching { app_id: AppId },
+    /// [`Command::StopGame`] called a start off that still waited for Steam Cloud.
+    LaunchCancelled { app_id: AppId },
     GameStarted { app_id: AppId },
     /// The `STEAMINRUST_IPC` value for a game started by hand ([`Command::AttachGame`]).
     GameAttached { app_id: AppId, env: String },
@@ -695,6 +717,9 @@ pub enum Event {
     /// Steam Wallet balance in cents, with Steam's currency code.
     /// `pending` is money Steam hasn't released yet (recent Market sales, refunds).
     Wallet { balance: i64, currency: i32, pending: i64 },
+    /// The wallet's country in capitals, once Steam has named it (see
+    /// [`model::store_country`]).
+    WalletCountry(String),
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },
@@ -707,10 +732,12 @@ pub enum Event {
     ProfileSaved { what: model::ProfileSave, result: Result<(), String> },
     /// (code, name) for [`Command::LoadLocations`].
     Locations { country: Option<String>, state: Option<String>, result: Result<Vec<(String, String)>, String> },
-    SteamCollections(Result<Vec<model::SteamCollection>, String>),
+    SteamCollections(Result<collections::Collections, String>),
     /// A `SaveSteamCollections` finished (the same lists, so the library
     /// knows what Steam now has).
-    SteamCollectionsSaved { save: Vec<(String, collections::Entry)>, delete: Vec<String>, result: Result<(), String> },
+    SteamCollectionsSaved { save: Vec<collections::Change>, delete: Vec<String>, result: Result<(), String> },
+    /// The games of [`Command::LoadPlayNext`], the most popular one first.
+    PlayNext(Result<Vec<AppId>, String>),
     /// Comments on a profile, or why they can't be shown (private, turned off).
     Comments { steam_id: SteamId, result: Result<model::Comments, String> },
     Showcases { steam_id: SteamId, result: Result<Vec<model::Showcase>, String> },
@@ -773,6 +800,8 @@ pub enum Event {
     InventoryApps { steam_id: SteamId, result: Result<Vec<model::InventoryApp>, String> },
     /// Games on a profile, or why they can't be shown ("private").
     PlayerGames { steam_id: SteamId, result: Result<Vec<model::PlayerGame>, String> },
+    /// Every app in a friend's library, or why it can't be read ("private").
+    FriendApps { steam_id: SteamId, result: Result<Vec<AppId>, String> },
     /// Your achievement progress: (game, unlocked, total).
     AchievementProgress { steam_id: SteamId, result: Result<Vec<(AppId, u32, u32)>, String> },
     /// `steam_id`: whose they are. They may arrive after a sign-out.
@@ -786,14 +815,19 @@ pub enum Event {
     Download(model::DownloadStatus),
     /// Download regions, fastest first.
     Regions(Vec<model::DownloadRegion>),
-    DownloadQueue(Vec<AppId>),
+    DownloadQueue(Vec<download::InstallRequest>),
+    /// All downloads are paused, or go on.
+    DownloadsHeld(bool),
+    /// These are no downloads any more: cleared, or back in the queue.
+    DownloadsCleared(Vec<AppId>),
     DownloadFinished { app_id: AppId, result: Result<String, String> },
     WorkshopUnsubscribed { file_id: u64, result: Result<(), String> },
     WorkshopResults { request_id: u64, total: u64, items: Vec<model::WorkshopEntry> },
     WorkshopSubscribed { file_id: u64, result: Result<(), String> },
     /// A verification ended (its row leaves the Downloads page).
     VerifyFinished { app_id: AppId, result: Result<local::manage::VerifyReport, String> },
-    MoveProgress { app_id: AppId, done_bytes: u64, total_bytes: u64 },
+    /// `to`: the library folder that gets the game.
+    MoveProgress { app_id: AppId, to: PathBuf, done_bytes: u64, total_bytes: u64 },
     MoveFinished { app_id: AppId, result: Result<local::manage::MoveReport, String> },
     BackupProgress { app_id: AppId, done_bytes: u64, total_bytes: u64 },
     BackupFinished { app_id: AppId, result: Result<local::manage::BackupReport, String> },

@@ -17,6 +17,7 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod notes;
 mod notify;
 mod offline_ui;
 mod overlay;

@@ -13,6 +13,8 @@
 //! Ported and adapted from upstream SteamInRust (PR #101 & PR #107 by madonchik123).
 
 mod demo_data;
+#[path = "../steam/community.rs"]
+mod steam;
 
 pub use demo_data::events as demo_events;
 
@@ -164,6 +166,8 @@ pub struct CommunityHome {
     egui: Option<egui::Context>,
     /// Active in-app Steam Broadcast player modal.
     broadcast: Option<BroadcastModal>,
+    /// What the page of the Steam interface remembers.
+    steam: steam::State,
 }
 
 enum BroadcastState {
@@ -333,6 +337,7 @@ impl Extension for CommunityHome {
 
     fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
         self.to_top = true;
+        self.steam.activity = arg == Some("friends");
         match arg.unwrap_or_default() {
             "discussions" => self.view = View::Discussions,
             "broadcasts" => {
@@ -383,6 +388,9 @@ impl Extension for CommunityHome {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
         scroll.show(ui, |ui| {
+            if self.steam_page(ui, &t, ctx) {
+                return;
+            }
             if self.view == View::Home {
                 self.paint_hero_bg(ui, &t, ctx);
             }
@@ -1032,7 +1040,7 @@ impl CommunityHome {
     fn explore(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let options: Vec<(Section, String)> = Section::ALL.iter().map(|s| (*s, section_label(*s))).collect();
         let mut recent = self.explore_recent;
-        let changed = Self::filter_row(ui, t, &mut self.explore_section, &options, |ui| {
+        let changed = !ui::steam(t) && Self::filter_row(ui, t, &mut self.explore_section, &options, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // Right to left: the last one first.
             if w::chip(ui, t, t!("Most Recent"), recent).clicked() {
@@ -1091,7 +1099,8 @@ impl CommunityHome {
             }
             return;
         }
-        if let Some(c) = post::masonry(ui, t, state, &posts, "explore", true) {
+        let clicked = if ui::steam(t) { steam::wall(ui, t, state, &posts) } else { post::masonry(ui, t, state, &posts, "explore", true) };
+        if let Some(c) = clicked {
             self.open(ctx, c);
         }
         if loading {
@@ -1415,7 +1424,7 @@ mod tests {
             revision: 0,
         }));
         let layout = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let reg = crate::builtin::registry(rt.handle().clone(), ctx, flags, themes, layout);
+        let reg = crate::builtin::registry(rt.handle().clone(), ctx, flags, themes, layout, Default::default());
         let main_ids: Vec<String> = reg
             .pages()
             .into_iter()

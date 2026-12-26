@@ -68,7 +68,6 @@ pub struct Downloads {
     /// Order just sent to the engine, shown until the engine reports it.
     pending_order: Option<Vec<model::AppId>>,
     /// What the Steam view of the page remembers.
-    #[allow(dead_code)] // until the view uses it
     steam: steam::State,
 }
 
@@ -106,6 +105,9 @@ impl Downloads {
         }
         self.last_sample = Some(now);
         self.history.push_back((net, disk));
+        if let Some(d) = running(ctx.state).min_by_key(|d| (d.verifying(), d.app_id)) {
+            self.steam.sample(d.app_id, net, disk);
+        }
         while self.history.len() > HISTORY {
             self.history.pop_front();
         }
@@ -148,9 +150,14 @@ impl Extension for Downloads {
                 }
             }
             client::Event::Download(_) => self.sample(ctx),
+            client::Event::DownloadFinished { app_id, result } => self.steam.ended(*app_id, result.is_ok()),
             _ => {}
         }
         self.sync_limits(ctx);
+    }
+
+    fn tick(&mut self, ctx: &mut Ctx) {
+        self.steam_tick(ctx);
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
@@ -283,7 +290,7 @@ impl Downloads {
             self.region_sent = true;
             ctx.send(region_command(&self.settings.region));
         }
-        let want = (if self.settings.limit_bandwidth { self.settings.limit_kbps as u64 } else { 0 }, self.settings.connections);
+        let want = (if self.settings.limit_bandwidth && !self.steam.limit_off() { self.settings.limit_kbps as u64 } else { 0 }, self.settings.connections);
         if self.sent != Some(want) {
             ctx.send(client::Command::DownloadLimits { limit_kbps: want.0, concurrency: want.1 });
             self.sent = Some(want);

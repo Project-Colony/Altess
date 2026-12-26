@@ -8,6 +8,8 @@ use super::*;
 mod collections;
 #[path = "library_dialogs.rs"]
 mod dialogs;
+#[path = "library_downloads.rs"]
+mod downloads;
 #[path = "library_filter.rs"]
 mod filter;
 #[path = "library_game.rs"]
@@ -23,6 +25,7 @@ mod settings;
 #[path = "library_small_mode.rs"]
 mod small_mode;
 
+pub(crate) use downloads::WaitingUpdate;
 pub(super) use game_menu::custom_menu;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
@@ -44,11 +47,41 @@ pub(super) struct State {
     small_mode: small_mode::State,
 }
 
+impl State {
+    /// The dynamic collections are to be filled again.
+    pub(super) fn refill(&mut self) {
+        self.filter.filled = None;
+    }
+
+    pub(super) fn on_event(&mut self, event: &client::Event) {
+        use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
+        match event {
+            LoggedIn { steam_id, .. } => self.filter.signed_in(*steam_id),
+            Apps(_) | PlayerGames { .. } | FriendApps { .. } | Family { .. } | PreferredCopyChanged { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),
+            PlayNext(answer) => self.home.suggest(answer),
+            _ => {}
+        }
+    }
+}
+
 /// What the views keep across restarts, as another version of Aurora may have
-/// written it. What this one cannot read becomes the default, and the rest of
-/// the library's file is kept.
-pub(super) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(from: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).unwrap_or_default())
+/// written it. A field that this one cannot read gets its default, and the
+/// others are kept, like the rest of the library's file.
+pub(super) fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Serialize + Default>(from: D) -> Result<T, D::Error> {
+    use serde_json::{Value, from_value, to_value};
+    let saved = Value::deserialize(from)?;
+    if let Ok(all) = from_value(saved.clone()) {
+        return Ok(all);
+    }
+    let (Value::Object(saved), Ok(Value::Object(mut known))) = (saved, to_value(T::default())) else { return Ok(T::default()) };
+    for (key, value) in saved {
+        let mut with = known.clone();
+        with.insert(key, value);
+        if from_value::<T>(Value::Object(with.clone())).is_ok() {
+            known = with;
+        }
+    }
+    Ok(from_value(Value::Object(known)).unwrap_or_default())
 }
 
 /// A library without a window, for the tests of the views.
@@ -79,7 +112,7 @@ mod bench {
     }
 
     impl Painted {
-        fn walk(&mut self, shape: &Shape) {
+        pub fn walk(&mut self, shape: &Shape) {
             match shape {
                 Shape::Rect(r) => self.rects.push((r.rect, r.fill)),
                 Shape::Text(t) => self.texts.push((t.visual_bounding_rect(), t.galley.job.text.clone())),

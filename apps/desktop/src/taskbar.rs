@@ -342,6 +342,7 @@ mod tests {
             notes: Vec::new(),
             install_dir: None,
             disk_speed: 0,
+            ended: None,
         }
     }
 

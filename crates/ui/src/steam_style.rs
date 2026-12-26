@@ -99,6 +99,19 @@ pub fn cut_job(p: &Painter, mut job: egui::text::LayoutJob, width: f32) -> Arc<G
     p.layout_job(job)
 }
 
+/// [`cut_job`] for a path or a line that begins with one: it loses its start,
+/// because the last folders tell two paths apart.
+pub fn cut_path(p: &Painter, path: &str, format: egui::TextFormat, width: f32) -> Arc<Galley> {
+    let line = |text: String| p.layout_job(egui::text::LayoutJob::single_section(text, format.clone()));
+    let whole = line(path.to_owned());
+    if whole.size().x <= width {
+        return whole;
+    }
+    let ends: Vec<&str> = path.char_indices().map(|(at, _)| &path[at..]).collect();
+    let first = ends.partition_point(|end| line(format!("…{end}")).size().x > width);
+    line(format!("…{}", ends.get(first).unwrap_or(&"")))
+}
+
 /// Capitals with space between the letters, for titles of groups and sections
 /// and for the Play button. Paint it with [`galley`].
 pub fn capitals(p: &Painter, text: &str, font: FontId, spacing: f32, color: Color32) -> Arc<Galley> {
@@ -1140,7 +1153,16 @@ fn danger_id(layer: Id) -> Id {
 
 /// The text of a dialog.
 pub fn dialog_text(ui: &mut Ui, text: &str) {
-    let text = paragraph(ui, text, font_light(16.0), 19.0, SOFT, ui.available_width());
+    dialog_paragraph(ui, text, font_light(16.0));
+}
+
+/// The first part of a dialog's text, when it warns.
+pub fn dialog_warning(ui: &mut Ui, text: &str) {
+    dialog_paragraph(ui, text, FontId::new(16.0, bold()));
+}
+
+fn dialog_paragraph(ui: &mut Ui, text: &str, font: FontId) {
+    let text = paragraph(ui, text, font, 22.0, SOFT, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
     ui.painter().galley(rect.min, text, SOFT);
 }
@@ -1230,13 +1252,20 @@ pub fn library_scroll_bar(ui: &mut Ui) {
 /// A line of help under the middle of `resp`, 8 points away: the buttons of the
 /// title row have it there. `on_hover_text` starts at the left edge.
 pub fn tip_under(resp: Response, text: &str) -> Response {
+    tip_at(resp, text, RectAlign::BOTTOM)
+}
+
+/// [`tip_under`] over it or at one of its sides: `RectAlign::TOP`, `LEFT`.
+pub fn tip_at(resp: Response, text: &str, side: RectAlign) -> Response {
     let mut tip = egui::Tooltip::for_enabled(&resp);
     // [`tooltip`] paints the box 1 point higher than egui places it.
     // Near the side of the window it moves in until it fits, as in Steam.
     let font = egui::TextStyle::Body.resolve(&resp.ctx.global_style());
     let wide = resp.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, TEXT).size().x);
-    let out = resp.rect.center().x + (wide / 2.0).min(142.0) + 8.0 - resp.ctx.content_rect().right();
-    tip.popup = tip.popup.anchor(resp.rect.translate(vec2(-out.max(0.0), 0.0))).align(RectAlign::BOTTOM).gap(9.0);
+    let out = if side == RectAlign::LEFT { 0.0 } else { resp.rect.center().x + (wide / 2.0).min(142.0) + 8.0 - resp.ctx.content_rect().right() };
+    // At a side the box begins with the shadow that egui leaves room for.
+    let gap = if side == RectAlign::LEFT { 11.0 } else { 9.0 };
+    tip.popup = tip.popup.anchor(resp.rect.translate(vec2(-out.max(0.0), 0.0))).align(side).gap(gap);
     tip.show(|ui| ui.label(text));
     resp
 }
@@ -1468,6 +1497,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        let (ctx, _) = steam();
+        frame(&ctx, 0.0, vec![], |ui| {
+            let cut = |width| {
+                let galley = cut_path(ui.painter(), "/home/somebody/games/library", egui::TextFormat::simple(font(16.0), TEXT), width);
+                assert!(galley.size().x <= width.max(20.0));
+                galley.text().to_owned()
+            };
+            assert_eq!(cut(900.0), "/home/somebody/games/library");
+            assert!(cut(120.0).starts_with('…') && cut(120.0).ends_with("s/library"));
+            assert_eq!(cut(0.0), "…");
+        });
+    }
+
     /// The rectangles of a picture, those inside groups included.
     fn rects(out: &FullOutput) -> Vec<(Rect, Color32)> {
         fn walk(shape: &Shape, found: &mut Vec<(Rect, Color32)>) {
@@ -1515,7 +1559,7 @@ mod tests {
         frame(&ctx, 0.0, vec![], |ui| {
             assert_eq!(w::button(ui, &theme, None, "Save", w::Kind::Primary, w::Size::Md).rect.height(), 32.0);
             assert_eq!(w::menu_item(ui, &theme, crate::icons::GEAR, "Manage").rect.height(), 33.0);
-            assert_eq!(w::card(&theme).fill, CARD);
+            assert_eq!((w::card(&theme).fill, w::card(&theme).inner_margin.left), (theme.surface, 12));
         });
         let (ctx, theme) = (Context::default(), Theme::nevko());
         crate::install_fonts(&ctx);

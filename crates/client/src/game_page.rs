@@ -358,7 +358,7 @@ impl Asked {
         self.next.lock().unwrap().retain(|(app, _), _| *app != app_id);
     }
 
-    /// The currency changed: ask again for what has prices.
+    /// The currency or the country changed: ask again for what has prices.
     pub fn forget_prices(&self) {
         self.next.lock().unwrap().retain(|(_, block), _| *block != Block::Dlc);
     }

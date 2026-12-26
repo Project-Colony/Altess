@@ -236,6 +236,7 @@ pub fn request(app_id: AppId, steam_root: &Path, depots: Vec<u32>) -> InstallReq
         add_dlc: Vec::new(),
         platform: String::new(),
         depots,
+        ..Default::default()
     }
 }
 
