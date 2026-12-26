@@ -940,7 +940,11 @@ impl State {
             | Event::ControllerLayouts { .. }
             | Event::ControllerLayoutDownloaded { .. }
             | Event::ControllerLayoutRoute { .. }
-            | Event::ControllerLayoutApplied { .. } => {}
+            | Event::ControllerLayoutApplied { .. }
+            | Event::WebLink(_)
+            | Event::WebPageFailed(_)
+            | Event::WebPageWaits
+            | Event::WebWindowToFront { .. } => {}
             Event::GameServerList { .. } | Event::LanServerList { .. } => {}
             Event::ServerPlayers { addr, result } => {
                 self.server_players.insert(addr.clone(), result.clone());

@@ -597,6 +597,8 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
+    /// Aurora's window for Steam's web pages. It closes with the session.
+    web_window: crate::web_window::Window,
     inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
@@ -757,6 +759,7 @@ async fn online(
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
+        web_window: Default::default(),
         inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
@@ -1635,6 +1638,21 @@ async fn online(
                         Ok(result) => sink(Event::Comments { steam_id, result }),
                         Err(e) => sink(Event::Error(format!("Couldn't delete the comment: {e}"))),
                     }
+                    });
+                }
+                Some(Command::OpenWebPage(page)) => {
+                    let (window, waits) = (st.web_window.clone(), sink.clone());
+                    // A new sign-in can take a while, and nothing shows it until then.
+                    let waits = tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        waits(Event::WebPageWaits);
+                    });
+                    st.with_web(sink, move |web, sink| async move {
+                        waits.abort();
+                        if let Err(e) = web.and_then(|web| window.open(&web, &page, &sink)) {
+                            tracing::info!("web window: {e}");
+                            sink(Event::WebPageFailed(page.url));
+                        }
                     });
                 }
                 Some(Command::LoadBadges { steam_id }) => st.with_web(sink, move |web, sink| async move {
@@ -5660,6 +5678,7 @@ mod reorder_tests {
             concurrency: 16,
             refresh_token: String::new(),
             web: Default::default(),
+            web_window: Default::default(),
             inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),

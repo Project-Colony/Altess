@@ -564,7 +564,7 @@ impl Profile {
                     p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, icons::EXTERNAL, w::font(12.0), t.text_faint);
                 }
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let resp = if external { resp.on_hover_text(t!("Opens in your browser")) } else { resp };
+                let resp = if external { resp.on_hover_text(crate::links::where_it_opens()) } else { resp };
                 if resp.clicked() {
                     match link {
                         Link::Page(page, arg) => ctx.navigate(page, arg),

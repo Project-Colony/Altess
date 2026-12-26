@@ -57,6 +57,9 @@ pub struct Prefs {
     /// The system's title bar and borders instead of our own (chrome.rs).
     #[serde(default)]
     pub system_title_bar: bool,
+    /// Steam's web pages open in Aurora's own window instead of the browser (Linux).
+    #[serde(default = "yes")]
+    pub web_window: bool,
     /// Show the account picker at startup instead of signing in automatically.
     pub ask_account: bool,
     #[serde(default = "yes")]
@@ -182,6 +185,7 @@ impl Default for Prefs {
             language_asked: false,
             close_to_tray: true,
             system_title_bar: false,
+            web_window: true,
             ask_account: false,
             auto_updates: true,
             cloud: true,
@@ -348,6 +352,8 @@ pub struct SteamApp {
     cart_count: Option<usize>,
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
+    /// "Start this game?" is showing, for a link of the web window.
+    web_game: Option<(model::AppId, String)>,
     window_mode: Option<WindowMode>,
     /// The title the main window has: Hyprland finds it by that.
     window_title: &'static str,
@@ -507,6 +513,7 @@ impl SteamApp {
         let flags = std::sync::Arc::new(std::sync::Mutex::new(crate::builtin::settings::AppFlags {
             close_to_tray: prefs.close_to_tray,
             system_title_bar: prefs.system_title_bar,
+            web_window: prefs.web_window,
             ask_account: prefs.ask_account,
             bigpicture_start: prefs.bigpicture_start,
             auto_updates: prefs.auto_updates,
@@ -605,6 +612,7 @@ impl SteamApp {
             exiting: false,
             cart_count: None,
             confirm_exit: false,
+            web_game: None,
             window_mode: None,
             window_title: i18n::BRAND,
             least_size: [0.0; 2],
@@ -852,6 +860,7 @@ impl SteamApp {
                     // Questions of the session that is over.
                     crate::steam::menus::stay(ctx);
                     self.activate = None;
+                    self.web_game = None;
                     if !self.bigpicture.system.is_steam_deck() {
                         self.bigpicture.leave(ctx);
                     }
@@ -958,6 +967,34 @@ impl SteamApp {
                         Some(p) => p.stage = crate::launch_popup::Stage::Failed(msg.clone()),
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
+                }
+                Event::WebLink(url) => {
+                    if url.starts_with("steam://") {
+                        let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));
+                        match self.local.games.iter().find(run) {
+                            // The click may have been meant for something else on the page.
+                            Some(game) => self.web_game = Some((game.app_id, game.name.clone())),
+                            None => self.pending_links.push(url.clone()),
+                        }
+                        self.steam.settings.to_main = true;
+                    } else {
+                        crate::links::open_in_browser(url);
+                    }
+                }
+                Event::WebPageFailed(url) => {
+                    crate::links::open_in_browser(url);
+                    self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
+                }
+                Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Aurora is waiting for Steam to sign the page in.")),
+                Event::WebWindowToFront { pid, title } => {
+                    #[cfg(target_os = "linux")]
+                    if crate::hyprland::is_available()
+                        && let Err(e) = crate::hyprland::bring_to_front(*pid, title)
+                    {
+                        tracing::warn!("web window: {e}");
+                    }
+                    // shortcut: on other Wayland desktops it may stay behind. That needs a token of `Frame::request_activation_token` for the helper.
+                    let _ = (pid, title);
                 }
                 Event::ChatAttachmentFailed(msg) => {
                     self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
@@ -1313,7 +1350,20 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
+    }
+
+    /// Ask before a link of the web window starts a game.
+    fn web_game_question(&mut self, ctx: &egui::Context) {
+        use crate::builtin::tools::{Look, question};
+        let Some((id, name)) = &self.web_game else { return };
+        let title = i18n::t!("Start {name}?", name = name);
+        let text = i18n::t!("A page of Steam's website wants to start this game.").to_string();
+        let Some(answer) = question(ctx, &self.prefs.theme, "web-game", &title, &[text], &[(i18n::t!("Play"), Look::Main), (i18n::t!("Cancel"), Look::Other)]) else { return };
+        if answer == 0 {
+            self.pending_links.push(format!("steam://run/{id}"));
+        }
+        self.web_game = None;
     }
 
     fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
@@ -1492,7 +1542,7 @@ impl SteamApp {
             return;
         }
         if !accepts {
-            // No overlay to show a player in: their Steam page, in the browser.
+            // No overlay to show a player in: their page on the web.
             if let Some(url) = dialog.strip_prefix("user:").and_then(|_| crate::links::profile_url(target)) {
                 crate::links::open_http(&url);
             }
@@ -1860,6 +1910,9 @@ impl eframe::App for SteamApp {
             self.prefs.close_to_tray = f.close_to_tray;
             self.prefs.system_title_bar = f.system_title_bar;
             crate::chrome::set_system_frame(&ctx, f.system_title_bar);
+            self.prefs.web_window = f.web_window;
+            let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
+            crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_window && online));
             self.prefs.ask_account = f.ask_account;
             if self.prefs.bigpicture_start != f.bigpicture_start {
                 self.prefs.bigpicture_start = f.bigpicture_start;
@@ -2219,6 +2272,7 @@ impl eframe::App for SteamApp {
             if let Some((app_id, starts)) = answer {
                 crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, starts);
             }
+            self.web_game_question(&ctx);
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
         }

@@ -35,7 +35,7 @@ fn page(ui: &mut Ui, actions: &mut Vec<Action>, label: &str, page: &str, arg: Op
     }
 }
 
-/// An entry that opens a web page in the browser.
+/// An entry that opens a page of the web.
 fn web(ui: &mut Ui, label: &str, url: &str) {
     if item(ui, label) {
         crate::links::open_http(url);
