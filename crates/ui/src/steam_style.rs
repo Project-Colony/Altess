@@ -954,12 +954,19 @@ pub fn dialog_text(ui: &mut Ui, text: &str) {
 /// main one first. Each has a label, a look and whether it can be clicked.
 /// Returns the one that was clicked.
 pub fn dialog_buttons(ui: &mut Ui, buttons: &[(&str, Look, bool)]) -> Option<usize> {
+    dialog_choice(ui, buttons, None)
+}
+
+/// [`dialog_buttons`] that opens with the keyboard on one of them.
+pub fn dialog_choice(ui: &mut Ui, buttons: &[(&str, Look, bool)], focus: Option<usize>) -> Option<usize> {
     gap(ui, 16.0);
     let mut clicked = None;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Min), |ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         for (i, &(label, look, enabled)) in buttons.iter().enumerate().rev() {
-            if ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, 124.0)).inner.clicked() {
+            let button = ui.add_enabled_ui(enabled, |ui| button_sized(ui, label, look, 32.0, 14.0, 124.0)).inner;
+            crate::widgets::autofocus(&button, focus == Some(i));
+            if button.clicked() {
                 clicked = Some(i);
             }
         }
