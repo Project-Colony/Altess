@@ -98,6 +98,9 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         app.registry.navigate(&app.prefs.page, app.current_arg.as_deref());
     }
     footer(app, ui, &at, actions);
+    if framed {
+        grip(ui.painter(), ui.max_rect().right_bottom());
+    }
 
     // The library draws the line over its page itself: there is none over its column.
     let mut page = at.page;
@@ -223,8 +226,10 @@ fn titles(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action
     ui.min_rect().right()
 }
 
-/// Aurora's own mark, where Steam has its logo.
+/// Aurora's own mark, where Steam has its logo. The mark fills 7/9 of the
+/// height of its picture; drawn 8/7 as large it is 16 points high, as Steam's.
 fn mark(ui: &Ui, rect: Rect, color: Color32) {
+    let rect = Rect::from_center_size(rect.center(), rect.size() * (8.0 / 7.0));
     egui::Image::from_bytes(ui::brand::LOGO_URI, ui::brand::LOGO_SVG).tint(color).paint_at(ui, rect);
 }
 
@@ -293,6 +298,12 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     }
 }
 
+/// Where the menu of a button of the account area hangs: it covers the last
+/// line of the button.
+fn raised(button: Rect) -> Rect {
+    button.with_max_y(button.bottom() - 1.0)
+}
+
 /// Avatar, name, arrow and balance in one button.
 #[allow(clippy::too_many_arguments)]
 fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color32, me: &Persona, name: (std::sync::Arc<egui::Galley>, f32), money: Option<(std::sync::Arc<egui::Galley>, f32)>, actions: &mut Vec<Action>) {
@@ -305,6 +316,8 @@ fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color
     };
     ui.painter().rect_filled(rect, ROUND, w::mix(rest, w::mix(t.chrome, hex(0x4cb4ff), 0.2), k));
     let avatar = Rect::from_min_size(rect.min + vec2(2.0, 0.0), Vec2::splat(24.0));
+    let shadow = egui::Shadow { offset: [2, 2], blur: 12, spread: 0, color: Color32::from_black_alpha(84) };
+    ui.painter().add(shadow.as_shape(avatar, SQUARE));
     s::avatar_in(ui, avatar, &art::avatar(me.avatar_hash.as_deref()), Some(crate::shell::status_color(t, me)));
     let (p, y) = (ui.painter(), rect.center().y);
     let mut x = rect.left() + 32.0;
@@ -317,9 +330,7 @@ fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color
     }
     s::focus(ui, &resp, rect, ROUND);
     let resp = s::tip_under(hand(resp), t!("Manage Account"));
-    // Its menu covers the last line of the button.
-    let under = resp.clone().with_new_rect(rect.with_max_y(rect.bottom() - 1.0));
-    crate::shell::account_menu_popup(app, &under, t, me, actions);
+    crate::shell::account_menu_popup(app, &resp.with_new_rect(raised(rect)), t, me, actions);
 }
 
 /// Minimise, maximise and close, 32 points each, with `corner` as the top
@@ -394,7 +405,14 @@ fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>)
         resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, title));
         let lit = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || app.steam.shell.list.as_ref().is_some_and(|l| l.0 == id), 0.15);
         let color = if on { s::BLUE } else { w::mix(s::TEXT, Color32::WHITE, lit) };
-        s::galley(ui.painter(), pos2(rect.left() + 10.0, top + 47.5), Align::Min, word, color);
+        let at = pos2(rect.left() + 10.0, top + 47.5);
+        if on {
+            // Steam's glow: the word once more under itself, blurred by 1 point.
+            for (x, y, share) in [(0.0, 0.0, 0.6), (-1.0, 0.0, 0.15), (1.0, 0.0, 0.15), (0.0, -1.0, 0.15), (0.0, 1.0, 0.15)] {
+                s::galley(ui.painter(), at + vec2(x, y), Align::Min, word.clone(), s::BLUE.gamma_multiply(share));
+            }
+        }
+        s::galley(ui.painter(), at, Align::Min, word, color);
         let grown = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.1);
         if grown > 0.0 {
             let bar = Rect::from_center_size(pos2(rect.center().x, top + 61.5), vec2(width * grown, 3.0));
@@ -720,6 +738,11 @@ mod tests {
         out
     }
 
+    /// The events of a click at `pos`, one list for each frame.
+    fn click(pos: Pos2) -> [Vec<egui::Event>; 3] {
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]]
+    }
 
     #[test]
     fn what_the_library_opens_is_a_step_of_the_history() {
@@ -740,6 +763,20 @@ mod tests {
         let (mut back, mut arg) = (vec![library("620")], Some("install:620".to_owned()));
         step(&mut back, &mut vec![], "library", &mut arg, Some("620".into()), true);
         assert_eq!((back, arg.as_deref()), (vec![], Some("620")));
+    }
+
+    #[test]
+    fn the_menu_of_the_account_covers_the_last_line_of_its_button() {
+        let (ctx, button, mut top) = (context(), Rect::from_min_size(pos2(1000.0, 7.0), vec2(116.0, 24.0)), 0.0);
+        for events in click(button.center()).into_iter().chain([vec![], vec![]]) {
+            frame(&ctx, events, |ui| {
+                let resp = spot(ui, "account", button, "Account").with_new_rect(raised(button));
+                if let Some(menu) = s::menu_under(&resp, 0, |ui| s::menu_item(ui, "View My Profile")) {
+                    top = menu.response.rect.top();
+                }
+            });
+        }
+        assert_eq!(top, 30.0);
     }
     #[test]
     fn the_bars_are_where_steam_has_them() {

@@ -1899,7 +1899,10 @@ impl eframe::App for SteamApp {
         if !big_picture || self.bigpicture.is_windowed() {
             if signed_in || self.bigpicture.is_windowed() {
                 crate::chrome::resize_handles(&ctx);
-                crate::chrome::resize_grip(&ctx, &self.prefs.theme);
+                // Steam's bottom bar draws its own, under the veil of a dialog.
+                if !ui::steam(&self.prefs.theme) || big_picture || self.prefs.small_mode {
+                    crate::chrome::resize_grip(&ctx, &self.prefs.theme);
+                }
             }
             crate::chrome::border(&ctx, &self.prefs.theme);
         }
