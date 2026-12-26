@@ -843,6 +843,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         media: parsed.media,
                     }));
                 }
+                Command::LoadFriendApps { steam_id } => sink(Event::FriendApps { steam_id, result: Ok(vec![440, 570, 620, 730, 1145360]) }),
                 Command::LoadFamily { .. } => sink(Event::Family { steam_id: me, result: Ok(demo_family(me)) }),
                 Command::LoadAccountSecurity => sink(Event::AccountSecurity(Ok(model::AccountSecurity {
                     steam_guard: true,
