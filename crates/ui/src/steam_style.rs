@@ -1115,7 +1115,7 @@ pub fn dialog_warning(ui: &mut Ui, text: &str) {
 }
 
 fn dialog_paragraph(ui: &mut Ui, text: &str, font: FontId) {
-    let text = paragraph(ui, text, font, 19.0, SOFT, ui.available_width());
+    let text = paragraph(ui, text, font, 22.0, SOFT, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
     ui.painter().galley(rect.min, text, SOFT);
 }
