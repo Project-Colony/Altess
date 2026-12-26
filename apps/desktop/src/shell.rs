@@ -1179,20 +1179,20 @@ pub fn invite_options(state: &client::State) -> Vec<(Invite, String)> {
 /// The others are a `steam://run` link with the join arguments: Steam
 /// strips invite markup that doesn't come from its own client, and any Steam
 /// client opens the link. Ours shows it as an invite card.
-pub fn send_invite(app: &mut SteamApp, to: &Persona, invite: Invite, actions: &mut Vec<Action>) {
+pub fn send_invite(state: &client::State, client: &client::Client, to: &Persona, invite: Invite, actions: &mut Vec<Action>) {
     let friend = to.steam_id;
-    let game = |id| app.state.app_name(id).unwrap_or_default().to_string();
+    let game = |id| state.app_name(id).unwrap_or_default().to_string();
     match invite {
-        Invite::Lobby(app_id, lobby) => app.client.send(Command::InviteToLobby { app_id, lobby, friend }),
+        Invite::Lobby(app_id, lobby) => client.send(Command::InviteToLobby { app_id, lobby, friend }),
         Invite::Game(app_id, connect) => {
             let link = model::GameInvite { app_id, connect }.link();
             let text = t!("Join me in {game}! {link}", game = game(app_id), link = link).to_string();
-            app.client.send(Command::SendMessage { to: friend, text });
+            client.send(Command::SendMessage { to: friend, text });
         }
         Invite::Play(app_id) => {
             let link = model::GameInvite { app_id, connect: String::new() }.link();
             let text = t!("Play {game} with me! {link}", game = game(app_id), link = link).to_string();
-            app.client.send(Command::SendMessage { to: friend, text });
+            client.send(Command::SendMessage { to: friend, text });
         }
     }
     let offline = to.state == PersonaState::Offline;
@@ -1399,7 +1399,7 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, p: &Persona, actions: 
         // While you're in a game: invite them to it, its lobby or its match.
         for (invite, label) in invite_options(&app.state) {
             if ui.button(format!("{}  {}", icons::USER_PLUS, label)).clicked() {
-                send_invite(app, persona, invite, actions);
+                send_invite(&app.state, &app.client, persona, invite, actions);
                 ui.close();
             }
         }

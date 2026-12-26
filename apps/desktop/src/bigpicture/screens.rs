@@ -2353,7 +2353,7 @@ fn friend_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: mo
     }
     for (i, (invite, label)) in crate::shell::invite_options(&f.app.state).into_iter().enumerate() {
         if next(bp, ui, f, &format!("invite{i}"), icons::USER_PLUS, &label, Kind::Secondary) {
-            crate::shell::send_invite(f.app, &fr, invite, f.actions);
+            crate::shell::send_invite(&f.app.state, &f.app.client, &fr, invite, f.actions);
         }
     }
     if let Some(g) = game {

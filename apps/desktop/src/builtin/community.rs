@@ -261,33 +261,50 @@ impl Sender for Client {
     }
 }
 
+/// What can be attached to a chat.
+#[derive(Clone, Copy)]
+pub(crate) enum Attach {
+    Image,
+    LastScreenshot,
+    TradeOfferUrl,
+}
+
 pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool) {
-    let draft_id = ui.scope_id().with(("chat-attachment", recipient));
-    let picker_id = draft_id.with("image-picker");
     let button = w::icon_button(ui, t, icons::PAPERCLIP, t!("Attachments"), false, 0);
     let selection = egui::Popup::menu(&button).show(|ui| {
         if w::button(ui, t, Some(icons::IMAGE), t!("Upload an image"), w::Kind::Ghost, w::Size::Sm).clicked() {
             ui.close();
-            if in_overlay {
-                ui.data_mut(|d| d.insert_temp(picker_id, ImagePicker::new()));
-                return None;
-            }
-            return rfd::FileDialog::new()
-                .add_filter(t!("Images").to_string(), IMAGE_EXTENSIONS)
-                .pick_file()
-                .map(ChatAttachment::Image);
+            return Some(Attach::Image);
         }
         if w::button(ui, t, Some(icons::CAMERA), t!("Upload last screenshot"), w::Kind::Ghost, w::Size::Sm).clicked() {
             ui.close();
-            return Some(ChatAttachment::LastScreenshot);
+            return Some(Attach::LastScreenshot);
         }
         if w::button(ui, t, Some(icons::LINK), t!("Share your trade offer URL"), w::Kind::Ghost, w::Size::Sm).clicked() {
             ui.close();
-            return Some(ChatAttachment::TradeOfferUrl);
+            return Some(Attach::TradeOfferUrl);
         }
         None
     });
-    if let Some(attachment) = selection.and_then(|r| r.inner) {
+    attach(ui, t, client, recipient, in_overlay, selection.and_then(|r| r.inner));
+}
+
+/// Finds the picture for `picked` and asks before it is sent. Call it on every
+/// frame: the question stays from one to the next.
+pub(crate) fn attach(ui: &mut Ui, t: &Theme, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool, picked: Option<Attach>) {
+    let draft_id = ui.scope_id().with(("chat-attachment", recipient));
+    let picker_id = draft_id.with("image-picker");
+    let attachment = match picked {
+        Some(Attach::Image) if in_overlay => {
+            ui.data_mut(|d| d.insert_temp(picker_id, ImagePicker::new()));
+            None
+        }
+        Some(Attach::Image) => rfd::FileDialog::new().add_filter(t!("Images").to_string(), IMAGE_EXTENSIONS).pick_file().map(ChatAttachment::Image),
+        Some(Attach::LastScreenshot) => Some(ChatAttachment::LastScreenshot),
+        Some(Attach::TradeOfferUrl) => Some(ChatAttachment::TradeOfferUrl),
+        None => None,
+    };
+    if let Some(attachment) = attachment {
         ui.data_mut(|d| d.insert_temp(draft_id, attachment));
     }
     if let Some(picker) = ui.data_mut(|d| d.remove_temp::<ImagePicker>(picker_id)) {

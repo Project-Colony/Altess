@@ -274,28 +274,7 @@ pub fn group_view(
         w::empty(ui, t, icons::USERS_THREE, t!("Group chat closed"), t!("Pick a friend or group chat from the list."));
         return;
     };
-    if ui_state.loaded_groups.insert(group_id) || (!g.full_loaded && g.members.is_empty()) {
-        client.send(Command::OpenChatGroup { group_id });
-    }
-    let active_chat_id = ui_state
-        .chat_id
-        .filter(|cid| g.rooms.iter().any(|r| r.id == *cid && !r.voice_allowed))
-        .or_else(|| g.default_text_channel_id())
-        .unwrap_or(g.default_chat_id);
-    ui_state.chat_id = Some(active_chat_id);
-
-    let channel = (group_id, active_chat_id);
-    if active_chat_id != 0
-        && (ui_state.loaded_channels.get(&channel).is_none_or(|at| {
-            state.group_messages.get(&channel).is_none() && at.elapsed() > std::time::Duration::from_secs(15)
-        }))
-    {
-        ui_state.loaded_channels.insert(channel, std::time::Instant::now());
-        client.send(Command::LoadGroupHistory { group_id, chat_id: active_chat_id, before: None });
-    }
-    if g.channel(active_chat_id).is_some_and(|ch| ch.has_unread()) {
-        actions.push(Action::MarkGroupRead { group_id, chat_id: active_chat_id });
-    }
+    let active_chat_id = follow_channel(state, client, &g, ui_state, actions);
 
     let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
     let total_h = height.max(80.0);
@@ -331,6 +310,35 @@ pub fn group_view(
             });
         }
     });
+}
+
+/// The channel in front. Asks Steam for the group and for what was said in the
+/// channel, and marks it as read.
+pub(crate) fn follow_channel(state: &State, client: &impl Sender, g: &ChatGroup, ui_state: &mut GroupUiState, actions: &mut Vec<Action>) -> ChatRoomId {
+    let group_id = g.id;
+    if ui_state.loaded_groups.insert(group_id) || (!g.full_loaded && g.members.is_empty()) {
+        client.send(Command::OpenChatGroup { group_id });
+    }
+    let active_chat_id = ui_state
+        .chat_id
+        .filter(|cid| g.rooms.iter().any(|r| r.id == *cid && !r.voice_allowed))
+        .or_else(|| g.default_text_channel_id())
+        .unwrap_or(g.default_chat_id);
+    ui_state.chat_id = Some(active_chat_id);
+
+    let channel = (group_id, active_chat_id);
+    if active_chat_id != 0
+        && (ui_state.loaded_channels.get(&channel).is_none_or(|at| {
+            state.group_messages.get(&channel).is_none() && at.elapsed() > std::time::Duration::from_secs(15)
+        }))
+    {
+        ui_state.loaded_channels.insert(channel, std::time::Instant::now());
+        client.send(Command::LoadGroupHistory { group_id, chat_id: active_chat_id, before: None });
+    }
+    if g.channel(active_chat_id).is_some_and(|ch| ch.has_unread()) {
+        actions.push(Action::MarkGroupRead { group_id, chat_id: active_chat_id });
+    }
+    active_chat_id
 }
 
 fn channel_bar(
@@ -524,16 +532,7 @@ fn message_feed(
                     chat_attachment_menu(ui, t, client, ChatRecipient::Group { group_id: g.id, chat_id }, in_overlay);
                     let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !ui_state.input.trim().is_empty() {
-                        let member_names: Vec<(u32, String)> = g
-                            .members
-                            .iter()
-                            .filter_map(|m| {
-                                let p = state.persona(m.steam_id);
-                                (!p.name.is_empty()).then_some((m.account_id, p.name))
-                            })
-                            .collect();
-                        let refs: Vec<(u32, &str)> = member_names.iter().map(|(id, n)| (*id, n.as_str())).collect();
-                        let encoded = model::chat::encode_mentions(ui_state.input.trim(), &refs);
+                        let encoded = with_mentions(state, g, ui_state.input.trim());
                         client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text: encoded });
                         ui_state.input.clear();
                         edit.request_focus();
@@ -548,7 +547,21 @@ fn message_feed(
     }
 }
 
-fn mention_suggestions(ui: &mut Ui, t: &Theme, state: &State, g: &ChatGroup, can_mention_all: bool, input: &mut String) {
+/// `text` with the names after an "@" as Steam wants them.
+pub(crate) fn with_mentions(state: &State, g: &ChatGroup, text: &str) -> String {
+    let member_names: Vec<(u32, String)> = g
+        .members
+        .iter()
+        .filter_map(|m| {
+            let p = state.persona(m.steam_id);
+            (!p.name.is_empty()).then_some((m.account_id, p.name))
+        })
+        .collect();
+    let refs: Vec<(u32, &str)> = member_names.iter().map(|(id, n)| (*id, n.as_str())).collect();
+    model::chat::encode_mentions(text, &refs)
+}
+
+pub(crate) fn mention_suggestions(ui: &mut Ui, t: &Theme, state: &State, g: &ChatGroup, can_mention_all: bool, input: &mut String) {
     let Some(token) = input.rsplit(|c: char| c.is_whitespace()).next().and_then(|w| w.strip_prefix('@')) else {
         return;
     };
@@ -751,6 +764,19 @@ pub fn invite_card(
         });
 }
 
+/// In a group that Steam gives only in part, Steam looks for the members. `None`
+/// where the names at hand are enough.
+pub(crate) fn search_members(state: &State, client: &impl Sender, g: &ChatGroup, ui_state: &mut GroupUiState, query: &str) -> Option<Vec<Persona>> {
+    if !g.virtualized_members || query.is_empty() {
+        return None;
+    }
+    if ui_state.last_search.get(&g.id).map(|s| s.as_str()) != Some(query) {
+        ui_state.last_search.insert(g.id, query.to_owned());
+        client.send(Command::SearchGroupMembers { group_id: g.id, query: query.to_owned() });
+    }
+    Some(state.group_member_search.get(&g.id).cloned().unwrap_or_default())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn member_list(
     ui: &mut Ui,
@@ -766,14 +792,10 @@ fn member_list(
     w::search_sized(ui, t, &mut ui_state.member_filter, t!("Search members"), ui.available_width(), 28.0);
     ui.add_space(6.0);
     let q = ui_state.member_filter.trim().to_lowercase();
-    if g.virtualized_members && !q.is_empty() && ui_state.last_search.get(&g.id).map(|s| s.as_str()) != Some(&q) {
-        ui_state.last_search.insert(g.id, q.clone());
-        client.send(Command::SearchGroupMembers { group_id: g.id, query: q.clone() });
-    }
+    let found = search_members(state, client, g, ui_state, &q);
     let scroll_h = (height - 40.0).max(40.0);
     egui::ScrollArea::vertical().id_salt(("gc-members", g.id)).max_height(scroll_h).auto_shrink([false, false]).show(ui, |ui| {
-        if g.virtualized_members && !q.is_empty() {
-            let results = state.group_member_search.get(&g.id).cloned().unwrap_or_default();
+        if let Some(results) = found {
             for p in results {
                 member_row(ui, t, state, g, None, &p, perms, ui_state, actions);
             }
@@ -877,7 +899,7 @@ fn member_row(
     });
 }
 
-fn server_message_text(state: &State, sender: SteamId, srv: &GroupServerMessage) -> String {
+pub(crate) fn server_message_text(state: &State, sender: SteamId, srv: &GroupServerMessage) -> String {
     let who = || {
         let p = state.persona(sender);
         if p.name.is_empty() { sender.to_string() } else { p.display_name() }
