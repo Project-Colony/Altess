@@ -188,8 +188,7 @@ fn save(client: &impl Sender, g: &ChatGroup, may_rename: bool, name: &str, tagli
 /// A line of text with buttons after it. Returns the button that was clicked.
 fn row(ui: &mut Ui, text: &str, buttons: &[&str]) -> Option<usize> {
     let mut clicked = None;
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.set_max_height(32.0);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         for (n, label) in buttons.iter().enumerate().rev() {
             if s::button_sized(ui, label, Look::Grey, 28.0, 13.0, 0.0).clicked() {
                 clicked = Some(n);

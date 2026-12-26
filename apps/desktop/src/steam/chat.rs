@@ -354,8 +354,11 @@ fn stranger(ui: &mut Ui) -> Option<bool> {
     let all = ui.available_rect_before_wrap();
     let labels = [t!("Block Communications"), t!("Allow Communications")];
     let wide = labels.map(|l| ui.painter().layout_no_wrap(l.to_owned(), w::font(13.0), TEXT).size().x + 24.0).into_iter().fold(0.0, f32::max).ceil();
-    let left = all.left() + 80.0;
-    let room = (all.right() - 15.0 - wide - 12.0 - left).max(80.0);
+    let side_by_side = all.width() - 80.0 - wide - 27.0;
+    // Steam squeezes the text beside the buttons. In a narrow window that would
+    // cover the chat, so there the buttons go under it and the picture away.
+    let narrow = side_by_side < 220.0;
+    let (left, room) = if narrow { (all.left() + 12.0, all.width() - 27.0) } else { (all.left() + 80.0, side_by_side) };
     let words = |text: &str, size: f32, color: u32| {
         let format = egui::TextFormat { line_height: Some((size * 1.35).round()), ..egui::TextFormat::simple(w::font(size), hex(color)) };
         let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
@@ -365,25 +368,34 @@ fn stranger(ui: &mut Ui) -> Option<bool> {
     let title = words(t!("Message from a user that is not your friend"), 14.0, 0xf34c2b);
     let notice = words(t!("NOTE: Valve or Steam representatives will NEVER contact you via chat. Use extreme caution when opening links, especially if they require signing into Steam. If it is suspicious, unexpected, urgent, or generous then it is likely a scam."), 12.0, 0xbb887e);
     let more = words(&t!("More Information").to_uppercase(), 10.0, 0xe0b3aa);
-    let high = (12.0 + title.size().y + 6.0 + notice.size().y + 6.0 + more.size().y + 12.0).max(94.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(all.width(), high), Sense::hover());
+    let under = if narrow { 82.0 } else { 0.0 };
+    // The field and two messages stay in sight; the text scrolls if need be.
+    let high = (title.size().y + notice.size().y + more.size().y + 12.0).max(70.0).min(all.height() - under - 24.0 - 150.0).max(40.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(all.width(), high + 24.0 + under), Sense::hover());
     ui.painter().rect_filled(rect, SQUARE, hex(0x261c1a));
-    glyphs::paint(ui, Rect::from_center_size(pos2(rect.left() + 40.0, rect.center().y), Vec2::splat(48.0)), glyphs::ALERT, hex(0xf34c2b));
-    let mut at = pos2(left, rect.top() + 12.0);
-    for galley in [title, notice] {
-        let next = at + vec2(0.0, galley.size().y + 6.0);
-        ui.painter().galley(at, galley, TEXT);
-        at = next;
+    if !narrow {
+        glyphs::paint(ui, Rect::from_center_size(pos2(rect.left() + 40.0, rect.center().y), Vec2::splat(48.0)), glyphs::ALERT, hex(0xf34c2b));
     }
-    let link = spot(ui, "stranger-more", Rect::from_min_size(at, more.size()), t!("More Information"));
-    ui.painter().rect_filled(Rect::from_min_size(link.rect.left_bottom(), vec2(link.rect.width(), 1.0)), SQUARE, hex(0xbb887e).gamma_multiply(0.5));
-    ui.painter().galley(at, more, TEXT);
-    s::focus(ui, &link, link.rect.expand(2.0), 2);
-    if hand(link).clicked() {
-        crate::links::open_http("https://help.steampowered.com/faqs/view/6639-EB3C-EC79-FF60");
-    }
-    let buttons = Rect::from_center_size(pos2(rect.right() - 15.0 - wide / 2.0, rect.center().y), vec2(wide, 70.0));
-    let mut place = ui.new_child(UiBuilder::new().id_salt("stranger-buttons").max_rect(buttons));
+    let text = Rect::from_min_size(pos2(left, rect.top() + 12.0), vec2(room + 12.0, high));
+    let mut place = ui.new_child(UiBuilder::new().id_salt("stranger-text").max_rect(text));
+    place.set_clip_rect(text.intersect(ui.clip_rect()));
+    place.spacing_mut().item_spacing.y = 6.0;
+    ScrollArea::vertical().id_salt("stranger-text").auto_shrink(false).show(&mut place, |ui| {
+        for galley in [title, notice] {
+            let (at, _) = ui.allocate_exact_size(vec2(room, galley.size().y), Sense::hover());
+            ui.painter().galley(at.min, galley, TEXT);
+        }
+        let (at, link) = ui.allocate_exact_size(more.size(), Sense::click());
+        link.widget_info(|| WidgetInfo::labeled(Role::Link, true, t!("More Information")));
+        ui.painter().rect_filled(at.with_min_y(at.bottom() - 1.0), SQUARE, hex(0xbb887e).gamma_multiply(0.5));
+        ui.painter().galley(at.min, more, TEXT);
+        s::focus(ui, &link, at, 2);
+        if hand(link).clicked() {
+            crate::links::open_http("https://help.steampowered.com/faqs/view/6639-EB3C-EC79-FF60");
+        }
+    });
+    let middle = if narrow { pos2(rect.center().x, rect.bottom() - 47.0) } else { pos2(rect.right() - 15.0 - wide / 2.0, rect.center().y) };
+    let mut place = ui.new_child(UiBuilder::new().id_salt("stranger-buttons").max_rect(Rect::from_center_size(middle, vec2(wide, 70.0))));
     place.spacing_mut().item_spacing.y = 6.0;
     let block = s::button_sized(&mut place, labels[0], s::Look::Grey, 32.0, 13.0, wide).clicked();
     let allow = s::button_sized(&mut place, labels[1], s::Look::Grey, 32.0, 13.0, wide).clicked();
@@ -1777,10 +1789,19 @@ mod tests {
             run(vec![button(true)]);
             assert_eq!(run(vec![button(false)]).1, Some(answer));
         }
-        // In the narrowest window the words stay out of the buttons.
-        let texts = b.run(vec2(400.0, 600.0), vec![], |ui, _, _, _, _| _ = stranger(ui));
-        let words = texts.iter().find(|t| t.0.starts_with("NOTE")).unwrap().1;
-        assert!(texts.iter().filter(|t| t.0.ends_with("Communications")).all(|t| t.1.left() > words.right() && t.1.right() < 400.0), "{texts:?}");
+        // In the narrowest window the buttons stand under the words, and there is
+        // room for the field and two messages.
+        for (size, under) in [(vec2(740.0, 600.0), false), (vec2(400.0, 351.0), true)] {
+            let mut high = 0.0;
+            let texts = b.run(size, vec![], |ui, _, _, _, _| {
+                let top = ui.cursor().top();
+                stranger(ui);
+                high = ui.cursor().top() - top;
+            });
+            let place = |start: &str| texts.iter().find(|t| t.0.starts_with(start)).unwrap().1;
+            assert_eq!(place("Block").top() > place("NOTE").top() + 60.0, under, "{texts:?}");
+            assert!(place("Allow").right() < size.x && size.y - high >= 140.0, "{high} of {}", size.y);
+        }
     }
 
     #[test]
