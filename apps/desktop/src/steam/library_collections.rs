@@ -1,6 +1,6 @@
 //! The collections, and the lists that look like one: hidden games and soundtracks.
 
-use super::home::{Game, Order, drop_frame, scroll_page, sort_by};
+use super::home::{Game, Order, cut, drop_frame, scroll_page, sort_by};
 use super::*;
 use crate::steam::cover::{self, Size};
 use crate::steam::glyphs;
@@ -310,8 +310,16 @@ impl Library {
             }
             x = cross.right();
         } else {
-            let title = s::capitals(ui.painter(), name, s::font_light(16.0), 2.0, color);
-            x = s::galley(ui.painter(), pos2(x, y), Align::Min, title, color).right();
+            // A long name leaves room for the pencil and the count.
+            let format = egui::TextFormat { extra_letter_spacing: 2.0, ..egui::TextFormat::simple(s::font_light(16.0), color) };
+            let count = ui.painter().layout_no_wrap(count.to_owned(), w::font(14.0), color).size().x;
+            let title = cut(ui.painter(), &name.to_uppercase(), format, row.width() - 26.0 - 8.0 - count);
+            let elided = title.elided;
+            let spot = s::galley(ui.painter(), pos2(x, y), Align::Min, title, color);
+            if elided {
+                ui.interact(spot, id.with("name"), Sense::hover()).on_hover_text(name);
+            }
+            x = spot.right();
             if let Some(i) = index {
                 let pencil = Rect::from_center_size(pos2(x + 17.0, y), Vec2::splat(18.0));
                 let resp = ui.interact(pencil, id.with("rename"), Sense::click());

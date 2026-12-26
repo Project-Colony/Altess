@@ -166,9 +166,19 @@ pub(in crate::builtin::library) struct State {
 /// While shelves are put in order each one is only its title.
 #[derive(Default)]
 struct Moving {
-    /// The shelf that hangs on the pointer: its place in the list, and how far
-    /// under its upper edge the pointer holds it.
-    held: Option<(usize, f32)>,
+    held: Option<Held>,
+}
+
+/// The shelf that goes with the pointer. It moves as far as the pointer has
+/// moved: the list folds up when a shelf is taken, so what lies under the
+/// pointer then is another one.
+#[derive(Clone, Copy)]
+struct Held {
+    /// Its place in the list, now and when it was taken.
+    place: usize,
+    from: usize,
+    /// The height of the pointer when it was taken.
+    at: f32,
 }
 
 // ---------- the games ----------
@@ -540,14 +550,24 @@ fn list_under<R>(resp: &egui::Response, corner: Pos2, above: f32, width: f32, ad
     });
 }
 
+/// One line of text that ends in three dots where it is wider than `width`.
+pub(super) fn cut(p: &Painter, text: &str, format: egui::TextFormat, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(40.0));
+    p.layout_job(job)
+}
+
+/// "SORT BY" and the chosen order.
+fn sort_words(p: &Painter, order: Order) -> [Arc<egui::Galley>; 2] {
+    [s::capitals(p, t!("Sort By|steam"), s::font_light(14.0), 1.0, hex(0xa0a1a5)), p.layout_no_wrap(order.label().to_owned(), w::font(12.0), Color32::PLACEHOLDER)]
+}
+
 /// "SORT BY" and the list of orders, from `at` on. The end of it, and the choice.
 pub(super) fn sort_by(ui: &Ui, id: Id, at: Pos2, order: Order) -> (f32, Option<Order>) {
     let p = ui.painter();
-    let color = hex(0xa0a1a5);
-    let title = s::capitals(p, t!("Sort By|steam"), s::font_light(14.0), 1.0, color);
-    let end = s::galley(p, at + vec2(0.0, 1.5), Align::Min, title, color).right();
+    let [title, text] = sort_words(p, order);
+    let end = s::galley(p, at + vec2(0.0, 1.5), Align::Min, title, hex(0xa0a1a5)).right();
     let label = order.label();
-    let text = p.layout_no_wrap(label.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
     let button = Rect::from_min_size(pos2((end + 8.0).round(), at.y - 10.0), vec2((text.size().x + 29.0).round(), 21.0));
     let resp = ui.interact(button, id.with("sort"), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{} {label}", t!("Sort By|steam"))));
@@ -1173,7 +1193,8 @@ enum HeadAct {
     Page(bool),
     /// The page of what the shelf shows.
     Open,
-    /// The heading is held: the shelves are to be put in order.
+    /// The heading is held, with the pointer at this height: the shelves are to
+    /// be put in order.
     Move(f32),
 }
 
@@ -1205,6 +1226,9 @@ struct Head<'a> {
 
 /// Height of a shelf while shelves are put in order.
 const FOLDED: f32 = 56.0;
+/// What a shelf is held by. The keyboard cannot do anything with it, so it does
+/// not stop there.
+const HOLD: Sense = Sense::CLICK.union(Sense::DRAG);
 
 impl Library {
     fn steam_shelves(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, size: Size, stock: &[Game]) {
@@ -1278,10 +1302,10 @@ impl Library {
                 Some(Show::Soundtracks) => self.soundtracks_only = true,
                 _ => {}
             },
-            HeadAct::Move(grip) => {
+            HeadAct::Move(at) => {
                 // Among the shelves that show.
                 let place = self.steam.home.saved.shelves[..i].iter().filter(|s| self.steam_shelf_title(ctx, &s.show).is_some()).count();
-                self.steam.home.moving = Some(Moving { held: Some((place, grip)) });
+                self.steam.home.moving = Some(Moving { held: Some(Held { place, from: place, at }) });
             }
         }
     }
@@ -1537,15 +1561,24 @@ impl Library {
         let mut act = None;
         let y = row.center().y;
         let p = ui.painter().clone();
-        let bar = ui.interact(row, id.with("bar"), if head.fixed { Sense::click() } else { Sense::click_and_drag() });
+        let bar = ui.interact(row, id.with("bar"), if head.fixed { Sense::CLICK } else { HOLD });
         let over = !head.fixed && ui.rect_contains_pointer(row);
         let k = ui.ctx().animate_bool_with_time(bar.id, over, 0.21);
 
-        // What it shows.
-        let text = p.layout_no_wrap(head.title.clone(), w::font(16.0), Color32::PLACEHOLDER);
+        // What it shows. A long name leaves room for the rest of the row.
         let count = p.layout_no_wrap(head.count.clone(), w::font(14.0), Color32::PLACEHOLDER);
+        let after = if head.count.is_empty() { 0.0 } else { 6.0 + count.size().x };
+        let sort = head.order.map_or(0.0, |order| 59.0 + sort_words(&p, order).iter().map(|g| g.size().x).sum::<f32>());
+        let tail = match head.tail {
+            Tail::Nothing => 0.0,
+            Tail::Arrows(_) => 77.0,
+            Tail::Fold(_) => 31.0,
+        };
         let x = row.left() + 10.0;
-        let words = text.size().x + if head.count.is_empty() { 0.0 } else { 6.0 + count.size().x };
+        let room = row.right() - x - after - 32.0 - if head.ready { 21.0 } else { 0.0 } - sort - tail;
+        let text = cut(&p, &head.title, egui::TextFormat::simple(w::font(16.0), Color32::PLACEHOLDER), room);
+        let tip: Vec<String> = text.elided.then(|| head.title.clone()).into_iter().chain(head.hint).collect();
+        let words = text.size().x + after;
         let name = Rect::from_x_y_ranges(x..=x + words + 20.0, row.y_range());
         let resp = ui.interact(name, id.with("show"), Sense::click());
         resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{} {}", head.title, head.count).trim_end()));
@@ -1578,10 +1611,7 @@ impl Library {
             }
         });
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let resp = match head.hint {
-            Some(hint) => resp.on_hover_text(hint),
-            None => resp,
-        };
+        let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip.join("\n")) };
         let mut x = name.right() + 12.0;
 
         if head.ready {
@@ -1636,10 +1666,10 @@ impl Library {
                 });
             }
         }
-        if !head.fixed && bar.is_pointer_button_down_on() {
+        if !head.fixed && bar.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
             let (now, since, at) = ui.input(|i| (i.time, i.pointer.press_start_time(), i.pointer.latest_pos()));
             match (since, at) {
-                (Some(since), Some(at)) if now - since >= 0.2 => act = Some(HeadAct::Move(at.y - row.top() + 10.0)),
+                (Some(since), Some(at)) if now - since >= 0.2 => act = Some(HeadAct::Move(at.y)),
                 _ => ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)),
             }
         }
@@ -1656,21 +1686,19 @@ impl Library {
 
         let (list, _) = ui.allocate_exact_size(vec2(ui.available_width(), FOLDED * seen.len() as f32), Sense::hover());
         let mut held = self.steam.home.moving.as_ref().and_then(|m| m.held);
-        let pointer = ui.input(|i| i.pointer.latest_pos());
-        if !ui.input(|i| i.pointer.any_down()) {
-            held = None;
-        }
-        // The held shelf goes where the pointer is; the others make room.
-        if let (Some((from, grip)), Some(at)) = (held, pointer) {
-            let to = ((at.y - grip - list.top()) / FOLDED).round().clamp(0.0, seen.len() as f32 - 1.0) as usize;
+        let (pointer, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+        held = held.filter(|_| down);
+        // Where the held shelf is, from the top of the list. The others make room.
+        let mut top_of_held = 0.0;
+        if let (Some(held), Some(at)) = (&mut held, pointer) {
+            top_of_held = (FOLDED * held.from as f32 + at.y - held.at).clamp(0.0, (list.height() - FOLDED).max(0.0));
+            let to = (top_of_held / FOLDED).round() as usize;
             // Step by step, so that shelves that are not seen keep their places.
-            let mut place = from;
-            while place != to {
-                let next = if to > place { place + 1 } else { place - 1 };
-                self.steam.home.saved.shelves.swap(seen[place], seen[next]);
-                place = next;
+            while held.place != to {
+                let next = if to > held.place { held.place + 1 } else { held.place - 1 };
+                self.steam.home.saved.shelves.swap(seen[held.place], seen[next]);
+                held.place = next;
             }
-            held = Some((to, grip));
         }
         let mut delete = None;
         let mut late = None;
@@ -1678,22 +1706,24 @@ impl Library {
             let shelf = self.steam.home.saved.shelves[i].clone();
             let id = ui.scope_id().with(("steam-shelf", shelf.id, "folded"));
             let rest = list.top() + FOLDED * place as f32;
-            let on_pointer = held.filter(|h| h.0 == place).zip(pointer);
-            let top = match on_pointer {
-                Some(((_, grip), at)) => (at.y - grip).clamp(list.top(), list.bottom() - FOLDED),
-                None => list.top() + ui.ctx().animate_value_with_time(id, rest - list.top(), if held.is_some() { 0.2 } else { 0.0 }),
+            let on_pointer = held.is_some_and(|h| h.place == place);
+            let top = if on_pointer {
+                list.top() + top_of_held
+            } else {
+                list.top() + ui.ctx().animate_value_with_time(id, rest - list.top(), if held.is_some() { 0.2 } else { 0.0 })
             };
             let row = Rect::from_x_y_ranges(list.left() + 24.0..=list.right() - 24.0, top + 7.0..=top + 49.0);
-            let resp = ui.interact(row, id.with("row"), Sense::click_and_drag());
-            if resp.is_pointer_button_down_on() && held.is_none() && let Some(at) = pointer {
-                held = Some((place, at.y - top));
+            let resp = ui.interact(row, id.with("row"), HOLD);
+            if resp.is_pointer_button_down_on() && down && held.is_none() && let Some(at) = pointer {
+                held = Some(Held { place, from: place, at: at.y });
                 ui.ctx().request_repaint();
             }
             let title = self.steam_shelf_title(ctx, &shelf.show).unwrap_or_default();
             let count = shelf.show.as_ref().filter(|show| !matches!(show, Show::Recent | Show::Soundtracks | Show::Collections));
             let count = count.map(|show| format!("({})", self.steam_shelf_games(show, stock).len())).unwrap_or_default();
             let over = held.is_none() && resp.contains_pointer();
-            if on_pointer.is_some() {
+            if on_pointer {
+                ui.scroll_to_rect(row, None); // there may be more shelves than fit
                 late = Some((row, title, count));
             } else if folded_shelf(ui, row, id, &title, &count, over, false) {
                 delete = Some(i);
@@ -1809,6 +1839,10 @@ mod tests {
     use super::super::bench::{Bench, press};
     use super::*;
 
+    fn shelf(id: u32, show: Show) -> Shelf {
+        Shelf { id, show: Some(show), ..Default::default() }
+    }
+
     /// Twelve games that were all played, the last one first, six of them here.
     fn bench() -> Bench {
         let now = now();
@@ -1839,10 +1873,6 @@ mod tests {
         assert_eq!(tracks(1500.0 - 48.0 - 12.0, 220.0).0, 6);
         assert_eq!(tracks(100.0, 154.0).0, 1, "a cover that does not fit still shows");
         assert_eq!(down_at(&SHELVES, 0.0), hex(0x2d333c));
-    fn shelf(id: u32, show: Show) -> Shelf {
-        Shelf { id, show: Some(show), ..Default::default() }
-    }
-
         assert_eq!(down_at(&SHELVES, 0.5), hex(0x24282f));
     }
 
@@ -1912,6 +1942,22 @@ mod tests {
     }
 
     #[test]
+    fn a_game_added_by_hand_is_not_dragged_into_the_collections_of_steam() {
+        let mut bench = Bench::new(&[(1, 60, now() - DAY)], 1);
+        bench.library.custom.push(CustomGame { name: "By hand".into(), exe: "/x/game".into(), id: 0x8123_4567, ..Default::default() });
+        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::All), shelf(2, Show::Favorites)];
+        bench.library.steam.home.saved.shelves[0].open = true;
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        // By name it stands before "Game 1".
+        let (first, favorites) = (pos2(24.0 + 60.0, page.text("All Games").center().y + 130.0), page.text("Favorites").center() + vec2(100.0, 100.0));
+        bench.drag(first, favorites);
+        assert!(bench.library.favorites.is_empty());
+        bench.drag(first + vec2(198.5, 0.0), favorites);
+        assert_eq!(bench.library.favorites, [1].into(), "one of Steam is");
+    }
+
+    #[test]
     fn a_shelf_that_is_held_goes_where_the_pointer_goes() {
         use egui::{Event, PointerButton};
         let mut bench = bench();
@@ -1938,25 +1984,111 @@ mod tests {
         assert!(bench.library.steam.home.moving.is_none());
     }
 
+    /// Three shelves and, unseen between them, one of a collection that is not here.
+    fn three_shelves() -> Bench {
+        let mut bench = bench();
+        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::Recent), shelf(2, Show::Collection("col:elsewhere".into())), shelf(3, Show::All), shelf(4, Show::Uncategorized)];
+        bench.frame(vec![]);
+        bench
+    }
+
+    fn order(bench: &Bench) -> Vec<u32> {
+        bench.library.steam.home.saved.shelves.iter().map(|s| s.id).collect()
+    }
+
+    /// Holds the heading "All Games", in the middle of three, for 0.4 seconds.
+    fn hold(bench: &mut Bench, button: egui::PointerButton) -> Pos2 {
+        let page = bench.frame(vec![]);
+        let at = pos2(600.0, page.text("All Games").center().y);
+        bench.frame(vec![egui::Event::PointerMoved(at)]);
+        bench.frame(vec![press(button, at, true)]);
+        for _ in 0..4 {
+            bench.frame(vec![]);
+        }
+        at
+    }
+
+    #[test]
+    fn a_shelf_stays_in_its_place_until_the_pointer_moves() {
+        use egui::{Event, PointerButton::Primary};
+        let mut bench = three_shelves();
+        let at = hold(&mut bench, Primary);
+        assert!(bench.library.steam.home.moving.is_some());
+        bench.frame(vec![Event::PointerMoved(at + vec2(0.0, 20.0))]);
+        assert_eq!(order(&bench), [1, 2, 3, 4], "less than half a shelf is not a place");
+        bench.frame(vec![Event::PointerMoved(at + vec2(0.0, 40.0))]);
+        assert_eq!(order(&bench), [1, 2, 4, 3]);
+        bench.frame(vec![Event::PointerMoved(at - vec2(0.0, 50.0))]);
+        assert_eq!(order(&bench), [3, 2, 1, 4]);
+        bench.frame(vec![press(Primary, at - vec2(0.0, 50.0), false)]);
+        // Once they are folded, a shelf is taken by its row.
+        let page = bench.frame(vec![]);
+        let row = pos2(600.0, page.text("Uncategorized").center().y);
+        bench.drag(row, row - vec2(0.0, 56.0));
+        assert_eq!(order(&bench), [3, 2, 4, 1]);
+    }
+
+    #[test]
+    fn a_slow_right_click_opens_the_menu_of_a_heading() {
+        use egui::PointerButton::Secondary;
+        let mut bench = three_shelves();
+        bench.library.collections.push(Collection { name: "RPG".into(), games: [1].into(), steam_id: Some("elsewhere".into()) });
+        bench.library.steam.home.saved.shelves[2].show = Some(Show::Uncategorized);
+        bench.library.steam.home.saved.shelves[1].show = Some(Show::Collection("col:elsewhere".into()));
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        let at = pos2(700.0, page.text("RPG").center().y);
+        bench.frame(vec![egui::Event::PointerMoved(at)]);
+        bench.frame(vec![press(Secondary, at, true)]);
+        for _ in 0..4 {
+            bench.frame(vec![]);
+        }
+        assert!(bench.library.steam.home.moving.is_none());
+        bench.frame(vec![press(Secondary, at, false)]);
+        assert!(bench.frame(vec![]).has("Go to collection"));
+    }
+
+    #[test]
+    fn a_long_name_leaves_the_sort_list_and_the_arrow_in_the_heading() {
+        let mut bench = bench();
+        let name = "The games that I want to finish before the end of this year ".repeat(3);
+        bench.library.collections.push(Collection { name: name.clone(), games: (1..=12).collect(), steam_id: Some("uc-1".into()) });
+        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::Collection("col:uc-1".into()))];
+        bench.size = vec2(760.0, 700.0);
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        assert!(page.text(&name).right() < page.text("SORT BY").left());
+        assert!(page.text("Alphabetical").right() < 760.0 - 16.0 - 23.0);
+        let y = page.text(&name).center().y;
+        bench.click(pos2(760.0 - 16.0 - 12.0, y));
+        assert!(bench.library.steam.home.saved.shelves[0].open, "the button at the end is in its place");
+        // The page of the collection cuts it as well.
+        bench.library.collections_view = Some(CollectionsView::Detail(0));
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        assert!(page.text("(12)").right() < 760.0 - 26.0);
+    }
+
+    #[test]
+    fn the_keyboard_does_not_stop_at_what_a_shelf_is_held_by() {
+        let mut bench = bench();
+        bench.frame(vec![]);
+        let key = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let mut stops = 0;
+        for _ in 0..20 {
+            bench.frame(vec![key(true)]);
+            bench.frame(vec![key(false)]);
+            if let Some(resp) = bench.egui.memory(|m| m.focused()).and_then(|id| bench.egui.read_response(id)) {
+                assert!(resp.rect.width() < 500.0, "{:?} is a whole heading", resp.rect);
+                stops += 1;
+            }
+        }
+        assert!(stops > 10);
+    }
+
     #[test]
     fn a_shelf_of_a_collection_goes_with_it() {
         let mut bench = bench();
-    #[test]
-    fn a_game_added_by_hand_is_not_dragged_into_the_collections_of_steam() {
-        let mut bench = Bench::new(&[(1, 60, now() - DAY)], 1);
-        bench.library.custom.push(CustomGame { name: "By hand".into(), exe: "/x/game".into(), id: 0x8123_4567, ..Default::default() });
-        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::All), shelf(2, Show::Favorites)];
-        bench.library.steam.home.saved.shelves[0].open = true;
-        bench.frame(vec![]);
-        let page = bench.frame(vec![]);
-        // By name it stands before "Game 1".
-        let (first, favorites) = (pos2(24.0 + 60.0, page.text("All Games").center().y + 130.0), page.text("Favorites").center() + vec2(100.0, 100.0));
-        bench.drag(first, favorites);
-        assert!(bench.library.favorites.is_empty());
-        bench.drag(first + vec2(198.5, 0.0), favorites);
-        assert_eq!(bench.library.favorites, [1].into(), "one of Steam is");
-    }
-
         bench.library.collections.push(Collection { name: "RPG".into(), games: [3, 4].into(), steam_id: Some("uc-1".into()) });
         let shelf = |key: &str| Shelf { id: 9, show: Some(Show::Collection(key.into())), ..Default::default() };
         bench.library.steam.home.saved.shelves = vec![shelf("col:uc-1"), shelf("col:uc-2")];
