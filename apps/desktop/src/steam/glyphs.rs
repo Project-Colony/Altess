@@ -61,6 +61,7 @@ glyph!(STAR, r##"<path d="m8 .6 2.2 5 5.4.5-4.1 3.6 1.2 5.3L8 12.2 3.3 15l1.2-5.
 glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
 glyph!(THUMB, r##"<path d="M.8 6.8h3v7.6h-3zM4.9 7l2.9-3.6L8.3.8c1.6-.4 2.6.7 2.4 2.4L10.2 6h3.6c1.1 0 1.6.9 1.3 1.8l-1.8 5.3c-.3.9-.9 1.3-1.8 1.3H7.1l-2.2-1z"/>"##);
 glyph!(THUMB_DOWN, r##"<path d="M15.2 9.2h-3V1.6h3zM11.1 9l-2.9 3.6-.5 2.6c-1.6.4-2.6-.7-2.4-2.4L5.8 10H2.2C1.1 10 .6 9.1.9 8.2l1.8-5.3c.3-.9.9-1.3 1.8-1.3h4.4l2.2 1z"/>"##);
+glyph!(BUBBLE, r##"<path d="M2.4 1.6h11.2c1 0 1.6.6 1.6 1.6v6.2c0 1-.6 1.6-1.6 1.6H8.6L4.4 14.8V11h-2C1.4 11 .8 10.4.8 9.4V3.2c0-1 .6-1.6 1.6-1.6z"/>"##);
 glyph!(CART, r##"<path d="M.6 1.6h2.6l.7 2.2h11.5l-1.7 6H5.6l.3 1.2h8v1.4H4.7L2.2 3H.6z"/><path d="M4.8 14.2a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0zM10.8 14.2a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0z"/>"##);
 glyph!(SEARCH, r##"<path d="M6.6 1.4a5.2 5.2 0 1 1 0 10.4 5.2 5.2 0 0 1 0-10.4z" fill="none" stroke="#fff" stroke-width="2.4"/><path d="m10.4 10.4 4.4 4.4" fill="none" stroke="#fff" stroke-width="2.8"/>"##);
 glyph!(CALENDAR, r##"<path d="M3.4.8h1.8v1.6h5.6V.8h1.8v1.6h2.2v12.8H1.2V2.4h2.2zM2.7 6v7.7h10.6V6z"/><path d="M4 7.2h1.8v1.6H4zM7.1 7.2h1.8v1.6H7.1zM10.2 7.2H12v1.6h-1.8zM4 10.6h1.8v1.6H4zM7.1 10.6h1.8v1.6H7.1z"/>"##);
@@ -82,7 +83,7 @@ mod tests {
     fn every_glyph_is_an_svg_that_loads() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);
-        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL, INSTALL, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, STAR, LINES, THUMB, THUMB_DOWN, CART, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET] {
+        for (uri, svg) in [BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL, INSTALL, CLOSE, PENGUIN, PLAYER, TOOL, ALERT, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, STAR, LINES, THUMB, THUMB_DOWN, BUBBLE, CART, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });
             match image {

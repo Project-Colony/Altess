@@ -73,10 +73,11 @@ impl Store {
             View::Cart => self.steam_cart(ui, t, ctx),
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        // The links stand at the end of the window when the page is short.
-        let room = ui.clip_rect().height() - 282.0 - (ui.cursor().top() - top);
+        // The links stand at the end of the window when the page is short. One point
+        // more than it holds: without a scroll bar the middle would lie elsewhere.
+        let room = ui.clip_rect().height() - 281.0 - (ui.cursor().top() - top);
         ui.add_space(room.max(60.0));
-        web::footer(ui);
+        web::footer(ui, Some(hex(0x111b25)));
         true
     }
 

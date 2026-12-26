@@ -622,6 +622,8 @@ pub fn word_tabs<T: PartialEq + Copy>(ui: &mut Ui, current: T, tabs: &[(T, Strin
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(18.0, 4.0);
+        // The row is as high as the words, not as a button.
+        ui.spacing_mut().interact_size.y = 0.0;
         for (value, label) in tabs {
             let on = *value == current;
             let text = laid(ui.painter(), label, w::font_medium(14.0), Color32::PLACEHOLDER);
@@ -641,15 +643,17 @@ pub fn word_tabs<T: PartialEq + Copy>(ui: &mut Ui, current: T, tabs: &[(T, Strin
     picked
 }
 
-/// The links at the end of a store page, on a dark band 282 high. Steam's
-/// logos and notice, which stand before them, are Valve's and stay out.
-pub fn footer(ui: &mut Ui) {
+/// The links at the end of a store page or a profile, 282 high, on `fill`.
+/// Steam's logos and notice, which stand before them, are Valve's and stay out.
+pub fn footer(ui: &mut Ui, fill: Option<Color32>) {
     const STORE: &str = "https://store.steampowered.com";
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 282.0), Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
-    ui.painter().rect_filled(rect, SQUARE, hex(0x111b25));
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, SQUARE, fill);
+    }
     let web = |path: &str| format!("{STORE}/{path}");
     let columns: [(&str, f32, Vec<(&str, String)>); 4] = [
         (
@@ -698,6 +702,19 @@ pub fn glow(p: &Painter, rect: Rect, fade: bool) {
         hex(0x223e5b).gamma_multiply((1.0 - x.powi(4)) * y)
     });
     p.add(mesh);
+}
+
+/// The light behind the community pages: blue at the top, the ground further down.
+pub fn ground(ui: &Ui) {
+    let from = ui.cursor().min;
+    let rect = Rect::from_min_size(from, vec2(ui.available_width(), 1240.0));
+    let mesh = s::shaded(rect, 8, 8, 0.0, |p| {
+        let (x, y) = ((p.x - rect.left()) / rect.width(), (p.y - rect.top()) / rect.height());
+        let top = w::mix(hex(0x183e55), hex(0x223752), (x * 1.6).min(1.0));
+        let middle = w::mix(hex(0x1c3750), hex(0x25344f), x);
+        if y < 0.55 { w::mix(top, middle, y / 0.55) } else { w::mix(middle, GROUND, (y - 0.55) / 0.45) }
+    });
+    ui.painter().add(mesh);
 }
 
 #[cfg(test)]
