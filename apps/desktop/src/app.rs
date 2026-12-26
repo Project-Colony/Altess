@@ -261,6 +261,8 @@ pub struct SteamApp {
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
     window_mode: Option<WindowMode>,
+    /// The smallest size of the main window that was asked for.
+    least_size: [f32; 2],
     pub(crate) bigpicture: crate::bigpicture::BigPicture,
     /// Middle-click autoscroll, like a browser.
     autoscroll: crate::autoscroll::AutoScroll,
@@ -485,6 +487,7 @@ impl SteamApp {
             cart_count: None,
             confirm_exit: false,
             window_mode: None,
+            least_size: [0.0; 2],
             bigpicture,
             autoscroll: Default::default(),
             last_frame: None,
@@ -1623,6 +1626,7 @@ impl eframe::App for SteamApp {
             WindowMode::SignIn
         };
         let monitor_size = ctx.input(|i| i.viewport().monitor_size);
+        let least_size = if ui::steam(&self.prefs.theme) { crate::steam::shell::LEAST_SIZE } else { [900.0, 580.0] };
         if fullscreen {
             if self.window_mode.take().is_some() {
                 // A fixed-size login window leaves size constraints behind on Wayland.
@@ -1635,9 +1639,10 @@ impl eframe::App for SteamApp {
             self.monitor_clamped = false;
         } else if self.window_mode != Some(mode) {
             self.window_mode = Some(mode);
+            self.least_size = least_size;
             let (base_size, base_min, resizable) = match mode {
-                WindowMode::Main if ui::steam(&self.prefs.theme) => (crate::steam::shell::FIRST_SIZE, crate::steam::shell::LEAST_SIZE, true),
-                WindowMode::Main => ([1440.0, 900.0], [900.0, 580.0], true),
+                WindowMode::Main if ui::steam(&self.prefs.theme) => (crate::steam::shell::FIRST_SIZE, least_size, true),
+                WindowMode::Main => ([1440.0, 900.0], least_size, true),
                 // `--steam-deck=window` previews Steam Deck's native 1280×800 geometry.
                 WindowMode::DeckPreview => ([1280.0, 800.0], [900.0, 580.0], true),
                 WindowMode::Small => ([380.0, 620.0], [280.0, 420.0], true),
@@ -1647,7 +1652,7 @@ impl eframe::App for SteamApp {
                 WindowMode::SignInTall => ([720.0, 690.0], [600.0, 600.0], false),
                 WindowMode::Splash => ([380.0, 250.0], [380.0, 250.0], false),
             };
-            let desired = if mode == WindowMode::Main { self.prefs.win_size.unwrap_or(base_size) } else { base_size };
+            let desired = if mode == WindowMode::Main { at_least(self.prefs.win_size.unwrap_or(base_size), base_min) } else { base_size };
             let (size, min) = match monitor_size {
                 Some(mon) => {
                     self.monitor_clamped = true;
@@ -1688,6 +1693,15 @@ impl eframe::App for SteamApp {
                     _ => self.center_window = Some(size),
                 }
             }
+        } else if mode == WindowMode::Main && self.least_size != least_size {
+            // Another theme in the same window: the Steam interface needs more room than the others.
+            self.least_size = least_size;
+            let (now, maximized) = ctx.input(|i| (i.viewport().inner_rect.map(|r| [r.width(), r.height()]), i.viewport().maximized.unwrap_or(false)));
+            let min = monitor_size.map_or(least_size, |mon| clamp_window_to_monitor(least_size, least_size, [mon.x, mon.y]).1);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min.into()));
+            if let Some(now) = now.filter(|now| !maximized && at_least(*now, min) != *now) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(at_least(now, min).into()));
+            }
         } else if !self.monitor_clamped
             && let Some(mon) = monitor_size
         {
@@ -1702,8 +1716,8 @@ impl eframe::App for SteamApp {
                     .or_else(|| ctx.input(|i| i.viewport().inner_rect.map(|r| [r.width(), r.height()])))
                     .unwrap_or([1440.0, 900.0]);
                 let (base_min, resizable) = match mode {
-                    WindowMode::Main if ui::steam(&self.prefs.theme) => (crate::steam::shell::LEAST_SIZE, true),
-                    WindowMode::Main | WindowMode::DeckPreview => ([900.0, 580.0], true),
+                    WindowMode::Main => (least_size, true),
+                    WindowMode::DeckPreview => ([900.0, 580.0], true),
                     WindowMode::Small => ([280.0, 420.0], true),
                     WindowMode::SignIn => ([560.0, 400.0], false),
                     WindowMode::SignInTall => ([600.0, 600.0], false),
@@ -1938,6 +1952,11 @@ fn safe_work_area(monitor: [f32; 2]) -> [f32; 2] {
         (monitor[0] - margin_x).max(320.0).min(monitor[0]),
         (monitor[1] - margin_y).max(240.0).min(monitor[1]),
     ]
+}
+
+/// `size`, or `min` where it is larger.
+fn at_least(size: [f32; 2], min: [f32; 2]) -> [f32; 2] {
+    [size[0].max(min[0]), size[1].max(min[1])]
 }
 
 /// Clamp a desired window size and minimum size to fit comfortably inside `monitor`.
