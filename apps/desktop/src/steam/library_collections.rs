@@ -118,7 +118,8 @@ impl Library {
         let resp = ui.interact(rect, ui.scope_id().with("steam-new-collection"), Sense::click());
         let dragging = self.dragging_game.is_some();
         let (over, dropped) = self.check_drop_on_rect(ui, rect);
-        let label = if dragging { t!("Drag here to create a new collection") } else { t!("Create a new collection|steam") };
+        // The words change as soon as several games are picked, the border once they are dragged.
+        let label = if dragging || !self.picked().is_empty() { t!("Drag here to create a new collection") } else { t!("Create a new collection|steam") };
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         let k = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.2);
         let radius = CornerRadius::same(5);
@@ -128,14 +129,18 @@ impl Library {
             // The border is white at 13 %, 53 % under the pointer.
             ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, Color32::from_white_alpha((34.0 + 102.0 * k) as u8)), egui::StrokeKind::Inside);
         }
-        let plus = pos2(rect.center().x + 0.5, rect.top() + rect.height() * 0.434 + 0.5);
+        let (text, spacing) = if size == Size::Small { (12.0, 1.0) } else { (14.0, 2.0) };
+        let foot = rect.bottom() - if size == Size::Small { 14.0 } else { 40.0 };
+        let name = tile_name(ui, rect, foot, label, w::font_medium(text), spacing);
+        let mut plus = pos2(rect.center().x + 0.5, rect.top() + rect.height() * 0.434 + 0.5);
+        // By Steam's stylesheet the plus lies on a text of four lines or more. Here it makes room.
+        if name.min < plus.y + 7.0 {
+            plus.y = (name.min - 12.0).max(rect.top() + 16.0);
+        }
         let arm = 10.5 * (1.0 + 0.2 * k);
         let stroke = Stroke::new(3.0, w::mix(s::TEXT, Color32::WHITE, k));
         ui.painter().line_segment([plus - vec2(arm, 0.0), plus + vec2(arm, 0.0)], stroke);
         ui.painter().line_segment([plus - vec2(0.0, arm), plus + vec2(0.0, arm)], stroke);
-        let (text, spacing) = if size == Size::Small { (12.0, 1.0) } else { (14.0, 2.0) };
-        let foot = rect.bottom() - if size == Size::Small { 14.0 } else { 40.0 };
-        tile_name(ui, rect, foot, label, w::font_medium(text), spacing);
         s::focus(ui, &resp, rect, radius);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.naming = Some(Naming::default());
@@ -184,7 +189,7 @@ impl Library {
             Size::Medium => (14.0, 2.0),
             Size::Large => (18.0, 2.0),
         };
-        let below = tile_name(ui, rect, rect.bottom() - 28.0 - text * 1.4, &name, w::font_medium(text), spacing);
+        let below = tile_name(ui, rect, rect.bottom() - 28.0 - text * 1.4, &name, w::font_medium(text), spacing).max;
         s::line(p, pos2(rect.center().x, below), Align::Center, &count, w::font(text.min(16.0)), Color32::from_white_alpha(170));
         s::focus(ui, &resp, rect, radius);
         let dynamic = self.collections[index].dynamic.is_some();
@@ -606,25 +611,24 @@ fn group_name(game: &Game, order: Order) -> String {
     name.to_owned()
 }
 
-/// The name of a tile in capitals, centered on `y`, in one line or two. Where
-/// the line under it goes.
-fn tile_name(ui: &Ui, rect: Rect, y: f32, name: &str, font: egui::FontId, spacing: f32) -> f32 {
+/// The name of a tile in capitals, centered on `y`, in as many lines as it
+/// needs: from its top to where the line under it goes.
+fn tile_name(ui: &Ui, rect: Rect, y: f32, name: &str, font: egui::FontId, spacing: f32) -> egui::Rangef {
     let size = font.size;
     let format = egui::TextFormat { extra_letter_spacing: spacing, line_height: Some(size * 1.4), ..egui::TextFormat::simple(font, Color32::WHITE) };
     let mut job = egui::text::LayoutJob::single_section(name.to_uppercase(), format);
     job.wrap.max_width = rect.width() - 40.0;
-    job.wrap.max_rows = 3;
-    job.wrap.overflow_character = Some('…');
     job.halign = Align::Center;
     let text = ui.painter().layout_job(job);
-    // More lines grow upwards.
+    // More lines grow upwards, at most to the top of the tile.
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let at = pos2(rect.center().x, y - 1.0 + size * 0.7 - text.size().y);
     // A soft shadow: the same letters in black, a little to every side.
     for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (2.0, 1.0), (1.0, 2.0)] {
-        ui.painter().galley_with_override_text_color(at + vec2(dx, dy), text.clone(), Color32::from_black_alpha(56));
+        p.galley_with_override_text_color(at + vec2(dx, dy), text.clone(), Color32::from_black_alpha(56));
     }
-    ui.painter().galley(at, text, Color32::WHITE);
-    y + size * 1.4
+    p.galley(at, text, Color32::WHITE);
+    egui::Rangef::new(at.y, y + size * 1.4)
 }
 
 /// Covers that lean into a tile: Steam lays them out in rows, turns the whole
@@ -775,6 +779,20 @@ mod tests {
         bench.library.steam.kept.kinds.clear();
         bench.library.collections_view = Some(CollectionsView::Detail(0));
         assert_eq!(counts(&mut bench), ["(1)"]);
+    }
+
+    #[test]
+    fn the_first_tile_asks_for_the_games_that_are_picked() {
+        let mut bench = bench();
+        bench.library.collections_view = Some(CollectionsView::Overview);
+        (bench.column, bench.size) = (true, vec2(1266.0, 1256.0));
+        bench.frame(vec![]);
+        let page = bench.frame(vec![]);
+        assert!(page.has("CREATE A NEW COLLECTION") && !page.has("DRAG HERE TO CREATE A NEW COLLECTION"));
+        bench.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND)]);
+        bench.click(page.text("Game 1").center());
+        let page = bench.frame(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert!(page.has("DRAG HERE TO CREATE A NEW COLLECTION") && !page.has("CREATE A NEW COLLECTION"));
     }
 
     #[test]
