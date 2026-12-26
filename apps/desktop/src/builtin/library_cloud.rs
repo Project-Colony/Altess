@@ -1,0 +1,281 @@
+//! Steam's questions about the saves of a game that is about to start:
+//! another computer isn't done with them, or they couldn't be synced.
+
+use super::*;
+use crate::steam::glyphs;
+use model::{CloudElsewhere, CloudReport, CloudSession};
+use ui::steam_style as s;
+
+pub(super) struct Question {
+    app: AppId,
+    /// `None`: the saves couldn't be synced.
+    elsewhere: Option<CloudElsewhere>,
+    /// The start that waits for the answer. Without one the dialog only tells.
+    args: Option<client::LaunchArgs>,
+}
+
+impl Question {
+    /// For a start that the session held back, if its saves have no conflict.
+    pub(super) fn about(report: &CloudReport, args: &client::LaunchArgs) -> Option<Self> {
+        let elsewhere = report.errors.is_empty().then(|| report.elsewhere.first().cloned().unwrap_or_default());
+        report.conflicts.is_empty().then(|| Self { app: report.app_id, elsewhere, args: Some(args.clone()) })
+    }
+
+    fn words(&self, name: &str) -> [String; 3] {
+        let Some(other) = &self.elsewhere else {
+            return [
+                t!("Unable to Sync").into(),
+                t!("Warning - Steam was unable to sync your {name} saves with the Steam Cloud.", name = name),
+                t!("If you play now, you may not have previous game progress and you may permanently lose it.").into(),
+            ];
+        };
+        let state = match other.state {
+            CloudSession::Unknown => t!("unknown state"),
+            CloudSession::Running => t!("app running"),
+            CloudSession::Uploading => t!("upload in progress"),
+            CloudSession::NotUploaded => t!("upload not started"),
+            CloudSession::Suspended => t!("app suspended"),
+        };
+        let machine = if other.machine.is_empty() { "?" } else { &other.machine };
+        // shortcut: Steam gives the hour of the day here, which needs the local time; use it once `ui` has that.
+        let when = if other.time == 0 { "?".into() } else { ui::ago(other.time) };
+        // Steam's numbers for kinds of devices (`EGamingDeviceType`).
+        let warning = match other.device {
+            1 => t!("You played {name} on the PC \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})", name = name, machine = machine, when = when, state = state),
+            320 => t!("You played {name} on the car \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})", name = name, machine = machine, when = when, state = state),
+            528 => t!("You played {name} on the mobile device \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})", name = name, machine = machine, when = when, state = state),
+            544 => t!("You played {name} on the Steam Deck \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})", name = name, machine = machine, when = when, state = state),
+            _ => t!("You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})", name = name, machine = machine, when = when, state = state),
+        };
+        [
+            t!("Cloud Out of Date").into(),
+            warning,
+            t!("You can still play this game, but that may create a conflict when your previous game progress successfully uploads.").into(),
+        ]
+    }
+}
+
+impl Library {
+    /// What Steam last said about another computer, without a start that waits.
+    pub(super) fn tell_cloud_elsewhere(&mut self, ctx: &Ctx, app: AppId) {
+        let elsewhere = ctx.state.cloud.get(&app).and_then(|r| r.elsewhere.first().cloned());
+        self.cloud_question = elsewhere.map(|other| Question { app, elsewhere: Some(other), args: None });
+    }
+
+    pub(super) fn cloud_question(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        let Some(question) = &self.cloud_question else { return };
+        let name = ctx.state.app_name(question.app).unwrap_or_default();
+        let [title, warning, more] = question.words(name);
+        let play = question.args.is_some();
+        let (yes, no) = (t!("Play anyway"), if play { t!("Cancel") } else { t!("OK") });
+        let mut answer = ui.input(|i| i.key_pressed(egui::Key::Escape)).then_some(false);
+        w::modal(ui.ctx(), egui::Id::unique(("cloud-question", question.app))).show(ui.ctx(), |ui| {
+            if ui::steam(t) {
+                ui.set_width(600.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), Sense::hover());
+                    glyphs::paint(ui, mark, glyphs::ATTENTION, Color32::WHITE);
+                    ui.vertical(|ui| {
+                        ui.add_space(1.0); // its line is 28 high, in the middle of the mark
+                        s::dialog_title(ui, &title, false);
+                    });
+                });
+                s::gap(ui, 4.0);
+                s::dialog_warning(ui, &warning);
+                s::gap(ui, 32.0);
+                s::dialog_text(ui, &more);
+                s::gap(ui, 32.0);
+                // The keyboard opens on "Cancel", so that a second Enter of the start doesn't answer.
+                let all = [(yes, s::Look::Blue, true), (no, if play { s::Look::Grey } else { s::Look::Blue }, true)];
+                let shown = if play { &all[..] } else { &all[1..] };
+                if let Some(i) = s::dialog_choice(ui, shown, Some(shown.len() - 1)) {
+                    answer = Some(i + 1 < shown.len());
+                }
+            } else {
+                ui.set_width(520.0);
+                ui.horizontal(|ui| {
+                    ui.label(w::text(icons::WARNING, 26.0, t.away));
+                    ui.label(w::text_bold(&title, 19.0, t.text));
+                });
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(w::text_semibold(&warning, 14.0, t.text)).wrap());
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(w::text(&more, 13.5, t.text_dim)).wrap());
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if play && w::button(ui, t, Some(icons::PLAY), yes, w::Kind::Secondary, w::Size::Md).clicked() {
+                        answer = Some(true);
+                    }
+                    let button = w::button(ui, t, None, no, if play { w::Kind::Ghost } else { w::Kind::Primary }, w::Size::Md);
+                    w::autofocus(&button, true);
+                    if button.clicked() {
+                        answer = Some(false);
+                    }
+                });
+            }
+        });
+        let Some(answer) = answer else { return };
+        let Some(Question { app, elsewhere, args: Some(args) }) = self.cloud_question.take().filter(|_| answer) else { return };
+        let Some(install_dir) = ctx.local.games.iter().find(|g| g.app_id == app).map(|g| g.install_dir.clone()) else { return };
+        ctx.send(match elsewhere {
+            // All of it again: the saves may have arrived by now.
+            Some(_) => Command::Launch { app_id: app, install_dir, args: client::LaunchArgs { cloud_anyway: true, ..args } },
+            None => Command::LaunchWithoutCloud { app_id: app, install_dir, args },
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Key, Pos2, Shape};
+
+    struct Bench {
+        egui: egui::Context,
+        theme: Theme,
+        state: client::State,
+        local: local::LocalState,
+        library: Library,
+    }
+
+    impl Bench {
+        fn new(theme: Theme) -> Self {
+            let egui = egui::Context::default();
+            ui::install_fonts(&egui);
+            theme.apply(&egui);
+            let app = model::OwnedApp { app_id: 292030, name: "The Witcher 3".into(), kind: "game".into(), ..Default::default() };
+            let state = client::State { apps: Some([(292030, app)].into_iter().collect()), ..Default::default() };
+            let game = InstalledGame {
+                app_id: 292030, name: "The Witcher 3".into(), install_dir: "/games/witcher".into(), library: PathBuf::new(), size_on_disk: 0, last_updated: None, last_update_bytes: None,
+                last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+            };
+            let local = local::LocalState { games: vec![game], ..Default::default() };
+            Self { library: Library { egui: Some(egui.clone()), ..Default::default() }, egui, theme, state, local }
+        }
+
+        fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<Command> {
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(sender);
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions));
+            std::iter::from_fn(|| sent.try_recv().ok()).collect()
+        }
+
+        /// The session has held a start back.
+        fn hold(&mut self, report: CloudReport) {
+            let event = client::Event::CloudReport { report, held_launch: Some(client::LaunchArgs::user("-novid")) };
+            self.state.apply(&event);
+            self.with(|library, ctx| extensions::Extension::on_event(library, &event, ctx));
+        }
+
+        /// A frame: its texts with their places, and what the client was asked for.
+        fn frame(&mut self, events: Vec<Event>) -> (Vec<(String, egui::Rect)>, Vec<Command>) {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0))), events, ..Default::default() };
+            let (egui, mut texts) = (self.egui.clone(), Vec::new());
+            let sent = self.with(|library, ctx| {
+                let mut out = egui.run_ui(input, |ui| library.background_dialogs(ui, ctx, false));
+                out.textures_delta.clear();
+                for s in &out.shapes {
+                    if let Shape::Text(t) = &s.shape {
+                        texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                    }
+                }
+            });
+            (texts, sent)
+        }
+
+        fn press(&mut self, label: &str) -> Vec<Command> {
+            self.frame(vec![]);
+            let at = self.frame(vec![]).0.into_iter().find(|t| t.0.ends_with(label)).unwrap_or_else(|| panic!("no {label}")).1.center();
+            let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]].map(|events| self.frame(events).1).into_iter().flatten().collect()
+        }
+    }
+
+    fn elsewhere() -> CloudReport {
+        let other = CloudElsewhere { machine: "attic".into(), state: CloudSession::Running, time: 0, device: 544 };
+        CloudReport { app_id: 292030, elsewhere: vec![other], ..Default::default() }
+    }
+
+    fn steam() -> Theme {
+        Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }
+    }
+
+    #[test]
+    fn another_computer_is_named_and_the_player_decides() {
+        for theme in [steam(), Theme::default()] {
+            let mut bench = Bench::new(theme);
+            bench.hold(elsewhere());
+            assert!(bench.library.launch_dialog_pending());
+            bench.frame(vec![]);
+            let texts: Vec<_> = bench.frame(vec![]).0.into_iter().map(|t| t.0).collect();
+            assert!(texts.iter().any(|t| t == "Cloud Out of Date"));
+            let line = "You played The Witcher 3 on the Steam Deck \"attic\" (?), and that save is not yet in the cloud. (app running)";
+            assert!(texts.iter().any(|t| t == line), "{texts:?}");
+            let sent = bench.press("Play anyway");
+            assert!(matches!(&sent[..], [Command::Launch { app_id: 292030, args, .. }] if args.cloud_anyway && args.user == "-novid"));
+            assert!(!bench.library.launch_dialog_pending());
+
+            bench.hold(elsewhere());
+            assert!(bench.press("Cancel").is_empty() && !bench.library.launch_dialog_pending());
+        }
+    }
+
+    #[test]
+    fn a_second_enter_does_not_start_the_game() {
+        let mut bench = Bench::new(steam());
+        bench.hold(elsewhere());
+        bench.frame(vec![]);
+        bench.frame(vec![]);
+        let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let sent: Vec<_> = [enter(true), enter(false)].map(|e| bench.frame(vec![e]).1).into_iter().flatten().collect();
+        assert!(sent.is_empty() && !bench.library.launch_dialog_pending(), "Cancel had the keyboard");
+        bench.hold(elsewhere());
+        bench.frame(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert!(!bench.library.launch_dialog_pending());
+    }
+
+    #[test]
+    fn saves_that_could_not_be_synced_have_their_own_question() {
+        let mut bench = Bench::new(steam());
+        bench.hold(CloudReport { app_id: 292030, errors: vec![(String::new(), "busy".into())], ..Default::default() });
+        let sent = bench.press("Play anyway");
+        assert!(matches!(&sent[..], [Command::LaunchWithoutCloud { app_id: 292030, .. }]));
+
+        // A conflict keeps the question it had.
+        let conflicts = vec![model::CloudConflict::default()];
+        bench.hold(CloudReport { app_id: 292030, conflicts, errors: vec![(String::new(), "busy".into())], ..Default::default() });
+        assert!(bench.library.cloud_question.is_none() && bench.library.cloud_hold.is_some());
+    }
+
+    #[test]
+    fn without_a_start_the_dialog_only_tells() {
+        let mut bench = Bench::new(steam());
+        bench.state.cloud.insert(292030, elsewhere());
+        bench.with(|library, ctx| library.tell_cloud_elsewhere(ctx, 292030));
+        bench.frame(vec![]);
+        assert!(!bench.frame(vec![]).0.iter().any(|t| t.0 == "Play anyway"));
+        assert!(bench.press("OK").is_empty() && bench.library.cloud_question.is_none());
+    }
+
+    #[test]
+    fn the_dialog_has_the_places_of_steams() {
+        let mut bench = Bench::new(steam());
+        bench.hold(elsewhere());
+        bench.frame(vec![]);
+        let texts = bench.frame(vec![]).0;
+        let left = |start: &str| texts.iter().find(|t| t.0.starts_with(start)).unwrap().1.left().round();
+        // 600 wide with 24 around it, in the middle of the window; the title after a mark of 30 and a gap of 8.
+        let edge = (1268.0 - 648.0) / 2.0 + 24.0;
+        let wide = bench.egui.memory(|m| m.area_rect(egui::Id::unique(("cloud-question", 292030u32)))).unwrap().width();
+        assert_eq!(wide, 648.0);
+        // The box around a text reaches a little over its first letter.
+        let near = |start: &str, at: f32| assert!((left(start) - edge - at).abs() <= 3.0, "{start}: {}", left(start) - edge);
+        near("You played", 0.0);
+        near("You can still", 0.0);
+        near("Cloud Out", 38.0);
+        let right = texts.iter().find(|t| t.0 == "Cancel").unwrap().1.center().x;
+        assert!(right > edge + 500.0, "the buttons stand at the right");
+    }
+}

@@ -4,6 +4,8 @@ use ui::widgets::EditMenu;
 use i18n::t;
 use super::{Entry, entries};
 
+#[path = "library_cloud.rs"]
+mod cloud;
 #[path = "library_game_data.rs"]
 mod game_data;
 #[path = "library_news.rs"]
@@ -385,6 +387,8 @@ pub struct Library {
     naming: Option<(Option<usize>, String, Option<AppId>)>,
     /// Launch waiting on a Steam Cloud conflict choice.
     cloud_hold: Option<CloudHold>,
+    /// The other questions about saves, before a game starts.
+    cloud_question: Option<cloud::Question>,
     flags: Option<super::settings::SharedFlags>,
     /// Updates already queued automatically this session.
     auto_queued: BTreeSet<AppId>,
@@ -613,7 +617,10 @@ impl Extension for Library {
             client::Event::CloudReport { report, held_launch } => {
                 let name = ctx.state.app_name(report.app_id).unwrap_or_default().to_string();
                 if let Some(args) = held_launch {
-                    self.cloud_hold = Some(CloudHold { app: report.app_id, args: args.clone(), report: report.clone() });
+                    match cloud::Question::about(report, args) {
+                        Some(question) => self.cloud_question = Some(question),
+                        None => self.cloud_hold = Some(CloudHold { app: report.app_id, args: args.clone(), report: report.clone() }),
+                    }
                 } else if report.uploaded > 0 {
                     ctx.toast(t!("{name}: saves uploaded to Steam Cloud", name = name));
                 } else if report.downloaded > 0 {
@@ -3998,7 +4005,7 @@ impl Library {
 
     /// Hidden from the library by the user.
     pub(crate) fn launch_dialog_pending(&self) -> bool {
-        self.cloud_hold.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
+        self.cloud_hold.is_some() || self.cloud_question.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
     /// "Uninstall?" for a game whose page may not be open.
@@ -4026,6 +4033,7 @@ impl Library {
         let t = ctx.theme.clone();
         self.steam_end_renaming(ui);
         self.cloud_conflict_dialog(ui, &t, ctx);
+        self.cloud_question(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
         // Steam keeps a game's Properties open whatever page the main window
         // shows, and what they ask for as well; the other themes draw these

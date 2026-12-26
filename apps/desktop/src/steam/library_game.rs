@@ -130,6 +130,7 @@ struct Field {
 #[derive(Clone, Copy)]
 enum FieldClick {
     SyncCloud,
+    CloudElsewhere,
     Properties(props::PropTab),
 }
 
@@ -942,6 +943,7 @@ impl Library {
                     (FieldClick::SyncCloud, Some(g)) => {
                         ctx.send(Command::CloudSync { app_id: game.id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep_local: vec![], keep_cloud: vec![], then_launch: None });
                     }
+                    (FieldClick::CloudElsewhere, _) => self.tell_cloud_elsewhere(ctx, game.id),
                     (FieldClick::Properties(tab), _) => self.props = Some(props::Props { app: game.id, tab, ..Default::default() }),
                     _ => {}
                 }
@@ -1014,6 +1016,10 @@ impl Library {
                     (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
                 }
                 r if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                r if !r.elsewhere.is_empty() => {
+                    let tip = t!("Changes from another device have not yet been uploaded to the Steam Cloud");
+                    (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere))
+                }
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
         };
