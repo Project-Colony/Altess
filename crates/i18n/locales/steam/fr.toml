@@ -123,7 +123,7 @@
 "Uncategorized|steam" = "Sans catégorie"
 "Favorites|steam" = "Favoris"
 "Hidden|steam" = "Masqués"
-"Recent|steam" = "Récents"
+"Recent|month" = "Récemment"
 "Syncing library" = "Synchronisation de la bibliothèque"
 "Steam is still refreshing data for some games. Your library may be missing games until this completes…" = "Les données de certains jeux sont toujours en cours d'actualisation par Steam. Il est possible que des jeux manquent dans votre bibliothèque tant que l'opération n'est pas terminée…"
 "What are Tools?" = "Que sont les outils ?"

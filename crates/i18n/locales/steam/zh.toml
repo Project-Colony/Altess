@@ -123,7 +123,7 @@
 "Uncategorized|steam" = "未分类"
 "Favorites|steam" = "收藏夹"
 "Hidden|steam" = "已隐藏"
-"Recent|steam" = "最近"
+"Recent|month" = "最近"
 "Syncing library" = "正在同步库"
 "Steam is still refreshing data for some games. Your library may be missing games until this completes…" = "Steam 还在发送部分游戏的数据。完成之前，库中可能缺少一些游戏…"
 "What are Tools?" = "什么是工具？"

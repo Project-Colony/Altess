@@ -227,7 +227,7 @@ fn era(time: u64, now: u64) -> ActivityGroup {
 
 fn era_label(era: ActivityGroup, now: u64) -> String {
     match era {
-        ActivityGroup::Recent => t!("Recent|steam").to_owned(),
+        ActivityGroup::Recent => t!("Recent|month").to_owned(),
         ActivityGroup::NoActivity => t!("No recorded activity|steam").to_owned(),
         era => era.label(ui::calendar_date(now).0),
     }

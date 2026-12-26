@@ -123,7 +123,7 @@
 "Uncategorized|steam" = "Без категории"
 "Favorites|steam" = "Избранное"
 "Hidden|steam" = "Скрыто"
-"Recent|steam" = "Недавние"
+"Recent|month" = "Недавнее"
 "Syncing library" = "Синхронизация библиотеки"
 "Steam is still refreshing data for some games. Your library may be missing games until this completes…" = "Steam ещё передаёт данные о части игр. Пока это не закончится, в библиотеке может не хватать игр…"
 "What are Tools?" = "Что такое инструменты?"
