@@ -337,9 +337,10 @@ fn account(app: &mut SteamApp, ui: &mut Ui, t: &Theme, rect: Rect, ground: Color
 /// right corner of the last one. For every window of the Steam interface.
 pub fn window_buttons(ui: &Ui, corner: Pos2) {
     let ctx = ui.ctx().clone();
-    let button = |place: f32, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32| {
+    // `id` stays when the name of the button changes, or the button would lose the keyboard.
+    let button = |place: f32, id: &str, name: &'static str, glyph: glyphs::Glyph, rest: Color32, fill: Color32| {
         let rect = Rect::from_min_size(corner - vec2(32.0 * place, 0.0), Vec2::splat(32.0));
-        let resp = spot(ui, name, rect, i18n::tr(name));
+        let resp = spot(ui, id, rect, i18n::tr(name));
         let k = over(ui, &resp, 0.15);
         if k > 0.0 {
             ui.painter().rect_filled(rect, SQUARE, fill.gamma_multiply(k));
@@ -348,14 +349,14 @@ pub fn window_buttons(ui: &Ui, corner: Pos2) {
         s::focus(ui, &resp, rect.shrink(2.0), SQUARE);
         resp.clicked()
     };
-    if button(1.0, "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27)) {
+    if button(1.0, "close", "Close", glyphs::CLOSE, hex(0x788a92), hex(0xe22a27)) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let (name, glyph) = if crate::chrome::fills_screen(&ctx) { ("Restore", glyphs::RESTORE) } else { ("Maximize", glyphs::MAXIMISE) };
-    if button(2.0, name, glyph, hex(0xacb2b8), s::MENU) {
+    if button(2.0, "maximise", name, glyph, hex(0xacb2b8), s::MENU) {
         crate::chrome::toggle_maximized(&ctx);
     }
-    if button(3.0, "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
+    if button(3.0, "minimise", "Minimize", glyphs::MINIMISE, hex(0xacb2b8), s::MENU) {
         crate::chrome::minimize(&ctx);
     }
 }
@@ -603,6 +604,7 @@ fn copied(ui: &Ui, from: Pos2, k: f32) {
 /// How a button of the bottom bar is built: a glyph of 16 points before or
 /// after its text, `gap` between them, and the space at its left and right end.
 struct Item {
+    id: &'static str,
     glyph: glyphs::Glyph,
     glyph_first: bool,
     gap: f32,
@@ -612,11 +614,11 @@ struct Item {
 /// Glyph and text turn white under the pointer. `left` gets the width of the
 /// button and says where it begins; its text is at most `most` wide.
 fn button(ui: &Ui, name: &str, y: f32, item: Item, left: impl Fn(f32) -> f32, most: f32) -> Response {
-    let Item { glyph, glyph_first, gap, sides } = item;
+    let Item { id, glyph, glyph_first, gap, sides } = item;
     let (word, width) = text(ui, name, w::font(12.0), most);
     let full = sides[0] + 16.0 + gap + width + sides[1];
     let rect = Rect::from_min_size(pos2(left(full), y - 13.0), vec2(full, 26.0));
-    let resp = spot(ui, glyph.0, rect, name);
+    let resp = spot(ui, id, rect, name);
     let k = over(ui, &resp, 0.1);
     let (glyph_x, text_x) = if glyph_first { (0.0, 16.0 + gap) } else { (width + gap, 0.0) };
     let start = rect.left() + sides[0];
@@ -629,9 +631,9 @@ fn button(ui: &Ui, name: &str, y: f32, item: Item, left: impl Fn(f32) -> f32, mo
 fn footer(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
     let bar = at.footer.shrink2(vec2(11.0, 0.0));
     let y = bar.center().y;
-    let add = button(ui, t!("Add a Game"), y, Item { glyph: glyphs::ADD, glyph_first: true, gap: 8.0, sides: [5.0, 10.0] }, |_| bar.left(), bar.width() / 3.0);
+    let add = button(ui, t!("Add a Game"), y, Item { id: "add", glyph: glyphs::ADD, glyph_first: true, gap: 8.0, sides: [5.0, 10.0] }, |_| bar.left(), bar.width() / 3.0);
     s::menu_under(&add, 4, |ui| menus::add_game(app, ui, actions));
-    let chat = button(ui, t!("Friends & Chat|steam"), y, Item { glyph: glyphs::FRIENDS, glyph_first: false, gap: 8.0, sides: [10.0, 5.0] }, |w| bar.right() - w, bar.width() / 3.0);
+    let chat = button(ui, t!("Friends & Chat|steam"), y, Item { id: "friends", glyph: glyphs::FRIENDS, glyph_first: false, gap: 8.0, sides: [10.0, 5.0] }, |w| bar.right() - w, bar.width() / 3.0);
     if chat.clicked() {
         app.friends_window.open = !app.friends_window.open;
     }
@@ -664,7 +666,7 @@ fn downloads(state: &client::State, ui: &mut Ui, center: Pos2, most: f32) -> Res
         Some(d) if !d.paused => progress(state, ui, center, most, d, done + 1, done + waiting),
         _ => {
             let label = summary(done, waiting, active.is_some());
-            let item = Item { glyph: glyphs::DOWNLOAD, glyph_first: true, gap: 10.0, sides: [5.0, 5.0] };
+            let item = Item { id: "downloads", glyph: glyphs::DOWNLOAD, glyph_first: true, gap: 10.0, sides: [5.0, 5.0] };
             button(ui, &label, center.y, item, |w| (center.x - w / 2.0).round(), most - 36.0)
         }
     }
@@ -744,6 +746,10 @@ mod tests {
         [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)]]
     }
 
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]
+    }
+
     #[test]
     fn what_the_library_opens_is_a_step_of_the_history() {
         let library = |arg: &str| ("library".to_owned(), (!arg.is_empty()).then(|| arg.to_owned()));
@@ -763,6 +769,43 @@ mod tests {
         let (mut back, mut arg) = (vec![library("620")], Some("install:620".to_owned()));
         step(&mut back, &mut vec![], "library", &mut arg, Some("620".into()), true);
         assert_eq!((back, arg.as_deref()), (vec![], Some("620")));
+    }
+
+    #[test]
+    fn a_button_that_changes_its_name_keeps_the_keyboard() {
+        let ctx = context();
+        let window = |maximized: bool| {
+            let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0))), ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
+            input
+        };
+        let mut run = |maximized, events| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..window(maximized) }, |ui| window_buttons(ui, pos2(1268.0, 0.0)));
+            out.textures_delta.clear();
+            ctx.memory(|m| m.focused())
+        };
+        run(false, vec![]);
+        run(false, key(egui::Key::Tab));
+        let focused = run(false, key(egui::Key::Tab));
+        assert!(focused.is_some());
+        assert_eq!(run(true, vec![]), focused);
+        assert_eq!(run(true, vec![]), focused, "the same place, now called Restore");
+
+        let (ctx, mut state) = (context(), client::State::default());
+        let bar = |state: &client::State, events| {
+            frame(&ctx, events, |ui| _ = downloads(state, ui, pos2(627.0, 1358.0), 380.0));
+            ctx.memory(|m| m.focused())
+        };
+        bar(&state, vec![]);
+        bar(&state, key(egui::Key::Tab));
+        let focused = bar(&state, vec![]);
+        assert!(focused.is_some());
+        state.downloads.insert(620, model::DownloadStatus { app_id: 620, phase: model::DownloadPhase::Downloading, ..Default::default() });
+        bar(&state, vec![]);
+        assert_eq!(bar(&state, vec![]), focused, "a download has started");
+        state.link = Link::Offline;
+        bar(&state, vec![]);
+        assert_eq!(bar(&state, vec![]), focused, "offline");
     }
 
     #[test]
