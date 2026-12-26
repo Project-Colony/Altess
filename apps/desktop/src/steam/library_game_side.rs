@@ -215,7 +215,8 @@ impl Library {
     /// The player's own note, written in place.
     fn steam_notes(&mut self, ui: &mut Ui, game: &Shown) {
         let state = &mut self.steam.game.side.writing;
-        let note = self.games.get(&game.id).map_or("", |s| s.notes.as_str());
+        let mut notes = self.notes.lock().unwrap();
+        let note = notes.text(game.id);
         // A note that is emptied keeps its field until the keyboard leaves it.
         if note.is_empty() && *state != Some(game.id) {
             if boxed(ui, t!("Notes|steam"), Links { right: t!("New Note"), ..Default::default() }, |_| {}).is_some() {
@@ -224,7 +225,7 @@ impl Library {
             }
             return;
         }
-        let note = &mut self.games.entry(game.id).or_default().notes;
+        let mut changed = false;
         boxed(ui, t!("Notes|steam"), Links::default(), |ui| {
             let edit = egui::TextEdit::multiline(note)
                 .id(note_id(game.id))
@@ -236,12 +237,16 @@ impl Library {
                 .desired_rows(1)
                 .desired_width(f32::INFINITY);
             let resp = ui.add(edit).with_edit_menu();
+            changed = resp.changed();
             if resp.has_focus() {
                 *state = Some(game.id);
             } else if resp.lost_focus() {
                 *state = None;
             }
         });
+        if changed {
+            notes.changed(game.id, ui.ctx());
+        }
     }
 
     fn steam_dlc(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
@@ -642,13 +647,13 @@ mod tests {
         let write = |bench: &mut Bench, text: &str| bench.frame(vec![egui::Event::Text(text.into())]);
         bench.frame(vec![]);
         write(&mut bench, "a");
-        assert_eq!(bench.library.games[&620].notes, "a");
+        assert_eq!(bench.library.notes.lock().unwrap().text(620), "a");
         bench.frame(vec![key(egui::Key::Backspace)]);
-        assert_eq!(bench.library.games[&620].notes, "");
+        assert_eq!(bench.library.notes.lock().unwrap().text(620), "");
         for letter in ["n", "e", "w"] {
             write(&mut bench, letter);
         }
-        assert_eq!(bench.library.games[&620].notes, "new", "written after it was empty");
+        assert_eq!(bench.library.notes.lock().unwrap().text(620), "new", "written after it was empty");
         // Emptied and left: the box with the link is back.
         for _ in 0..3 {
             bench.frame(vec![key(egui::Key::Backspace)]);

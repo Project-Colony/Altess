@@ -51,6 +51,8 @@ struct GameSettings {
     overlay_on: bool,
     /// Download language ("" = interface language).
     language: String,
+    /// Where notes were before `notes.rs`. Empty once the text is there.
+    #[serde(skip_serializing_if = "String::is_empty")]
     notes: String,
     /// Steam Cloud turned off for this game (on by default, like Steam).
     cloud_off: bool,
@@ -390,6 +392,7 @@ pub struct Library {
     /// The other questions about saves, before a game starts.
     cloud_question: Option<cloud::Question>,
     flags: Option<super::settings::SharedFlags>,
+    notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
     auto_queued: BTreeSet<AppId>,
     /// Games whose cloud usage was looked up this session.
@@ -824,6 +827,11 @@ impl Extension for Library {
         let saved: Saved = serde_json::from_str(data).unwrap_or_default();
         self.tile = if saved.tile > 0.0 { saved.tile } else { 160.0 };
         self.games = saved.games;
+        for (id, s) in self.games.iter_mut().filter(|(_, s)| !s.notes.is_empty()) {
+            if self.notes.lock().unwrap().take_in(*id, &s.notes) {
+                s.notes.clear();
+            }
+        }
         self.favorites = saved.favorites;
         self.hidden = saved.hidden;
         self.custom = saved.custom;
@@ -1388,8 +1396,8 @@ impl Library {
         }
     }
 
-    pub fn new(rt: tokio::runtime::Handle, egui: egui::Context, flags: super::settings::SharedFlags, layout: SharedLibraryLayout) -> Self {
-        Self { rt: Some(rt), egui: Some(egui), tile: 160.0, flags: Some(flags), layout: Some(layout), ..Default::default() }
+    pub fn new(rt: tokio::runtime::Handle, egui: egui::Context, flags: super::settings::SharedFlags, layout: SharedLibraryLayout, notes: crate::notes::SharedNotes) -> Self {
+        Self { rt: Some(rt), egui: Some(egui), tile: 160.0, flags: Some(flags), layout: Some(layout), notes, ..Default::default() }
     }
 
     /// Settings > Library > "Show What's new" (on unless turned off).
@@ -3340,8 +3348,11 @@ impl Library {
             ui.set_width(ui.available_width());
             ui.label(w::caption_text(&t, t!("NOTES")));
             ui.add_space(4.0);
-            let s = self.games.entry(id).or_default();
-            ui.add(egui::TextEdit::multiline(&mut s.notes).hint_text(t!("Write a note for yourself…")).desired_rows(3).desired_width(f32::INFINITY)).with_edit_menu();
+            let mut notes = self.notes.lock().unwrap();
+            let edit = egui::TextEdit::multiline(notes.text(id)).hint_text(t!("Write a note for yourself…")).desired_rows(3).desired_width(f32::INFINITY);
+            if ui.add(edit).with_edit_menu().changed() {
+                notes.changed(id, ui.ctx());
+            }
         });
         ui.add_space(12.0);
 
@@ -6144,6 +6155,25 @@ mod themed_library_tests {
         // A collection that has been deleted: the page of all collections.
         library.on_navigate("library", Some("col:uc-2"));
         assert_eq!(library.place().as_deref(), Some("collections"));
+    }
+
+    #[test]
+    fn a_note_in_the_settings_moves_to_the_one_store() {
+        let dir = std::env::temp_dir().join(format!("aurora-library-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("620.txt"), "from the overlay").unwrap();
+        let saved = r#"{"games":{"620":{"notes":"from the page"},"440":{"args":"-novid"}}}"#;
+        let notes = std::sync::Arc::new(std::sync::Mutex::new(crate::notes::Notes::in_folder(dir.clone())));
+        let mut library = Library { notes: notes.clone(), ..Default::default() };
+        library.load(saved);
+        assert_eq!(notes.lock().unwrap().text(620), "from the overlay\n\nfrom the page");
+        assert!(!library.save().unwrap().contains("from the page"));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // In demo mode nothing is written, so the settings keep it.
+        let mut library = Library::default();
+        library.load(saved);
+        assert!(library.save().unwrap().contains("from the page"));
     }
 
     #[test]

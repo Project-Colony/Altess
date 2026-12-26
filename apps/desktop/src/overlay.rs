@@ -111,7 +111,6 @@ pub struct Overlay {
     chat_with: Option<crate::builtin::group_chat::ChatTarget>,
     group_ui: crate::builtin::group_chat::GroupUiState,
     input: String,
-    notes: String,
     search: String,
     show_offline: bool,
     wins: [WinState; 9],
@@ -169,9 +168,6 @@ pub struct Overlay {
     screenshot_saves: Vec<(AppId, tokio::sync::oneshot::Receiver<Result<std::path::PathBuf, String>>)>,
     /// Pending screenshot request from the overlay UI button.
     take_shot_requested: bool,
-    /// App ID whose notes are currently loaded, and debounce timestamp for saving.
-    notes_app: Option<AppId>,
-    notes_dirty: Option<Instant>,
     /// Whether Aurora's live controller layout bridge is active for the running game.
     controller_route_enabled: Option<bool>,
     /// Last layout source confirmed applied by the game bridge.
@@ -215,7 +211,6 @@ impl Overlay {
             chat_with: None,
             group_ui: Default::default(),
             input: String::new(),
-            notes: String::new(),
             search: String::new(),
             show_offline: false,
             wins,
@@ -250,8 +245,6 @@ impl Overlay {
             screenshots_dirty: true,
             screenshot_saves: Vec::new(),
             take_shot_requested: false,
-            notes_app: None,
-            notes_dirty: None,
             controller_route_enabled: None,
             controller_applied_source: None,
         }
@@ -273,7 +266,6 @@ impl Overlay {
     /// (see `sync_hotkey`), so it keeps working normally everywhere else
     /// and the overlay never pops up over other apps.
     pub fn game_started(&mut self, app_id: AppId, enabled: bool) {
-        self.flush_notes();
         let same_app = self.game.is_some_and(|(id, _)| id == app_id);
         self.game = Some((app_id, Instant::now()));
         self.achievement_notifications.start(app_id);
@@ -294,9 +286,6 @@ impl Overlay {
         self.screenshots.clear();
         self.screenshots_dirty = true;
         self.take_shot_requested = false;
-        self.notes_app = Some(app_id);
-        self.notes_dirty = None;
-        self.notes = std::fs::read_to_string(notes_path(app_id)).unwrap_or_default();
         if !same_app {
             // Preserve a ControllerLayoutRoute event that arrived right before GameStarted.
             self.controller_applied_source = None;
@@ -367,7 +356,6 @@ impl Overlay {
         if self.ingame.is_none() && (self.open || self.passthrough.is_some()) {
             repaint_fallback(ctx);
         }
-        self.flush_notes();
         self.achievement_notifications = Default::default();
         self.achievement_window_visible = false;
         self.game = None;
@@ -389,7 +377,6 @@ impl Overlay {
         self.screenshots.clear();
         self.screenshots_dirty = true;
         self.take_shot_requested = false;
-        self.notes_app = None;
         self.controller_route_enabled = None;
         self.controller_applied_source = None;
         for w in &mut self.wins {
@@ -409,18 +396,6 @@ impl Overlay {
 
     pub fn game_achievements_unlocked(&mut self, app_id: AppId, achievements: &[model::Achievement]) {
         self.achievement_notifications.enqueue_stored(app_id, achievements);
-    }
-
-    fn flush_notes(&mut self) {
-        if let Some(app_id) = self.notes_app {
-            if self.notes_dirty.take().is_some() {
-                let path = notes_path(app_id);
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(path, &self.notes);
-            }
-        }
     }
 
     pub fn toggle(&mut self) {
@@ -1374,9 +1349,6 @@ fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     if active && ctx.embed_viewports() {
         software_cursor(&ctx);
     }
-    if app.overlay.notes_dirty.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(1)) {
-        app.overlay.flush_notes();
-    }
     let mut links = Vec::new();
     ctx.output_mut(|out| out.commands.retain(|command| {
         if let egui::OutputCommand::OpenUrl(url) = command
@@ -2104,19 +2076,17 @@ fn software_cursor(ctx: &egui::Context) {
     painter.line_segment([pts[2], pts[3]], Stroke::new(1.6, Color32::WHITE));
 }
 
-fn notes_path(app_id: AppId) -> std::path::PathBuf {
-    client::store::config_dir().join("notes").join(format!("{app_id}.txt"))
-}
-
 fn notes_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
+    let Some((id, _)) = app.overlay.game else { return };
     let screen = ctx.content_rect();
     let pos = pos2(520.0, (screen.bottom() - 460.0).max(STRIP + 80.0));
     ov_window(app, ctx, t, Win::Notes, &t!("Notes"), pos, vec2(360.0, 420.0), |app, ui| {
         ui.label(w::text(t!("Jot things down while you play. Saved automatically for this game."), 12.0, t.text_dim));
         ui.add_space(6.0);
         let size = ui.available_size();
-        if ui.add_sized(size, egui::TextEdit::multiline(&mut app.overlay.notes).font(w::font(14.0))).with_edit_menu().changed() {
-            app.overlay.notes_dirty = Some(Instant::now());
+        let mut notes = app.notes.lock().unwrap();
+        if ui.add_sized(size, egui::TextEdit::multiline(notes.text(id)).font(w::font(14.0))).with_edit_menu().changed() {
+            notes.changed(id, ui.ctx());
         }
     });
 }

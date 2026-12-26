@@ -292,7 +292,7 @@ fn open_unique_temp(dir: &Path, base_name: &str) -> std::io::Result<(std::fs::Fi
 
 /// Replace `path` with `bytes`, mode 0600 on Unix inside a 0700 parent dir,
 /// using a unique `O_EXCL` temporary file.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent directory"))?;
     ensure_private_dir(dir)?;

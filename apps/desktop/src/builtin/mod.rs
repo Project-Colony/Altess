@@ -35,10 +35,11 @@ pub fn registry(
     flags: settings::SharedFlags,
     themes: crate::app::SharedThemeManager,
     library_layout: crate::app::SharedLibraryLayout,
+    notes: crate::notes::SharedNotes,
 ) -> Registry {
     let mut r = Registry::default();
     r.register(store::Store::new(rt.clone(), ctx.clone()));
-    r.register(library::Library::new(rt.clone(), ctx.clone(), flags.clone(), library_layout));
+    r.register(library::Library::new(rt.clone(), ctx.clone(), flags.clone(), library_layout, notes));
     r.register(community_home::CommunityHome::new(rt.clone(), ctx.clone()));
     r.register(community::Community::default());
     r.register(profile::Profile::new(flags.clone()));

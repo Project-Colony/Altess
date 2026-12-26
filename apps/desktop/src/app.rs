@@ -271,6 +271,7 @@ pub struct SteamApp {
     pub forward: Vec<(String, Option<String>)>,
     pub current_arg: Option<String>,
     pub overlay: crate::overlay::Overlay,
+    pub notes: crate::notes::SharedNotes,
     pub demo: bool,
     pub activate: Option<Activate>,
     /// Set by "Exit" so closing really quits instead of hiding to the tray.
@@ -462,7 +463,9 @@ impl SteamApp {
         client::set_app_bindings(prefs.controller_bindings.clone());
         #[cfg(not(windows))]
         client::shaders::set_precompile(prefs.precompile_shaders);
-        let mut registry = crate::builtin::registry(rt.handle().clone(), cc.egui_ctx.clone(), flags.clone(), themes.clone(), library_layout.clone());
+        let notes = if demo { Default::default() } else { crate::notes::Notes::in_folder(client::store::config_dir().join("notes")) };
+        let notes = Arc::new(Mutex::new(notes));
+        let mut registry = crate::builtin::registry(rt.handle().clone(), cc.egui_ctx.clone(), flags.clone(), themes.clone(), library_layout.clone(), notes.clone());
         for id in &prefs.disabled {
             registry.set_enabled(id, false);
         }
@@ -518,6 +521,7 @@ impl SteamApp {
             forward: Vec::new(),
             current_arg: None,
             overlay,
+            notes,
             demo,
             activate: None,
             exiting: false,
@@ -1585,6 +1589,7 @@ impl eframe::App for SteamApp {
             }
         }
         crate::overlay::logic(self, ctx);
+        self.notes.lock().unwrap().write(false);
     }
 
     fn post_frame(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -2066,6 +2071,7 @@ impl eframe::App for SteamApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.notes.lock().unwrap().write(true);
         self.sync_client_preferences(true);
         self.prefs.steam_profile_ui = self.flags.lock().unwrap().steam_profile_ui;
         self.prefs.ext_data = self.registry.save_all().into_iter().collect();
