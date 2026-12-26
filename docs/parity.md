@@ -109,6 +109,7 @@ All native, no web view.
 | Separate Friends & Chat window that works while the main window is in the tray | Done |
 | Right-click menu: join game, view server info (live A2S query), watch game, view game info, invite to play, nickname, favorites, remove, block | Done |
 | Add friends, friend code, accept or ignore requests | Done |
+| Categories of friends, kept by Steam: create, rename, choose the members, remove | Written from the message definitions, not tried with Steam's servers yet |
 | Group chats, voice chat | Not yet |
 
 ## Community
