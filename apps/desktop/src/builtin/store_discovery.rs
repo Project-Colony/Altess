@@ -62,7 +62,7 @@ impl Store {
         self.discovery.clone()
     }
 
-    fn is_followed(&self, ctx: &Ctx, id: AppId) -> bool {
+    pub(super) fn is_followed(&self, ctx: &Ctx, id: AppId) -> bool {
         if ctx.state.account == "demo" {
             if let Some(&v) = self.demo_followed.get(&id) {
                 return v;
@@ -71,7 +71,7 @@ impl Store {
         ctx.state.followed_apps.contains(&id)
     }
 
-    fn is_ignored(&self, ctx: &Ctx, id: AppId) -> bool {
+    pub(super) fn is_ignored(&self, ctx: &Ctx, id: AppId) -> bool {
         if ctx.state.account == "demo" {
             if let Some(&v) = self.demo_ignored.get(&id) {
                 return v;

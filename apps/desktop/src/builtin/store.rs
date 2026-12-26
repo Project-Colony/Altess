@@ -26,6 +26,8 @@ mod suggest;
 mod micro;
 #[path = "store_points.rs"]
 mod points;
+#[path = "../steam/store.rs"]
+mod steam;
 
 enum Load<T> {
     Loading,
@@ -152,6 +154,8 @@ pub struct Store {
     lists_requested: bool,
     /// Big Picture's search, kept apart from the store page's own.
     tv_search: Option<(String, Shared<Vec<Item>>)>,
+    /// What the pages of the Steam interface remember.
+    steam: steam::State,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -238,6 +242,7 @@ impl Store {
             price_log_dirty: false,
             lists_requested: false,
             tv_search: None,
+            steam: Default::default(),
             search: None,
             view: View::Home,
             hero: 0,
@@ -844,6 +849,9 @@ impl Extension for Store {
                     }
                     w::fade_down(ui, bg, t.bg, 0.0);
                 }
+            }
+            if self.steam_page(ui, &t, ctx) {
+                return;
             }
             ui.add_space(6.0);
             w::centered(ui, 1200.0, 28.0, |ui| {
@@ -1555,6 +1563,9 @@ impl Store {
                 return;
             }
         };
+        if ui::steam(t) {
+            return self.steam_game(ui, t, ctx, id, &d);
+        }
 
         ui.add_space(6.0);
         w::centered(ui, max, pad.min(28.0), |ui| {
@@ -1852,6 +1863,9 @@ impl Store {
     /// The thumbnail strip: arrows at both ends, and the picked thumbnail
     /// scrolls to the middle, like Steam's.
     fn strip(&mut self, ui: &mut Ui, t: &Theme, d: &Details, trailers: &[store::browse::Trailer], width: f32) {
+        if ui::steam(t) {
+            return self.steam_strip(ui, t, d, trailers, width);
+        }
         let n_tr = trailers.len();
         let total = n_tr + d.screenshots.len();
         let arrow_w = 28.0;
@@ -2025,7 +2039,8 @@ pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
         match b {
             Block::Heading(s) => {
                 ui.add_space(12.0);
-                ui.label(w::text_bold(s.to_uppercase(), 13.5, t.text));
+                let title = s.to_uppercase();
+                ui.label(if ui::steam(t) { w::text(title, 14.0, crate::steam::web_style::TITLE) } else { w::text_bold(title, 13.5, t.text) });
                 ui.add_space(2.0);
             }
             Block::Paragraph(runs) => {

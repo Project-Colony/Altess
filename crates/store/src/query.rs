@@ -89,7 +89,7 @@ impl Default for Filters {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct QueryItem {
     pub app_id: AppId,
     pub name: String,
