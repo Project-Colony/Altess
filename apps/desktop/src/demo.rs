@@ -55,6 +55,18 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         let depot = |id, os: &str, size| model::DepotInfo { id, os: os.into(), manifests: vec![("public".into(), 1, size)], ..Default::default() };
         a.depots = vec![depot(413151, "windows", 640_000_000), depot(413153, "linux", 655_000_000)];
     }
+    // Versions and content of its own for DLC, for the Properties (`--page=library --arg=props:620`).
+    if let Some(a) = apps.iter_mut().find(|a| a.app_id == 620) {
+        let version = |name: &str, description: &str, days_ago: u64| model::Branch { name: name.into(), description: description.into(), build_id: 1, updated: now - days_ago * 86_400, password: false };
+        a.branches = vec![
+            version("public", "", 51),
+            version("beta", "What comes next, with the newest changes. Saves made with it may not load in the public version.", 3),
+            version("legacy", "Before the rework of the menus", 720),
+            model::Branch { password: true, ..version("internal", "Testers only", 1) },
+        ];
+        let depot = |id, language: &str, dlc_app, size| model::DepotInfo { id, language: language.into(), dlc_app, manifests: vec![("public".into(), 1, size)], ..Default::default() };
+        a.depots = vec![depot(621, "", None, 11 << 30), depot(622, "french", None, 640 << 20), depot(623, "german", None, 655 << 20), depot(624, "", Some(6202), 267_900_000)];
+    }
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
     apps.extend(tools::apps());
