@@ -524,9 +524,11 @@ pub fn toasts(app: &mut SteamApp, ctx: &egui::Context, keyboard_inset: f32) -> b
     if app.toasts.is_empty() {
         return true;
     }
-    let bar = app.state.phase == client::state::Phase::LoggedIn && !app.prefs.small_mode && !app.bigpicture.active;
+    let small = app.prefs.small_mode || app.state.phase != client::state::Phase::LoggedIn;
     let screen = ctx.content_rect();
-    let floor = screen.bottom() - keyboard_inset.max(if bar { 51.0 } else { 0.0 });
+    // Over the bottom bar, or the line of buttons in Big Picture.
+    let foot = if app.bigpicture.active { 48.0 } else if small { 0.0 } else { 51.0 };
+    let floor = screen.bottom() - keyboard_inset.max(foot);
     let id = egui::Id::unique("steam-toasts");
     let probe = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id));
     // The last four, the newest at the bottom.
