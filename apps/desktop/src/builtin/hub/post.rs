@@ -53,7 +53,7 @@ pub fn showable(p: &Post) -> bool {
 }
 
 /// Where a click on the post itself goes.
-fn open_target(p: &Post) -> Option<Click> {
+pub fn open_target(p: &Post) -> Option<Click> {
     // Announcements read best in the game's news (in the app).
     if p.kind == PostKind::Announcement && p.app_id != 0 {
         return Some(Click::News(p.app_id));

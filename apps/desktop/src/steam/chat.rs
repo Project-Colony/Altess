@@ -1026,7 +1026,7 @@ fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, front: ChatRoomId,
                 ui.painter().rect_filled(row.with_max_x(row.right() + 14.0), SQUARE, FRONT);
             }
             let lit = here || resp.hovered();
-            glyphs::paint(ui, Rect::from_center_size(pos2(row.left() + 26.0, row.center().y), Vec2::splat(16.0)), glyphs::LINES, if lit { Color32::WHITE } else { hex(0x686e73) });
+            glyphs::paint(ui, Rect::from_center_size(pos2(row.left() + 26.0, row.center().y), Vec2::splat(16.0)), glyphs::CHANNEL, if lit { Color32::WHITE } else { hex(0x686e73) });
             let words = cut(ui, name, w::font(14.0), row.width() - 70.0);
             s::galley(ui.painter(), pos2(row.left() + 44.0, row.center().y), Align::Min, words, if lit { Color32::WHITE } else { hex(0x7c8287) });
             if room.unread_badge() > 0 {

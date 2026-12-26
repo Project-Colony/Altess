@@ -1,7 +1,7 @@
 //! The main window around the pages: title row, tabs, address bar, bottom bar.
 //! Places and colors were read off pictures of the Steam client at scale 1.
 
-use super::{glyphs, menus};
+use super::{glyphs, menus, web_style};
 use crate::app::SteamApp;
 use crate::builtin::library::Library;
 use client::Link;
@@ -113,6 +113,8 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         ui.painter().rect_filled(page.with_max_y(page.top() + 1.0), SQUARE, hex(0x24282f));
         page.min.y += 1.0;
     }
+    // The pages of the web have a ground and colors of their own.
+    let t = if address.is_some() { web_style::theme(&t) } else { t };
     ui.painter().rect_filled(page, SQUARE, t.bg);
     crate::links::take_page_url(ui.ctx());
     let mut inner = ui.new_child(UiBuilder::new().id_salt("steam-page").max_rect(page));
