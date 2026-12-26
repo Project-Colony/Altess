@@ -13,6 +13,10 @@ mod files;
 mod forum;
 pub mod post;
 pub mod rich;
+#[path = "../../steam/hub.rs"]
+mod steam;
+
+pub use steam::seen;
 
 use client::hub::{self, FileKind, FileQuery, Request};
 use client::{Command, Event, State};
@@ -417,31 +421,37 @@ impl HubView {
         let salt = format!("hub-scroll-{view:?}");
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false])).show(ui, |ui| {
             let pad = if io.overlay { 4.0 } else { 24.0 };
+            let wide = if ui::steam(t) && !io.overlay { steam::WIDE } else { 1240.0 };
+            let top = ui.cursor().top();
             match &view {
                 View::Hub { app, tab } => {
                     self.hub_header(ui, t, io, *app, *tab);
-                    w::centered(ui, 1240.0, pad, |ui| files::hub_tab(self, ui, t, io, *app, *tab));
+                    w::centered(ui, wide, pad, |ui| files::hub_tab(self, ui, t, io, *app, *tab));
                 }
                 View::Guides(app) => {
                     self.hub_header(ui, t, io, *app, HubTab::Guides);
-                    w::centered(ui, 1240.0, pad, |ui| files::guides(self, ui, t, io, *app));
+                    w::centered(ui, wide, pad, |ui| files::guides(self, ui, t, io, *app));
                 }
-                View::Item(id) => w::centered(ui, 1240.0, pad, |ui| files::item(self, ui, t, io, *id)),
+                View::Item(id) => w::centered(ui, wide, pad, |ui| files::item(self, ui, t, io, *id)),
                 View::Forum { app, forum } => {
                     self.hub_header(ui, t, io, *app, HubTab::Discussions);
-                    w::centered(ui, 1240.0, pad, |ui| forum::forum(self, ui, t, io, *app, forum));
+                    w::centered(ui, wide, pad, |ui| forum::forum(self, ui, t, io, *app, forum));
                 }
                 View::Thread(url) => {
                     if let Some(app) = view.app() {
                         self.hub_header(ui, t, io, app, HubTab::Discussions);
                     }
-                    w::centered(ui, 1240.0, pad, |ui| forum::thread(self, ui, t, io, url));
+                    w::centered(ui, wide, pad, |ui| forum::thread(self, ui, t, io, url));
                 }
                 View::Achievements { app, friend } => w::centered(ui, 1100.0, pad, |ui| achievements::show(self, ui, t, io, *app, *friend)),
-                View::UserFiles { user, kind } => w::centered(ui, 1240.0, pad, |ui| files::user_files(self, ui, t, io, *user, *kind)),
+                View::UserFiles { user, kind } => w::centered(ui, wide, pad, |ui| files::user_files(self, ui, t, io, *user, *kind)),
                 View::Page(..) => {}
             }
-            ui.add_space(30.0);
+            if ui::steam(t) && !io.overlay {
+                crate::steam::web_style::end(ui, top, 30.0);
+            } else {
+                ui.add_space(30.0);
+            }
         });
         self.show_lightbox(ui, t);
     }
@@ -473,6 +483,9 @@ impl HubView {
 
     /// The hub's banner and tab row, shared by the hub, guides and discussions.
     fn hub_header(&mut self, ui: &mut Ui, t: &Theme, io: &mut Io, app: AppId, active: HubTab) {
+        if ui::steam(t) && !io.overlay {
+            return steam::header(ui, io, app, active);
+        }
         let name = io.state.app_name(app).map(String::from).unwrap_or_default();
         let full = ui.available_width();
         let h = if io.overlay { 92.0 } else { 150.0 };

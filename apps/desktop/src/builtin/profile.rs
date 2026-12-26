@@ -22,6 +22,8 @@ pub(crate) mod themes;
 mod showcases;
 #[path = "profile_sidebar.rs"]
 mod sidebar;
+#[path = "../steam/profile.rs"]
+mod steam;
 
 /// What the profile page shows: the profile, or one of its lists.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -173,7 +175,7 @@ impl Extension for Profile {
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         let t = ctx.theme.clone();
-        let steam_profile_ui = self.flags.lock().unwrap().steam_profile_ui;
+        let steam_profile_ui = ui::steam(&t) || self.flags.lock().unwrap().steam_profile_ui;
         ui.ctx().data_mut(|d| d.remove::<ProfileStyle>(profile_style_id()));
         // A custom profile URL: find its SteamID first.
         if let Some(vanity) = self.vanity.clone() {
@@ -249,17 +251,21 @@ impl Extension for Profile {
             Some(p) if !p.theme.is_empty() => themes::get(&p.theme),
             _ => info.as_ref().map(|i| i.theme.as_str()).filter(|t| !t.is_empty() && *t != "Default").and_then(themes::get),
         };
+        let steam_theme = steam::theme_or_default(&t, steam_theme);
         ui.ctx().data_mut(|d| d.insert_temp(profile_style_id(), ProfileStyle::Steam(steam_theme)));
 
         // Full-page background, like a Steam profile.
         let full = ui.max_rect();
-        let bg_url = info.as_ref().and_then(|i| i.background.clone());
+        // Its lists stand on the ground of the community in the Steam interface.
+        let bg_url = info.as_ref().and_then(|i| i.background.clone()).filter(|_| !ui::steam(&t) || self.section == Section::Profile);
         // Steam's page is black around and below a profile background,
         // whatever Aurora theme is in use.
         if bg_url.is_some() && self.section == Section::Profile {
             ui.painter().rect_filled(full, CornerRadius::ZERO, Color32::BLACK);
         }
-        if bg_url.is_none() {
+        if bg_url.is_none() && ui::steam(&t) {
+            crate::steam::web_style::ground(ui);
+        } else if bg_url.is_none() {
             w::gradient(ui.painter(), Rect::from_min_size(full.min, vec2(full.width(), 340.0)), t.accent.gamma_multiply(0.30), t.accent_2.gamma_multiply(0.18), true);
             w::fade_down(ui, Rect::from_min_size(full.min, vec2(full.width(), 340.0)), t.bg, 0.0);
         }
@@ -308,7 +314,7 @@ impl Extension for Profile {
                 let header_side_w = right_w;
                 let header_top = col.top();
                 // ---- header ----
-                let avatar_box = Rect::from_min_size(pos2(col.left() + 24.0, header_top + 24.0), vec2(166.0, 166.0));
+                let avatar_box = Rect::from_min_size(pos2(col.left() + 24.0, header_top + if ui::steam(&t) { 35.0 } else { 24.0 }), vec2(166.0, 166.0));
                 {
                     // Steam: a 166 px box, the picture inset 2 px (162 px) on
                     // the status color's border, and the frame drawn over the
@@ -330,7 +336,7 @@ impl Extension for Profile {
                 }
                 let name_x = col.left() + 228.0;
                 let name_w = (right_x - GUTTER - name_x).max(160.0);
-                let mut name_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(name_x, header_top + 28.0), vec2(name_w, col_h))).layout(Layout::top_down(Align::Min)));
+                let mut name_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(name_x, header_top + if ui::steam(&t) { 36.0 } else { 28.0 }), vec2(name_w, col_h))).layout(Layout::top_down(Align::Min)));
                 {
                     let ui = &mut name_ui;
                     ui.set_width(name_w);
@@ -347,7 +353,7 @@ impl Extension for Profile {
                                 // when there's no location line).
                                 let persona_block = ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(w::text(name, 30.0, Color32::WHITE));
+                                    ui.label(steam::large(&t, name, 24.0, 30.0, Color32::WHITE));
                                     // Steam's chevron: the names this profile used before.
                                     let chevron = ui.add(egui::Label::new(w::text(icons::CARET_DOWN, 16.0, t.text_dim)).sense(Sense::click()));
                                     let chevron = chevron.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Previous names"));
@@ -411,7 +417,7 @@ impl Extension for Profile {
                 let since = info.as_ref().and_then(|i| i.member_since);
                 self.header_side(&mut side_ui, &t, ctx, id, mine, since);
                 // Steam's header is at least 230 px tall; taller when its text runs longer.
-                let header_bottom = (header_top + HEADER_H).max(name_ui.min_rect().bottom() + 24.0).max(side_ui.min_rect().bottom() + 24.0);
+                let header_bottom = (header_top + if ui::steam(&t) { 228.0 } else { HEADER_H }).max(name_ui.min_rect().bottom().max(side_ui.min_rect().bottom()) + if ui::steam(&t) { 18.0 } else { 24.0 });
                 ui.allocate_rect(Rect::from_min_max(col.min, pos2(col.right(), header_bottom)), Sense::hover());
 
                 // ---- the two columns ----
@@ -442,8 +448,9 @@ impl Extension for Profile {
                 }
                 // Steam's right column is its own box with its content 10 px
                 // in, 12 px away from the left column.
-                let right_inner = right_w - PANEL_PAD * 2.0;
-                let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(right_x + PANEL_PAD, content_top + GUTTER), vec2(right_inner, col_h))).layout(Layout::top_down(Align::Min)));
+                let pad = if ui::steam(&t) { 0.0 } else { PANEL_PAD };
+                let right_inner = right_w - pad * 2.0;
+                let mut right_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(right_x + pad, content_top + GUTTER), vec2(right_inner, col_h))).layout(Layout::top_down(Align::Min)));
                 right_ui.set_width(right_inner);
                 self.right_column(&mut right_ui, &t, ctx, id, mine, open, &persona);
                 let content_bottom = left_ui.min_rect().bottom().max(right_ui.min_rect().bottom()) + GUTTER;
@@ -467,7 +474,7 @@ impl Extension for Profile {
                     }
                     // Other themes: the whole column tinted, the panels on top.
                     Some(theme) => {
-                        ui.painter().set(column_slot, egui::Shape::rect_filled(column, CornerRadius::ZERO, theme.column_fill()));
+                        ui.painter().set(column_slot, steam::column(&t, &theme, column));
                     }
                     // Steam's default look.
                     None => {
@@ -476,6 +483,7 @@ impl Extension for Profile {
                 }
             });
             ui.add_space(40.0);
+            steam::end(ui, &t);
         });
         if mine {
             self.clear_aliases_dialog(ui, &t, ctx);
@@ -620,6 +628,9 @@ impl Profile {
     /// off comments (Steam answers with the reason, which is shown).
     fn comments(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool) {
         self.request_social(ctx, id);
+        if ui::steam(t) {
+            return self.steam_comments(ui, t, ctx, id, mine);
+        }
         panel(ui, t, |ui| {
             let total = match ctx.state.comments.get(&id) {
                 Some(Ok(c)) => c.total,
@@ -1013,7 +1024,7 @@ pub(super) fn section_title(ui: &mut Ui, t: &Theme, title: &str) {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
             let bar = Rect::from_min_max(pos2(r.left() - PANEL_PAD, r.top() - PANEL_PAD), pos2(r.right() + PANEL_PAD, r.bottom()));
             w::gradient(ui.painter(), bar, theme.showcase_header_left, theme.showcase_header, true);
-            ui.painter().text(pos2(bar.left() + 10.0, bar.center().y), Align2::LEFT_CENTER, title, w::font(16.0), Color32::WHITE);
+            ui.painter().text(pos2(bar.left() + 10.0, bar.center().y), Align2::LEFT_CENTER, title, if ui::steam(t) { ui::steam_style::font_light(16.0) } else { w::font(16.0) }, Color32::WHITE);
             ui.add_space(PANEL_PAD);
         }
         None => {
@@ -1029,6 +1040,7 @@ pub(super) fn panel(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui)) {
     // Steam's panels: square, 10 px padding, 12 px apart.
     let style = profile_style(ui);
     let (fill, stroke, radius) = match style {
+        ProfileStyle::Steam(Some(_)) if let Some(look) = steam::panel_look(t) => look,
         ProfileStyle::Steam(Some(theme)) => (theme.panel_fill(), Stroke::NONE, CornerRadius::ZERO),
         _ => (t.chrome.gamma_multiply(0.85), Stroke::new(1.0, t.border), t.corner()),
     };
@@ -1056,6 +1068,9 @@ fn level_badge(ui: &mut Ui, t: &Theme, level: u32) {
     let c = colors[(level as usize / 10) % colors.len()];
     let color = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
     let (r, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+    if ui::steam(t) {
+        return steam::level(ui, r.center(), level, color);
+    }
     ui.painter().circle_stroke(r.center(), 16.0, Stroke::new(2.5, color));
     ui.painter().text(r.center(), Align2::CENTER_CENTER, level.to_string(), w::font_bold(13.5), t.text);
 }

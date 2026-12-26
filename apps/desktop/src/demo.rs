@@ -9,6 +9,7 @@ use model::{
 
 mod cloud;
 mod game_page;
+mod profile_page;
 mod tools;
 
 const BASE: u64 = 76561197960265728;
@@ -154,6 +155,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     events.push(Event::CloudReport { report: model::CloudReport { app_id: 620, up_to_date: 4, cloud_files: 4, finished: now - 3600, ..Default::default() }, held_launch: None });
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
+    events.extend(profile_page::events(now));
     events.extend(crate::builtin::hub::demo::events());
     events.extend(crate::builtin::community_home::demo_events());
     events

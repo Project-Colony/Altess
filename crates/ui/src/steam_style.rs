@@ -1473,7 +1473,7 @@ mod tests {
         frame(&ctx, 0.0, vec![], |ui| {
             assert_eq!(w::button(ui, &theme, None, "Save", w::Kind::Primary, w::Size::Md).rect.height(), 32.0);
             assert_eq!(w::menu_item(ui, &theme, crate::icons::GEAR, "Manage").rect.height(), 33.0);
-            assert_eq!(w::card(&theme).fill, CARD);
+            assert_eq!((w::card(&theme).fill, w::card(&theme).inner_margin.left), (theme.surface, 12));
         });
         let (ctx, theme) = (Context::default(), Theme::nevko());
         crate::install_fonts(&ctx);

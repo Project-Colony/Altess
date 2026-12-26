@@ -63,7 +63,7 @@ pub struct Filters {
     pub demos: bool,
     pub soundtracks: bool,
     pub coming_soon: bool,
-    /// Minimum review score (1-9; 7 = "Mostly positive" and up).
+    /// Minimum review score (1-9; 6 = "Mostly positive" and up).
     pub min_review_score: Option<u32>,
     pub hidden_descriptors: Vec<u32>,
 }
@@ -89,12 +89,16 @@ impl Default for Filters {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct QueryItem {
     pub app_id: AppId,
     pub name: String,
     pub header: String,
+    /// 616x353.
     pub capsule: Option<String>,
+    /// 231x87, and the tall one of the front page, 374x448.
+    pub small: Option<String>,
+    pub tall: Option<String>,
     pub price: Price,
     pub formatted_price: Option<String>,
     /// The price before the discount, as Steam formats it (sales only).
@@ -327,7 +331,8 @@ impl From<RawItem> for QueryItem {
         };
         let assets = i.assets.as_ref();
         let header = assets.and_then(|a| asset(&a.header)).unwrap_or_else(|| model::art::header(i.appid));
-        let capsule = assets.and_then(|a| asset(&a.main_capsule));
+        let picture = |of: fn(&RawAssets) -> &Option<String>| assets.and_then(|a| asset(of(a)));
+        let (capsule, small, tall) = (picture(|a| &a.main_capsule), picture(|a| &a.small_capsule), picture(|a| &a.hero_capsule));
         let bpo = i.best_purchase_option;
         let parse = |s: &Option<String>| s.as_deref().and_then(|v| v.parse::<u64>().ok());
         let (final_, initial, discount) = match &bpo {
@@ -340,6 +345,8 @@ impl From<RawItem> for QueryItem {
             name: i.name,
             header,
             capsule,
+            small,
+            tall,
             price: Price {
                 initial: initial.or(final_),
                 final_,
@@ -475,6 +482,8 @@ struct RawAssets {
     asset_url_format: Option<String>,
     header: Option<String>,
     main_capsule: Option<String>,
+    small_capsule: Option<String>,
+    hero_capsule: Option<String>,
 }
 
 #[derive(Deserialize)]
