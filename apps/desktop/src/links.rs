@@ -160,6 +160,7 @@ pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<
     match (page, arg.split_once(':')) {
         // A collection. Everything else with a colon does something to a game.
         ("library", Some(("col" | "col-name", _))) => Some(arg),
+        ("library", Some(("friend", _))) => None,
         ("library", Some((_, id))) => Some(id),
         ("servers", Some(("connect", _))) => None,
         ("library", _) if matches!(arg, "restore" | "add") => None,

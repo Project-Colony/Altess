@@ -354,6 +354,12 @@ impl Library {
         own.unwrap_or_else(|| choice.label().to_owned())
     }
 
+    /// Only the games that a friend has too.
+    pub(crate) fn steam_games_with(&mut self, friend: Option<SteamId>) {
+        self.steam.filter.choices = friend.map(Friend).into_iter().collect();
+        self.steam.filter.open = false;
+    }
+
     fn set_choice(&mut self, ctx: &Ctx, choice: Choice, on: bool) {
         set(&mut self.steam.filter.choices, choice, on);
         if let (Friend(steam_id), true) = (choice, on) {
