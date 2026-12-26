@@ -121,6 +121,17 @@ pub struct OwnedApp {
     /// "<hash>/header.jpg" (see [`art::remember`]).
     #[serde(default)]
     pub art: Vec<String>,
+    /// When the game first came out, Unix seconds.
+    #[serde(default)]
+    pub released: Option<u64>,
+    /// Metacritic score, 0 to 100.
+    #[serde(default)]
+    pub metacritic: Option<u8>,
+    /// Steam reviews: the class from 1 (overwhelmingly negative) to 9
+    /// (overwhelmingly positive), 0 without a score, and the percentage of
+    /// positive ones.
+    #[serde(default)]
+    pub reviews: (u8, u8),
     /// When the account acquired the app (the newest license containing it),
     /// Unix seconds. Package-level because Steam exposes license times per package.
     #[serde(default)]
