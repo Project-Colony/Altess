@@ -154,6 +154,9 @@ pub enum Command {
     /// Hand something to Valve's own programs. [`Event::WebLink`] or
     /// [`Event::HandOverFailed`] tells when that isn't possible.
     HandOver(Errand),
+    /// Ask for the names of apps, [`Event::AppNames`]. Those of the library and
+    /// those that were asked for before are left out.
+    NameApps(Vec<AppId>),
     /// For developers: let a game started by hand (a debugger, a test probe)
     /// use this session's Steam features. Answered with
     /// [`Event::GameAttached`]; nothing is reported to Steam as played.
@@ -513,6 +516,7 @@ impl std::fmt::Debug for Command {
             Command::CloudSync { app_id, install_dir, mode, keep, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep", keep).field("then_launch", then_launch).finish(),
             Command::CloudDelete { app_id, install_dir, names } => f.debug_struct("CloudDelete").field("app_id", app_id).field("install_dir", install_dir).field("names", names).finish(),
             Command::HandOver(errand) => f.debug_tuple("HandOver").field(errand).finish(),
+            Command::NameApps(apps) => f.debug_tuple("NameApps").field(apps).finish(),
             Command::StopGame { app_id } => f.debug_struct("StopGame").field("app_id", app_id).finish(),
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
             Command::JoinRunningGame { app_id, friend, connect } => f.debug_struct("JoinRunningGame").field("app_id", app_id).field("friend", friend).field("connect", connect).finish(),

@@ -1510,6 +1510,7 @@
 "Couldn't start Steam Link: {why}" = "Не удалось запустить Steam Link: {why}"
 "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again." = "В официальном клиенте Steam используется аккаунт {name}, а в Aurora другой. Войдите в Steam с аккаунтом из Aurora и попробуйте снова."
 "The official Steam client is installing this game too, so Aurora has paused its own download." = "Эту игру устанавливает и официальный клиент Steam, поэтому Aurora приостановила свою загрузку."
+"Unreleased Game|steam" = "Невыпущенная игра"
 "The demo starts no other programs." = "Демо-режим не запускает другие программы."
 
 # --- Sign-in and small windows ---

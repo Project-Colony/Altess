@@ -80,6 +80,19 @@ pub fn refused(ctx: &egui::Context, path: &str, why: String) {
     ctx.data_mut(|d| d.insert_temp(refusal(path), why));
 }
 
+/// The games of invitations in `event` that have no name here.
+pub fn nameless(state: &Client, event: &client::Event) -> Vec<AppId> {
+    use client::Event::*;
+    let invites: Vec<_> = match event {
+        Message(m) => vec![&m.invite],
+        History { messages, .. } => messages.iter().map(|m| &m.invite).collect(),
+        GroupMessage(m) => vec![&m.invite],
+        GroupHistory { messages, .. } => messages.iter().map(|m| &m.invite).collect(),
+        _ => return Vec::new(),
+    };
+    invites.into_iter().flatten().map(|invite| invite.app_id).filter(|app| state.app_name(*app).is_none()).collect()
+}
+
 /// Draws the invitation and gives what a click asks for.
 pub(super) fn show(ui: &mut Ui, t: &Theme, state: &Client, m: &Invited, asked: &mut Option<Action>) {
     let app = m.invite.app_id;
@@ -113,8 +126,9 @@ pub(super) fn show(ui: &mut Ui, t: &Theme, state: &Client, m: &Invited, asked: &
     }
 }
 
+/// Steam has no name for a game that isn't out, and says so.
 fn game(state: &Client, app: AppId) -> String {
-    state.app_name(app).map_or_else(|| t!("App {id}", id = app).to_string(), String::from)
+    state.app_name(app).unwrap_or(t!("Unreleased Game|steam")).to_owned()
 }
 
 /// What a notification or a list says about an invitation from `from`. `to` is
@@ -366,6 +380,18 @@ mod tests {
         stage.texts();
         stage.click(pos2(656.0 - 14.0, 16.0 + 14.0));
         assert_eq!(stage.texts(), ["Wren invited you to play *Portal 2 via Steam Remote Play"]);
+    }
+
+    #[test]
+    fn games_that_are_not_in_the_library_are_asked_for() {
+        let mut stage = Stage::new(vec![]);
+        let state = &mut stage.bench.state;
+        let message = |app_id| model::ChatMessage { invite: Some(GameInvite { app_id, ..Default::default() }), ..model::ChatMessage::new(2, 2, "", (1, 0)) };
+        assert_eq!(nameless(state, &client::Event::History { friend: 2, messages: vec![message(620), message(9), model::ChatMessage::new(2, 2, "hi", (2, 0))] }), [9]);
+        assert_eq!(nameless(state, &client::Event::Message(message(620))), [0; 0]);
+        assert_eq!(notice(state, &GameInvite { app_id: 9, ..Default::default() }, 2, ""), "Wren invited you to play Unreleased Game");
+        state.apply(&client::Event::AppNames(vec![(9, "Nine".into())]));
+        assert_eq!(nameless(state, &client::Event::Message(message(9))), [0; 0]);
     }
 
     #[test]

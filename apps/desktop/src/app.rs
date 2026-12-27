@@ -958,6 +958,10 @@ impl SteamApp {
                 self.friend_dialog = None;
             }
             self.state.apply(&e);
+            let nameless = crate::steam::game_invite::nameless(&self.state, &e);
+            if !nameless.is_empty() {
+                self.client.send(Command::NameApps(nameless));
+            }
             if let Event::Message(m) = &e && self.chat_window_shows(ctx, ChatTarget::Friend(m.friend)) {
                 // Read as it comes, or the list would show it as unread for a frame.
                 self.state.unread.remove(&m.friend);

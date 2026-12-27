@@ -1199,6 +1199,7 @@ async fn online(
                     }
                 }
                 Some(Command::HandOver(errand)) => st.hand_over(errand, |app_id| storage_busy(storage, app_id), sink),
+                Some(Command::NameApps(apps)) => st.name_apps(apps, sink),
                 Some(Command::AttachGame { app_id, install_dir }) => {
                     st.launched_dirs.insert(app_id, install_dir);
                     let token = st.ipc.register(app_id);
@@ -2713,7 +2714,7 @@ impl Online {
             emsg::CLIENT_PERSONA_STATE => {
                 let msg: CMsgClientPersonaState = p.body()?;
                 let mut changed = Vec::new();
-                let mut unknown_games = Vec::new();
+                let mut games = Vec::new();
                 for f in msg.friends {
                     let id = f.friendid();
                     let entry = self
@@ -2753,11 +2754,7 @@ impl Online {
                     if let Some(nick) = self.nicknames.get(&id) {
                         entry.nickname = Some(nick.clone());
                     }
-                    if let Some(app) = entry.game_app_id {
-                        if !self.apps.contains_key(&app) && self.names_asked.insert(app) {
-                            unknown_games.push(app);
-                        }
-                    }
+                    games.extend(entry.game_app_id);
                     if let Some(n) = f.game_name {
                         entry.game_name = (!n.is_empty()).then_some(n);
                     }
@@ -2790,15 +2787,7 @@ impl Online {
                 }
                 sink(Event::Personas(changed));
                 self.cache_dirty = true;
-                // Names for games friends play that aren't in our library.
-                if !unknown_games.is_empty() {
-                    let (conn, sink) = (self.conn.clone(), sink.clone());
-                    tokio::spawn(async move {
-                        if let Ok(names) = pics::names(&conn, &unknown_games).await {
-                            sink(Event::AppNames(names));
-                        }
-                    });
-                }
+                self.name_apps(games, sink);
             }
             crate::ipc::EMSG_MMS_LOBBY_DATA
             | crate::ipc::EMSG_MMS_LOBBY_CHAT
@@ -3346,6 +3335,19 @@ impl Online {
             let _ = sink2;
             let _ = done.send((app_id, msg));
         });
+    }
+
+    /// Ask once for the names of those that aren't in our library.
+    fn name_apps(&mut self, mut apps: Vec<AppId>, sink: &Sink) {
+        apps.retain(|app| !self.apps.contains_key(app) && self.names_asked.insert(*app));
+        if !apps.is_empty() {
+            let (conn, sink) = (self.conn.clone(), sink.clone());
+            tokio::spawn(async move {
+                if let Ok(names) = pics::names(&conn, &apps).await {
+                    sink(Event::AppNames(names));
+                }
+            });
+        }
     }
 
     fn is_downloading(&self, app_id: AppId) -> bool {

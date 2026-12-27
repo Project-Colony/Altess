@@ -1510,6 +1510,7 @@
 "Couldn't start Steam Link: {why}" = "Impossible de démarrer Steam Link : {why}"
 "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again." = "Le client Steam officiel utilise le compte {name}, et Aurora un autre. Connectez-vous à Steam avec le compte d'Aurora, puis réessayez."
 "The official Steam client is installing this game too, so Aurora has paused its own download." = "Le client Steam officiel installe aussi ce jeu. Aurora a donc mis son propre téléchargement en pause."
+"Unreleased Game|steam" = "un jeu non publié"
 "The demo starts no other programs." = "La démo ne lance aucun autre programme."
 
 # --- Sign-in and small windows ---

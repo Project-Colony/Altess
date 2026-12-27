@@ -1510,6 +1510,7 @@
 "Couldn't start Steam Link: {why}" = "无法启动 Steam Link：{why}"
 "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again." = "官方 Steam 客户端使用的是账户 {name}，而 Aurora 使用的是另一个账户。请用 Aurora 的账户登录 Steam，然后重试。"
 "The official Steam client is installing this game too, so Aurora has paused its own download." = "官方 Steam 客户端也在安装此游戏，因此 Aurora 已暂停自己的下载。"
+"Unreleased Game|steam" = "未发行的游戏"
 "The demo starts no other programs." = "演示模式不会启动其他程序。"
 
 # --- Sign-in and small windows ---
