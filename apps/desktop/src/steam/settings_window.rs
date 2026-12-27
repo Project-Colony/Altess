@@ -191,11 +191,20 @@ pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], add: i
 }
 
 /// [`window`] that can be made smaller than it opens, down to `least`.
-pub fn window_from(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
+pub fn window_from(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], add: impl FnMut(&mut Ui)) -> bool {
+    window_with(ctx, id, title, size, least, shell::window_buttons, add)
+}
+
+/// [`window`] with only the cross in its corner, as Steam has small windows.
+pub fn dialog(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], add: impl FnMut(&mut Ui)) -> bool {
+    window_with(ctx, id, title, size, size, shell::window_cross, add)
+}
+
+fn window_with(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], buttons: fn(&Ui, egui::Pos2), mut add: impl FnMut(&mut Ui)) -> bool {
     ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(id).or_default());
     let mut open = true;
     ctx.show_viewport_immediate(id, builder(ctx, id, title, size, least), |ui, _| {
-        open &= framed(ui, id, least, 1.0, |ui| {
+        open &= framed_with(ui, id, least, 1.0, buttons, |ui| {
             crate::chrome::drag_area(ui, ui.max_rect().with_max_y(32.0), true);
             add(ui);
         });
@@ -223,6 +232,10 @@ pub fn builder(ctx: &Context, id: ViewportId, title: &str, first: [f32; 2], leas
 /// the buttons and the edges. `light` is how strong the light of the top edge
 /// is, 0 to 1. False once it has been closed.
 pub fn framed(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    framed_with(ui, id, least, light, shell::window_buttons, add)
+}
+
+fn framed_with(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, buttons: fn(&Ui, egui::Pos2), add: impl FnOnce(&mut Ui)) -> bool {
     let open = !ui.input(|i| i.viewport().close_requested());
     let all = ui.max_rect();
     let first = ui.data(|d| d.get_temp::<Place>(place_id(id))).map_or(all.size(), |place| place.first);
@@ -239,7 +252,7 @@ pub fn framed(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, add: imp
     if crate::chrome::system_frame(ui.ctx()) {
         return open;
     }
-    shell::window_buttons(ui, all.right_top());
+    buttons(ui, all.right_top());
     if !crate::chrome::fills_screen(ui.ctx()) {
         shell::grip(ui.painter(), all.right_bottom());
     }
@@ -467,7 +480,7 @@ pub fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
 }
 
 #[cfg(test)]
-fn rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
+pub fn rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
     shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect()
 }
 
