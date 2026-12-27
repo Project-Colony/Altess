@@ -92,7 +92,7 @@ fn handle_storage_command(
             });
             let (jobs2, sink2) = (jobs.clone(), sink.clone());
             tokio::task::spawn_blocking(move || {
-                let result = local::manage::move_game(&game, &dest_library, &progress);
+                let result = local::manage::move_game(&game, &dest_library, &progress, &launch::in_use);
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 jobs2.lock().unwrap().moving.remove(&app_id);
                 sink2(Event::MoveFinished { app_id, result });

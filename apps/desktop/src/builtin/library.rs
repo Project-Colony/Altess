@@ -592,8 +592,8 @@ impl Extension for Library {
                         if rep.prefix_stayed {
                             ctx.toast(t!("The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."));
                         }
-                        if let Some(why) = &rep.left_behind {
-                            ctx.toast(t!("Some old files could not be deleted: {why}", why = why));
+                        for why in &rep.left_behind {
+                            ctx.toast(t!("Some old files could not be deleted: {why}", why = i18n::tr_dyn(why)));
                         }
                         ctx.act(extensions::Action::ReloadLocal);
                     }
