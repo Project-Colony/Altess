@@ -163,11 +163,26 @@ pub fn extra_libraries() -> Vec<PathBuf> {
 pub fn library_root_of(picked: &Path) -> PathBuf {
     picked
         .ancestors()
-        .find(|a| a.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("steamapps")))
+        .find(|a| is_steamapps(a))
         .and_then(Path::parent)
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(picked)
         .to_path_buf()
+}
+
+/// `SteamApps` counts only on a drive where that is the same folder: elsewhere
+/// it is a folder of the player's own.
+fn is_steamapps(dir: &Path) -> bool {
+    let Some(name) = dir.file_name() else { return false };
+    #[cfg(unix)]
+    let same = || {
+        use std::os::unix::fs::MetadataExt;
+        let id = |dir: &Path| fs::metadata(dir).ok().map(|m| (m.dev(), m.ino()));
+        id(dir).is_some_and(|own| id(&dir.with_file_name("steamapps")) == Some(own))
+    };
+    #[cfg(not(unix))]
+    let same = || true;
+    name == "steamapps" || name.eq_ignore_ascii_case("steamapps") && same()
 }
 
 /// Remember a library folder (and give it a `steamapps` folder). A folder
@@ -803,10 +818,22 @@ mod tests {
     #[test]
     fn a_folder_inside_a_library_means_the_library() {
         let library = Path::new("/mnt/games/SteamLibrary");
-        for inside in ["steamapps", "steamapps/common", "steamapps/common/Besiege", "SteamApps", ""] {
+        for inside in ["steamapps", "steamapps/common", "steamapps/common/Besiege", ""] {
             assert_eq!(library_root_of(&library.join(inside)), library, "{inside:?}");
         }
         assert_eq!(library_root_of(Path::new("steamapps")), Path::new("steamapps"), "nothing above it is known");
+        // A drive of that name: games must not go to the drive around it.
+        #[cfg(unix)]
+        {
+            let top = std::env::temp_dir().join(format!("sir-capitals-{}", std::process::id()));
+            let drive = top.join("SteamApps");
+            fs::create_dir_all(&drive).unwrap();
+            assert_eq!(library_root_of(&drive), drive);
+            // What a drive that takes both for the same looks like from here.
+            std::os::unix::fs::symlink("SteamApps", top.join("steamapps")).unwrap();
+            assert_eq!(library_root_of(&drive.join("common")), top);
+            fs::remove_dir_all(&top).unwrap();
+        }
     }
 
     #[test]
