@@ -216,6 +216,8 @@ pub enum Command {
     CreateChatGroup { name: Option<String>, invitees: Vec<SteamId> },
     InviteToChatGroup { group_id: GroupChatId, chat_id: Option<ChatRoomId>, friend: SteamId },
     JoinChatGroup { group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String> },
+    /// Go into the chat of a Steam group.
+    JoinClanChat { clan: SteamId },
     LeaveChatGroup { group_id: GroupChatId },
     SaveChatGroup { group_id: GroupChatId, name: String },
     RenameChatGroup { group_id: GroupChatId, name: String },
@@ -537,6 +539,7 @@ impl std::fmt::Debug for Command {
             Command::AckGroupMessage { group_id, chat_id, timestamp } => f.debug_struct("AckGroupMessage").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).finish(),
             Command::CreateChatGroup { name, invitees } => f.debug_struct("CreateChatGroup").field("name", name).field("invitees", invitees).finish(),
             Command::InviteToChatGroup { group_id, chat_id, friend } => f.debug_struct("InviteToChatGroup").field("group_id", group_id).field("chat_id", chat_id).field("friend", friend).finish(),
+            Command::JoinClanChat { clan } => f.debug_struct("JoinClanChat").field("clan", clan).finish(),
             Command::JoinChatGroup { group_id, chat_id, invite_code } => f.debug_struct("JoinChatGroup").field("group_id", group_id).field("chat_id", chat_id).field("invite_code", invite_code).finish(),
             Command::LeaveChatGroup { group_id } => f.debug_struct("LeaveChatGroup").field("group_id", group_id).finish(),
             Command::SaveChatGroup { group_id, name } => f.debug_struct("SaveChatGroup").field("group_id", group_id).field("name", name).finish(),

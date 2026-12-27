@@ -10,7 +10,7 @@
 
 mod group;
 
-pub use group::{Announced, Group, GroupPost, Join, Member, Members, POSTS, Presence, Rank, group_path};
+pub use group::{Announced, EventLine, Events, Group, GroupPost, Join, Member, Members, POSTS, Presence, Rank, day_number, group_path};
 
 use crate::community_actions::{self, NewTopicForm, ReplyTarget};
 use crate::market::Web;
@@ -85,8 +85,10 @@ pub enum Request {
     GroupPosts { group: SteamId, url: String, offset: u32, language: String },
     /// A page of its members, all or those who are found with `search`.
     GroupMembers { key: String, page: u32, search: String, language: String },
-    /// What people wrote about it, [`model::COMMENTS_PER_PAGE`] at a time.
-    GroupComments { group: SteamId, start: u32 },
+    /// What it has planned in a month, and what is over.
+    GroupEvents { key: String, year: i64, month: u32, language: String },
+    /// What people wrote about it, `count` at a time.
+    GroupComments { group: SteamId, start: u32, count: u32 },
     /// Accept or ignore an invitation to a group.
     AnswerGroupInvite { group: SteamId, accept: bool },
     /// Join a group, or ask its officers to. `key` as in [`Request::Group`].
@@ -121,7 +123,8 @@ pub enum Response {
     Group { key: String, result: Result<Group, String> },
     GroupPosts { group: SteamId, offset: u32, result: Result<Vec<GroupPost>, String> },
     GroupMembers { key: String, result: Result<Members, String> },
-    GroupComments { group: SteamId, start: u32, result: Result<model::Comments, String> },
+    GroupEvents { key: String, result: Result<Events, String> },
+    GroupComments { group: SteamId, start: u32, count: u32, result: Result<model::Comments, String> },
     /// What Steam said about a change of the account's place in a group.
     GroupChanged { group: SteamId, result: Result<(), String> },
     /// What Steam said about something that was written. `to` is the address of
@@ -456,6 +459,11 @@ pub fn members_key(key: &str, page: u32, search: &str) -> String {
     format!("{key}#{page}#{search}")
 }
 
+/// Cache key of a month of a group.
+pub fn events_key(key: &str, year: i64, month: u32) -> String {
+    format!("{key}#{year}-{month}")
+}
+
 /// The name of the comments of a group in [`Response::Posted`].
 pub fn comments_key(group: SteamId) -> String {
     format!("group:{group}")
@@ -491,7 +499,10 @@ pub struct Cache {
     pub group_posts: crate::read_cache::ReadCache<(SteamId, u32), Result<Vec<GroupPost>, String>, 64>,
     /// By [`members_key`].
     pub group_members: crate::read_cache::ReadCache<String, Result<Members, String>, 32>,
-    pub group_comments: crate::read_cache::ReadCache<(SteamId, u32), Result<model::Comments, String>, 64>,
+    /// By [`events_key`].
+    pub group_events: crate::read_cache::ReadCache<String, Result<Events, String>, 32>,
+    /// By the group, the first one and how many were asked for.
+    pub group_comments: crate::read_cache::ReadCache<(SteamId, u32, u32), Result<model::Comments, String>, 64>,
     /// Per group: how many answers about the account's place in it have come, and the last one.
     pub group_changed: HashMap<SteamId, (u32, Result<(), String>)>,
     /// The same for what was written, by the `to` of [`Response::Posted`].
@@ -577,8 +588,11 @@ impl Cache {
             Response::GroupMembers { key, result } => {
                 self.group_members.insert(key.clone(), result.clone());
             }
-            Response::GroupComments { group, start, result } => {
-                self.group_comments.insert((*group, *start), result.clone());
+            Response::GroupEvents { key, result } => {
+                self.group_events.insert(key.clone(), result.clone());
+            }
+            Response::GroupComments { group, start, count, result } => {
+                self.group_comments.insert((*group, *start, *count), result.clone());
             }
             Response::GroupChanged { group, result } => {
                 let e = self.group_changed.entry(*group).or_insert((0, Ok(())));
@@ -589,7 +603,7 @@ impl Cache {
                     // The pages it can stand on are read again.
                     self.topics.clear();
                     self.threads.retain(|key, _| key.rsplit_once('#').is_none_or(|(url, _)| url != to));
-                    self.group_comments.retain(|(group, _), _| comments_key(*group) != *to);
+                    self.group_comments.retain(|(group, ..), _| comments_key(*group) != *to);
                 }
                 let e = self.posted.entry(to.clone()).or_insert((0, Ok(String::new())));
                 *e = (e.0 + 1, result.clone());
@@ -702,7 +716,8 @@ pub async fn read_page(web: &Web, req: &Request) -> Option<Response> {
         Request::Group { key, language } => Response::Group { key: key.clone(), result: group::group(web, key, language).await },
         Request::GroupPosts { group, url, offset, language } => Response::GroupPosts { group: *group, offset: *offset, result: group::posts(*group, url, *offset, language).await },
         Request::GroupMembers { key, page, search, language } => Response::GroupMembers { key: members_key(key, *page, search), result: group::members(web, key, *page, search, language).await },
-        Request::GroupComments { group, start } => Response::GroupComments { group: *group, start: *start, result: crate::social::thread(&web.http, "Clan", *group, *start).await },
+        Request::GroupEvents { key, year, month, language } => Response::GroupEvents { key: events_key(key, *year, *month), result: group::events(web, key, (*year, *month), language).await },
+        Request::GroupComments { group, start, count } => Response::GroupComments { group: *group, start: *start, count: *count, result: crate::social::thread(&web.http, "Clan", *group, *start, *count).await },
         _ => return None,
     })
 }
@@ -1630,7 +1645,7 @@ mod tests {
             }
             c.apply(&Response::Topics { key: topics_key(1, "", 1), result: Ok(TopicPage::default()) });
             for group in [7, 8] {
-                c.apply(&Response::GroupComments { group, start: 0, result: Ok(Default::default()) });
+                c.apply(&Response::GroupComments { group, start: 0, count: 6, result: Ok(Default::default()) });
             }
         };
         fill(&mut c);

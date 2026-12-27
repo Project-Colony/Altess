@@ -120,6 +120,26 @@ pub struct GroupPost {
     pub comments: u32,
 }
 
+/// What a group has planned in a month, and what is over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Events {
+    /// The name of the month, in the language of the page.
+    pub month: String,
+    pub coming: Vec<EventLine>,
+    pub past: Vec<EventLine>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventLine {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    /// Unix time.
+    pub time: u64,
+    /// "3 comments...", in the language of the page.
+    pub about: String,
+}
+
 /// Where the pages of a group are: `gid/ID` or `groups/NAME`.
 pub fn group_path(key: &str) -> Option<String> {
     if !key.is_empty() && key.len() <= 20 && key.bytes().all(|b| b.is_ascii_digit()) {
@@ -280,6 +300,63 @@ pub fn parse_members(html: &str) -> Result<Members, String> {
     let here = between(links, "class=\"page_current\">", "<").and_then(|n| n.replace(',', "").parse().ok()).unwrap_or(1);
     let shown = paging.split_once(links).map_or("", |(_, rest)| rest.strip_prefix("</div>").unwrap_or(rest));
     Ok(Members { list, shown: strip_tags(shown.split("</div>").next().unwrap_or_default()), pages: last.max(here) })
+}
+
+pub(super) async fn events(web: &Web, key: &str, (year, month): (i64, u32), language: &str) -> Result<Events, String> {
+    let (y, m) = (year.to_string(), month.to_string());
+    let url = address(key, "/events", &[("xml", "1"), ("action", "eventFeed"), ("month", &m), ("year", &y), ("l", language)])?;
+    parse_events(&page(web, &url).await?, year, month)
+}
+
+/// Days since 1 January 1970.
+pub fn day_number(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let (era, of_era, m) = (y.div_euclid(400), y.rem_euclid(400), (i64::from(month) + 9) % 12);
+    let of_year = (153 * m + 2) / 5 + i64::from(day) - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// How far the clock of Steam's website is behind, in seconds: that of Seattle.
+/// Summer time goes from the second Sunday of March to the first of November.
+fn behind(year: i64, month: u32, day: u32) -> i64 {
+    let sunday = |month: u32, nth: i64| {
+        let first = day_number(year, month, 1);
+        // 4 January 1970 was a Sunday.
+        first + (3 - first).rem_euclid(7) + 7 * (nth - 1)
+    };
+    let today = day_number(year, month, day);
+    if (sunday(3, 2)..sunday(11, 1)).contains(&today) { 7 * 3600 } else { 8 * 3600 }
+}
+
+/// The page has the day and the time in words, on the clock of Steam's website:
+/// it does not know where Aurora runs.
+pub fn parse_events(xml: &str, year: i64, month: u32) -> Result<Events, String> {
+    if xml_field(xml, "results") != "OK" {
+        return Err("Steam didn't send the events of this group".into());
+    }
+    let event = |block: &str| {
+        let when = element(block, "<div class=\"eventDateBlock\"")?;
+        let (day, clock) = when.split_once("<br").map(|(day, rest)| (strip_tags(day), strip_tags(rest.split_once('>').map_or("", |r| r.1))))?;
+        let day: u32 = day.split(|c: char| !c.is_ascii_digit()).find(|n| !n.is_empty())?.parse().ok()?;
+        let (hour, rest) = clock.split_once(':')?;
+        let (hour, minute): (i64, i64) = (hour.trim().parse().ok()?, rest.get(..2)?.parse().ok()?);
+        let hour = match rest.get(2..)?.trim().to_ascii_lowercase().as_str() {
+            "am" => hour % 12,
+            "pm" => hour % 12 + 12,
+            _ => hour,
+        };
+        let title = &block[block.find("class=\"headlineLink\"")?..];
+        let url = between(title, "href=\"", "\"").filter(|url| validate_steam_url(url, "steamcommunity.com").is_ok())?;
+        Some(EventLine {
+            id: between(block, "id=\"", "_eventBlock\"")?.parse().ok()?,
+            title: strip_tags(between(title, ">", "</a>")?),
+            url: url.to_string(),
+            time: (day_number(year, month, day) * 86_400 + hour * 3600 + minute * 60 + behind(year, month, day)).max(0) as u64,
+            about: title.rsplit_once("</a>").and_then(|(rest, _)| rest.rsplit_once('>')).map(|(_, words)| decode(words.trim())).unwrap_or_default(),
+        })
+    };
+    let list = |tag: &str| xml.split(tag).skip(1).filter_map(event).collect();
+    Ok(Events { month: xml_field(xml, "monthName"), coming: list("<event "), past: list("<expiredEvent ") })
 }
 
 /// Announcements and events, newest first. They stand on the store's host, which

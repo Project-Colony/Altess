@@ -86,6 +86,14 @@ pub(crate) async fn answer_invite(conn: &Connection, group: SteamId, accept: boo
     })
 }
 
+/// The chat of a group. Steam makes one when there is none yet, as for its own client.
+pub(crate) async fn chat_of(conn: &Connection, group: SteamId) -> Result<model::GroupChatId, String> {
+    let ask = proto::CClanChatRoomsGetClanChatRoomInfoRequest { steamid: Some(group), autocreate: Some(true) };
+    let answer = conn.call::<_, proto::CClanChatRoomsGetClanChatRoomInfoResponse>("ClanChatRooms.GetClanChatRoomInfo#1", &ask).await;
+    let id = answer.map_err(|e| format!("Couldn't join group chat: {e}"))?.chat_group_summary.map_or(0, |s| s.chat_group_id());
+    Some(id).filter(|id| *id != 0).ok_or_else(|| "This group has no chat.".into())
+}
+
 /// Steam says why it refuses something in the body of its error answers too, so
 /// their status does not count here.
 async fn send(web: &Web, (url, fields): &Form, referer: &str) -> Result<String, String> {

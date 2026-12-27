@@ -158,3 +158,32 @@ fn reads_announcements_with_numbers_and_with_texts() {
     assert!(parse_posts(&serde_json::json!({ "success": 1 }), GROUP, "nightowls").unwrap().is_empty());
     assert!(parse_posts(&serde_json::json!({ "success": 42 }), GROUP, "nightowls").is_err());
 }
+
+#[test]
+fn days_are_counted_from_1970() {
+    assert_eq!([(1970, 1, 1), (1970, 1, 4), (2000, 2, 29), (2026, 12, 24), (1969, 12, 31)].map(|(y, m, d)| day_number(y, m, d)), [0, 3, 11_016, 20_811, -1]);
+}
+
+#[test]
+fn reads_the_events_of_a_month_on_the_clock_of_steams_website() {
+    let block = |tag: &str, id: u64, when: &str, clock: &str, title: &str| {
+        format!(
+            r#"<{tag} eventID="{id}"><![CDATA[<div class="eventBlock" id="{id}_eventBlock"><div class="eventLeftBlock">&nbsp;</div>
+<div class="eventDateBlock"><span class="hiliteTextRed">{when}</span><br /><span class="eventDateTime">{clock}</span></div>
+<div class="eventBlockIcon"><div class="playerAvatar"><a href="https://steamcommunity.com/groups/nightowls/events/{id}"><img src="https://community.fastly.steamstatic.com/x.jpg" /></a></div></div>
+<div class="eventBlockTitle"><a class="headlineLink" href="https://steamcommunity.com/groups/nightowls/events/{id}">{title}</a><br /><span class="eventSmallText"></span>
+<a href="https://steamcommunity.com/groups/nightowls/events/{id}">3 commentaires...</a></div><br clear="left" /></div>]]></{tag}>"#
+        )
+    };
+    let feed = |blocks: &str| format!(r#"<?xml version="1.0"?><response><results><![CDATA[OK]]></results><bPastMonth><![CDATA[0]]></bPastMonth><monthName><![CDATA[décembre]]></monthName><year><![CDATA[2026]]></year>{blocks}<eventCount><![CDATA[1]]></eventCount></response>"#);
+    let xml = feed(&(block("event", 7, "Thursday 31", "12:00am", "New &amp; old year") + &block("expiredEvent", 6, "Wednesday 23", "05:36pm", "Chess") + &block("expiredEvent", 5, "?", "", "Broken")));
+    let e = parse_events(&xml, 2026, 12).unwrap();
+    assert_eq!(e.month, "décembre");
+    // 23 December, 17:36 in Seattle, is 1:36 of the next day at Greenwich.
+    let chess = EventLine { id: 6, title: "Chess".into(), url: "https://steamcommunity.com/groups/nightowls/events/6".into(), time: 1_798_076_160, about: "3 commentaires...".into() };
+    assert_eq!(e.past, [chess], "one without a day is left out");
+    assert_eq!(e.coming.iter().map(|e| (e.title.as_str(), e.time)).collect::<Vec<_>>(), [("New & old year", 1_798_704_000)]);
+    // In summer that clock is an hour closer. It changed on 8 March and on 1 November.
+    assert_eq!([(3, 7), (3, 8), (7, 1), (10, 31), (11, 1)].map(|(m, d)| behind(2026, m, d) / 3600), [8, 7, 7, 7, 8]);
+    assert!(parse_events("<html></html>", 2026, 12).is_err());
+}

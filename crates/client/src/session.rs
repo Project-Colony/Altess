@@ -1441,6 +1441,15 @@ async fn online(
                 Some(Command::CreateChatGroup { name, invitees }) => crate::chat_groups::create_group(st.conn.clone(), st.me, st.active_groups.clone(), name, invitees, sink.clone()),
                 Some(Command::InviteToChatGroup { group_id, chat_id, friend }) => crate::chat_groups::invite_friend(st.conn.clone(), group_id, chat_id, friend, sink.clone()),
                 Some(Command::JoinChatGroup { group_id, chat_id, invite_code }) => crate::chat_groups::join_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, chat_id, invite_code, sink.clone()),
+                Some(Command::JoinClanChat { clan }) => {
+                    let (conn, me, active, sink) = (st.conn.clone(), st.me, st.active_groups.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        match crate::community_actions::chat_of(&conn, clan).await {
+                            Ok(id) => crate::chat_groups::join_group(conn, me, active, Some(id), None, None, sink),
+                            Err(e) => sink(Event::Error(e)),
+                        }
+                    });
+                }
                 Some(Command::LeaveChatGroup { group_id }) => crate::chat_groups::leave_group(st.conn.clone(), st.active_groups.clone(), group_id, sink.clone()),
                 Some(Command::SaveChatGroup { group_id, name }) => crate::chat_groups::save_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, name, sink.clone()),
                 Some(Command::RenameChatGroup { group_id, name }) => crate::chat_groups::rename_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, name, sink.clone()),
