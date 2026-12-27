@@ -21,6 +21,7 @@ pub mod shaders;
 mod installscript;
 pub mod market;
 pub mod web_pages;
+pub mod web_view;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
@@ -481,6 +482,8 @@ pub enum Command {
     WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
+    /// Show a page of Steam's website inside Aurora's own window, signed in.
+    OpenWebView { door: web_view::Door, page: web_window::WebPage },
     /// Voice chat: calls, its settings and the microphone test.
     Voice(model::voice::VoiceOp),
     LogOut,
@@ -686,6 +689,7 @@ impl std::fmt::Debug for Command {
             Command::Screenshots(_) => f.write_str("Screenshots"),
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
+            Command::OpenWebView { .. } => f.write_str("OpenWebView"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
@@ -696,6 +700,9 @@ impl std::fmt::Debug for Command {
 pub enum Event {
     /// An address in the web window that isn't Steam's, a file or `steam://`.
     WebLink(String),
+    /// A page inside Aurora's window leads to this one, where something is paid.
+    /// That is for the web window, or for the browser.
+    WebPay(String),
     /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.
