@@ -11,6 +11,7 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/downloads.rs"]
 mod steam;
+pub(crate) use steam::far_day;
 #[path = "../steam/settings_downloads.rs"]
 mod steam_settings;
 

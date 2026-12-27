@@ -473,7 +473,8 @@ fn side(hv: &mut HubView, ui: &mut Ui, io: &mut Io, g: &Group) {
             let from = (end + 8.0).max(row.left() + 70.0);
             s::galley(ui.painter(), pos2(from, row.top() + 16.5), Align::Min, web::cut(ui.painter(), value, w::font(12.0), FAINT, row.right() - from), FAINT);
         }
-        if own::place(io.state, g.id) == client::community_actions::ClanRelationship::Member {
+        let member = own::place(io.state, g.id) == client::community_actions::ClanRelationship::Member;
+        if member {
             ui.add_space(12.0);
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
             if web::link_at(ui, "leave", row.left_center(), t!("Leave Group|steam"), w::font(14.0), hex(0xe1e1e1)).clicked() {
@@ -481,7 +482,7 @@ fn side(hv: &mut HubView, ui: &mut Ui, io: &mut Io, g: &Group) {
             }
         }
         if !g.games.is_empty() {
-            ui.add_space(24.0);
+            ui.add_space(if member { 24.0 } else { 37.0 });
             s::line(ui.painter(), ui.cursor().min + vec2(0.0, 7.0), Align::Min, &t!("Associated games").to_uppercase(), w::font(12.0), FAINT);
             ui.add_space(27.0);
             parts::panel_line(ui, 14.0);
@@ -844,8 +845,11 @@ fn card(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, post: &
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), head_high), Sense::hover());
     let y = head.top() + 24.5;
     let end = s::line(ui.painter(), pos2(head.left() + 24.0, y), Align::Min, &kind_name(post.kind).to_uppercase(), w::font_bold(12.0), s::BLUE).right();
+    // The year stands there only when it is another one.
+    let time = local_time(post.time);
+    let day = if ui::calendar_date(time).0 == own::today().0 { crate::builtin::downloads::far_day(time) } else { ui::date(time) };
     let end = s::line(ui.painter(), pos2(end + 6.0, y), Align::Min, &t!("Posted|event").to_uppercase(), w::font(12.0), web::GREY).right();
-    s::line(ui.painter(), pos2(end + 5.0, y), Align::Min, &ui::date(post.time), w::font(12.0), web::GREY);
+    s::line(ui.painter(), pos2(end + 5.0, y), Align::Min, &day, w::font(12.0), web::GREY);
     ui.painter().galley(head.min + vec2(24.0, 37.0), title, Color32::WHITE);
     ui.add_space(32.0);
     egui::Frame::NONE.inner_margin(Margin::symmetric(24, 0)).show(ui, |ui| {
