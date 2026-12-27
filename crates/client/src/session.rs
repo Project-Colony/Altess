@@ -4952,7 +4952,12 @@ impl Online {
         sink(Event::CloudSyncing { app_id });
         let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         tokio::spawn(async move {
+            let waited = guard.is_none();
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
+            if waited {
+                // The report of the task before this one said that the sync is over.
+                sink(Event::CloudSyncing { app_id });
+            }
             let dir = target.install_dir.clone();
             let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
             if crate::cloud_game::settled(&report) {
@@ -5635,6 +5640,25 @@ mod reorder_tests {
         drop(start);
         st.settle_leftover(rx.recv().await.unwrap(), &sink, &tx);
         assert!(st.leftover.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_waited_for_another_sync_is_seen() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        let (me, app_id) = (76561198000000125, 4_100_000_002);
+        let st = session(&net::Connection::loopback().0, me, 76561198000000999);
+        let mut state = crate::State::default();
+        // The page of the game looks at the cloud while the game closes.
+        let look = super::cloud_lock(me, app_id).try_lock_owned().unwrap();
+        let target = crate::cloud::Target { app_id, steam_id: me, install_dir: "/nowhere".into(), steam_root: None, config: None, cell_id: 0, prefix_user: None };
+        st.upload_saves(app_id, target, &sink, false);
+        state.apply(&rx.recv().await.unwrap());
+        state.apply(&crate::Event::CloudReport { report: model::CloudReport { app_id, ..Default::default() }, held_launch: None });
+        assert!(state.cloud_syncing.is_empty());
+        drop(look);
+        state.apply(&rx.recv().await.unwrap());
+        assert!(state.cloud_syncing.contains(&app_id));
     }
 
     /// `me` with one friend, in a game while another session is playing.
