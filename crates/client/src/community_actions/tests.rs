@@ -153,6 +153,7 @@ fn builds_and_reads_joining_and_leaving() {
     let (url, fields) = join_form("nightowls", "abc").unwrap();
     assert_eq!((url.as_str(), fields), ("https://steamcommunity.com/groups/nightowls", vec![("action", "join".to_string()), ("sessionID", "abc".to_string())]));
     assert_eq!(join_form(&GROUP.to_string(), "abc").unwrap().0, format!("https://steamcommunity.com/gid/{GROUP}"));
+    assert_eq!(join_form("1337", "abc").unwrap().0, "https://steamcommunity.com/groups/1337");
     assert!(join_form("../evil", "abc").is_err());
     assert_eq!(join_answer("<div class=\"grouppage_header_name\">A group</div>"), Ok(()));
     let error = r#"<div class="error_ctn"><div id="message"><h1>Sorry!</h1><p class="sectionText">An error was encountered:<br><br></p>

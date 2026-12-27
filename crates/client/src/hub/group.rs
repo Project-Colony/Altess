@@ -140,12 +140,12 @@ pub struct EventLine {
     pub about: String,
 }
 
-/// Where the pages of a group are: `gid/ID` or `groups/NAME`.
+/// Where the pages of a group are: `gid/ID` or `groups/NAME`. A name can have
+/// nothing but digits too, so only the full id of a group is taken for one.
 pub fn group_path(key: &str) -> Option<String> {
-    if !key.is_empty() && key.len() <= 20 && key.bytes().all(|b| b.is_ascii_digit()) {
-        return Some(format!("gid/{key}"));
-    }
-    (!key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).then(|| format!("groups/{key}"))
+    let fits = !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let kind = if key.parse().is_ok_and(is_clan) { "gid" } else { "groups" };
+    fits.then(|| format!("{kind}/{key}"))
 }
 
 /// A page of a group with its query.

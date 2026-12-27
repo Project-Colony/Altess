@@ -102,6 +102,10 @@ fn a_group_that_is_gone_says_so() {
 fn only_names_and_numbers_become_addresses() {
     assert_eq!(group_path("103582791429521412").unwrap(), "gid/103582791429521412");
     assert_eq!(group_path("night-owls_7").unwrap(), "groups/night-owls_7");
+    // Names of digits only, and the id of a person.
+    for name in ["1337", "007", "76561197960265729", "99999999999999999999999"] {
+        assert_eq!(group_path(name).unwrap(), format!("groups/{name}"));
+    }
     for bad in ["", "../market", "a/b", "a?b", "a b", "é"] {
         assert_eq!(group_path(bad), None, "{bad}");
     }

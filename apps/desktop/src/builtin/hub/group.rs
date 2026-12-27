@@ -752,8 +752,9 @@ mod tests {
     }
 
     #[test]
-    fn a_group_with_a_name_of_digits_goes_by_its_id() {
+    fn a_group_goes_by_its_name_unless_that_reads_as_an_id() {
         let named = |url: &str| key_of(&Group { id: 103582791429521412, url: url.into(), ..Default::default() });
-        assert_eq!([named("NightOwls"), named("1337"), named("")], ["nightowls", "103582791429521412", "103582791429521412"]);
+        assert_eq!([named("NightOwls"), named("1337")], ["nightowls", "1337"]);
+        assert_eq!([named(""), named("103582791429521999")], ["103582791429521412"; 2]);
     }
 }

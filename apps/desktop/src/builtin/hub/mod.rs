@@ -219,7 +219,8 @@ impl View {
             _ => return None,
         };
         let mut parts = path.split('/');
-        matches!(parts.next()?, "groups" | "gid").then(|| parts.next())?.filter(|key| hub::group_path(key).is_some()).map(|key| key.to_ascii_lowercase())
+        let (kind, key) = (parts.next()?, parts.next()?);
+        (hub::group_path(key)? == format!("{kind}/{key}")).then(|| key.to_ascii_lowercase())
     }
 
     /// Short name for a back button or window title.
@@ -320,9 +321,8 @@ fn route_in_all(url: &str) -> Option<View> {
             // Steam's own forums belong to no game.
             ["discussions", "forum", n, topic, ..] if topic.chars().all(|c| c.is_ascii_digit()) => Some(View::Thread(format!("https://steamcommunity.com/discussions/forum/{}/{topic}/", n.parse::<u32>().ok()?))),
             ["discussions", "forum", n, ..] => Some(View::Forum { app: 0, forum: format!("discussions/forum/{}/", n.parse::<u32>().ok()?) }),
-            // A name of digits only would be taken for an id.
-            ["groups", name, ..] if name.bytes().all(|b| b.is_ascii_digit()) => None,
             [kind @ ("groups" | "gid"), key, more @ ..] => {
+                // Not a name that reads as an id, and not a part of an id.
                 hub::group_path(key).filter(|path| path.starts_with(kind))?;
                 let key = key.to_string();
                 match more {
@@ -910,10 +910,22 @@ mod tests {
             assert_eq!(thread.group().as_deref(), Some("nightowls"));
             assert_eq!(route(&format!("https://steamcommunity.com/groups/NightOwls/{topic}?ctp=2#c5")), Some(thread));
         }
+        // A name of digits only is a name, in every address of the group.
+        let numbered = View::Group { key: "1337".into(), tab: GroupTab::Overview };
+        assert_eq!(route("https://steamcommunity.com/groups/1337"), Some(numbered.clone()));
+        assert_eq!(numbered.group().and_then(|key| hub::group_path(&key)).as_deref(), Some("groups/1337"));
+        for path in ["groups/1337/discussions/0/42/", "groups/1337/eventcomments/42/"] {
+            assert_eq!(View::Thread(format!("https://steamcommunity.com/{path}")).group().as_deref(), Some("1337"));
+        }
+        // The page of the id would be that of another group.
+        for path in ["groups/103582791429521412/discussions/", "gid/1337/discussions/", "app/620/discussions/", "discussions/forum/1/"] {
+            assert_eq!(View::Forum { app: 0, forum: path.into() }.group(), None, "{path}");
+        }
         // Without a page here: a curator, a single announcement or event, a name that looks like an id.
-        for other in ["nightowls/curation", "nightowls/events/7", "nightowls/announcements/detail/501", "1337", "../market", "nightowls/discussions/search/"] {
+        for other in ["nightowls/curation", "nightowls/events/7", "nightowls/announcements/detail/501", "103582791429521412", "../market", "nightowls/discussions/search/"] {
             assert_eq!(route(&format!("https://steamcommunity.com/groups/{other}")), None, "{other}");
         }
+        assert_eq!(route("https://steamcommunity.com/gid/1337"), None);
         assert_eq!(route("https://stardewvalleywiki.com/Tools"), None);
         assert_eq!(route("https://store.steampowered.com/checkout/"), None);
     }
