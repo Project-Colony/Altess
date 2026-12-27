@@ -134,7 +134,7 @@ pub fn count(n: u64) -> String {
     grouped(n, gap)
 }
 
-fn grouped(n: u64, gap: char) -> String {
+pub fn grouped(n: u64, gap: char) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 2);
     for (i, digit) in digits.chars().enumerate() {

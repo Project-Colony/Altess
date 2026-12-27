@@ -16,7 +16,7 @@ pub mod rich;
 #[path = "../../steam/hub.rs"]
 mod steam;
 
-pub use steam::seen;
+pub use steam::{forum::topic_row, learn, seen, tabs, target};
 
 use client::hub::{self, FileKind, FileQuery, Request};
 use client::{Command, Event, State};
@@ -46,6 +46,9 @@ pub enum HubTab {
     Workshop,
     News,
     Guides,
+    /// These two have a tab only in the Steam interface.
+    Broadcasts,
+    Reviews,
 }
 
 impl HubTab {
@@ -61,6 +64,8 @@ impl HubTab {
             HubTab::Workshop => t!("Workshop"),
             HubTab::News => t!("News"),
             HubTab::Guides => t!("Guides"),
+            HubTab::Broadcasts => t!("Broadcasts"),
+            HubTab::Reviews => t!("Reviews"),
         }
         .to_string()
     }
@@ -75,11 +80,13 @@ impl HubTab {
             HubTab::Workshop => "workshop",
             HubTab::News => "news",
             HubTab::Guides => "guides",
+            HubTab::Broadcasts => "broadcasts",
+            HubTab::Reviews => "reviews",
         }
     }
 
     fn from_slug(s: &str) -> HubTab {
-        HubTab::ALL.into_iter().find(|t| t.slug() == s).unwrap_or_default()
+        HubTab::ALL.into_iter().chain([HubTab::Broadcasts, HubTab::Reviews]).find(|t| t.slug() == s).unwrap_or_default()
     }
 }
 
@@ -234,6 +241,9 @@ pub fn route(url: &str) -> Option<View> {
                     _ => View::Hub { app, tab: HubTab::All },
                 })
             }
+            // Steam's own forums belong to no game.
+            ["discussions", "forum", n, topic, ..] if topic.chars().all(|c| c.is_ascii_digit()) => Some(View::Thread(format!("https://steamcommunity.com/discussions/forum/{}/{topic}/", n.parse::<u32>().ok()?))),
+            ["discussions", "forum", n, ..] => Some(View::Forum { app: 0, forum: format!("discussions/forum/{}/", n.parse::<u32>().ok()?) }),
             ["stats", id, ..] => Some(View::Achievements { app: id.parse().ok()?, friend: None }),
             ["profiles", id, "stats", app, ..] => Some(View::Achievements { app: app.parse().ok()?, friend: id.parse().ok() }),
             ["profiles", id, what @ ("screenshots" | "images" | "videos" | "myworkshopfiles"), ..] => {
@@ -292,9 +302,28 @@ impl<'a> Io<'a> {
     fn go(&mut self, v: View) {
         self.open.push(v);
     }
+    /// Ask for one of Steam's web pages, once.
+    fn ask_page(&mut self, req: client::web_pages::Request) {
+        if page_wanted(&req) {
+            self.send(Command::WebPage(req));
+        }
+    }
     fn lang(&self) -> String {
         i18n::language().steam_name().to_string()
     }
+}
+
+/// Whether a web page is to be asked for now: once, then again after a while.
+pub fn page_wanted(req: &client::web_pages::Request) -> bool {
+    static ASKED: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap();
+    asked.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(30));
+    let key = req.key();
+    let new = asked.iter().all(|a| a.0 != key);
+    if new {
+        asked.push((key, std::time::Instant::now()));
+    }
+    new
 }
 
 /// Filters and paging of a list (guides, screenshots…).
@@ -341,6 +370,8 @@ pub struct HubView {
     user_filters: HashMap<(SteamId, FileKind), hub::UserFilter>,
     /// The search in that page's game menu.
     user_game_search: String,
+    /// What is written in the search field of a forum or of a thread.
+    topic_search: String,
 }
 
 impl HubView {
@@ -423,6 +454,9 @@ impl HubView {
             let pad = if io.overlay { 4.0 } else { 24.0 };
             let wide = if ui::steam(t) && !io.overlay { steam::WIDE } else { 1240.0 };
             let top = ui.cursor().top();
+            if ui::steam(t) && !io.overlay && steam::show(self, ui, t, io, &view) {
+                return crate::steam::web_style::end(ui, top, 30.0);
+            }
             match &view {
                 View::Hub { app, tab } => {
                     self.hub_header(ui, t, io, *app, *tab);
@@ -721,6 +755,8 @@ mod tests {
             Some(View::Thread("https://steamcommunity.com/app/413150/discussions/0/564798618066955213/".into()))
         );
         assert_eq!(route("https://steamcommunity.com/app/413150/tradingforum/"), Some(View::Forum { app: 413150, forum: "tradingforum/".into() }));
+        assert_eq!(route("https://steamcommunity.com/discussions/forum/1/"), Some(View::Forum { app: 0, forum: "discussions/forum/1/".into() }));
+        assert_eq!(route("https://steamcommunity.com/discussions/forum/1/415/?ctp=2"), Some(View::Thread("https://steamcommunity.com/discussions/forum/1/415/".into())));
         assert_eq!(route("https://steamcommunity.com/app/440/workshop/"), Some(View::Page("workshop".into(), Some("440".into()))));
         assert_eq!(route("https://store.steampowered.com/app/620/Portal_2/"), Some(View::Page("store".into(), Some("app:620".into()))));
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729"), Some(View::Page("profile".into(), Some("76561197960265729".into()))));
@@ -740,6 +776,7 @@ mod tests {
             View::Guides(7),
             View::Forum { app: 1, forum: String::new() },
             View::Forum { app: 1, forum: "discussions/2/".into() },
+            View::Forum { app: 0, forum: "discussions/forum/1/".into() },
             View::Thread("https://steamcommunity.com/app/1/discussions/0/2/".into()),
             View::Achievements { app: 3, friend: None },
             View::Achievements { app: 3, friend: Some(76561197960265729) },

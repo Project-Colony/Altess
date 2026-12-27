@@ -3,7 +3,8 @@
 //! friend's achievements to compare with. Pictures are the games' own art.
 //!
 //! `--page=hub --arg=1145360`, `--page=guides --arg=1145360`,
-//! `--page=workshop_item --arg=1001` (item) or `--arg=2001` (guide),
+//! `--page=workshop_item --arg=1001` (item), `--arg=1010` (collection),
+//! `--arg=500` (screenshot) or `--arg=2001` (guide),
 //! `--page=discussions --arg=1145360`, `--page=thread --arg=` + [`THREAD`],
 //! `--page=achievements --arg=1145360/76561197960265828`.
 
@@ -115,6 +116,30 @@ pub fn events() -> Vec<Event> {
             ..Default::default()
         }),
     }));
+
+    // A collection of them, a screenshot, and what people wrote under both.
+    let titles = ["Cozy Farmhouse Interiors", "Content Patcher", "SMAPI Helpers", "Riverside Greenhouse", "Autumn Market Stalls", "Lantern Festival"];
+    let collected = titles.iter().enumerate().map(|(i, title)| entry(1001 + i as u64, STARDEW, title, [art::hero, art::header, art::capsule][i % 3](STARDEW), friend(i as u64), 900 - 140 * i as u32, 12, "New furniture and a few quiet corners for the farm, with settings for each season.", now)).collect();
+    let mut set = entry(1010, STARDEW, "A Calmer Farm: Complete Collection", art::capsule(STARDEW), friend(0), 312, 9, "", now);
+    set.tags = vec!["Decor".into()];
+    out.push(Event::Hub(Response::Item {
+        file_id: 1010,
+        result: Ok(Item {
+            entry: set,
+            app_name: "Stardew Valley".into(),
+            description: "[h1]Six mods for a quiet evening[/h1]\nThey work together and on every farm map.\n\n[h2]Before you start[/h2]\n[list]\n[*][b]Content Patcher[/b]: the others need it.\n[*]Start the game once after you subscribe.\n[/list]".into(),
+            required: collected,
+            file_type: client::hub::COLLECTION,
+            ..Default::default()
+        }),
+    }));
+    let mut shot = entry(500, HADES, "Boss down on the first try", art::hero(HADES), friend(0), 300, 4, "", now);
+    shot.size = 294_912;
+    out.push(Event::Hub(Response::Item { file_id: 500, result: Ok(Item { entry: shot, app_name: "Hades".into(), file_type: 5, ..Default::default() }) }));
+    for (file_id, words) in [(1001, ["Works on the beach farm too, thank you!", "Which rug is the one from the second picture?", "Subscribed. The winter wallpapers are lovely."]), (1010, ["Nice picks.", "Is the greenhouse one still updated?", "It is, since last week."]), (500, ["First try? Respect.", "What build was that?", "Bow, and a lot of luck."])] {
+        let items = words.iter().enumerate().map(|(i, text)| model::Comment { author: friend(i as u64 + 1), name: ["Nova", "Pixel", "Ferris"][i].into(), time: now - 5_400 * (i as u64 * 9 + 1), html: (*text).into(), ..Default::default() }).collect();
+        out.push(Event::Hub(Response::FileComments { file_id, result: Ok(model::Comments { items, total: 3 }) }));
+    }
 
     // Discussions.
     let forums = vec![

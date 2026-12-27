@@ -5,7 +5,9 @@
 
 use super::{State as ClientState, *};
 use crate::steam::glyphs;
+use crate::steam::web_parts as parts;
 use crate::steam::web_style as web;
+use client::web_pages;
 use egui::{Id, Response, Vec2};
 use ui::steam_style::{self as s, hex};
 
@@ -29,8 +31,18 @@ pub(super) struct State {
     /// The page shows what friends do, not the wall.
     pub(super) activity: bool,
     people: String,
-    /// What is written in the field of the discussions.
+    /// What is written in the field of the discussions, and their tab.
     topic: String,
+    forums: Forums,
+}
+
+/// The tabs of the discussions.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Forums {
+    #[default]
+    Steam,
+    Games,
+    Tools,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -213,9 +225,8 @@ fn add_games<'a>(games: &mut Vec<(AppId, &'a str)>, found: &'a [store::Item], ma
 }
 
 impl CommunityHome {
-    /// The front page of the discussions: how to behave, a search and the
-    /// forums of the games. Steam's own forums and the numbers of topics are
-    /// not known to Aurora.
+    /// The front page of the discussions: how to behave, a search, then tabs
+    /// with Steam's own forums, those of games and those of tools.
     fn steam_discussions(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let state = ctx.state;
         if state.steam_id != 0 && !state.player_games.contains_key(&state.steam_id) {
@@ -249,12 +260,11 @@ impl CommunityHome {
                 intro.painter().galley(rect.min, galley, web::TEXT);
                 intro.add_space(14.0);
             }
-            let (frame, _) = intro.allocate_exact_size(vec2(294.0, 44.0), Sense::hover());
-            w::gradient_rounded(intro.painter(), frame, hex(0x225069), hex(0x084c71), false, CornerRadius::same(3));
-            let resp = field(&mut intro, "steam-discussions-search", frame.min + vec2(7.0, 7.0), 280.0, &mut self.steam.topic, t!("Search discussions"));
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.steam.topic.trim().is_empty() {
+            let (frame, _) = intro.allocate_exact_size(vec2(296.0, 46.0), Sense::hover());
+            let search = parts::search_box_at(&mut intro, "discussions", frame, &mut self.steam.topic, t!("Search discussions"));
+            if search && !self.steam.topic.trim().is_empty() {
                 // Aurora has no page for the topics that are found.
-                crate::links::open_http(&crate::links::with_query("https://steamcommunity.com/discussions/forum/search/", &[("q", self.steam.topic.trim())]));
+                crate::links::open_http(&crate::links::with_query("https://steamcommunity.com/discussions/search/", &[("q", self.steam.topic.trim())]));
             }
 
             let side = Rect::from_min_max(pos2(all.right() - (295.0 * k).round(), all.top() + 10.0), pos2(all.right(), all.top() + 144.0));
@@ -274,32 +284,201 @@ impl CommunityHome {
             }
             ui.allocate_rect(all.with_max_y(intro.min_rect().bottom().max(side.bottom())), Sense::hover());
 
-            ui.add_space(24.0);
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 45.0), Sense::hover());
-            s::line(ui.painter(), head.min + vec2(0.0, 16.0), Align::Min, t!("Forums for your recent games"), w::font(18.0), BLUE);
-            let games = my_games(state);
-            if games.is_empty() {
-                return w::empty(ui, t, icons::CHATS, t!("No games yet"), t!("The forums of the games you own show here."));
+            ui.add_space(27.0);
+            self.forum_tabs(ui);
+            let language = i18n::language().steam_name().to_owned();
+            let request = match self.steam.forums {
+                Forums::Games => web_pages::Request::GameForums { language },
+                _ => web_pages::Request::Forums { language },
+            };
+            let page = state.web_pages.get(&request);
+            if page.is_none() && hub::page_wanted(&request) {
+                ctx.send(Command::WebPage(request.clone()));
             }
-            let wide = ((ui.available_width() - 40.0) / 3.0).floor();
-            for (r, row) in games.iter().take(24).collect::<Vec<_>>().chunks(3).enumerate() {
-                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-                for (i, (app, name)) in row.iter().enumerate() {
-                    let rect = Rect::from_min_size(line.min + vec2(i as f32 * (wide + 20.0), 0.0), vec2(wide, 42.0));
-                    let resp = web::spot(ui, ("forum", r, i), rect, name);
-                    let k = web::over(ui, &resp);
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, w::mix(hex(0x273b52), hex(0x3d5f82), k));
-                    game_icon(ui, t, state, *app, Rect::from_min_size(rect.min + vec2(3.0, 3.0), Vec2::splat(36.0)));
-                    let color = w::mix(hex(0xe1e1e1), Color32::WHITE, k);
-                    let text = web::cut(ui.painter(), name, w::font_bold(14.0), color, rect.width() - 60.0);
-                    s::galley(ui.painter(), rect.left_center() + vec2(47.0, 0.0), Align::Min, text, color);
-                    if resp.clicked() {
-                        ctx.navigate("discussions", Some(app.to_string()));
+            let mut go = None;
+            if self.steam.forums == Forums::Steam {
+                recent_forums(ui, t, state, &mut go);
+            }
+            match page {
+                None => {
+                    ui.add_space(20.0);
+                    w::loading(ui, t, t!("Loading…"));
+                }
+                Some(Err(e)) => {
+                    ui.add_space(20.0);
+                    web::paragraph(ui, &i18n::tr_dyn(e), w::font(14.0), 22.0, web::GREY, 0);
+                    ui.add_space(10.0);
+                    if web::button(ui, t!("Try again"), web::Look::Tint).clicked() {
+                        ctx.send(Command::WebPage(request));
                     }
                 }
+                Some(Ok(web_pages::Page::Forums(index))) => {
+                    let (title, forums) = if self.steam.forums == Forums::Tools { (t!("Tools & Servers"), &index.tools) } else { (t!("Steam Forums"), &index.steam) };
+                    forum_index(ui, title, forums, &index.features, &mut go);
+                }
+                Some(Ok(web_pages::Page::GameForums(games))) => game_forums(ui, t, games, &mut go),
+                Some(Ok(_)) => {}
+            }
+            if let Some(action) = go.and_then(|url: String| crate::links::web_action(&url)) {
+                ctx.act(action);
             }
             web::end(ui, top, 40.0);
         });
+    }
+}
+
+impl CommunityHome {
+    /// The three tabs: the current one is lit and stands on the blue line.
+    fn forum_tabs(&mut self, ui: &mut Ui) {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 39.0), Sense::hover());
+        let mut x = row.left();
+        for (i, (tab, label)) in [(Forums::Steam, t!("Steam Forums")), (Forums::Games, t!("Game Forums")), (Forums::Tools, t!("Tools & Servers"))].into_iter().enumerate() {
+            let on = self.steam.forums == tab;
+            let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(14.0), Color32::PLACEHOLDER);
+            let rect = Rect::from_min_max(pos2(x, row.top() + if on { 0.0 } else { 4.0 }), pos2(x + text.size().x.round() + if on { 38.0 } else { 24.0 }, row.top() + if on { 34.0 } else { 33.0 }));
+            let resp = web::spot(ui, ("forums", i), rect, label);
+            let corners = CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 };
+            if on {
+                w::gradient_rounded(ui.painter(), rect, hex(0x5aa9d6), hex(0x417b9c), false, corners);
+            } else {
+                ui.painter().rect_filled(rect, corners, w::mix(hex(0x0e151e), hex(0x35526b), web::over(ui, &resp)));
+            }
+            s::galley(ui.painter(), pos2(rect.center().x, row.top() + 18.0), Align::Center, text, if on { Color32::WHITE } else { hex(0xdadada) });
+            if resp.clicked() {
+                self.steam.forums = tab;
+            }
+            x = rect.right() + if on { 3.5 } else { 4.0 };
+        }
+        ui.painter().rect_filled(row.with_min_y(row.bottom() - 5.0), CornerRadius::ZERO, hex(0x417b9c));
+    }
+}
+
+/// A forum in a box of 42: picture, name and how many topics it has.
+fn forum_box(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, name: &str, topics: Option<u64>, picture: impl FnOnce(&Ui, Rect)) -> bool {
+    let resp = web::spot(ui, id, rect, name);
+    let k = web::over(ui, &resp);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, w::mix(hex(0x273b52), hex(0x3d5f82), k));
+    let frame = Rect::from_min_size(rect.min + vec2(3.0, 3.0), Vec2::splat(36.0));
+    w::gradient(ui.painter(), frame, hex(0x6a6a6a), hex(0x555555), false);
+    picture(ui, frame.shrink(2.0));
+    let color = w::mix(hex(0xe1e1e1), Color32::WHITE, k);
+    let room = rect.width() - 60.0;
+    let y = if topics.is_some() { rect.top() + 11.5 } else { rect.center().y };
+    s::galley(ui.painter(), pos2(rect.left() + 47.0, y), Align::Min, web::cut(ui.painter(), name, w::font_bold(14.0), color, room), color);
+    if let Some(n) = topics {
+        let grey = hex(0x939393);
+        s::galley(ui.painter(), pos2(rect.left() + 47.0, rect.top() + 27.5), Align::Min, web::cut(ui.painter(), &t!("{n} topic(s)", n = parts::count(n)), w::font(14.0), grey, room), grey);
+    }
+    resp.clicked()
+}
+
+/// The forums of the games played last, three to a row.
+fn recent_forums(ui: &mut Ui, t: &Theme, state: &ClientState, go: &mut Option<String>) {
+    let games = my_games(state);
+    if games.is_empty() {
+        return;
+    }
+    ui.add_space(11.0);
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.0), Sense::hover());
+    s::line(ui.painter(), head.min + vec2(0.0, 20.0), Align::Min, t!("Forums for your recent games"), w::font(18.0), parts::HEAD);
+    let wide = ((ui.available_width() - 40.0) / 3.0).floor();
+    for (r, row) in games.iter().take(6).collect::<Vec<_>>().chunks(3).enumerate() {
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+        for (i, (app, name)) in row.iter().enumerate() {
+            let rect = Rect::from_min_size(line.min + vec2(i as f32 * (wide + 20.0), 0.0), vec2(wide, 42.0));
+            if forum_box(ui, ("recent", r, i), rect, name, None, |ui, at| game_icon(ui, t, state, *app, at)) {
+                *go = Some(format!("https://steamcommunity.com/app/{app}/discussions/"));
+            }
+        }
+    }
+    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+    ui.painter().hline(rule.x_range(), rule.bottom() - 0.5, Stroke::new(1.0, hex(0x3b4a58)));
+}
+
+/// Forums as a table: name, last post and topics. The forums about features of
+/// Steam stand in a black column at the right.
+fn forum_index(ui: &mut Ui, title: &str, forums: &[web_pages::ForumLine], features: &[web_pages::ForumLine], go: &mut Option<String>) {
+    let all = ui.available_rect_before_wrap();
+    let k = all.width() / WIDE;
+    let right = Rect::from_min_size(all.min + vec2(627.0 * k, 12.0), vec2(321.0 * k, 50.0 + 52.0 * features.len() as f32));
+    let table = (608.0 * k).round();
+    let (head, _) = ui.allocate_exact_size(vec2(table, 75.0), Sense::hover());
+    let p = ui.painter().clone();
+    s::line(&p, head.min + vec2(0.0, 23.0), Align::Min, title, w::font(24.0), parts::HEAD);
+    let y = head.top() + 62.0;
+    let (last, topics) = (head.left() + 452.0 * k, head.left() + 592.0 * k);
+    for (x, align, text) in [(head.left(), Align::Min, t!("Forum|column")), (last, Align::Max, t!("Last Post")), (topics, Align::Max, t!("Discussions"))] {
+        s::line(&p, pos2(x, y), align, &text.to_uppercase(), w::font(11.0), hex(0xa6a4a1));
+    }
+    for (i, forum) in forums.iter().enumerate() {
+        let (rect, _) = ui.allocate_exact_size(vec2(table, 69.0), Sense::hover());
+        let rect = rect.with_max_y(rect.bottom() - 2.0);
+        let resp = web::spot(ui, ("forum", i), rect, &forum.name);
+        p.rect_filled(rect, CornerRadius::ZERO, w::mix(hex(0x273b52), hex(0x3d5f82), web::over(ui, &resp)));
+        glyphs::paint(ui, Rect::from_center_size(rect.left_center() + vec2(22.0, 0.0), Vec2::splat(15.0)), glyphs::ENVELOPE, parts::HEAD);
+        let name = hex(0xe1e1e1);
+        s::galley(&p, rect.left_center() + vec2(44.0, 0.0), Align::Min, web::cut(&p, &forum.name, w::font_bold(14.0), name, 260.0 * k), name);
+        if forum.last_post > 0 {
+            s::line(&p, pos2(last, rect.center().y), Align::Max, &parts::stamp(forum.last_post), w::font(14.0), hex(0xd2d2d2));
+        }
+        s::line(&p, pos2(topics, rect.center().y), Align::Max, &parts::count(forum.topics), w::font(14.0), hex(0xd2d2d2));
+        if resp.clicked() {
+            *go = Some(forum.url.clone());
+        }
+    }
+    if !features.is_empty() {
+        p.rect_filled(right, CornerRadius::ZERO, Color32::from_black_alpha(51));
+        s::galley(&p, right.min + vec2(16.0, 21.5), Align::Min, web::cut(&p, &t!("Steam feature discussions").to_uppercase(), w::font(11.0), hex(0xa6a4a1), right.width() - 24.0), hex(0xa6a4a1));
+        for (i, forum) in features.iter().enumerate() {
+            let rect = Rect::from_min_size(right.min + vec2(16.0, 36.0 + 52.0 * i as f32), vec2(right.width() - 35.0, 42.0));
+            let paint = |ui: &Ui, at: Rect| {
+                if let Some(url) = &forum.picture {
+                    w::paint_cover(ui, at, url, CornerRadius::ZERO);
+                }
+            };
+            if forum_box(ui, ("feature", i), rect, &forum.name, Some(forum.topics), paint) {
+                *go = Some(forum.url.clone());
+            }
+        }
+    }
+    let bottom = ui.cursor().top().max(right.bottom());
+    ui.allocate_rect(all.with_min_y(ui.cursor().top()).with_max_y(bottom), Sense::hover());
+}
+
+/// The busiest forums of games, each with its newest topics.
+fn game_forums(ui: &mut Ui, t: &Theme, games: &[web_pages::GameForum], go: &mut Option<String>) {
+    ui.add_space(11.0);
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 45.0), Sense::hover());
+    s::line(ui.painter(), head.min + vec2(0.0, 23.0), Align::Min, t!("Popular game forums"), w::font(24.0), parts::HEAD);
+    let half = ((ui.available_width() - 20.0) / 2.0).floor();
+    for (r, pair) in games.chunks(2).enumerate() {
+        let high = 52.0 + 50.0 * pair.iter().map(|g| g.newest.len()).max().unwrap_or(0) as f32 + 42.0;
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+        for (i, game) in pair.iter().enumerate() {
+            let place = Rect::from_min_size(line.min + vec2((half + 20.0) * i as f32, 0.0), vec2(half, high));
+            let url = format!("https://steamcommunity.com/app/{}/discussions/", game.app_id);
+            let paint = |ui: &Ui, at: Rect| {
+                if !w::paint_cover(ui, at, &art::header(game.app_id), CornerRadius::ZERO) {
+                    ui.painter().rect_filled(at, CornerRadius::ZERO, t.raised);
+                }
+            };
+            if forum_box(ui, ("busy", r, i), place.with_max_y(place.top() + 42.0), &game.name, Some(game.topics), paint) {
+                *go = Some(url.clone());
+            }
+            let mut list = ui.new_child(egui::UiBuilder::new().max_rect(place.with_min_y(place.top() + 46.0)));
+            list.spacing_mut().item_spacing = Vec2::ZERO;
+            for topic in &game.newest {
+                if hub::topic_row(&mut list, topic).clicked() {
+                    *go = Some(topic.url.clone());
+                }
+                list.add_space(2.0);
+            }
+            let label = t!("View all").to_uppercase();
+            let wide = list.painter().layout_no_wrap(label.clone(), w::font(11.0), Color32::WHITE).size().x;
+            if web::link_at(&list, ("busy-all", r, i), pos2(place.right() - wide, list.cursor().top() + 10.0), &label, w::font(11.0), web::LINK).clicked() {
+                *go = Some(url);
+            }
+        }
     }
 }
 

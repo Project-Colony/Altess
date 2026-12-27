@@ -10,7 +10,7 @@ use model::AppId;
 use ui::{Theme, icons, widgets as w};
 
 /// Steam's standard guide categories (the tag values stay in English).
-const GUIDE_CATEGORIES: [&str; 17] = [
+pub(super) const GUIDE_CATEGORIES: [&str; 17] = [
     "Achievements",
     "Characters",
     "Classes",
@@ -30,7 +30,7 @@ const GUIDE_CATEGORIES: [&str; 17] = [
     "Workshop",
 ];
 
-fn category_label(tag: &str) -> String {
+pub(super) fn category_label(tag: &str) -> String {
     match tag {
         "Achievements" => t!("Achievements"),
         "Characters" => t!("Characters"),
@@ -106,7 +106,7 @@ pub(super) fn hub_tab(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app
         HubTab::Screenshots | HubTab::Artwork | HubTab::Videos => media_tab(hv, ui, t, io, app, tab),
         // These have their own pages.
         HubTab::Guides => guides(hv, ui, t, io, app),
-        HubTab::Discussions | HubTab::Workshop => {}
+        HubTab::Discussions | HubTab::Workshop | HubTab::Broadcasts | HubTab::Reviews => {}
     }
 }
 

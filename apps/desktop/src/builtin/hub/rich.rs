@@ -54,6 +54,10 @@ pub struct Doc {
     pub links: Vec<String>,
 }
 
+/// The empty line between two paragraphs of HTML. The mark in it is never
+/// drawn: it tells this line from one that somebody typed.
+const GAP: &str = "\u{2029}\n";
+
 /// What an opened tag changed, so its closing tag can undo it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -120,6 +124,14 @@ impl Parser {
     fn line(&mut self) {
         if self.para.last().is_some_and(|p| !p.text.ends_with('\n')) {
             self.newline();
+        }
+    }
+
+    /// Room before the next paragraph, once however many empty ones follow.
+    fn gap(&mut self) {
+        self.line();
+        if let Some(last) = self.para.last_mut().filter(|p| !p.text.ends_with(GAP)) {
+            last.text.push_str(GAP);
         }
     }
 
@@ -477,10 +489,7 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
                     p.line();
                 }
             }
-            "p" => {
-                p.line();
-                p.newline();
-            }
+            "p" => p.gap(),
             "tr" | "table" => p.line(),
             _ => {}
         }
@@ -628,12 +637,24 @@ fn strip(html: &str) -> String {
     out
 }
 
+/// The words alone, on lines of their own.
+pub fn plain(src: &str) -> String {
+    let words = |b: &Block| match b {
+        Block::Para(spans) => spans.iter().map(|s| s.text.replace(GAP, "\n")).collect(),
+        Block::Code(code) => code.clone(),
+        _ => String::new(),
+    };
+    parse(src).blocks.iter().map(words).collect::<Vec<String>>().join("\n").trim().to_owned()
+}
+
 // ---------- layout ----------
 
 fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<Option<usize>>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     let mut links = Vec::new();
+    // Steam's pages: titles are blue and thin, links have a line under them.
+    let web = ui::steam(t);
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -646,8 +667,12 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
         if st.link.is_some() {
             c = t.accent;
         }
-        let mut f = TextFormat { font_id: if st.bold || st.heading > 0 { w::font_semibold(fs) } else { w::font(fs) }, color: c, italics: st.italic, ..Default::default() };
-        if st.underline {
+        if web && st.heading > 0 && st.link.is_none() {
+            c = crate::steam::web_parts::TITLE;
+        }
+        let bold = if web { st.bold } else { st.bold || st.heading > 0 };
+        let mut f = TextFormat { font_id: if bold { w::font_semibold(fs) } else { w::font(fs) }, color: c, italics: st.italic, ..Default::default() };
+        if st.underline || web && st.link.is_some() {
             f.underline = Stroke::new(1.0, c);
         }
         if st.strike {
@@ -660,10 +685,23 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
             f.background = t.raised;
         }
         if st.heading > 0 {
-            f.line_height = Some(fs * 1.6);
+            f.line_height = Some(fs * if web { 1.2 } else { 1.6 });
+        } else if web {
+            f.line_height = Some((size * 1.4).round());
         }
-        job.append(&s.text, 0.0, f);
-        links.push(st.link);
+        for (i, text) in s.text.split(GAP).enumerate() {
+            if i > 0 {
+                // Steam leaves half a line free, not a whole one.
+                let room = if web { TextFormat { font_id: w::font(1.0), line_height: Some((size * 0.75).round()), ..Default::default() } } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
+                job.append("\n", 0.0, room);
+                // Text in the same format joins the section before it.
+                links.resize(job.sections.len(), None);
+            }
+            if !text.is_empty() {
+                job.append(text, 0.0, f.clone());
+                links.resize(job.sections.len(), st.link);
+            }
+        }
     }
     (job, links)
 }
@@ -737,6 +775,15 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                     *clicked = Some(Click::Link(format!("https://www.youtube.com/watch?v={id}")));
                 }
             }
+            Block::Quote(inner) if ui::steam(t) => {
+                let frame = egui::Frame::new().stroke(Stroke::new(1.0, Color32::from_rgb(0x56, 0x70, 0x7f))).corner_radius(CornerRadius::same(3));
+                frame.inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if depth < 6 {
+                        show_blocks(ui, t, inner, links, size * 0.92, clicked, depth + 1);
+                    }
+                });
+            }
             Block::Quote(inner) => {
                 egui::Frame::new().fill(t.raised.gamma_multiply(0.7)).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin { left: 14, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -749,7 +796,12 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                 });
             }
             Block::Code(code) => {
-                egui::Frame::new().fill(t.raised).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                let frame = if ui::steam(t) {
+                    egui::Frame::new().stroke(Stroke::new(1.0, Color32::from_rgb(0x53, 0x53, 0x54))).corner_radius(CornerRadius::same(3)).inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin::symmetric(8, 4))
+                } else {
+                    egui::Frame::new().fill(t.raised).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10))
+                };
+                frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(egui::RichText::new(code).monospace().size(size * 0.9).color(t.text)).wrap());
                 });
@@ -800,6 +852,15 @@ mod tests {
         assert_eq!(d.links, vec!["https://wiki.example/a".to_string()]);
         let Block::Para(s) = d.blocks.last().unwrap() else { panic!() };
         assert!(s.iter().any(|s| s.text == "secret" && s.style.spoiler));
+    }
+
+    #[test]
+    fn empty_paragraphs_leave_one_gap() {
+        let d = parse(r#"<p class="bb_paragraph">One</p><p class="bb_paragraph"></p><p class="bb_paragraph"></p><p class="bb_paragraph">Two</p><p></p>"#);
+        assert_eq!(text(&d), format!("One\n{GAP}Two"));
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        let (job, links) = job(&Theme::nevko(), spans, 14.0, Color32::WHITE, 300.0, false);
+        assert_eq!((job.text.as_str(), links.len()), ("One\n\nTwo", job.sections.len()));
     }
 
     #[test]

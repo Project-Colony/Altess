@@ -30,6 +30,7 @@ pub mod notifications;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod web_parts;
 pub mod web_style;
 
 /// What the views remember between frames, one structure per file.
