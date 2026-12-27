@@ -63,7 +63,7 @@ fn lines(text: &str) -> Option<Lines> {
 }
 
 /// What a game does on the computer `pc`, in Steam's words.
-fn status(app: &RemoteApp, pc: &str) -> String {
+pub(in crate::builtin::library) fn status(app: &RemoteApp, pc: &str) -> String {
     let of = |update: String, download: String| if app.installed { update } else { download };
     match app.doing() {
         Doing::Absent => t!("Install on: {pc}", pc = pc),
@@ -119,6 +119,13 @@ impl Library {
     /// The other computers on which something can be done with a game.
     fn steam_pcs<'a>(&self, state: &'a client::State, id: AppId) -> impl Iterator<Item = (&'a Pc, &'a RemoteApp)> + use<'a> {
         state.remote_pcs.iter().filter_map(move |pc| Some((pc, pc.apps.as_ref()?.get(&id)?))).filter(|(_, app)| app.doing() != Doing::Unavailable)
+    }
+
+    /// Another computer that has a game, for its row in the list: one where it
+    /// is installed before one that is still at it. Steam's engine chooses by
+    /// rules of its own.
+    pub(in crate::builtin::library) fn steam_elsewhere<'a>(&self, state: &'a client::State, id: AppId) -> Option<(&'a Pc, &'a RemoteApp)> {
+        self.steam_pcs(state, id).filter(|(_, app)| app.doing() != Doing::Absent).max_by_key(|(_, app)| (app.installed, app.downloading))
     }
 
     /// The computer `pc` and a game on it, as long as it is there and can do
@@ -206,6 +213,11 @@ impl Library {
     #[cfg(test)]
     pub(crate) fn steam_pick_pc(&mut self, id: AppId, pc: u64) {
         self.steam.game.remote.chosen.insert(id, pc);
+    }
+
+    #[cfg(test)]
+    pub(in crate::builtin::library) fn steam_looks_at_pcs(&self) -> bool {
+        self.steam.game.remote.looked.is_some()
     }
 
     /// What the player is asked now.

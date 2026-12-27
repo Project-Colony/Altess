@@ -4,6 +4,7 @@
 use super::filter::{self, Rules, Sieve};
 use super::*;
 use crate::steam::glyphs;
+use client::client_comm::Doing;
 use egui::{Id, Key, Painter, Pos2, RectAlign, Response, Role, UiBuilder, Vec2, WidgetInfo};
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -232,6 +233,9 @@ struct Standing {
     /// Progress around the icon.
     ring: Option<f32>,
     alert: bool,
+    /// For a screen reader instead of the word: it names the other computer
+    /// that this is about. The row itself does not, as in Steam.
+    about: String,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -384,6 +388,7 @@ impl Library {
 
     /// What is in the column.
     pub(crate) fn steam_sidebar(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        self.steam_look_at_pcs(ui, ctx);
         let column = ui.max_rect();
         let p = ui.painter();
         let (top, low) = (hex(0x2d333c), hex(0x24282f));
@@ -1514,7 +1519,7 @@ impl Library {
         // The list has the keyboard, not each row.
         let resp = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
         let standing = self.standing(ctx, row);
-        resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, open, format!("{} {}", row.name, standing.word).trim_end()));
+        resp.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, open, format!("{} {}", row.name, if standing.about.is_empty() { &standing.word } else { &standing.about }).trim_end()));
         let playing = friends.get(&row.id);
         let menu = resp.context_menu_opened();
         let hover = resp.hovered() && self.dragging_game.is_none();
@@ -1661,7 +1666,15 @@ impl Library {
     fn standing(&mut self, ctx: &Ctx, row: &Row) -> Standing {
         let (id, here) = (row.id, row.here());
         let rest = if here { Tint::Here } else { Tint::Absent };
-        let says = |word: &str, tint: Tint, ring: Option<f32>| Standing { word: word.to_owned(), tint, ring, alert: false };
+        let says = |word: &str, tint: Tint, ring: Option<f32>| Standing { word: word.to_owned(), tint, ring, ..Default::default() };
+        let percent = |part: f32, speed: u64| {
+            let mut word = t!("{n}%", n = (part * 100.0) as u32);
+            if speed > 0 {
+                // shortcut: always bytes, the setting for bits is private to the downloads page.
+                word += &format!(" ({}/s)", ui::bytes(speed));
+            }
+            says(&word, Tint::Busy, Some(part))
+        };
         if ctx.state.playing == Some(id) {
             return says(t!("Running|steam"), Tint::Running, None);
         }
@@ -1677,20 +1690,26 @@ impl Library {
                 model::DownloadPhase::Failed => says(if here { t!("Update Failed") } else { t!("Download Failed") }, Tint::Busy, None),
                 _ if d.paused => says(if here { t!("Update Paused") } else { t!("Download Paused") }, Tint::Busy, ring),
                 model::DownloadPhase::Verifying => says(t!("Validating"), rest, ring),
-                _ => {
-                    let mut word = t!("{n}%", n = (d.fraction() * 100.0) as u32);
-                    if d.speed > 0 {
-                        // shortcut: always bytes, the setting for bits is private to the downloads page.
-                        word += &format!(" ({}/s)", ui::bytes(d.speed));
-                    }
-                    says(&word, Tint::Busy, ring)
-                }
+                _ => percent(d.fraction(), d.speed),
             };
         }
         if ctx.state.download_queue.contains(&id) {
             return says(if here { t!("Update Queued") } else { t!("Download Queued") }, Tint::Busy, Some(0.0));
         }
-        let Some(game) = row.installed else { return says("", rest, None) };
+        let Some(game) = row.installed else {
+            let Some((pc, app)) = self.steam_elsewhere(ctx.state, id).filter(|_| row.custom.is_none()) else { return says("", rest, None) };
+            let of = |update: &'static str, download: &'static str| if app.installed { update } else { download };
+            let there = match app.doing() {
+                Doing::Running => says(t!("Running|steam"), Tint::Running, None),
+                Doing::Loading => percent(app.part(), app.speed),
+                Doing::Paused => says(of(t!("Update Paused"), t!("Download Paused")), Tint::Busy, Some(app.part())),
+                Doing::Waiting if app.queue == -1 && app.installed => says(t!("Update Required"), Tint::Busy, Some(0.0)),
+                Doing::Waiting => says(of(t!("Update Queued"), t!("Download Queued")), Tint::Busy, Some(0.0)),
+                Doing::Leaving => says(t!("Uninstalling"), Tint::Here, Some(0.0)),
+                Doing::Here | Doing::Absent | Doing::Unavailable => says("", Tint::Here, None),
+            };
+            return Standing { about: super::game::pc_status(app, &pc.name), ..there };
+        };
         if self.needs_update(ctx, game) {
             return says(t!("Update Required"), Tint::Busy, Some(0.0));
         }
@@ -2499,6 +2518,41 @@ pub(super) mod tests {
         assert_eq!(says(1, &|s| _ = s.cloud.insert(1, elsewhere.clone())), ("Steam Cloud Out of Date".into(), Tint::Busy, None));
         let conflict = model::CloudReport { conflicts: vec![Default::default()], ..Default::default() };
         assert_eq!(says(1, &|s| _ = s.cloud.insert(1, conflict.clone())), ("Steam Cloud Error".into(), Tint::Busy, None));
+    }
+
+    #[test]
+    fn a_row_says_what_another_computer_does_with_its_game() {
+        use client::client_comm::{Pc, RemoteApp};
+        let app = |change: fn(&mut RemoteApp)| {
+            let mut app = RemoteApp { available: true, queue: -1, ..Default::default() };
+            change(&mut app);
+            app
+        };
+        let mut bench = Bench::new(&[1, 2]);
+        // Game 1 is installed here, game 2 is not.
+        let mut says = |id: AppId, apps: &[RemoteApp]| {
+            let pcs = apps.iter().zip([(7, "attic"), (8, "deck")]).map(|(app, (pc, name))| Pc { id: pc, name: name.into(), apps: Some([(id, app.clone())].into()), error: None });
+            bench.state.remote_pcs = pcs.collect();
+            bench.with_ctx(|library, ctx| {
+                let rows = library.rows(ctx);
+                let s = library.standing(ctx, rows.iter().find(|r| r.id == id).unwrap());
+                (s.word, s.tint, s.ring, s.about)
+            })
+        };
+        let loading = app(|a| (a.downloading, a.percent, a.speed) = (true, 38, 23 << 20));
+        assert_eq!(says(2, &[loading.clone()]), ("38% (23.0 MB/s)".into(), Tint::Busy, Some(0.38), "Downloading on attic".into()));
+        assert_eq!(says(1, &[loading.clone()]), (String::new(), Tint::Here, None, String::new()), "this computer has it");
+        let here = app(|a| a.installed = true);
+        assert_eq!(says(2, &[loading, here.clone()]), (String::new(), Tint::Here, None, "Installed on deck".into()));
+        assert_eq!(says(2, &[app(|_| {})]), (String::new(), Tint::Absent, None, String::new()));
+        assert_eq!(says(2, &[app(|a| (a.paused, a.queue, a.percent) = (true, 0, 50))]).0, "Download Paused");
+        assert_eq!(says(2, &[app(|a| (a.installed, a.fetched) = (true, (0, 9)))]).0, "Update Required");
+        assert_eq!(says(2, &[app(|a| (a.queue, a.fetched) = (1, (0, 9)))]).0, "Download Queued");
+        assert_eq!(says(2, &[app(|a| (a.installed, a.running) = (true, true))]).1, Tint::Running);
+        // The column asks for news by itself.
+        bench.state.remote_pcs.clear();
+        bench.frame(0.1, vec![]);
+        assert!(bench.library.steam_looks_at_pcs());
     }
 
     #[test]

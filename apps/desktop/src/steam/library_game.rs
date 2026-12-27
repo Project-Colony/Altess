@@ -16,7 +16,7 @@ mod feed;
 mod logo;
 #[path = "library_game_remote.rs"]
 mod remote;
-pub(super) use remote::There;
+pub(super) use remote::{There, status as pc_status};
 #[path = "library_game_side.rs"]
 mod side;
 
