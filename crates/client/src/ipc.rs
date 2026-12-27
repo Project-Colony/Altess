@@ -80,7 +80,12 @@ impl Slot {
 
     fn push_at(&mut self, event: GameEvent, now: Instant) {
         self.procs.retain(|_, p| now.saturating_duration_since(p.last_poll) < GONE);
+        // A change says all there is to say about the friend, so only the last
+        // one is kept. A game that polls late would find nothing else here.
+        let outdated = |old: &GameEvent| matches!((old, &event), (GameEvent::FriendChanged(old), GameEvent::FriendChanged(new)) if old.steam_id == new.steam_id);
+        self.recent.retain(|(_, e)| !outdated(e));
         for p in self.procs.values_mut() {
+            p.events.retain(|e| !outdated(e));
             if p.events.len() < QUEUE_CAP {
                 p.events.push_back(event.clone());
             }
@@ -98,12 +103,15 @@ impl Slot {
     /// The queue of a process that polls now.
     fn proc_at(&mut self, pid: u32, now: Instant) -> &mut Proc {
         let (recent, last, first) = (&self.recent, self.polled.get(&pid).copied(), self.polled.is_empty());
+        // Whoever polled since then has the join. A game that restarts must not
+        // be sent to the same place again.
+        let taken = |t: &Instant, e: &GameEvent| matches!(e, GameEvent::JoinRequested { .. }) && self.polled.values().any(|p| p >= t);
         let p = self.procs.entry(pid).or_insert_with(|| Proc {
             events: recent
                 .iter()
-                .filter(|(t, _)| match last {
+                .filter(|(t, e)| match last {
                     Some(last) => *t > last,
-                    None => first || now.saturating_duration_since(*t) < RECENT,
+                    None => (first || now.saturating_duration_since(*t) < RECENT) && !taken(t, e),
                 })
                 .map(|(_, e)| e.clone())
                 .collect(),
@@ -349,7 +357,11 @@ where
             let app_id = tokens.lock().unwrap().get(&env.token).map(|s| s.app_id);
             match app_id {
                 None => Reply::Err { message: "unknown launch".into() },
-                Some(_) if matches!(env.req, Request::Poll) => Reply::Events { events: poll(&tokens, &env.token, env.pid).await },
+                Some(_) if matches!(env.req, Request::Poll) => tokio::select! {
+                    events = poll(&tokens, &env.token, env.pid) => Reply::Events { events },
+                    // The process is gone. What comes now is for the next one.
+                    _ = reader.read_u8() => return,
+                },
                 Some(app_id) => {
                     let (rtx, rrx) = oneshot::channel();
                     // Workshop downloads can take long (big levels); the rest answer quickly.
@@ -1639,6 +1651,65 @@ mod tests {
         assert_eq!(slot.proc_at(100, t0 + s(197)).events.len(), 2);
         // A new process still gets only the last minute.
         assert_eq!(slot.proc_at(300, t0 + s(197)).events.len(), 1);
+    }
+
+    fn join() -> GameEvent {
+        GameEvent::JoinRequested { lobby: 5, friend: 9, connect: "+connect_lobby 5".into() }
+    }
+
+    #[test]
+    fn a_join_is_for_one_process() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut slot = Slot::new(526870, false);
+        let joins = |slot: &mut Slot, pid, t| slot.proc_at(pid, t).events.drain(..).filter(|e| matches!(e, GameEvent::JoinRequested { .. })).count();
+        assert_eq!(joins(&mut slot, 1, t0), 0);
+        slot.push_at(join(), t0 + s(5));
+        // The launcher ended without a poll since then: the join waits for the game.
+        assert_eq!(joins(&mut slot, 2, t0 + s(20)), 1);
+        // The game restarts itself.
+        assert_eq!(joins(&mut slot, 3, t0 + s(40)), 0, "the join was taken");
+        // One for processes that all poll goes to each: only the game itself listens.
+        slot.push_at(join(), t0 + s(41));
+        assert_eq!((joins(&mut slot, 2, t0 + s(42)), joins(&mut slot, 3, t0 + s(42))), (1, 1));
+    }
+
+    #[test]
+    fn a_late_game_gets_the_last_word_about_each_friend() {
+        let t0 = Instant::now();
+        let changed = |steam_id, lobby| GameEvent::FriendChanged(protocol::Friend { steam_id, lobby, ..Default::default() });
+        let mut slot = Slot::new(526870, false);
+        slot.push_at(changed(8, 1), t0);
+        for lobby in 0..2 * QUEUE_CAP as u64 {
+            slot.push_at(changed(9, lobby), t0);
+        }
+        slot.push_at(join(), t0);
+        slot.push_at(changed(9, 777), t0);
+        let seen = |slot: &mut Slot, t| {
+            let events = slot.proc_at(1, t).events.drain(..);
+            events.map(|e| match e { GameEvent::FriendChanged(f) => (f.steam_id, f.lobby), GameEvent::JoinRequested { lobby, .. } => (0, lobby), other => panic!("{other:?}") }).collect::<Vec<_>>()
+        };
+        assert_eq!(seen(&mut slot, t0), [(8, 1), (0, 5), (9, 777)]);
+        // The same while the game is busy between two polls.
+        slot.push_at(changed(9, 1), t0);
+        slot.push_at(changed(9, 2), t0);
+        assert_eq!(seen(&mut slot, t0 + Duration::from_secs(1)), [(9, 2)]);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ended_takes_nothing() {
+        use tokio::io::AsyncWriteExt;
+        let (server, _rx) = Server::start();
+        let token = server.register(480);
+        let ask = serde_json::to_string(&protocol::Envelope { token: token.clone(), pid: 1, req: Request::Poll }).unwrap();
+        let (mut launcher, pipe) = tokio::io::duplex(1024);
+        let serving = tokio::spawn(serve_one(pipe, server.tokens.clone(), mpsc::unbounded_channel().0));
+        launcher.write_all(format!("{ask}\n").as_bytes()).await.unwrap();
+        drop(launcher);
+        // A poll waits 20 s for an event.
+        tokio::time::timeout(Duration::from_secs(10), serving).await.expect("the poll ended with the process").unwrap();
+        server.push(480, join());
+        assert_eq!(poll(&server.tokens, &token, 2).await.len(), 1);
     }
 
     #[test]
