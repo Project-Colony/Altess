@@ -457,7 +457,10 @@ pub fn keyboard(ctx: &egui::Context, typing: bool) -> Vec<Press> {
     let mut out = Vec::new();
     ctx.input_mut(|i| {
         for (key, press) in key_map(typing) {
-            if i.consume_key(Modifiers::NONE, key) {
+            // A held key selects once, like a held button: it must not also
+            // answer the question that it opened.
+            let held = press == Press::A && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, repeat: true, .. } if *k == key));
+            if i.consume_key(Modifiers::NONE, key) && !held {
                 out.push(press);
             }
         }
@@ -486,6 +489,25 @@ mod tests {
         // Guide works uniformly across both Windows and Linux.
         assert_eq!(button_press(BTN_GUIDE, true), Some(Press::Guide));
         assert_eq!(button_press(BTN_DPAD_UP, false), None);
+    }
+
+    #[test]
+    fn a_held_key_selects_once_and_goes_on_moving() {
+        let ctx = egui::Context::default();
+        let frame = |keys: &[(Key, bool)]| {
+            let events = keys.iter().map(|&(key, pressed)| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+            let mut out = Vec::new();
+            ctx.run_ui(egui::RawInput { events: events.collect(), ..Default::default() }, |ui| out = keyboard(ui.ctx(), false)).textures_delta.clear();
+            out
+        };
+        for key in [Key::Enter, Key::Space] {
+            assert_eq!(frame(&[(key, true)]), [Press::A]);
+            assert_eq!(frame(&[(key, true)]), [], "the keyboard repeats it");
+            assert_eq!(frame(&[(key, false), (key, true)]), [Press::A], "let go and pressed again");
+            frame(&[(key, false)]);
+        }
+        let down = Press::Move(Dir::Down);
+        assert_eq!((frame(&[(Key::ArrowDown, true)]), frame(&[(Key::ArrowDown, true)])), (vec![down], vec![down]));
     }
 
     #[test]
