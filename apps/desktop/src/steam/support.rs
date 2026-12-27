@@ -194,9 +194,18 @@ impl Support {
         if act(ui, t!("Ask the community")) {
             ctx.navigate("discussions", Some(app.to_string()));
         }
+        // A free game can be given up here. For one that was paid for only Steam Support does it.
+        let free = ctx.state.link == client::Link::Online && ctx.state.apps.as_ref().and_then(|a| a.get(&app)).is_some_and(|a| a.removal != model::Removal::No);
+        let remove = t!("I want to permanently remove this game from my account");
+        if free && act(ui, remove) {
+            ctx.navigate("library", Some(format!("give-up:{app}")));
+        }
         rule(ui);
         label(ui, t!("Contact Steam Support"));
         topic(ui, t!("I would like a refund"), &format!("HelpWithGame/?appid={app}"));
+        if !free && ctx.state.apps.as_ref().is_some_and(|a| a.contains_key(&app)) {
+            topic(ui, remove, &format!("HelpWithGame/?appid={app}"));
+        }
         topic(ui, t!("Other problems with this game"), &format!("HelpWithGame/?appid={app}"));
     }
 }

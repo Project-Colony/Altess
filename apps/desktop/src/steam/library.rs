@@ -20,6 +20,8 @@ mod filter;
 mod game;
 #[path = "library_game_menu.rs"]
 mod game_menu;
+#[path = "library_give_up.rs"]
+mod give_up;
 #[path = "library_home.rs"]
 mod home;
 #[path = "library_recent.rs"]
@@ -50,6 +52,7 @@ pub(super) struct State {
     collections: collections::State,
     game: game::State,
     game_menu: game_menu::State,
+    give_up: give_up::State,
     dialogs: dialogs::State,
     small_mode: small_mode::State,
     recent: recent::State,

@@ -583,7 +583,7 @@ impl Extension for Library {
             self.pending = Some("restore".into());
             return;
         }
-        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID", "cdkeys:ID".
+        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID", "cdkeys:ID", "give-up:ID".
         if arg == Some("add") {
             self.adding = Some(CustomGame::default());
             return;
@@ -619,6 +619,7 @@ impl Extension for Library {
         self.finish_uninstalls(ctx);
         self.steam.on_event(event);
         self.steam_pc_event(event, ctx);
+        self.steam_given_up(event);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
@@ -1046,6 +1047,7 @@ impl Library {
             ("uninstall", Some(_)) => self.dialog = Some(Dialog::Uninstall(id)),
             ("verify", Some(g)) => self.start_verify(ctx, &g),
             ("ask-verify", Some(_)) => self.dialog = Some(Dialog::Verify(id)),
+            ("give-up", _) => self.steam_ask_to_give_up(id),
             ("update", Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
             ("copy", _) => {
                 let family = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref());
