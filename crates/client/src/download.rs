@@ -380,7 +380,7 @@ pub async fn run(
     if let Some(host) = preferred_host {
         cdn = cdn.prefer(&host);
     }
-    let cdn = Arc::new(cdn);
+    let cdn = Arc::new(cdn.find_cache().await);
     if cdn.server_count() == 0 {
         return Err("Steam returned no HTTPS content servers".into());
     }
