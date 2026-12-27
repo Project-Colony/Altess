@@ -1979,6 +1979,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_cards_in_sight_ask_the_store_a_few_at_a_time() {
+        use crate::builtin::chat_cards::{self, tests::asked};
+        // Nobody drives this runtime, so nothing goes out and no question ends.
+        let runtime = Box::leak(Box::new(tokio::runtime::Builder::new_current_thread().build().unwrap()));
+        chat_cards::init(runtime.handle().clone());
+        let mut b = Bench::new();
+        let at = now();
+        b.state.chats.insert(2, (0..100).map(|n| message(2, &format!("https://store.steampowered.com/app/{}/", 700_000 + n), at - 1000 + n)).collect());
+        for _ in 0..6 {
+            b.chat(vec2(740.0, 600.0), vec![]);
+        }
+        // Cards of other tests may be among them.
+        assert_eq!(asked().len(), 4);
+        let far = asked().into_iter().find(|app| (700_000..700_094).contains(app));
+        assert_eq!(far, None, "the chat is at its end");
+    }
+
+    #[test]
     fn a_list_offers_the_emoticons_that_one_owns() {
         let mut b = Bench::new();
         b.owns(&["steamhappy", "steamsad"]);

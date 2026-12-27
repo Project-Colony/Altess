@@ -14,6 +14,7 @@ use model::chat::{Card, CardOf};
 use model::{SteamId, art};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use store::{Details, StoreClient};
 use ui::steam_style::{self as s, hex};
 use ui::{Theme, widgets as w};
@@ -28,12 +29,53 @@ const FOOT: f32 = 32.0;
 /// The most cards for links that Steam left among the words.
 pub const MOST: usize = 2;
 
-/// `None` while the store is asked, an error when it has no answer.
+/// The most cards that ask the store at the same time.
+const AT_ONCE: usize = 4;
+/// When the store did not answer, it is asked again after this time.
+const AGAIN: Duration = Duration::from_secs(60);
+/// A card asks for its game once it is this close to the part that is on screen.
+const NEAR: f32 = 300.0;
+
+/// A question to the store.
+struct Asked<T> {
+    /// `None` before the first answer, an error when it had none.
+    found: Option<Result<T, ()>>,
+    /// It is being asked now.
+    runs: bool,
+    /// When it did not answer, or not in a way that can be read. An app that it does
+    /// not have is an answer.
+    failed: Option<Instant>,
+    /// The last frame in which its card was near.
+    near: u64,
+}
+
+impl<T> Default for Asked<T> {
+    fn default() -> Self {
+        Self { found: None, runs: false, failed: None, near: 0 }
+    }
+}
+
+impl<T> Asked<T> {
+    fn answer(answer: Result<Result<T, store::Error>, tokio::time::error::Elapsed>) -> Self {
+        let (found, failed) = match answer {
+            Ok(Ok(found)) => (Ok(found), None),
+            Ok(Err(store::Error::NotFound(_))) => (Err(()), None),
+            Ok(Err(e)) => (Err(tracing::debug!("the store, for a chat: {e}")), Some(Instant::now())),
+            Err(_) => (Err(()), Some(Instant::now())),
+        };
+        Self { found: Some(found), failed, ..Default::default() }
+    }
+
+    fn is_due(&self) -> bool {
+        !self.runs && (self.found.is_none() || self.failed.is_some_and(|at| at.elapsed() >= AGAIN))
+    }
+}
+
 type Found = Option<Result<Arc<Details>, ()>>;
 
 static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 /// What the store said about an app, in each language.
-static STORE: LazyLock<Mutex<HashMap<(u32, &'static str), Found>>> = LazyLock::new(Default::default);
+static STORE: LazyLock<Mutex<HashMap<(u32, &'static str), Asked<Arc<Details>>>>> = LazyLock::new(Default::default);
 /// The kinds of content that the player does not want to see, by Steam's numbers.
 /// The store tells them; these are what it hides at first.
 static HIDDEN: LazyLock<Mutex<Vec<u32>>> = LazyLock::new(|| Mutex::new(vec![3, 4]));
@@ -48,40 +90,55 @@ pub fn hide(content: impl IntoIterator<Item = u32>) {
     *HIDDEN.lock().unwrap() = content.into_iter().collect();
 }
 
-/// Each app is asked for once, whatever the answer.
-fn details(ctx: &Context, state: &State, app: u32) -> Found {
-    let key = (app, i18n::language().steam_name());
-    if let Some(found) = STORE.lock().unwrap().get(&key) {
-        return found.clone();
-    }
-    let runtime = RUNTIME.get()?;
-    STORE.lock().unwrap().insert(key, None);
+/// The store to ask, and what draws its answer: the chat may be in a window of its own.
+fn shop(ctx: &Context, state: &State) -> (StoreClient, impl FnOnce() + Send + 'static) {
     let country = state.store_country().unwrap_or_else(|| "us".into()).to_lowercase();
-    // The chat may be in a window of its own.
     let (ctx, window) = (ctx.clone(), ctx.viewport_id());
-    runtime.spawn(async move {
-        let answer = StoreClient::new(&country, key.1).details(app).await;
-        let found = answer.map(Arc::new).map_err(|e| tracing::debug!("store card of {app}: {e}"));
-        STORE.lock().unwrap().insert(key, Some(found));
-        ctx.request_repaint_of(window);
-    });
-    None
+    (StoreClient::new(&country, i18n::language().steam_name()), move || ctx.request_repaint_of(window))
+}
+
+/// What the store said about `app`. It is asked when the card is `near` the part of
+/// the chat that is on screen, a few apps at a time.
+fn details(ctx: &Context, state: &State, app: u32, near: bool) -> Found {
+    let key = (app, i18n::language().steam_name());
+    let mut all = STORE.lock().unwrap();
+    let running = all.values().filter(|asked| asked.runs).count();
+    let asked = all.entry(key).or_default();
+    // A chat shows its beginning for one frame before it goes to its end.
+    let frame = ctx.cumulative_pass_nr();
+    let stays = near && std::mem::replace(&mut asked.near, frame) + 1 == frame;
+    if near && !stays && asked.is_due() {
+        ctx.request_repaint();
+    }
+    if stays && running < AT_ONCE && asked.is_due() && let Some(runtime) = RUNTIME.get() {
+        asked.runs = true;
+        let (store, answered) = shop(ctx, state);
+        runtime.spawn(async move {
+            let answer = tokio::time::timeout(Duration::from_secs(20), store.details(app)).await;
+            STORE.lock().unwrap().insert(key, Asked::answer(answer.map(|found| found.map(Arc::new))));
+            answered();
+        });
+    } else if near && let Some(rest) = asked.failed.and_then(|at| AGAIN.checked_sub(at.elapsed())) {
+        ctx.request_repaint_after(rest);
+    }
+    asked.found.clone()
 }
 
 /// The games whose name fits a word, by that word and the language.
-type Games = HashMap<(String, &'static str), Vec<(u32, String)>>;
+type Games = HashMap<(String, &'static str), Asked<Vec<(u32, String)>>>;
 static GAMES: LazyLock<Mutex<Games>> = LazyLock::new(Default::default);
 
-/// The games of the store that fit `name`. None while the store is asked: once for
-/// each word, after 0.3 seconds without a new letter.
-pub fn games(ctx: &Context, state: &State, name: &str) -> Vec<(u32, String)> {
+/// The games of the store that fit `name`, none also when the store does not
+/// answer. `None` before that: it is asked after 0.3 seconds without a new letter.
+pub fn games(ctx: &Context, state: &State, name: &str) -> Option<Vec<(u32, String)>> {
     const PAUSE: f64 = 0.3;
     let key = (name.trim().to_lowercase(), i18n::language().steam_name());
     if key.0.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    if let Some(found) = GAMES.lock().unwrap().get(&key) {
-        return found.clone();
+    let mut all = GAMES.lock().unwrap();
+    if let Some(asked) = all.get(&key).filter(|asked| !asked.is_due()) {
+        return asked.found.clone().map(Result::unwrap_or_default);
     }
     let (since, now) = (Id::unique("chat-store-search"), ctx.input(|i| i.time));
     let waited = ctx.data(|d| d.get_temp::<(String, f64)>(since)).filter(|(word, _)| *word == key.0).map(|(_, at)| now - at);
@@ -89,21 +146,18 @@ pub fn games(ctx: &Context, state: &State, name: &str) -> Vec<(u32, String)> {
         if waited.is_none() {
             ctx.data_mut(|d| d.insert_temp(since, (key.0, now)));
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE - waited.unwrap_or(0.0) + 0.02));
-        return Vec::new();
+        ctx.request_repaint_after(Duration::from_secs_f64(PAUSE - waited.unwrap_or(0.0) + 0.02));
+        return None;
     }
-    let Some(runtime) = RUNTIME.get() else { return Vec::new() };
-    GAMES.lock().unwrap().insert(key.clone(), Vec::new());
-    let country = state.store_country().unwrap_or_else(|| "us".into()).to_lowercase();
-    let (ctx, window) = (ctx.clone(), ctx.viewport_id());
+    let Some(runtime) = RUNTIME.get() else { return Some(Vec::new()) };
+    all.insert(key.clone(), Asked { runs: true, ..Default::default() });
+    let (store, answered) = shop(ctx, state);
     runtime.spawn(async move {
-        match StoreClient::new(&country, key.1).search(&key.0).await {
-            Ok(found) => _ = GAMES.lock().unwrap().insert(key, found.into_iter().take(10).map(|game| (game.app_id, game.name)).collect()),
-            Err(e) => tracing::debug!("store search for {}: {e}", key.0),
-        }
-        ctx.request_repaint_of(window);
+        let found = Asked::answer(Ok(store.suggest(&key.0).await));
+        GAMES.lock().unwrap().insert(key, found);
+        answered();
     });
-    Vec::new()
+    None
 }
 
 struct Look {
@@ -150,14 +204,15 @@ fn columns(rect: Rect) -> u32 {
     (rect.width() / 2.0) as u32
 }
 
-/// A small blurred picture spread over `rect`, whose edges fade over 12 points on
-/// both sides, as those of a blur do.
+/// A small blurred picture spread over `rect`, whose edges fade on both sides as
+/// those of a blur of 12 points do. Steam makes it three times as wide afterwards.
 fn glow(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
     let mut mesh = egui::Mesh::with_texture(texture.id);
-    let around = rect.expand(12.0);
-    let stops = |from: f32, to: f32| [from, from + 24.0, to - 24.0, to];
-    for (i, x) in stops(around.left(), around.right()).into_iter().enumerate() {
-        for (j, y) in stops(around.top(), around.bottom()).into_iter().enumerate() {
+    let far = vec2(36.0, 12.0);
+    let around = rect.expand2(far);
+    let stops = |from: f32, to: f32, far: f32| [from, from + 2.0 * far, to - 2.0 * far, to];
+    for (i, x) in stops(around.left(), around.right(), far.x).into_iter().enumerate() {
+        for (j, y) in stops(around.top(), around.bottom(), far.y).into_iter().enumerate() {
             let uv = pos2((x - around.left()) / around.width(), (y - around.top()) / around.height());
             let inside = (1..3).contains(&i) && (1..3).contains(&j);
             mesh.vertices.push(egui::epaint::Vertex { pos: pos2(x, y), uv, color: if inside { Color32::WHITE } else { Color32::TRANSPARENT } });
@@ -170,6 +225,22 @@ fn glow(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
             mesh.add_triangle(a + 1, a + 4, a + 5);
         }
     }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// The blurred picture of a page behind the left part of its card, which fades to
+/// the right.
+/// shortcut: Steam also makes its colors twice as strong; the blurred copies of
+/// Aurora have the colors of the picture.
+fn behind(ui: &Ui, card: Rect, image: &str) {
+    let place = Rect::from_min_size(card.min - vec2(64.0, 0.0), vec2(card.width() * 0.7, card.height()));
+    let Some(texture) = w::blurred_texture(ui, image, place.size()) else { return };
+    let along = |p: Pos2| (p - place.min) / place.size();
+    let seen = place.intersect(card);
+    let mut mesh = s::shaded(seen, columns(seen), 1, 8.0, |p| Color32::from_white_alpha((204.0 * (1.0 - along(p).x)) as u8));
+    mesh.texture_id = texture.id;
+    let uv = w::cover_uv(texture.size, place.size());
+    mesh.vertices.iter_mut().for_each(|v| v.uv = uv.lerp_inside(along(v.pos)));
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
@@ -216,7 +287,8 @@ fn picture(ui: &Ui, t: &Theme, rect: Rect, url: &str, radius: impl Into<CornerRa
 // ---------- the store ----------
 
 fn store(ui: &mut Ui, t: &Theme, state: &State, url: &str, app: u32) -> Option<Response> {
-    let found = details(ui.ctx(), state, app);
+    let place = Rect::from_min_size(ui.cursor().min, vec2(1.0, STORE_HIGH));
+    let found = details(ui.ctx(), state, app, ui.is_rect_visible(place.expand2(vec2(0.0, NEAR))));
     let known = match &found {
         Some(Err(())) => return None,
         Some(Ok(known)) => Some(&**known),
@@ -465,6 +537,9 @@ fn page(ui: &mut Ui, t: &Theme, card: &Card) -> Response {
     let id = resp.id;
     ui.painter().add(ground(t, rect, 0x575c68));
     let mut open = false;
+    if let Some(image) = image.filter(|_| look.steam) {
+        behind(ui, rect, image);
+    }
     if let Some(image) = image {
         let place = Rect::from_min_size(rect.min + Vec2::splat(PAD), vec2(image_wide, image_high));
         picture(ui, t, place, &inline_url(image, image_wide, image_high, ui.ctx().pixels_per_point()), 6);
@@ -601,7 +676,7 @@ fn trade(ui: &mut Ui, t: &Theme, state: &State, from: SteamId, url: &str) -> Res
     w::gradient_rounded(ui.painter(), place, a, b, true, CornerRadius::same(3));
     let button = s::cut(ui.painter(), &label, w::font(14.0), Color32::WHITE, button_wide - 16.0);
     s::galley(ui.painter(), place.center(), Align::Center, button, Color32::WHITE);
-    if send.clicked() {
+    if send.on_hover_text(url).clicked() {
         open_link(ui.ctx(), t, url);
     }
     resp
@@ -613,12 +688,29 @@ pub(crate) mod tests {
 
     /// What the store would have said about `app`, for a test that draws its card.
     pub fn know(app: u32, details: Result<Details, ()>) {
-        STORE.lock().unwrap().insert((app, i18n::language().steam_name()), Some(details.map(Arc::new)));
+        STORE.lock().unwrap().insert((app, i18n::language().steam_name()), Asked { found: Some(details.map(Arc::new)), ..Default::default() });
+    }
+
+    /// The apps that the store is asked about now.
+    pub fn asked() -> Vec<u32> {
+        STORE.lock().unwrap().iter().filter(|(_, asked)| asked.runs).map(|((app, _), _)| *app).collect()
+    }
+
+    #[test]
+    fn the_store_is_asked_again_when_it_did_not_answer() {
+        let of = |error| Asked::<()>::answer(Ok(Err(error)));
+        let long_ago = |asked: Asked<()>| Asked { failed: asked.failed.and_then(|at| at.checked_sub(AGAIN)), ..asked };
+        let busy = || of(store::Error::Unexpected("429".into()));
+        assert!(!busy().is_due() && long_ago(busy()).is_due());
+        assert!(!long_ago(of(store::Error::NotFound(1))).is_due(), "it does not have the app");
+        assert!(!Asked { runs: true, ..long_ago(busy()) }.is_due(), "one question at a time");
+        assert!(!Asked::answer(Ok(Ok(()))).is_due() && Asked::<()>::default().is_due());
     }
 
     /// What the store would have found for `name`.
     pub fn know_games(name: &str, games: &[(u32, &str)]) {
-        GAMES.lock().unwrap().insert((name.into(), i18n::language().steam_name()), games.iter().map(|(app, name)| (*app, (*name).into())).collect());
+        let found = games.iter().map(|(app, name)| (*app, (*name).into())).collect();
+        GAMES.lock().unwrap().insert((name.into(), i18n::language().steam_name()), Asked { found: Some(Ok(found)), ..Default::default() });
     }
 
     /// Draws `add` twice, with the pointer at `at`, pressed in the second frame.

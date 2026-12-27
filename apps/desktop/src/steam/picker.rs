@@ -412,6 +412,8 @@ pub struct Completion {
     at: usize,
     offers: Vec<Offer>,
     lit: usize,
+    /// The store is still asked. The games of the word before stay meanwhile.
+    waits: bool,
     /// What was chosen and goes out at once.
     send: Option<String>,
 }
@@ -437,7 +439,7 @@ impl Completion {
             })
         };
         // Escape has taken the keyboard from the field before this looks at it.
-        if let Some(list) = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| !l.offers.is_empty())
+        if let Some(list) = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| l.waits || !l.offers.is_empty())
             && pressed(Key::Escape)
         {
             ui.data_mut(|d| d.insert_temp(put_off, list.at));
@@ -454,12 +456,19 @@ impl Completion {
         if ui.data(|d| d.get_temp::<usize>(put_off)) == Some(at) {
             return Self::default();
         }
+        let mut list = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| l.at == at).unwrap_or_default();
+        list.waits = false;
         let offers: Vec<Offer> = match &typed {
             Typed::Name(_, name) => owned(ui.ctx(), state, client).map_or(Vec::new(), |e| e.complete(name, now()).into_iter().map(|e| Offer::Emoticon(e.name.clone())).collect()),
             Typed::Command(word) => commands().into_iter().filter(|(command, _)| command[1..].starts_with(word.as_str())).map(|(command, help)| Offer::Command(command, help)).collect(),
-            Typed::Game(name) => chat_cards::games(ui.ctx(), state, name).into_iter().map(|(app, name)| Offer::Game(app, name)).collect(),
+            Typed::Game(name) => match chat_cards::games(ui.ctx(), state, name) {
+                Some(games) => games.into_iter().map(|(app, name)| Offer::Game(app, name)).collect(),
+                None => {
+                    list.waits = true;
+                    list.offers.iter().filter(|offer| matches!(offer, Offer::Game(..))).cloned().collect()
+                }
+            },
         };
-        let mut list = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| l.at == at).unwrap_or_default();
         list.lit = if list.offers == offers { list.lit } else { 0 };
         (list.at, list.offers) = (at, offers);
         if !list.offers.is_empty() {
@@ -475,6 +484,9 @@ impl Completion {
             } else if pressed(Key::Enter) || pressed(Key::Tab) {
                 list.take(ui.ctx(), field, input, cursor);
             }
+        } else if list.waits {
+            // The friend would get the command as text.
+            pressed(Key::Enter);
         }
         ui.data_mut(|d| d.insert_temp(key, Self { send: None, ..list.clone() }));
         list
@@ -1029,6 +1041,36 @@ mod tests {
         field(&mut b, &mut input, press(Key::ArrowDown));
         assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("https://store.steampowered.com/app/900"));
         assert_eq!(input, "");
+    }
+
+    #[test]
+    fn a_game_that_is_looked_for_does_not_go_out_as_text() {
+        let mut b = Bench::new();
+        let mut input = String::new();
+        field(&mut b, &mut input, vec![]);
+        field(&mut b, &mut input, vec![Event::Text("/store Quu".into())]);
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0, None);
+        assert_eq!(input, "/store Quu");
+        chat_cards::tests::know_games("quu", &[(7, "Quux")]);
+        let sees = |b: &mut Bench, input: &mut String| {
+            field(b, input, vec![]);
+            field(b, input, vec![]).1.iter().any(|line| line == "Quux")
+        };
+        assert!(sees(&mut b, &mut input));
+        // The list stays until the answer for the next letter is there.
+        field(&mut b, &mut input, vec![Event::Text("z".into())]);
+        assert!(sees(&mut b, &mut input));
+        chat_cards::tests::know_games("quuz", &[]);
+        assert!(!sees(&mut b, &mut input));
+        // The store has nothing by that name.
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("sent: /store Quuz"));
+
+        // Escape stops the wait.
+        input.clear();
+        field(&mut b, &mut input, vec![Event::Text("/store quuy".into())]);
+        field(&mut b, &mut input, vec![]);
+        field(&mut b, &mut input, press(Key::Escape));
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("sent: /store quuy"));
     }
 
     #[test]
