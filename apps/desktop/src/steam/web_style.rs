@@ -312,8 +312,9 @@ pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) -> f32 {
         old_price(p, pos2(left - 4.0, y), &text, 12.0, hex(0x777d84));
     }
     if price.lowest.is_some() {
-        sale_tag(p, Rect::from_min_size(bar.min - vec2(28.0, 0.0), Vec2::splat(28.0)), 20.0, hex(0xa1cd44), Color32::BLACK);
-        return bar.left() - 28.0;
+        let block = Rect::from_min_size(bar.min - vec2(26.0, 0.0), vec2(26.0, 28.0));
+        sale_tag(p, block, 20.0, OFFER, hex(0xa4d007));
+        return block.left();
     }
     if price.discount > 0 {
         let text = laid(p, &format!("-{}%", price.discount), bold(14.0), Color32::BLACK);
@@ -908,6 +909,11 @@ mod tests {
         assert_eq!((black.right(), black.top(), black.height()), (330.0, 260.0, 28.0));
         let green = found.iter().find(|f| f.1 == hex(0xa1cd44)).expect("the discount").0;
         assert_eq!((green.right(), green.height()), (black.left(), 28.0));
+        // Where the percentage is hidden: a tag on darker green, 26 wide.
+        let found = frame(|ui| {
+            card(ui, "game", rect, "Game", &[], &Price { lowest: Some("9,99€".into()), ..sale() }, Mark::None);
+        });
+        assert_eq!(found.iter().find(|f| f.1 == OFFER).expect("the tag").0.size(), vec2(26.0, 28.0));
         // A game that you own shows no price.
         let found = frame(|ui| {
             card(ui, "game", rect, "Game", &[], &sale(), Mark::Owned);
