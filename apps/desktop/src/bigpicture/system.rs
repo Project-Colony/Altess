@@ -749,9 +749,18 @@ pub fn clock_offset(now: u64) -> i64 {
 }
 
 /// `time`, in seconds since 1970, on the clock of this computer.
-// shortcut: with the offset of now, so an hour off beyond a change to or from
-// summer time; take the offset of that day once older times are shown.
+// shortcut: on other systems than Linux with the offset of now, so an hour off
+// beyond a change to or from summer time; ask the system for that day there too.
 pub fn local_time(time: u64) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let at = time as libc::time_t;
+        // SAFETY: `tm` is plain data that the call fills in; both pointers are valid.
+        let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
+        if !unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
+            return time.saturating_add_signed(tm.tm_gmtoff);
+        }
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     time.saturating_add_signed(clock_offset(now))
 }
@@ -947,6 +956,17 @@ mod tests {
         let pactl = "Volume: front-left: 45875 /  70% / -9.30 dB,   front-right: 45875 /  70% / -9.30 dB";
         assert_eq!(parse_pactl_volume(pactl), Some(70));
         assert_eq!(parse_pactl_volume("Volume: 150%"), Some(100));
+    }
+
+    #[test]
+    fn a_time_has_the_offset_of_its_own_day() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(local_time(now) as i64 - now as i64, clock_offset(now));
+        // A day in January and one in July, whatever the zone is.
+        for day in [1_767_787_200, 1_783_425_600] {
+            let ahead = local_time(day) as i64 - day as i64;
+            assert!(ahead % 900 == 0 && (-12 * 3600..=14 * 3600).contains(&ahead), "{ahead}");
+        }
     }
 
     #[test]

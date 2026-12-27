@@ -35,9 +35,18 @@ pub struct LocalState {
     pub steam_root: PathBuf,
     pub libraries: Vec<PathBuf>,
     pub games: Vec<InstalledGame>,
+    /// Proton, the runtimes and the redistributables, see [`is_tool`].
+    pub tools: Vec<InstalledGame>,
     pub accounts: Vec<LocalAccount>,
     /// Per-app `LaunchOptions` read from Steam's `localconfig.vdf` (trimmed, non-empty).
     pub steam_launch_options: HashMap<AppId, String>,
+}
+
+impl LocalState {
+    /// The game or the tool with this id, if it is installed.
+    pub fn installed(&self, id: AppId) -> Option<&InstalledGame> {
+        self.games.iter().chain(&self.tools).find(|g| g.app_id == id)
+    }
 }
 
 /// Find the Steam install folder for this machine.
@@ -113,10 +122,7 @@ pub fn load(steam_root: Option<PathBuf>) -> Result<LocalState> {
         .map(|a| playtime(&root, model::account_id(a.steam_id)))
         .unwrap_or_default();
 
-    let mut games: Vec<InstalledGame> = libraries
-        .iter()
-        .flat_map(|lib| scan_library(lib))
-        .collect();
+    let (tools, mut games): (Vec<_>, Vec<_>) = libraries.iter().flat_map(|lib| scan_apps(lib)).partition(|g| is_tool(g.app_id, &g.name));
     for g in &mut games {
         if let Some(u) = usage.get(&g.app_id) {
             g.playtime_minutes = u.playtime_minutes;
@@ -130,7 +136,7 @@ pub fn load(steam_root: Option<PathBuf>) -> Result<LocalState> {
     games.sort_by_key(|g| g.name.to_lowercase());
     games.dedup_by_key(|g| g.app_id);
 
-    Ok(LocalState { steam_root: root, libraries, games, accounts, steam_launch_options })
+    Ok(LocalState { steam_root: root, libraries, games, tools, accounts, steam_launch_options })
 }
 
 fn dirs() -> Option<directories::ProjectDirs> {
@@ -421,6 +427,11 @@ pub fn scan_library(lib: &Path) -> Vec<InstalledGame> {
 /// The tools and runtimes installed in these libraries ([`is_tool`]).
 pub fn installed_tools(libraries: &[PathBuf]) -> Vec<InstalledGame> {
     libraries.iter().flat_map(|lib| scan_apps(lib)).filter(|g| is_tool(g.app_id, &g.name)).collect()
+}
+
+/// What the record of this app in a library says.
+pub fn installed_in(lib: &Path, app_id: AppId) -> Option<InstalledGame> {
+    parse_manifest(&lib.join("steamapps").join(format!("appmanifest_{app_id}.acf")), lib).ok()?
 }
 
 /// Read every `appmanifest_*.acf` in one library.

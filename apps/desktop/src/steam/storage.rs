@@ -378,7 +378,7 @@ impl BackupDialog {
         if step == Step::Failed && self.target.is_none() {
             return false; // the dialog it was started in is closed, and a message has said how it ended
         }
-        let wait = held_up(ctx, app);
+        let wait = held_up(ctx, app).or_else(|| no_copy(ctx, app));
         let fits = self.folder.as_deref().and_then(available_space).is_none_or(|free| free >= self.game.size_on_disk);
         let mut pick = false;
         let (button, close) = frame(ui, egui::Id::unique(("steam-backup", salt, app)), t!("Backup Game Files"), false, |ui| {
@@ -633,6 +633,21 @@ mod tests {
         assert_eq!(users(vec![client::Event::DownloadQueue(vec![waits])]), [None, Some("App 8".into())]);
         let runs = model::DownloadStatus { app_id: 8, phase: model::DownloadPhase::Downloading, install_dir: Some(to.join("steamapps/common/Eight")), ..Default::default() };
         assert_eq!(users(vec![client::Event::Download(runs)]), [None, Some("App 8".into())]);
+    }
+
+    #[test]
+    fn only_a_download_that_comes_next_holds_a_game_up() {
+        let (local, theme, client) = (Default::default(), Theme::nevko(), client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0));
+        let held = |waits, fetched| {
+            let mut state = client::State::default();
+            state.apply(&client::Event::DownloadQueue(vec![client::download::InstallRequest { app_id: 7, auto: true, waits, fetched: (fetched, 9), ..Default::default() }]));
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+            (held_up(&ctx, 7).is_some(), no_copy(&ctx, 7).is_some())
+        };
+        assert_eq!(held(false, 0), (true, false));
+        assert_eq!(held(true, 0), (false, false), "it waits for its hours");
+        assert_eq!(held(true, 4), (false, true), "it can be moved, but a copy would have files of two builds");
     }
 
     #[test]

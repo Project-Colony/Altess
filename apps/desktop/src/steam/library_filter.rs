@@ -1003,7 +1003,7 @@ impl Library {
             return friends.into_iter().map(|f| f.1).take(6).collect();
         }
         let mut count: HashMap<u32, usize> = HashMap::new();
-        for tag in ctx.state.apps.iter().flat_map(|apps| apps.values()).flat_map(|app| &app.tags) {
+        for tag in crate::builtin::listed(ctx.state, ctx.local).flat_map(|app| &app.tags) {
             *count.entry(*tag).or_default() += 1;
         }
         let mut found: Vec<(u32, usize)> = count.into_iter().filter(|(tag, _)| self.tag_name(*tag).is_some_and(|n| n.to_lowercase().contains(wanted))).collect();

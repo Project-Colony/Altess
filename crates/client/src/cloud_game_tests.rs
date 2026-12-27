@@ -865,6 +865,27 @@ async fn a_game_that_runs_is_not_moved() {
 }
 
 #[tokio::test]
+async fn only_a_sync_that_sends_saves_says_so() {
+    let mut pc = Pc::new(40, true).await;
+    pc.steam.lock().unwrap().put(b"one");
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    let mut state = crate::State::default();
+    // The page of a game looks, a download and a start fetch.
+    let commands = [pc.sync(cloud::Mode::Check, None, None), pc.sync(cloud::Mode::Download, None, None), pc.sync(cloud::Mode::Sync, None, None), pc.launch(Default::default())];
+    for (command, sends) in commands.into_iter().zip([false, false, true, false]) {
+        pc.commands.send(command).unwrap();
+        state.apply(&pc.until("sync", |e| matches!(e, Event::CloudSyncing { .. }).then_some(e)).await);
+        assert_eq!((state.cloud_syncing.contains(&pc.app), state.cloud_sending.contains(&pc.app)), (true, sends));
+        state.apply(&pc.until("report", |e| matches!(e, Event::CloudReport { .. }).then_some(e)).await);
+        assert!(state.cloud_syncing.is_empty() && state.cloud_sending.is_empty());
+    }
+    pc.until("start", |e| matches!(e, Event::GameStarted { .. }).then_some(())).await;
+    pc.end("two", "");
+    let sync = pc.until("upload", |e| if let Event::CloudSyncing { sends, .. } = e { Some(sends) } else { None }).await;
+    assert!(sync, "the saves of a game that has closed go up");
+}
+
+#[tokio::test]
 async fn a_move_and_steam_cloud_keep_out_of_each_others_way() {
     let (mut pc, _, to) = Pc::in_a_library(31).await;
     pc.steam.lock().unwrap().put(b"level 9");

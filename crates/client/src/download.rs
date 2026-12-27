@@ -4,7 +4,7 @@
 use model::{AppId, DownloadPhase, DownloadStatus, OwnedApp};
 use net::{Connection, emsg, eresult};
 use proto::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -44,6 +44,39 @@ pub struct InstallRequest {
     /// It took the place of a request for other files, which may have left some.
     #[serde(default)]
     pub recheck: bool,
+    /// An update that Aurora queued by itself: it keeps to the hours that were
+    /// chosen for them. What the player asks for never waits.
+    #[serde(default)]
+    pub auto: bool,
+    /// It doesn't come next: these hours are over, or automatic updates are off
+    /// for this game now. Set in [`crate::Event::DownloadQueue`].
+    #[serde(skip)]
+    pub waits: bool,
+}
+
+/// What the updates that run by themselves keep to, see [`InstallRequest::auto`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateRules {
+    /// The hours for them, from and to (0 to 23) on the clock of this computer.
+    /// `None`: at any time.
+    pub hours: Option<(u8, u8)>,
+    /// Whether they go on while a game runs, and the games that differ.
+    pub beside: bool,
+    pub beside_game: BTreeMap<AppId, bool>,
+    /// The games for which [`crate::Command::SetAutoDownloads`] doesn't count:
+    /// updated by itself all the same, or only when the player asks.
+    pub by_itself: BTreeMap<AppId, bool>,
+}
+
+/// Whether updates may start by themselves at `hour`. The hours go from the
+/// first up to the second, also past midnight. `None`, or the same hour twice,
+/// is the whole day.
+pub fn in_hours(hours: Option<(u8, u8)>, hour: u8) -> bool {
+    match hours {
+        Some((from, to)) if from < to => (from..to).contains(&hour),
+        Some((from, to)) if from > to => hour >= from || hour < to,
+        _ => true,
+    }
 }
 
 impl InstallRequest {
@@ -225,8 +258,33 @@ fn installed_manifests(req: &InstallRequest) -> Vec<(u32, u64)> {
 }
 
 /// Whether an app manifest says that the game is in this library.
-fn recorded(req: &InstallRequest) -> bool {
-    req.library.join("steamapps").join(format!("appmanifest_{}.acf", req.app_id)).exists()
+pub(crate) fn recorded(req: &InstallRequest) -> bool {
+    recorded_in(&req.library, req.app_id)
+}
+
+fn recorded_in(library: &Path, app_id: AppId) -> bool {
+    library.join("steamapps").join(format!("appmanifest_{app_id}.acf")).exists()
+}
+
+/// For an update that has waited: go on in the library that has the game now, as
+/// it may have been moved. True if it was, `None` when the game has gone. While
+/// the drive of its library isn't there nothing is known about it.
+pub(crate) fn follow(req: &mut InstallRequest) -> Option<bool> {
+    if recorded(req) {
+        return Some(false);
+    }
+    let mut libraries = local::library_folders(&req.steam_root).unwrap_or_default().into_iter().chain(local::extra_libraries());
+    if let Some(library) = libraries.find(|l| recorded_in(l, req.app_id)) {
+        req.library = library;
+        return Some(true);
+    }
+    (!req.library.join("steamapps").is_dir()).then_some(false)
+}
+
+/// Whether an update that has waited is still to be done: the official client may
+/// have done it since. Yes, as long as the record of the game can't be read.
+pub(crate) fn still_due(req: &InstallRequest, app: &OwnedApp) -> bool {
+    local::installed_in(&req.library, req.app_id).is_none_or(|g| if crate::tools::is_tool(app) { crate::tools::outdated(&g, Some(app)) } else { g.state != model::InstallState::Installed })
 }
 
 /// The folder of the game that `req` installs or updates.
@@ -281,6 +339,14 @@ pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
         .collect();
     let trimmed = sanitized.trim_end_matches([' ', '.']);
     depot::install::validate_folder_name(trimmed).map_err(|e| e.to_string())
+}
+
+/// The first of these libraries in which the folder of this game has files. An
+/// install there keeps those that are right and fetches the rest.
+pub fn library_with_files<'a>(app: &OwnedApp, libraries: impl IntoIterator<Item = &'a PathBuf>) -> Option<&'a PathBuf> {
+    let folder = install_folder_name(app).ok()?;
+    let has_files = |l: &&PathBuf| std::fs::read_dir(l.join("steamapps").join("common").join(&folder)).is_ok_and(|mut files| files.next().is_some());
+    libraries.into_iter().find(has_files)
 }
 
 /// How a download ends that makes room for another one. It is in the queue
@@ -589,6 +655,12 @@ fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
         }
     }
     tracing::info!("cancelled: removed {} MB of unfinished files in {}", freed / 1_048_576, dir.display());
+}
+
+/// What the folder of a game holds in this library. An install there takes that
+/// much less room, see [`check_size`].
+pub fn size_there(app: &OwnedApp, library: &Path) -> u64 {
+    install_folder_name(app).map_or(0, |folder| dir_size(&library.join("steamapps").join("common").join(folder)))
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -1176,5 +1248,49 @@ mod cancel_tests {
         assert_eq!(install_folder_name(&mk("", "NUL")).is_err(), cfg!(windows));
         assert_eq!(install_folder_name(&mk("Half-Life 2", "HL2")).unwrap(), "Half-Life 2");
         assert_eq!(install_folder_name(&mk("", "Half-Life: Source")).unwrap(), "Half-Life_ Source");
+    }
+}
+
+#[cfg(test)]
+mod found_files_tests {
+    use super::*;
+
+    #[test]
+    fn a_game_goes_where_its_files_are() {
+        let top = std::env::temp_dir().join(format!("sir-found-{}", std::process::id()));
+        let libraries = ["one", "two", "three"].map(|l| top.join(l));
+        let app = OwnedApp { app_id: 1, name: "The Game".into(), install_dir: "Game".into(), ..Default::default() };
+        let folder = |l: &Path| l.join("steamapps").join("common").join("Game");
+        assert_eq!(library_with_files(&app, &libraries), None, "no library is there");
+        std::fs::create_dir_all(folder(&libraries[0])).unwrap();
+        for l in &libraries[1..] {
+            std::fs::create_dir_all(folder(l)).unwrap();
+            std::fs::write(folder(l).join("game.pak"), "x").unwrap();
+        }
+        assert_eq!(library_with_files(&app, &libraries), Some(&libraries[1]), "an empty folder says nothing");
+        assert_eq!(library_with_files(&app, libraries.iter().rev()), Some(&libraries[2]));
+        assert_eq!(library_with_files(&OwnedApp { install_dir: "../two".into(), ..app }, &libraries), None);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+}
+
+#[cfg(test)]
+mod update_hours_tests {
+    use super::*;
+
+    #[test]
+    fn the_hours_can_go_past_midnight() {
+        let open = |hours| (0..24).filter(|h| in_hours(hours, *h)).collect::<Vec<u8>>();
+        assert_eq!(open(Some((1, 7))), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(open(Some((22, 2))), [0, 1, 22, 23]);
+        assert_eq!(open(Some((5, 5))).len(), 24);
+        assert_eq!(open(None).len(), 24);
+    }
+
+    #[test]
+    fn a_queue_of_an_older_version_does_not_say_who_asked() {
+        let mut old = serde_json::to_value(InstallRequest { auto: true, ..Default::default() }).unwrap();
+        old.as_object_mut().unwrap().remove("auto");
+        assert!(!serde_json::from_value::<InstallRequest>(old).unwrap().auto);
     }
 }

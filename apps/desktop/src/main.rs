@@ -7,6 +7,7 @@ mod bigpicture;
 mod builtin;
 mod chrome;
 mod demo;
+mod diagnostics;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod friends_window;
@@ -17,10 +18,12 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod no_answer;
 mod notes;
 mod notify;
 mod offline_ui;
 mod overlay;
+mod overlay_keys;
 mod shell;
 mod steam;
 mod taskbar;
@@ -57,15 +60,24 @@ fn main() -> eframe::Result {
     let activation_token: Option<String> = None;
     let in_tray = std::env::args().any(|a| a == tray::START_ARG).then_some(links::STAY_HIDDEN);
     let request = link.as_deref().or_else(|| links::big_picture_request(std::env::args().skip(1))).or(in_tray).unwrap_or("show");
-    if !separate && links::forward_to_running(request, activation_token.as_deref()) {
-        return Ok(());
-    }
+    // Only one copy runs: a later one hands its link over and exits, also
+    // while the first is still opening. The lock is held until the app quits.
+    let _instance = if separate {
+        None
+    } else {
+        match links::claim_instance(request, activation_token.as_deref()) {
+            links::Instance::Primary(lock) => lock,
+            links::Instance::Exit => return Ok(()),
+            links::Instance::NoAnswer => return no_answer::show(),
+        }
+    };
     // An update downloaded last time installs now, before the app opens.
     if !separate && updater::apply_pending_on_start() {
         return Ok(());
     }
 
     init_logging();
+    diagnostics::watch_crashes();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -195,7 +207,7 @@ fn init_logging() {
     let dir = client::store::config_dir();
     let file = open_log_file(&dir);
     let to_file = file.map(|f| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)).with_filter(filter()));
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).init();
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).with(diagnostics::Recent.with_filter(filter())).init();
 }
 
 #[cfg(all(test, unix))]
