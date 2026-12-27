@@ -5,11 +5,14 @@
 
 pub mod community;
 pub mod community_home;
+pub(crate) mod chat_cards;
 mod chat_image_picker;
+pub(crate) mod chat_outgoing;
 pub mod chat_render;
 #[cfg(test)]
 mod community_tests;
 pub mod emoticons;
+mod friends_add;
 pub mod group_chat;
 pub(crate) mod downloads;
 pub mod hub;

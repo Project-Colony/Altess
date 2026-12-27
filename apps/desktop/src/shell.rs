@@ -604,7 +604,7 @@ fn notification_target(state: &client::State, n: &model::Notification) -> Notifi
             }
         }
         3 => {
-            if let Some(url) = notification_steam_url(n).filter(|u| u.contains("/discussions/") || u.contains("/app/")) {
+            if let Some(url) = notification_steam_url(n).filter(|u| ["/discussions/", "/app/", "/eventcomments/"].iter().any(|part| u.contains(part))) {
                 nav("thread", Some(url))
             } else if n.from.is_some_and(|id| id != me) {
                 match app {
@@ -1185,12 +1185,12 @@ pub fn send_invite(state: &client::State, client: &client::Client, to: &Persona,
     match invite {
         Invite::Lobby(app_id, lobby) => client.send(Command::InviteToLobby { app_id, lobby, friend }),
         Invite::Game(app_id, connect) => {
-            let link = model::GameInvite { app_id, connect }.link();
+            let link = model::GameInvite { app_id, connect, ..Default::default() }.link();
             let text = t!("Join me in {game}! {link}", game = game(app_id), link = link).to_string();
             client.send(Command::SendMessage { to: friend, text });
         }
         Invite::Play(app_id) => {
-            let link = model::GameInvite { app_id, connect: String::new() }.link();
+            let link = model::GameInvite { app_id, ..Default::default() }.link();
             let text = t!("Play {game} with me! {link}", game = game(app_id), link = link).to_string();
             client.send(Command::SendMessage { to: friend, text });
         }
@@ -1729,6 +1729,12 @@ mod tests {
             ),
             "thread",
             Some("https://steamcommunity.com/app/570/discussions/0/123/"),
+        );
+        // Under an announcement of a group.
+        assert_nav(
+            notification_target(&state, &model::Notification { kind: 3, from: Some(friend), data: r#"{"url":"https://steamcommunity.com/groups/nightowls/eventcomments/42/"}"#.into(), ..Default::default() }),
+            "thread",
+            Some("https://steamcommunity.com/groups/nightowls/eventcomments/42/"),
         );
 
         // Kind 4: inventory item (handles None and Some(0) cleanly).

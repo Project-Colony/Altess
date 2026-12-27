@@ -10,6 +10,8 @@ use ui::steam_style::{self as s, hex};
 
 #[path = "hub_forum.rs"]
 pub mod forum;
+#[path = "hub_group.rs"]
+mod group_page;
 #[path = "hub_guides.rs"]
 pub(super) mod guides;
 #[path = "hub_item.rs"]
@@ -18,6 +20,8 @@ pub(super) mod item;
 mod rows;
 #[path = "hub_wall.rs"]
 pub(super) mod wall;
+#[path = "hub_write.rs"]
+mod write;
 
 /// The width of Steam's community pages.
 pub(super) const WIDE: f32 = 948.0;
@@ -104,15 +108,24 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, view: 
             header(ui, io, app, tab);
             page(ui, &mut |ui| item::show(hv, ui, t, io, *id));
         }
+        View::Group { key, tab: GroupTab::Announcements } => group_page::announcements(hv, ui, t, io, key),
+        View::Group { key, tab } => {
+            group_page::header(hv, ui, t, io, key, Some(*tab));
+            page(ui, &mut |ui| group_page::show(hv, ui, t, io, key, *tab));
+        }
         View::Forum { app, forum } => {
             if *app != 0 {
                 header(ui, io, *app, HubTab::Discussions);
+            } else if let Some(key) = view.group() {
+                group_page::header(hv, ui, t, io, &key, None);
             }
             page(ui, &mut |ui| forum::list(hv, ui, t, io, *app, forum));
         }
         View::Thread(url) => {
             if let Some(app) = view.app() {
                 header(ui, io, app, HubTab::Discussions);
+            } else if let Some(key) = view.group() {
+                group_page::header(hv, ui, t, io, &key, None);
             }
             page(ui, &mut |ui| forum::thread(hv, ui, t, io, url));
         }

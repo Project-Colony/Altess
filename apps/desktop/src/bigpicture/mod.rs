@@ -420,7 +420,7 @@ impl BigPicture {
                 }
                 self.open(dest, now);
             }
-            ("community" | "workshop" | "hub" | "inventory" | "workshop_item" | "guides" | "discussions" | "thread" | "achievements" | "user_files", _) => self.open(Page::Embedded(page.into(), arg.map(str::to_owned)), now),
+            ("community" | "workshop" | "hub" | "inventory" | "workshop_item" | "guides" | "discussions" | "group" | "thread" | "achievements" | "user_files", _) => self.open(Page::Embedded(page.into(), arg.map(str::to_owned)), now),
             _ => {
                 self.leave(ctx);
                 return false;
