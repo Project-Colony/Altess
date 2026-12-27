@@ -61,6 +61,8 @@ fn page(text: &Text) -> Page {
 pub(crate) fn on_event(app: &mut SteamApp, event: &Event) {
     match event {
         Event::AgreementsWait { app_id, agreements, then } if !app.agreements.iter().any(|w| w.app_id == *app_id) => {
+            // The page said this when the button was pressed, and it is not true yet.
+            app.toasts.retain(|t| t.title != t!("Added to downloads"));
             app.agreements.push_back(Waiting {
                 app_id: *app_id,
                 agreements: agreements.clone().into(),
