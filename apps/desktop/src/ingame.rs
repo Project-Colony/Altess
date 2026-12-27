@@ -393,7 +393,7 @@ fn cursor(c: egui::CursorIcon) -> u8 {
 }
 
 /// Windows virtual-key code to egui's key.
-fn key_from_vk(vk: u32) -> Option<Key> {
+pub(crate) fn key_from_vk(vk: u32) -> Option<Key> {
     Some(match vk {
         0x08 => Key::Backspace,
         0x09 => Key::Tab,

@@ -12,6 +12,7 @@ pub fn convert(n: &proto::webui::SteamNotificationData) -> model::Notification {
         kind: n.notification_type(),
         time: n.timestamp() as u64,
         read: n.read(),
+        targets: n.notification_targets(),
         app_id: find_num(&v, &["appid", "app_id"]).map(|a| a as model::AppId),
         from: find_num(&v, &FROM).map(to_steamid),
         text: find_str(&v, &["title", "text", "item_name", "name", "game_name", "subject"]),

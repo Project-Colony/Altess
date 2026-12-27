@@ -13,14 +13,15 @@
 use ui::widgets::EditMenu;
 use i18n::t;
 use crate::app::SteamApp;
+use crate::overlay_keys::OverlayKeys;
 use client::Command;
 use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use extensions::Action;
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use model::{AppId, Persona, PersonaState, SteamId, art};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 use ui::{Theme, icons, widgets as w};
 
@@ -97,7 +98,10 @@ pub struct Overlay {
     /// Keep the panels open while the standalone window is hidden on Alt+Tab.
     suspended: bool,
     manager: Option<GlobalHotKeyManager>,
+    /// Opens the overlay in a window of its own.
     hotkey: HotKey,
+    /// Its id, for the handler of the presses.
+    hotkey_id: Arc<AtomicU32>,
     registered: bool,
     /// The overlay is turned on for the running game.
     enabled: bool,
@@ -177,12 +181,12 @@ pub struct Overlay {
 impl Overlay {
     pub fn new(ctx: &egui::Context) -> Self {
         let pressed = Arc::new(AtomicBool::new(false));
-        let hotkey = HotKey::new(Some(Modifiers::SHIFT), Code::Tab);
-        let hotkey_id = hotkey.id();
+        let hotkey = crate::overlay_keys::current().overlay.hotkey();
+        let hotkey_id = Arc::new(AtomicU32::new(hotkey.id()));
         let manager = GlobalHotKeyManager::new().map_err(|e| tracing::warn!("global hotkeys unavailable: {e}")).ok();
-        let (flag, repaint) = (pressed.clone(), ctx.clone());
+        let (flag, repaint, id) = (pressed.clone(), ctx.clone(), hotkey_id.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-            if e.id == hotkey_id && e.state == HotKeyState::Pressed {
+            if e.id == id.load(Ordering::Relaxed) && e.state == HotKeyState::Pressed {
                 flag.store(true, Ordering::Relaxed);
                 repaint.request_repaint_of(egui::ViewportId::ROOT);
                 repaint.request_repaint_of(overlay_viewport());
@@ -201,6 +205,7 @@ impl Overlay {
             suspended: false,
             manager,
             hotkey,
+            hotkey_id,
             registered: false,
             enabled: false,
             checked: None,
@@ -250,6 +255,23 @@ impl Overlay {
         }
     }
 
+    /// Use the keys chosen in the settings, also in the game that runs.
+    pub fn set_keys(&mut self, keys: OverlayKeys) {
+        crate::overlay_keys::set(keys);
+        let hotkey = keys.overlay.hotkey();
+        if hotkey != self.hotkey {
+            // `sync_hotkey` takes the new one when the game is in front.
+            if let Some(m) = self.manager.as_ref().filter(|_| std::mem::take(&mut self.registered)) {
+                let _ = m.unregister(self.hotkey);
+            }
+            self.hotkey = hotkey;
+            self.hotkey_id.store(hotkey.id(), Ordering::Relaxed);
+        }
+        if let Some(game) = &self.ingame {
+            send_keys(game);
+        }
+    }
+
     pub fn set_controller_route(&mut self, app_id: AppId, enabled: bool) {
         if self.game.is_none() || self.game.is_some_and(|(id, _)| id == app_id) {
             self.controller_route_enabled = Some(enabled);
@@ -262,7 +284,7 @@ impl Overlay {
         }
     }
 
-    /// Shift+Tab is only grabbed while the game's own window is in front
+    /// The shortcut is only grabbed while the game's own window is in front
     /// (see `sync_hotkey`), so it keeps working normally everywhere else
     /// and the overlay never pops up over other apps.
     pub fn game_started(&mut self, app_id: AppId, enabled: bool) {
@@ -292,8 +314,8 @@ impl Overlay {
         }
     }
 
-    /// Register Shift+Tab only while the game is the focused window (or the
-    /// overlay is open, so Shift+Tab can close it).
+    /// Register the shortcut only while the game is the focused window (or the
+    /// overlay is open, so the shortcut can close it).
     fn sync_hotkey(&mut self, game_dir: Option<&std::path::Path>, ctx: &egui::Context, rt: &tokio::runtime::Runtime) {
         let fallback = self.ingame.is_none() && self.game.is_some() && (self.enabled || self.any_pinned());
         if fallback {
@@ -345,7 +367,7 @@ impl Overlay {
         let want = fallback && self.enabled && ((self.open && !self.suspended) || self.game_front);
         let Some(m) = &self.manager else { return };
         if want && !self.registered {
-            self.registered = m.register(self.hotkey).map_err(|e| tracing::warn!("Shift+Tab: {e}")).is_ok();
+            self.registered = m.register(self.hotkey).map_err(|e| tracing::warn!("{}: {e}", self.hotkey)).is_ok();
         } else if !want && self.registered {
             let _ = m.unregister(self.hotkey);
             self.registered = false;
@@ -771,10 +793,15 @@ mod linux_tests {
     }
 }
 
+/// Tell a game which keys open the overlay and take a screenshot.
+fn send_keys(game: &crate::ingame::Session) {
+    let OverlayKeys { overlay, screenshot } = crate::overlay_keys::current();
+    game.send_config(overlay.mods, overlay.vk, screenshot.mods, screenshot.vk);
+}
+
 /// Let `next` draw the overlay and take its keys; returns the one that did so far.
 fn make_current(current: &mut Option<crate::ingame::Session>, next: crate::ingame::Session, ctx: &egui::Context) -> Option<crate::ingame::Session> {
-    // Shift+Tab to toggle overlay, F12 to take a screenshot.
-    next.send_config(client::ingame::wire::MOD_SHIFT, 0x09, 0, 0x7B);
+    send_keys(&next);
     let mut old = current.replace(next);
     if let Some(old) = &mut old {
         old.stand_by(ctx);
@@ -852,7 +879,7 @@ fn poll_ingame(app: &mut SteamApp, ctx: &egui::Context) {
         if let Some(old) = make_current(&mut app.overlay.ingame, session, ctx).filter(|s| s.conn.app_id == app_id) {
             app.overlay.standby.push(old);
         }
-        // Let go of Shift+Tab now: the game handles it.
+        // Let go of the shortcut now: the game handles it.
         app.overlay.checked = None;
         // A game can request a Steam page before its renderer connects.
         app.overlay.game_window = 0;
@@ -1182,7 +1209,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
                 return;
             }
             let was_open = app.overlay.open;
-            // Shift+Tab while the overlay is in front closes it right here.
+            // The shortcut closes the overlay right here while that is in front.
             if was_open && app.overlay.pressed.swap(false, Ordering::Relaxed) && app.overlay.registered {
                 app.overlay.toggle();
             }
@@ -1474,7 +1501,7 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
     // Clock and close on the right.
     let right = Rect::from_min_max(pos2(strip.right() - 420.0, strip.top()), pos2(strip.right() - 24.0, strip.bottom()));
     let mut r = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
-    if w::icon_button(&mut r, t, icons::X, t!("Close (Shift+Tab)"), false, 0).clicked() {
+    if w::icon_button(&mut r, t, icons::X, &t!("Close ({keys})", keys = crate::overlay_keys::current().overlay.label()), false, 0).clicked() {
         app.overlay.close();
     }
     r.add_space(10.0);
@@ -1483,7 +1510,11 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(14.0);
             ui.label(w::text_bold(clock(), 22.0, t.text));
-            let hint = if app.overlay.game.is_some() { t!("Shift+Tab or Esc to return to the game") } else { t!("Esc to close") };
+            let hint = if app.overlay.game.is_some() {
+                t!("{keys} or Esc to return to the game", keys = crate::overlay_keys::current().overlay.label())
+            } else {
+                t!("Esc to close").to_owned()
+            };
             ui.label(w::text(hint, 11.5, t.text_faint));
         });
     });
@@ -2107,7 +2138,7 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
     let mut delete_path: Option<std::path::PathBuf> = None;
     ov_window(app, ctx, t, Win::Screenshots, &t!("Screenshots"), pos, vec2(520.0, (screen.height() - STRIP - 140.0).clamp(320.0, 620.0)), |app, ui| {
         ui.horizontal_wrapped(|ui| {
-            if w::button(ui, t, Some(icons::CAMERA), t!("Take screenshot (F12)"), w::Kind::Primary, w::Size::Sm).clicked() {
+            if w::button(ui, t, Some(icons::CAMERA), &t!("Take screenshot ({keys})", keys = crate::overlay_keys::current().screenshot.label()), w::Kind::Primary, w::Size::Sm).clicked() {
                 app.overlay.take_shot_requested = true;
                 // Close overlay so the screenshot captures the game itself.
                 if app.overlay.ingame.is_none() {
@@ -2128,7 +2159,7 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         });
         ui.add_space(8.0);
         if app.overlay.screenshots.is_empty() {
-            ui.label(w::text(t!("No screenshots for this game yet. Press F12 while playing to capture one."), 13.0, t.text_faint));
+            ui.label(w::text(t!("No screenshots for this game yet. Press {keys} while playing to capture one.", keys = crate::overlay_keys::current().screenshot.label()), 13.0, t.text_faint));
             return;
         }
         egui::ScrollArea::vertical().id_salt("ov-screenshots").auto_shrink([false, false]).show(ui, |ui| {
@@ -2394,6 +2425,18 @@ mod standby_tests {
         };
         assert_eq!([keys(&mut dll), keys(&mut dll), keys(&mut dll)], [0x09, 0xFF, 0x09]);
         assert_eq!([keys(&mut layer), keys(&mut layer)], [0x09, 0xFF]);
+
+        // Other keys chosen while the game runs: only the one that draws hears of them.
+        let mut overlay = super::Overlay::new(&main);
+        (overlay.ingame, overlay.standby) = (current, standby);
+        let usual = crate::overlay_keys::OverlayKeys::default();
+        let own = crate::overlay_keys::Chord { mods: client::ingame::wire::MOD_CTRL, vk: 0x4F };
+        overlay.set_keys(crate::overlay_keys::OverlayKeys { overlay: own, ..usual });
+        assert_eq!((overlay.hotkey, overlay.hotkey_id.load(super::Ordering::Relaxed)), (own.hotkey(), own.hotkey().id()));
+        let sent = ToGame::Config { overlay_mods: own.mods, overlay_vk: own.vk, shot_mods: 0, shot_vk: 0x7B };
+        while next(&mut dll) != sent {}
+        overlay.set_keys(usual);
+        assert_eq!(keys(&mut dll), 0x09);
     }
 }
 
