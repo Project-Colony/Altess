@@ -924,6 +924,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         server_msg: None,
                         reactions: Vec::new(),
                         mentioned_me: false,
+                        named_me: false,
                         media: parsed.media,
                     }));
                 }

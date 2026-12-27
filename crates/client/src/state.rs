@@ -209,6 +209,8 @@ pub struct State {
     pub group_invite_links: HashMap<GroupChatId, Result<Vec<GroupInviteLink>, String>>,
     /// Ban lists per group.
     pub group_bans: HashMap<GroupChatId, Result<Vec<GroupBanInfo>, String>>,
+    /// Who was invited and has not answered, per group.
+    pub group_invited: HashMap<GroupChatId, Result<Vec<model::GroupInvited>, String>>,
     /// Member search results for large/virtualized groups.
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
     pub launching: Option<AppId>,
@@ -732,9 +734,8 @@ impl State {
                 entry.name = g.name.clone();
                 entry.tagline = g.tagline.clone();
                 entry.avatar_url = g.avatar_url.clone();
-                if g.owner_id != 0 {
-                    entry.owner_id = g.owner_id;
-                }
+                // Nobody owns it once the owner has left.
+                entry.owner_id = g.owner_id;
                 entry.clan_id = g.clan_id;
                 entry.app_id = g.app_id;
                 if g.default_role_id != 0 {
@@ -774,6 +775,7 @@ impl State {
                 self.chat_groups.remove(id);
                 self.group_invite_links.remove(id);
                 self.group_bans.remove(id);
+                self.group_invited.remove(id);
                 self.group_member_search.remove(id);
                 self.group_messages.retain(|(gid, _), _| gid != id);
                 self.group_more_history.retain(|(gid, _), _| gid != id);
@@ -871,7 +873,8 @@ impl State {
                     } else {
                         if let Some(existing) = g.members.iter_mut().find(|m| m.steam_id == member.steam_id) {
                             *existing = member.clone();
-                        } else {
+                        } else if *change == 1 {
+                            // Of somebody who was only invited Steam tells too.
                             g.members.push(member.clone());
                             g.active_member_count = g.active_member_count.max(g.members.len() as u32);
                         }
@@ -894,6 +897,7 @@ impl State {
                                 ch.time_first_unread = prev.time_first_unread;
                                 ch.time_last_mention = prev.time_last_mention;
                                 ch.unread_muted = prev.unread_muted;
+                                ch.desktop_notification_level = prev.desktop_notification_level;
                                 ch.unread = prev.unread;
                             }
                             ch
@@ -915,6 +919,19 @@ impl State {
             Event::GroupBanList { group_id, result } => {
                 self.group_bans.insert(*group_id, result.clone());
             }
+            Event::GroupInvited { group_id, result } => {
+                self.group_invited.insert(*group_id, result.clone());
+            }
+            Event::GroupChanged { group_id, change, result: Ok(()) } => {
+                if let Some(g) = self.chat_groups.get_mut(group_id) {
+                    g.apply(change);
+                }
+                if let (model::GroupChange::RevokeInvite { steam_id }, Some(Ok(list))) = (change, self.group_invited.get_mut(group_id)) {
+                    list.retain(|i| i.steam_id != *steam_id);
+                }
+            }
+            // The window that asked shows why.
+            Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => {}
             Event::GroupMemberSearch { group_id, results } => {
                 self.group_member_search.insert(*group_id, results.clone());
             }
@@ -1297,7 +1314,7 @@ fn merge_group(dst: &mut ChatGroup, prev: &ChatGroup, summary_only: bool) {
     if dst.avatar_url.is_none() {
         dst.avatar_url = prev.avatar_url.clone();
     }
-    if dst.owner_id == 0 {
+    if dst.owner_id == 0 && summary_only {
         dst.owner_id = prev.owner_id;
     }
     if dst.clan_id == 0 {
@@ -1342,6 +1359,9 @@ fn merge_group(dst: &mut ChatGroup, prev: &ChatGroup, summary_only: bool) {
     if !summary_only && dst.desktop_notification_level == 0 {
         dst.desktop_notification_level = prev.desktop_notification_level;
     }
+    if !summary_only && prev.direct_messages_allowed {
+        dst.direct_messages_allowed = true;
+    }
     if dst.active_member_count == 0 {
         dst.active_member_count = prev.active_member_count;
     }
@@ -1367,6 +1387,7 @@ fn merge_group(dst: &mut ChatGroup, prev: &ChatGroup, summary_only: bool) {
                 }
                 if !summary_only {
                     ch.unread_muted = old.unread_muted;
+                    ch.desktop_notification_level = old.desktop_notification_level;
                 }
             }
         }
@@ -1607,6 +1628,42 @@ mod notification_tests {
 mod group_tests {
     use super::*;
     use model::{ChatGroup, ChatRoomChannel, GroupMessage};
+
+    #[test]
+    fn my_choices_for_a_group_outlive_what_is_read_of_it_later() {
+        use model::GroupChange;
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let room = ChatRoomChannel { id: 1, name: "raids".into(), ..Default::default() };
+        let known = ChatGroup { id: 100, name: "Squad".into(), owner_id: friend, rooms: vec![room.clone()], ..Default::default() };
+        s.apply(&Event::ChatGroups(vec![known.clone()]));
+        for change in [GroupChange::Notify { chat_id: None, level: 2 }, GroupChange::Notify { chat_id: Some(1), level: 1 }, GroupChange::AllowDirectMessages(true)] {
+            s.apply(&Event::GroupChanged { group_id: 100, change, result: Ok(()) });
+        }
+        s.apply(&Event::GroupChanged { group_id: 100, change: GroupChange::Notify { chat_id: None, level: 4 }, result: Err("no".into()) });
+        let mine = |s: &State| (s.chat_groups[&100].desktop_notification_level, s.chat_groups[&100].rooms[0].desktop_notification_level, s.chat_groups[&100].direct_messages_allowed);
+        assert_eq!(mine(&s), (2, 1, true));
+        // The whole state of the group and a change of its channels say nothing of them.
+        s.apply(&Event::ChatGroupUpdated(ChatGroup { full_loaded: true, ..known.clone() }));
+        s.apply(&Event::GroupRoomsChanged { group_id: 100, default_chat_id: 1, rooms: vec![room] });
+        assert_eq!(mine(&s), (2, 1, true));
+        // My list of groups does.
+        s.apply(&Event::ChatGroups(vec![known.clone()]));
+        assert_eq!(mine(&s), (0, 0, false));
+
+        // The owner went: nobody owns it.
+        s.apply(&Event::ChatGroupUpdated(ChatGroup { owner_id: 0, full_loaded: true, ..known.clone() }));
+        assert_eq!(s.chat_groups[&100].owner_id, 0);
+        // Somebody who was invited is no member yet, and stands in the list until the invitation is taken back.
+        let member = model::ChatGroupMember { steam_id: friend, account_id: 2, ..Default::default() };
+        s.apply(&Event::GroupMemberChanged { group_id: 100, member: member.clone(), change: 4 });
+        assert!(s.chat_groups[&100].members.is_empty());
+        s.apply(&Event::GroupMemberChanged { group_id: 100, member, change: 1 });
+        assert_eq!(s.chat_groups[&100].members.len(), 1);
+        s.apply(&Event::GroupInvited { group_id: 100, result: Ok(vec![model::GroupInvited { steam_id: 5, actor: me, time: 1 }]) });
+        s.apply(&Event::GroupChanged { group_id: 100, change: GroupChange::RevokeInvite { steam_id: 5 }, result: Ok(()) });
+        assert_eq!(s.group_invited[&100], Ok(vec![]));
+    }
 
     #[test]
     fn group_unread_ack_reactions_and_deletes() {

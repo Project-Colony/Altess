@@ -26,7 +26,7 @@ pub struct ChatPicture {
     /// The name of its file.
     pub name: String,
     pub size: (u32, u32),
-    mime: &'static str,
+    pub(crate) mime: &'static str,
 }
 
 impl std::fmt::Debug for ChatPicture {
