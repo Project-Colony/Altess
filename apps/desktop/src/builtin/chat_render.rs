@@ -365,7 +365,7 @@ enum Inline {
     Emoji(String),
 }
 
-/// Text cut at its emoji, each of which comes with the address of its picture.
+/// Text cut at its emoji, each of which comes with the name of its picture.
 fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
     // Every emoji has at least one letter that is not of ASCII.
     if text.is_ascii() {
@@ -379,7 +379,7 @@ fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
             continue;
         };
         out.push((&text[begin..at], None));
-        out.push((&text[at..at + len], Some(ui::steam_text::emoji_url(&file))));
+        out.push((&text[at..at + len], Some(file)));
         at += len;
         begin = at;
     }
@@ -421,7 +421,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     };
     let mut put_words = |job: &mut LayoutJob, put: &mut dyn FnMut(&mut LayoutJob, &str, &TextFormat, Option<Inline>), text: &str| {
         for (text, emoji) in cut_at_emoji(text) {
-            match emoji.filter(|url| w::image_state(ui, url) != w::ImageState::Missing) {
+            match emoji.and_then(|file| ui::emoji::address(ui.ctx(), &file)).filter(|url| w::image_state(ui, url) != w::ImageState::Missing) {
                 Some(url) => put(job, &wide, &emoji_slot, Some(Inline::Emoji(url))),
                 None => put(job, text, &plain, None),
             }
@@ -967,7 +967,7 @@ mod tests {
         assert_eq!(cut("hé 😀👍🏽 at 12"), [("hé ", false), ("😀", true), ("👍🏽", true), (" at 12", false)]);
         assert_eq!(cut("plain"), [("plain", false)]);
         assert_eq!(cut(""), []);
-        assert!(cut_at_emoji("😀")[0].1.as_ref().unwrap().ends_with("/1f600.png"));
+        assert!(cut_at_emoji("😀")[0].1.as_ref().unwrap().ends_with("1f600"));
     }
 
     #[test]
