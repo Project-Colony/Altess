@@ -1461,6 +1461,14 @@ pub struct AppReview {
     pub free: bool,
 }
 
+/// A vote on somebody's review. Only "funny" can be taken back (`false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewVote {
+    Helpful,
+    NotHelpful,
+    Funny(bool),
+}
+
 /// A game's reviews: the summary and one or more pages of reviews.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppReviews {

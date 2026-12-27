@@ -49,6 +49,8 @@ pub struct Search {
     /// Windows, macOS, Linux: only games for one of those that are set.
     pub systems: [bool; 3],
     pub order: Order,
+    /// Only what sells well among the new releases.
+    pub popular_new: bool,
     /// Also the games that Steam leaves out while nobody is signed in: those
     /// for adults only, and those with much nudity.
     pub adult: bool,
@@ -63,6 +65,7 @@ impl Search {
             }
         };
         set("term", self.term.clone());
+        set("filter", if self.popular_new { "popularnew".into() } else { String::new() });
         set("maxprice", self.max_price.map(|max| if max == 0 { "free".into() } else { (max / 100).to_string() }).unwrap_or_default());
         set("specials", if self.on_sale { "1".into() } else { String::new() });
         set("hidef2p", if self.no_free { "1".into() } else { String::new() });
@@ -122,7 +125,7 @@ struct Answer {
 }
 
 /// The apps of the rows, each once. A bundle names several ("10,20"): the first is its main app.
-fn row_ids(page: &str) -> Vec<AppId> {
+pub(crate) fn row_ids(page: &str) -> Vec<AppId> {
     let mut ids = Vec::new();
     for part in page.split("data-ds-appid=\"").skip(1) {
         if let Ok(id) = part.split(['"', ',']).next().unwrap_or_default().parse::<AppId>()
@@ -164,6 +167,8 @@ mod tests {
         assert_eq!(sent, ["term=hades", "maxprice=10", "specials=1", "tags=19,492", "os=win,linux", "sort_by=Price_ASC"]);
         let search = Search { maker: Some(("publisher".into(), "Valve".into())), max_price: Some(0), ..Default::default() };
         assert_eq!(search.params(), [("maxprice", "free".to_owned()), ("publisher", "Valve".to_owned())]);
+        let search = Search { popular_new: true, order: Order::Released, ..Default::default() };
+        assert_eq!(search.params(), [("filter", "popularnew".to_owned()), ("sort_by", "Released_DESC".to_owned())]);
     }
 
     #[test]

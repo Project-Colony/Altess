@@ -90,6 +90,18 @@ impl Default for Filters {
     }
 }
 
+/// How closely Steam tells when a game is due.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Due {
+    #[default]
+    Day,
+    Month,
+    Quarter,
+    Year,
+    /// Only the words of `release_text`.
+    Words,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct QueryItem {
     pub app_id: AppId,
@@ -112,7 +124,7 @@ pub struct QueryItem {
     /// How many reviews.
     pub review_count: u64,
     pub platforms: (bool, bool, bool),
-    /// Release date (unix seconds), 0 if unknown.
+    /// Release date (unix seconds in the time of Steam's store, see [`pacific`]), 0 if unknown.
     pub released: u64,
     /// Steam's top user tags (ids), most applied first.
     pub tags: Vec<u32>,
@@ -121,11 +133,48 @@ pub struct QueryItem {
     /// When an unreleased game is due, as Steam shows it ("Q1 2027",
     /// "Dec 2026", "To be announced"); empty if released.
     pub release_text: String,
+    /// What of `released` holds for an unreleased game.
+    pub due: Due,
     pub is_free: bool,
     /// Its demo, if it has one.
     pub demo: Option<AppId>,
     /// When the discount ends (unix seconds, 0 = no end date or no discount).
     pub discount_ends: u64,
+}
+
+/// As many tags as Steam gives a game.
+pub(crate) const ALL_TAGS: u32 = 20;
+/// The tag "Early Access".
+const EARLY_ACCESS: u32 = 493;
+
+/// The first twelve of all tags of a game. One in early access that has not
+/// got the tag for it from its players begins with it, as on Steam's pages.
+pub(crate) fn tags(early: bool, mut tags: Vec<u32>) -> Vec<u32> {
+    if early && !tags.contains(&EARLY_ACCESS) {
+        tags.insert(0, EARLY_ACCESS);
+    }
+    tags.truncate(12);
+    tags
+}
+
+/// Unix seconds moved to the time of the Pacific coast, where Steam's store
+/// takes the day of a release from. Many games come out in the first hour of a
+/// day there, so summer time counts: from the second Sunday of March to the
+/// first of November, until 2006 from the first of April to the last of October.
+fn pacific(t: u64) -> u64 {
+    let winter = t.saturating_sub(8 * 3600);
+    let (year, month, day) = ymd(winter);
+    // The date of the last Sunday, 0 or less when it was in the month before.
+    let sunday = i64::from(day) - (winter / 86_400 + 4) as i64 % 7;
+    let summer = match month {
+        3 => year >= 2007 && sunday >= 8,
+        4 => year >= 2007 || sunday >= 1,
+        5..=9 => true,
+        10 => year >= 2007 || sunday < 25,
+        11 => year >= 2007 && sunday < 1,
+        _ => false,
+    };
+    if summer { winter + 3600 } else { winter }
 }
 
 /// The query's price filter. Steam ignores fields it doesn't know.
@@ -172,7 +221,7 @@ impl StoreClient {
             "query_name": "Aurora",
             "query": { "start": start, "count": count, "sort": f.sort.id(), "filters": filters },
             "context": { "language": self.language, "country_code": self.country.to_uppercase() },
-            "data_request": { "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 }
+            "data_request": { "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": ALL_TAGS }
         });
         let resp: Envelope = self
             .http
@@ -256,7 +305,7 @@ impl StoreClient {
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
             let ids = chunk.iter().map(|id| serde_json::json!({ "appid": id })).collect();
-            let data = serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 });
+            let data = serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": ALL_TAGS });
             let found: Vec<RawItem> = self.get_items(ids, data).await?;
             out.extend(found.into_iter().filter(|i| i.appid != 0).map(QueryItem::from));
         }
@@ -367,10 +416,11 @@ impl From<RawItem> for QueryItem {
             review_score: reviews.as_ref().map(|r| r.review_score).unwrap_or(0),
             review_count: reviews.as_ref().map(|r| r.review_count).unwrap_or(0),
             platforms: i.platforms.map(|p| (p.windows, p.mac, p.steamos_linux)).unwrap_or((true, false, false)),
-            released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).unwrap_or(0),
-            tags: i.tagids,
+            released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).map_or(0, pacific),
+            tags: tags(i.is_early_access, i.tagids),
             coming_soon: i.release.as_ref().and_then(|r| r.is_coming_soon).unwrap_or(false),
             release_text: i.release.as_ref().filter(|r| r.is_coming_soon == Some(true)).map(release_text).unwrap_or_default(),
+            due: i.release.as_ref().map(due).unwrap_or_default(),
             is_free: i.is_free.unwrap_or(false),
             demo: i.related_items.and_then(|r| r.demo_appid.first().copied()),
         }
@@ -408,6 +458,8 @@ struct RawItem {
     release: Option<RawRelease>,
     #[serde(default)]
     tagids: Vec<u32>,
+    #[serde(default)]
+    is_early_access: bool,
     is_free: Option<bool>,
     related_items: Option<RawRelated>,
 }
@@ -421,13 +473,25 @@ struct RawRelease {
     coming_soon_display: Option<String>,
 }
 
+fn due(r: &RawRelease) -> Due {
+    let told = r.custom_release_date_message.as_deref().is_some_and(|m| !m.trim().is_empty());
+    match r.coming_soon_display.as_deref().unwrap_or("date_full") {
+        _ if told || r.steam_release_date.unwrap_or(0) == 0 => Due::Words,
+        "date_year" => Due::Year,
+        "date_quarter" => Due::Quarter,
+        "date_month" => Due::Month,
+        "text_comingsoon" | "text_tba" => Due::Words,
+        _ => Due::Day,
+    }
+}
+
 /// An unreleased game's due date the way Steam words it.
 fn release_text(r: &RawRelease) -> String {
     if let Some(m) = r.custom_release_date_message.as_deref().filter(|m| !m.trim().is_empty()) {
         return m.trim().to_string();
     }
     let Some(t) = r.steam_release_date.filter(|t| *t > 0) else { return "Coming soon".into() };
-    let (y, m, d) = ymd(t);
+    let (y, m, d) = ymd(pacific(t));
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let month = MONTHS[(m as usize).saturating_sub(1).min(11)];
     match r.coming_soon_display.as_deref().unwrap_or("date_full") {
@@ -457,7 +521,7 @@ fn ymd(t: u64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod release_tests {
-    use super::{RawRelease, release_text, ymd};
+    use super::{Due, RawRelease, due, pacific, release_text, ymd};
     fn r(t: u64, display: &str, msg: Option<&str>) -> RawRelease {
         RawRelease { steam_release_date: Some(t), original_release_date: None, is_coming_soon: Some(true), custom_release_date_message: msg.map(String::from), coming_soon_display: Some(display.into()) }
     }
@@ -470,6 +534,24 @@ mod release_tests {
         assert_eq!(release_text(&r(1_700_000_000, "date_year", None)), "2023");
         assert_eq!(release_text(&r(1_700_000_000, "date_full", Some("Early 2027"))), "Early 2027");
         assert_eq!(release_text(&r(0, "date_full", None)), "Coming soon");
+        let kind = |display, message| due(&r(1_700_000_000, display, message));
+        assert_eq!(["date_full", "date_month", "date_quarter", "date_year", "text_tba"].map(|d| kind(d, None)), [Due::Day, Due::Month, Due::Quarter, Due::Year, Due::Words]);
+        assert_eq!([kind("date_full", Some("Early 2027")), due(&r(0, "date_full", None))], [Due::Words; 2]);
+        // The night of the 15th in Europe is the evening of the 14th at Steam.
+        assert_eq!(release_text(&r(1_799_978_400, "date_full", None)), "14 Jan 2027");
+    }
+
+    #[test]
+    fn a_release_has_the_day_of_the_pacific_coast() {
+        // Portal and Clair Obscur came out in the first minute of a summer day, Cyberpunk 2077 on a winter afternoon.
+        assert_eq!([1_191_999_660, 1_745_478_027, 1_607_558_400].map(|t| ymd(pacific(t))), [(2007, 10, 10), (2025, 4, 24), (2020, 12, 9)]);
+        // 23:30 in winter time belongs to the next day while it is summer time.
+        let day = |t: u64| ymd(pacific(t)).2;
+        // 7 and 8 March, 31 October and 1 November 2026.
+        assert_eq!([1_772_955_000, 1_773_041_400, 1_793_518_200, 1_793_604_600].map(day), [7, 9, 1, 1]);
+        // 1 and 2 April, 28 and 29 October 2006.
+        assert_eq!([1_143_963_000, 1_144_049_400, 1_162_107_000, 1_162_193_400].map(day), [1, 3, 29, 29]);
+        assert_eq!(pacific(0), 0);
     }
 }
 
@@ -567,6 +649,17 @@ mod package_tests {
         let r: GetItems<RawItem> = serde_json::from_str(json).unwrap();
         let labels: Vec<String> = r.response.store_items.into_iter().map(|i| QueryItem::from(i).price.label()).collect();
         assert_eq!(labels, ["", "Free"]);
+    }
+
+    #[test]
+    fn early_access_comes_first_unless_players_gave_the_tag() {
+        let tags = |early: bool, ids: Vec<u32>| QueryItem::from(serde_json::from_value::<RawItem>(serde_json::json!({ "appid": 1, "is_early_access": early, "tagids": ids })).unwrap()).tags;
+        // Bodycam, and ARK: Survival Ascended, which has it among the last of its tags.
+        assert_eq!(tags(true, vec![1663, 4175]), [493, 1663, 4175]);
+        let mut all: Vec<u32> = (1..20).collect();
+        all.push(493);
+        assert_eq!(tags(true, all), (1..13).collect::<Vec<_>>());
+        assert_eq!(tags(false, vec![19]), [19]);
     }
 
     #[test]

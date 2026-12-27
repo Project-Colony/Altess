@@ -1832,6 +1832,17 @@ async fn online(
                         sink(Event::MyReview { app_id, result: Ok(None) });
                     }
                 }),
+                Some(Command::LoadFriendReviews { app_id }) => {
+                    let (conn, sink, steam_id) = (conn.clone(), sink.clone(), st.me);
+                    tokio::spawn(async move { sink(Event::FriendReviews { steam_id, app_id, result: crate::reviews::friends(&conn, app_id).await }) });
+                }
+                Some(Command::VoteReview { review, vote }) => st.with_web(sink, move |web, sink| async move {
+                    let result = match web {
+                        Ok(w) => crate::reviews::vote(&w, review, vote).await,
+                        Err(e) => Err(e),
+                    };
+                    sink(Event::ReviewVoted { review, vote, result });
+                }),
                 Some(Command::LoadStoreRecommendations { language }) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
                     tokio::spawn(async move {

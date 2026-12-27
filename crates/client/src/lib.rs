@@ -315,6 +315,10 @@ pub enum Command {
     /// Write or replace your review of a game.
     PostReview { app_id: AppId, text: String, recommended: bool, public: bool, allow_comments: bool, language: String },
     DeleteReview { app_id: AppId },
+    /// What your friends wrote about a game.
+    LoadFriendReviews { app_id: AppId },
+    /// Vote on somebody's review: only for a click of the user.
+    VoteReview { review: u64, vote: model::ReviewVote },
     /// The store's personal picks (discovery queues, friends, tags).
     LoadStoreRecommendations { language: String },
     /// The groups a profile belongs to.
@@ -600,6 +604,8 @@ impl std::fmt::Debug for Command {
             Command::LoadMyReview { app_id } => f.debug_struct("LoadMyReview").field("app_id", app_id).finish(),
             Command::PostReview { app_id, text, recommended, public, allow_comments, language } => f.debug_struct("PostReview").field("app_id", app_id).field("text", text).field("recommended", recommended).field("public", public).field("allow_comments", allow_comments).field("language", language).finish(),
             Command::DeleteReview { app_id } => f.debug_struct("DeleteReview").field("app_id", app_id).finish(),
+            Command::LoadFriendReviews { app_id } => f.debug_struct("LoadFriendReviews").field("app_id", app_id).finish(),
+            Command::VoteReview { review, vote } => f.debug_struct("VoteReview").field("review", review).field("vote", vote).finish(),
             Command::LoadStoreRecommendations { language } => f.debug_struct("LoadStoreRecommendations").field("language", language).finish(),
             Command::LoadGroups { steam_id } => f.debug_struct("LoadGroups").field("steam_id", steam_id).finish(),
             Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
@@ -883,6 +889,10 @@ pub enum Event {
     MyReview { app_id: AppId, result: Result<Option<model::UserReview>, String> },
     /// A review was posted (`deleted`: removed) or failed.
     ReviewSaved { app_id: AppId, deleted: bool, result: Result<(), String> },
+    /// The reviews of a game by the friends of `steam_id`.
+    FriendReviews { steam_id: SteamId, app_id: AppId, result: Result<Vec<model::AppReview>, String> },
+    /// Steam took a vote on a review, or refused it.
+    ReviewVoted { review: u64, vote: model::ReviewVote, result: Result<(), String> },
     StoreRecommendations(model::StoreRecommendations),
     TradeOfferSent { partner: SteamId, result: Result<model::TradeOfferSent, String> },
     Groups { steam_id: SteamId, result: Result<Vec<model::UserGroup>, String> },
