@@ -88,7 +88,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{Errand, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -152,6 +152,12 @@ pub enum Command {
     CloudDelete { app_id: AppId, install_dir: PathBuf, names: Vec<String> },
     /// Close a running game (and the processes it started).
     StopGame { app_id: AppId },
+    /// Hand something to Valve's own programs. [`Event::WebLink`] or
+    /// [`Event::HandOverFailed`] tells when that isn't possible.
+    HandOver(Errand),
+    /// Ask for the names of apps, [`Event::AppNames`]. Those of the library and
+    /// those that were asked for before are left out.
+    NameApps(Vec<AppId>),
     /// For developers: let a game started by hand (a debugger, a test probe)
     /// use this session's Steam features. Answered with
     /// [`Event::GameAttached`]; nothing is reported to Steam as played.
@@ -516,6 +522,8 @@ impl std::fmt::Debug for Command {
             Command::CloudSettings { steam_root, disabled } => f.debug_struct("CloudSettings").field("steam_root", steam_root).field("disabled", disabled).finish(),
             Command::CloudSync { app_id, install_dir, mode, keep, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep", keep).field("then_launch", then_launch).finish(),
             Command::CloudDelete { app_id, install_dir, names } => f.debug_struct("CloudDelete").field("app_id", app_id).field("install_dir", install_dir).field("names", names).finish(),
+            Command::HandOver(errand) => f.debug_tuple("HandOver").field(errand).finish(),
+            Command::NameApps(apps) => f.debug_tuple("NameApps").field(apps).finish(),
             Command::StopGame { app_id } => f.debug_struct("StopGame").field("app_id", app_id).finish(),
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
             Command::JoinRunningGame { app_id, friend, connect } => f.debug_struct("JoinRunningGame").field("app_id", app_id).field("friend", friend).field("connect", connect).finish(),
@@ -709,8 +717,11 @@ impl std::fmt::Debug for Command {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// An address in the web window that isn't Steam's, a file or `steam://`.
+    /// An address in the web window that isn't Steam's, a file or `steam://`; or
+    /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
+    /// Valve's programs did not get this, and why.
+    HandOverFailed { errand: Errand, error: String },
     /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.

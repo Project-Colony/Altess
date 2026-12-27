@@ -60,6 +60,29 @@ pub fn history(now: u64) -> Event {
     Event::History { friend: PLAYFUL, messages }
 }
 
+/// Sable and Tamsin, who are in a game and invite to it. Tamsin's second
+/// invitation is for Remote Play Together and ends the one before.
+pub fn invitations(now: u64) -> [Event; 2] {
+    let sable = (
+        BASE + 121,
+        vec![(BASE + 121, 400, "we need a fifth"), (BASE + 121, 380, r#"[gameinvite appid="730" connect="+connect_lobby 109775240000000001"][/gameinvite]"#)],
+    );
+    let tamsin = (
+        BASE + 122,
+        vec![
+            (ME, 90_000, r#"[gameinvite appid="620" connect="" remoteplay="demo=1"][/gameinvite]"#),
+            (BASE + 122, 700, "the new barn is up, come and see"),
+            (BASE + 122, 690, r#"[gameinvite appid="413150" connect="+connect_lobby 109775240000000002"][/gameinvite]"#),
+            (ME, 500, "I don't have it on this computer"),
+            (BASE + 122, 240, r#"[gameinvite appid="413150" connect="" remoteplay="demo=1&restricted_countries="][/gameinvite]"#),
+        ],
+    );
+    [sable, tamsin].map(|(friend, said)| {
+        let messages = said.into_iter().map(|(from, ago, raw)| ChatMessage::new(friend, from, raw, (now - ago, 0))).collect();
+        Event::History { friend, messages }
+    })
+}
+
 /// What Steam makes of a message that comes in as markup.
 pub fn answer(sent: &str, now: u64) -> String {
     let (command, rest) = sent.split_once(' ').unwrap_or((sent, ""));

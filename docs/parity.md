@@ -14,7 +14,7 @@ adding funds included.
 | Sign-in and accounts | 0.75 | Tokens are in a per-user file, not the Windows credential store; changing email, password or phone opens Steam's website |
 | Offline mode and reconnecting | 1 | Whether Steam counts playtime recorded offline is unconfirmed |
 | Library | 0.75 | Collection edits aren't saved back to Steam; dynamic collections are skipped |
-| Downloads and installs | 1 | Local network game transfers are outside Aurora's scope |
+| Downloads and installs | 1 | Copies from another PC on the local network go through the official client |
 | Store | 0.75 | Checkout happens on Steam's website (Steam requires it); no discovery queue; can't write reviews |
 | Friends and chat | 0.75 | No group chats or voice chat |
 | Community | 0.5 | Reading only for discussions; badge pages, groups and someone's reviews open Steam's website |
@@ -25,7 +25,7 @@ adding funds included.
 | Notifications and tray | 1 | |
 | Settings, languages, updates | 0.75 | English and Russian only; Windows only |
 | Big Picture | 0.75 | Fullscreen controller and keyboard navigation for library, store, downloads, friends, chat, and settings |
-| Remote Play | 0 | Steam Input for games is under "Steam features inside games" |
+| Remote Play | 0.25 | Playing on another screen needs Valve's Steam or Steam Link, which Aurora only opens. Steam Input for games is under "Steam features inside games" |
 
 ---
 
@@ -84,6 +84,7 @@ adding funds included.
 | Bandwidth limit, update schedule, downloads while playing, automatic updates | Done |
 | Ask before quitting during a download | Done |
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
+| Install from another PC | Under the Steam theme, a button in the install window hands the game to the official client. Not tried with a second PC |
 | Install, update, pause and uninstall games on another computer of the account | Done under the Steam theme; not tried with a second computer yet |
 | Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Aurora only; names and the list are shared with Steam |
 | Reorder the queue by dragging, taskbar progress | Done |
@@ -115,6 +116,7 @@ All native, no web view.
 | Right-click menu: join game, view server info (live A2S query), watch game, view game info, invite to play, nickname, favorites, remove, block | Done |
 | Add friends, friend code, accept or ignore requests | Done |
 | Categories of friends, kept by Steam: create, rename, choose the members, remove | Written from the message definitions, not tried with Steam's servers yet |
+| Invitations to Remote Play Together | The card hands them to Steam, or to Steam's page for the Steam Link app. Not tried with a real invitation |
 | Group chats | Not yet |
 | Voice chat | Settings and microphone test, in the Steam interface. No calls yet |
 

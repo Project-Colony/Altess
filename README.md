@@ -224,7 +224,7 @@ and package.
 | Settings, languages, and updates | 0.75 | English, French, Spanish, Russian, and Simplified Chinese UI. Windows installer updates automatically; Linux AppImage supports Gear Lever / `.zsync` updates. |
 | Steam Broadcast | 0.25 | Aurora can watch live broadcasts on Linux. Hosting broadcasts is unavailable. |
 | Big Picture | 0.75 | Fullscreen Library, Store, Downloads, Friends, text chat, and settings with controller and keyboard navigation. |
-| Remote Play | 0 | No game streaming or Remote Play Together. |
+| Remote Play | 0.25 | Invitations to Remote Play Together and Steam Link open in Valve's own programs. Aurora streams no games. |
 | Game Recording | 0 | No gameplay clip recording. |
 
 Open Big Picture with the monitor button, the app menu, the controller's

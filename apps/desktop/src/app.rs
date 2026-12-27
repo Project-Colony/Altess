@@ -899,7 +899,10 @@ impl SteamApp {
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
-                    let body = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name);
+                    let body = match &m.invite {
+                        Some(invite) if m.text.is_empty() => crate::steam::game_invite::notice(&self.state, invite, m.from, &name),
+                        _ => crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name),
+                    };
                     let to = ChatTarget::Friend(m.friend);
                     let news = News::Message { from: m.from, to, text: body.clone() };
                     self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);
@@ -920,8 +923,16 @@ impl SteamApp {
                         if should {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
-                            let preview = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender);
-                            let text = crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender);
+                            let (preview, text) = match &m.invite {
+                                Some(invite) if m.text.is_empty() => {
+                                    let notice = crate::steam::game_invite::notice(&self.state, invite, m.from, &group_name);
+                                    (notice.clone(), notice)
+                                }
+                                _ => (
+                                    crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender),
+                                    crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender),
+                                ),
+                            };
                             let to = ChatTarget::Group(m.group_id);
                             let news = News::Message { from: m.from, to, text: preview };
                             self.alert(now, hidden, group_name, text, TrayCmd::Chat(to), news);
@@ -947,6 +958,10 @@ impl SteamApp {
                 self.friend_dialog = None;
             }
             self.state.apply(&e);
+            let nameless = crate::steam::game_invite::nameless(&self.state, &e);
+            if !nameless.is_empty() {
+                self.client.send(Command::NameApps(nameless));
+            }
             if let Event::Message(m) = &e && self.chat_window_shows(ctx, ChatTarget::Friend(m.friend)) {
                 // Read as it comes, or the list would show it as unread for a frame.
                 self.state.unread.remove(&m.friend);
@@ -1098,6 +1113,13 @@ impl SteamApp {
                         Some(p) => p.stage = crate::launch_popup::Stage::Failed(msg.clone()),
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
+                }
+                Event::HandOverFailed { errand, error } => {
+                    let why = i18n::tr_dyn(error);
+                    if let client::Errand::RemotePlay(path) = errand {
+                        crate::steam::game_invite::refused(ctx, path, why.clone());
+                    }
+                    self.toast(now, i18n::t!("Something went wrong"), why);
                 }
                 Event::Voice(model::voice::VoiceEvent::Problem(why)) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
                 Event::WebLink(url) => {
@@ -1290,6 +1312,11 @@ impl SteamApp {
                     } else {
                         self.navigate("library".into(), Some(format!("install:{app_id}")));
                     }
+                }
+                Action::HandOver(errand) => {
+                    let title = if errand == client::Errand::SteamLink { i18n::t!("Opening Steam Link…") } else { i18n::t!("Opening Steam…") };
+                    self.toast(ctx.input(|i| i.time), title, i18n::t!("This can take a minute."));
+                    self.client.send(Command::HandOver(errand));
                 }
                 Action::SetLanguage(code) => {
                     if let Some(lang) = i18n::Lang::from_code(&code) {

@@ -524,8 +524,18 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
     react(picker::reactions(ui, t, state, client, &m.reactions, Some(m.friend)));
 }
 
+/// What the button of an invitation does: connect to the friend's computer for
+/// Remote Play Together, or else start one's own copy of the game.
+pub(crate) fn accept_invite(inv: &model::GameInvite, from: model::SteamId) -> Action {
+    match inv.remote_play_path(from) {
+        Some(path) => Action::HandOver(client::Errand::RemotePlay(path)),
+        None => Action::JoinGame { app_id: inv.app_id, friend: from, connect: inv.connect.clone() },
+    }
+}
+
 pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &model::GameInvite, from: model::SteamId, join: &mut Option<Action>) {
     let mine = from == state.steam_id;
+    let remote = inv.remoteplay.is_some();
     let name = state.app_name(inv.app_id).map(String::from).unwrap_or_else(|| t!("App {id}", id = inv.app_id).to_string());
     let width = ui.available_width().min(380.0);
     egui::Frame::new()
@@ -541,13 +551,18 @@ pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &mode
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let head = if mine { t!("YOU SENT A GAME INVITE") } else { t!("INVITED YOU TO PLAY") };
+                    let head = match (mine, remote) {
+                        (true, false) => t!("YOU SENT A GAME INVITE"),
+                        (true, true) => t!("YOU SENT A REMOTE PLAY TOGETHER INVITE"),
+                        (false, false) => t!("INVITED YOU TO PLAY"),
+                        (false, true) => t!("INVITED YOU USING REMOTE PLAY TOGETHER"),
+                    };
                     ui.label(w::text_bold(head, 10.5, t.text_faint));
                     ui.add(egui::Label::new(w::text_bold(&name, 14.0, t.text)).truncate());
                     if !mine {
-                        let label = if inv.connect.is_empty() { t!("Play") } else { t!("Join game") };
+                        let label = if remote { t!("Connect") } else if inv.connect.is_empty() { t!("Play") } else { t!("Join game") };
                         if w::button(ui, t, Some(icons::PLAY), label, w::Kind::Primary, w::Size::Sm).clicked() {
-                            *join = Some(Action::JoinGame { app_id: inv.app_id, friend: from, connect: inv.connect.clone() });
+                            *join = Some(accept_invite(inv, from));
                         }
                     }
                 });
@@ -595,6 +610,8 @@ fn friend_list(ui: &mut Ui, t: &Theme, state: &State, filter: &str, selected: Op
                 ui.add(egui::Label::new(w::text_medium(&p.name, 14.0, if off { t.text_faint } else { t.text })).truncate());
                 let status = if state.is_typing(p.steam_id) {
                     "typing…".to_string()
+                } else if let Some((m, invite)) = state.chats.get(&p.steam_id).and_then(|c| c.last()).and_then(|m| Some((m, m.invite.as_ref()?))).filter(|(m, _)| m.text.is_empty()) {
+                    crate::steam::game_invite::notice(state, invite, m.from, &p.display_name())
                 } else if let Some(m) = state.chats.get(&p.steam_id).and_then(|c| c.last()) {
                     super::chat_render::toast_preview(&m.raw, &m.text, &m.media, &state.persona(m.from).display_name())
                 } else {
@@ -1220,7 +1237,7 @@ mod tests {
         let t = Theme::default();
         let mut state = State::default();
         let friend: SteamId = 76561197960287930;
-        state.chats.insert(friend, (0..30).map(|i| model::ChatMessage { invite: (i % 7 == 0).then(|| model::GameInvite { app_id: 477160, connect: "+connect_lobby 1".into() }), ..model::ChatMessage::new(friend, friend, &format!("message {i}"), (1_700_000_000 + i * 600, 0)) }).collect());
+        state.chats.insert(friend, (0..30).map(|i| model::ChatMessage { invite: (i % 7 == 0).then(|| model::GameInvite { app_id: 477160, connect: "+connect_lobby 1".into(), ..Default::default() }), ..model::ChatMessage::new(friend, friend, &format!("message {i}"), (1_700_000_000 + i * 600, 0)) }).collect());
         let mut input = String::new();
         let mut heights = Vec::new();
         for frame in 0..40 {
