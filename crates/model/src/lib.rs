@@ -2756,7 +2756,7 @@ pub mod chat {
     mod emoticons;
     mod markup;
     pub use emoticons::{Emoticons, Owned, recent};
-    pub use markup::{Part, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
+    pub use markup::{Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
 
     const MAX_CHAT_MEDIA: usize = 8;
 

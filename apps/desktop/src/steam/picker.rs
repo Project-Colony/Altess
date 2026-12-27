@@ -595,6 +595,8 @@ mod tests {
         fn new() -> Self {
             let egui = Context::default();
             egui_extras::install_image_loaders(&egui);
+            // What is drawn can be drawn once a frame.
+            egui.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
             ui::install_fonts(&egui);
             let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
             theme.apply(&egui);
@@ -671,6 +673,35 @@ mod tests {
         b.frame(vec![], |_, _, _, _| ());
         b.picker(vec![], true);
         assert!(texts(&b.picker(vec![], true).1).iter().any(|t| t == "RECENT EMOTICONS"));
+    }
+
+    #[test]
+    fn the_card_of_a_reaction_stands_over_it() {
+        let mut b = Bench::new();
+        let list = [MessageReaction { reaction_type: 1, reaction: ":luv:".into(), count: 1, reacted: true }];
+        let mut draw = |events| {
+            b.frame(events, |ui, t, state, client| {
+                ui.add_space(300.0);
+                reactions(ui, t, state, client, &list, None);
+            })
+            .1
+        };
+        // At the left edge a card in the middle over it would not fit.
+        draw(vec![Event::PointerMoved(egui::pos2(20.0, 320.0))]);
+        fn rect(shapes: &[Shape], color: Color32) -> Option<Rect> {
+            shapes.iter().find_map(|s| match s {
+                Shape::Rect(r) => (r.fill == color).then_some(r.rect),
+                // The card with its shadow.
+                Shape::Vec(shapes) => rect(shapes, color),
+                _ => None,
+            })
+        }
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            shapes = draw(vec![]);
+        }
+        let (card, reaction) = (rect(&shapes, hex(0x1c1d22)).expect("the card"), rect(&shapes, hex(0x40434a)).expect("the reaction"));
+        assert!(card.bottom() <= reaction.top() && card.left() >= 0.0, "{card:?} over {reaction:?}");
     }
 
     #[test]

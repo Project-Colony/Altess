@@ -262,7 +262,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
             }
             Part::Emoticon(name) => {
                 // A picture that cannot be had is read by its name.
-                let found = emoticons::texture(ui.ctx(), Kind::Emoticon, name, vec2(size, size), words.large);
+                let found = emoticons::texture(ui.ctx(), Kind::Emoticon, name, vec2(size, size), words.large, false);
                 if found == (None, false) {
                     put(&mut job, &Kind::Emoticon.label(name), &plain, None);
                 } else {

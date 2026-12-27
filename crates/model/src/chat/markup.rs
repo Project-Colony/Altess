@@ -232,6 +232,12 @@ pub fn sticker_urls(name: &str) -> Vec<String> {
     sticker_name(name).map_or(Vec::new(), |name| SERVERS.map(|server| format!("{server}/sticker/{name}")).to_vec())
 }
 
+/// Where Steam says of which game an emoticon or sticker is, in `language`.
+pub fn about_url(name: &str, sticker: bool, language: &str) -> Option<String> {
+    let (what, name) = if sticker { ("stickerjson", sticker_name(name)?) } else { ("emoticonhoverjson", emoticon_name(name)?) };
+    Some(format!("{}/{what}/{name}?l={language}", SERVERS[0]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +319,7 @@ mod tests {
         assert!(urls[0].ends_with("/emoticonlarge/steamhappy") && urls[1].ends_with("/emoticon/steamhappy"));
         assert_eq!(emoticon_urls("steamhappy", false).len(), 2);
         assert!(sticker_urls("Sticker_Hi")[1].starts_with("https://community.fastly."));
+        assert_eq!(about_url("steamhappy", false, "french").unwrap(), "https://community.akamai.steamstatic.com/economy/emoticonhoverjson/steamhappy?l=french");
+        assert!(about_url("Sticker_Hi", true, "english").unwrap().contains("/stickerjson/Sticker_Hi?") && about_url("a/b", true, "english").is_none());
     }
 }
