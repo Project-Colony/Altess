@@ -662,6 +662,7 @@ struct Online {
     cache_dirty: bool,
     cache_saved: std::time::Instant,
     active_groups: crate::chat_groups::ActiveGroups,
+    voice: crate::voice::Voice,
     /// Games compiling their shaders before launch; set to skip the rest.
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What was asked for the pages of games, and in which language.
@@ -799,6 +800,7 @@ async fn online(
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
+        voice: crate::voice::Voice::spawn(sink.clone()),
         shader_jobs: Default::default(),
         pages: Default::default(),
         pages_language: String::new(),
@@ -1661,6 +1663,7 @@ async fn online(
                     }
                     });
                 }
+                Some(Command::Voice(op)) => st.voice.op(op),
                 Some(Command::OpenWebPage(page)) => {
                     let (window, waits) = (st.web_window.clone(), sink.clone());
                     // A new sign-in can take a while, and nothing shows it until then.
@@ -2654,6 +2657,8 @@ impl Online {
                         2 => sink(Event::Typing { from: n.steamid_friend() }),
                         _ => {}
                     }
+                } else if self.voice.route(&name, &p, |from| self.may_ring(from)) {
+                    // It is about voice chat, and has gone there.
                 } else if name.starts_with("ChatRoomClient.") {
                     crate::chat_groups::handle_notification(&self.conn, self.me, &self.active_groups, &name, &p, sink)?;
                 } else {
@@ -4809,6 +4814,7 @@ impl Online {
             self.save_cache();
         }
         self.conn = Connection::closed();
+        self.voice.disconnected();
         // The next connection brings the licenses again.
         self.library_load.abort_all();
         self.generation += 1;
@@ -4888,9 +4894,16 @@ impl Online {
         }
     }
 
+    /// Whether somebody's voice call reaches you: a friend's does, unless you
+    /// are invisible or busy.
+    fn may_ring(&self, from: SteamId) -> bool {
+        self.friends.get(&from) == Some(&Relationship::Friend) && !matches!(self.persona_state, PersonaState::Invisible | PersonaState::Busy)
+    }
+
     /// What a fresh connection needs: our status, the game we're in, level,
     /// notifications and private games. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
+        self.voice.set_connection(self.conn.clone(), self.me);
         let _ = set_persona(&self.conn, self.persona_state);
         self.sync_playing_presence();
         let (conn, sink2) = (self.conn.clone(), sink.clone());
@@ -5735,6 +5748,7 @@ mod reorder_tests {
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
+            voice: crate::voice::Voice::idle(),
             shader_jobs: Default::default(),
             pages: Default::default(),
             pages_language: String::new(),

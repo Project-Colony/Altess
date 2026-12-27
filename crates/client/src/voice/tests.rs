@@ -1,0 +1,454 @@
+//! Whole voice parts talking to each other, with an invented Steam and an
+//! invented voice server between them. Nothing leaves this process.
+
+use super::*;
+use ::voice::testing::{Exchange, FakeSound};
+use model::account_to_steam_id as person;
+use model::voice::{CallEnd, CallPhase, CallTarget, Participant};
+use net::emsg;
+use prost::Message;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// One person's Aurora.
+struct User {
+    me: SteamId,
+    voice: Voice,
+    conn: Connection,
+    sound: FakeSound,
+    events: Mutex<Vec<VoiceEvent>>,
+    dir: tempfile::TempDir,
+}
+
+#[derive(Default)]
+struct Rooms {
+    /// The stream number of each person's connection.
+    streams: HashMap<SteamId, u32>,
+    /// Who is in each voice chat.
+    members: BTreeMap<u64, Vec<SteamId>>,
+    /// The two people of a private call.
+    calls: HashMap<u64, [SteamId; 2]>,
+    /// What each person asked for.
+    asked: Vec<(SteamId, String)>,
+    /// Results that Steam gives to the next requests for a method.
+    refuse: HashMap<&'static str, Vec<i32>>,
+    /// How many updates of a voice server were confirmed.
+    confirmed: usize,
+}
+
+/// Steam and its voice server.
+struct Steam {
+    server: Exchange,
+    users: Mutex<Vec<Arc<User>>>,
+    rooms: Mutex<Rooms>,
+}
+
+const ROOM: VoiceOp = VoiceOp::JoinRoom { group: 5, room: 60 };
+
+impl Steam {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { server: Exchange::default(), users: Default::default(), rooms: Default::default() })
+    }
+
+    /// Signs somebody in whose microphone hears a tone.
+    fn sign_in(self: &Arc<Self>, account: u32, hz: f32) -> Arc<User> {
+        let (conn, mut sent) = Connection::loopback();
+        let me = person(account);
+        conn.set_session(me, 1);
+        let (server, sound) = (self.server.clone(), FakeSound::new(hz));
+        let speakers = sound.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let parts = Parts { transport: Some(Arc::new(move || server.connect())), sound: Arc::new(move || Box::new(speakers.clone())), settings: dir.path().join("voice.json") };
+        let user = Arc::new_cyclic(|user: &std::sync::Weak<User>| {
+            let user = user.clone();
+            let sink: Sink = Arc::new(move |e| {
+                if let (Event::Voice(e), Some(user)) = (e, user.upgrade()) {
+                    user.events.lock().unwrap().push(e);
+                }
+            });
+            User { me, voice: Voice::with(parts, sink), conn: conn.clone(), sound, events: Default::default(), dir }
+        });
+        user.voice.set_connection(conn, me);
+        self.users.lock().unwrap().push(user.clone());
+        let steam = self.clone();
+        tokio::spawn(async move {
+            while let Some(bytes) = sent.recv().await {
+                let p = Packet::decode(&bytes).unwrap().unwrap();
+                steam.answer(me, &p);
+            }
+        });
+        user
+    }
+
+    fn user(&self, id: SteamId) -> Arc<User> {
+        self.users.lock().unwrap().iter().find(|u| u.me == id).unwrap().clone()
+    }
+
+    fn tell(&self, to: SteamId, method: &str, body: &impl Message) {
+        let p = Packet { emsg: emsg::SERVICE_METHOD, header: Default::default(), body: body.encode_to_vec() };
+        assert!(self.user(to).voice.route(&format!("{method}#1"), &p, |_| true), "{method}");
+    }
+
+    fn answer(&self, from: SteamId, p: &Packet) {
+        let method = p.header.target_job_name().trim_end_matches("#1").to_string();
+        self.rooms.lock().unwrap().asked.push((from, method.clone()));
+        let refused = self.rooms.lock().unwrap().refuse.iter_mut().find(|r| *r.0 == method).and_then(|r| r.1.pop());
+        // The answer first, then what Steam tells of its own accord.
+        let mut then: Box<dyn FnOnce()> = Box::new(|| {});
+        let body = match method.as_str() {
+            _ if refused.is_some() => Vec::new(),
+            "WebRTCClient.InitiateWebRTCConnection" => {
+                let r: CWebRtcClientInitiateWebRtcConnectionRequest = p.body().unwrap();
+                assert_eq!(r.browser_name(), "Aurora", "it says who it is");
+                let (answer, ssrc) = self.server.answer(r.sdp(), &[]);
+                self.rooms.lock().unwrap().streams.insert(from, ssrc);
+                then = Box::new(move || self.tell(from, "WebRTCClientNotifications.NotifyWebRTCSessionConnected", &CWebRtcWebRtcSessionConnectedNotification { ssrc: Some(ssrc), client_ip: Some(1), client_port: Some(2), server_ip: Some(3), server_port: Some(4) }));
+                CWebRtcClientInitiateWebRtcConnectionResponse { remote_description: Some(answer) }.encode_to_vec()
+            }
+            "ChatRoom.JoinVoiceChat" => {
+                let r: CChatRoomJoinVoiceChatRequest = p.body().unwrap();
+                CChatRoomJoinVoiceChatResponse { voice_chatid: Some(r.chat_id()) }.encode_to_vec()
+            }
+            "ChatRoom.LeaveVoiceChat" => {
+                let r: CChatRoomLeaveVoiceChatRequest = p.body().unwrap();
+                then = Box::new(move || self.leave(from, r.chat_id()));
+                Vec::new()
+            }
+            "VoiceChat.RequestOneOnOneChat" => {
+                let to = p.body::<CVoiceChatRequestOneOnOneChatRequest>().unwrap().steamid_partner();
+                let mut rooms = self.rooms.lock().unwrap();
+                let id = 700 + rooms.calls.len() as u64;
+                rooms.calls.insert(id, [from, to]);
+                then = Box::new(move || self.tell(to, "VoiceChatClient.NotifyOneOnOneChatRequested", &CVoiceChatOneOnOneChatRequestedNotification { voice_chatid: Some(id), steamid_partner: Some(from) }));
+                CVoiceChatRequestOneOnOneChatResponse { voice_chatid: Some(id) }.encode_to_vec()
+            }
+            "VoiceChat.AnswerOneOnOneChat" => {
+                let r: CVoiceChatAnswerOneOnOneChatRequest = p.body().unwrap();
+                let told = CVoiceChatOneOnOneChatRequestResponseNotification { voicechat_id: r.voice_chatid, steamid_partner: Some(from), accepted_request: r.accepted_request };
+                then = Box::new(move || self.tell(r.steamid_partner(), "VoiceChatClient.NotifyOneOnOneChatResponse", &told));
+                Vec::new()
+            }
+            "VoiceChat.EndOneOnOneChat" => {
+                let other = p.body::<CVoiceChatEndOneOnOneChatRequest>().unwrap().steamid_partner();
+                let mut rooms = self.rooms.lock().unwrap();
+                let ended: Vec<u64> = rooms.calls.iter().filter(|(_, two)| two.contains(&from) && two.contains(&other)).map(|(id, _)| *id).collect();
+                ended.iter().for_each(|id| _ = rooms.members.remove(id));
+                then = Box::new(move || ended.iter().for_each(|id| self.tell(other, "VoiceChatClient.NotifyVoiceChatEnded", &CVoiceChatVoiceChatEndedNotification { voice_chatid: Some(*id), ..Default::default() })));
+                Vec::new()
+            }
+            "VoiceChat.UpdateVoiceChatWebRTCData" => {
+                let r: CVoiceChatUpdateVoiceChatWebRtcDataRequest = p.body().unwrap();
+                assert_eq!(Some(&r.ssrc_my_sending_stream()), self.rooms.lock().unwrap().streams.get(&from), "the connection is the one that Steam saw");
+                then = Box::new(move || self.join(from, r.voice_chatid()));
+                Vec::new()
+            }
+            "VoiceChat.NotifyUserVoiceStatus" => {
+                let s: CVoiceChatUserVoiceStatusNotification = p.body().unwrap();
+                let others = self.rooms.lock().unwrap().members.get(&s.voice_chatid()).cloned().unwrap_or_default();
+                others.into_iter().filter(|o| *o != from).for_each(|o| self.tell(o, "VoiceChatClient.NotifyUserVoiceStatus", &s));
+                return; // nobody waits for an answer
+            }
+            "WebRTCClient.AcknowledgeUpdatedRemoteDescription" => {
+                self.rooms.lock().unwrap().confirmed += 1;
+                Vec::new()
+            }
+            other => panic!("nobody taught Steam {other}"),
+        };
+        let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(refused.unwrap_or(1)), ..Default::default() };
+        self.user(from).conn.receive(Packet { emsg: emsg::SERVICE_METHOD_RESPONSE, header, body });
+        then();
+    }
+
+    fn join(&self, who: SteamId, chat: u64) {
+        let mut rooms = self.rooms.lock().unwrap();
+        let members = rooms.members.entry(chat).or_default();
+        let new = !members.contains(&who);
+        if new {
+            members.push(who);
+        }
+        let members = members.clone();
+        drop(rooms);
+        for (a, b) in members.iter().filter(|m| new && **m != who).flat_map(|m| [(*m, who), (who, *m)]) {
+            self.tell(a, "VoiceChatClient.NotifyUserJoinedVoiceChat", &CVoiceChatUserJoinedVoiceChatNotification { voice_chatid: Some(chat), user_steamid: Some(b), ..Default::default() });
+        }
+        self.streams_changed(chat);
+    }
+
+    fn leave(&self, who: SteamId, chat: u64) {
+        let rest = {
+            let mut rooms = self.rooms.lock().unwrap();
+            let members = rooms.members.entry(chat).or_default();
+            members.retain(|m| *m != who);
+            members.clone()
+        };
+        rest.iter().for_each(|m| self.tell(*m, "VoiceChatClient.NotifyUserLeftVoiceChat", &CVoiceChatUserLeftVoiceChatNotification { voice_chatid: Some(chat), user_steamid: Some(who), ..Default::default() }));
+        self.streams_changed(chat);
+    }
+
+    /// Tells everybody in a chat who is on which stream.
+    fn streams_changed(&self, chat: u64) {
+        let streams: Vec<(SteamId, u32)> = {
+            let rooms = self.rooms.lock().unwrap();
+            rooms.members.get(&chat).into_iter().flatten().map(|m| (*m, rooms.streams[m])).collect()
+        };
+        self.server.group(&streams.iter().map(|s| s.1).collect::<Vec<_>>());
+        for (to, _) in &streams {
+            let mapping = |(id, ssrc): &(SteamId, u32)| CWebRtcWebRtcUpdateRemoteDescriptionNotificationCssrcToAccountIdMapping { ssrc: Some(*ssrc), accountid: Some(model::steam_id_to_account(*id)) };
+            let told = CWebRtcWebRtcUpdateRemoteDescriptionNotification {
+                remote_description: Some(r#"{"type":"offer","sdp":""}"#.into()),
+                remote_description_version: Some(1),
+                ssrcs_to_accountids: streams.iter().filter(|s| s.0 != *to).map(mapping).collect(),
+            };
+            self.tell(*to, "WebRTCClientNotifications.NotifyWebRTCUpdateRemoteDescription", &told);
+        }
+    }
+
+    fn asked(&self, who: &User, method: &str) -> usize {
+        self.rooms.lock().unwrap().asked.iter().filter(|(id, m)| *id == who.me && m == method).count()
+    }
+}
+
+/// Lets other tasks run while something blocks this one.
+fn wait(done: impl Fn() -> bool, what: &str) {
+    tokio::task::block_in_place(|| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "waited for: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
+impl User {
+    fn state(&self) -> VoiceState {
+        self.events.lock().unwrap().iter().rev().find_map(|e| if let VoiceEvent::State(s) = e { Some(s.clone()) } else { None }).unwrap_or_default()
+    }
+
+    fn phase(&self) -> Option<CallPhase> {
+        self.state().call.map(|c| c.phase)
+    }
+
+    fn in_call(&self) -> bool {
+        self.phase() == Some(CallPhase::InCall)
+    }
+
+    fn sees(&self, who: &User) -> Option<Participant> {
+        self.state().call?.people.into_iter().find(|p| p.steam_id == who.me)
+    }
+
+    fn ended(&self) -> Option<CallEnd> {
+        self.events.lock().unwrap().iter().rev().find_map(|e| if let VoiceEvent::Ended(why) = e { Some(why.clone()) } else { None })
+    }
+
+    fn settings(&self) -> VoiceSettings {
+        self.events.lock().unwrap().iter().rev().find_map(|e| if let VoiceEvent::Settings(s) = e { Some(s.clone()) } else { None }).unwrap()
+    }
+
+    fn hears(&self, hz: f32) -> bool {
+        tokio::task::block_in_place(|| self.sound.plays(hz))
+    }
+
+    fn hears_nothing(&self) -> bool {
+        tokio::task::block_in_place(|| {
+            std::thread::sleep(Duration::from_millis(400)); // what is on its way
+            self.sound.stays_silent(Duration::from_millis(400))
+        })
+    }
+}
+
+/// Two people in a call.
+fn call(steam: &Arc<Steam>) -> (Arc<User>, Arc<User>) {
+    let (a, b) = (steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0));
+    a.voice.op(VoiceOp::CallFriend(b.me));
+    wait(|| b.state().incoming == [a.me], "the call");
+    b.voice.op(VoiceOp::Accept(a.me));
+    wait(|| a.in_call() && b.in_call(), "both in the call");
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_rings_is_picked_up_and_carries_both_voices() {
+    let steam = Steam::new();
+    let (a, b) = (steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0));
+    a.voice.op(VoiceOp::CallFriend(b.me));
+    wait(|| b.state().incoming == [a.me] && a.phase() == Some(CallPhase::Ringing), "the call");
+    wait(|| [&a, &b].iter().all(|u| u.sound.heard().iter().any(|s| s.abs() > 0.02)), "it rings on both sides");
+    assert_eq!(steam.server.arrived(1001), 0, "nobody is heard while it rings");
+    b.voice.op(VoiceOp::Accept(a.me));
+    wait(|| a.in_call() && b.in_call(), "both in the call");
+    assert!(a.hears(1000.0) && b.hears(440.0));
+    wait(|| a.sees(&b).is_some_and(|p| p.talking) && b.sees(&a).is_some_and(|p| p.talking), "who talks");
+    assert_eq!(a.state().call.unwrap().target, CallTarget::Friend(b.me));
+    assert!(steam.rooms.lock().unwrap().confirmed >= 2);
+
+    b.voice.op(VoiceOp::Leave);
+    wait(|| a.state() == VoiceState::default() && b.state() == VoiceState::default(), "both out of it");
+    assert_eq!((a.ended(), b.ended()), (Some(CallEnd::Finished), Some(CallEnd::Finished)));
+    assert_eq!((steam.asked(&a, "VoiceChat.EndOneOnOneChat"), steam.asked(&b, "VoiceChat.EndOneOnOneChat")), (0, 1), "one of them tells Steam");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_can_be_declined_or_taken_back() {
+    let steam = Steam::new();
+    let (a, b) = (steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0));
+    a.voice.op(VoiceOp::CallFriend(b.me));
+    wait(|| b.state().incoming == [a.me], "the call");
+    b.voice.op(VoiceOp::Decline(a.me));
+    wait(|| a.ended() == Some(CallEnd::Declined), "the answer");
+    assert_eq!((a.state(), b.state()), Default::default());
+
+    a.voice.op(VoiceOp::CallFriend(b.me));
+    wait(|| b.state().incoming == [a.me], "the second call");
+    a.voice.op(VoiceOp::Leave);
+    wait(|| b.state().incoming.is_empty(), "it stops ringing");
+    assert_eq!(b.ended(), None, "there was no call to end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_people_in_a_channel_hear_each_other() {
+    let steam = Steam::new();
+    let all = [steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0), steam.sign_in(3, 700.0)];
+    let [a, b, c] = &all;
+    all.iter().for_each(|u| u.voice.op(ROOM));
+    wait(|| all.iter().all(|u| u.in_call() && u.state().call.unwrap().people.len() == 3), "three people");
+    // Each voice on its own, by turning the other one down.
+    c.voice.op(VoiceOp::SetPersonVolume(a.me, 0.0));
+    assert!(c.hears(1000.0));
+    c.voice.op(VoiceOp::SetPersonVolume(a.me, 1.0));
+    c.voice.op(VoiceOp::SetPersonVolume(b.me, 0.0));
+    assert!(c.hears(440.0));
+
+    b.voice.op(VoiceOp::SetMuted(true));
+    wait(|| [a, c].iter().all(|u| u.sees(b).is_some_and(|p| p.muted)), "the others see it");
+    assert!(a.hears(700.0), "only the third one is left");
+
+    c.voice.op(VoiceOp::Leave);
+    wait(|| a.sees(c).is_none() && b.sees(c).is_none(), "one of them has left");
+    assert!(a.hears_nothing());
+    assert!(b.hears(440.0));
+    // Kept for the next call and the next start.
+    let saved = || std::fs::read(c.dir.path().join("voice.json")).ok().and_then(|s| serde_json::from_slice::<VoiceSettings>(&s).ok());
+    wait(|| saved().is_some_and(|s| s.volume_of(b.me) == 0.0 && s.volume_of(a.me) == 1.0), "the saved volumes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_packets_do_not_end_the_sound() {
+    let steam = Steam::new();
+    // One in six, sometimes two in a row.
+    steam.server.lose(|_, seq| matches!(seq % 12, 3 | 4));
+    let (a, b) = call(&steam);
+    assert!(a.hears(1000.0) && b.hears(440.0));
+    assert!(a.in_call() && b.in_call());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_connection_comes_back_without_ringing() {
+    let steam = Steam::new();
+    let (a, b) = call(&steam);
+    assert!(b.hears(440.0));
+    let stream = steam.rooms.lock().unwrap().streams[&a.me];
+    steam.server.cut(stream);
+    wait(|| a.phase() == Some(CallPhase::Connecting), "the failure");
+    assert!(b.in_call() && b.sees(&a).is_some());
+    wait(|| a.in_call(), "the next attempt");
+    assert!(a.hears(1000.0) && b.hears(440.0));
+    assert_eq!((steam.asked(&a, "VoiceChat.RequestOneOnOneChat"), steam.asked(&a, "WebRTCClient.InitiateWebRTCConnection")), (1, 2));
+    assert_eq!(a.ended(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_of_steam_is_tried_again_and_a_refusal_is_not() {
+    let steam = Steam::new();
+    let a = steam.sign_in(1, 440.0);
+    steam.rooms.lock().unwrap().refuse.insert("WebRTCClient.InitiateWebRTCConnection", vec![15]);
+    steam.rooms.lock().unwrap().refuse.insert("ChatRoom.JoinVoiceChat", vec![2]);
+    a.voice.op(ROOM);
+    wait(|| a.in_call(), "the third attempt");
+    assert_eq!((steam.asked(&a, "WebRTCClient.InitiateWebRTCConnection"), steam.asked(&a, "ChatRoom.JoinVoiceChat")), (3, 2));
+    a.voice.op(VoiceOp::Leave);
+    wait(|| a.ended() == Some(CallEnd::Finished), "the end");
+
+    steam.rooms.lock().unwrap().refuse.insert("ChatRoom.JoinVoiceChat", vec![15]);
+    a.voice.op(ROOM);
+    wait(|| matches!(a.ended(), Some(CallEnd::Failed(_))), "the refusal");
+    assert_eq!(a.state(), VoiceState::default());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_microphone_and_the_key_during_a_call() {
+    let steam = Steam::new();
+    let (a, b) = call(&steam);
+    a.sound.add_microphone(Some("headset"), 700.0);
+    assert!(b.hears(440.0));
+    let mut s = VoiceSettings { input: Some("headset".into()), output: Some("headset".into()), ..a.settings() };
+    a.voice.op(VoiceOp::SetSettings(s.clone()));
+    assert!(b.hears(700.0));
+    wait(|| a.sound.output().as_deref() == Some("headset"), "the other speakers");
+
+    // The key mutes, and the friend sees it.
+    s.key = Some(model::voice::TalkKey { name: "F23".into(), label: "F23".into() });
+    a.voice.op(VoiceOp::SetSettings(s));
+    wait(
+        || {
+            ptt::window_key("F23", true);
+            ptt::window_key("F23", false);
+            b.sees(&a).is_some_and(|p| p.muted)
+        },
+        "muted by the key",
+    );
+    assert!(a.state().call.unwrap().muted);
+    assert!(b.hears_nothing());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn losing_steam_ends_the_call() {
+    let steam = Steam::new();
+    let (a, _b) = call(&steam);
+    a.voice.disconnected();
+    wait(|| a.ended() == Some(CallEnd::Failed("The connection to Steam was lost".into())), "the end");
+    assert_eq!(steam.asked(&a, "VoiceChat.EndOneOnOneChat"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_microphone_test_ends_when_a_call_begins() {
+    let steam = Steam::new();
+    let (a, b) = (steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0));
+    let test = |u: &User| u.events.lock().unwrap().iter().rev().find_map(|e| if let VoiceEvent::MicTest { state, .. } = e { Some(*state) } else { None }).unwrap_or_default();
+    let loudest = |u: &User| u.events.lock().unwrap().iter().fold(0f32, |most, e| if let VoiceEvent::MicTest { level, .. } = e { most.max(*level) } else { most });
+    a.voice.op(VoiceOp::MicTest(MicTestOp::Record));
+    wait(|| test(&a) == MicTest::Recording && loudest(&a) > 0.2, "the level");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    a.voice.op(VoiceOp::MicTest(MicTestOp::StopRecording));
+    wait(|| test(&a) == MicTest::Recorded, "the recording");
+    a.voice.op(VoiceOp::MicTest(MicTestOp::Play));
+    assert!(a.hears(440.0));
+
+    b.voice.op(VoiceOp::CallFriend(a.me));
+    wait(|| a.state().incoming == [b.me], "the call");
+    a.voice.op(VoiceOp::Accept(b.me));
+    wait(|| a.in_call() && b.in_call(), "the call");
+    assert_eq!(test(&a), MicTest::Off);
+    a.voice.op(VoiceOp::MicTest(MicTestOp::Record));
+    assert!(b.hears(440.0));
+    assert_eq!(test(&a), MicTest::Off, "the call has the microphone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_way_to_a_voice_server_nothing_rings() {
+    let events: Arc<Mutex<Vec<VoiceEvent>>> = Default::default();
+    let log = events.clone();
+    let sink: Sink = Arc::new(move |e| if let Event::Voice(e) = e { log.lock().unwrap().push(e) });
+    let dir = tempfile::tempdir().unwrap();
+    let sound = FakeSound::new(440.0);
+    let speakers = sound.clone();
+    let voice = Voice::with(Parts { transport: None, sound: Arc::new(move || Box::new(speakers.clone())), settings: dir.path().join("voice.json") }, sink);
+    let (conn, mut sent) = Connection::loopback();
+    voice.set_connection(conn, person(1));
+    let body = CVoiceChatOneOnOneChatRequestedNotification { voice_chatid: Some(7), steamid_partner: Some(person(2)) }.encode_to_vec();
+    assert!(voice.route("VoiceChatClient.NotifyOneOnOneChatRequested#1", &Packet { emsg: emsg::SERVICE_METHOD, header: Default::default(), body }, |_| true));
+    voice.op(VoiceOp::CallFriend(person(2)));
+    wait(|| events.lock().unwrap().iter().any(|e| matches!(e, VoiceEvent::Ended(CallEnd::Failed(_)))), "the end");
+    assert!(events.lock().unwrap().iter().all(|e| !matches!(e, VoiceEvent::State(s) if !s.incoming.is_empty())));
+    assert!(sent.try_recv().is_err() && sound.heard().is_empty());
+}

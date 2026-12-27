@@ -214,6 +214,8 @@ pub enum VoiceEvent {
     /// `level` is how loud the microphone is while it records, from 0. Speech
     /// is about 0.1.
     MicTest { state: MicTest, level: f32 },
+    /// Something didn't work that has no call to end.
+    Problem(String),
 }
 
 #[cfg(test)]

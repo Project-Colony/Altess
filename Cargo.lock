@@ -729,6 +729,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vdf",
+ "voice",
  "zip",
 ]
 
