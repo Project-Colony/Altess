@@ -13,6 +13,8 @@ use std::sync::mpsc;
 use ui::{Theme, icons, widgets as w};
 
 const OPEN_SECS: f32 = 0.28;
+/// How long a question doesn't take a click for its answer.
+const DOUBLE_CLICK_SECS: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
@@ -53,6 +55,8 @@ pub struct Menu {
     dir: Option<Dir>,
     press: bool,
     stick: f32,
+    /// When the view was first drawn.
+    view_since: Option<f64>,
     /// What the computer lets us do, asked each time the menu opens.
     possible: Vec<Power>,
     asked: Option<mpsc::Receiver<Vec<Power>>>,
@@ -77,6 +81,7 @@ impl Menu {
             dir: None,
             press: false,
             stick: 0.0,
+            view_since: None,
             possible: Vec::new(),
             asked: None,
         }
@@ -90,6 +95,13 @@ impl Menu {
         self.dir = None;
         self.press = false;
         self.stick = 0.0;
+        self.view_since = None;
+    }
+
+    /// Whether a click can answer the question yet: the second one of a double
+    /// click on the entry that asks falls on the question too.
+    fn takes_clicks(&mut self, now: f64) -> bool {
+        now - *self.view_since.get_or_insert(now) >= DOUBLE_CLICK_SECS
     }
 
     pub(super) fn back_label(&self) -> &'static str {
@@ -172,6 +184,7 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
     menu.focus.begin_drawer(ui, dir, press, |_| false, menu.view == View::Main);
     let span = Rangef::new(panel.left() + pad, panel.right() - pad);
     let header_clicked = user_header(bp, &mut menu.focus, ui, f, header.shrink2(vec2(pad, 0.0)), header.intersect(screen), active);
+    let clicks = menu.takes_clicks(now);
     let mut rows = DrawerRows {
         ui: &body_ui,
         theme: &t,
@@ -189,7 +202,7 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
         View::Power => power_rows(&mut rows, bp.is_windowed(), &menu.possible),
         view => {
             let (title, notes) = question(f.app, view);
-            confirm_rows(&mut rows, view, title, &notes)
+            confirm_rows(&mut rows, view, title, &notes, clicks)
         }
     };
     if header_clicked && action.is_none() && f.app.state.steam_id != 0 {
@@ -418,7 +431,8 @@ fn power_note(state: &client::State, what: Power) -> String {
     }
 }
 
-fn confirm_rows(rows: &mut DrawerRows<'_>, view: View, title: &str, notes: &[String]) -> Option<MenuAction> {
+/// `clicks`: a click can confirm, not only a key or a controller.
+fn confirm_rows(rows: &mut DrawerRows<'_>, view: View, title: &str, notes: &[String], clicks: bool) -> Option<MenuAction> {
     let (label, icon, action) = match view {
         View::ConfirmQuit => (t!("Exit anyway"), icons::POWER, MenuAction::Quit),
         View::ConfirmStop(id) => (t!("Stop game"), icons::STOP, MenuAction::Stop(id)),
@@ -429,7 +443,7 @@ fn confirm_rows(rows: &mut DrawerRows<'_>, view: View, title: &str, notes: &[Str
     rows.heading(title);
     notes.iter().for_each(|note| rows.note(note));
     let cancel = rows.button(menu_id("cancel"), icons::BACK, t!("Cancel"), "", false);
-    let confirm = rows.button(menu_id("confirm"), icon, label, "", true);
+    let confirm = rows.button(menu_id("confirm"), icon, label, "", true) && (clicks || !rows.ui.input(|i| i.pointer.primary_clicked()));
     if cancel { view.parent().map(MenuAction::View) } else { confirm.then_some(action) }
 }
 
@@ -783,23 +797,29 @@ mod tests {
     /// Frames of the power menu and its questions. Returns the texts of the last
     /// one and what the menu was told to have the computer do.
     fn press(menu: &mut Menu, ctx: &egui::Context, notes: &[String], presses: &[Press]) -> (Vec<String>, Option<Power>) {
-        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(560.0, 800.0));
-        let (theme, mut chosen, mut texts) = (Theme::default(), None, Vec::new());
         // A frame without a press before the first one and after each: a move
         // goes by where the rows were drawn.
-        for press in [None].into_iter().chain(presses.iter().flat_map(|press| [Some(*press), None])) {
+        let presses = [None].into_iter().chain(presses.iter().flat_map(|press| [Some(*press), None]));
+        frames(menu, ctx, notes, presses.map(|press| (press, egui::RawInput::default())))
+    }
+
+    fn frames(menu: &mut Menu, ctx: &egui::Context, notes: &[String], input: impl IntoIterator<Item = (Option<Press>, egui::RawInput)>) -> (Vec<String>, Option<Power>) {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(560.0, 800.0));
+        let (theme, mut chosen, mut texts) = (Theme::default(), None, Vec::new());
+        for (press, input) in input {
             if let Some(press) = press {
                 assert!(menu.input(&[(press, true)], 1.0) == Outcome::None);
             }
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..input }, |ui| {
                 menu.focus.begin_drawer(ui, menu.dir.take(), std::mem::take(&mut menu.press), |_| false, false);
+                let clicks = menu.takes_clicks(ui.input(|i| i.time));
                 let mut rows = DrawerRows {
                     ui, theme: &theme, focus: &mut menu.focus, clip: screen, span: screen.x_range().shrink(28.0),
                     y: 0.0, s: 1.0, active: true, place: Place::Page, open_style: false,
                 };
                 let action = match menu.view {
                     View::Power => power_rows(&mut rows, true, &menu.possible),
-                    view => confirm_rows(&mut rows, view, "title", notes),
+                    view => confirm_rows(&mut rows, view, "title", notes, clicks),
                 };
                 let default = menu.view.default_item();
                 menu.focus.end(&[default], default);
@@ -838,6 +858,39 @@ mod tests {
             menu.set_view(View::Power);
             assert_eq!(press(&mut menu, &ctx, &notes, &[&moves[..], &[Press::A, Press::A]].concat()).1, Some(what));
         }
+    }
+
+    #[test]
+    fn a_double_click_asks_but_does_not_confirm() {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        let mut time = 0.0;
+        // Two clicks at the same height of the menu, `pause` seconds apart.
+        let mut click_twice = |y: f32, pause: f64| {
+            let mut menu = Menu::new(0.0);
+            menu.possible = Power::ALL.to_vec();
+            menu.set_view(View::Power);
+            let pos = pos2(280.0, y);
+            let button = |pressed| vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }];
+            let steps = [(1.0, vec![egui::Event::PointerMoved(pos)]), (0.03, button(true)), (0.03, button(false)), (0.03, vec![]), (pause, button(true)), (0.03, button(false)), (0.03, vec![])];
+            let input = steps.map(|(wait, events)| {
+                time += wait;
+                (None, egui::RawInput { events, time: Some(time), ..Default::default() })
+            });
+            let chosen = frames(&mut menu, &ctx, &["Are you sure?".into()], input).1;
+            (menu.view, chosen)
+        };
+        let mut both = 0;
+        for y in (0..210).step_by(4).map(|y| y as f32 + 0.5) {
+            let (_, chosen) = click_twice(y, 0.1);
+            assert_eq!(chosen, None, "at {y}");
+            let (view, chosen) = click_twice(y, 1.0);
+            if let Some(what) = chosen {
+                assert_eq!(view, View::ConfirmPower(what), "at {y}");
+                both += 1;
+            }
+        }
+        assert!(both > 0, "the question has its button where the menu had one");
     }
 
     #[test]
