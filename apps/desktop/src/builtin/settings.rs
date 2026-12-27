@@ -28,6 +28,8 @@ enum Section {
     /// In the Steam interface only; the others have it under Library.
     Compatibility,
     Controller,
+    /// In the Steam interface only.
+    Voice,
     Accessibility,
     Plugins,
     About,
@@ -109,6 +111,8 @@ pub struct AppFlags {
     pub smooth_scroll: bool,
     /// Draw the main window at most 60 times a second.
     pub cap_fps: bool,
+    /// Room effects of the chats are told, but do not fly.
+    pub still_room_effects: bool,
     /// The status to sign in with (`None`: the one used last).
     pub startup_status: Option<model::PersonaState>,
     /// The one-time Steam-DRM launch notice has been shown and accepted.
@@ -186,6 +190,7 @@ impl Extension for Settings {
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
+            Some("voice") => self.section = Section::Voice,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;
                 self.controller.open_arg(a);
@@ -252,7 +257,7 @@ impl Extension for Settings {
                 w::centered(ui, 820.0, 32.0, |ui| match self.section {
                     Section::Account if self.acct.view != Default::default() => self.acct.show(ui, &t, ctx),
                     Section::Account => account(ui, &t, ctx, &mut self.acct),
-                    Section::Friends => friends_chat(ui, &t, ctx, &self.flags),
+                    Section::Friends | Section::Voice => friends_chat(ui, &t, ctx, &self.flags),
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),
@@ -677,10 +682,15 @@ fn accessibility(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     row(ui, t!("Limit to 60 fps"), t!("Draw the window at most 60 times a second, even on faster monitors. Uses less CPU and GPU while scrolling or animating."), &mut |ui| {
         ui.add(toggle(&mut f.cap_fps));
     });
+    ui.add_space(8.0);
+    row(ui, t!("Disable animated room effects"), "", &mut |ui| {
+        ui.add(toggle(&mut f.still_room_effects));
+    });
     let mut stored = flags.lock().unwrap();
     stored.scroll_speed = f.scroll_speed;
     stored.smooth_scroll = f.smooth_scroll;
     stored.cap_fps = f.cap_fps;
+    stored.still_room_effects = f.still_room_effects;
 }
 
 /// The interface size slider. Zooming rescales the slider itself, so a
@@ -1144,7 +1154,7 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        row(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        row(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
         #[cfg(target_os = "linux")]
         if crate::desktop_entry::supported() {
             use crate::desktop_entry::{autostart, set_autostart};

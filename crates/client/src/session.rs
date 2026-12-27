@@ -628,8 +628,11 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
-    /// Aurora's window for Steam's web pages. It closes with the session.
+    /// Aurora's window for Steam's web pages. It closes with the session, unless
+    /// a payment runs in it.
     web_window: crate::web_window::Window,
+    /// When to ask for what a payment changes, see [`Command::MaybePaid`].
+    maybe_paid: Option<tokio::time::Instant>,
     inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
@@ -686,6 +689,7 @@ struct Online {
     cache_dirty: bool,
     cache_saved: std::time::Instant,
     active_groups: crate::chat_groups::ActiveGroups,
+    voice: crate::voice::Voice,
     /// Games compiling their shaders before launch; set to skip the rest.
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What was asked for the pages of games, and in which language.
@@ -826,6 +830,7 @@ async fn online(
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
         web_window: Default::default(),
+        maybe_paid: None,
         inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
@@ -855,6 +860,7 @@ async fn online(
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
+        voice: crate::voice::Voice::spawn(sink.clone()),
         shader_jobs: Default::default(),
         pages: Default::default(),
         pages_language: String::new(),
@@ -1414,6 +1420,12 @@ async fn online(
                 }
                 Some(Command::ForgetAccount { account }) => store::remove(&account),
                 Some(Command::SendMessage { to, text }) => st.send_message(to, text, sink),
+                Some(Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add }) => {
+                    crate::chat::update_reaction(st.conn.clone(), st.me, friend, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
+                }
+                Some(Command::LoadEmoticons) => {
+                    let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
+                }
                 Some(Command::SendChatAttachment { recipient, attachment }) => st.send_chat_attachment(recipient, attachment, sink),
                 Some(Command::LoadChatGroups) => crate::chat_groups::load_my_groups(st.conn.clone(), st.me, st.active_groups.clone(), sink.clone()),
                 Some(Command::OpenChatGroup { group_id }) => crate::chat_groups::load_group_state(st.conn.clone(), st.me, group_id, st.active_groups.clone(), sink.clone()),
@@ -1730,6 +1742,7 @@ async fn online(
                     }
                     });
                 }
+                Some(Command::Voice(op)) => st.voice.op(op),
                 Some(Command::OpenWebPage(page)) => {
                     let (window, waits) = (st.web_window.clone(), sink.clone());
                     // A new sign-in can take a while, and nothing shows it until then.
@@ -2105,8 +2118,9 @@ async fn online(
                     }
                     sink(Event::AppFollowed { app_id, result });
                 }),
+                Some(Command::MaybePaid) => st.maybe_paid = Some(tokio::time::Instant::now() + Duration::from_secs(3)),
                 Some(Command::LoadCart) => st.load_cart(sink),
-                Some(Command::CartAdd { package_id, gift, gift_to }) => st.cart_add(package_id, gift, gift_to, sink),
+                Some(Command::CartAdd { article, gift, gift_to }) => st.cart_add(article, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
                 Some(Command::RequestFreeLicense { app_id }) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
@@ -2263,6 +2277,10 @@ async fn online(
                     // The updates that kept away from it.
                     st.pump(sink, &dl_tx);
                 }
+            }
+            _ = sleep_until(st.maybe_paid), if st.maybe_paid.is_some() && st.link == Link::Online => {
+                st.maybe_paid = None;
+                st.load_paid(sink);
             }
             _ = sleep_until(retry_at), if retry_at.is_some() && !connecting => {
                 retry_at = None;
@@ -2501,7 +2519,7 @@ impl Online {
                         created_at: Some(l.time_created() as u64).filter(|t| *t > 0),
                     })
                     .collect();
-                sink(Event::Licenses { count: licenses.len() });
+                sink(Event::Licenses(own_packages(&list, self.me)));
                 self.licenses = licenses.clone();
                 let (conn, tx, sink, me) = (self.conn.clone(), apps_tx.clone(), sink.clone(), self.me);
                 self.library_load.abort_all();
@@ -2744,33 +2762,21 @@ impl Online {
                         )?;
                     }
                     match n.chat_entry_type() {
-                        1 => {
-                            // The markup keeps invites (game, lobby, group); the plain text loses them.
-                            let parsed = model::chat::parse_message(n.message());
-                            let text = if parsed.text.is_empty() && parsed.invite.is_none() && parsed.group_invite.is_none() && parsed.media.is_empty() {
-                                n.message_no_bbcode().to_string()
-                            } else {
-                                parsed.text
-                            };
-                            sink(Event::Message(model::ChatMessage {
-                                friend: n.steamid_friend(),
-                                from: if n.local_echo() { self.me } else { n.steamid_friend() },
-                                text,
-                                time: n.rtime32_server_timestamp() as u64,
-                                invite: parsed.invite,
-                                group_invite: parsed.group_invite,
-                                media: parsed.media,
-                            }))
-                        }
+                        1 => sink(Event::Message(crate::chat::message_from_notification(self.me, &n))),
                         2 => sink(Event::Typing { from: n.steamid_friend() }),
                         _ => {}
                     }
+                } else if name.starts_with("FriendMessagesClient.MessageReaction") {
+                    sink(crate::chat::reaction_from_notification(p.body()?));
+                } else if self.voice.route(&name, &p, |from| self.may_ring(from)) {
+                    // It is about voice chat, and has gone there.
                 } else if name.starts_with("ChatRoomClient.") {
                     crate::chat_groups::handle_notification(&self.conn, self.me, &self.active_groups, &name, &p, sink)?;
                 } else {
                     sink(Event::Unhandled { emsg: p.emsg, name });
                 }
             }
+            emsg::CLIENT_EMOTICON_LIST => sink(Event::Emoticons(crate::chat::emoticons(&p.body()?))),
             emsg::CLIENT_EMAIL_ADDR_INFO => {
                 let e: CMsgClientEmailAddrInfo = p.body()?;
                 sink(Event::Email { address: e.email_address().to_string(), validated: e.email_is_validated() });
@@ -2831,7 +2837,7 @@ impl Online {
                 match crate::chat_attachments::trade_offer_url(&conn, me).await {
                     Ok(text) => match recipient {
                         ChatRecipient::Friend(to) => Self::send_direct_message(conn, sink, me, to, text).await,
-                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, text, sink),
+                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, model::chat::escape(&text), sink),
                     },
                     Err(e) => sink(Event::ChatAttachmentFailed(format!("Couldn't get the trade offer URL: {e}"))),
                 }
@@ -2853,7 +2859,10 @@ impl Online {
         });
     }
 
+    /// Sends `text` as it was typed.
     async fn send_direct_message(conn: Connection, sink: Sink, me: SteamId, to: SteamId, text: String) {
+        // Steam's client sends markup too. Without that, commands and emoticons may stay text.
+        let text = model::chat::escape(&text);
         let r: Result<CFriendMessagesSendMessageResponse, _> = conn
             .call(
                 "FriendMessages.SendMessage#1",
@@ -2861,23 +2870,15 @@ impl Online {
                     steamid: Some(to),
                     chat_entry_type: Some(1),
                     message: Some(text.clone()),
-                    contains_bbcode: Some(false),
+                    contains_bbcode: Some(true),
                     ..Default::default()
                 },
             )
             .await;
         match r {
             Ok(r) => {
-                let parsed = model::chat::parse_message(if r.modified_message().is_empty() { &text } else { r.modified_message() });
-                sink(Event::Message(model::ChatMessage {
-                    friend: to,
-                    from: me,
-                    text: parsed.text,
-                    time: r.server_timestamp() as u64,
-                    invite: parsed.invite,
-                    group_invite: parsed.group_invite,
-                    media: parsed.media,
-                }))
+                let raw = if r.modified_message().is_empty() { &text } else { r.modified_message() };
+                sink(Event::Message(model::ChatMessage::new(to, me, raw, (r.server_timestamp() as u64, r.ordinal()))))
             }
             Err(e) => sink(Event::Error(format!("Message not sent: {e}"))),
         }
@@ -3614,6 +3615,30 @@ impl Online {
         });
     }
 
+    /// What a payment changes. The library follows the licenses, which Steam sends by itself.
+    fn load_paid(&self, sink: &Sink) {
+        // The player did not ask for this, so an error is only for the log.
+        let sink = sink.clone();
+        let quiet: Sink = std::sync::Arc::new(move |event| match event {
+            Event::StoreError(e) => tracing::warn!("after a payment: {e}"),
+            event => sink(event),
+        });
+        self.load_cart(&quiet);
+        self.load_wallet(&quiet);
+        self.load_wishlist(&quiet);
+    }
+
+    fn load_wallet(&self, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        tokio::spawn(async move {
+            match crate::account::wallet(&conn).await {
+                Ok(Some((balance, currency, pending))) => sink(Event::Wallet { balance, currency, pending }),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("wallet: {e}"),
+            }
+        });
+    }
+
     fn load_cart(&self, sink: &Sink) {
         let (conn, sink, country) = (self.conn.clone(), sink.clone(), self.cart_country());
         tokio::spawn(async move {
@@ -3625,25 +3650,18 @@ impl Online {
         });
     }
 
-    fn cart_add(&self, package_id: u32, gift: bool, gift_to: Option<SteamId>, sink: &Sink) {
+    fn cart_add(&self, article: model::Article, gift: bool, gift_to: Option<SteamId>, sink: &Sink) {
         let (conn, sink, country) = (self.conn.clone(), sink.clone(), self.cart_country());
         tokio::spawn(async move {
             use proto::webui::*;
-            let gift = gift || gift_to.is_some();
-            let item = CAccountCartAddItemsToCartRequestItemToAdd {
-                packageid: Some(package_id),
-                gift_info: gift_to.map(|id| CartGiftInfo { accountid_giftee: Some(model::account_id(id) as i32), ..Default::default() }),
-                flags: Some(AccountCartLineItemFlags { is_gift: Some(gift), is_private: None }),
-                ..Default::default()
-            };
-            let req = CAccountCartAddItemsToCartRequest { user_country: country, items: vec![item], ..Default::default() };
+            let req = CAccountCartAddItemsToCartRequest { user_country: country, items: vec![cart_item(article, gift, gift_to)], ..Default::default() };
             match conn.call::<_, CAccountCartAddItemsToCartResponse>("AccountCart.AddItemsToCart#1", &req).await {
                 Ok(r) => {
                     let lines = cart_lines(r.cart);
                     // Steam can answer "OK" without adding anything: check.
                     let added = !r.line_item_ids.is_empty() && lines.iter().any(|l| r.line_item_ids.contains(&l.line_item_id));
                     if !added {
-                        tracing::warn!("cart: package {package_id} not added (line items {:?})", r.line_item_ids);
+                        tracing::warn!("cart: {article:?} not added (line items {:?})", r.line_item_ids);
                         sink(Event::StoreError("Steam didn't add it to your cart. It may not be sold in your region, or gifting it isn't allowed.".into()));
                     }
                     sink(Event::Cart(lines));
@@ -4129,26 +4147,10 @@ impl Online {
                     },
                 )
                 .await;
-            let base = me & 0xFFFF_FFFF_0000_0000;
             match r {
                 Ok(r) => {
-                    let mut messages: Vec<model::ChatMessage> = r
-                        .messages
-                        .iter()
-                        .map(|m| {
-                            let parsed = model::chat::parse_message(m.message());
-                            model::ChatMessage {
-                                friend,
-                                from: base | m.accountid() as u64,
-                                text: parsed.text,
-                                time: m.timestamp() as u64,
-                                invite: parsed.invite,
-                                group_invite: parsed.group_invite,
-                                media: parsed.media,
-                            }
-                        })
-                        .collect();
-                    messages.sort_by_key(|m| m.time);
+                    let mut messages: Vec<model::ChatMessage> = r.messages.iter().map(|m| crate::chat::message_from_history(me, friend, m)).collect();
+                    messages.sort_by_key(|m| (m.time, m.ordinal));
                     sink(Event::History { friend, messages });
                 }
                 Err(e) => tracing::warn!("chat history: {e}"),
@@ -5090,6 +5092,7 @@ impl Online {
         }
         self.conn = Connection::closed();
         self.family_running.clear();
+        self.voice.disconnected();
         // The next connection brings the licenses again.
         self.library_load.abort_all();
         self.generation += 1;
@@ -5169,9 +5172,16 @@ impl Online {
         }
     }
 
+    /// Whether somebody's voice call reaches you: a friend's does, unless you
+    /// are invisible or busy.
+    fn may_ring(&self, from: SteamId) -> bool {
+        self.friends.get(&from) == Some(&Relationship::Friend) && !matches!(self.persona_state, PersonaState::Invisible | PersonaState::Busy)
+    }
+
     /// What a fresh connection needs: our status, the game we're in, level,
     /// notifications and their places, private games. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
+        self.voice.set_connection(self.conn.clone(), self.me);
         let _ = set_persona(&self.conn, self.persona_state);
         self.sync_playing_presence();
         let (conn, sink2) = (self.conn.clone(), sink.clone());
@@ -5502,6 +5512,28 @@ fn key_error(detail: i32, result: i32) -> String {
     .into()
 }
 
+/// The packages of `me`. The list also has those that the family lends.
+fn own_packages(list: &CMsgClientLicenseList, me: SteamId) -> Vec<u32> {
+    let own = |owner: u32| owner == 0 || owner == model::account_id(me);
+    list.licenses.iter().filter(|l| own(l.owner_id())).map(|l| l.package_id()).collect()
+}
+
+/// A copy to put in the cart. Steam takes the number of a package or of a bundle.
+fn cart_item(article: model::Article, gift: bool, gift_to: Option<SteamId>) -> proto::webui::CAccountCartAddItemsToCartRequestItemToAdd {
+    use proto::webui::*;
+    let (packageid, bundleid) = match article {
+        model::Article::Package(id) => (Some(id), None),
+        model::Article::Bundle(id) => (None, Some(id)),
+    };
+    CAccountCartAddItemsToCartRequestItemToAdd {
+        packageid,
+        bundleid,
+        gift_info: gift_to.map(|id| CartGiftInfo { accountid_giftee: Some(model::account_id(id) as i32), ..Default::default() }),
+        flags: Some(AccountCartLineItemFlags { is_gift: Some(gift || gift_to.is_some()), is_private: None }),
+        ..Default::default()
+    }
+}
+
 fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::CartLine> {
     cart.map(|c| {
         c.line_items
@@ -5509,6 +5541,7 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
             .map(|l| model::CartLine {
                 line_item_id: l.line_item_id(),
                 package_id: l.packageid(),
+                bundle_id: l.bundleid(),
                 price: l.price_when_added.as_ref().map(|p| p.formatted_amount().to_string()).unwrap_or_default(),
                 gift_to: l.gift_info.as_ref().map(|g| g.accountid_giftee() as u32).filter(|a| *a != 0),
                 is_gift: l.flags.as_ref().is_some_and(|f| f.is_gift()) || l.gift_info.as_ref().is_some_and(|g| g.accountid_giftee() != 0),
@@ -5751,6 +5784,27 @@ mod tests {
         assert!(super::cloud_lock(21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(20).try_lock_owned().is_ok());
+    }
+
+    #[test]
+    fn what_the_family_lends_is_not_owned() {
+        let license = |package_id, owner_id| proto::c_msg_client_license_list::License { package_id: Some(package_id), owner_id, ..Default::default() };
+        let list = proto::CMsgClientLicenseList { eresult: Some(1), licenses: vec![license(7, Some(5)), license(8, Some(6)), license(9, None)] };
+        assert_eq!(super::own_packages(&list, 76561197960265728 + 5), [7, 9]);
+    }
+
+    #[test]
+    fn a_bundle_is_added_and_listed_by_its_own_number() {
+        use model::Article;
+        use proto::webui::{AccountCartContents, AccountCartLineItem};
+        let bundle = super::cart_item(Article::Bundle(232), false, None);
+        assert_eq!((bundle.bundleid, bundle.packageid, bundle.gift_info.is_some(), bundle.flags.unwrap().is_gift()), (Some(232), None, false, false));
+        let gift = super::cart_item(Article::Package(7), false, Some(76561197960265729));
+        assert_eq!((gift.bundleid, gift.packageid, gift.gift_info.unwrap().accountid_giftee(), gift.flags.unwrap().is_gift()), (None, Some(7), 1, true));
+
+        let line = |id, packageid, bundleid| AccountCartLineItem { line_item_id: Some(id), packageid, bundleid, ..Default::default() };
+        let lines = super::cart_lines(Some(AccountCartContents { line_items: vec![line(1, Some(232), None), line(2, None, Some(232))], ..Default::default() }));
+        assert_eq!(lines.iter().map(|l| l.article()).collect::<Vec<_>>(), [Article::Package(232), Article::Bundle(232)]);
     }
 
     #[tokio::test]
@@ -6052,6 +6106,7 @@ mod reorder_tests {
             refresh_token: String::new(),
             web: Default::default(),
             web_window: Default::default(),
+            maybe_paid: None,
             inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
@@ -6081,6 +6136,7 @@ mod reorder_tests {
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
+            voice: crate::voice::Voice::idle(),
             shader_jobs: Default::default(),
             pages: Default::default(),
             pages_language: String::new(),
@@ -6887,7 +6943,7 @@ mod reorder_tests {
         assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("US"), false));
 
         // Steam names the wallet's country.
-        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()) };
+        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()), ..Default::default() };
         let mut reply = |code: i32, country: &str| {
             let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
             let p = asked.find(|p| p.header.target_job_name() == "UserAccount.GetClientWalletDetails#1").expect("not asked");
@@ -6912,6 +6968,54 @@ mod reorder_tests {
             assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
         }
         assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn what_a_payment_changes_is_asked_for_without_an_error_to_show() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
+        st.load_paid(&sink);
+        for _ in 0..3 {
+            let p = net::Packet::decode(&sent.recv().await.expect("not asked")).unwrap().unwrap();
+            let asked = p.header.target_job_name().to_owned();
+            // Steam refuses the cart, and has a wishlist.
+            let refused = asked == "AccountCart.GetCart#1";
+            assert!(refused || ["UserAccount.GetClientWalletDetails#1", "Wishlist.GetWishlist#1"].contains(&asked.as_str()), "{asked}");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(if refused { 2 } else { 1 }), ..Default::default() };
+            conn.receive(net::Packet { header, body: Vec::new(), ..p });
+        }
+        drop((st, sink));
+        let only = events.recv().await;
+        assert!(matches!(only, Some(crate::Event::Wishlist(_))), "{only:?}");
+        assert!(events.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_wallet_can_be_asked_for() {
+        use proto::webui::CUserAccountGetWalletDetailsResponse as Details;
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut wallets) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| {
+            if let crate::Event::Wallet { balance, currency, pending } = e {
+                let _ = tx.send((balance, currency, pending));
+            }
+        });
+        let full = Details { has_wallet: Some(true), balance: Some(1500), delayed_balance: Some(20), currency_code: Some(3), ..Default::default() };
+        // No wallet, or an answer without its balance, leaves the one that is known.
+        for (answer, news) in [(full.clone(), Some((1500, 3, 20))), (Details { has_wallet: Some(false), ..full.clone() }, None), (Details { balance: None, ..full }, None)] {
+            st.load_wallet(&sink);
+            tokio::task::yield_now().await;
+            let p = net::Packet::decode(&sent.try_recv().expect("not asked")).unwrap().unwrap();
+            assert_eq!(p.header.target_job_name(), "UserAccount.GetClientWalletDetails#1");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(1), ..Default::default() };
+            conn.receive(net::Packet { header, body: proto::Message::encode_to_vec(&answer), ..p });
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert_eq!(wallets.try_recv().ok(), news);
+        }
     }
 
     #[tokio::test]

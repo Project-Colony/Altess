@@ -982,4 +982,28 @@ mod tests {
             assert!(!is_allowed_trusted_cdn_ip(ip), "must reject disallowed trusted CDN IP: {blocked_ip}");
         }
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_emoticon_stays_once_it_is_there_and_is_read_once() {
+        use crate::builtin::emoticons::{Kind, texture};
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        ImageCache::install(&ctx, tokio::runtime::Handle::current());
+        let url = model::chat::emoticon_urls("test_blink", false).remove(0);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(18, 18, image::Rgba([10, 200, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        std::fs::write(dir().join(ImageCache::key(&url)), png.into_inner()).unwrap();
+        let mut seen = Vec::new();
+        for n in 0..200 {
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(n as f64 / 60.0), ..Default::default() }, |_| {
+                seen.push(texture(&ctx, Kind::Emoticon, "test_blink", egui::Vec2::splat(20.0), false, true).0.is_some());
+            });
+            out.textures_delta.clear();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let first = seen.iter().position(|there| *there).expect("it is on disk");
+        assert!(seen[first..].iter().all(|there| *there), "{seen:?}");
+        let kept: usize = ctx.loaders().bytes.lock().iter().map(|l| l.byte_size()).sum();
+        assert_eq!(kept, 0, "only the texture is kept");
+    }
 }

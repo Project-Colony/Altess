@@ -39,6 +39,7 @@ pub mod game_inventory;
 pub mod game_servers;
 mod input_config;
 pub mod account;
+mod chat;
 pub mod chat_groups;
 mod chat_attachments;
 mod devices;
@@ -58,6 +59,7 @@ pub mod game_page;
 mod private_apps;
 mod friend_categories;
 pub mod support;
+pub mod voice;
 mod pics;
 mod session;
 #[cfg_attr(windows, allow(dead_code))]
@@ -158,7 +160,13 @@ pub enum Command {
     /// is 0 when it isn't known whose game it is. Start a game that isn't
     /// running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
+    /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
+    /// Add a reaction to a message of a chat with a friend, or take it back.
+    /// See [`model::MessageReaction`] for the form of `reaction`.
+    UpdateFriendReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
+    /// Ask Steam for the emoticons, stickers and chat effects you own.
+    LoadEmoticons,
     SendChatAttachment { recipient: ChatRecipient, attachment: ChatAttachment },
     /// Invite a friend into the running game's lobby: lets them in (private
     /// lobbies) and sends a game invite that joins it.
@@ -197,6 +205,7 @@ pub enum Command {
     OpenChatGroup { group_id: GroupChatId },
     /// Fetch message history for a group chat channel (`before`: `(server_timestamp, ordinal)` for older messages).
     LoadGroupHistory { group_id: GroupChatId, chat_id: ChatRoomId, before: Option<(u32, u32)> },
+    /// `text` is markup, see [`model::chat::encode_mentions`] and [`model::chat::escape`].
     SendGroupMessage { group_id: GroupChatId, chat_id: ChatRoomId, text: String },
     AckGroupMessage { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32 },
     /// Create a new group chat with optional initial name and invited friends.
@@ -445,11 +454,14 @@ pub enum Command {
     WishlistRemove { app_id: AppId },
     /// Put wishlisted `app_id` at `to` (0-based in "Your rank" order).
     WishlistMove { app_id: AppId, to: usize },
+    /// Something may have been paid in the web window: ask again for the cart, the
+    /// wallet and the wishlist. A few seconds later, as such news comes in bursts.
+    MaybePaid,
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
     /// already for a friend).
-    CartAdd { package_id: u32, gift: bool, gift_to: Option<SteamId> },
+    CartAdd { article: model::Article, gift: bool, gift_to: Option<SteamId> },
     /// Switch a cart line between "For my account" and "This is a gift"
     /// (optionally for a friend), like the dropdown in Steam's cart.
     CartModify { line_item_id: u64, gift: bool, gift_to: Option<SteamId> },
@@ -458,6 +470,8 @@ pub enum Command {
     Hub(hub::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
+    /// Voice chat: calls, its settings and the microphone test.
+    Voice(model::voice::VoiceOp),
     LogOut,
 }
 
@@ -484,6 +498,8 @@ impl std::fmt::Debug for Command {
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
             Command::JoinRunningGame { app_id, friend, connect } => f.debug_struct("JoinRunningGame").field("app_id", app_id).field("friend", friend).field("connect", connect).finish(),
             Command::SendMessage { to, text } => f.debug_struct("SendMessage").field("to", to).field("text", text).finish(),
+            Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateFriendReaction").field("friend", friend).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
+            Command::LoadEmoticons => f.write_str("LoadEmoticons"),
             Command::SendChatAttachment { recipient, .. } => f.debug_struct("SendChatAttachment").field("recipient", recipient).finish_non_exhaustive(),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
@@ -648,13 +664,15 @@ impl std::fmt::Debug for Command {
             Command::WishlistAdd { app_id } => f.debug_struct("WishlistAdd").field("app_id", app_id).finish(),
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
+            Command::MaybePaid => f.write_str("MaybePaid"),
             Command::LoadCart => f.write_str("LoadCart"),
-            Command::CartAdd { package_id, gift, gift_to } => f.debug_struct("CartAdd").field("package_id", package_id).field("gift", gift).field("gift_to", gift_to).finish(),
+            Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
+            Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -668,6 +686,8 @@ pub enum Event {
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.
     WebPageWaits,
+    /// Something may have been paid in the web window: the cart and the wallet can be old.
+    MaybePaid,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
@@ -692,8 +712,8 @@ pub enum Event {
     CloudSkipped { app_id: AppId },
     LoggedIn { steam_id: SteamId, account: String },
     AccountInfo { persona_name: String, country: String },
-    /// Number of licenses; owned apps follow in [`Event::Apps`].
-    Licenses { count: usize },
+    /// The packages the account has a license of; owned apps follow in [`Event::Apps`].
+    Licenses(Vec<u32>),
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
@@ -760,6 +780,10 @@ pub enum Event {
     Message(ChatMessage),
     Typing { from: SteamId },
     History { friend: SteamId, messages: Vec<ChatMessage> },
+    /// `reactor` reacted to a message of the chat with `friend`, or took it back.
+    MessageReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, reactor: SteamId, is_add: bool },
+    /// The emoticons, stickers and chat effects you own.
+    Emoticons(model::chat::Emoticons),
     ChatGroups(Vec<ChatGroup>),
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
@@ -934,6 +958,7 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    Voice(model::voice::VoiceEvent),
 }
 
 /// How the client is connected to Steam right now.

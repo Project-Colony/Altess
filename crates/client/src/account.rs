@@ -56,6 +56,19 @@ fn country_of(r: CUserAccountGetWalletDetailsResponse) -> Option<String> {
     (r.has_wallet() && c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic())).then(|| c.to_uppercase())
 }
 
+/// The wallet as (balance, currency, pending), or none for an account without
+/// one. Steam sends it by itself when it changes; this asks for it. Not tried
+/// with a real account yet.
+pub async fn wallet(conn: &Connection) -> Result<Option<(i64, i32, i64)>, String> {
+    let r = conn.call("UserAccount.GetClientWalletDetails#1", &CUserAccountGetClientWalletDetailsRequest {}).await.map_err(|e| e.to_string())?;
+    Ok(wallet_of(&r))
+}
+
+fn wallet_of(r: &CUserAccountGetWalletDetailsResponse) -> Option<(i64, i32, i64)> {
+    // Without a balance the answer says nothing: that is not an empty wallet.
+    Some((r.balance?, r.currency_code.filter(|_| r.has_wallet())?, r.delayed_balance()))
+}
+
 /// Your Steam Family, its members and the games shared in it.
 pub async fn family(conn: &Connection, me: SteamId, language: &str) -> Result<FamilyStatus, String> {
     let r: CFamilyGroupsGetFamilyGroupForUserResponse = conn

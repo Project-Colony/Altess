@@ -17,6 +17,7 @@ use extensions::Action;
 
 pub mod chat;
 pub mod cover;
+pub mod effects;
 pub mod friends;
 mod friends_card;
 mod friends_dialogs;
@@ -27,6 +28,7 @@ pub mod launch;
 pub mod login;
 pub mod menus;
 pub mod notifications;
+pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
@@ -63,12 +65,18 @@ pub fn clock(time: u64) -> String {
 /// up over every page. Called on every frame, also while the main window is
 /// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
-    if ui::steam(&app.prefs.theme) {
+    let steam = ui::steam(&app.prefs.theme);
+    if steam {
         settings_window::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.
         actions.push(Action::Navigate { page: "settings".into(), arg: None });
+    }
+    let shown = steam && app.steam.settings.open && !app.bigpicture.active || app.overlay.shows_page("settings");
+    if app.steam.settings.went(shown) {
+        // The microphone test does not outlive its page. Without one this does nothing.
+        app.client.send(client::Command::Voice(model::voice::VoiceOp::MicTest(model::voice::MicTestOp::Cancel)));
     }
 }
