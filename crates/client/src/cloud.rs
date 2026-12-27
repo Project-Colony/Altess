@@ -636,6 +636,14 @@ fn save_snapshot(t: &Target, s: &Snapshot) {
     }
 }
 
+/// The game has other saves now than those of its last sync, so nothing says
+/// which side is newer: the next sync asks, whatever account it is for.
+pub(crate) fn forget_snapshots(app_id: AppId) {
+    for account in std::fs::read_dir(crate::store::config_dir().join("cloud")).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(account.path().join(format!("{app_id}.json")));
+    }
+}
+
 /// Copy a local file aside before it's replaced. Kept per app and time.
 fn backup(t: &Target, name: &str, path: &Path, stamp: u64) -> Result<(), String> {
     match std::fs::symlink_metadata(path) {
