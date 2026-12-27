@@ -330,7 +330,7 @@ pub fn price_stack(p: &Painter, at: Pos2, price: &Price) -> f32 {
         if price.lowest.is_none() {
             return left;
         }
-        let block = Rect::from_min_size(pos2(left.round() - 38.0, at.y - 16.0), Vec2::splat(32.0));
+        let block = Rect::from_min_size(pos2(left.round() - 42.0, at.y - 16.0), vec2(36.0, 32.0));
         sale_tag(p, block, 22.0, OFFER, OFFER_TEXT);
         return block.left();
     };
