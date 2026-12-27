@@ -1902,6 +1902,10 @@
 "EULA" = "Пользовательское соглашение"
 "Please read this agreement in its entirety. You must agree to the terms of the EULA to play {name}" = "Прочитайте данное лицензионное соглашение полностью. Его условия необходимо принять, чтобы играть в {name}."
 "There was an error while displaying this EULA. Please try again." = "Произошла ошибка при показе лицензионного соглашения. Повторите попытку."
+"Start SteamVR" = "Запустить SteamVR"
+"Exit SteamVR" = "Выйти из SteamVR"
+"Enter VR Mode" = "Запустить VR-режим"
+"Exit VR" = "Выйти из VR"
 
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Облачные файлы устарели"

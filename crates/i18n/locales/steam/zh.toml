@@ -1902,6 +1902,10 @@
 "EULA" = "最终用户许可协议"
 "Please read this agreement in its entirety. You must agree to the terms of the EULA to play {name}" = "请完整阅读此协议。您必须同意最终用户许可协议中的条款才能玩 {name}。"
 "There was an error while displaying this EULA. Please try again." = "在显示此最终用户许可协议时出错。请重试。"
+"Start SteamVR" = "启动 SteamVR"
+"Exit SteamVR" = "退出 SteamVR"
+"Enter VR Mode" = "进入 VR 模式"
+"Exit VR" = "退出 VR"
 
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "云过期"

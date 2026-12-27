@@ -1902,6 +1902,10 @@
 "EULA" = "ALUF"
 "Please read this agreement in its entirety. You must agree to the terms of the EULA to play {name}" = "Por favor, lee este acuerdo en su totalidad. Debes aceptar las condiciones del Acuerdo de Licencia para el Usuario Final para poder jugar a {name}"
 "There was an error while displaying this EULA. Please try again." = "Se ha producido un error al mostrar este ALUF. Inténtalo de nuevo."
+"Start SteamVR" = "Iniciar SteamVR"
+"Exit SteamVR" = "Salir de SteamVR"
+"Enter VR Mode" = "Ir al modo de RV"
+"Exit VR" = "Salir del modo de RV"
 
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "La versión en la nube no está al día"

@@ -1902,6 +1902,10 @@
 "EULA" = "CLUF"
 "Please read this agreement in its entirety. You must agree to the terms of the EULA to play {name}" = "Veuillez lire cet accord dans son intégralité. Vous devez accepter les termes du CLUF pour jouer à {name}."
 "There was an error while displaying this EULA. Please try again." = "Une erreur s'est produite lors de l'affichage du CLUF. Veuillez réessayer."
+"Start SteamVR" = "Démarrer SteamVR"
+"Exit SteamVR" = "Quitter SteamVR"
+"Enter VR Mode" = "Activer le mode VR"
+"Exit VR" = "Quitter la VR"
 
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Cloud obsolète"

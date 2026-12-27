@@ -309,7 +309,19 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
         actions.push(Action::EnterBigPicture);
     }
 
-    let right = rect.left() - 8.0;
+    let mut right = rect.left() - 8.0;
+    if let Some(runs) = menus::steam_vr(&app.local, &app.state) {
+        let rect = ending(right, 32.0);
+        let tint = if runs {
+            Tint { fill: [hex(0x5c7e10), hex(0x97bb69)], glyph: [Color32::WHITE; 2] }
+        } else {
+            Tint { fill: [t.chrome, s::MENU], glyph: [IDLE; 2] }
+        };
+        if chip(ui, if runs { t!("Exit VR") } else { t!("Enter VR Mode") }, rect, glyphs::HEADSET, 18.0, tint, 0.0).clicked() {
+            menus::toggle_steam_vr(app, ui.ctx(), runs, actions);
+        }
+        right = rect.left() - 8.0;
+    }
     let me = app.state.me().cloned().unwrap_or_default();
     let money = app.state.wallet.filter(|(b, _)| *b > 0 || app.state.wallet_pending > 0).map(|(b, c)| model::format_money(b, c));
     let money = money.map(|m| text(ui, &m, w::font(12.0), f32::INFINITY));

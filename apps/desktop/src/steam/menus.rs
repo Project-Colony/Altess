@@ -232,6 +232,12 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     if item(ui, t!("Big Picture Mode")) {
         actions.push(Action::EnterBigPicture);
     }
+    if let Some(runs) = steam_vr(&app.local, &app.state) {
+        s::menu_line(ui);
+        if item(ui, if runs { t!("Exit SteamVR") } else { t!("Start SteamVR") }) {
+            toggle_steam_vr(app, ui.ctx(), runs, actions);
+        }
+    }
     s::menu_line(ui);
     if item(ui, t!("Friends & Chat|steam")) {
         super::friends::open(app);
@@ -242,6 +248,22 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     page(ui, actions, t!("Update News|steam"), "library", Some("news"));
     s::menu_line(ui);
     page(ui, actions, t!("Screenshots"), "screenshots", None);
+}
+
+const STEAM_VR: model::AppId = 250820;
+
+/// Whether SteamVR runs, `None` while it is not installed. Steam also waits for
+/// a headset; only SteamVR itself could tell Aurora about that.
+pub fn steam_vr(local: &local::LocalState, state: &client::State) -> Option<bool> {
+    local.games.iter().any(|g| g.app_id == STEAM_VR).then(|| [state.playing, state.launching].contains(&Some(STEAM_VR)))
+}
+
+pub fn toggle_steam_vr(app: &mut SteamApp, ctx: &egui::Context, runs: bool, actions: &mut Vec<Action>) {
+    if runs {
+        app.client.send(Command::StopGame { app_id: STEAM_VR });
+    } else {
+        app.route_link(ctx, &format!("steam://run/{STEAM_VR}"), actions);
+    }
 }
 
 pub fn friends(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -414,6 +436,19 @@ mod tests {
         assert_eq!(list(community_home::PAGE), "Home, Discussions, Workshop, Market, Broadcasts");
         assert_eq!(list("profile"), "Activity, Profile, Friends, Groups, Content, Badges, Inventory, Steam Replay");
         assert!(["store", "library", community_home::PAGE, "profile"].into_iter().all(has_tab_list) && !has_tab_list("plugins"));
+    }
+
+    #[test]
+    fn steam_vr_is_offered_once_it_is_installed() {
+        let (mut local, mut state) = (local::LocalState::default(), client::State::default());
+        assert_eq!(steam_vr(&local, &state), None);
+        local.games.push(model::InstalledGame {
+            app_id: STEAM_VR, name: "SteamVR".into(), install_dir: "/none".into(), library: "/none".into(), size_on_disk: 0,
+            last_updated: None, last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        });
+        assert_eq!(steam_vr(&local, &state), Some(false));
+        state.playing = Some(STEAM_VR);
+        assert_eq!(steam_vr(&local, &state), Some(true));
     }
 
     #[test]
