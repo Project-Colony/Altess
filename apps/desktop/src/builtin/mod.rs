@@ -16,7 +16,7 @@ pub mod hub;
 pub mod inventory;
 pub mod library;
 mod plugins;
-mod screenshots;
+pub mod screenshots;
 mod servers;
 mod support;
 pub(crate) mod profile;
@@ -51,7 +51,7 @@ pub fn registry(
     r.register(hub::Hub::default());
     r.register(inventory::Inventory::default());
     r.register(crate::steam::market::Market::default());
-    r.register(screenshots::Screenshots::new(rt.clone(), ctx.clone()));
+    r.register(screenshots::Screenshots::default());
     r.register(servers::Servers::default());
     r.register(support::Support::default());
     r.register(plugins::Plugins::new());

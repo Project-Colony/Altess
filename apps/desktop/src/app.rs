@@ -1132,10 +1132,17 @@ impl SteamApp {
 
     /// What the Steam interface opens in a window of its own instead of a page.
     fn own_window(&mut self, page: &str, arg: Option<&str>) -> bool {
-        if page != "settings" || !ui::steam(&self.prefs.theme) {
+        if !matches!(page, "settings" | "screenshots") || !ui::steam(&self.prefs.theme) {
             return false;
         }
-        let arg = if self.steam.settings.show(arg) { Some("account") } else { arg };
+        let arg = match page {
+            "settings" if self.steam.settings.show(arg) => Some("account"),
+            "screenshots" => {
+                self.steam.screenshots.show();
+                arg
+            }
+            _ => arg,
+        };
         self.registry.navigate(page, arg);
         true
     }

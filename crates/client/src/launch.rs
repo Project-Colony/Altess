@@ -1673,6 +1673,16 @@ fn official_steam_open() -> bool {
     steam_running()
 }
 
+/// Something runs that keeps Steam's files in memory and writes them back: the
+/// official client or the headless host. A client in a sandbox (Flatpak) leaves
+/// its pid file in a home of its own, so the names of the processes count too.
+pub(crate) fn steam_or_host_running() -> bool {
+    #[cfg(windows)]
+    return steam_settings_locked().is_some();
+    #[cfg(not(windows))]
+    return steam_settings_locked().is_some() || win::steam_by_name(Path::new("/proc"));
+}
+
 pub use local::steam_settings::Setting as SteamSetting;
 
 /// Lifecycle of the single global headless Steam host.
@@ -3762,6 +3772,17 @@ mod win {
         std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
     }
 
+    /// Is there a process with the name of the client, of the part that draws
+    /// its pages or of our host? `proc` is `/proc`.
+    pub fn steam_by_name(proc: &Path) -> bool {
+        std::fs::read_dir(proc).into_iter().flatten().flatten().any(|e| {
+            // "1234 (steam) S 1 …": the name, then how it is. Z and X have ended.
+            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+            let process = stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(") "));
+            process.is_some_and(|(name, state)| matches!(name, "steam" | "steamwebhelper" | "steamhost") && !state.starts_with(['Z', 'X']))
+        })
+    }
+
     /// Steam starts every game as `reaper SteamLaunch AppId=<id> -- ...`.
     /// `None`: is there one of any game?
     pub fn steam_launch_running(app_id: Option<AppId>) -> bool {
@@ -3806,6 +3827,24 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn a_running_steam_is_known_by_its_name() {
+        let proc = std::env::temp_dir().join(format!("aurora-proc-{}", std::process::id()));
+        let known = |stat: &str| {
+            std::fs::create_dir_all(proc.join("12")).unwrap();
+            std::fs::write(proc.join("12/stat"), stat).unwrap();
+            super::win::steam_by_name(&proc)
+        };
+        for runs in ["12 (steam) S 1 12", "12 (steamwebhelper) R 1 12", "12 (steamhost) S 1 12"] {
+            assert!(known(runs), "{runs}");
+        }
+        for other in ["12 (steam) Z 1 12", "12 (steam.sh) S 1 12", "12 (my (steam) S) S 1 12", "12 (aurora) S 1 12", ""] {
+            assert!(!known(other), "{other}");
+        }
+        let _ = std::fs::remove_dir_all(&proc);
+    }
+
     #[test]
     fn the_saves_of_every_game_on_the_host_are_synced() {
         for steam_drm in [false, true] {
