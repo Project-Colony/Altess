@@ -8,6 +8,8 @@ use super::friends_dialogs::Dialog;
 use super::{chat, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
 use crate::app::SteamApp;
 use crate::builtin::group_chat::{self, ChatTarget, GroupModal, GroupUiState};
+use crate::builtin::hub::group as groups;
+use client::community_actions::ClanRelationship;
 use client::{Client, Command, Link, State as Steam};
 use egui::{Align, Color32, CornerRadius, Painter, Pos2, Rect, Response, Role, ScrollArea, Sense, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
 use extensions::{Action, Registry};
@@ -384,7 +386,7 @@ fn header(ui: &mut Ui, cx: &mut Cx, me: &Persona, rect: Rect) {
 /// "Friends" with the search and the two buttons.
 fn friends_bar(ui: &mut Ui, view: &mut State, cx: &mut Cx, bar: Rect) {
     ui.painter().rect_filled(bar, SQUARE, BAR);
-    let waiting = cx.state.friends.values().filter(|r| **r == Relationship::RequestRecipient).count();
+    let waiting = cx.state.friends.values().filter(|r| **r == Relationship::RequestRecipient).count() + cx.state.clans.values().filter(|r| **r == ClanRelationship::Invited).count();
     let y = bar.top() + 13.5;
     let button = |ui: &Ui, id: &str, x: f32, name: &str| spot(ui, id, Rect::from_center_size(pos2(bar.right() - x, bar.center().y), vec2(24.0, 26.0)), name);
 
@@ -1208,7 +1210,14 @@ fn requests(ui: &mut Ui, view: &mut State, cx: &mut Cx, rect: Rect) {
     let (received, sent) = (who(Relationship::RequestRecipient), who(Relationship::RequestInitiator));
     view.answers.accept.retain(|id, _| received.iter().any(|p| p.steam_id == *id));
     view.answers.block.retain(|id| view.answers.accept.get(id) == Some(&false));
+    let groups = groups::invitations(state);
     scroll(ui, "requests", rect, false, |ui| {
+        if !groups.is_empty() {
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            s::line(ui.painter(), pos2(head.left() + 16.0, head.top() + 18.0), Align::Min, t!("Incoming Steam Group Invites"), w::font(14.0), AMBER);
+            groups.iter().for_each(|id| group_invite(ui, cx, *id));
+            ui.add_space(6.0);
+        }
         let title = |ui: &mut Ui, text: &str| {
             let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
             s::line(ui.painter(), pos2(at.left() + 16.0, at.top() + 22.0), Align::Min, text, w::font(14.0), AMBER);
@@ -1226,7 +1235,9 @@ fn requests(ui: &mut Ui, view: &mut State, cx: &mut Cx, rect: Rect) {
             request(ui, view, cx, p);
         }
         if received.is_empty() {
-            note(ui, t!("No pending invites"));
+            if groups.is_empty() {
+                note(ui, t!("No pending invites"));
+            }
         } else {
             answer(ui, view, cx, &received);
         }
@@ -1239,6 +1250,51 @@ fn requests(ui: &mut Ui, view: &mut State, cx: &mut Cx, rect: Rect) {
         }
     });
     end_shadows(ui.painter(), rect);
+}
+
+/// A Steam group that invites, with how many are in it and the two choices.
+fn group_invite(ui: &mut Ui, cx: &mut Cx, id: SteamId) {
+    let group = cx.state.persona(id);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
+    let row = row.shrink2(vec2(0.0, 2.0));
+    let choices = row.with_min_x(row.right() - 86.0);
+    let place = row.with_max_x(choices.left());
+    let resp = spot(ui, &format!("group-{id}"), place, &group.name);
+    let k = over(ui, &resp);
+    let picture = Rect::from_center_size(pos2(row.left() + 30.0, row.center().y), Vec2::splat(31.0));
+    if !w::paint_cover(ui, picture, &art::avatar(group.avatar_hash.as_deref()), SQUARE) {
+        ui.painter().rect_filled(picture, SQUARE, hex(0x383c43));
+    }
+    let left = row.left() + 54.0;
+    let clip = ui.painter().with_clip_rect(place.intersect(ui.clip_rect()));
+    s::line(&clip, pos2(left, row.center().y - 7.0), Align::Min, &group.name, w::font(14.0), w::mix(hex(0xcccccc), Color32::WHITE, k));
+    if let Some((members, online, in_game)) = cx.state.clan_counts.get(&id).copied() {
+        let mut x = left;
+        for (n, label, dot, color) in [(members, t!("{n} Members|group", n = members), Color32::WHITE, hex(0x888888)), (online, online.to_string(), hex(0x6dcff6), hex(0x6dcff6).gamma_multiply(0.7)), (in_game, in_game.to_string(), hex(0xa1f410), hex(0xa1f410).gamma_multiply(0.7))] {
+            if n > 0 {
+                clip.circle_filled(pos2(x + 2.0, row.center().y + 9.0), 2.0, dot);
+                x = s::line(&clip, pos2(x + 7.0, row.center().y + 9.0), Align::Min, &label.to_uppercase(), w::font(10.0), color).right() + 16.0;
+            }
+        }
+    }
+    s::focus(ui, &resp, place, 2);
+    if hand(resp).clicked() {
+        cx.go("group", id.to_string());
+    }
+    let (waiting, lost) = groups::changing(ui.ctx(), cx.state, id);
+    cx.actions.extend(lost.map(|why| Action::Toast(i18n::tr_dyn(why))));
+    for (accept, y, label, tip) in [(true, -9.0, t!("Accept"), t!("Accept Invite")), (false, 9.0, t!("Decline"), t!("Ignore Invite"))] {
+        let at = Rect::from_center_size(choices.center() + vec2(0.0, y), vec2(choices.width() - 12.0, 18.0));
+        let resp = spot(ui, &format!("group-{accept}-{id}"), at, tip);
+        let rest = if waiting { hex(0x555555) } else { w::mix(hex(0x888888), hex(0xeeeeee), over(ui, &resp)) };
+        s::line(ui.painter(), pos2(at.right(), at.center().y), Align::Max, label, w::font(13.0), rest);
+        s::focus(ui, &resp, at, 2);
+        if s::tip_under(hand(resp), tip).clicked()
+            && let Some(command) = groups::change_place(cx.state, id, client::hub::Request::AnswerGroupInvite { group: id, accept })
+        {
+            cx.client.send(command);
+        }
+    }
 }
 
 /// Somebody who asks to be a friend, with the two choices.
@@ -1700,6 +1756,34 @@ mod tests {
         assert_eq!(b.sent(), Vec::<String>::new(), "nothing goes out before the answer is confirmed");
         b.click(place(&texts, "Confirm").center(), Primary);
         assert_eq!(b.sent(), ["RemoveFriend { steam_id: 2 }", "AddFriend { steam_id: 3 }", "BlockFriend { steam_id: 2, block: true }"]);
+    }
+
+    #[test]
+    fn a_group_that_invites_stands_over_the_requests_and_is_answered_once() {
+        let group = 103582791429521777;
+        let mut b = Bench::new(&[friend(2, "Dorian", Online, None)]);
+        b.state.friends = [(2, Relationship::RequestRecipient)].into();
+        b.state.clans = [(group, ClanRelationship::Invited), (group + 1, ClanRelationship::Member)].into();
+        b.state.personas.insert(group, Persona { steam_id: group, name: "Night Owls".into(), ..Default::default() });
+        b.state.clan_counts.insert(group, (40, 7, 0));
+        // It counts with the requests, and is no friend in the list.
+        b.frame(vec![]);
+        let (texts, _) = b.frame(vec![]);
+        assert!(has(&texts, "2") && !has(&texts, "Night Owls"));
+        b.view.requests = true;
+        b.frame(vec![]);
+        let (texts, _) = b.frame(vec![]);
+        assert!(["Incoming Steam Group Invites", "40 MEMBERS", "7", "Dorian"].iter().all(|t| has(&texts, t)), "{texts:?}");
+        assert!(place(&texts, "Night Owls").top() < place(&texts, "Dorian").top());
+        let accept = place(&texts, "Accept").center();
+        b.click(accept, Primary);
+        b.click(accept, Primary);
+        b.click(place(&texts, "Decline").center(), Primary);
+        assert_eq!(b.sent(), [format!("Hub(AnswerGroupInvite {{ group: {group}, accept: true }})")]);
+        b.click(place(&texts, "Night Owls").center(), Primary);
+        assert!(matches!(&b.actions[..], [Action::Navigate { page, arg: Some(arg) }] if page == "group" && *arg == group.to_string()));
+        b.state.clans.insert(group, ClanRelationship::Member);
+        assert!(!has(&b.frame(vec![]).0, "Night Owls"));
     }
 
     #[test]
