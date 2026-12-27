@@ -1257,6 +1257,28 @@ async fn a_save_that_grew_too_big_is_known_to_the_other_computers() {
 }
 
 #[tokio::test]
+async fn a_save_that_found_no_room_goes_up_once_a_file_was_deleted() {
+    let mut pc = Pc::new(52, true).await;
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    pc.steam.lock().unwrap().put_as(SAVE_2, b"2");
+    pc.steam.lock().unwrap().most = Some(1);
+    pc.save_2("2");
+    pc.play(pc.launch(Default::default())).await;
+    // It changes too, but the player deletes it: it isn't sent again.
+    pc.save_2("2 more");
+    pc.steam.lock().unwrap().too_big = vec![SAVE_2.into()];
+    pc.end("new", "");
+    assert_eq!(pc.report().await.left_out, [SAVE, SAVE_2]);
+    pc.steam.lock().unwrap().too_big.clear();
+    let delete = Command::CloudDelete { app_id: pc.app, install_dir: pc.game.clone(), names: vec![SAVE_2.into()] };
+    pc.commands.send(delete).unwrap();
+    let report = pc.report().await;
+    assert_eq!((report.uploaded, report.waiting, report.left_out.len(), report.errors.len()), (1, 0, 0, 0));
+    assert!(pc.cloud_has("new") && !pc.steam.lock().unwrap().files.contains_key(SAVE_2));
+    assert_eq!(pc.saved_2(), "2 more");
+}
+
+#[tokio::test]
 async fn a_deleted_save_does_not_come_back_from_its_second_copy() {
     let pc = Pc::new(53, false).await;
     let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
