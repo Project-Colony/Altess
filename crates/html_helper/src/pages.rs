@@ -293,6 +293,11 @@ fn below(rest: &str, page: &str) -> bool {
     rest.strip_prefix(page).is_some_and(|more| more.is_empty() || more.starts_with(['/', '?', '#']))
 }
 
+/// Whether one of the pages for a payment, such as `store.steampowered.com/cart`, is on `host`.
+fn takes_payments(host: &str, paying: &[String]) -> bool {
+    paying.iter().any(|page| page.split('/').next() == Some(host))
+}
+
 /// WebKit has already written `url` in its normal form, so the host is exact:
 /// a port, a user name or a host that only looks alike is another site.
 fn place(url: &str, hosts: &[String], payment: Payment) -> Place {
@@ -1199,9 +1204,9 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
         Line::Paying(page) => app.paying.borrow_mut().push(page),
         Line::Cookie { host, name, value } if app.hosts.borrow().contains(&host) => {
             // A bank can send the player back with a form. A cookie that is `Lax` does not
-            // come along then, so the host of the checkout has its cookies as Steam sets them.
+            // come along then, so the hosts with a payment have their cookies as Steam sets them.
             let (none, lax) = (0, 1);
-            let same_site = if app.paying.borrow().contains(&host) { none } else { lax };
+            let same_site = if takes_payments(&host, &app.paying.borrow()) { none } else { lax };
             let Ok(host) = CString::new(host) else { return };
             unsafe {
                 // No dot before the host: subdomains do not get it. It lasts as long as this process.
@@ -1358,6 +1363,7 @@ mod tests {
                 assert_eq!(after(before, page), On, "{page}");
             }
         }
+        assert_eq!(hosts().iter().map(|host| takes_payments(host, &paying)).collect::<Vec<_>>(), [false, true, true]);
         for page in ["https://store.steampowered.com/", "https://store.steampowered.com/cartoons", "https://steamcommunity.com/cart"] {
             assert_eq!([None, On, Over].map(|before| after(before, page)), [None, Over, Over], "{page}");
         }
