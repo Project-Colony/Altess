@@ -313,7 +313,7 @@ pub fn tab_list(me: SteamId, tab: &str, ui: &mut Ui, actions: &mut Vec<Action>) 
             open(ui, t!("Home|steam"), community_home::PAGE, None);
             open(ui, t!("Discussions|steam"), community_home::PAGE, Some("discussions"));
             open(ui, t!("Workshop|steam"), "workshop", None);
-            open(ui, t!("Market"), "inventory", Some("listings"));
+            open(ui, t!("Market"), crate::steam::market::PAGE, None);
             open(ui, t!("Broadcasts|steam"), community_home::PAGE, Some("broadcasts"));
         }
         "profile" => {

@@ -25,6 +25,7 @@ pub mod glyphs;
 pub mod group_dialogs;
 pub mod launch;
 pub mod login;
+pub mod market;
 pub mod menus;
 pub mod notifications;
 pub mod settings_window;
