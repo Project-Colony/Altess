@@ -224,6 +224,7 @@ fn failure_words(e: &Failure, file: &Path) -> String {
         Failure::Missing => t!("Failed to export because part of the recording is missing. The recording may have been moved or deleted.").into(),
         Failure::NoEncoder(Codec::H265) => t!("FFmpeg can't make H.265 videos here. Try H.264 as the codec.").into(),
         Failure::NoEncoder(Codec::H264) => t!("FFmpeg can't make H.264 videos here. The original can still be exported.").into(),
+        Failure::Folder => t!("Aurora can't write to {place}. Choose another folder.", place = file.parent().unwrap_or(file).display()),
         Failure::DiskFull => t!("{place} does not have enough room for this exported clip.", place = file.parent().unwrap_or(file).display()),
         Failure::Cancelled => String::new(),
         Failure::Other(why) => format!("{}\n{why}", t!("Failed to export, try again")),

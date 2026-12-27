@@ -1998,6 +1998,7 @@
 "Achievement" = "Достижение"
 "Error" = "Ошибка"
 "The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded." = "Тогда игра запускается через официальный клиент Steam, который может её записывать. Иначе Steam не участвует в запуске и ничего не записывается."
+"Aurora can't write to {place}. Choose another folder." = "Aurora не может записывать в {place}. Выберите другую папку."
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "Все копии {name} сейчас используются"

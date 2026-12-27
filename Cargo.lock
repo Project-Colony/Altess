@@ -6844,6 +6844,7 @@ version = "1.0.0-rc8"
 dependencies = [
  "egui",
  "i18n",
+ "libc",
  "libloading 0.8.9",
  "local",
  "reqwest",

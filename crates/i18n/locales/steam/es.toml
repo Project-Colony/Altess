@@ -1998,6 +1998,7 @@
 "Achievement" = "Logro"
 "Error" = "Error"
 "The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded." = "El juego se inicia entonces mediante el cliente oficial de Steam, que puede grabarlo. De lo contrario, Steam no interviene en el inicio y no se graba nada."
+"Aurora can't write to {place}. Choose another folder." = "Aurora no puede escribir en {place}. Elige otra carpeta."
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "Todas las copias de {name} están en uso"

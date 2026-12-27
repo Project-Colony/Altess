@@ -9,14 +9,19 @@
 //! by the manifest's numbers and loses the place when the oldest pieces are gone.
 
 use local::recordings::{Piece, Pieces, Recording, Video};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
-/// Pieces that fit into one call. A longer part is made in several steps.
-const MOST_PIECES: usize = if cfg!(windows) { 1000 } else { 4000 };
+/// Pieces of the picture in one call, usually 15 minutes. A longer part is made in
+/// several steps. ffmpeg opens all of them at once with those of the sound, and
+/// many systems let a program open 1024 files. Windows takes 32767 characters.
+const MOST_PIECES: usize = 300;
+/// How the files begin that aren't done yet. The number of the program follows.
+const HALF: &str = ".aurora-export-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -74,6 +79,8 @@ pub enum Failure {
     Missing,
     /// None of the encoders that ffmpeg has works here.
     NoEncoder(Codec),
+    /// Nothing can be written where the file should go.
+    Folder,
     DiskFull,
     Cancelled,
     Other(String),
@@ -83,16 +90,36 @@ pub enum Failure {
 pub struct Export {
     pub to: PathBuf,
     state: Arc<Mutex<(f32, Option<Result<(), Failure>>)>>,
-    cancel: Arc<AtomicBool>,
+    stop: Arc<Stop>,
+}
+
+/// The wish to end, and the ffmpeg that runs now.
+#[derive(Default)]
+struct Stop {
+    asked: AtomicBool,
+    child: Mutex<Option<Child>>,
+}
+
+impl Stop {
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::Relaxed)
+    }
+
+    fn ask(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+        if let Some(child) = &mut *self.child.lock().unwrap() {
+            let _ = child.kill();
+        }
+    }
 }
 
 impl Export {
     pub fn start(parts: Vec<Part>, encode: Option<Encode>, to: PathBuf, ctx: &egui::Context) -> Self {
         let state = Arc::new(Mutex::new((0.0, None)));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (st, stop, egui, file) = (state.clone(), cancel.clone(), ctx.clone(), to.clone());
+        let stop = Arc::new(Stop::default());
+        let (st, end, egui, file) = (state.clone(), stop.clone(), ctx.clone(), to.clone());
         let run = move || {
-            let result = make(&parts, encode, &file, &stop, &|k| {
+            let result = make(&parts, encode, &file, &end, &|k| {
                 st.lock().unwrap().0 = k;
                 egui.request_repaint();
             });
@@ -105,7 +132,7 @@ impl Export {
         if let Err(e) = std::thread::Builder::new().name("recording-export".into()).spawn(run) {
             state.lock().unwrap().1 = Some(Err(Failure::Other(e.to_string())));
         }
-        Self { to, state, cancel }
+        Self { to, state, stop }
     }
 
     /// From 0 to 1.
@@ -118,13 +145,21 @@ impl Export {
     }
 
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.stop.ask();
     }
 }
 
 impl Drop for Export {
+    /// What is half done goes too, also when the whole program ends now. That is
+    /// waited for, though not for long.
     fn drop(&mut self) {
         self.cancel();
+        for _ in 0..50 {
+            if self.result().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -198,16 +233,16 @@ struct Step {
     fps: u32,
 }
 
-/// The steps of a part, cut at pieces when there are too many.
-fn steps(part: &Part) -> Result<Vec<Step>, Failure> {
+/// The steps of a part, with at most so many pieces in one.
+fn steps(part: &Part, most: usize) -> Result<Vec<Step>, Failure> {
     let (picture, sound) = part.video.pieces().map_err(|_| Failure::Missing)?;
     let all = picture.between(part.from, part.to);
     if all.is_empty() {
         return Err(Failure::Missing);
     }
-    let count = all.chunks(MOST_PIECES).len();
+    let count = all.chunks(most).len();
     let mut out = Vec::with_capacity(count);
-    for (n, some) in all.chunks(MOST_PIECES).enumerate() {
+    for (n, some) in all.chunks(most).enumerate() {
         let from = if n == 0 { part.from } else { some[0].start };
         let to = if n + 1 == count { part.to } else { some[some.len() - 1].end };
         let heard = sound.as_ref().and_then(|s| concat(s, Some(s.between(from, to)).filter(|p| !p.is_empty())?));
@@ -244,10 +279,25 @@ fn arguments(s: &Step, encode: Option<(Encode, &str)>, to: &Path) -> Vec<String>
     a
 }
 
-/// Runs ffmpeg and tells how many seconds are done.
-fn run(mut command: Command, cancel: &AtomicBool, done: &dyn Fn(f64)) -> Result<(), Failure> {
+/// Runs ffmpeg and tells how many seconds are done. All that it said is in the failure.
+fn run(mut command: Command, stop: &Stop, done: &dyn Fn(f64)) -> Result<(), Failure> {
+    // It doesn't outlive an Aurora that crashes or is killed.
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is a system call that touches no memory, so it may stand between fork and exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| Failure::Other(e.to_string()))?;
-    let mut stderr = child.stderr.take();
+    let (stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+    *stop.child.lock().unwrap() = Some(child);
+    if stop.asked() {
+        // That was before there was something to end.
+        stop.ask();
+    }
     let said = std::thread::spawn(move || {
         let mut text = Vec::new();
         if let Some(e) = &mut stderr {
@@ -257,23 +307,45 @@ fn run(mut command: Command, cancel: &AtomicBool, done: &dyn Fn(f64)) -> Result<
         }
         String::from_utf8_lossy(&text).into_owned()
     });
-    for line in child.stdout.take().into_iter().flat_map(|o| BufReader::new(o).lines()).map_while(Result::ok) {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            break;
-        }
+    for line in stdout.into_iter().flat_map(|o| BufReader::new(o).lines()).map_while(Result::ok) {
         // Both are millionths of a second; ffmpeg 4 has only the second one.
         if let Some(n) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")).and_then(|n| n.parse::<f64>().ok()) {
             done(n / 1e6);
         }
     }
-    let status = child.wait().map_err(|e| Failure::Other(e.to_string()))?;
+    let child = stop.child.lock().unwrap().take();
+    let ended = child.is_some_and(|mut c| c.wait().is_ok_and(|s| s.success()));
     let said = said.join().unwrap_or_default();
     match () {
-        _ if cancel.load(Ordering::Relaxed) => Err(Failure::Cancelled),
-        _ if status.success() => Ok(()),
+        _ if stop.asked() => Err(Failure::Cancelled),
+        _ if ended => Ok(()),
         _ if said.contains("No space left") => Err(Failure::DiskFull),
-        _ => Err(Failure::Other(said.lines().last().unwrap_or("ffmpeg failed").chars().take(300).collect())),
+        _ => Err(Failure::Other(said)),
+    }
+}
+
+/// The reason in what ffmpeg said: its last line.
+fn reason(said: &str) -> String {
+    let last = said.lines().rev().find(|l| !l.trim().is_empty() && l.trim() != "Conversion failed!");
+    last.unwrap_or("ffmpeg failed").chars().take(300).collect()
+}
+
+/// Whether the next encoder may do better: "Error while opening encoder", "Unknown encoder".
+fn is_about_encoder(said: &str) -> bool {
+    said.contains("ncoder")
+}
+
+/// Removes what an Aurora left here that was killed while it made a file.
+fn sweep(folder: &Path) {
+    // Where programs can't be looked up, a file has to be a day old.
+    let (linux, least) = if cfg!(target_os = "linux") { (true, 600) } else { (false, 86_400) };
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Some(pid) = file.file_name().to_str().and_then(|n| n.strip_prefix(HALF)?.split('-').next()?.parse::<u32>().ok()) else { continue };
+        // One that was written to just now can belong to an Aurora on another computer.
+        let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t.as_secs() >= least));
+        if old && pid != std::process::id() && !(linux && Path::new(&format!("/proc/{pid}")).exists()) {
+            let _ = std::fs::remove_file(file.path());
+        }
     }
 }
 
@@ -288,21 +360,25 @@ impl Drop for Scrap {
     }
 }
 
-fn make(parts: &[Part], encode: Option<Encode>, to: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32)) -> Result<(), Failure> {
+fn make(parts: &[Part], encode: Option<Encode>, to: &Path, stop: &Stop, progress: &dyn Fn(f32)) -> Result<(), Failure> {
     if program().is_none() {
         return Err(Failure::NoProgram);
     }
-    if to.exists() {
-        return Err(Failure::Exists);
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => return Err(Failure::Exists),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        // A name that is too long, before the work and not after it.
+        Err(e) => return Err(Failure::Other(e.to_string())),
     }
-    let steps: Vec<Step> = parts.iter().map(steps).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
+    let steps: Vec<Step> = parts.iter().map(|p| steps(p, MOST_PIECES)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
     if steps.is_empty() {
         return Err(Failure::Missing);
     }
     // Beside the file, so that the last step is only a new name.
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let base = format!(".aurora-export-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let base = format!("{HALF}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let beside = |more: String| to.with_file_name(format!("{base}{more}"));
+    sweep(to.parent().unwrap_or(Path::new("")));
     let mut scrap = Scrap(Vec::new());
     let total: f64 = steps.iter().map(|s| s.length).sum();
     let mut before = 0.0;
@@ -310,6 +386,8 @@ fn make(parts: &[Part], encode: Option<Encode>, to: &Path, cancel: &AtomicBool, 
     for (n, step) in steps.iter().enumerate() {
         let file = beside(format!("-{n}.mp4"));
         scrap.0.push(file.clone());
+        // ffmpeg would say less clearly that it may not write here.
+        std::fs::File::create(&file).map_err(|e| if e.kind() == ErrorKind::StorageFull { Failure::DiskFull } else { Failure::Folder })?;
         loop {
             let with = match &encoders {
                 None => None,
@@ -317,13 +395,14 @@ fn make(parts: &[Part], encode: Option<Encode>, to: &Path, cancel: &AtomicBool, 
             };
             let mut command = program().ok_or(Failure::NoProgram)?;
             command.args(arguments(step, with, &file)).current_dir(&step.dir);
-            match run(command, cancel, &|s| progress(((before + s.clamp(0.0, step.length)) / total) as f32)) {
+            match run(command, stop, &|s| progress(((before + s.clamp(0.0, step.length)) / total) as f32)) {
                 Ok(()) => break,
                 // One for a graphics card that isn't there fails at once. The next one may work.
-                Err(Failure::Other(e)) if with.is_some() && n == 0 => {
-                    tracing::info!("export with {}: {e}", with.map_or("", |w| w.1));
+                Err(Failure::Other(e)) if with.is_some() && n == 0 && is_about_encoder(&e) => {
+                    tracing::info!("export with {}: {}", with.map_or("", |w| w.1), reason(&e));
                     encoders.iter_mut().for_each(|(_, list)| _ = list.remove(0));
                 }
+                Err(Failure::Other(e)) => return Err(Failure::Other(reason(&e))),
                 Err(e) => return Err(e),
             }
         }
@@ -339,7 +418,7 @@ fn make(parts: &[Part], encode: Option<Encode>, to: &Path, cancel: &AtomicBool, 
         let mut command = program().ok_or(Failure::NoProgram)?;
         // The names are hidden ones, which ffmpeg only takes when it is told to.
         command.args(["-y", "-f", "concat", "-safe", "0", "-i"]).arg(format!("file:{}", list.display())).args(["-c", "copy", "-movflags", "+faststart", "-f", "mp4"]).arg(format!("file:{}", whole.display()));
-        run(command, cancel, &|_| {})?;
+        run(command, stop, &|_| {}).map_err(|e| if let Failure::Other(e) = e { Failure::Other(reason(&e)) } else { e })?;
     }
     put(&whole, to)
 }
@@ -348,7 +427,7 @@ fn make(parts: &[Part], encode: Option<Encode>, to: &Path, cancel: &AtomicBool, 
 fn put(from: &Path, to: &Path) -> Result<(), Failure> {
     match std::fs::hard_link(from, to) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(Failure::Exists),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(Failure::Exists),
         // A disk without links, like most USB sticks.
         Err(_) if to.exists() => Err(Failure::Exists),
         Err(_) => std::fs::rename(from, to).map_err(|e| Failure::Other(e.to_string())),
@@ -410,7 +489,7 @@ pub(crate) mod tests {
         let Some(root) = recording("export", 11, 1) else { return };
         let r = local::recordings::list(&root).remove(0);
         assert_eq!((r.length(), r.recorded()), (11_000, 8000));
-        let go = AtomicBool::new(false);
+        let go = Stop::default();
         let told = Mutex::new(Vec::new());
         let make = |start, end, encode, to: &Path| make(&parts(&r, start, end), encode, to, &go, &|k| told.lock().unwrap().push(k));
         let dir = r.sessions[0].videos[0].dir.clone();
@@ -443,9 +522,9 @@ pub(crate) mod tests {
         }
         let _ = std::fs::remove_file(&h265);
         assert_eq!(make(0, 2900, None, &root.join("none.mp4")), Err(Failure::Missing), "these pieces are gone");
-        go.store(true, Ordering::Relaxed);
+        go.ask();
         assert_eq!(make(3000, 11_000, Some(encode), &root.join("none.mp4")), Err(Failure::Cancelled));
-        go.store(false, Ordering::Relaxed);
+        go.asked.store(false, Ordering::Relaxed);
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != "video").collect();
         assert_eq!(left.len(), 2, "{left:?}");
 
@@ -468,11 +547,149 @@ pub(crate) mod tests {
         assert_eq!(both.iter().map(|p| (p.from, p.to)).collect::<Vec<_>>(), [(3.0, 5.0), (0.0, 3.0)]);
         assert!(!alike(&both) && alike(&both[..1]));
         let to = root.join("both.mp4");
-        make(&both, Some(Encode { size: (640, 360), fps: 60, kbps: 1000, codec: Codec::H264 }), &to, &AtomicBool::new(false), &|_| {}).unwrap();
+        make(&both, Some(Encode { size: (640, 360), fps: 60, kbps: 1000, codec: Codec::H264 }), &to, &Stop::default(), &|_| {}).unwrap();
         let said = probe(&to);
         assert!(said.starts_with("h264 640 360"), "{said}");
         let long: f64 = said.rsplit(' ').next().unwrap().parse().unwrap();
         assert!((4.9..5.2).contains(&long), "{long}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_long_part_is_made_in_steps() {
+        let Some(root) = recording("steps", 11, 0) else { return };
+        let r = local::recordings::list(&root).remove(0);
+        // Four pieces, two in a call. The second call begins with a picture that stands for itself.
+        let part = &parts(&r, 1000, 10_000)[0];
+        let made = steps(part, 2).unwrap();
+        assert_eq!(made.iter().map(|s| (s.from, s.length)).collect::<Vec<_>>(), [(1.0, 5.0), (6.0, 4.0)]);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // A whole step, with invented pieces: what a program may open, and what Windows takes as a call.
+        local::recordings::invented::video(&root.join("video/bg_620_20261227_200000"), 1..701, "avc1.640032");
+        let r = local::recordings::list(&root).remove(0);
+        let made = steps(&parts(&r, 1000, r.length())[0], MOST_PIECES).unwrap();
+        assert_eq!(made.len(), 3);
+        for step in &made {
+            let files = step.picture.split('|').count() + step.sound.as_ref().unwrap().split('|').count();
+            let call: usize = arguments(step, None, Path::new("clip.mp4")).iter().map(|a| a.len() + 3).sum();
+            assert!(files < 700 && call < 20_000, "{files} files, {call} characters");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_steps_follow_each_other_in_one_file() {
+        // Pieces of a second, small ones, so that one call has not room for them.
+        let Some(root) = recording("joined", 1, 0) else { return };
+        let dir = root.join("video/bg_620_20261228_200000");
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = MOST_PIECES as u32 + 20;
+        let made = program().unwrap().args(["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", &long.to_string()])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-keyint_min", "10", "-sc_threshold", "0", "-c:a", "aac", "-f", "dash", "-seg_duration", "1", "session.mpd"]).current_dir(&dir).status().unwrap();
+        assert!(made.success());
+        let r = local::recordings::list(&root).remove(0);
+        let video = &r.sessions[1].videos[0];
+        assert!(video.picture.pieces.len() > MOST_PIECES);
+        let part = Part { video: video.clone(), from: 5.0, to: f64::from(long) };
+        let to = root.join("long.mp4");
+        make(&[part], None, &to, &Stop::default(), &|_| {}).unwrap();
+        let said = probe(&to);
+        let length: f64 = said.rsplit(' ').next().unwrap().parse().unwrap();
+        assert!((length - f64::from(long - 5)).abs() < 0.2, "{said}");
+        // Ten seconds before the end of the file is ten seconds before that of the recording: in the second step.
+        let there = first_picture(to.to_str().unwrap(), &root, &["-ss", &(long - 15).to_string()]);
+        let last = &video.pieces().unwrap().0.list[long as usize - 10];
+        let own = first_picture(&format!("concat:init-stream0.m4s|{}", last.path.file_name().unwrap().to_str().unwrap()), &dir, &[]);
+        assert!(distance(&there, &own) < 1.0, "{}", distance(&there, &own));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_went_wrong_is_said() {
+        let Some(root) = recording("wrong", 3, 0) else { return };
+        let r = local::recordings::list(&root).remove(0);
+        let encode = Encode { size: (640, 360), fps: 30, kbps: 500, codec: Codec::H264 };
+        for encode in [None, Some(encode)] {
+            let make = |to: &Path| make(&parts(&r, 0, 2000), encode, to, &Stop::default(), &|_| {});
+            #[cfg(target_os = "linux")]
+            assert_eq!(make(Path::new("/proc/clip.mp4")), Err(Failure::Folder));
+            assert_eq!(make(&root.join("nowhere/clip.mp4")), Err(Failure::Folder));
+            let long = make(&root.join(format!("{}.mp4", "\u{7ae0}".repeat(120))));
+            assert!(matches!(&long, Err(Failure::Other(e)) if !e.is_empty()), "{long:?}");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "nothing is left");
+        assert!(is_about_encoder("[h264_amf @ 0x5] DLL libamfrt64.so.1 failed to open\n[vost#0:0/h264_amf @ 0x5] Error while opening encoder - maybe incorrect parameters"));
+        let files = "[in#0 @ 0x5] Error opening input: Too many open files\nError opening input files: Too many open files\n";
+        assert!(!is_about_encoder(files) && !is_about_encoder("[vost#0:0/libx264 @ 0x5] Error submitting a packet to the muxer: Input/output error"));
+        assert_eq!(reason(files), "Error opening input files: Too many open files");
+        assert_eq!((reason("one\nConversion failed!\n\n"), reason("")), ("one".into(), "ffmpeg failed".into()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What isn't done yet in a folder, with its size.
+    fn half_done(root: &Path) -> Vec<(PathBuf, u64)> {
+        std::fs::read_dir(root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(HALF)).map(|e| (e.path(), e.metadata().unwrap().len())).collect()
+    }
+
+    fn start_slowly(root: &Path) -> Export {
+        let r = local::recordings::list(root).remove(0);
+        // Larger than the recording: that takes far longer than the test looks at it.
+        let encode = Encode { size: (3840, 2160), fps: 60, kbps: 60_000, codec: Codec::H264 };
+        Export::start(parts(&r, 0, r.length()), Some(encode), root.join("clip.mp4"), &egui::Context::default())
+    }
+
+    #[test]
+    fn a_dropped_export_leaves_nothing() {
+        let Some(root) = recording("dropped", 60, 0) else { return };
+        let export = start_slowly(&root);
+        while export.progress() == 0.0 {
+            assert_eq!(export.result(), None);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(half_done(&root).len(), 1);
+        let since = std::time::Instant::now();
+        drop(export);
+        assert!(since.elapsed() < Duration::from_millis(480), "{:?}", since.elapsed());
+        assert_eq!((half_done(&root), root.join("clip.mp4").exists()), (Vec::new(), false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Run as a program of its own by the next test.
+    #[test]
+    fn exports_until_it_is_killed() {
+        let Some(root) = std::env::var_os("AURORA_TEST_EXPORT") else { return };
+        let export = start_slowly(Path::new(&root));
+        while export.result().is_none() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ffmpeg_ends_with_an_aurora_that_is_killed() {
+        let Some(root) = recording("killed", 60, 0) else { return };
+        let mut aurora = Command::new(std::env::current_exe().unwrap()).args(["--exact", "export::tests::exports_until_it_is_killed"]).env("AURORA_TEST_EXPORT", &root).stdout(Stdio::null()).spawn().unwrap();
+        while half_done(&root).first().is_none_or(|f| f.1 == 0) {
+            assert!(aurora.try_wait().unwrap().is_none(), "it ended by itself");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        aurora.kill().unwrap();
+        aurora.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let left = half_done(&root);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!((half_done(&root), left.len()), (left.clone(), 1), "nobody writes to it any more");
+        // It stays while it is fresh, and goes with the first export after that.
+        sweep(&root);
+        assert_eq!(half_done(&root).len(), 1);
+        let own = root.join(format!("{HALF}{}-7-0.mp4", std::process::id()));
+        std::fs::write(&own, "").unwrap();
+        for file in [&left[0].0, &own] {
+            std::fs::File::options().write(true).open(file).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(700)).unwrap();
+        }
+        sweep(&root);
+        assert_eq!(half_done(&root), [(own, 0)]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
