@@ -105,7 +105,7 @@ impl Library {
     /// The main button of a game at the right end of its row.
     pub(crate) fn steam_download_play(&mut self, ui: &mut Ui, ctx: &mut Ctx, row: Rect, id: AppId) {
         let primary = self.steam_primary(ctx, id);
-        if ui.push_id(id, |ui| main_button(ui, row, &primary)).inner.clicked() {
+        if ui.push_id(id, |ui| main_button(ui, row, &primary, false)).inner.clicked() {
             self.steam_press(ctx, id);
         }
     }

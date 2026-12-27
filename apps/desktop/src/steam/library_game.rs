@@ -14,6 +14,8 @@ mod activity;
 mod feed;
 #[path = "library_game_logo.rs"]
 mod logo;
+#[path = "library_game_remote.rs"]
+mod remote;
 #[path = "library_game_side.rs"]
 mod side;
 
@@ -60,6 +62,7 @@ pub(super) struct State {
     logo: Option<logo::Edit>,
     feed: feed::State,
     side: side::State,
+    remote: remote::State,
 }
 
 /// Filled in the background: the answer, or when it failed.
@@ -95,6 +98,8 @@ pub(super) struct Primary {
     pub dead: bool,
     press: Press,
     status: Option<Status>,
+    /// It is for another computer.
+    far: Option<remote::Far>,
 }
 
 /// What is going on with the game, beside the main button.
@@ -119,6 +124,8 @@ enum Press {
     /// Out of the queue, at once.
     First,
     Buy,
+    /// Ask this computer for something.
+    Far(u64, client::client_comm::Ask),
 }
 
 /// A title and a value beside the main button.
@@ -391,6 +398,7 @@ impl Library {
         };
         let icon = owned.and_then(|o| o.icon.as_deref()).map(|hash| art::icon(id, hash));
         let game = Shown { id, name: name.clone(), icon, installed: installed.cloned(), owned: owned.cloned(), custom: None };
+        self.steam_look_at_pcs(ui, ctx);
         self.steam_page_of(&game, ui, t, ctx);
         if !self.in_background(ui, t) {
             self.dialogs(ui, t, ctx, id, &game.name, game.installed.as_ref());
@@ -663,7 +671,10 @@ impl Library {
     /// What the main button of a game does now.
     pub(super) fn steam_primary(&mut self, ctx: &Ctx, id: AppId) -> Primary {
         use s::Action as Look;
-        let make = |label, look, press| Primary { label, look, dead: false, press, status: None };
+        if let Some(far) = self.steam_far_primary(ctx, id) {
+            return far;
+        }
+        let make = |label, look, press| Primary { label, look, dead: false, press, status: None, far: None };
         let dead = |label, look| Primary { dead: true, ..make(label, look, Press::Main) };
         let with = |p: Primary, text: String, part: Option<f32>| Primary { status: Some(Status { text, about: String::new(), part }), ..p };
         if self.custom_index(id).is_some() {
@@ -723,11 +734,13 @@ impl Library {
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
             Press::First => ctx.send(Command::StartDownload { app_id: id }),
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
+            Press::Far(pc, ask) => self.steam_ask_pc(ctx, pc, ask, id),
         }
     }
 
     /// What is asked before something ends or is lost. Drawn whatever page is open.
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
+        self.steam_pc_question(ui, ctx);
         let (title, text, yes) = match self.dialog {
             Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
             Some(Dialog::RemoveCustom(id)) if let Some(i) = self.custom_index(id) => (
@@ -794,9 +807,15 @@ impl Library {
         let high = if small { 32.0 } else { 46.0 };
         let row = Rect::from_min_size(rect.min + vec2(SIDE, 10.0), vec2(rect.width() - 2.0 * SIDE, high));
         let primary = self.steam_primary(ctx, game.id);
-        let main = main_button(ui, row, &primary);
+        let arrow = self.steam_has_arrow(ctx, game);
+        let main = main_button(ui, row, &primary, arrow);
         if main.clicked() {
             self.steam_press(ctx, game.id);
+        }
+        let mut end = main.rect.right();
+        if arrow {
+            self.steam_pc_arrow(ui, ctx, game.id, main.rect, &primary);
+            end += remote::arrow_width();
         }
 
         // Buttons at the right.
@@ -841,14 +860,14 @@ impl Library {
         }
         let mut right = place.left() - 10.0;
         // What plugins add to a game.
-        let extras = Rect::from_min_max(pos2(main.rect.right() + 26.0, row.top()), pos2(right, row.bottom()));
+        let extras = Rect::from_min_max(pos2(end + 26.0, row.top()), pos2(right, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("extras").max_rect(extras).layout(Layout::right_to_left(Align::Center)));
         ctx.game_actions(game.id, &mut child);
         right = right.min(child.min_rect().left());
 
         // The fields fade into the name of the game when the bar sticks.
         let k = ui.ctx().animate_bool_with_time(ui.scope_id().with("stuck"), stuck, 0.16);
-        let room = Rect::from_min_max(pos2(main.rect.right() + 10.0, row.top()), pos2(right - 10.0, row.bottom()));
+        let room = Rect::from_min_max(pos2(end + 10.0, row.top()), pos2(right - 10.0, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("fields").max_rect(room));
         child.set_clip_rect(room.expand2(vec2(0.0, 10.0)).intersect(rect).intersect(ui.clip_rect()));
         if k > 0.0 {
@@ -902,7 +921,8 @@ impl Library {
                     ctx.send(Command::SkipShaderCompile { app_id: game.id });
                 }
             } else if resp.clicked() && part.is_some() {
-                ctx.navigate("downloads", None);
+                // The downloads of the computer that the button is for.
+                ctx.navigate("downloads", primary.far.as_ref().map(|far| format!("pc:{}", far.pc)));
             }
             x = rect.right();
             if skip {
@@ -1466,16 +1486,23 @@ fn flow(widths: &[f32], room: f32, gap: f32, most: usize, dots: f32) -> (Vec<Opt
     (out, rows)
 }
 
-/// The large button at the left of the bar.
-pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
-    let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
-    let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
+/// The large button at the left of the bar. `arrow`: the one for the other
+/// computers follows it.
+pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary, arrow: bool) -> Response {
+    // For another computer it names that in a second line.
+    let two = primary.far.as_ref().and_then(|far| far.lines.as_ref());
+    let small = row.height() < 46.0;
+    let size = if two.is_some() && small { 18.0 } else { 20.0 };
+    let text = s::capitals(ui.painter(), two.map_or(primary.label, |l| &l.label), s::font_light(size), 1.0, Color32::PLACEHOLDER);
+    let under = two.map(|l| s::capitals(ui.painter(), &l.small, s::font_light(if small { 10.0 } else { 12.0 }), 0.5, Color32::PLACEHOLDER));
+    let text_width = text.size().x.max(under.as_ref().map_or(0.0, |u| u.size().x));
+    let wide = (text_width + 28.0 + if two.is_some() { 18.0 } else { 24.0 }).ceil().max(if arrow || two.is_some() { 190.0 } else { 164.0 });
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
     // A dead one keeps the keyboard: it is dead for a moment only.
     let resp = ui.interact(rect, ui.scope_id().with("main"), if primary.dead { Sense::focusable_noninteractive() } else { Sense::click() });
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.label));
     let k = over(ui, &resp, 0.2);
-    let round = CornerRadius::same(2);
+    let round = if arrow { CornerRadius { nw: 2, sw: 2, ..SQUARE } } else { CornerRadius::same(2) };
     let p = ui.painter();
     let (color, glyph) = if primary.dead {
         p.rect_filled(rect, round, hex(0x2e3136));
@@ -1486,7 +1513,7 @@ pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response
         s::sliding(p, rect, hex(a), hex(b), at, round);
         (Color32::WHITE, w::mix(hex(glyph), Color32::WHITE, k))
     };
-    let left = rect.center().x - (28.0 + text.size().x) / 2.0;
+    let left = rect.center().x - (28.0 + text_width) / 2.0;
     let place = Rect::from_center_size(pos2(left + 10.0, rect.center().y), Vec2::splat(20.0));
     match primary.look {
         s::Action::Play => s::play_glyph(p, Rect::from_center_size(place.center(), Vec2::splat(15.0)), glyph),
@@ -1498,7 +1525,14 @@ pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response
         }
         s::Action::Stop => glyphs::paint(ui, place, glyphs::CLOSE, glyph),
     }
-    s::galley(ui.painter(), pos2(left + 28.0, rect.center().y), Align::Min, text, color);
+    // Two lines of 24 and 16 points, of 18 and 10 in the small bar.
+    let (up, down) = if small { (-5.0, 9.0) } else { (-8.0, 12.0) };
+    let turn = if two.is_some_and(|l| l.small_first) { -1.0 } else { 1.0 };
+    let at = |y: f32| pos2(left + 28.0, rect.center().y + turn * y);
+    s::galley(ui.painter(), at(if two.is_some() { up } else { 0.0 }), Align::Min, text, color);
+    if let Some(under) = under {
+        s::galley(ui.painter(), at(down), Align::Min, under, color);
+    }
     s::focus(ui, &resp, rect, round);
     if primary.dead { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
 }
