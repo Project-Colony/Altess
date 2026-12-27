@@ -1,6 +1,6 @@
 //! Native community pages, laid out like Steam's: a game's community hub
 //! (screenshots, artwork, videos, news), Workshop item pages, guides,
-//! discussions and achievements (yours, compared with a friend's).
+//! discussions, Steam groups and achievements (yours, compared with a friend's).
 //!
 //! Data comes from `client::hub` (Steam's services, plus community pages
 //! where there's no service). The same [`HubView`] draws them as pages in
@@ -12,6 +12,7 @@ mod compose;
 pub mod demo;
 mod files;
 mod forum;
+pub mod group;
 pub mod post;
 pub mod rich;
 #[path = "../../steam/hub.rs"]
@@ -93,6 +94,29 @@ impl HubTab {
     }
 }
 
+/// Parts of a Steam group. Its discussions are a [`View::Forum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GroupTab {
+    #[default]
+    Overview,
+    Announcements,
+    Events,
+    Members,
+    Comments,
+}
+
+impl GroupTab {
+    const ALL: [(GroupTab, &str); 5] = [(GroupTab::Overview, ""), (GroupTab::Announcements, "announcements"), (GroupTab::Events, "events"), (GroupTab::Members, "members"), (GroupTab::Comments, "comments")];
+
+    pub fn slug(self) -> &'static str {
+        GroupTab::ALL.iter().find(|t| t.0 == self).map_or("", |t| t.1)
+    }
+
+    fn from_slug(s: &str) -> Option<GroupTab> {
+        GroupTab::ALL.iter().find(|t| t.1 == s).map(|t| t.0)
+    }
+}
+
 /// One page of community content.
 #[derive(Debug, Clone, PartialEq)]
 pub enum View {
@@ -100,7 +124,11 @@ pub enum View {
     /// A Workshop item, screenshot, artwork or guide (guides show as guides).
     Item(u64),
     Guides(AppId),
+    /// The forum of a game. Without a game it is one of Steam's own or of a
+    /// group, and `forum` its whole path.
     Forum { app: AppId, forum: String },
+    /// A Steam group, by its id or its name in addresses, in small letters.
+    Group { key: String, tab: GroupTab },
     /// A discussion thread by its Steam link.
     Thread(String),
     Achievements { app: AppId, friend: Option<SteamId> },
@@ -111,7 +139,7 @@ pub enum View {
 }
 
 /// The pages this extension draws.
-pub const PAGES: [&str; 7] = ["hub", "workshop_item", "guides", "discussions", "thread", "achievements", "user_files"];
+pub const PAGES: [&str; 8] = ["hub", "workshop_item", "guides", "discussions", "group", "thread", "achievements", "user_files"];
 
 /// URL-ish names for kinds of shared files (page arguments).
 pub fn kind_slug(k: FileKind) -> &'static str {
@@ -139,6 +167,8 @@ impl View {
             View::Guides(app) => (p("guides"), Some(app.to_string())),
             View::Forum { app, forum } if forum.is_empty() => (p("discussions"), Some(app.to_string())),
             View::Forum { app, forum } => (p("discussions"), Some(format!("{app}/{forum}"))),
+            View::Group { key, tab: GroupTab::Overview } => (p("group"), Some(key.clone())),
+            View::Group { key, tab } => (p("group"), Some(format!("{key}/{}", tab.slug()))),
             View::Thread(url) => (p("thread"), Some(url.clone())),
             View::Achievements { app, friend: None } => (p("achievements"), Some(app.to_string())),
             View::Achievements { app, friend: Some(f) } => (p("achievements"), Some(format!("{app}/{f}"))),
@@ -156,6 +186,7 @@ impl View {
             "workshop_item" | "guide" => View::Item(arg.parse().ok()?),
             "guides" => View::Guides(app?),
             "discussions" => View::Forum { app: app?, forum: rest.to_string() },
+            "group" => View::Group { key: hub::group_path(first).map(|_| first.to_ascii_lowercase())?, tab: GroupTab::from_slug(rest)? },
             "thread" => View::Thread(arg.to_string()).filter_thread()?,
             "achievements" => View::Achievements { app: app?, friend: rest.parse().ok() },
             "user_files" => View::UserFiles { user: first.parse().ok()?, kind: kind_from_slug(rest) },
@@ -179,6 +210,18 @@ impl View {
         }
     }
 
+    /// The group this page belongs to.
+    fn group(&self) -> Option<String> {
+        let path = match self {
+            View::Group { key, .. } => return Some(key.clone()),
+            View::Forum { app: 0, forum } => forum.as_str(),
+            View::Thread(url) => url.strip_prefix("https://steamcommunity.com/")?,
+            _ => return None,
+        };
+        let mut parts = path.split('/');
+        matches!(parts.next()?, "groups" | "gid").then(|| parts.next())?.filter(|key| hub::group_path(key).is_some()).map(|key| key.to_ascii_lowercase())
+    }
+
     /// Short name for a back button or window title.
     pub fn title(&self, state: &State) -> String {
         let game = |a: &AppId| state.app_name(*a).unwrap_or_default().to_string();
@@ -190,6 +233,11 @@ impl View {
                 _ => t!("Workshop").to_string(),
             },
             View::Guides(app) => format!("{} · {}", game(app), t!("Guides")),
+            View::Group { key, .. } => match state.hub.groups.get(key) {
+                Some(Ok(g)) => g.name.clone(),
+                _ => t!("Steam group").to_string(),
+            },
+            View::Forum { app: 0, .. } => t!("Discussions").to_string(),
             View::Forum { app, .. } => format!("{} · {}", game(app), t!("Discussions")),
             View::Thread(_) => t!("Discussions").to_string(),
             View::Achievements { app, .. } => format!("{} · {}", game(app), t!("Achievements")),
@@ -230,8 +278,9 @@ fn route_in_all(url: &str) -> Option<View> {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (path, mark) = path.split_once('#').unwrap_or((path, ""));
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}="))).map(|v| v.split('#').next().unwrap_or(v).to_string());
+    let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}="))).map(str::to_string);
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let num = |s: Option<&&str>| s.and_then(|s| s.parse::<u64>().ok());
     match host {
@@ -271,6 +320,28 @@ fn route_in_all(url: &str) -> Option<View> {
             // Steam's own forums belong to no game.
             ["discussions", "forum", n, topic, ..] if topic.chars().all(|c| c.is_ascii_digit()) => Some(View::Thread(format!("https://steamcommunity.com/discussions/forum/{}/{topic}/", n.parse::<u32>().ok()?))),
             ["discussions", "forum", n, ..] => Some(View::Forum { app: 0, forum: format!("discussions/forum/{}/", n.parse::<u32>().ok()?) }),
+            // A name of digits only would be taken for an id.
+            ["groups", name, ..] if name.bytes().all(|b| b.is_ascii_digit()) => None,
+            [kind @ ("groups" | "gid"), key, more @ ..] => {
+                hub::group_path(key).filter(|path| path.starts_with(kind))?;
+                let key = key.to_string();
+                match more {
+                    [] => Some(View::Group { key, tab: GroupTab::from_slug(mark.split('/').next().unwrap_or(mark)).unwrap_or_default() }),
+                    [tab @ ("announcements" | "events" | "members" | "comments")] => Some(View::Group { key, tab: GroupTab::from_slug(tab)? }),
+                    [forum @ ("discussions" | "eventcomments"), tail @ ..] => {
+                        let number = |s: &&str| s.bytes().all(|b| b.is_ascii_digit());
+                        let path = |sub: String| format!("{kind}/{key}/{forum}/{sub}");
+                        match (*forum, tail) {
+                            (_, []) => Some(View::Forum { app: 0, forum: path(String::new()) }),
+                            ("discussions", [n]) if number(n) => Some(View::Forum { app: 0, forum: path(format!("{n}/")) }),
+                            ("discussions", [n, topic, ..]) if number(n) && number(topic) => Some(View::Thread(format!("https://steamcommunity.com/{}", path(format!("{n}/{topic}/"))))),
+                            ("eventcomments", [topic, ..]) if number(topic) => Some(View::Thread(format!("https://steamcommunity.com/{}", path(format!("{topic}/"))))),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
             ["stats", id, ..] => Some(View::Achievements { app: id.parse().ok()?, friend: None }),
             ["profiles", id, "stats", app, ..] => Some(View::Achievements { app: app.parse().ok()?, friend: id.parse().ok() }),
             ["profiles", id, what @ ("screenshots" | "images" | "videos" | "myworkshopfiles"), ..] => {
@@ -418,8 +489,9 @@ pub struct HubView {
     /// What is written in the search field of a forum or of a thread.
     topic_search: String,
     /// What is being written, by where it goes: the address of a thread, the
-    /// key of a forum without its page.
+    /// key of a forum without its page, [`hub::comments_key`].
     drafts: HashMap<String, compose::Draft>,
+    groups: group::Lists,
 }
 
 impl HubView {
@@ -518,7 +590,9 @@ impl HubView {
                 }
                 View::Item(id) => w::centered(ui, wide, pad, |ui| files::item(self, ui, t, io, *id)),
                 View::Forum { app, forum } => {
-                    self.hub_header(ui, t, io, *app, HubTab::Discussions);
+                    if *app != 0 {
+                        self.hub_header(ui, t, io, *app, HubTab::Discussions);
+                    }
                     w::centered(ui, wide, pad, |ui| forum::forum(self, ui, t, io, *app, forum));
                 }
                 View::Thread(url) => {
@@ -527,6 +601,7 @@ impl HubView {
                     }
                     w::centered(ui, wide, pad, |ui| forum::thread(self, ui, t, io, url));
                 }
+                View::Group { key, tab } => w::centered(ui, 1100.0, pad, |ui| group::show(self, ui, t, io, key, *tab)),
                 View::Achievements { app, friend } => w::centered(ui, 1100.0, pad, |ui| achievements::show(self, ui, t, io, *app, *friend)),
                 View::UserFiles { user, kind } => w::centered(ui, wide, pad, |ui| files::user_files(self, ui, t, io, *user, *kind)),
                 View::Page(..) => {}
@@ -745,6 +820,7 @@ impl Extension for Hub {
                     ctx.toast(t!("{n} items could not be changed: {error}", n = count(failed), error = why));
                 }
             }
+            Event::Hub(hub::Response::GroupChanged { result: Err(e), .. }) => ctx.toast(i18n::tr_dyn(e)),
             Event::Hub(hub::Response::Voted { result: Err(e), .. }) => ctx.toast(t!("Couldn't save your rating: {error}", error = e)),
             Event::Hub(hub::Response::Favorited { add, result, .. }) => ctx.toast(match (result, add) {
                 (Ok(()), true) => t!("Added to your favorites").to_string(),
@@ -823,6 +899,21 @@ mod tests {
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/screenshots/"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Screenshots }));
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729/myworkshopfiles/?section=guides"), Some(View::UserFiles { user: 76561197960265729, kind: FileKind::Guides }));
         assert_eq!(route("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fstardewvalleywiki.com"), None);
+        let group = |tab| Some(View::Group { key: "nightowls".into(), tab });
+        assert_eq!(route("https://steamcommunity.com/groups/NightOwls"), group(GroupTab::Overview));
+        assert_eq!(route("http://steamcommunity.com/groups/nightowls#announcements"), group(GroupTab::Announcements));
+        assert_eq!(route("https://steamcommunity.com/groups/nightowls/members?p=2"), group(GroupTab::Members));
+        assert_eq!(route("https://steamcommunity.com/gid/103582791429521412"), Some(View::Group { key: "103582791429521412".into(), tab: GroupTab::Overview }));
+        assert_eq!(route("https://steamcommunity.com/groups/nightowls/discussions/3/"), Some(View::Forum { app: 0, forum: "groups/nightowls/discussions/3/".into() }));
+        for topic in ["discussions/3/42/", "eventcomments/42/"] {
+            let thread = View::Thread(format!("https://steamcommunity.com/groups/nightowls/{topic}"));
+            assert_eq!(thread.group().as_deref(), Some("nightowls"));
+            assert_eq!(route(&format!("https://steamcommunity.com/groups/NightOwls/{topic}?ctp=2#c5")), Some(thread));
+        }
+        // Without a page here: a curator, a single announcement or event, a name that looks like an id.
+        for other in ["nightowls/curation", "nightowls/events/7", "nightowls/announcements/detail/501", "1337", "../market", "nightowls/discussions/search/"] {
+            assert_eq!(route(&format!("https://steamcommunity.com/groups/{other}")), None, "{other}");
+        }
         assert_eq!(route("https://stardewvalleywiki.com/Tools"), None);
         assert_eq!(route("https://store.steampowered.com/checkout/"), None);
     }
@@ -859,6 +950,9 @@ mod tests {
             View::Forum { app: 1, forum: "discussions/2/".into() },
             View::Forum { app: 0, forum: "discussions/forum/1/".into() },
             View::Thread("https://steamcommunity.com/app/1/discussions/0/2/".into()),
+            View::Forum { app: 0, forum: "groups/nightowls/discussions/3/".into() },
+            View::Group { key: "nightowls".into(), tab: GroupTab::Overview },
+            View::Group { key: "103582791429521412".into(), tab: GroupTab::Members },
             View::Achievements { app: 3, friend: None },
             View::Achievements { app: 3, friend: Some(76561197960265729) },
             View::UserFiles { user: 76561197960265729, kind: FileKind::Guides },
@@ -866,6 +960,7 @@ mod tests {
             let (page, arg) = v.to_page();
             assert_eq!(View::from_page(&page, arg.as_deref()), Some(v));
         }
+        assert_eq!((View::from_page("group", Some("a b")), View::from_page("group", Some("nightowls/what"))), (None, None));
         // Only Steam's own site can be a thread.
         assert_eq!(View::from_page("thread", Some("https://evil.example/x")), None);
     }

@@ -1,5 +1,5 @@
-//! The discussions of a game in the Steam interface: a forum with its topics,
-//! and a thread. The fields to write in are in `hub_write.rs`.
+//! The discussions of a game or a group in the Steam interface: a forum with
+//! its topics, and a thread. The fields to write in are in `hub_write.rs`.
 
 use super::*;
 use crate::builtin::hub::{HubView, Io, View, compose, error, rich};
@@ -16,6 +16,13 @@ const NAMES: Color32 = hex(0x8ed1f9);
 fn forum_url(app: AppId, forum: &str) -> String {
     let path = if forum.is_empty() { "discussions/" } else { forum };
     if app == 0 { format!("https://steamcommunity.com/{path}") } else { format!("https://steamcommunity.com/app/{app}/{path}") }
+}
+
+/// Where the words of the field at the right are searched for: in all forums of
+/// the game or of the group.
+fn search_url(app: AppId, view: &View) -> String {
+    let group = view.group().and_then(|key| hub::group_path(&key));
+    format!("{}search/", forum_url(app, &group.map_or(String::new(), |path| format!("{path}/discussions/"))))
 }
 
 pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: AppId, forum: &str) {
@@ -40,7 +47,8 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         Some(Ok(d)) => d,
     };
     super::learn(app, &data.game);
-    if app == 0 {
+    let view = View::Forum { app, forum: forum.to_owned() };
+    if app == 0 && view.group().is_none() {
         steams_own(ui, io, &data.forum);
     }
     ui.add_space(10.0);
@@ -79,7 +87,7 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         |ui, (hv, io)| {
             if parts::search_box(ui, "topics", &mut hv.topic_search, t!("Search discussions")) && !hv.topic_search.trim().is_empty() {
                 // Aurora has no page for the topics that are found.
-                crate::links::open_http(&crate::links::with_query(&format!("{}search/", forum_url(app, "")), &[("q", hv.topic_search.trim())]));
+                crate::links::open_http(&crate::links::with_query(&search_url(app, &view), &[("q", hv.topic_search.trim())]));
             }
             ui.add_space(10.0);
             parts::panel(ui, Margin { left: 14, right: 14, top: 16, bottom: 16 }, |ui| {
@@ -180,11 +188,20 @@ fn numbers(ui: &Ui, rect: Rect, topic: &Topic) -> f32 {
 
 /// A topic in a forum: 48 high, its sign, title and author at the left.
 pub fn topic_row(ui: &mut Ui, topic: &Topic) -> Response {
+    row(ui, topic, parts::row_fill, Color32::WHITE)
+}
+
+/// The same on the front of a group, where only the pointer gives it a ground.
+pub(super) fn quiet_row(ui: &mut Ui, topic: &Topic) -> Response {
+    row(ui, topic, |k| hex(0x75ccff).gamma_multiply(0.3 * k), HEAD)
+}
+
+fn row(ui: &mut Ui, topic: &Topic, fill: impl Fn(f32) -> Color32, ink_of_title: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &topic.title));
     let k = web::over(ui, &resp);
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::ZERO, parts::row_fill(k));
+    p.rect_filled(rect, CornerRadius::ZERO, fill(k));
     let (glyph, ink, size) = match topic {
         t if t.locked => (glyphs::LOCK, hex(0xb4bec8), 17.0),
         t if t.pinned => (glyphs::PIN, hex(0xb4bec8), 19.0),
@@ -198,7 +215,7 @@ pub fn topic_row(ui: &mut Ui, topic: &Topic) -> Response {
     if topic.pinned {
         job.append(&format!("{} ", t!("PINNED:|topic")), 0.0, title(PINNED));
     }
-    job.append(&topic.title, 0.0, title(Color32::WHITE));
+    job.append(&topic.title, 0.0, title(ink_of_title));
     let room = when - rect.left() - 39.0 - 12.0;
     let mut from = 39.0;
     if topic.answered {
@@ -235,22 +252,25 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
     };
     let app = View::Thread(url.to_owned()).app().unwrap_or(0);
     super::learn(app, &data.game);
-    if app == 0 {
+    let view = View::Thread(url.to_owned());
+    let group = view.group();
+    if app == 0 && group.is_none() {
         steams_own(ui, io, &data.forum);
     }
     let answers = data.reply.is_some() && io.state.steam_id != 0;
-    ui.add_space(19.0);
+    ui.add_space(if group.is_some() { 11.5 } else { 19.0 });
     parts::columns(
         ui,
         &mut (hv, io),
         |ui, (hv, io)| {
-            let game = state.app_name(app).unwrap_or(&data.game);
+            let game = if group.is_some() { t!("All Discussions") } else { state.app_name(app).unwrap_or(&data.game) };
             let forum = super::super::route(&data.forum_url);
             let way = [(game, false), (data.forum.as_str(), forum.is_none()), (t!("Topic Details"), true)];
-            let way = if app == 0 { &way[2..] } else { &way[..] };
-            match parts::crumbs(ui, way, web::TEXT) {
-                Some(0) => io.go(View::Hub { app, tab: HubTab::All }),
-                Some(1) => forum.into_iter().for_each(|f| io.go(f)),
+            let way = if app == 0 && group.is_none() { &way[2..] } else { &way[..] };
+            match (parts::crumbs(ui, way, web::TEXT), &group) {
+                (Some(0), Some(key)) => io.go(View::Forum { app: 0, forum: format!("{}/discussions/", hub::group_path(key).unwrap_or_default()) }),
+                (Some(0), None) => io.go(View::Hub { app, tab: HubTab::All }),
+                (Some(1), _) => forum.into_iter().for_each(|f| io.go(f)),
                 _ => {}
             }
             ui.add_space(13.0);
@@ -304,7 +324,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
                 }
             });
             if parts::search_box(ui, "posts", &mut hv.topic_search, t!("Search this topic")) && !hv.topic_search.trim().is_empty() {
-                crate::links::open_http(&crate::links::with_query(&format!("{}search/", forum_url(app, "")), &[("q", hv.topic_search.trim())]));
+                crate::links::open_http(&crate::links::with_query(&search_url(app, &view), &[("q", hv.topic_search.trim())]));
             }
             ui.add_space(10.0);
             rules(ui);

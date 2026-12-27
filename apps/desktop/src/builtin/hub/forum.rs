@@ -1,6 +1,7 @@
-//! Discussions: a game's forums with their topics, and threads with pages. `compose` has what is written in them.
+//! Discussions: the forums of a game or a group with their topics, and threads
+//! with pages. `compose` has what is written in them.
 
-use super::{HubView, Io, View, columns, compose, error, pager, rich};
+use super::{GroupTab, HubView, Io, View, columns, compose, error, pager, rich};
 use client::hub::{self, Request};
 use egui::{Align, Align2, CornerRadius, Layout, Sense, Ui, vec2};
 use i18n::t;
@@ -27,6 +28,7 @@ pub(super) fn forum(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: 
         }
         Some(Ok(d)) => d.clone(),
     };
+    way_to_group(ui, t, io, &View::Forum { app, forum: forum.to_string() });
     let side = if io.overlay { 220.0 } else { 280.0 };
     columns(
         ui,
@@ -104,8 +106,18 @@ pub(super) fn forum(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: 
     );
 }
 
+/// The way back to the group of a forum or of a thread.
+fn way_to_group(ui: &mut Ui, t: &Theme, io: &mut Io, view: &View) {
+    let Some(key) = view.group() else { return };
+    let name = io.state.hub.groups.get(&key).and_then(|g| g.as_ref().ok()).map_or(key.clone(), |g| g.name.clone());
+    if ui.link(w::text(format!("{}  {name}", icons::CARET_LEFT), 13.0, t.accent)).clicked() {
+        io.go(View::Group { key, tab: GroupTab::Overview });
+    }
+    ui.add_space(6.0);
+}
+
 /// One topic in the list. True when clicked.
-fn topic_row(ui: &mut Ui, t: &Theme, topic: &hub::Topic) -> bool {
+pub(super) fn topic_row(ui: &mut Ui, t: &Theme, topic: &hub::Topic) -> bool {
     let width = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
     let hover = resp.hovered();
@@ -152,6 +164,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
         }
         Some(Ok(d)) => d.clone(),
     };
+    way_to_group(ui, t, io, &View::Thread(url.to_string()));
     // Breadcrumb back to the forum.
     ui.horizontal(|ui| {
         if !data.forum.is_empty() && ui.link(w::text(format!("{}  {}", icons::CARET_LEFT, data.forum), 13.0, t.accent)).clicked() {
