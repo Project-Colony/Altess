@@ -1336,6 +1336,9 @@ fn cloud_words(r: &model::CloudReport) -> String {
         t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
     } else if let Some(waits) = super::cloud::waits_for(r) {
         waits.into()
+    } else if !r.left_out.is_empty() {
+        let files: Vec<&str> = r.left_out.iter().map(|name| name.rsplit('/').next().unwrap_or(name)).collect();
+        t!("Steam Cloud is full for this game. Only on this PC: {files}", files = files.join(", "))
     } else if r.uploaded + r.downloaded > 0 {
         t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
     } else {

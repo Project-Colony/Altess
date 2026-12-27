@@ -488,6 +488,8 @@ pub struct Library {
     pub(crate) launch_answer: Option<(AppId, bool)>,
     /// Games whose conflict the player has heard of.
     conflict_told: BTreeSet<AppId>,
+    /// Games whose cloud was full when Aurora last looked.
+    full_told: BTreeSet<AppId>,
     flags: Option<super::settings::SharedFlags>,
     notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
@@ -760,6 +762,11 @@ impl Extension for Library {
                     ctx.toast(t!("{name}: saves uploaded to Steam Cloud", name = name));
                 } else if report.downloaded > 0 {
                     ctx.toast(t!("{name}: newer saves downloaded from Steam Cloud", name = name));
+                }
+                if report.left_out.is_empty() {
+                    self.full_told.remove(&report.app_id);
+                } else if self.full_told.insert(report.app_id) {
+                    ctx.toast(t!("{name}: Steam Cloud is full for this game. Saves that are only on this PC: {n}", name = name, n = report.left_out.len()));
                 }
                 if let Some((_, e)) = report.errors.first() {
                     ctx.toast(cloud::error_text(e));

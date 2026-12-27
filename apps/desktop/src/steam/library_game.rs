@@ -1039,6 +1039,7 @@ impl Library {
             // Only a look, as the Properties do.
             ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
+        let full;
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
         } else {
@@ -1049,6 +1050,10 @@ impl Library {
                     (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
                 }
                 Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                Some(r) if !r.left_out.is_empty() => {
+                    full = t!("Steam Cloud is full for this game. Saves that are only on this PC: {n}. Click to see what is in the cloud.", n = r.left_out.len());
+                    (glyphs::CLOUD_WRONG, t!("Cloud full"), full.as_str(), Some(FieldClick::Properties(props::PropTab::General)))
+                }
                 _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
                 Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
                 None => return None,
