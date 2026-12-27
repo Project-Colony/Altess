@@ -8,6 +8,9 @@ use egui::{Color32, Context, FontId, Layout, Margin, Stroke, StrokeKind, Ui, UiB
 use i18n::t;
 use ui::{steam_style as s, widgets as w};
 
+/// How long the button says that it has copied the text, in seconds.
+const COPIED: f64 = 1.5;
+
 /// Which text the window shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -121,8 +124,15 @@ fn contents(ui: &mut Ui, page: Page, text: &str) -> bool {
         if page == Page::Report && s::button_sized(ui, t!("Open the log folder"), s::Look::Grey, 32.0, 14.0, 124.0).clicked() {
             local::open_folder(&diagnostics::log_folder());
         }
-        if s::button_sized(ui, t!("Copy"), s::Look::Blue, 32.0, 14.0, 124.0).clicked() {
+        // The button itself answers for a moment that the text was copied.
+        let (id, now) = (ui.scope_id().with("copied"), ui.input(|i| i.time));
+        let left = ui.data(|d| d.get_temp::<f64>(id)).map_or(0.0, |since| since + COPIED - now);
+        if left > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        if s::button_sized(ui, if left > 0.0 { t!("Copied!") } else { t!("Copy") }, s::Look::Blue, 32.0, 14.0, 124.0).clicked() {
             ui.ctx().copy_text(text.to_owned());
+            ui.data_mut(|d| d.insert_temp(id, now));
         }
     });
     close || escape
@@ -167,6 +177,26 @@ mod tests {
 
     fn shown(page: Page) -> (Vec<String>, Vec<(egui::Rect, Color32)>) {
         window::painted(|ui| assert!(!contents(ui, page, "Memory:\n    RAM: 32 GB\n\nStorage:\n    Folder 1")))
+    }
+
+    #[test]
+    fn a_click_on_copy_is_answered() {
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        let frame = |time: f64, events: Vec<egui::Event>| {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ui| _ = contents(ui, Page::System, "Memory:"));
+            out.textures_delta.clear();
+            let copied = out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(text) if text == "Memory:"));
+            (window::texts(&out.shapes), copied)
+        };
+        let find = |shown: &[(String, egui::Rect)], text: &str| shown.iter().find(|t| t.0 == text).map(|t| t.1.center());
+        let pos = find(&frame(0.0, vec![]).0, "Copy").unwrap();
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(0.1, vec![egui::Event::PointerMoved(pos), button(true)]);
+        assert!(frame(0.2, vec![button(false)]).1);
+        assert!(find(&frame(0.3, vec![]).0, "Copied!").is_some());
+        assert!(find(&frame(0.2 + COPIED, vec![]).0, "Copy").is_some());
     }
 
     #[test]

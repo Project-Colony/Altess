@@ -495,6 +495,9 @@ fn notifications(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     let mut f = *flags.lock().unwrap();
     switch(ui, t, t!("New chat messages"), t!("Show a pop-up when a friend messages you."), &mut f.toast_messages);
     switch(ui, t, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
+    if info_row(ui, t, t!("Kinds with a pop-up"), t!("Your Steam account decides which ones."), Some(t!("Open website|steam"))) {
+        crate::links::open_http(steam::NOTIFICATIONS_WEBSITE);
+    }
     if cfg!(target_os = "linux") {
         ui.add_space(12.0);
         ui.label(w::text_semibold(t!("While the window is hidden"), 15.0, t.text));
@@ -1333,7 +1336,7 @@ fn folders(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, restore: &mut Option<super::st
     }
 }
 
-fn about(ui: &mut Ui, t: &Theme, ctx: &Ctx) {
+fn about(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
     w::page_title(ui, t, t!("About"), None);
     crate::updater::settings_ui(ui, t);
     ui.add_space(12.0);
@@ -1362,11 +1365,16 @@ fn about(ui: &mut Ui, t: &Theme, ctx: &Ctx) {
         ui.horizontal(|ui| {
             let copy = |ui: &mut Ui, label: &str| w::button(ui, t, Some(icons::COPY), label, w::Kind::Secondary, w::Size::Sm).clicked();
             let system = || crate::diagnostics::system_info(None, &ctx.local.libraries);
+            let mut text = None;
             if copy(ui, t!("Copy the system information")) {
-                ui.ctx().copy_text(system());
+                text = Some(system());
             }
             if copy(ui, t!("Copy the system report")) {
-                ui.ctx().copy_text(crate::diagnostics::report(&system()));
+                text = Some(crate::diagnostics::report(&system()));
+            }
+            if let Some(text) = text {
+                ui.ctx().copy_text(text);
+                ctx.toast(t!("Copied!"));
             }
         });
     });

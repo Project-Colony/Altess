@@ -1065,6 +1065,8 @@
 "Steam didn't save your choice. Try again in a moment." = "Steam no ha guardado tu elección. Inténtalo de nuevo en un momento."
 "Steam's notifications" = "Notificaciones de Steam"
 "Steam has not sent your choices. You find them here once Aurora is connected, and on Steam's website." = "Steam no ha enviado tus elecciones. Las encontrarás aquí cuando Aurora esté en línea y también en el sitio web de Steam."
+"Kinds with a pop-up" = "Tipos con aviso"
+"Your Steam account decides which ones." = "Tu cuenta de Steam decide cuáles."
 "Open website|steam" = "Abrir el sitio web"
 "{name} is signed out" = "Se ha cerrado la sesión en {name}"
 "Unnamed device" = "Dispositivo sin nombre"

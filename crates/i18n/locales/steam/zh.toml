@@ -1065,6 +1065,8 @@
 "Steam didn't save your choice. Try again in a moment." = "Steam 没有保存您的选择。请稍后重试。"
 "Steam's notifications" = "Steam 通知"
 "Steam has not sent your choices. You find them here once Aurora is connected, and on Steam's website." = "Steam 尚未发送您的选择。Aurora 联网后会显示在此处，您也可以在 Steam 网站上查看。"
+"Kinds with a pop-up" = "显示弹窗的通知类型"
+"Your Steam account decides which ones." = "由您的 Steam 帐户决定。"
 "Open website|steam" = "打开网站"
 "{name} is signed out" = "{name} 已退出登录"
 "Unnamed device" = "未命名设备"

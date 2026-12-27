@@ -11,7 +11,7 @@ use model::{EmailKind, EmailOptOut, FamilyRole, NotifyPrefs, SteamId};
 const EMAIL: u32 = 4;
 /// The places in the order of Steam's list.
 const PLACES: [u32; 4] = [EMAIL, NotifyPrefs::TOAST, NotifyPrefs::MOBILE, NotifyPrefs::FEED];
-const WEBSITE: &str = "https://store.steampowered.com/account/notificationsettings";
+pub(in crate::builtin::settings) const WEBSITE: &str = "https://store.steampowered.com/account/notificationsettings";
 
 /// What this page remembers between frames.
 #[derive(Default)]

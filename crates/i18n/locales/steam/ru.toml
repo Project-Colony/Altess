@@ -1065,6 +1065,8 @@
 "Steam didn't save your choice. Try again in a moment." = "Steam не сохранил ваш выбор. Попробуйте ещё раз немного позже."
 "Steam's notifications" = "Уведомления Steam"
 "Steam has not sent your choices. You find them here once Aurora is connected, and on Steam's website." = "Steam не прислал ваши настройки. Они появятся здесь, когда Aurora подключится, и всегда есть на сайте Steam."
+"Kinds with a pop-up" = "Виды со всплывающим окном"
+"Your Steam account decides which ones." = "Какие именно, решает ваш аккаунт Steam."
 "Open website|steam" = "Открыть сайт"
 "{name} is signed out" = "Выполнен выход на устройстве {name}"
 "Unnamed device" = "Устройство без названия"

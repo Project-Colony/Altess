@@ -27,6 +27,8 @@ mod storage;
 /// Where Steam manages the authenticator, its backup codes and the devices.
 const STEAM_GUARD: &str = "https://store.steampowered.com/twofactor/manage";
 
+pub(super) use notifications::WEBSITE as NOTIFICATIONS_WEBSITE;
+
 /// What this view remembers between frames.
 #[derive(Default)]
 pub(super) struct State {
