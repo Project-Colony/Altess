@@ -77,12 +77,18 @@ pub fn store_app(url: &str) -> Option<u32> {
     path.next()?.parse().ok()
 }
 
+/// Whether `url` is the page of Steam where one offers a trade.
+fn is_trade_page(url: &str) -> bool {
+    let path = url.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map_or("", |(_, path)| path);
+    super::url_host(url).is_some_and(|host| host.eq_ignore_ascii_case("steamcommunity.com")) && path.starts_with("tradeoffer/new")
+}
+
 /// What stands for an address that Steam's filter took out, as Steam writes it.
 pub const REMOVED: &str = "{LINK REMOVED}";
 
 /// The tags of Steam's chats. Any other word in square brackets was typed by
 /// somebody and stays as it is.
-pub(super) const TAGS: &[&str] = &[
+const TAGS: &[&str] = &[
     "broadcast", "broadcastinvite", "broadcastviewrequest", "code", "econitem", "emoticon", "filteredurl", "flip", "gameinvite", "img", "invite", "inviteurl", "lobbyinvite", "mention", "oembed", "og",
     "playtestinvite", "plusone", "pre", "publishedfile", "quote", "random", "roomeffect", "spoiler", "steamstore", "sticker", "tradeoffer", "tradeofferlink", "tweet", "url", "video", "youtube",
 ];
@@ -152,7 +158,7 @@ fn tagged(raw: &str) -> Vec<Part> {
 }
 
 /// The known tag that begins `s`: its name, and what is between the brackets.
-fn tag_at(s: &str) -> Option<(String, &str)> {
+pub(super) fn tag_at(s: &str) -> Option<(String, &str)> {
     let mut escaped = false;
     let end = s.char_indices().skip(1).find_map(|(at, c)| {
         let ends = !escaped && matches!(c, '[' | ']');
@@ -186,10 +192,9 @@ fn push(out: &mut Vec<Part>, part: Part) {
 fn part(name: &str, tag: &str, inside: Vec<Part>, nested: bool, out: &mut Vec<Part>) {
     let words = plain(&inside).trim().to_owned();
     let number = |key: &str| attr(tag, key).and_then(|v| v.trim().parse::<i64>().ok());
-    let value = || {
-        let value = tag.get(name.len()..)?.strip_prefix('=')?.trim().trim_matches('"');
-        (!value.is_empty()).then(|| value.to_owned())
-    };
+    let value = || attr(tag, tag.get(..name.len())?).filter(|v| !v.is_empty());
+    // Something with a card in Steam, which Aurora shows by its address.
+    let address = || attr(tag, "url").filter(|u| words.is_empty() && u.starts_with("http")).map(|url| Part::Link { text: url.clone(), url });
     let part = match name {
         "emoticon" => emoticon_name(&words).map(|n| Part::Emoticon(n.to_owned())),
         "sticker" => attr(tag, "type").filter(|n| !n.is_empty()).map(Part::Sticker),
@@ -211,10 +216,9 @@ fn part(name: &str, tag: &str, inside: Vec<Part>, nested: bool, out: &mut Vec<Pa
         "filteredurl" => Some(Part::Removed(value().unwrap_or(words.clone()))).filter(|p| *p != Part::Removed(String::new())),
         "steamstore" | "og" | "publishedfile" | "tradeofferlink" if !nested => match card(name, tag, &words) {
             Some(card) => return out.push(Part::Card(Box::new(card))),
-            None => None,
+            None => address(),
         },
-        // Something with a card in Steam, which Aurora shows by its address.
-        _ => attr(tag, "url").filter(|u| words.is_empty() && u.starts_with("http")).map(|url| Part::Link { text: url.clone(), url }),
+        _ => address(),
     };
     match part {
         Some(part) => out.push(part),
@@ -235,7 +239,8 @@ fn card(name: &str, tag: &str, words: &str) -> Option<Card> {
             return Card::store(&url);
         }
         "publishedfile" => (CardOf::File, "description", "preview_url"),
-        "tradeofferlink" => (CardOf::Trade(number("partner")?), "", ""),
+        // The card looks like Steam's own, so its address has to be Steam's.
+        "tradeofferlink" => (CardOf::Trade(number("partner").filter(|_| is_trade_page(&url))?), "", ""),
         _ => (CardOf::Page, "desc", "img"),
     };
     super::url_host(&url)?;
@@ -360,7 +365,19 @@ mod tests {
         assert_eq!((file.of, &file.image[..]), (CardOf::File, "https://i.y/b.png"));
         let trade = of(r#"[tradeofferlink url="https://steamcommunity.com/tradeoffer/new/?partner=22202&token=a" partner="22202"][/tradeofferlink]"#);
         assert_eq!(trade.of, CardOf::Trade(22202));
+        for url in ["https://steamcommunity.com.evil.example/tradeoffer/new/?partner=2", "https://steamcommunity.com@evil.example/tradeoffer/new/", "https://steamcommunity.com/linkfilter/?u=evil.example/tradeoffer/new"] {
+            let raw = format!(r#"[tradeofferlink url="{url}" partner="2"][/tradeofferlink]"#);
+            assert_eq!(rich(&raw), [Link { url: url.into(), text: url.into() }]);
+        }
         assert_eq!(super::super::parse_message(r#"[og url="https://x.y/z" title="Z"][/og]"#).text, "https://x.y/z");
+        // Steam puts a backslash before each bracket and backslash of a value.
+        let raw = r#"[og url="https://x.y/z\[1\]" title="\[PC\] Sale url=https://evil.example" desc="C:\\Games \"now\"" img=""][/og]"#;
+        let page = of(raw);
+        assert_eq!((&page.url[..], &page.title[..], &page.about[..]), ("https://x.y/z[1]", "[PC] Sale url=https://evil.example", r#"C:\Games "now""#));
+        assert_eq!(super::super::parse_message(raw).text, "https://x.y/z[1]");
+        let link = rich(r"[url=https://x.y/z\[1\]]\[here][/url]");
+        assert_eq!(link, [Link { url: "https://x.y/z[1]".into(), text: "[here]".into() }]);
+        assert_eq!(super::super::parse_message(r"[url=https://x.y/z\[1\]]\[here][/url]").media[0].url, "https://x.y/z[1]");
         // In a spoiler, or without an address, it is no card.
         assert_eq!(rich("[spoiler][steamstore app=620]https://store.steampowered.com/app/620/[/steamstore][/spoiler]"), [Spoiler(vec![text("https://store.steampowered.com/app/620/")])]);
         assert_eq!(rich(r#"[og url="javascript:x" title="Z"]words[/og]"#), [text("words")]);

@@ -3162,31 +3162,40 @@ pub mod chat {
         });
     }
 
-    /// `name="value"` (or `name=value`) from inside a tag.
+    /// `name="value"` (or `name=value`) from inside a tag. The value that belongs to
+    /// the tag itself, as in "url=https://…", has the name of the tag.
     fn attr(tag: &str, name: &str) -> Option<String> {
-        let mut from = 0;
-        while let Some(i) = tag[from..].find(name).map(|i| i + from) {
-            from = i + name.len();
-            let starts_word = tag[..i].chars().last().is_none_or(|c| c.is_whitespace());
-            let Some(v) = tag[from..].strip_prefix('=') else { continue };
-            if !starts_word {
-                continue;
-            }
-            return Some(match v.strip_prefix('"') {
-                Some(quoted) => {
-                    // A quotation mark in the value has a backslash before it.
-                    let mut escaped = false;
-                    let ends = |c: char| {
-                        let ends = c == '"' && !escaped;
-                        escaped = c == '\\' && !escaped;
-                        ends
-                    };
-                    quoted.split(ends).next().unwrap_or("").replace("\\\"", "\"")
+        let mut rest = tag.trim_start();
+        while let Some(end) = rest.find(|c: char| c == '=' || c.is_whitespace()) {
+            let (key, after) = rest.split_at(end);
+            rest = after.trim_start();
+            if let Some(after) = after.strip_prefix('=') {
+                let (value, left) = value(after);
+                if key == name {
+                    return Some(value);
                 }
-                None => v.split(char::is_whitespace).next().unwrap_or("").to_string(),
-            });
+                rest = left.trim_start();
+            }
         }
         None
+    }
+
+    /// The value at the start of `s`, in quotation marks or up to a space, and what
+    /// follows it. A backslash takes its meaning from the next character and is
+    /// itself no part of the value.
+    fn value(s: &str) -> (String, &str) {
+        let quoted = s.starts_with('"');
+        let mut chars = s[usize::from(quoted)..].chars();
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => value.extend(chars.next()),
+                '"' if quoted => break,
+                c if !quoted && c.is_whitespace() => break,
+                c => value.push(c),
+            }
+        }
+        (value, chars.as_str())
     }
 
     fn invite_from(tag: &str) -> Option<GameInvite> {
@@ -3247,72 +3256,57 @@ pub mod chat {
                 continue;
             }
             if c == '[' {
-                if let Some(end) = rest.find(']') {
-                    let tag = &rest[1..end];
+                // Another word in brackets was typed by somebody.
+                if let Some((name, tag)) = markup::tag_at(rest) {
+                    let after = &rest[tag.len() + 2..];
                     let closing = tag.starts_with('/');
-                    let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
-                    let lower_name = name.to_ascii_lowercase();
-                    // Another word in brackets was typed by somebody.
-                    if markup::TAGS.contains(&lower_name.as_str()) {
-                        match lower_name.as_str() {
-                            "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
-                            "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
-                            "emoticon" => out.push(':'),
-                            "sticker" if !closing => out.push_str(&format!("[{}]", attr(tag, "type").unwrap_or_else(|| "sticker".into()))),
-                            "img" if !closing => {
-                                let src = tag
-                                    .strip_prefix(name)
-                                    .and_then(|t| t.trim_start().strip_prefix('='))
-                                    .map(|v| v.trim().trim_matches('"').to_string())
-                                    .filter(|v| !v.is_empty())
-                                    .or_else(|| attr(tag, "src"));
-                                // For a page with a picture Steam names the picture apart. Its own
-                                // copy is as good, and tells no other server who looks at it.
-                                let small = attr(tag, "thumbnail_src").filter(|small| {
-                                    let own = url_host(small).is_some_and(is_trusted_media_host);
-                                    own || is_safe_http_url(small) && !src.as_deref().is_some_and(has_image_extension)
-                                });
-                                giphy = attr(tag, "giphy_search").map(|search| format!("/giphy {search}"));
-                                open_img = Some((small.or(src), String::new()));
-                            }
-                            "img" if closing => {
-                                if let Some((src, inner)) = open_img.take() {
-                                    let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
-                                    push_media_classified(&mut media, &url, giphy.take(), true);
-                                }
-                            }
-                            "url" if !closing => {
-                                let href = tag
-                                    .strip_prefix(name)
-                                    .and_then(|t| t.trim_start().strip_prefix('='))
-                                    .map(|v| v.trim().trim_matches('"').to_string())
-                                    .filter(|v| !v.is_empty())
-                                    .or_else(|| attr(tag, "href"));
-                                open_url = Some((href, out.len()));
-                            }
-                            "url" if closing => {
-                                if let Some((href_opt, start)) = open_url.take() {
-                                    let label = out[start..].trim().to_string();
-                                    let href = href_opt.unwrap_or_else(|| label.clone());
-                                    if label.is_empty() && !href.is_empty() && is_safe_http_url(&href) {
-                                        out.push_str(&href);
-                                    }
-                                    push_media_classified(&mut media, &href, Some(label), false);
-                                }
-                            }
-                            // Its words stay out, or they would become a link again.
-                            "filteredurl" if !closing => {
-                                out.push_str(markup::REMOVED);
-                                rest = &rest[end + 1..];
-                                rest = rest.split_once("[/filteredurl]").map_or(rest, |(_, after)| after);
-                                continue;
-                            }
-                            "og" | "publishedfile" | "tradeofferlink" if !closing && rest[end + 1..].starts_with("[/") => out.push_str(&attr(tag, "url").unwrap_or_default()),
-                            _ => {}
+                    let own = || attr(tag, tag.get(..name.len())?).filter(|v| !v.is_empty());
+                    match &name[..] {
+                        "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
+                        "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
+                        "emoticon" => out.push(':'),
+                        "sticker" if !closing => out.push_str(&format!("[{}]", attr(tag, "type").unwrap_or_else(|| "sticker".into()))),
+                        "img" if !closing => {
+                            let src = own().or_else(|| attr(tag, "src"));
+                            // For a page with a picture Steam names the picture apart. Its own
+                            // copy is as good, and tells no other server who looks at it.
+                            let small = attr(tag, "thumbnail_src").filter(|small| {
+                                let own = url_host(small).is_some_and(is_trusted_media_host);
+                                own || is_safe_http_url(small) && !src.as_deref().is_some_and(has_image_extension)
+                            });
+                            giphy = attr(tag, "giphy_search").map(|search| format!("/giphy {search}"));
+                            open_img = Some((small.or(src), String::new()));
                         }
-                        rest = &rest[end + 1..];
-                        continue;
+                        "img" if closing => {
+                            if let Some((src, inner)) = open_img.take() {
+                                let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
+                                push_media_classified(&mut media, &url, giphy.take(), true);
+                            }
+                        }
+                        "url" if !closing => {
+                            open_url = Some((own().or_else(|| attr(tag, "href")), out.len()));
+                        }
+                        "url" if closing => {
+                            if let Some((href_opt, start)) = open_url.take() {
+                                let label = out[start..].trim().to_string();
+                                let href = href_opt.unwrap_or_else(|| label.clone());
+                                if label.is_empty() && !href.is_empty() && is_safe_http_url(&href) {
+                                    out.push_str(&href);
+                                }
+                                push_media_classified(&mut media, &href, Some(label), false);
+                            }
+                        }
+                        // Its words stay out, or they would become a link again.
+                        "filteredurl" if !closing => {
+                            out.push_str(markup::REMOVED);
+                            rest = after.split_once("[/filteredurl]").map_or(after, |(_, after)| after);
+                            continue;
+                        }
+                        "og" | "publishedfile" | "tradeofferlink" if !closing && after.starts_with("[/") => out.push_str(&attr(tag, "url").unwrap_or_default()),
+                        _ => {}
                     }
+                    rest = after;
+                    continue;
                 }
             }
             if let Some((_, buf)) = &mut open_img {
