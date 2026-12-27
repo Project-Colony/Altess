@@ -3159,14 +3159,16 @@ pub mod chat {
         });
     }
 
-    /// `name="value"` (or `name=value`) from inside a tag.
+    /// `name="value"` (or `name=value`) from inside a tag. What stands in the
+    /// quotes of another value is not one.
     fn attr(tag: &str, name: &str) -> Option<String> {
         let mut from = 0;
         while let Some(i) = tag[from..].find(name).map(|i| i + from) {
             from = i + name.len();
             let starts_word = tag[..i].chars().last().is_none_or(|c| c.is_whitespace());
+            let quoted = tag[..i].matches('"').count() % 2 == 1;
             let Some(v) = tag[from..].strip_prefix('=') else { continue };
-            if !starts_word {
+            if !starts_word || quoted {
                 continue;
             }
             return Some(match v.strip_prefix('"') {
@@ -3183,7 +3185,8 @@ pub mod chat {
 
     fn invite_from(tag: &str) -> Option<GameInvite> {
         let app_id = attr(tag, "appid")?.parse().ok()?;
-        let remoteplay = attr(tag, "remoteplay").filter(|field| !field.is_empty());
+        // Steam takes it from this tag alone.
+        let remoteplay = attr(tag, "remoteplay").filter(|field| !field.is_empty() && tag.to_ascii_lowercase().starts_with("gameinvite"));
         // Without this part it would ask to start one's own copy of the game.
         if remoteplay.as_ref().is_some_and(|field| field.len() > LONGEST_REMOTE_PLAY || field.contains(char::is_control)) {
             return None;
@@ -3433,6 +3436,11 @@ pub mod chat {
             for bad in ["a=1\n&b=2", "a=1\0", "a=1\u{1b}[2J", "a=\u{85}1"] {
                 assert_eq!(field(bad), None, "{bad:?}");
             }
+            // Neither from inside another value nor from another tag.
+            let ordinary = |raw: &str| assert_eq!(parse(raw).1, Some(GameInvite { app_id: 620, connect: "+connect_lobby 5 remoteplay=evil appid=7".into(), remoteplay: None }), "{raw}");
+            ordinary(r#"[gameinvite connect="+connect_lobby 5 remoteplay=evil appid=7" appid="620"][/gameinvite]"#);
+            ordinary(r#"[lobbyinvite appid="620" connect="+connect_lobby 5 remoteplay=evil appid=7" remoteplay="a=1"][/lobbyinvite]"#);
+            assert_eq!(parse(r#"[GameInvite appid="620" connect="x remoteplay=evil" remoteplay="a=1"][/GameInvite]"#).1.unwrap().remoteplay, Some("a=1".into()));
             assert!(field(&"a".repeat(LONGEST_REMOTE_PLAY)).is_some());
             assert_eq!(field(&"a".repeat(LONGEST_REMOTE_PLAY + 1)), None);
 
