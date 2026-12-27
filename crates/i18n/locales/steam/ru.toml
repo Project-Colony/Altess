@@ -1566,6 +1566,13 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "Набор — это скидка на несколько товаров сразу. Если часть из них у вас уже есть, вы платите только за остальные и сохраняете скидку набора на каждый."
 "Includes {n} items:" = "Включенные товары ({n}):"
 "See all {n} bundles" = "Просмотреть все наборы ({n})"
+"Normally|store" = "Обычная"
+"30-Day Low|store" = "Мин. за 30 дней"
+"Now|store" = "Сейчас"
+"Show more|store" = "Показать больше"
+"Show less|store" = "Показать меньше"
+"Steam hasn't put the demo in your library yet. Look for it there in a few minutes." = "Steam ещё не добавил демоверсию в вашу библиотеку. Поищите её там через несколько минут."
+"Your account can't buy this: some or all of it is in your library, and Steam doesn't sell it as a gift." = "Купить это нельзя: часть товаров или все они уже есть в вашей библиотеке, а в подарок Steam этот набор не продаёт."
 "Points Shop Items Available" = "Товары в магазине предметов за очки"
 "View all ({n})|store" = "Показать все ({n})"
 

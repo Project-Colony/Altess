@@ -1566,6 +1566,13 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "捆绑包是对多件产品一起购买的折扣。如果您已拥有其中一些，则只需为其余产品付款，且每件仍享受捆绑包折扣。"
 "Includes {n} items:" = "包含 {n} 件物品："
 "See all {n} bundles" = "查看所有 {n} 个捆绑包"
+"Normally|store" = "正常价格"
+"30-Day Low|store" = "30 天最低价格"
+"Now|store" = "当前价格"
+"Show more|store" = "显示更多"
+"Show less|store" = "收起"
+"Steam hasn't put the demo in your library yet. Look for it there in a few minutes." = "Steam 尚未将试用版添加到您的库中。请过几分钟再到库中查看。"
+"Your account can't buy this: some or all of it is in your library, and Steam doesn't sell it as a gift." = "您的库中已有其中部分或全部物品，且 Steam 不支持将其作为礼物购买，因此无法购买。"
 "Points Shop Items Available" = "可用点数商店物品"
 "View all ({n})|store" = "查看所有 ({n})"
 

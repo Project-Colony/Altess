@@ -1566,6 +1566,13 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "Un bundle est une remise sur plusieurs produits achetés ensemble. Si vous en possédez déjà certains, vous ne payez que les autres et gardez la remise du bundle sur chacun d'eux."
 "Includes {n} items:" = "Comprend {n} article(s) :"
 "See all {n} bundles" = "Voir les {n} bundles"
+"Normally|store" = "Normalement"
+"30-Day Low|store" = "Plus bas (30 der. jours)"
+"Now|store" = "Actuellement"
+"Show more|store" = "Plus"
+"Show less|store" = "Réduire"
+"Steam hasn't put the demo in your library yet. Look for it there in a few minutes." = "Steam n'a pas encore ajouté la démo à votre bibliothèque. Cherchez-la là-bas dans quelques minutes."
+"Your account can't buy this: some or all of it is in your library, and Steam doesn't sell it as a gift." = "Votre compte ne peut pas l'acheter : vous en possédez déjà une partie ou la totalité, et Steam ne permet pas de l'offrir."
 "Points Shop Items Available" = "Items disponibles dans la boutique des points"
 "View all ({n})|store" = "Tout afficher ({n})"
 
