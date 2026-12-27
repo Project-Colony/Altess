@@ -2384,7 +2384,7 @@ impl Online {
                         created_at: Some(l.time_created() as u64).filter(|t| *t > 0),
                     })
                     .collect();
-                sink(Event::Licenses { count: licenses.len() });
+                sink(Event::Licenses(own_packages(&list, self.me)));
                 self.licenses = licenses.clone();
                 let (conn, tx, sink, me) = (self.conn.clone(), apps_tx.clone(), sink.clone(), self.me);
                 self.library_load.abort_all();
@@ -5182,6 +5182,12 @@ fn key_error(detail: i32, result: i32) -> String {
     .into()
 }
 
+/// The packages of `me`. The list also has those that the family lends.
+fn own_packages(list: &CMsgClientLicenseList, me: SteamId) -> Vec<u32> {
+    let own = |owner: u32| owner == 0 || owner == model::account_id(me);
+    list.licenses.iter().filter(|l| own(l.owner_id())).map(|l| l.package_id()).collect()
+}
+
 /// A copy to put in the cart. Steam takes the number of a package or of a bundle.
 fn cart_item(article: model::Article, gift: bool, gift_to: Option<SteamId>) -> proto::webui::CAccountCartAddItemsToCartRequestItemToAdd {
     use proto::webui::*;
@@ -5430,6 +5436,13 @@ mod tests {
         assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+    }
+
+    #[test]
+    fn what_the_family_lends_is_not_owned() {
+        let license = |package_id, owner_id| proto::c_msg_client_license_list::License { package_id: Some(package_id), owner_id, ..Default::default() };
+        let list = proto::CMsgClientLicenseList { eresult: Some(1), licenses: vec![license(7, Some(5)), license(8, Some(6)), license(9, None)] };
+        assert_eq!(super::own_packages(&list, 76561197960265728 + 5), [7, 9]);
     }
 
     #[test]
