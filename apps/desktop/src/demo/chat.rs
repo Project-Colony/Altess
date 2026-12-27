@@ -43,6 +43,7 @@ fn emoticons(now: u64) -> Emoticons {
 pub fn history(now: u64) -> Event {
     let reaction = |reaction_type, reaction: &str, count, reacted| MessageReaction { reaction_type, reaction: reaction.into(), count, reacted };
     let said = [
+        (ME, 7_400, "🎉😀", vec![]),
         (PLAYFUL, 7_300, "raid at eight? [emoticon]steamhappy[/emoticon] bring the [emoticon]cozybethesda[/emoticon] build, and read https://store.steampowered.com/app/620/ first", vec![]),
         (ME, 7_200, "[emoticon]steamthumbsup[/emoticon]", vec![reaction(1, ":steamhappy:", 1, false)]),
         (ME, 7_190, "/me sharpens the axe", vec![]),

@@ -836,10 +836,10 @@ struct Seen {
 }
 
 /// The entries that every message has: copy it, copy or open its links.
-fn message_entries(rows: &mut menu::Rows, text: &str, media: &[model::ChatMedia]) {
-    if rows.item(t!("Copy")) {
-        let text = chat_render::copy_text(text, media);
-        rows.ui().ctx().copy_text(text);
+/// `copied`: see [`chat_render::copied`].
+fn message_entries(rows: &mut menu::Rows, copied: String, text: &str, media: &[model::ChatMedia]) {
+    if !copied.is_empty() && rows.item(t!("Copy")) {
+        rows.ui().ctx().copy_text(copied);
     }
     for url in chat_render::collect_urls(text, media) {
         if rows.item(t!("Copy Link URL")) {
@@ -952,7 +952,7 @@ fn message(ui: &mut Ui, t: &Theme, links: &Theme, state: &Client, client: &impl 
     let top = ui.cursor().top();
     let words = if m.is_deed() { DEED } else if mine && matches!(room, Room::Group { .. }) { OWN_TEXT } else { TEXT };
     let entries = |rows: &mut menu::Rows| {
-        message_entries(rows, m.text, m.media);
+        message_entries(rows, chat_render::copied(&m.parts, m.text, m.media, &state.persona(m.from).display_name()), m.text, m.media);
         rows.submenu(t!("React"), |rows| {
             let picked = rows.place(|ui| picker::contents(ui, t, state, client, false).inspect(|_| ui.close()));
             if let Some(reaction) = picked.and_then(|p| picker::toggled(m.reactions, &p)) {

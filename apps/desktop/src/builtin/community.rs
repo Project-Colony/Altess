@@ -384,8 +384,12 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                 w::empty(ui, t, icons::CHAT, t!("No messages yet"), t!("Say hi!"));
             }
             let mut last: Option<(SteamId, u64)> = None;
-            // Nothing to show (e.g. markup we don't draw): skip it.
-            for m in msgs.iter().filter(|m| !m.raw.is_empty() || !m.text.is_empty() || m.invite.is_some() || m.group_invite.is_some()) {
+            for m in msgs {
+                let parts = super::chat_render::parts(&m.raw, &m.text);
+                // Nothing to show (e.g. markup we don't draw): skip it.
+                if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
+                    continue;
+                }
                 let new_group = last.is_none_or(|(from, time)| from != m.from || m.time.saturating_sub(time) > 300);
                 if new_group {
                     ui.add_space(10.0);
@@ -393,11 +397,11 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                     let name = if p.name.is_empty() { t!("You").to_string() } else { p.name };
                     let color = if m.from == state.steam_id { t.accent } else { t.text };
                     chat_message_group(ui, t, p.avatar_hash.as_deref(), (name, color, m.time), |ui| {
-                        message(ui, t, state, client, m, &mut join);
+                        message(ui, t, state, client, m, &parts, &mut join);
                     });
                 } else {
                     chat_message_continuation(ui, |ui| {
-                        message(ui, t, state, client, m, &mut join);
+                        message(ui, t, state, client, m, &parts, &mut join);
                     });
                 }
                 last = Some((m.from, m.time));
@@ -488,7 +492,7 @@ pub(super) fn chat_message_continuation(ui: &mut Ui, body: impl FnOnce(&mut Ui))
 }
 
 /// One message: its text, media previews, reactions, plus any game invite or group chat invite card.
-fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &model::ChatMessage, join: &mut Option<Action>) {
+fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &model::ChatMessage, parts: &[model::chat::Part], join: &mut Option<Action>) {
     let react = |reaction: Option<(i32, String, bool)>| {
         if let Some((reaction_type, reaction, add)) = reaction {
             client.send(Command::UpdateFriendReaction { friend: m.friend, timestamp: m.time as u32, ordinal: m.ordinal, reaction_type, reaction, add });
@@ -496,11 +500,12 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
     };
     let menu = |ui: &mut Ui| {
         react(picker::reaction_entries(ui, t, state, client, &m.reactions));
-        super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
+        let copied = super::chat_render::copied(parts, &m.text, &m.media, &state.persona(m.from).display_name());
+        super::chat_render::context_menu_items(ui, copied, &m.text, &m.media);
     };
     let mut said = None;
     if !(m.invite.is_some() && m.text.contains("steam://run/")) {
-        said = super::chat_render::render_said(ui, t, state, &super::chat_render::parts(&m.raw, &m.text), m.from);
+        said = super::chat_render::render_said(ui, t, state, parts, m.from);
     }
     super::chat_render::render_media(ui, t, &m.media);
     if said.is_none() && !m.media.is_empty() {
@@ -1115,6 +1120,53 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
+        }
+    }
+
+    /// What a chat of the default theme shows and sends.
+    struct Chat {
+        ctx: egui::Context,
+        state: State,
+        input: String,
+        time: f64,
+        sent: std::cell::RefCell<Vec<String>>,
+    }
+
+    struct Into<'a>(&'a std::cell::RefCell<Vec<String>>);
+    impl Sender for Into<'_> {
+        fn send(&self, cmd: Command) {
+            self.0.borrow_mut().push(format!("{cmd:?}"));
+        }
+    }
+
+    impl Chat {
+        fn new(messages: Vec<model::ChatMessage>) -> Self {
+            let ctx = egui::Context::default();
+            egui_extras::install_image_loaders(&ctx);
+            ui::install_fonts(&ctx);
+            Theme::default().apply(&ctx);
+            let mut state = State { steam_id: 1, ..Default::default() };
+            state.personas.insert(2, model::Persona { steam_id: 2, name: "Wren".into(), ..Default::default() });
+            state.chats.insert(2, messages);
+            Self { ctx, state, input: String::new(), time: 0.0, sent: Default::default() }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 900.0))), time: Some(self.time), events, ..Default::default() };
+            let mut out = self.ctx.clone().run_ui(input, |ui| _ = chat_body(ui, &Theme::default(), &self.state, &Into(&self.sent), 2, &mut self.input, 880.0, false));
+            out.textures_delta.clear();
+            crate::steam::settings_window::texts(&out.shapes)
+        }
+    }
+
+    #[test]
+    fn markup_that_is_not_drawn_leaves_no_name_behind() {
+        for (raw, named) in [("hello", true), (r#"[roomeffect type="snow"][/roomeffect]"#, true), (r#"[roomeffect type="later"][/roomeffect]"#, false), ("[tradeoffer id=5][/tradeoffer]", false)] {
+            let mut chat = Chat::new(vec![model::ChatMessage::new(2, 2, raw, (1_700_000_000, 0))]);
+            chat.frame(vec![]);
+            let texts = chat.frame(vec![]);
+            assert_eq!(texts.iter().any(|t| t.0 == "Wren"), named, "{raw}: {texts:?}");
         }
     }
 

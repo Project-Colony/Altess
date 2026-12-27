@@ -484,7 +484,8 @@ fn message_feed(
                         last = None;
                         continue;
                     }
-                    if m.raw.is_empty() && m.text.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
+                    let parts = super::chat_render::parts(&m.raw, &m.text);
+                    if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                         continue;
                     }
                     let new_group = last.is_none_or(|(from, time)| from != m.from || m.time.saturating_sub(time) > 300);
@@ -505,11 +506,11 @@ fn message_feed(
                             t.text
                         };
                         chat_message_group(ui, t, p.avatar_hash.as_deref(), (name, color, m.time), |ui| {
-                            group_message_body(ui, t, state, client, g, chat_id, perms, m, ui_state, actions);
+                            group_message_body(ui, t, state, client, g, chat_id, perms, m, &parts, ui_state, actions);
                         });
                     } else {
                         chat_message_continuation(ui, |ui| {
-                            group_message_body(ui, t, state, client, g, chat_id, perms, m, ui_state, actions);
+                            group_message_body(ui, t, state, client, g, chat_id, perms, m, &parts, ui_state, actions);
                         });
                     }
                     last = Some((m.from, m.time));
@@ -644,6 +645,7 @@ fn group_message_body(
     chat_id: ChatRoomId,
     perms: &model::ChatRoleActions,
     m: &GroupMessage,
+    parts: &[model::chat::Part],
     _ui_state: &mut GroupUiState,
     actions: &mut Vec<Action>,
 ) {
@@ -655,7 +657,8 @@ fn group_message_body(
     };
     let populate_menu = |ui: &mut Ui| {
         react(picker::reaction_entries(ui, t, state, client, &m.reactions));
-        super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
+        let copied = super::chat_render::copied(parts, &m.text, &m.media, &state.persona(m.from).display_name());
+        super::chat_render::context_menu_items(ui, copied, &m.text, &m.media);
         if can_delete && ui.button(w::text(format!("{}  {}", icons::TRASH, t!("Delete message")), 13.5, t.danger)).clicked() {
             client.send(Command::DeleteGroupMessages { group_id: g.id, chat_id, messages: vec![(m.time as u32, m.ordinal)] });
             ui.close();
@@ -667,7 +670,7 @@ fn group_message_body(
         .corner_radius(t.corner_small())
         .inner_margin(if m.mentioned_me { Margin::symmetric(6, 2) } else { Margin::ZERO })
         .show(ui, |ui| {
-            text_resp = super::chat_render::render_said(ui, t, state, &super::chat_render::parts(&m.raw, &m.text), m.from);
+            text_resp = super::chat_render::render_said(ui, t, state, parts, m.from);
             super::chat_render::render_media(ui, t, &m.media);
             if let Some(inv) = &m.invite {
                 let mut join = None;

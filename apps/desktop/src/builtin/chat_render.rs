@@ -60,15 +60,52 @@ pub fn copy_text(text: &str, media: &[ChatMedia]) -> String {
     }
 }
 
+/// What "Copy" takes of a message: its words, or else what its box shows. Empty
+/// when there is nothing to copy. `who` wrote it.
+pub fn copied(parts: &[Part], text: &str, media: &[ChatMedia], who: &str) -> String {
+    let words = copy_text(text, media);
+    if !words.is_empty() {
+        return words;
+    }
+    let shown = |part: &Part| match part {
+        Part::Random { min, max, result } => format!("/random {min}-{max}: {result}"),
+        Part::Flip(heads) => format!("/flip: {}", side(*heads)),
+        Part::Effect(name) => effects::told(name, who).unwrap_or_default(),
+        part => model::chat::plain(std::slice::from_ref(part)),
+    };
+    parts.iter().map(shown).collect()
+}
+
+/// The side of a coin.
+fn side(heads: bool) -> &'static str {
+    if heads { t!("Heads") } else { t!("Tails") }
+}
+
+/// The sentence that stands for a sticker or a room effect, which names who sent it.
+fn sentence(part: &Part, who: &str) -> Option<String> {
+    match part {
+        Part::Sticker(_) => Some(t!("{name} sent a sticker", name = who)),
+        Part::Effect(name) => Some(effects::told(name, who).unwrap_or_default()),
+        _ => None,
+    }
+}
+
+/// [`toast_preview`] where the name does not stand over it, as in the notice of a
+/// group: it comes in front, unless it is in the sentence already.
+pub fn group_preview(raw: &str, text: &str, media: &[ChatMedia], who: &str) -> String {
+    let preview = toast_preview(raw, text, media, who);
+    if model::chat::rich(raw).iter().any(|part| sentence(part, who).as_ref() == Some(&preview)) { preview } else { format!("{who}: {preview}") }
+}
+
 /// Compact preview string for toast notifications or friend sidebar summaries.
 /// A spoiler stays hidden in it, as in Steam. `who` wrote the message.
 pub fn toast_preview(raw: &str, text: &str, media: &[ChatMedia], who: &str) -> String {
     for part in model::chat::rich(raw).iter().rev() {
-        match part {
-            Part::Spoiler(_) => return t!("<spoiler>").to_string(),
-            Part::Sticker(_) => return t!("{name} sent a sticker", name = who),
-            Part::Effect(name) => return effects::told(name, who).unwrap_or_default(),
-            _ => {}
+        if let Part::Spoiler(_) = part {
+            return t!("<spoiler>").to_string();
+        }
+        if let Some(sentence) = sentence(part, who) {
+            return sentence;
         }
     }
     if !text.trim().is_empty() {
@@ -148,6 +185,20 @@ fn only_emoticons(parts: &[Part]) -> bool {
     (1..=6).contains(&emoticons) && others == 0
 }
 
+/// Whether `parts` are nothing but emoji, at most 21 units of UTF-16 as in
+/// Steam, which also takes no space between them. They are drawn large.
+fn only_emoji(parts: &[Part]) -> bool {
+    let [Part::Text(text)] = parts else { return false };
+    let mut rest = text.trim_matches('\n');
+    if rest.is_empty() || rest.encode_utf16().count() > 21 {
+        return false;
+    }
+    while let Some((len, _)) = ui::steam_text::emoji_at(rest) {
+        rest = rest[len..].trim_start_matches('\n');
+    }
+    rest.is_empty()
+}
+
 /// How the words of a message look.
 #[derive(Clone, Copy)]
 struct Words {
@@ -155,6 +206,8 @@ struct Words {
     italics: bool,
     /// Emoticons that stand alone.
     large: bool,
+    /// Emoji that stand alone.
+    emoji: bool,
     /// The words under a spoiler are laid out but not painted.
     hidden: bool,
 }
@@ -187,7 +240,7 @@ pub fn render_said(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], from: 
 /// the boxes of spoilers, code, quotes and the like. `None` if it says nothing.
 /// The response is that of all its parts, for a menu.
 pub fn render_message(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], color: Color32) -> Option<Response> {
-    let words = Words { color, italics: false, large: only_emoticons(parts), hidden: false };
+    let words = Words { color, italics: false, large: only_emoticons(parts), emoji: only_emoji(parts), hidden: false };
     blocks(ui, t, state, parts, words)
 }
 
@@ -215,22 +268,54 @@ fn blocks(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -
 enum Inline {
     Link(String),
     Emoticon(String),
+    /// Where the picture of an emoji is. egui draws no font with colors.
+    Emoji(String),
 }
 
-/// Words with the emoticons and links among them, in one selectable text.
+/// Text cut at its emoji, each of which comes with the address of its picture.
+fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
+    // Every emoji has at least one letter that is not of ASCII.
+    if text.is_ascii() {
+        return if text.is_empty() { Vec::new() } else { vec![(text, None)] };
+    }
+    let mut out = Vec::new();
+    let (mut begin, mut at) = (0, 0);
+    while let Some(c) = text[at..].chars().next() {
+        let Some((len, file)) = ui::steam_text::emoji_at(&text[at..]) else {
+            at += c.len_utf8();
+            continue;
+        };
+        out.push((&text[begin..at], None));
+        out.push((&text[at..at + len], Some(ui::steam_text::emoji_url(&file))));
+        at += len;
+        begin = at;
+    }
+    out.push((&text[begin..], None));
+    out.retain(|(text, _)| !text.is_empty());
+    out
+}
+
+/// Words with the emoticons, emoji and links among them, in one selectable text.
 ///
-/// shortcut: an emoticon is a wide space with the picture over it, so words
-/// that are selected with the pointer are copied without its name. "Copy" in
-/// the menu has the name. When egui can put pictures into text, use that.
+/// shortcut: an emoticon or emoji is a wide space with the picture over it, so
+/// words that are selected with the pointer are copied without it. "Copy" in
+/// the menu has it. When egui can put pictures into text, use that.
 fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> Option<Response> {
-    let font = w::font(14.0);
-    let (size, high) = if words.large { (32.0, 32.0) } else { (20.0, ui.fonts_mut(|f| f.row_height(&font))) };
+    let font = w::font(if words.emoji { 28.0 } else { 14.0 });
+    let size = if words.large { 32.0 } else { 20.0 };
+    let high = if words.large || words.emoji { 32.0 } else { ui.fonts_mut(|f| f.row_height(&font)) };
     let color = if words.hidden { Color32::TRANSPARENT } else { words.color };
     let plain = TextFormat { font_id: font, color, italics: words.italics, line_height: Some(high), ..Default::default() };
     let accent = if words.hidden { Color32::TRANSPARENT } else { t.accent };
     let linked = TextFormat { color: accent, underline: Stroke::new(1.0, accent), ..plain.clone() };
+    // An emoji is as large as the letters of its font.
+    let emoji_size = if words.emoji { 32.0 } else { 17.0 };
     // A space that is as wide as the picture.
-    let slot = ui.fonts_mut(|f| w::font(size * size / f.glyph_width(&w::font(size), WIDE_SPACE).max(1.0)));
+    let [slot, emoji_slot] = [size, emoji_size].map(|size| {
+        let font_id = ui.fonts_mut(|f| w::font(size * size / f.glyph_width(&w::font(size), WIDE_SPACE).max(1.0)));
+        TextFormat { font_id, ..plain.clone() }
+    });
+    let wide = WIDE_SPACE.to_string();
 
     let mut job = LayoutJob::default();
     job.wrap.max_width = ui.available_width().max(1.0);
@@ -240,6 +325,14 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
         job.append(text, 0.0, format.clone());
         spans.extend(what.map(|what| (start..job.text.len(), what)));
     };
+    let mut put_words = |job: &mut LayoutJob, put: &mut dyn FnMut(&mut LayoutJob, &str, &TextFormat, Option<Inline>), text: &str| {
+        for (text, emoji) in cut_at_emoji(text) {
+            match emoji.filter(|url| w::image_state(ui, url) != w::ImageState::Missing) {
+                Some(url) => put(job, &wide, &emoji_slot, Some(Inline::Emoji(url))),
+                None => put(job, text, &plain, None),
+            }
+        }
+    };
     for (n, part) in parts.iter().enumerate() {
         match part {
             Part::Text(text) => {
@@ -248,11 +341,11 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
                 let text = if n + 1 == parts.len() { text.trim_end_matches('\n') } else { text };
                 let mut cursor = 0;
                 for (range, url) in model::chat::find_http_urls(text).into_iter().filter(|(_, u)| links::validate_http_url(u).is_some()) {
-                    put(&mut job, &text[cursor..range.start], &plain, None);
+                    put_words(&mut job, &mut put, &text[cursor..range.start]);
                     put(&mut job, &text[range.clone()], &linked, Some(Inline::Link(url)));
                     cursor = range.end;
                 }
-                put(&mut job, &text[cursor..], &plain, None);
+                put_words(&mut job, &mut put, &text[cursor..]);
             }
             Part::Link { url, text } if links::validate_http_url(url).is_some() => put(&mut job, text, &linked, Some(Inline::Link(url.clone()))),
             Part::Link { text, .. } => put(&mut job, text, &plain, None),
@@ -266,8 +359,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
                 if found == (None, false) {
                     put(&mut job, &Kind::Emoticon.label(name), &plain, None);
                 } else {
-                    let slot = TextFormat { font_id: slot.clone(), ..plain.clone() };
-                    put(&mut job, WIDE_SPACE.encode_utf8(&mut [0; 4]), &slot, Some(Inline::Emoticon(name.clone())));
+                    put(&mut job, &wide, &slot, Some(Inline::Emoticon(name.clone())));
                 }
             }
             _ => {}
@@ -286,14 +378,18 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     let text = &galley.job.text;
     let under = resp.hover_pos().and_then(|pos| text.char_indices().nth(galley.cursor_from_pos(pos - at).index.0)).map(|(byte, _)| byte);
     let mut link = None;
+    let place = |range: &std::ops::Range<usize>, size: f32| {
+        let mut cursor = egui::text::CCursor::new(text[..range.start].chars().count());
+        cursor.prefer_next_row = true;
+        let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
+        Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size))
+    };
     for (n, (range, what)) in spans.iter().enumerate() {
         match what {
             Inline::Link(url) => link = link.or(under.filter(|byte| range.contains(byte)).map(|_| url)),
+            Inline::Emoji(url) => _ = w::paint_contain(ui, place(range, emoji_size), url, Align2::CENTER_CENTER),
             Inline::Emoticon(name) => {
-                let mut cursor = egui::text::CCursor::new(text[..range.start].chars().count());
-                cursor.prefer_next_row = true;
-                let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
-                let place = Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size));
+                let place = place(range, size);
                 emoticons::cell(ui, place, Kind::Emoticon, name, words.large, words.color);
                 emoticons::card(ui.interact(place, resp.id.with(("emoticon", n)), Sense::hover()), state, Kind::Emoticon, name);
             }
@@ -401,7 +497,7 @@ fn block(ui: &mut Ui, t: &Theme, state: &State, part: &Part, words: Words) -> Op
             }))
         }
         Part::Flip(heads) => {
-            let side = if *heads { t!("Heads") } else { t!("Tails") };
+            let side = side(*heads);
             Some(result_row(ui, words, "/flip:", side, |ui, at| {
                 // A coin that lies there, with the edge under it.
                 let coin = at + vec2(20.0, 0.0);
@@ -432,8 +528,8 @@ fn result_row(ui: &mut Ui, words: Words, command: &str, result: &str, add: impl 
 }
 
 /// Add `Copy message`, `Copy link`, and `Open in browser` entries to a context menu.
-pub fn context_menu_items(ui: &mut Ui, _t: &Theme, text: &str, media: &[ChatMedia]) {
-    let copy_val = copy_text(text, media);
+/// `copy_val`: see [`copied`].
+pub fn context_menu_items(ui: &mut Ui, copy_val: String, text: &str, media: &[ChatMedia]) {
     if !copy_val.is_empty()
         && ui
             .button(format!("{}  {}", icons::COPY, t!("Copy message")))
@@ -677,7 +773,48 @@ mod tests {
             (r#"[roomeffect type="snow"][/roomeffect]"#, "Wren made it snow!"),
         ] {
             assert_eq!(toast_preview(raw, &model::chat::parse(raw).0, &[], "Wren"), seen);
+            // The name stands in the notice of a group once.
+            let named = if seen.starts_with("Wren") { seen.to_owned() } else { format!("Wren: {seen}") };
+            assert_eq!(group_preview(raw, &model::chat::parse(raw).0, &[], "Wren"), named);
         }
+    }
+
+    #[test]
+    fn a_box_is_copied_as_what_it_shows() {
+        for (raw, seen) in [
+            ("hi [emoticon]steamhappy[/emoticon]", "hi :steamhappy:"),
+            (r#"[random min="1" max="100" result="39"][/random]"#, "/random 1-100: 39"),
+            (r#"[flip result="heads"][/flip]"#, "/flip: Heads"),
+            (r#"[roomeffect type="snow"][/roomeffect]"#, "Wren made it snow!"),
+            (r#"[roomeffect type="later"][/roomeffect]"#, ""),
+        ] {
+            let text = model::chat::parse(raw).0;
+            assert_eq!(copied(&parts(raw, &text), &text, &[], "Wren"), seen, "{raw}");
+        }
+    }
+
+    #[test]
+    fn emoji_are_cut_out_of_the_words() {
+        let cut = |text| cut_at_emoji(text).into_iter().map(|(text, url)| (text, url.is_some())).collect::<Vec<_>>();
+        assert_eq!(cut("hé 😀👍🏽 at 12"), [("hé ", false), ("😀", true), ("👍🏽", true), (" at 12", false)]);
+        assert_eq!(cut("plain"), [("plain", false)]);
+        assert_eq!(cut(""), []);
+        assert!(cut_at_emoji("😀")[0].1.as_ref().unwrap().ends_with("/1f600.png"));
+    }
+
+    #[test]
+    fn emoji_alone_are_large() {
+        for (raw, large) in [("😀", true), ("😀😀", true), ("👍🏽❤️", true), ("😀\n😀", true), ("😀 😀", false), ("😀 hello", false), ("7", false), ("", false), ("😀😀😀😀😀😀😀😀😀😀", true), ("😀😀😀😀😀😀😀😀😀😀😀", false)] {
+            assert_eq!(only_emoji(&parts(raw, raw)), large, "{raw}");
+        }
+        let ctx = egui::Context::default();
+        let mut high = Vec::new();
+        for raw in ["😀", "hello"] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| high.push(render_message(ui, &Theme::default(), &State::default(), &parts(raw, raw), Color32::WHITE).unwrap().rect.height()));
+            out.textures_delta.clear();
+        }
+        assert_eq!(high[0], 32.0);
+        assert!(high[high.len() - 1] < 24.0);
     }
 
     #[test]
@@ -730,7 +867,7 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| {
             let parts = parts("", "see https://example.com/a for info");
             let r = render_message(ui, &t, &State::default(), &parts, t.text).unwrap();
-            r.context_menu(|ui| context_menu_items(ui, &t, "see https://example.com/a for info", &media));
+            r.context_menu(|ui| context_menu_items(ui, String::new(), "see https://example.com/a for info", &media));
             render_media(ui, &t, &media);
             show_lightbox(ui.ctx(), &t);
         });
