@@ -10,6 +10,7 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/workshop.rs"]
 mod steam;
+pub use steam::arg_of_query;
 
 /// Sort orders, as Steam's Workshop offers them (EPublishedFileQueryType).
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

@@ -4,12 +4,13 @@
 //! one: grey, over a blurred picture of the game and a fine grid.
 
 use super::*;
-use crate::builtin::hub::{HubTab, learn, page_wanted, rich, tabs, target};
+use crate::builtin::hub::{self, HubTab, learn, page_wanted, rich, tabs, target};
 use crate::steam::glyphs;
 use crate::steam::web_parts as parts;
 use crate::steam::web_style as web;
 use client::web_pages::{About, Home, ItemQuery, Page, Request, SHOPS, Shared, Shop, ShopSort, Shops};
 use egui::{Id, Response, Stroke, Vec2, pos2};
+use egui::RectAlign;
 use ui::steam_style::{self as s, hex};
 
 /// The widths of the two kinds of pages.
@@ -43,14 +44,22 @@ pub(super) struct State {
     list: usize,
     query: ItemQuery,
     words: String,
+    /// Which items stand back: subscribed, voted up, voted down, reported.
+    dim: [bool; 4],
 }
 
 impl State {
     /// `rest` is what follows the game in the argument of the page.
     pub(super) fn open(&mut self, app: AppId, rest: &str) {
         if self.query.app_id != app {
-            *self = State { sort: self.sort, page: self.page, typed: std::mem::take(&mut self.typed), find: std::mem::take(&mut self.find), ..Default::default() };
+            *self = State { sort: self.sort, page: self.page, dim: self.dim, typed: std::mem::take(&mut self.typed), find: std::mem::take(&mut self.find), ..Default::default() };
             self.query = query(app);
+        }
+        // An address of Steam's page has its filters with it.
+        let (rest, filters) = rest.split_once('?').unwrap_or((rest, ""));
+        if !filters.is_empty() {
+            self.query = ItemQuery { section: section_of(rest).into(), ..read_filters(app, filters) };
+            self.words.clone_from(&self.query.search);
         }
         self.view = match rest {
             "browse" | "collections" => View::Browse,
@@ -58,7 +67,7 @@ impl State {
             _ => View::Home,
         };
         if self.view == View::Browse {
-            let section = if rest == "collections" { "collections" } else { "readytouseitems" };
+            let section = section_of(rest);
             if self.query.section != section {
                 self.query = ItemQuery { section: section.into(), ..query(app) };
             }
@@ -70,22 +79,102 @@ fn query(app: AppId) -> ItemQuery {
     ItemQuery { app_id: app, sort: "trend".into(), days: 7, section: "readytouseitems".into(), page: 1, language: i18n::language().steam_name().into(), ..Default::default() }
 }
 
-/// The orders of a list: Steam's name, days, ours.
-fn orders() -> [(&'static str, u32, String); 11] {
-    let popular = |time: &str| format!("{} ({time})", t!("Most Popular|workshop"));
-    [
-        ("trend", 1, popular(t!("Today"))),
-        ("trend", 7, popular(t!("One Week"))),
-        ("trend", 30, popular(t!("30 Days"))),
-        ("trend", 90, popular(t!("Three Months"))),
-        ("trend", 180, popular(t!("Six Months"))),
-        ("trend", 365, popular(t!("One Year"))),
+fn section_of(rest: &str) -> &'static str {
+    if rest == "collections" { "collections" } else { "readytouseitems" }
+}
+
+/// Look for words, or for none: then what is popular comes first again. With
+/// words Steam puts what fits them best first.
+fn search_for(query: &mut ItemQuery, words: &str) {
+    let words = words.trim();
+    if words == query.search {
+        return;
+    }
+    if !words.is_empty() {
+        (query.sort, query.days) = ("textsearch".into(), 0);
+    } else if query.sort == "textsearch" {
+        (query.sort, query.days) = ("trend".into(), 7);
+    }
+    query.search = words.to_owned();
+}
+
+/// The filters in an address of Steam's lists that the page here has too.
+const FILTERS: [&str; 6] = ["searchtext", "browsesort", "days", "browsefilter", "requiredtags[]", "excludedtags[]"];
+
+/// The argument of the page for an address like `workshop/browse/?appid=620&…`.
+pub fn arg_of_query<'a>(pairs: impl Iterator<Item = (std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>)>) -> Option<String> {
+    let pairs: Vec<_> = pairs.filter(|p| !p.1.is_empty()).collect();
+    let app: AppId = pairs.iter().find(|p| p.0 == "appid")?.1.parse().ok()?;
+    let place = if pairs.iter().any(|p| p.0 == "section" && p.1 == "collections") { "collections" } else { "browse" };
+    let kept: Vec<(&str, &str)> = pairs.iter().map(|p| (p.0.as_ref(), p.1.as_ref())).filter(|p| FILTERS.contains(&p.0)).collect();
+    Some(if kept.is_empty() { format!("{app}/{place}") } else { crate::links::with_query(&format!("https://x/{app}/{place}"), &kept).split_off("https://x/".len()) })
+}
+
+fn read_filters(app: AppId, filters: &str) -> ItemQuery {
+    let mut out = query(app);
+    let Some(url) = crate::links::validate_http_url(&format!("https://x/?{filters}")) else { return out };
+    for (key, value) in url.query_pairs() {
+        let value = value.into_owned();
+        match key.as_ref() {
+            "searchtext" => search_for(&mut out, &value),
+            "browsefilter" => out.mine = value,
+            "requiredtags[]" => out.with.push(value),
+            "excludedtags[]" => out.without.push(value),
+            _ => {}
+        }
+    }
+    let sort = url.query_pairs().find(|p| p.0 == "browsesort").map(|p| p.1.into_owned());
+    if let Some(sort) = sort.filter(|s| orders(true, true).iter().any(|o| o.0 == *s)) {
+        let days = url.query_pairs().find(|p| p.0 == "days").and_then(|p| p.1.parse().ok());
+        out.days = if sort.ends_with("trend") { days.unwrap_or(7) } else { 0 };
+        out.sort = sort;
+    }
+    out
+}
+
+/// The orders of a list: Steam's name, days, ours. `words`: something is
+/// searched for. `played`: this Workshop counts how much its items are played.
+fn orders(words: bool, played: bool) -> Vec<(&'static str, u32, String)> {
+    let spans = [(1, t!("Today")), (7, t!("One Week")), (30, t!("30 Days")), (90, t!("Three Months")), (180, t!("Six Months")), (365, t!("One Year"))];
+    let over = |sort: &'static str, label: &'static str| spans.map(|(days, time)| (sort, days, format!("{label} ({time})")));
+    let mut out = Vec::new();
+    if words {
+        out.push(("textsearch", 0, t!("Search Relevance").into()));
+    }
+    out.extend(over("trend", t!("Most Popular|workshop")));
+    out.extend([
         ("toprated", 0, t!("Top Rated of All Time").into()),
         ("mostrecent", 0, t!("Most Recent").into()),
         ("lastupdated", 0, t!("Last Updated").into()),
         ("totaluniquesubscribers", 0, t!("Total Unique Subscribers").into()),
-        ("playtime_trend", 0, t!("Most Played|workshop").into()),
-    ]
+    ]);
+    if played {
+        out.extend(over("playtime_trend", t!("Recent Playtime")));
+    }
+    out
+}
+
+/// What the cards of a page need to know of the account.
+struct Mine {
+    /// Items on this computer.
+    here: HashSet<u64>,
+    /// A card has its own button to subscribe.
+    take: bool,
+    dim: [bool; 4],
+}
+
+impl Mine {
+    fn of(ctx: &Ctx, app: AppId, about: Option<&About>, dim: [bool; 4]) -> Mine {
+        let game = ctx.local.games.iter().find(|g| g.app_id == app);
+        let here = game.map(|g| local::manage::workshop_items(g).into_iter().map(|i| i.id).collect()).unwrap_or_default();
+        Mine { here, take: ctx.state.steam_id != 0 && about.is_some_and(|a| a.from_lists), dim }
+    }
+
+    /// Subscribed, voted up, voted down, reported.
+    fn marks(&self, ctx: &Ctx, id: u64) -> [bool; 4] {
+        let mark = ctx.state.hub.marks.get(&id).copied().unwrap_or_default();
+        [mark.subscribed.unwrap_or(self.here.contains(&id)), mark.vote == Some(true), mark.vote == Some(false), mark.reported]
+    }
 }
 
 impl Workshop {
@@ -104,15 +193,17 @@ impl Workshop {
             _ => Request::WorkshopHome { app_id: app, language: i18n::language().steam_name().into() },
         };
         let state = ctx.state;
-        let page = match state.web_pages.get(&request) {
+        let got = state.web_pages.get(&request);
+        // Also after an error: it asks again from time to time.
+        if !matches!(got, Some(Ok(_))) && page_wanted(&request) {
+            ctx.send(Command::WebPage(request));
+        }
+        let (page, error) = match got {
+            // Aurora's own list has none of the account's.
+            Some(Err(e)) if self.steam.view == View::Browse && !self.steam.query.mine.is_empty() => (None, Some(e)),
             Some(Err(_)) => return false,
-            Some(Ok(page)) => Some(page),
-            None => {
-                if page_wanted(&request) {
-                    ctx.send(Command::WebPage(request));
-                }
-                None
-            }
+            Some(Ok(page)) => (Some(page), None),
+            None => (None, None),
         };
         // While a list loads, what is known about the Workshop stays.
         let home = Request::WorkshopHome { app_id: app, language: i18n::language().steam_name().into() };
@@ -124,6 +215,15 @@ impl Workshop {
                 _ => None,
             },
         };
+        let mine = Mine::of(ctx, app, about, self.steam.dim);
+        let shown: Vec<&Shared> = match page {
+            Some(Page::WorkshopHome(h)) => [&h.week, &h.popular, &h.subscribed, &h.updated, &h.newest, &h.required].into_iter().flatten().collect(),
+            Some(Page::WorkshopItems(i)) => i.items.iter().collect(),
+            _ => Vec::new(),
+        };
+        if let Some(ask) = hub::want_marks(state, app, shown.iter().map(|i| i.entry.id)) {
+            ctx.send(ask);
+        }
         let salt = ("steam-workshop", app, self.steam.view as u8);
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false])).show(ui, |ui| {
             let top = ui.cursor().top();
@@ -133,13 +233,13 @@ impl Workshop {
                 self.head(ui, ctx, app, about);
                 match (self.steam.view, page) {
                     (View::About, Some(Page::WorkshopHome(h))) => about_page(ui, &h.about),
-                    (View::Home, Some(Page::WorkshopHome(h))) => self.home(ui, ctx, app, h),
+                    (View::Home, Some(Page::WorkshopHome(h))) => self.home(ui, ctx, app, h, &mine),
                     (View::Browse, page) => {
                         let items = match page {
                             Some(Page::WorkshopItems(i)) => Some(i),
                             _ => None,
                         };
-                        self.browse(ui, t, ctx, app, about, items);
+                        self.browse(ui, t, ctx, about, (items, error), &mine);
                     }
                     _ => w::loading(ui, t, t!("Loading…")),
                 }
@@ -274,9 +374,9 @@ impl Workshop {
     }
 
     /// The front of a game's Workshop.
-    fn home(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, home: &Home) {
+    fn home(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, home: &Home, mine: &Mine) {
         if !home.week.is_empty() {
-            self.week(ui, ctx, app, &home.week);
+            self.week(ui, ctx, app, &home.week, mine);
             ui.add_space(54.0);
         }
         let all = ui.available_rect_before_wrap();
@@ -284,7 +384,8 @@ impl Workshop {
         let mut side = ui.new_child(place(all.left(), all.left() + 279.0));
         side.spacing_mut().item_spacing = Vec2::ZERO;
         if self.search(&mut side, home.about.name.as_str(), true) {
-            self.steam.query = ItemQuery { search: self.steam.words.trim().to_owned(), ..query(app) };
+            self.steam.query = query(app);
+            search_for(&mut self.steam.query, &self.steam.words);
             self.go(ctx, app, "browse");
         }
         side.add_space(4.0);
@@ -294,19 +395,19 @@ impl Workshop {
         }
         let mut main = ui.new_child(place(all.left() + 303.0, all.right()));
         main.spacing_mut().item_spacing = Vec2::ZERO;
-        self.lists(&mut main, ctx, app, home);
+        self.lists(&mut main, ctx, app, home, mine);
         if !home.required.is_empty() {
             main.add_space(56.0);
             section(&mut main, t!("Most Required Items"), t!("The most popular items that other items need to work"), false);
             main.add_space(20.0);
-            cards(&mut main, ctx, "required", &home.required, 5);
+            cards(&mut main, ctx, "required", &home.required, 5, mine);
         }
         let bottom = side.min_rect().bottom().max(main.min_rect().bottom());
         ui.allocate_rect(all.with_max_y(bottom), Sense::hover());
     }
 
     /// Items of the last week: six of them, with arrows to go on.
-    fn week(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, items: &[Shared]) {
+    fn week(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, items: &[Shared], mine: &Mine) {
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 351.5), Sense::hover());
         ui.painter().rect_filled(all, CornerRadius::same(7), Color32::from_black_alpha(102));
         let mut head = ui.new_child(egui::UiBuilder::new().max_rect(all.shrink2(vec2(16.0, 16.0)).with_max_y(all.top() + 66.0)));
@@ -322,7 +423,7 @@ impl Workshop {
         let left = all.center().x - 9.0 - (fit as f32 * STEP - 16.0) / 2.0;
         for (i, item) in items.iter().skip(self.steam.week).take(fit).enumerate() {
             let rect = Rect::from_min_size(pos2((left + STEP * i as f32).round(), all.top() + 87.0), vec2(158.5, 233.5));
-            card(ui, ctx, ("week", i), rect, item);
+            card(ui, ctx, ("week", i), rect, item, mine);
         }
         let y = all.top() + 174.0;
         for (forward, x) in [(false, all.left() + 30.0), (true, all.right() - 32.0)] {
@@ -336,7 +437,7 @@ impl Workshop {
     }
 
     /// The four lists of a front as tabs, twelve items in two columns.
-    fn lists(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, home: &Home) {
+    fn lists(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, home: &Home, mine: &Mine) {
         let lists = [
             (t!("Most popular|workshop tab"), t!("Top rated items over the last three months"), t!("See Most Popular"), &home.popular, "trend"),
             (t!("Most subscribed|workshop tab"), t!("Items with the most subscribers"), t!("See Most Subscribed"), &home.subscribed, "totaluniquesubscribers"),
@@ -367,7 +468,7 @@ impl Workshop {
         for (r, pair) in items.chunks(2).enumerate() {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 127.0), Sense::hover());
             for (i, item) in pair.iter().enumerate() {
-                row_card(ui, ctx, ("row", r, i), Rect::from_min_size(line.min + vec2((wide + 16.0) * i as f32, 0.0), vec2(wide, 111.0)), item);
+                row_card(ui, ctx, ("row", r, i), Rect::from_min_size(line.min + vec2((wide + 16.0) * i as f32, 0.0), vec2(wide, 111.0)), item, mine);
             }
         }
         ui.add_space(-4.0);
@@ -377,7 +478,7 @@ impl Workshop {
         }
     }
 
-    /// The field over the tags, with the button to go on beside it. True when to search.
+    /// The field over the tags, with the gear for options beside it. True when to search.
     fn search(&mut self, ui: &mut Ui, name: &str, narrow: bool) -> bool {
         let wide = if narrow { 239.0 } else { 260.0 };
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
@@ -387,14 +488,24 @@ impl Workshop {
         ui.painter().rect_filled(dark, CornerRadius::ZERO, Color32::from_black_alpha(135));
         let hint = web::cut(ui.painter(), &t!("Search {game}", game = name), w::font(13.0), TEXT, dark.width() - 20.0).text().to_owned();
         let edit = web::entry(ui, Id::unique("steam-workshop-search"), dark.shrink2(vec2(10.0, 0.0)), &mut self.steam.words, (&hint, TEXT));
-        let glass = Rect::from_min_size(pos2(field.right() + 4.0, row.top()), vec2(36.0, 42.0));
-        let resp = web::spot(ui, "search-go", glass, t!("Search"));
-        ui.painter().rect_filled(glass, CornerRadius::same(2), w::mix(FIELD, hex(0x67707b), web::over(ui, &resp)));
-        glyphs::paint(ui, Rect::from_center_size(glass.center(), Vec2::splat(18.0)), glyphs::SEARCH, hex(0xb8bcbf));
-        resp.clicked() || edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        let gear = Rect::from_min_size(pos2(field.right() + 4.0, row.top()), vec2(36.0, 42.0));
+        let resp = web::spot(ui, "search-options", gear, t!("Dim these items:"));
+        ui.painter().rect_filled(gear, CornerRadius::same(2), w::mix(FIELD, hex(0x67707b), web::over(ui, &resp)));
+        glyphs::paint(ui, Rect::from_center_size(gear.center(), Vec2::splat(24.0)), glyphs::COG, hex(0xb8bcbf));
+        let frame = egui::Frame::NONE.fill(FIELD).inner_margin(egui::Margin::same(12));
+        let popup = egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        popup.frame(frame).gap(2.0).width(280.0).show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            group_title(ui, t!("Dim these items:"));
+            for (on, label) in self.steam.dim.iter_mut().zip([t!("In your subscription list"), t!("Voted up by you"), t!("Voted down by you"), t!("Reported by you")]) {
+                *on ^= tick(ui, label, *on);
+            }
+        });
+        edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     }
 
-    fn browse(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, about: Option<&About>, items: Option<&client::web_pages::Items>) {
+    #[allow(clippy::too_many_arguments)]
+    fn browse(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, about: Option<&About>, (items, error): (Option<&client::web_pages::Items>, Option<&String>), mine: &Mine) {
         let before = self.steam.query.clone();
         let collections = self.steam.query.section == "collections";
         let title = match self.steam.query.mine.as_str() {
@@ -415,10 +526,10 @@ impl Workshop {
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 42.0));
         let name = about.map_or("", |a| &a.name).to_owned();
         if self.search(ui, &name, false) {
-            self.steam.query.search = self.steam.words.trim().to_owned();
+            search_for(&mut self.steam.query, &self.steam.words);
         }
         let sort = Rect::from_min_max(pos2(row.right() - 341.0, row.top()), row.max);
-        let orders = orders();
+        let orders = orders(!self.steam.query.search.is_empty(), about.is_some_and(|a| a.played));
         let shown = orders.iter().find(|o| o.0 == self.steam.query.sort && o.1 == self.steam.query.days).map_or("", |o| &o.2);
         let resp = web::spot(ui, "sort", sort, shown);
         ui.painter().rect_filled(sort, CornerRadius::ZERO, Color32::from_black_alpha(94));
@@ -450,13 +561,21 @@ impl Workshop {
         let mut main = ui.new_child(place(all.left() + 307.0, all.right()));
         main.spacing_mut().item_spacing = Vec2::ZERO;
         match items {
+            None if error.is_some() => {
+                main.add_space(40.0);
+                web::paragraph(&mut main, &i18n::tr_dyn(error.map_or("", |e| e)), w::font(16.0), 24.0, TEXT, 0);
+                main.add_space(16.0);
+                if outline(&mut main, t!("Try again")).clicked() {
+                    ctx.send(Command::WebPage(Request::WorkshopItems(before.clone())));
+                }
+            }
             None => w::loading(&mut main, t, t!("Loading…")),
             Some(items) if items.items.is_empty() => {
                 main.add_space(40.0);
                 web::paragraph(&mut main, t!("There are no items matching your search or filters."), w::font(16.0), 24.0, TEXT, 0);
             }
             Some(items) => {
-                cards(&mut main, ctx, "browse", &items.items, 4);
+                cards(&mut main, ctx, "browse", &items.items, 4, mine);
                 let pages = items.pages.max(1);
                 if pages > 1 {
                     main.add_space(8.0);
@@ -478,7 +597,6 @@ impl Workshop {
         if (ItemQuery { page: before.page, ..self.steam.query.clone() }) != before {
             self.steam.query.page = 1;
         }
-        let _ = app;
     }
 
     /// The column of a list: the account's own, the tags with + and -.
@@ -516,7 +634,7 @@ impl Workshop {
                 if web::link(ui, t!("Clear all"), w::font(13.0), BLUE).clicked() {
                     query.with.clear();
                     query.without.clear();
-                    query.search.clear();
+                    search_for(query, "");
                     self.steam.words.clear();
                 }
             }
@@ -530,7 +648,7 @@ impl Workshop {
         let state = ctx.state;
         let ask = |request: Request| {
             let got = state.web_pages.get(&request);
-            if got.is_none() && page_wanted(&request) {
+            if !matches!(got, Some(Ok(_))) && page_wanted(&request) {
                 ctx.send(Command::WebPage(request));
             }
             got
@@ -623,7 +741,12 @@ impl Workshop {
                 let mut wait = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(middle, vec2(300.0, 160.0))));
                 w::loading(&mut wait, t, t!("Loading…"));
             } else {
-                s::line(&p, middle, Align::Center, t!("No Workshop found"), w::font(16.0), web::GREY);
+                // An order by the account's own games needs the account.
+                let why = match found.unwrap_or(shown) {
+                    Some(Err(e)) => i18n::tr_dyn(e),
+                    _ => t!("No Workshop found").to_owned(),
+                };
+                s::galley(&p, middle, Align::Center, web::cut(&p, &why, w::font(16.0), web::GREY, 720.0), web::GREY);
             }
         }
         // The orders at the right.
@@ -942,8 +1065,8 @@ fn section(ui: &mut Ui, title: &str, under: &str, all: bool) -> bool {
 }
 
 /// The ground of a card: lit at the left, a third down.
-fn card_ground(p: &egui::Painter, rect: Rect, k: f32) {
-    let (from, to) = (w::mix(hex(0x34393f), hex(0x4a515c), k), w::mix(hex(0x1b1d21), hex(0x2a2e35), k));
+fn card_ground(p: &egui::Painter, rect: Rect) {
+    let (from, to) = (hex(0x34393f), hex(0x1b1d21));
     p.add(s::shaded(rect, 8, 8, 0.0, |at| {
         let x = (at.x - rect.left()) / rect.width() - 0.17;
         let y = (at.y - rect.top()) / rect.height() - 0.35;
@@ -966,16 +1089,111 @@ fn by(author: &str) -> String {
     if author.is_empty() { String::new() } else { t!("By {name}|web", name = author) }
 }
 
+/// Whether a card stands back, and where it is drawn: Steam lifts the one under
+/// the pointer by 5 points and puts light around it.
+fn lift(ui: &Ui, rect: Rect, k: f32) -> Rect {
+    let up = rect.translate(vec2(0.0, -(5.0 * k).round()));
+    let glow = egui::Shadow { offset: [1, 1], blur: 10, spread: 0, color: w::mix(Color32::from_black_alpha(148), Color32::from_white_alpha(64), k) };
+    ui.painter().add(glow.as_shape(up, CornerRadius::ZERO));
+    up
+}
+
+/// Small boxes from `corner` to the left: what the account has to do with an item.
+fn marks(ui: &Ui, corner: egui::Pos2, marks: [bool; 4]) {
+    let red = hex(0xec5d5e);
+    let signs = [None, Some((glyphs::THUMB, hex(0x799905))), Some((glyphs::THUMB_DOWN, red)), Some((glyphs::FLAG, red))];
+    let mut x = corner.x;
+    for (_, sign) in marks.into_iter().zip(signs).filter(|m| m.0).rev() {
+        let rect = Rect::from_min_max(pos2(x - 20.0, corner.y), pos2(x, corner.y + 20.0));
+        ui.painter().rect_filled(rect, CornerRadius { sw: 4, se: 4, ..CornerRadius::ZERO }, hex(0x333333));
+        match sign {
+            Some((glyph, color)) => glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(12.0)), glyph, color),
+            None => web::tick(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(10.0)), 2.0, Color32::WHITE),
+        }
+        x = rect.left() - 2.0;
+    }
+}
+
+/// The green button of a card under the pointer. `corner`: its right bottom.
+fn take(ui: &Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug, corner: egui::Pos2, item: &Shared, on: bool) {
+    let rect = Rect::from_min_max(corner - vec2(28.0, 24.0), corner);
+    let hint = if on { t!("Unsubscribe to remove this item from your game") } else { t!("Subscribe to download") };
+    let resp = web::spot(ui, (id, "take"), rect, hint);
+    let k = web::over(ui, &resp);
+    ui.painter().rect_filled(rect, CornerRadius::same(2), w::mix(hex(0x80a006), hex(0xa1bf07), k));
+    let (p, c) = (ui.painter(), rect.center());
+    let line = Stroke::new(2.0, Color32::WHITE);
+    match on {
+        true if resp.hovered() => {
+            p.line_segment([c - vec2(4.5, 4.5), c + vec2(4.5, 4.5)], line);
+            p.line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], line);
+        }
+        true => web::tick(p, Rect::from_center_size(c, Vec2::splat(11.0)), 2.0, Color32::WHITE),
+        false => {
+            p.hline(c.x - 6.0..=c.x + 6.0, c.y, line);
+            p.vline(c.x, c.y - 6.0..=c.y + 6.0, line);
+        }
+    }
+    if resp.on_hover_text(hint).clicked() {
+        let (app_id, file_id) = (item.entry.app_id, item.entry.id);
+        ctx.send(if on { Command::WorkshopChange { app_id, add: Vec::new(), remove: vec![file_id], only: false } } else { Command::WorkshopSubscribe { app_id, file_id } });
+    }
+}
+
+/// What comes up beside a card after a moment: the title, the text, the days, the tags.
+fn details(resp: &Response, beside: Rect, item: &Shared) {
+    let mut tip = egui::Tooltip::for_enabled(resp);
+    let sides = [RectAlign::LEFT_START, RectAlign::RIGHT_END, RectAlign::LEFT_END];
+    tip.popup = tip.popup.anchor(beside).align(RectAlign::RIGHT_START).align_alternatives(&sides).gap(4.0).frame(egui::Frame::NONE).width(340.0);
+    tip.show(|ui| {
+        let e = &item.entry;
+        let shadow = egui::Shadow { offset: [4, 4], blur: 10, spread: 0, color: Color32::from_black_alpha(191) };
+        egui::Frame::NONE.fill(hex(0x344352)).shadow(shadow).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+            ui.set_width(316.0);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            web::paragraph(ui, &e.title, w::font(17.0), 22.0, Color32::WHITE, 0);
+            ui.add_space(10.0);
+            if !e.description.trim().is_empty() {
+                web::paragraph(ui, e.description.trim(), w::font(13.0), 18.0, TEXT, 5);
+                ui.add_space(5.0);
+            }
+            let quiet = TEXT.gamma_multiply(0.8);
+            let mut fact = |label: &str, value: String| web::paragraph(ui, &format!("{label} {value}"), w::font(13.0), 18.0, quiet, 1);
+            if e.created > 0 {
+                fact(t!("Posted:|workshop"), parts::exact(e.created));
+            }
+            if e.updated > 0 && e.updated != e.created {
+                fact(t!("Updated:|workshop"), parts::exact(e.updated));
+            }
+            if !e.tags.is_empty() {
+                ui.add_space(9.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                    for tag in &e.tags {
+                        let text = web::cut(ui.painter(), tag, w::font(12.0), Color32::WHITE, 300.0);
+                        let (chip, _) = ui.allocate_exact_size(vec2(text.size().x + 16.0, 24.0), Sense::hover());
+                        ui.painter().rect_filled(chip, CornerRadius::ZERO, Color32::from_white_alpha(23));
+                        s::galley(ui.painter(), chip.center(), Align::Center, text, Color32::WHITE);
+                    }
+                });
+            }
+        });
+    });
+}
+
 /// An item: a square picture, stars, title and author under it.
-fn card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, item: &Shared) {
+fn card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug + Copy, rect: Rect, item: &Shared, mine: &Mine) {
     let e = &item.entry;
     let resp = web::spot(ui, id, rect, &e.title);
-    if !ui.is_rect_visible(rect) {
+    if !ui.is_rect_visible(rect.expand(12.0)) {
         return;
     }
-    let k = web::over(ui, &resp);
+    let over = resp.contains_pointer() || resp.has_focus();
+    let k = ui.ctx().animate_bool_with_time(resp.id.with("lift"), over, 0.2);
+    let state = mine.marks(ctx, e.id);
+    let rect = lift(ui, rect, k);
     let p = ui.painter().clone();
-    card_ground(&p, rect, k);
+    card_ground(&p, rect);
     let picture = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
     p.rect_filled(picture, CornerRadius::ZERO, hex(0x070707));
     if let Some(url) = &e.preview {
@@ -987,31 +1205,48 @@ fn card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug, 
     let room = rect.width() - 22.0;
     s::galley(&p, pos2(left, y + 38.0), Align::Min, web::cut(&p, &e.title, w::font(15.0), hex(0xe6e8ea), room), hex(0xe6e8ea));
     s::galley(&p, pos2(left, y + 57.5), Align::Min, web::cut(&p, &by(&item.author), w::font(12.0), TEXT, room), TEXT);
-    if resp.on_hover_text(&e.title).clicked() {
+    marks(ui, rect.right_top() - vec2(2.0, 0.0), state);
+    stand_back(ui, rect, state, mine);
+    if resp.clicked() {
         ctx.navigate("workshop_item", Some(e.id.to_string()));
+    }
+    if mine.take && k > 0.0 {
+        take(ui, ctx, id, rect.max - vec2(1.0, 1.0), item, state[0]);
+    }
+    details(&resp, rect, item);
+}
+
+/// Items that the account wants to see less of are almost black.
+fn stand_back(ui: &Ui, rect: Rect, state: [bool; 4], mine: &Mine) {
+    if state.into_iter().zip(mine.dim).any(|(is, dim)| is && dim) {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(217));
     }
 }
 
 /// Cards in rows of `columns`, 16 apart.
-fn cards(ui: &mut Ui, ctx: &mut Ctx, id: &str, items: &[Shared], columns: usize) {
+fn cards(ui: &mut Ui, ctx: &mut Ctx, id: &str, items: &[Shared], columns: usize, mine: &Mine) {
     let wide = (ui.available_width() - 16.0 * (columns as f32 - 1.0)) / columns as f32;
     for (r, row) in items.chunks(columns).enumerate() {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), wide + 75.5 + 16.0), Sense::hover());
         for (i, item) in row.iter().enumerate() {
-            card(ui, ctx, (id, r, i), Rect::from_min_size(line.min + vec2((wide + 16.0) * i as f32, 0.0), vec2(wide, wide + 75.5)), item);
+            card(ui, ctx, (id, r, i), Rect::from_min_size(line.min + vec2((wide + 16.0) * i as f32, 0.0), vec2(wide, wide + 75.5)), item, mine);
         }
     }
 }
 
 /// An item as a wide card, 111 high: picture, title, author, tags, votes.
-fn row_card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, item: &Shared) {
+fn row_card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Debug + Copy, rect: Rect, item: &Shared, mine: &Mine) {
     let e = &item.entry;
     let resp = web::spot(ui, id, rect, &e.title);
-    if !ui.is_rect_visible(rect) {
+    if !ui.is_rect_visible(rect.expand(12.0)) {
         return;
     }
+    let over = resp.contains_pointer() || resp.has_focus();
+    let k = ui.ctx().animate_bool_with_time(resp.id.with("lift"), over, 0.2);
+    let state = mine.marks(ctx, e.id);
+    let rect = lift(ui, rect, k);
     let p = ui.painter().clone();
-    card_ground(&p, rect, web::over(ui, &resp));
+    card_ground(&p, rect);
     let picture = rect.with_max_x(rect.left() + 88.5);
     p.rect_filled(picture, CornerRadius::ZERO, GROUND);
     if let Some(url) = &e.preview {
@@ -1019,7 +1254,10 @@ fn row_card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Deb
     }
     let x = picture.right() + 10.0;
     stars(ui, pos2(rect.right() - 95.0, rect.top() + 9.0), item);
-    let room = rect.right() - x - 100.0;
+    // The marks stand before the stars here.
+    let shown = state.iter().filter(|m| **m).count() as f32;
+    marks(ui, pos2(rect.right() - 101.0, rect.top() + 6.0), state);
+    let room = rect.right() - x - 100.0 - 22.0 * shown;
     s::galley(&p, pos2(x, rect.top() + 21.5), Align::Min, web::cut(&p, &e.title, w::font(17.0), Color32::WHITE, room), Color32::WHITE);
     s::galley(&p, pos2(x, rect.top() + 40.0), Align::Min, web::cut(&p, &by(&item.author), w::font(12.0), TEXT, room), TEXT);
     let mut at = x;
@@ -1036,9 +1274,14 @@ fn row_card(ui: &mut Ui, ctx: &mut Ctx, id: impl std::hash::Hash + std::fmt::Deb
     if item.votes > 0 {
         s::line(&p, pos2(x, rect.top() + 93.0), Align::Min, &t!("{n} ratings", n = web::count(item.votes.into())), w::font(12.0), TEXT);
     }
+    stand_back(ui, rect, state, mine);
     if resp.clicked() {
         ctx.navigate("workshop_item", Some(e.id.to_string()));
     }
+    if mine.take && k > 0.0 {
+        take(ui, ctx, id, rect.max - vec2(1.0, 1.0), item, state[0]);
+    }
+    details(&resp, rect, item);
 }
 
 /// The column at the left, dark, as high as what stands in it.
@@ -1091,6 +1334,22 @@ fn tag_counts(ui: &mut Ui, about: &About) -> Option<String> {
         }
     });
     picked
+}
+
+/// A box to tick, 25 high. True when it was clicked.
+fn tick(ui: &mut Ui, label: &str, on: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, label));
+    let k = web::over(ui, &resp);
+    let mark = Rect::from_center_size(rect.left_center() + vec2(10.0, 0.0), Vec2::splat(20.0));
+    ui.painter().rect_filled(mark, CornerRadius::same(2), if on { BLUE } else { w::mix(hex(0x23262e), hex(0x67707b), k) });
+    if on {
+        web::tick(ui.painter(), mark.shrink(5.0), 2.0, Color32::WHITE);
+    }
+    let color = w::mix(TEXT, Color32::WHITE, k);
+    s::galley(ui.painter(), pos2(rect.left() + 28.0, rect.center().y), Align::Min, web::cut(ui.painter(), label, w::font(13.0), color, rect.width() - 28.0), color);
+    s::focus(ui, &resp, rect, CornerRadius::ZERO);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// A tag with its two buttons: items with it, items without it. 25 high.
@@ -1155,6 +1414,36 @@ mod tests {
         assert_eq!((state.query.section.as_str(), state.query.with.len()), ("collections", 0));
         state.open(730, "browse");
         assert_eq!((state.query.app_id, state.query.section.as_str()), (730, "readytouseitems"));
+    }
+
+    #[test]
+    fn words_are_searched_by_how_well_they_fit() {
+        let mut query = query(294100);
+        search_for(&mut query, " harmony ");
+        assert_eq!((query.search.as_str(), query.sort.as_str(), query.days), ("harmony", "textsearch", 0));
+        // Another order that was chosen meanwhile stays when the words go.
+        let mut chosen = ItemQuery { sort: "mostrecent".into(), ..query.clone() };
+        search_for(&mut chosen, "");
+        search_for(&mut query, "");
+        assert_eq!((chosen.sort.as_str(), query.sort.as_str(), query.days), ("mostrecent", "trend", 7));
+        let names = |words, played| orders(words, played).iter().map(|o| o.0).collect::<Vec<_>>();
+        assert!(names(true, false).contains(&"textsearch") && !names(false, true).contains(&"textsearch"));
+        assert!(names(false, true).contains(&"playtime_trend") && !names(true, false).contains(&"playtime_trend"));
+    }
+
+    #[test]
+    fn an_address_keeps_its_filters() {
+        let url = reqwest::Url::parse("https://steamcommunity.com/workshop/browse/?appid=620&searchtext=two+rooms&browsesort=playtime_trend&days=30&section=readytouseitems&requiredtags%5B%5D=Co-op&actualsort=x").unwrap();
+        let arg = arg_of_query(url.query_pairs()).unwrap();
+        let (app, rest) = arg.split_once('/').unwrap();
+        let mut state = State::default();
+        state.open(app.parse().unwrap(), rest);
+        let q = &state.query;
+        assert_eq!((state.view, q.app_id, q.search.as_str(), q.sort.as_str(), q.days), (View::Browse, 620, "two rooms", "playtime_trend", 30));
+        assert_eq!((q.with.as_slice(), state.words.as_str()), (["Co-op".to_owned()].as_slice(), "two rooms"));
+        let plain = |url: &str| arg_of_query(reqwest::Url::parse(url).unwrap().query_pairs());
+        assert_eq!(plain("https://x/?appid=620&section=collections").as_deref(), Some("620/collections"));
+        assert_eq!(plain("https://x/?section=collections"), None);
     }
 
     #[test]
