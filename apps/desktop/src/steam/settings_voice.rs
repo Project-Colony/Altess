@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, page: &mut State) {
     let levels = [(Threshold::Off, t!("Off"), ""), (Threshold::Medium, t!("Medium|threshold"), t!("(Recommended)")), (Threshold::High, t!("High|threshold"), "")];
     // The low one is no longer offered, and Steam shows it as off.
     let mut level = if now.threshold == Threshold::Low { Threshold::Off } else { now.threshold };
-    if s::setting_segments(ui, t!("Voice Transmission Threshold"), t!("When your microphone is on, we won't transmit noise below this threshold:"), &mut level, &levels) {
+    if s::setting_segments(ui, t!("Voice Transmission Threshold"), t!("Sounds quieter than this are not sent, even while your microphone is on."), &mut level, &levels) {
         now.threshold = level;
     }
     if now != was {
@@ -99,10 +99,10 @@ fn volume(ui: &mut Ui, label: &str, help: &str, volume: &mut f32) {
 fn mic_test(ui: &mut Ui, ctx: &Ctx) {
     let (state, level) = ctx.state.mic_test;
     let help = match state {
-        MicTest::Off => t!("Click Start Recording to begin recording audio from your microphone."),
-        MicTest::Recording => t!("Click Stop Recording to finish recording audio."),
-        MicTest::Recorded => t!("Click Play Recorded Audio to listen to the audio you just recorded using your microphone. Or, click Start Recording to record audio again (this will discard the audio you previously recorded)."),
-        MicTest::Playing => t!("Click Stop Playback to stop playing back the recorded audio."),
+        MicTest::Off => t!("Record a few seconds to check how your friends hear you."),
+        MicTest::Recording => t!("Your microphone is being recorded. Stop when you have said enough."),
+        MicTest::Recorded => t!("Play the recording to hear yourself. A new recording replaces this one."),
+        MicTest::Playing => t!("This is what your friends would hear."),
     };
     let (record, play) = (state == MicTest::Recording, state == MicTest::Playing);
     // In a window narrower than Steam's the buttons stand one over the other.
