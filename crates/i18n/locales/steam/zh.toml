@@ -17,6 +17,10 @@
 "Downloads - {done} of {all} Items Complete" = "下载 - {all} 个项目中的 {done} 项已完成"
 "Downloads Paused - {n} Item Queued" = "下载已暂停 - {n} 项在队列中"
 "Downloads Paused - {n} Items Queued" = "下载已暂停 - {n} 项在队列中"
+"Open link in new tab" = "在新选项卡中打开链接"
+"Copy link address" = "复制链接地址"
+"Copy page URL|steam" = "复制网页 URL"
+"{site} says" = "{site} 说"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "查看"

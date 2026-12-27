@@ -17,6 +17,10 @@
 "Downloads - {done} of {all} Items Complete" = "Elementos descargados - {done} de {all}"
 "Downloads Paused - {n} Item Queued" = "Descargas en pausa - {n} elemento en cola"
 "Downloads Paused - {n} Items Queued" = "Descargas en pausa - {n} elementos en cola"
+"Open link in new tab" = "Abrir enlace en una nueva pestaña"
+"Copy link address" = "Copiar dirección de enlace"
+"Copy page URL|steam" = "Copiar URL de la página"
+"{site} says" = "{site} dice"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Ver"
