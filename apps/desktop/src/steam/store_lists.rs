@@ -145,10 +145,7 @@ impl Store {
             self.filters = Filters::default();
             return self.open(View::Browse);
         }
-        // Steam hides descriptors 3 and 4 from everybody without an account. Somebody who
-        // lets Aurora show one of them gets all, and Aurora's own filter leaves out the rest.
-        let adult = !(self.hidden.contains(&3) && self.hidden.contains(&4));
-        let want = Search { term, maker, adult, ..self.steam.lists.find.clone() };
+        let want = Search { term, maker, adult: self.adult(), ..self.steam.lists.find.clone() };
         // A knob that is held passes amounts that nobody asks for.
         if self.steam.lists.found.search != want && !ui.input(|i| i.pointer.any_down()) {
             if self.steam.lists.found.begin(want.clone()) {
@@ -201,6 +198,12 @@ impl Store {
             |store, ui| store.narrow_blocks(ui),
         );
         self.steam.lists.found.items = items;
+    }
+
+    /// Steam hides descriptors 3 and 4 from everybody without an account. Somebody who
+    /// lets Aurora show one of them gets all, and Aurora's own filter leaves out the rest.
+    pub(in super::super) fn adult(&self) -> bool {
+        !(self.hidden.contains(&3) && self.hidden.contains(&4))
     }
 
     fn next_results(&mut self) {
