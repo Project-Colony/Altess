@@ -19,6 +19,8 @@ use ui::steam_style as s;
 
 #[path = "settings_devices.rs"]
 mod devices;
+#[path = "settings_music.rs"]
+mod music;
 #[path = "settings_notifications.rs"]
 mod notifications;
 #[path = "settings_storage.rs"]
@@ -72,6 +74,7 @@ fn entries() -> Vec<Entry<'static, Section>> {
         page(Section::Controller, t!("Controller|steam"), g::CONTROLLER),
         page(Section::Voice, t!("Voice"), g::MICROPHONE),
         page(Section::RemotePlay, t!("Remote Play"), g::CAST),
+        page(Section::Music, t!("Music"), g::DISC),
         Entry::Line,
         page(Section::Appearance, t!("Appearance"), g::PALETTE),
         page(Section::Plugins, t!("Plugins"), g::PLUG),
@@ -136,6 +139,7 @@ impl Settings {
             Section::Controller => self.controller.steam_show(ui, t, ctx),
             Section::Voice => voice::show(ui, ctx, &mut self.steam.voice),
             Section::RemotePlay => remote_play(ui, ctx),
+            Section::Music => music::show(ui),
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
             Section::Plugins => _ = ctx.settings_for("plugins", ui),
             Section::About => about(ui),
@@ -715,7 +719,7 @@ mod tests {
     fn the_list_has_the_order_of_steam_and_then_auroras_own_pages() {
         let steam = "Account, Friends & Chat, Family, Security, -, Notifications, Interface, Store, Library, Downloads, Storage, Cloud, In Game";
         let compatibility = if cfg!(windows) { "" } else { ", Compatibility" };
-        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, Remote Play, -, Appearance, Plugins, About"));
+        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, Remote Play, Music, -, Appearance, Plugins, About"));
     }
 
     /// The settings in a window, and what they work with.

@@ -102,6 +102,14 @@ pub fn has_build(app: &OwnedApp, os: &str) -> bool {
     app.depots.iter().any(|d| d.dlc_app.is_none() && d.is_global_realm() && !d.manifests.is_empty() && d.os.split(',').any(|o| o.trim() == os))
 }
 
+/// "Download high quality audio files", see [`set_high_quality_audio`].
+static HIGH_QUALITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the lossless files of soundtracks are downloaded as well.
+pub fn set_high_quality_audio(on: bool) {
+    HIGH_QUALITY.store(on, Ordering::Relaxed);
+}
+
 /// Choose the depots a 64-bit install of the chosen build needs (see `platform_for`). `installed` = the
 /// depots on disk now (empty for a new install). Like Steam, a new install
 /// gets the owned DLC, and an update only keeps the DLC already installed
@@ -121,7 +129,7 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     // Only a language that the player chose replaces another one.
     let was = |d: &&model::DepotInfo| installed.contains(&d.id) && (lang_ok(d) || !req.language_chosen);
     let has_part = |dlc| app.depots.iter().any(|d| d.dlc_app == Some(dlc) && installed.contains(&d.id));
-    let base_ok = |d: &&model::DepotInfo| !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
+    let base_ok = |d: &&model::DepotInfo| (!d.high_quality || HIGH_QUALITY.load(Ordering::Relaxed) || was(d)) && !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
     let dlc_ok = |d: &&model::DepotInfo| match d.dlc_app {
         Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc) || req.language_chosen && has_part(dlc)),
         None => true,
@@ -289,7 +297,13 @@ pub(crate) fn still_due(req: &InstallRequest, app: &OwnedApp) -> bool {
 
 /// The folder of the game that `req` installs or updates.
 pub(crate) fn game_folder(req: &InstallRequest, app: &OwnedApp) -> Result<PathBuf, String> {
-    Ok(req.library.join("steamapps").join("common").join(install_folder_name(app)?))
+    let folder = install_folder_name(app)?;
+    Ok(content_dir(&req.library, app, &folder).join(folder))
+}
+
+/// The folder of a library that gets the folder of `app`.
+fn content_dir(library: &Path, app: &OwnedApp, folder: &str) -> PathBuf {
+    local::content_dir(library, app.app_id, folder, Some(app.kind == "music"))
 }
 
 /// Bytes that a new install puts on the disk.
@@ -322,6 +336,7 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
         install_dir: None,
         disk_speed: 0,
         ended: None,
+        from_cache: p.from_cache.load(Ordering::Relaxed),
     }
 }
 
@@ -345,7 +360,7 @@ pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
 /// install there keeps those that are right and fetches the rest.
 pub fn library_with_files<'a>(app: &OwnedApp, libraries: impl IntoIterator<Item = &'a PathBuf>) -> Option<&'a PathBuf> {
     let folder = install_folder_name(app).ok()?;
-    let has_files = |l: &&PathBuf| std::fs::read_dir(l.join("steamapps").join("common").join(&folder)).is_ok_and(|mut files| files.next().is_some());
+    let has_files = |l: &&PathBuf| std::fs::read_dir(content_dir(l, app, &folder).join(&folder)).is_ok_and(|mut files| files.next().is_some());
     libraries.into_iter().find(has_files)
 }
 
@@ -367,7 +382,7 @@ pub async fn run(
     progress.set_phase(depot::Phase::Preparing);
     let tool = crate::tools::is_tool(&app);
     let folder = install_folder_name(&app)?;
-    let common = req.library.join("steamapps").join("common");
+    let common = content_dir(&req.library, &app, &folder);
     let dir = depot::install::resolve_inside(&common, &folder).map_err(|e| e.to_string())?;
     let old = installed_manifests(&req);
     let on_disk: HashSet<u32> = old.iter().map(|(d, _)| *d).collect();
@@ -380,7 +395,7 @@ pub async fn run(
     if let Some(host) = preferred_host {
         cdn = cdn.prefer(&host);
     }
-    let cdn = Arc::new(cdn);
+    let cdn = Arc::new(cdn.find_cache().await);
     if cdn.server_count() == 0 {
         return Err("Steam returned no HTTPS content servers".into());
     }
@@ -589,8 +604,8 @@ pub(crate) fn discard(req: &InstallRequest, app: &OwnedApp) {
 /// After a cancelled download: delete the folder of a new install, or just
 /// the unfinished `*.sirpart` files of an update (the game stays playable).
 fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
-    // Only ever inside <library>/steamapps/common/<game>.
-    let common = req.library.join("steamapps").join("common");
+    // Only ever inside <library>/steamapps/common/<game>, or music/<soundtrack>.
+    let common = req.library.join("steamapps").join(local::content_folder(dir));
     if let Err(e) = local::validate_common_child(&common, dir) {
         tracing::warn!("cancelled: {e}");
         return;
@@ -667,7 +682,7 @@ fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
 /// What the folder of a game holds in this library. An install there takes that
 /// much less room, see [`check_size`].
 pub fn size_there(app: &OwnedApp, library: &Path) -> u64 {
-    install_folder_name(app).map_or(0, |folder| dir_size(&library.join("steamapps").join("common").join(folder)))
+    install_folder_name(app).map_or(0, |folder| dir_size(&content_dir(library, app, &folder).join(&folder)))
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -763,6 +778,30 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soundtrack_goes_to_the_music_folder_without_its_lossless_files() {
+        let library = std::env::temp_dir().join(format!("sir-music-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&library);
+        std::fs::create_dir_all(library.join("steamapps").join("common")).unwrap();
+        let depot = |id, high_quality| model::DepotInfo { id, high_quality, manifests: vec![("public".into(), 1, 5)], ..Default::default() };
+        let app = OwnedApp { app_id: 1, name: "Songs".into(), install_dir: "Songs".into(), kind: "music".into(), depots: vec![depot(2, false), depot(3, true)], ..Default::default() };
+        let req = InstallRequest { app_id: 1, library: library.clone(), language: "english".into(), ..Default::default() };
+        let picked = |installed: &[u32]| pick_depots(&app, &HashSet::new(), &req, &installed.iter().copied().collect()).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!((picked(&[]), picked(&[2, 3])), (vec![2], vec![2, 3]));
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        assert_eq!(game_folder(&req, &OwnedApp { kind: "game".into(), ..app.clone() }).unwrap(), library.join("steamapps/common/Songs"));
+        // The folder of a game with the same name is not for it.
+        std::fs::create_dir_all(library.join("steamapps/common/Songs")).unwrap();
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        // One that an earlier version put with the games stays there.
+        let record = |id: u32| std::fs::write(library.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "installdir" "Songs" }}"#)).unwrap();
+        record(1);
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/common/Songs"));
+        record(2);
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        let _ = std::fs::remove_dir_all(&library);
+    }
 
     #[test]
     fn only_confirmed_key_denials_exclude_depots() {

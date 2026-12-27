@@ -93,6 +93,64 @@ pub fn account_id(steam_id: SteamId) -> u32 {
     (steam_id & 0xFFFF_FFFF) as u32
 }
 
+/// What Steam knows of a soundtrack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Album {
+    pub artist: String,
+    /// Hash of the picture on the front, for [`art::icon`].
+    pub cover: Option<String>,
+    /// Hashes of the other pictures.
+    pub pictures: Vec<String>,
+    /// In the order of the discs.
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub disc: u32,
+    pub number: u32,
+    pub name: String,
+    pub seconds: u32,
+}
+
+/// The product key that Steam keeps for an app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdKey {
+    /// The menu of the game offers to show it.
+    pub menu: bool,
+    /// Steam shows it before the game starts.
+    #[serde(default)]
+    pub start: bool,
+    /// It may be copied: the game takes a pasted one.
+    pub copy: bool,
+    /// The app that has the key, when it isn't this one.
+    pub of: Option<AppId>,
+    /// Steam's number for the only system the app is for, -1 for several.
+    pub system: i32,
+}
+
+/// A license agreement that has to be accepted before a game can be played.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreement {
+    /// The name under which Steam remembers the answer ("377160_eula_0").
+    pub id: String,
+    pub url: String,
+    /// It goes up when the text changes, and Steam asks again.
+    pub version: u32,
+    /// Only in these countries. Empty: everywhere.
+    pub countries: Vec<String>,
+}
+
+/// Text that a log doesn't show.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
 /// An app the logged-in account owns, resolved through PICS.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OwnedApp {
@@ -165,6 +223,13 @@ pub struct OwnedApp {
     /// Languages of the interface or the subtitles, as Steam writes them ("french").
     #[serde(default)]
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub agreements: Vec<Agreement>,
+    #[serde(default)]
+    pub album: Option<Album>,
+    /// Steam has a product key for it, which the player may need.
+    #[serde(default)]
+    pub cd_key: Option<CdKey>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]
@@ -343,6 +408,9 @@ pub struct DepotInfo {
     /// manifests under that app.
     #[serde(default)]
     pub from_app: Option<AppId>,
+    /// The lossless files of a soundtrack.
+    #[serde(default)]
+    pub high_quality: bool,
     /// (branch, manifest gid, size in bytes)
     pub manifests: Vec<(String, u64, u64)>,
 }
@@ -456,6 +524,9 @@ pub struct DownloadStatus {
     /// When it finished or failed (Unix time).
     #[serde(default)]
     pub ended: Option<u64>,
+    /// The data comes from a cache server on the home network.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 impl DownloadStatus {
@@ -537,6 +608,18 @@ pub struct LaunchOption {
     /// Beta branch this launch option applies to (`config.betakey`). Empty means default/any branch.
     #[serde(default)]
     pub beta_key: String,
+    /// What it is ("default", "option1", "server"…). Empty or "none": what `description` says.
+    #[serde(default)]
+    pub kind: String,
+    /// "32" or "64": only for a system of that kind. Empty means any.
+    #[serde(default)]
+    pub arch: String,
+    /// Only for who owns this DLC.
+    #[serde(default)]
+    pub dlc: Option<AppId>,
+    /// `description` in other languages, by Steam's name of the language.
+    #[serde(default)]
+    pub localized: Vec<(String, String)>,
 }
 
 impl LaunchOption {

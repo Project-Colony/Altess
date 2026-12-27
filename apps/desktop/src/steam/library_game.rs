@@ -389,6 +389,14 @@ fn edge(t: f32) -> f32 {
 impl Library {
     /// A game of the account, installed or not.
     pub(crate) fn steam_game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        if self.steam_album_page(id, ui, ctx) {
+            let name = ctx.state.app_name(id).unwrap_or_default().to_owned();
+            if !self.in_background(ui, t) {
+                let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
+                self.dialogs(ui, t, ctx, id, &name, installed.as_ref());
+            }
+            return true;
+        }
         let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).filter(|app| !app.is_dlc());
         let mut installs = ctx.local.games.iter().filter(|game| game.app_id == id);
         // The same copy as `entries()` takes: see `Library::game_page`.
@@ -681,6 +689,7 @@ impl Library {
         let installed = ctx.local.games.iter().any(|g| g.app_id == id);
         let of = |update: &'static str, download: &'static str| if installed { update } else { download }.to_owned();
         match self.main_action(ctx, id) {
+            MainAction::Play if is_album(ctx, id) => make(t!("Play Album"), Look::Play, Press::Main),
             MainAction::Play => make(t!("Play"), Look::Play, Press::Main),
             MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::AskStop),
             MainAction::Update => with(make(t!("Update|steam"), Look::Install, Press::Main), t!("Update Required").into(), None),
@@ -744,7 +753,7 @@ impl Library {
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
         self.steam_pc_question(ui, ctx);
         let (title, text, yes) = match self.dialog {
-            Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
+            Some(Dialog::Stop(id)) if ctx.state.running.contains(&id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
             Some(Dialog::RemoveCustom(id)) if let Some(i) = self.custom_index(id) => (
                 t!("Remove non-Steam game from your library"),
                 t!("The pictures and the Proton version that you chose for {name} are lost.", name = self.custom[i].name),

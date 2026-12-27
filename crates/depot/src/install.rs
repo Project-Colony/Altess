@@ -3,7 +3,8 @@
 //! - Files that are already correct are skipped.
 //! - On updates, chunks that didn't change are copied from the installed file
 //!   instead of downloaded (the old manifest says where they are).
-//! - Chunks download in parallel; each is verified (SHA-1) before it's written.
+//! - Chunks download in parallel; each is verified (SHA-1) before it's written,
+//!   those from a cache on the home network too.
 //! - A chunk that no server answers for is tried again until the connection is
 //!   back (see [`CUT_LIMIT`]). When a download stops, the chunks that have
 //!   arrived are still written.
@@ -72,6 +73,8 @@ pub struct Progress {
     /// Parallel chunk downloads.
     pub concurrency: AtomicU32,
     pub phase: std::sync::Mutex<Phase>,
+    /// Chunks come from a cache server on the home network.
+    pub from_cache: AtomicBool,
     /// Things worth telling the user that don't stop the download,
     /// e.g. a part of the game this account doesn't include.
     pub notes: std::sync::Mutex<Vec<String>>,
@@ -725,8 +728,14 @@ async fn wait_while_paused(progress: &Progress) {
 
 async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant, ended: &Semaphore) -> Result<Vec<u8>> {
     let mut last = None;
-    for _ in 0..3 {
-        let raw = until_ended(ended, cdn.chunk(w.depot, &w.chunk.sha)).await??;
+    // The cache on the home network has one attempt, then the content servers
+    // have three.
+    let mut cached = until_ended(ended, cdn.cached_chunk(w.depot, &w.chunk.sha)).await?;
+    for _ in 0..3 + usize::from(cached.is_some()) {
+        let (raw, asked) = match cached.take() {
+            Some((raw, asked)) => (raw, Some(asked)),
+            None => (until_ended(ended, cdn.chunk(w.depot, &w.chunk.sha)).await??, None),
+        };
         let len = raw.len() as u64;
         let key = w.key.clone();
         let sha = w.chunk.sha.clone();
@@ -741,8 +750,12 @@ async fn download(cdn: &Cdn, w: &Work, progress: &Progress, started: Instant, en
         })
         .await
         .map_err(|e| Error::Format(format!("chunk decode task failed: {e}")))?;
+        if let Some(asked) = asked {
+            cdn.judge_cache(asked, matches!(decoded, Ok(Some(_))));
+        }
         match decoded {
             Ok(Some(data)) => {
+                progress.from_cache.store(cdn.uses_cache(), Ordering::Relaxed);
                 let total = progress.downloaded.fetch_add(len, Ordering::Relaxed) + len;
                 // Once the download has ended there is no rate to keep.
                 let _ = until_ended(ended, throttle(progress, total, started)).await;
@@ -1272,23 +1285,32 @@ mod stop_tests {
     struct Game {
         dir: PathBuf,
         server: Local,
+        /// More content servers.
+        others: Vec<Local>,
+        /// The player picked the last of them.
+        picked: bool,
+        cache: Option<Local>,
         chunks: u8,
+    }
+
+    /// A chunk as the servers have it.
+    fn packed(i: u8) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("z", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zip.write_all(&data(i)).unwrap();
+        crypto::symmetric_encrypt_for_tests(&zip.finish().unwrap().into_inner(), &KEY, [i; 16])
     }
 
     impl Game {
         fn new(name: &str, chunks: u8) -> Game {
-            use std::io::Write;
             let dir = std::env::temp_dir().join(format!("sir-stop-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             let server = Local::start();
             for i in 0..chunks {
-                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-                zip.start_file("z", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
-                zip.write_all(&data(i)).unwrap();
-                let packed = zip.finish().unwrap().into_inner();
-                server.serve(&sha(i), crypto::symmetric_encrypt_for_tests(&packed, &KEY, [i; 16]));
+                server.serve(&sha(i), packed(i));
             }
-            Game { dir, server, chunks }
+            Game { dir, server, others: Vec::new(), picked: false, cache: None, chunks }
         }
 
         fn whole(&self) -> Vec<u8> {
@@ -1311,7 +1333,13 @@ mod stop_tests {
                 ..Default::default()
             };
             let job = DepotJob { depot: 1, manifest: Manifest { files: vec![file], ..Default::default() }, key: KEY.to_vec(), old: None };
-            let (cdn, dir, progress) = (Arc::new(Cdn::plain(&[&self.server.host])), self.dir.clone(), progress.clone());
+            let cache: Vec<_> = self.cache.iter().map(Local::addr).collect();
+            let hosts: Vec<&str> = std::iter::once(&self.server).chain(&self.others).map(|s| s.host.as_str()).collect();
+            let mut cdn = Cdn::plain(&hosts);
+            if self.picked {
+                cdn = cdn.prefer(hosts.last().unwrap());
+            }
+            let (cdn, dir, progress) = (Arc::new(cdn.with_cache(&cache)), self.dir.clone(), progress.clone());
             tokio::spawn(async move { install(cdn, &dir, vec![job], progress).await })
         }
     }
@@ -1456,6 +1484,144 @@ mod stop_tests {
         assert_eq!(second.fetched_before.load(Ordering::Relaxed), 4 * SIZE as u64);
         assert!((0..8).all(|i| game.server.asked_for(&sha(i)) == 1));
         assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+    }
+
+    #[tokio::test]
+    async fn chunks_come_from_the_cache_at_home() {
+        let mut game = Game::new("cache", 8);
+        let cache = game.server.twin();
+        game.cache = Some(cache.clone());
+        let progress = progress(0);
+        let report = game.start(&progress).await.unwrap().unwrap();
+        assert_eq!((cache.asked(), game.server.asked()), (8, 0));
+        assert!(progress.from_cache.load(Ordering::Relaxed));
+        assert_eq!(report.downloaded_bytes, (0..8).map(|i| packed(i).len() as u64).sum::<u64>());
+        assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+    }
+
+    #[tokio::test]
+    async fn wrong_chunks_of_the_cache_are_fetched_from_a_content_server() {
+        // Not a chunk at all, or a good one that belongs elsewhere.
+        for (name, shift) in [("cache-junk", None), ("cache-mixed", Some(1))] {
+            let mut game = Game::new(name, 40);
+            let cache = Local::start();
+            for i in 0..40 {
+                cache.serve(&sha(i), shift.map_or(b"not this chunk".to_vec(), |s| packed((i + s) % 40)));
+            }
+            game.cache = Some(cache.clone());
+            let progress = progress(0);
+            game.start(&progress).await.unwrap().unwrap();
+            assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+            assert!((0..40).all(|i| game.server.asked_for(&sha(i)) == 1));
+            // Four failures, and the three requests that were under way then.
+            assert!((4..=7).contains(&cache.asked()), "{}", cache.asked());
+            assert!(!progress.from_cache.load(Ordering::Relaxed));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_download_goes_on_when_the_cache_goes_away() {
+        for (name, end) in [("cache-off", Answer::HangUp), ("cache-hangs", Answer::Silent)] {
+            let mut game = Game::new(name, 40);
+            let cache = game.server.twin();
+            // Neither is faster, so only the failures count.
+            cache.set(Answer::Slow);
+            game.server.set(Answer::Slow);
+            game.cache = Some(cache.clone());
+            let progress = progress(0);
+            let task = game.start(&progress);
+            while cache.asked() < 12 {
+                after(5).await;
+            }
+            assert!(progress.from_cache.load(Ordering::Relaxed));
+            cache.set(end);
+            let begun = Instant::now();
+            task.await.unwrap().unwrap();
+            assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+            assert!(cache.asked() + game.server.asked() > 40 && cache.asked() < 24, "{} and {}", cache.asked(), game.server.asked());
+            assert!(!progress.from_cache.load(Ordering::Relaxed));
+            // One wait for all that were under way.
+            assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+        }
+    }
+
+    /// Downloads it with this many connections. How often the cache was asked
+    /// and whether it was in use at the end.
+    async fn run(game: &Game, connections: u32) -> (usize, bool, Duration) {
+        let progress = progress(0);
+        progress.concurrency.store(connections, Ordering::Relaxed);
+        let begun = Instant::now();
+        game.start(&progress).await.unwrap().unwrap();
+        assert!(fs::read(game.dir.join("game.bin")).unwrap() == game.whole());
+        (game.cache.as_ref().unwrap().asked(), progress.from_cache.load(Ordering::Relaxed), begun.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_content_server_without_the_game_doesnt_cost_the_cache() {
+        for (name, refusal, picked) in [("lacks", 404, false), ("lacks-picked", 404, true), ("refuses-picked", 403, true)] {
+            let mut game = Game::new(name, 200);
+            game.others = (0..3).map(|_| game.server.twin()).collect();
+            game.server.set(Answer::Slow);
+            game.others.iter().for_each(|s| s.set(Answer::Slow));
+            game.others[2].set(Answer::Status(refusal));
+            game.picked = picked;
+            // It has nothing of the game yet.
+            let cache = Local::start();
+            cache.set(Answer::Miss);
+            game.cache = Some(cache);
+            let (asked, in_use, _) = run(&game, 16).await;
+            let refused = game.others[2].asked();
+            assert!(in_use && refused <= 20, "{name}: {refused}");
+            // All chunks but the few that compare the content servers with it.
+            assert!((195..=200).contains(&(asked - refused)), "{name}: {asked}, {refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_cache_is_left_for_the_content_servers() {
+        // The first is slower than a single connection to the content server. The
+        // second is faster than that, but not than 16 of them.
+        for (name, chunks, cache, server, most) in
+            [("slow-cache", 64, Answer::After(1900), Answer::Chunk, 20), ("slower-cache", 240, Answer::After(600), Answer::Slow, 80)]
+        {
+            let mut game = Game::new(name, chunks);
+            game.cache = Some(game.server.twin());
+            game.cache.as_ref().unwrap().set(cache);
+            game.server.set(server);
+            let (asked, in_use, took) = run(&game, 16).await;
+            assert!(!in_use && asked <= most, "{name}: {asked} in {took:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cache_is_used_again_after_a_short_cut() {
+        let mut game = Game::new("short-cut", 240);
+        let cache = game.server.twin();
+        game.cache = Some(cache.clone());
+        let both = |answer| {
+            game.server.set(answer);
+            cache.set(answer);
+        };
+        both(Answer::After(200));
+        let cut = async {
+            after(700).await;
+            both(Answer::HangUp);
+            after(500).await;
+            both(Answer::After(200));
+        };
+        let ((_, in_use, _), ()) = tokio::join!(run(&game, 16), cut);
+        assert!(in_use);
+        assert!(cache.asked() > game.server.asked(), "{} and {}", cache.asked(), game.server.asked());
+    }
+
+    #[tokio::test]
+    async fn a_silent_cache_holds_a_single_connection_once() {
+        let mut game = Game::new("silent-cache", 8);
+        let cache = Local::start();
+        cache.set(Answer::Silent);
+        game.cache = Some(cache);
+        let (asked, in_use, took) = run(&game, 1).await;
+        assert!(asked == 1 && !in_use && took < Duration::from_secs(4), "{asked} in {took:?}");
     }
 
     #[tokio::test]

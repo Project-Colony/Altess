@@ -7,6 +7,9 @@ pub const SERVICE_METHOD_CALL_FROM_CLIENT: u32 = 151;
 pub const CLIENT_HEARTBEAT: u32 = 703;
 pub const CLIENT_LOG_OFF: u32 = 706;
 pub const CLIENT_CHANGE_STATUS: u32 = 716;
+/// The product key of a game (answered with 785). Both are structs, see [`crate::Packet::encode_struct`].
+pub const CLIENT_GET_LEGACY_GAME_KEY: u32 = 730;
+pub const CLIENT_GET_LEGACY_GAME_KEY_RESPONSE: u32 = 785;
 pub const CLIENT_GAMES_PLAYED: u32 = 742;
 pub const CLIENT_GAMES_PLAYED_WITH_DATA_BLOB: u32 = 5410;
 pub const CLIENT_PLAYING_SESSION_STATE: u32 = 9600;
@@ -16,6 +19,9 @@ pub const CLIENT_PERSONA_STATE: u32 = 766;
 pub const CLIENT_FRIENDS_LIST: u32 = 767;
 pub const CLIENT_ACCOUNT_INFO: u32 = 768;
 pub const CLIENT_LICENSE_LIST: u32 = 780;
+/// How many are in a group, online and in a game (asked for with 5554).
+pub const CLIENT_CLAN_STATE: u32 = 822;
+pub const CLIENT_GET_CLAN_ACTIVITY_COUNTS: u32 = 5554;
 pub const CLIENT_REQUEST_FRIEND_DATA: u32 = 815;
 pub const CLIENT_LOGON: u32 = 5514;
 pub const CLIENT_WALLET_INFO_UPDATE: u32 = 5528;

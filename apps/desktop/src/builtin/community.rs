@@ -657,7 +657,8 @@ impl Community {
     fn overview(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let state = ctx.state;
         let count = |rel: model::Relationship| state.friends.values().filter(|r| **r == rel).count();
-        let (friends_n, invites_n) = (count(model::Relationship::Friend), count(model::Relationship::RequestRecipient));
+        let group_invites = state.clans.values().filter(|r| **r == client::community_actions::ClanRelationship::Invited).count();
+        let (friends_n, invites_n) = (count(model::Relationship::Friend), count(model::Relationship::RequestRecipient) + group_invites);
         let blocked_n = state.friends.values().filter(|r| matches!(r, model::Relationship::Blocked | model::Relationship::Ignored)).count();
         egui::Frame::new().inner_margin(Margin::same(28)).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -914,8 +915,37 @@ impl Community {
         let sent = pick(model::Relationship::RequestInitiator);
         ui.label(w::text_bold(t!("Invites"), 20.0, t.text));
         ui.add_space(10.0);
-        if received.is_empty() && sent.is_empty() {
+        let groups = super::hub::group::invitations(ctx.state);
+        if received.is_empty() && sent.is_empty() && groups.is_empty() {
             ui.label(w::text(t!("No pending invites."), 13.5, t.text_faint));
+        }
+        if !groups.is_empty() {
+            ui.label(w::text_bold(format!("{}  ·  {}", t!("Incoming Steam Group Invites").to_uppercase(), groups.len()), 11.5, t.text_faint));
+            ui.add_space(6.0);
+        }
+        for id in groups {
+            let group = ctx.state.persona(id);
+            let (waiting, lost) = super::hub::group::changing(ui.ctx(), ctx.state, id);
+            lost.into_iter().for_each(|why| ctx.toast(i18n::tr_dyn(why)));
+            egui::Frame::new().fill(t.surface).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width().min(720.0));
+                ui.horizontal(|ui| {
+                    w::avatar(ui, t, &art::avatar(group.avatar_hash.as_deref()), 36.0, None);
+                    ui.label(w::text_semibold(super::hub::group::name_of(ctx.state, id), 14.0, t.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (accept, icon, label, kind) in [(false, icons::X, t!("Ignore"), w::Kind::Ghost), (true, icons::CHECK, t!("Accept"), w::Kind::Primary)] {
+                            let clicked = ui.add_enabled_ui(!waiting, |ui| w::button(ui, t, Some(icon), label, kind, w::Size::Sm).clicked()).inner;
+                            if clicked && let Some(command) = super::hub::group::change_place(ctx.state, id, client::hub::Request::AnswerGroupInvite { group: id, accept }) {
+                                ctx.send(command);
+                            }
+                        }
+                        if w::button(ui, t, Some(icons::USERS_THREE), t!("Group page"), w::Kind::Secondary, w::Size::Sm).clicked() {
+                            ctx.navigate("group", Some(id.to_string()));
+                        }
+                    });
+                });
+            });
+            ui.add_space(6.0);
         }
         for (title, list, incoming) in [(t!("RECEIVED"), received, true), (t!("SENT"), sent, false)] {
             if list.is_empty() {
@@ -931,6 +961,11 @@ impl Community {
                         let name = if p.name.is_empty() { p.steam_id.to_string() } else { p.name.clone() };
                         ui.label(w::text_semibold(name, 14.0, t.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // The row of a group that was answered is gone, and this one may stand in its place.
+                            if incoming && let Some(left) = super::hub::group::settling(ctx.state) {
+                                ui.ctx().request_repaint_after(left);
+                                ui.disable();
+                            }
                             if incoming {
                                 if w::button(ui, t, Some(icons::X), t!("Ignore"), w::Kind::Ghost, w::Size::Sm).clicked() {
                                     ctx.send(client::Command::RemoveFriend { steam_id: p.steam_id });

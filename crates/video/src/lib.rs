@@ -26,6 +26,8 @@ mod ffdec;
 #[cfg(windows)]
 mod mf;
 #[cfg(not(windows))]
+pub mod music;
+#[cfg(not(windows))]
 mod pulse;
 #[cfg(windows)]
 mod wasapi;

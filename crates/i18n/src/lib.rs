@@ -170,7 +170,7 @@ pub fn tr_dyn(english: &str) -> String {
 
 /// Errors that have a value in them, mostly of a download, a move or an upload. They come
 /// as whole sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 20] = [
+const WITH_VALUES: [&str; 22] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -183,6 +183,8 @@ const WITH_VALUES: [&str; 20] = [
     "{path} changed after it was copied and was kept. It may hold a newer save.",
     "Can't write to {path} ({why}). Nothing was moved.",
     "Could not make the link {path} ({why}). Drives with exFAT or FAT can't hold links.",
+    "Steam refused it (error {code})",
+    "Couldn't join group chat: {why}",
     "Steam storage rejected the upload ({why}).",
     "Steam Chat couldn't start the upload ({why}).",
     "Steam Chat rejected the upload session ({why}).",

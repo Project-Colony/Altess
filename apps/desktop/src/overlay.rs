@@ -179,6 +179,12 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    /// What was typed and picked on the community pages belongs to the account that is gone.
+    pub fn forget_account(&mut self) {
+        self.community.forget_account();
+        self.achievements.forget_account();
+    }
+
     pub fn new(ctx: &egui::Context) -> Self {
         let pressed = Arc::new(AtomicBool::new(false));
         let hotkey = crate::overlay_keys::current().overlay.hotkey();

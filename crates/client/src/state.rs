@@ -171,6 +171,13 @@ pub struct State {
     pub friends: HashMap<SteamId, Relationship>,
     /// Steam has sent the list of friends, which may be empty.
     pub friends_loaded: bool,
+    /// Groups the account is in, is invited to or has asked to join. Their names
+    /// and pictures are in `personas`, for those that invite it.
+    pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
+    /// When that list last changed.
+    pub clans_changed: Option<std::time::Instant>,
+    /// Members, online and in a game, of the groups that invite the account.
+    pub clan_counts: HashMap<SteamId, (u32, u32, u32)>,
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
@@ -206,6 +213,8 @@ pub struct State {
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
     pub launching: Option<AppId>,
     pub playing: Option<AppId>,
+    /// Everything that Aurora has started and that runs: SteamVR goes on behind its games.
+    pub running: std::collections::HashSet<AppId>,
     /// The running game's lobby, if it's in one ("Invite to lobby").
     pub game_lobby: Option<u64>,
     /// The running game's join string, rich presence `connect` ("Invite to game").
@@ -313,6 +322,7 @@ impl State {
                     self.emoticons = None;
                     self.trade_offer_url = None;
                     self.friends_loaded = false;
+                    self.clans.clear();
                     self.friend_apps.clear();
                     self.friend_reviews.clear();
                     self.review_votes.clear();
@@ -364,7 +374,7 @@ impl State {
             Event::Locations { country, state, result: Ok(l) } => {
                 self.locations.insert((country.clone(), state.clone()), l.clone());
             }
-            Event::Locations { .. } | Event::ProfileSaved { .. } => {}
+            Event::Locations { .. } | Event::ProfileSaved { .. } | Event::Broadcast { .. } | Event::CdKey { .. } | Event::AgreementText { .. } => {}
             Event::Comments { steam_id, result } => {
                 self.comments.insert(*steam_id, result.clone());
             }
@@ -623,6 +633,15 @@ impl State {
                 self.friends = list.iter().copied().collect();
                 self.friends_loaded = true;
             }
+            Event::Clans(list) => {
+                let before = std::mem::replace(&mut self.clans, list.iter().copied().collect());
+                let changed: std::collections::HashSet<SteamId> = before.keys().chain(self.clans.keys()).filter(|id| before.get(id) != self.clans.get(id)).copied().collect();
+                if !changed.is_empty() {
+                    self.clans_changed = Some(std::time::Instant::now());
+                    self.hub.place_changed(&changed);
+                }
+            }
+            Event::ClanCounts { clan, members, online, in_game } => _ = self.clan_counts.insert(*clan, (*members, *online, *in_game)),
             Event::FriendCategories(list) => {
                 self.friend_categories = list.clone();
                 self.friend_categories.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
@@ -911,6 +930,7 @@ impl State {
                     self.launching = None;
                 }
                 self.playing = Some(*app_id);
+                self.running.insert(*app_id);
                 self.game_lobby = None;
                 self.game_connect = None;
                 // Show it on our own status right away, like Steam (unless
@@ -922,6 +942,7 @@ impl State {
                 }
             }
             Event::GameStopped { app_id } => {
+                self.running.remove(app_id);
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -937,7 +958,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::LaunchChoice { app_id, .. } | Event::CdKeyFirst { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }

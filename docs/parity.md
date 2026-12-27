@@ -17,7 +17,7 @@ adding funds included.
 | Downloads and installs | 1 | Copies from another PC on the local network go through the official client |
 | Store | 0.75 | Checkout happens on Steam's website (Steam requires it); no discovery queue; can't write reviews |
 | Friends and chat | 0.75 | No group chats or voice chat |
-| Community | 0.5 | Reading only for discussions; badge pages, groups and someone's reviews open Steam's website |
+| Community | 0.5 | Badge pages and someone's reviews open Steam's website |
 | Inventory and Market | 0.75 | Trade offers open Steam's website; no Market search page |
 | Steam Cloud | 1 | Can't delete files from the cloud |
 | Steam features inside games | 0.75 | Networking sockets / messages through Valve's relays (strangers on the official client); hosting game servers; inventory item definitions |
@@ -81,6 +81,7 @@ adding funds included.
 | Queue, pause, resume, cancel; the download survives a restart and resumes | Done |
 | Separate network and disk speeds, and what it's doing (downloading, writing to disk, verifying) | Done |
 | Every Steam download region and partner CDNs, sorted by measured speed | Done |
+| A cache server on the home network (LanCache), found as Steam finds it | Done, but not tried with a real cache yet. Only parts of games come from it, over plain HTTP, and each is checked against the manifest |
 | Bandwidth limit, update schedule, downloads while playing, automatic updates | Done |
 | Ask before quitting during a download | Done |
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
@@ -130,9 +131,10 @@ All native, no web view.
 | Community hub per game: screenshots, artwork, videos, news | Done |
 | Workshop item pages: media, description, required items, change notes, comments; subscribe, rate, favorite | Done. Rating and favoriting weren't tested on a real account |
 | Guides: list, sorts, search, reader with contents | Done |
-| Discussions: forums, topics, threads with quotes and spoilers | Reading only |
+| Discussions: forums, topics, threads with quotes and spoilers, answers, new discussions | Done. Posting wasn't tested on a real account |
+| Steam groups: front, announcements, discussions, events, members, comments; joining, leaving, invitations | Done. A single announcement or event opens Steam's website. Joining, leaving and commenting weren't tested on a real account |
 | Steam Support: your requests and replies | Done. New requests open Steam's help site |
-| Badge pages, groups, someone's friends and reviews | Open Steam's website |
+| Badge pages, someone's friends and reviews | Open Steam's website |
 
 ## Inventory and Market
 
