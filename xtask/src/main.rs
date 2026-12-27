@@ -137,7 +137,9 @@ fn package() -> Result {
     } else {
         eprintln!("warning: no 32-bit MinGW found: 32-bit games will start without Steam features (no steamclient32.dll).");
     }
-    copy(&root.join("LICENSE"), &stage.join("LICENSE"))?;
+    for text in ["LICENSE", "LICENSE-MIT"] {
+        copy(&root.join(text), &stage.join(text))?;
+    }
     copy(&root.join("README.md"), &stage.join("README.md"))?;
 
     let payload = pkg.join("payload.zip");

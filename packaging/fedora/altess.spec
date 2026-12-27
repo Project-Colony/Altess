@@ -7,8 +7,8 @@ Name:           altess
 Version:        %{altess_version}
 Release:        1
 Summary:        Unofficial Steam client written in Rust
-License:        MIT
-URL:            https://github.com/mollie2999/Aurora
+License:        GPL-3.0-or-later AND MIT
+URL:            https://github.com/Project-Colony/Altess
 Source0:        Altess-Linux-x86_64.tar.gz
 ExclusiveArch:  x86_64
 Requires:       libglvnd-glx, libxkbcommon, libxkbcommon-x11
@@ -53,7 +53,7 @@ SingleMainWindow=true
 DESKTOP
 
 %files
-%license LICENSE
+%license LICENSE LICENSE-MIT
 %doc README.md
 /opt/altess/
 %{_bindir}/altess
