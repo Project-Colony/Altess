@@ -508,7 +508,7 @@ mod tests {
         }
 
         /// The page: where its pictures are, with their textures, and its texts.
-        fn draw(&mut self) -> (Vec<(Rect, egui::TextureId)>, Vec<String>) {
+        fn draw(&mut self) -> (Vec<(Rect, egui::TextureId)>, Vec<(String, Rect)>) {
             let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
             let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
             let mut ctx = Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions);
@@ -520,7 +520,7 @@ mod tests {
                 Shape::Rect(r) => r.brush.as_ref().map(|b| (r.rect, b.fill_texture_id)),
                 _ => None,
             };
-            (out.shapes.iter().filter_map(picture).collect(), crate::steam::settings_window::texts(&out.shapes).into_iter().map(|t| t.0).collect())
+            (out.shapes.iter().filter_map(picture).collect(), crate::steam::settings_window::texts(&out.shapes))
         }
     }
 
@@ -541,6 +541,18 @@ mod tests {
     }
 
     #[test]
+    fn the_links_stand_under_the_last_game_on_a_short_page() {
+        let mut bench = Bench::new();
+        let game = |app_id, name: &str| model::RecentGame { app_id, name: name.into(), details: vec!["61.4 h".into()], ..Default::default() };
+        bench.state.profile_pages.insert(2, Ok(model::ProfilePage { recent: vec![game(620, "Portal 2")], ..Default::default() }));
+        bench.draw();
+        let texts = bench.draw().1;
+        let top = |text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1.top();
+        assert!((60.0..130.0).contains(&(top("Wishlist") - top("Portal 2"))), "{} {}", top("Portal 2"), top("Wishlist"));
+        assert!(top("Nova") - top("Wishlist") < 200.0, "the comments follow");
+    }
+
+    #[test]
     fn the_field_for_a_comment_stands_where_steam_takes_one() {
         use model::ProfileWall::*;
         for (wall, field, comments) in [(None, true, true), (Some(Unknown), true, true), (Some(Open), true, true), (Some(ReadOnly), false, true), (Some(Closed), false, false)] {
@@ -555,7 +567,7 @@ mod tests {
                 }
                 bench.draw();
                 let texts = bench.draw().1;
-                let has = |text: &str| texts.iter().any(|t| t == text);
+                let has = |text: &str| texts.iter().any(|t| t.0 == text);
                 assert_eq!((has("Add a comment") || has("Add a comment…"), has("Nova")), (field, comments), "{wall:?} {steam} {texts:?}");
             }
         }

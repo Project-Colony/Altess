@@ -162,6 +162,7 @@ impl People {
                 };
                 vec![Event::ProfilePage { steam_id: *steam_id, result: Ok(ProfilePage { level: Some(level), featured_badge: Some(badge), recent, wall, ..Default::default() }) }]
             }
+            Command::LoadShowcases { steam_id, .. } if *steam_id != ME => vec![Event::Showcases { steam_id: *steam_id, result: Ok(Vec::new()) }],
             Command::LoadComments { steam_id, .. } if *steam_id != ME => {
                 let items = if *steam_id == BASE + 102 { Vec::new() } else { vec![Comment { id: 1, author: BASE + 103, name: "Quartz".into(), avatar: Some(model::art::avatar(None)), time: 1_797_000_000, html: "Good game last night".into() }] };
                 vec![Event::Comments { steam_id: *steam_id, result: Ok(Comments { total: items.len() as u32, items }) }]

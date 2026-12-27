@@ -368,7 +368,9 @@ impl Profile {
                 recent_game(ui, t, ctx, id, g);
             }
             ui.add_space(16.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // A row by itself would take all the height that is left and stand in its middle.
+            let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let link = |ui: &mut Ui, label: &str| ui.add(egui::Label::new(w::text(label, 13.0, t.text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 if link(ui, t!("Reviews")) {
