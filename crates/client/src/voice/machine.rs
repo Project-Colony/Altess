@@ -178,6 +178,11 @@ impl Machine {
         self.deaf
     }
 
+    /// There is a call, or one is being made.
+    pub fn has_call(&self) -> bool {
+        self.active.is_some()
+    }
+
     /// What the app shows.
     pub fn state(&self) -> VoiceState {
         let call = self.active.as_ref().map(|a| Call {

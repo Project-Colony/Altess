@@ -6,7 +6,7 @@
 
 use crate::audio::{Backend, Stream};
 use model::voice::TalkMode;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -111,9 +111,15 @@ pub enum Seen {
 
 struct Held {
     name: String,
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+struct Now {
     /// One bit for each [`Seen`].
-    by: Mutex<u8>,
-    tx: Sender<bool>,
+    by: u8,
+    /// Who wants to know of it, with the number of their [`Follow`].
+    tell: Vec<(u64, Box<dyn FnMut(bool) + Send>)>,
 }
 
 /// Tells whether the key is held. A clone is the same key.
@@ -122,54 +128,99 @@ pub struct KeyState(Arc<Held>);
 
 impl KeyState {
     pub fn set(&self, seen: Seen, down: bool) {
-        let mut by = self.0.by.lock().unwrap();
-        let was = *by;
-        *by = if down { was | seen as u8 } else { was & !(seen as u8) };
+        let mut now = self.0.now.lock().unwrap();
+        let was = now.by;
+        now.by = if down { was | seen as u8 } else { was & !(seen as u8) };
         // Two of them can see the same press: it counts until none holds it.
-        if (was == 0) != (*by == 0) {
-            let _ = self.0.tx.send(*by != 0);
+        if (was == 0) != (now.by == 0) {
+            let down = now.by != 0;
+            now.tell.iter_mut().for_each(|(_, tell)| tell(down));
         }
     }
 }
 
-/// The keys that are followed now, for [`window_key`].
-static FOLLOWED: Mutex<Vec<Weak<Held>>> = Mutex::new(Vec::new());
+/// A key that somebody follows, with what sees it in other programs.
+struct Followed {
+    state: KeyState,
+    _elsewhere: Mutex<Option<Box<dyn Stream>>>,
+}
+
+/// The keys that are followed now.
+static FOLLOWED: Mutex<Vec<Weak<Followed>>> = Mutex::new(Vec::new());
+
+fn followed() -> Vec<Arc<Followed>> {
+    FOLLOWED.lock().unwrap().iter().filter_map(Weak::upgrade).collect()
+}
 
 /// A key or mouse button in a window of Aurora. On Wayland nobody else sees it.
 pub fn window_key(name: &str, down: bool) {
-    FOLLOWED.lock().unwrap().iter().filter_map(Weak::upgrade).filter(|h| h.name == name).for_each(|h| KeyState(h).set(Seen::Window, down));
+    followed().iter().filter(|f| f.state.0.name == name).for_each(|f| f.state.set(Seen::Window, down));
 }
 
 /// The window lost the keyboard, and won't hear that a key was let go.
 pub fn window_left() {
-    FOLLOWED.lock().unwrap().iter().filter_map(Weak::upgrade).for_each(|h| KeyState(h).set(Seen::Window, false));
+    followed().iter().for_each(|f| f.state.set(Seen::Window, false));
 }
 
-/// Follows one key until it is dropped.
+/// Follows one key until it is dropped. All who follow the same key at the same
+/// time share it, so that the last ones to come know when it is held already.
 pub(crate) struct Follow {
-    state: KeyState,
-    rx: Receiver<bool>,
-    _elsewhere: Option<Box<dyn Stream>>,
+    followed: Arc<Followed>,
+    id: u64,
+    /// Whether it was held at the beginning.
+    pub held: bool,
 }
 
 impl Follow {
-    pub fn new(name: &str, backend: &dyn Backend) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let held = Arc::new(Held { name: name.into(), by: Mutex::new(0), tx });
+    /// `tell` hears each time it goes down or up from now on.
+    pub fn new(name: &str, backend: &dyn Backend, tell: impl FnMut(bool) + Send + 'static) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
         let mut all = FOLLOWED.lock().unwrap();
-        all.retain(|h| h.strong_count() > 0);
-        all.push(Arc::downgrade(&held));
-        let state = KeyState(held);
-        Self { _elsewhere: backend.follow_key(name, state.clone()), state, rx }
+        all.retain(|f| f.strong_count() > 0);
+        let known = all.iter().filter_map(Weak::upgrade).find(|f| f.state.0.name == name);
+        let followed = known.unwrap_or_else(|| {
+            let state = KeyState(Arc::new(Held { name: name.into(), now: Mutex::default() }));
+            let new = Arc::new(Followed { _elsewhere: Mutex::new(backend.follow_key(name, state.clone())), state });
+            all.push(Arc::downgrade(&new));
+            new
+        });
+        let id = COUNT.fetch_add(1, Ordering::Relaxed);
+        let mut now = followed.state.0.now.lock().unwrap();
+        now.tell.push((id, Box::new(tell)));
+        let held = now.by != 0;
+        drop(now);
+        Self { followed, id, held }
     }
 
     pub fn name(&self) -> &str {
-        &self.state.0.name
+        &self.followed.state.0.name
+    }
+}
+
+impl Drop for Follow {
+    fn drop(&mut self) {
+        self.followed.state.0.now.lock().unwrap().tell.retain(|t| t.0 != self.id);
+    }
+}
+
+/// The key during a whole call. The engine does what the key is for, but there
+/// is none while the call connects, and each attempt has a new one. This tells
+/// of the presses that mute or unmute all along, and lets a new engine know that
+/// the key is held.
+pub struct CallKey(Follow);
+
+impl CallKey {
+    pub fn new(name: &str, backend: &dyn Backend, pressed: impl Fn() + Send + 'static) -> Self {
+        let mut talk = Talk::new(TalkMode::Open, false);
+        Self(Follow::new(name, backend, move |down| {
+            if talk.key(down, Instant::now()) == Does::ToggleMute {
+                pressed();
+            }
+        }))
     }
 
-    /// The next time it went down or up.
-    pub fn next(&self) -> Option<bool> {
-        self.rx.try_recv().ok()
+    pub fn name(&self) -> &str {
+        self.0.name()
     }
 }
 
@@ -212,12 +263,13 @@ pub(crate) struct Talk {
 }
 
 impl Talk {
-    pub fn new(mode: TalkMode) -> Self {
-        Self { mode, down: false, released: None, toggled: None }
+    /// `down` is whether the key is held already.
+    pub fn new(mode: TalkMode, down: bool) -> Self {
+        Self { mode, down, released: None, toggled: None }
     }
 
-    pub fn mode(&self) -> TalkMode {
-        self.mode
+    pub fn set_mode(&mut self, mode: TalkMode) {
+        self.mode = mode;
     }
 
     pub fn key(&mut self, down: bool, now: Instant) -> Does {
@@ -259,14 +311,14 @@ mod tests {
     #[test]
     fn the_key_opens_or_closes_the_microphone_and_lets_go_a_little_later() {
         let start = Instant::now();
-        let mut talk = Talk::new(TalkMode::PushToTalk);
+        let mut talk = Talk::new(TalkMode::PushToTalk, false);
         assert!(!talk.open(start), "closed before the first press");
         assert_eq!(talk.key(true, start), Does::Opened);
         assert!(talk.open(start));
         assert_eq!(talk.key(false, start + ms(500)), Does::Closed);
         assert!(talk.open(start + ms(599)) && !talk.open(start + ms(600)));
 
-        let mut mute = Talk::new(TalkMode::PushToMute);
+        let mut mute = Talk::new(TalkMode::PushToMute, false);
         assert!(mute.open(start));
         assert_eq!(mute.key(true, start), Does::Closed);
         assert!(!mute.open(start));
@@ -277,7 +329,7 @@ mod tests {
     #[test]
     fn with_an_open_microphone_the_key_mutes() {
         let start = Instant::now();
-        let mut talk = Talk::new(TalkMode::Open);
+        let mut talk = Talk::new(TalkMode::Open, false);
         assert_eq!(talk.key(true, start), Does::ToggleMute);
         assert_eq!(talk.key(false, start + ms(20)), Does::Nothing);
         assert_eq!(talk.key(true, start + ms(100)), Does::Nothing, "a key that bounces");
@@ -287,21 +339,61 @@ mod tests {
 
     #[test]
     fn a_key_that_two_see_is_held_until_both_let_go() {
-        let f = Follow::new("Pause", &crate::testing::FakeSound::default());
-        let changes = || std::iter::from_fn(|| f.next()).collect::<Vec<_>>();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let f = Follow::new("Pause", &crate::testing::FakeSound::default(), move |down| _ = tx.send(down));
+        let changes = || rx.try_iter().collect::<Vec<_>>();
         window_key("Pause", true);
         window_key("Pause", true); // the keyboard repeats it
-        f.state.set(Seen::X11, true);
+        f.followed.state.set(Seen::X11, true);
         window_key("ScrollLock", true);
         assert_eq!(changes(), [true]);
         window_key("Pause", false);
         assert!(changes().is_empty());
-        f.state.set(Seen::X11, false);
+        f.followed.state.set(Seen::X11, false);
         assert_eq!(changes(), [false]);
         let _alone = crate::testing::KEYBOARD.lock();
         window_key("Pause", true);
         window_left();
         assert_eq!(changes(), [true, false]);
+    }
+
+    #[test]
+    fn who_comes_later_knows_that_the_key_is_held() {
+        /// How many look at the key now.
+        struct Looks(Arc<AtomicU64>);
+        struct Look(Arc<AtomicU64>);
+        impl Stream for Look {}
+        impl Drop for Look {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        impl Backend for Looks {
+            fn open_input(&self, _: Option<&str>, _: crate::audio::OnFrame, _: crate::audio::OnTrouble) -> Box<dyn Stream> {
+                unreachable!()
+            }
+            fn open_output(&self, _: Option<&str>, _: crate::audio::Pull, _: crate::audio::OnTrouble) -> Box<dyn Stream> {
+                unreachable!()
+            }
+            fn follow_key(&self, _: &str, _: KeyState) -> Option<Box<dyn Stream>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(Box::new(Look(self.0.clone())))
+            }
+        }
+        let backend = Looks(Arc::default());
+        let looks = || backend.0.load(Ordering::Relaxed);
+        let _alone = crate::testing::KEYBOARD.lock();
+        let first = Follow::new("NumLock", &backend, |_| {});
+        assert!(!first.held);
+        window_key("NumLock", true);
+        let second = Follow::new("NumLock", &backend, |_| {});
+        assert!(second.held);
+        assert_eq!(looks(), 1, "they share it");
+        drop(first);
+        assert_eq!(looks(), 1);
+        drop(second);
+        assert_eq!(looks(), 0);
+        assert!(!Follow::new("NumLock", &backend, |_| {}).held, "nobody has looked meanwhile");
     }
 
     #[test]

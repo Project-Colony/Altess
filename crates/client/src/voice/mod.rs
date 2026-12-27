@@ -16,7 +16,7 @@ use ::voice::ring::Ringer;
 use ::voice::{Description, Engine, EngineConfig, MicTester, TestEvent, Transport};
 use machine::{Action, Input, Machine, Notice, Refusal, Reply, Session};
 use model::SteamId;
-use model::voice::{MicTest, MicTestOp, VoiceEvent, VoiceOp, VoiceSettings, VoiceState};
+use model::voice::{MicTest, MicTestOp, TalkMode, VoiceEvent, VoiceOp, VoiceSettings, VoiceState};
 use net::{Connection, Packet};
 use proto::webui::*;
 use proto::{CChatRoomJoinVoiceChatRequest, CChatRoomJoinVoiceChatResponse, CChatRoomLeaveVoiceChatRequest, CChatRoomLeaveVoiceChatResponse, CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification};
@@ -48,6 +48,8 @@ enum Msg {
     Notice(Notice),
     /// About one call: ignored if that call is over.
     ForCall(u64, Input),
+    /// The key was pressed that mutes and unmutes.
+    Key,
     /// Write the settings (dragging a slider changes them many times a second).
     SaveSettings,
     /// From the microphone test with this number.
@@ -194,6 +196,7 @@ struct Runner {
     /// The connection between making the offer and starting the audio.
     link: Option<Box<dyn Transport>>,
     engine: Option<Engine>,
+    key: Option<ptt::CallKey>,
     ring: Option<Ringer>,
     test: Option<Test>,
     /// How many tests there have been, so that a late word of an old one is ignored.
@@ -233,6 +236,16 @@ impl Runner {
         });
     }
 
+    /// The key is followed from the beginning of a call to its end, also while
+    /// there is no engine.
+    fn follow_key(&mut self, m: &Machine) {
+        let key = m.settings.key.as_ref().map(|k| k.name.as_str()).filter(|k| m.has_call() && ptt::known(k));
+        if self.key.as_ref().map(ptt::CallKey::name) != key {
+            let tx = self.tx.clone();
+            self.key = key.map(|k| ptt::CallKey::new(k, (self.parts.sound)().as_ref(), move || _ = tx.send(Msg::Key)));
+        }
+    }
+
     fn engine(&self, f: impl FnOnce(&Engine)) {
         if let Some(e) = &self.engine {
             f(e);
@@ -268,7 +281,7 @@ impl Runner {
 
     fn mic_test(&mut self, op: MicTestOp, m: &Machine) {
         // In a call the microphone is taken.
-        if op == MicTestOp::Record && self.test.is_none() && m.state().call.is_none() {
+        if op == MicTestOp::Record && self.test.is_none() && !m.has_call() {
             self.tests += 1;
             let (tx, n) = (self.tx.clone(), self.tests);
             let tester = MicTester::start(config(m), (self.parts.sound)(), Box::new(move |e| _ = tx.send(Msg::Test(n, e))));
@@ -439,7 +452,7 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
     let settings = load_settings(&parts.settings);
     sink(Event::Voice(VoiceEvent::Settings(settings.clone())));
     let mut machine = Machine::new(0, settings);
-    let mut runner = Runner { parts, conn: None, tx, sink: sink.clone(), link: None, engine: None, ring: None, test: None, tests: 0, save_pending: false };
+    let mut runner = Runner { parts, conn: None, tx, sink: sink.clone(), link: None, engine: None, key: None, ring: None, test: None, tests: 0, save_pending: false };
     let mut shown = VoiceState::default();
     while let Some(msg) = rx.recv().await {
         let input = match msg {
@@ -465,6 +478,9 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
                 continue;
             }
             Msg::Op(op) => Input::Op(op),
+            // While there is an engine, it does that itself.
+            Msg::Key if runner.engine.is_none() && machine.has_call() && machine.settings.mode == TalkMode::Open => Input::Op(VoiceOp::SetMuted(!machine.muted())),
+            Msg::Key => continue,
             Msg::Notice(n) => Input::Notice(n),
             Msg::ForCall(generation, input) => {
                 if generation != machine.generation() {
@@ -495,6 +511,7 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
         };
         let actions = machine.handle(input);
         runner.run(actions, &machine);
+        runner.follow_key(&machine);
         if let Some(t) = &runner.test {
             t.tester.tune(config(&machine));
         }

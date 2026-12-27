@@ -152,6 +152,8 @@ pub(crate) struct Mic {
     gate: Gate,
     talk: Talk,
     key: Option<Follow>,
+    /// Each time the key went down or up.
+    presses: Receiver<bool>,
     sounds: bool,
     pub blip: Blip,
 }
@@ -163,8 +165,9 @@ impl Mic {
             muted: config.muted,
             threshold: config.threshold,
             gate: Gate::new(config.threshold),
-            talk: Talk::new(config.mode),
+            talk: Talk::new(config.mode, false),
             key: None,
+            presses: mpsc::channel().1,
             sounds: config.toggle_sound,
             blip,
         };
@@ -180,20 +183,20 @@ impl Mic {
             self.threshold = config.threshold;
             self.gate = Gate::new(config.threshold);
         }
-        if self.talk.mode() != config.mode {
-            self.talk = Talk::new(config.mode);
-        }
+        self.talk.set_mode(config.mode);
         if self.key.as_ref().map(Follow::name) != config.key.as_deref() {
             self.key = None; // let go of the old one first
-            self.key = config.key.as_deref().map(|k| Follow::new(k, backend));
-            self.talk = Talk::new(config.mode);
+            let (tx, presses) = mpsc::channel();
+            self.presses = presses;
+            self.key = config.key.as_deref().map(|k| Follow::new(k, backend, move |down| _ = tx.send(down)));
+            self.talk = Talk::new(config.mode, self.key.as_ref().is_some_and(|k| k.held));
         }
     }
 
     /// Does what the key was pressed for. True when that muted or unmuted.
     pub fn keys(&mut self, now: Instant) -> bool {
         let mut toggled = false;
-        while let Some(down) = self.key.as_ref().and_then(Follow::next) {
+        while let Ok(down) = self.presses.try_recv() {
             let opened = match self.talk.key(down, now) {
                 Does::Nothing => continue,
                 Does::Opened => true,
@@ -305,5 +308,18 @@ mod tests {
         crate::ptt::window_key("F21", true);
         assert!(!mic.keys(now), "nothing is muted by it");
         assert!((mic.frame(&[0.1; FRAME], now)[0] - 0.4).abs() < 0.001, "at most four times as loud");
+    }
+
+    #[test]
+    fn a_new_attempt_knows_that_the_key_is_held() {
+        let _alone = crate::testing::KEYBOARD.lock();
+        let now = Instant::now();
+        let start = |mode| Mic::new(&EngineConfig { threshold: Threshold::Off, mode, key: Some("F16".into()), ..Default::default() }, &FakeSound::default(), Blip::default());
+        let first = start(TalkMode::PushToMute);
+        crate::ptt::window_key("F16", true);
+        assert_eq!(start(TalkMode::PushToMute).frame(&[0.5; FRAME], now)[0], 0.0, "it doesn't open by itself");
+        let mut open = start(TalkMode::Open);
+        assert!(!open.keys(now) && !open.muted, "that press was an earlier one");
+        drop(first);
     }
 }
