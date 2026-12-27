@@ -38,6 +38,8 @@ enum Look {
 struct Outgoing {
     look: Arc<Mutex<Look>>,
     spoiler: bool,
+    /// Somebody agreed to send it before it was read.
+    agreed: bool,
     /// The number of the upload, once it was asked for.
     upload: Option<u64>,
 }
@@ -73,8 +75,18 @@ fn read(from: From, me: u64) -> Result<(ChatPicture, ColorImage), String> {
 /// Puts a picture before the chat with `to`. It is read once, here: what the
 /// preview shows is what goes to Steam.
 pub fn offer(ctx: &Context, state: &State, to: ChatRecipient, from: From) {
+    put(ctx, state, to, from, false);
+}
+
+/// Sends a picture that was looked at elsewhere. The chat shows how that goes,
+/// and has to be opened: it is what sends it.
+pub fn send(ctx: &Context, state: &State, to: ChatRecipient, file: PathBuf) {
+    put(ctx, state, to, From::File(file), true);
+}
+
+fn put(ctx: &Context, state: &State, to: ChatRecipient, from: From, agreed: bool) {
     let look = Arc::new(Mutex::new(Look::Reading));
-    ctx.data_mut(|d| d.insert_temp(key(state, to), Outgoing { look: look.clone(), spoiler: false, upload: None }));
+    ctx.data_mut(|d| d.insert_temp(key(state, to), Outgoing { look: look.clone(), spoiler: false, agreed, upload: None }));
     let (ctx, window, me) = (ctx.clone(), ctx.viewport_id(), state.steam_id);
     let read = move || {
         *look.lock().unwrap() = read(from, me).map_or_else(Look::Wrong, |(picture, small)| Look::Ready(picture, small));
@@ -157,6 +169,10 @@ pub fn show(ui: &Ui, t: &Theme, state: &State, client: &impl Sender, to: ChatRec
                 None => waiting(ui, t, &look, &mut out.spoiler),
                 Some(fate) => under_way(ui, t, &look, fate),
             };
+            if out.agreed && matches!(*look, Look::Shown(..)) {
+                out.agreed = false;
+                wish = Some(Wish::Send);
+            }
         });
     });
     match wish {
@@ -401,6 +417,21 @@ mod tests {
         b.read(FRIEND);
         b.state.steam_id = 9;
         assert!(!b.frame(FRIEND, vec![]).iter().any(|(text, _)| text == "Upload"));
+    }
+
+    #[test]
+    fn a_picture_that_was_agreed_to_goes_once() {
+        let b = Bench::new();
+        put(&b.ctx, &b.state, FRIEND, From::Clipboard(Arc::new(ColorImage::filled([3, 2], Color32::RED))), true);
+        for _ in 0..2000 {
+            b.frame(FRIEND, vec![]);
+            if !b.sent.0.borrow().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        (0..3).for_each(|_| _ = b.frame(FRIEND, vec![]));
+        assert!(matches!(b.sent.0.take()[..], [Command::SendChatPicture { recipient: FRIEND, spoiler: false, .. }]));
     }
 
     #[test]

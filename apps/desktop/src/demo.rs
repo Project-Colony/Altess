@@ -12,6 +12,7 @@ mod cloud;
 mod friends;
 mod game_page;
 mod profile_page;
+mod screenshots;
 mod tools;
 mod voice;
 
@@ -829,6 +830,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let mut shots = screenshots::Screenshots::new(now());
         while let Some(cmd) = rx.recv().await {
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
             match cmd {
@@ -861,6 +863,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                         sink(Event::WebPageFailed(page.url));
                     }
                 }
+                Command::Screenshots(request) => sink(shots.answer(request)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatPicture { id, .. } => {
                     sink(Event::ChatUpload { id, state: client::ChatUpload::Failed("Attachments require a Steam connection.".into()) });

@@ -200,7 +200,7 @@ fn press(ui: &Ui, id: Id, rect: Rect, role: Role, name: &str) -> Response {
 fn copy(ui: &Ui, look: &Look, id: Id, at: Pos2, url: &str) {
     let place = Rect::from_min_size(at, Vec2::splat(18.0));
     let resp = press(ui, id.with("copy"), place, Role::Button, t!("Copy Link to Clipboard"));
-    glyphs::paint(ui, place, glyphs::COPY, if resp.hovered() { Color32::WHITE } else { look.words });
+    glyphs::paint(ui, place, glyphs::COPY_LINK, if resp.hovered() { Color32::WHITE } else { look.words });
     if resp.on_hover_text(t!("Copy Link to Clipboard")).clicked() {
         ui.ctx().copy_text(url.to_owned());
     }

@@ -59,6 +59,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod screenshots;
 mod friend_categories;
 pub mod friends_add;
 pub mod support;
@@ -504,6 +505,8 @@ pub enum Command {
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Your screenshots on Steam: list, upload, delete.
+    Screenshots(screenshots::Request),
     /// A page of steamcommunity.com that Aurora draws itself: Workshop, Market, forums.
     WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
@@ -719,6 +722,7 @@ impl std::fmt::Debug for Command {
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::Screenshots(_) => f.write_str("Screenshots"),
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
@@ -871,6 +875,8 @@ pub enum Event {
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },
+    /// Whether Steam limits your account, as long as it bought nothing.
+    LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
@@ -1023,6 +1029,8 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    /// Answer to a [`Command::Screenshots`] request.
+    Screenshots(screenshots::Response),
     /// Answer to a [`Command::WebPage`] request.
     WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),

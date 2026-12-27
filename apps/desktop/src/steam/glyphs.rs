@@ -95,6 +95,16 @@ glyph!(HANDHELD, r##"<path d="M1.6 4h12.8c.9 0 1.4.5 1.4 1.4v5.2c0 .9-.5 1.4-1.4
 glyph!(CARDS, r##"<path d="M1.4 2.6h8.4v10.8H1.4zM3 4.2v7.6h5.2V4.2z"/><path d="M10.8 3.4l3.8 1-2.5 9.4-1.3-.3z"/>"##);
 glyph!(CAST, r##"<path d="M1 2.4h14v11.2H9.4v-2h3.6V4.4H3v2.2H1z"/><path d="M1 11.6a2 2 0 0 1 2 2H1zM1 8.2a5.4 5.4 0 0 1 5.4 5.4H5A4 4 0 0 0 1 9.6z"/>"##);
 glyph!(HEADSET, r##"<path d="M3.2 3.8h9.6c1 0 1.6.5 1.7 1.4h.7c.4 0 .6.3.6.6v2.6c0 .4-.2.6-.6.6h-.7c-.3 2-1.3 3.2-3 3.2-1.4 0-2-1.6-3.5-1.6s-2.1 1.6-3.5 1.6c-1.7 0-2.7-1.2-3-3.2H.8c-.4 0-.6-.2-.6-.6V5.8c0-.3.2-.6.6-.6h.7c.1-.9.7-1.4 1.7-1.4z"/>"##);
+// In the window of the screenshots.
+glyph!(GRID_9, r##"<path d="M.4.4h4.3v4.3H.4zM5.9.4h4.3v4.3H5.9zM11.4.4h4.3v4.3h-4.3zM.4 5.9h4.3v4.3H.4zM5.9 5.9h4.3v4.3H5.9zM11.4 5.9h4.3v4.3h-4.3zM.4 11.4h4.3v4.3H.4zM5.9 11.4h4.3v4.3H5.9zM11.4 11.4h4.3v4.3h-4.3z"/>"##);
+glyph!(UPLOAD, r##"<path d="m8 .9 4.6 4.6-1.4 1.4L9 4.7v5.7H7V4.7L4.8 6.9 3.4 5.5z"/><path d="M.6 10.6h2.3v2.2h10.2v-2.2h2.3V15H.6z"/>"##);
+glyph!(BIN, r##"<path d="M5.9.9h4.2l1 1.9h3.3v1.9H1.6V2.8h3.3zM2.9 6.2h10.2l-.9 8.9H3.8z"/>"##);
+glyph!(EYE, r##"<path d="M1 8c1.7-2.9 4-4.3 7-4.3S13.3 5.1 15 8c-1.7 2.9-4 4.3-7 4.3S2.7 10.9 1 8zM8 5.3a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z"/>"##);
+glyph!(COPY, r##"<path d="M1.4 4.6h2.8v8h6.4v2.6H1.4z"/><path d="M5.6.8h6l3 3v7.4h-9zM7 2.6V4h3.6V2.6zM7 5.4v1.4h5.8V5.4zM7 8.2v1.4h5.8V8.2z"/>"##);
+glyph!(NO_PICTURE, r##"<path d="M1 2.4h14v5l-2.6 2-2.5-2.2-3 2.4-2.3-2L1 9.8zM4.7 3.9a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z"/><path d="m1 11.8 3.5-2.2 2.4 2 3-2.4 2.5 2.2 2.6-1.9v4.1H1z"/>"##);
+glyph!(LEFT, r##"<path d="M10.9 1.6 4.5 8l6.4 6.4" fill="none" stroke="#fff" stroke-width="2.3"/>"##);
+glyph!(RIGHT, r##"<path d="M5.1 1.6 11.5 8l-6.4 6.4" fill="none" stroke="#fff" stroke-width="2.3"/>"##);
+
 // The list of the settings window.
 glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
 glyph!(CONTACTS, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
@@ -142,7 +152,7 @@ glyph!(SMILE, r##"<circle cx="8" cy="8" r="6.7" fill="none" stroke="#fff" stroke
 glyph!(FACE, r##"<path d="M8 .8a7.2 7.2 0 1 1 0 14.4A7.2 7.2 0 0 1 8 .8zM5.4 4.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM10.6 4.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM3.9 9.2c.4 2.1 2 3.5 4.1 3.5s3.7-1.4 4.1-3.5z"/>"##);
 glyph!(RECENT, r##"<circle cx="8" cy="8" r="6.9" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M8 4v4.4l2.7 1.6" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>"##);
 glyph!(STICKER, r##"<path d="M3.2 1.2h9.6c1.2 0 2 .8 2 2v5.2h-3.4c-1.8 0-3 1.2-3 3v3.4H3.2c-1.2 0-2-.8-2-2V3.2c0-1.2.8-2 2-2z"/><path d="M14.6 9.8 9.8 14.6v-3c0-1.1.7-1.8 1.8-1.8z"/>"##);
-glyph!(COPY, r##"<path fill-rule="evenodd" d="M5.5 1H14.5V11H12V9.6H13.1V2.4H6.9V3.6H5.5zM1.5 5H10.5V15H1.5zM2.9 6.4V13.6H9.1V6.4z"/>"##);
+glyph!(COPY_LINK, r##"<path fill-rule="evenodd" d="M5.5 1H14.5V11H12V9.6H13.1V2.4H6.9V3.6H5.5zM1.5 5H10.5V15H1.5zM2.9 6.4V13.6H9.1V6.4z"/>"##);
 glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3.8zM5.5 7.2l.4 6.2h1.2l-.3-6.2zM9.200 7.2l-.3 6.2h1.2l.4-6.2z"/>"##);
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
@@ -176,7 +186,7 @@ mod tests {
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
-            SMILE, FACE, RECENT, STICKER, COPY, TRASH, SPARKLES,
+            SMILE, FACE, RECENT, STICKER, COPY_LINK, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

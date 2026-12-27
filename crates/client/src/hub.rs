@@ -778,7 +778,7 @@ fn valid_youtube_id(raw: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then(|| id.to_string())
 }
 
-fn entry(d: &PublishedFileDetails) -> FileEntry {
+pub(crate) fn entry(d: &PublishedFileDetails) -> FileEntry {
     let votes = d.vote_data.as_ref();
     let youtube = valid_youtube_id(d.youtubevideoid());
     FileEntry {

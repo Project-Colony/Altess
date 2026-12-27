@@ -563,7 +563,7 @@ fn steam_screenshots(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
         1 => t!("Manage my screenshot").to_owned(),
         n => t!("Manage my {n} screenshots", n = n),
     };
-    let mut open = false;
+    let mut open = None;
     let clicked = boxed(ui, t!("Screenshots|steam"), Links { right: &manage, ..Default::default() }, |ui| {
         let wide = (ui.available_width() / 2.0).floor();
         for (rect, shot) in tiles(ui, shots.len().min(4), vec2(wide, (wide * 9.0 / 16.0).round())).into_iter().zip(shots) {
@@ -572,11 +572,13 @@ fn steam_screenshots(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
                 ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
             }
             s::focus(ui, &resp, rect, 0);
-            open |= resp.clicked();
+            if resp.clicked() {
+                open = Some(format!("{}/{}", game.id, shot.name));
+            }
         }
     });
-    if open || clicked.is_some() {
-        ctx.navigate("screenshots", Some(game.id.to_string()));
+    if let Some(place) = open.or_else(|| clicked.map(|_| game.id.to_string())) {
+        ctx.navigate("screenshots", Some(place));
     }
 }
 

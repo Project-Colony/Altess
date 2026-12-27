@@ -173,6 +173,9 @@ pub struct OwnedApp {
     /// (app info `config/app_mappings`), so it doesn't expect scout's libraries.
     #[serde(default)]
     pub newer_linux_runtime: bool,
+    /// Screenshots of the game can't be shared (app info `common/disable_user_media_upload`).
+    #[serde(default)]
+    pub no_media_upload: bool,
 }
 
 /// The place of a game's logo on its library picture, from its app info

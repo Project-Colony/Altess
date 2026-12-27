@@ -60,11 +60,7 @@ impl Library {
 /// The address to draw a screenshot of `GamePage::screenshots` with.
 #[allow(dead_code)] // until a page shows them
 pub(super) fn shot_uri(path: &std::path::Path) -> String {
-    match path.to_str() {
-        // The demo has pictures of the store in their place.
-        Some(web) if web.starts_with("https://") => web.into(),
-        _ => crate::local_art::uri(path),
-    }
+    crate::local_art::picture(path)
 }
 
 #[cfg(test)]

@@ -47,6 +47,8 @@ pub struct State {
     /// Names of games not in your library.
     pub app_names: HashMap<AppId, String>,
     pub email: Option<(String, bool)>,
+    /// Steam said that the account is limited: it bought nothing yet.
+    pub limited: bool,
     /// Last Steam Cloud result per game, and games syncing right now.
     pub cloud: HashMap<AppId, model::CloudReport>,
     pub cloud_syncing: std::collections::HashSet<AppId>,
@@ -299,6 +301,7 @@ impl State {
                     self.friends_loaded = false;
                     self.friend_apps.clear();
                     self.wallet_country.clear();
+                    self.limited = false;
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -438,6 +441,7 @@ impl State {
             Event::WorkshopTags { .. } => {}
             Event::RelaunchForSteamDrm { .. } => {}
             Event::AppNames(list) => self.app_names.extend(list.iter().cloned()),
+            Event::LimitedAccount(limited) => self.limited = *limited,
             Event::Email { address, validated } => self.email = Some((address.clone(), *validated)),
             Event::Regions(_) => {}
             Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } | Event::PlayNext(_) => {}
@@ -920,6 +924,8 @@ impl State {
             Event::ProfileFound { .. } | Event::PeopleFound { .. } | Event::FriendInvite(_) | Event::FriendRequestRefused | Event::FriendInviteRedeemed { .. } => {}
             Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
+            // The page of the screenshots keeps them.
+            Event::Screenshots(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;

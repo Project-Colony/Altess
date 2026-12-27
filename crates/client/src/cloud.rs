@@ -584,6 +584,11 @@ fn sha1(data: &[u8]) -> Vec<u8> {
     Sha1::digest(data).to_vec()
 }
 
+/// The checksum of a file as [`upload`] takes it.
+pub(crate) fn checksum(path: &Path) -> Result<String, String> {
+    std::fs::read(path).map(|data| hex(&sha1(&data))).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn mtime(p: &Path) -> u64 {
     std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -900,7 +905,7 @@ pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Optio
         }
     }
     if !uploads.is_empty() {
-        match upload(conn, t, &uploads).await {
+        match upload(conn, t.app_id, t.cell_id, &uploads).await {
             Ok(done) => {
                 for (name, sha) in done {
                     report.uploaded += 1;
@@ -1064,13 +1069,14 @@ fn finish_batch<T>(done: Vec<T>, mut errors: Vec<String>, completion: Result<(),
     if errors.is_empty() { Ok(done) } else { Err(errors.join("; ")) }
 }
 
-/// Send changed files up in one batch. Returns (name, sha) of each sent file.
-async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String)]) -> Result<Vec<(String, String)>, String> {
+/// Send files up in one batch: their names, paths and [`checksum`]s. Returns
+/// (name, sha) of each sent file.
+pub(crate) async fn upload(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, PathBuf, String)]) -> Result<Vec<(String, String)>, String> {
     let batch: CCloudBeginAppUploadBatchResponse = conn
         .call(
             "Cloud.BeginAppUploadBatch#1",
             &CCloudBeginAppUploadBatchRequest {
-                appid: Some(t.app_id),
+                appid: Some(app_id),
                 machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: files.iter().map(|f| f.0.clone()).collect(),
                 files_to_delete: Vec::new(),
@@ -1096,13 +1102,13 @@ async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String
             .call(
                 "Cloud.ClientBeginFileUpload#1",
                 &CCloudClientBeginFileUploadRequest {
-                    appid: Some(t.app_id),
+                    appid: Some(app_id),
                     file_size: Some(data.len() as u32),
                     raw_file_size: Some(data.len() as u32),
                     file_sha: Some(sha.clone()),
                     time_stamp: Some(mtime(path)),
                     filename: Some(name.clone()),
-                    cell_id: Some(t.cell_id),
+                    cell_id: Some(cell_id),
                     can_encrypt: Some(false),
                     is_shared_file: Some(false),
                     upload_batch_id: batch.batch_id,
@@ -1121,7 +1127,7 @@ async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String
         let commit: Result<CCloudClientCommitFileUploadResponse, _> = conn
             .call(
                 "Cloud.ClientCommitFileUpload#1",
-                &CCloudClientCommitFileUploadRequest { transfer_succeeded: Some(ok.is_ok()), appid: Some(t.app_id), file_sha: Some(sha.clone()), filename: Some(name.clone()) },
+                &CCloudClientCommitFileUploadRequest { transfer_succeeded: Some(ok.is_ok()), appid: Some(app_id), file_sha: Some(sha.clone()), filename: Some(name.clone()) },
             )
             .await;
         match (ok, commit) {
@@ -1134,7 +1140,7 @@ async fn upload(conn: &Connection, t: &Target, files: &[(String, PathBuf, String
     let completion = conn
         .call::<_, CCloudCompleteAppUploadBatchResponse>(
             "Cloud.CompleteAppUploadBatchBlocking#1",
-            &CCloudCompleteAppUploadBatchRequest { appid: Some(t.app_id), batch_id: batch.batch_id, batch_eresult: Some(if failed.is_empty() { 1 } else { 2 }) },
+            &CCloudCompleteAppUploadBatchRequest { appid: Some(app_id), batch_id: batch.batch_id, batch_eresult: Some(if failed.is_empty() { 1 } else { 2 }) },
         )
         .await;
     finish_batch(done, failed, completion.map(|_| ()).map_err(|e| e.to_string()))
