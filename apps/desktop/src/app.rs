@@ -1247,6 +1247,7 @@ impl SteamApp {
                     self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
                 }
                 Event::MaybePaid => self.client.send(Command::MaybePaid),
+                Event::WebWindowClosed => self.client.send(Command::WebPageLeft { profile: self.state.steam_id, language: i18n::language().steam_name().into() }),
                 Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Aurora is waiting for Steam to sign the page in.")),
                 Event::WebWindowToFront { pid, title } => {
                     #[cfg(target_os = "linux")]
