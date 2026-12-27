@@ -8,6 +8,10 @@
 //! [`Request::PostStatus`] and what `community_actions` does, which the user
 //! starts with a button.
 
+mod group;
+
+pub use group::{Announced, Group, GroupPost, Join, Member, Members, POSTS, Presence, Rank, group_path};
+
 use crate::market::Web;
 use crate::{Event, Sink};
 use model::{AppId, SteamId};
@@ -48,7 +52,9 @@ pub enum Request {
     FileComments { file_id: u64, creator: SteamId, start: u32 },
     /// A page of a discussion forum. `forum` is the forum's path after
     /// `/app/<id>/` (`discussions/0/`, `tradingforum/`); empty = the game's
-    /// main forum. Also lists the game's other forums.
+    /// main forum. Also lists the game's other forums. With `app_id` 0 it is the
+    /// whole path: of a forum of Steam itself, or of a group
+    /// (`groups/<name>/discussions/0/`).
     Topics { app_id: AppId, forum: String, page: u32, language: String },
     /// A page of a discussion thread (`url` is the thread's Steam link).
     Thread { url: String, page: u32, language: String },
@@ -71,6 +77,15 @@ pub enum Request {
     /// Post a status for your friends (public to them, under your name),
     /// tagged with a game (`app_id` 0: none). The user starts it (madonchik123 PR #107).
     PostStatus { text: String, app_id: AppId },
+    /// A group's page. `key`: its id or its name in addresses.
+    Group { key: String, language: String },
+    /// Its announcements and events with all their text, from the one at
+    /// `offset` on, [`POSTS`] at a time. `url` is its name in addresses.
+    GroupPosts { group: SteamId, url: String, offset: u32, language: String },
+    /// A page of its members, all or those who are found with `search`.
+    GroupMembers { key: String, page: u32, search: String, language: String },
+    /// What people wrote about it, [`model::COMMENTS_PER_PAGE`] at a time.
+    GroupComments { group: SteamId, start: u32 },
     /// Accept or ignore an invitation to a group.
     AnswerGroupInvite { group: SteamId, accept: bool },
 }
@@ -92,6 +107,10 @@ pub enum Response {
     Activity { start: u64, result: Result<crate::feed::Feed, String> },
     Explore { key: String, result: Result<crate::feed::Feed, String> },
     StatusPosted { result: Result<(), String> },
+    Group { key: String, result: Result<Group, String> },
+    GroupPosts { group: SteamId, offset: u32, result: Result<Vec<GroupPost>, String> },
+    GroupMembers { key: String, result: Result<Members, String> },
+    GroupComments { group: SteamId, start: u32, result: Result<model::Comments, String> },
     /// What Steam said about a change of the account's place in a group.
     GroupChanged { group: SteamId, result: Result<(), String> },
 }
@@ -411,6 +430,11 @@ pub fn topics_key(app_id: AppId, forum: &str, page: u32) -> String {
     format!("{app_id}/{forum}#{page}")
 }
 
+/// Cache key of a page of a group's members.
+pub fn members_key(key: &str, page: u32, search: &str) -> String {
+    format!("{key}#{page}#{search}")
+}
+
 pub fn thread_key(url: &str, page: u32) -> String {
     format!("{url}#{page}")
 }
@@ -436,6 +460,12 @@ pub struct Cache {
     pub activity: crate::read_cache::ReadCache<u64, Result<crate::feed::Feed, String>, 64>,
     /// Pages of the community-wide feed by [`crate::feed::ExploreQuery::key`].
     pub explore: crate::read_cache::ReadCache<String, Result<crate::feed::Feed, String>, 64>,
+    pub groups: crate::read_cache::ReadCache<String, Result<Group, String>, 32>,
+    /// By the group and the first one.
+    pub group_posts: crate::read_cache::ReadCache<(SteamId, u32), Result<Vec<GroupPost>, String>, 64>,
+    /// By [`members_key`].
+    pub group_members: crate::read_cache::ReadCache<String, Result<Members, String>, 32>,
+    pub group_comments: crate::read_cache::ReadCache<(SteamId, u32), Result<model::Comments, String>, 64>,
     /// Per group: how many answers about the account's place in it have come, and the last one.
     pub group_changed: HashMap<SteamId, (u32, Result<(), String>)>,
 }
@@ -510,6 +540,18 @@ impl Cache {
                     self.activity.clear();
                 }
             }
+            Response::Group { key, result } => {
+                self.groups.insert(key.clone(), result.clone());
+            }
+            Response::GroupPosts { group, offset, result } => {
+                self.group_posts.insert((*group, *offset), result.clone());
+            }
+            Response::GroupMembers { key, result } => {
+                self.group_members.insert(key.clone(), result.clone());
+            }
+            Response::GroupComments { group, start, result } => {
+                self.group_comments.insert((*group, *start), result.clone());
+            }
             Response::GroupChanged { group, result } => {
                 let e = self.group_changed.entry(*group).or_insert((0, Ok(())));
                 *e = (e.0 + 1, result.clone());
@@ -564,7 +606,7 @@ fn topics_url(app_id: AppId, forum: &str, page: u32, language: &str) -> Result<S
     if path.starts_with('/') || path.contains('?') || path.contains('#') || path.contains("://") || path.contains('\\') {
         return Err("not a forum".to_string());
     }
-    // Steam's own forums belong to no game: "discussions/forum/1/".
+    // The forums of Steam itself and of groups belong to no game: "discussions/forum/1/".
     let page_of = if app_id == 0 { path.to_owned() } else { format!("app/{app_id}/{path}") };
     let mut url = crate::market::validate_steam_url(&format!("{COMMUNITY}/{page_of}"), "steamcommunity.com")
         .map_err(|_| "not a forum".to_string())?;
@@ -619,6 +661,10 @@ pub async fn read_page(web: &Web, req: &Request) -> Option<Response> {
         }
         Request::News { app_id, count } => Response::News { app_id: *app_id, result: news(*app_id, *count).await },
         Request::Explore(q) => Response::Explore { key: q.key(), result: crate::feed::explore(web, q).await },
+        Request::Group { key, language } => Response::Group { key: key.clone(), result: group::group(web, key, language).await },
+        Request::GroupPosts { group, url, offset, language } => Response::GroupPosts { group: *group, offset: *offset, result: group::posts(*group, url, *offset, language).await },
+        Request::GroupMembers { key, page, search, language } => Response::GroupMembers { key: members_key(key, *page, search), result: group::members(web, key, *page, search, language).await },
+        Request::GroupComments { group, start } => Response::GroupComments { group: *group, start: *start, result: crate::social::thread(&web.http, "Clan", *group, *start).await },
         _ => return None,
     })
 }
@@ -635,6 +681,12 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
                     complete(&conn, me, &mut feed.posts, &q.language).await;
                 }
                 Response::Explore { key, result }
+            }
+            (Response::Group { key, result }, _) => {
+                if let Ok(group) = &result {
+                    want_personas(&conn, group.member_ids.iter().take(48).copied().collect());
+                }
+                Response::Group { key, result }
             }
             (answer, _) => answer,
         });
@@ -1165,9 +1217,9 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
         if body.contains("is private") || body.contains("must be logged in") {
             return Err("This forum is private.".into());
         }
-        return Err("This game has no discussions.".into());
+        return Err(if app_id == 0 { "There are no discussions here." } else { "This game has no discussions." }.into());
     }
-    let base = format!("{COMMUNITY}/app/{app_id}/");
+    let base = if app_id == 0 { format!("{COMMUNITY}/") } else { format!("{COMMUNITY}/app/{app_id}/") };
     let mut forums = Vec::new();
     if let Some(list) = element(body, "<div class=\"rightbox forum_list\"") {
         for block in list.split("<div class=\"rightbox_list_option").skip(1) {
@@ -1437,6 +1489,26 @@ mod tests {
     <div class="commentthread_comment_text" id="comment_content_2">Second</div>
   </div>
 </div>"#;
+
+    #[test]
+    fn the_forums_of_a_group_have_their_whole_path() {
+        let page = r##"<script>InitializeForum( "General_2000_3", {"owner":"2000","forum_display_name":"Feedback"}, 'https://steamcommunity.com/forum/2000/General/' );</script>
+<div class="rightbox forum_list"><div class="rightbox_list_option">
+<a href="https://steamcommunity.com/groups/nightowls/discussions/3/">Feedback</a><div class="forum_list_postcount">1,207</div></div>
+<div class="rightbox_list_option"><a href="https://steamcommunity.com/groups/nightowls/eventcomments/">Events &amp; Announcements</a><div class="forum_list_postcount">4</div></div></div>
+<div class="forum_topics"><div class="forum_topic sticky" data-gidforumtopic="42">
+<a class="forum_topic_overlay" href="https://steamcommunity.com/groups/nightowls/discussions/3/42/"></a>
+<div class="forum_topic_name">Read this first</div><div class="forum_topic_op">Ferris</div>
+<div class="forum_topic_reply_count">5</div></div></div>"##;
+        let p = parse_topics(page, 0).unwrap();
+        assert_eq!(p.forum, "Feedback");
+        let forum = |name: &str, path: &str, threads| Forum { name: name.into(), path: path.into(), threads };
+        assert_eq!(p.forums, [forum("Feedback", "groups/nightowls/discussions/3/", 1207), forum("Events & Announcements", "groups/nightowls/eventcomments/", 4)]);
+        // The path leads back to the page it came from.
+        assert_eq!(topics_url(0, &p.forums[0].path, 2, "french").unwrap(), "https://steamcommunity.com/groups/nightowls/discussions/3/?fp=2&l=french");
+        assert_eq!((p.topics[0].title.as_str(), p.topics[0].pinned, p.topics[0].replies), ("Read this first", true, 5));
+        assert_eq!(parse_topics("<html></html>", 0).unwrap_err(), "There are no discussions here.");
+    }
 
     #[test]
     fn reads_threads() {
