@@ -317,18 +317,48 @@ impl Known {
     fn take(&mut self, r: CClientCommGetAllClientLogonInfoResponse) {
         let here = [crate::machine_name(), auth::Device::default().name];
         let mut old = std::mem::take(&mut self.pcs);
-        for s in &r.sessions {
+        let others = r.sessions.iter().filter(|s| {
             let (id, name) = (s.client_instanceid(), s.machine_name().trim());
-            if id == 0 || id == self.own || s.device_type() == 0 || here.iter().any(|h| h.eq_ignore_ascii_case(name)) {
-                continue;
-            }
+            id != 0 && id != self.own && s.device_type() != 0 && !here.iter().any(|h| h.eq_ignore_ascii_case(name))
+        });
+        let others: Vec<_> = others.collect();
+        for (s, name) in others.iter().zip(names(&others)) {
+            let id = s.client_instanceid();
             let known = old.iter().position(|e| e.pc.id == id).map(|at| old.swap_remove(at));
             let mut entry = known.unwrap_or_else(|| Entry::new(id));
-            entry.pc.name = name.to_string();
+            entry.pc.name = name;
             self.pcs.push(entry);
         }
         self.list = after(or(r.refetch_interval_sec(), LIST));
     }
+}
+
+/// A name for each computer that no other one has: a question about one of
+/// them has nothing else to say which it is. What Steam calls it, else its
+/// system or kind; where that is there twice, with the system and then with
+/// the end of its number.
+fn names(sessions: &[&CClientCommGetAllClientLogonInfoResponseSession]) -> Vec<String> {
+    let own = |s: &CClientCommGetAllClientLogonInfoResponseSession| {
+        // The kinds that Steam's pages name.
+        let kind = match s.device_type() {
+            544 => "Steam Deck",
+            546 => "Steam Machine",
+            _ => "PC",
+        };
+        [s.machine_name().trim(), s.os_name().trim(), kind].into_iter().find(|n| !n.is_empty()).unwrap_or_default().to_owned()
+    };
+    let mut names: Vec<String> = sessions.iter().map(|s| own(s)).collect();
+    for step in 0..2 {
+        let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        for (i, (name, s)) in names.iter_mut().zip(sessions).enumerate() {
+            let twice = lower.iter().filter(|n| **n == lower[i]).count() > 1;
+            let more = if step == 0 { s.os_name().trim().to_owned() } else { format!("{:04}", s.client_instanceid() % 10_000) };
+            if twice && !more.is_empty() && *name != more {
+                *name = format!("{name} ({more})");
+            }
+        }
+    }
+    names
 }
 
 fn look(known: &Arc<Mutex<Known>>, conn: &Connection, sink: &Sink) {
@@ -584,6 +614,19 @@ mod tests {
             assert!(seen.is_some_and(|m| m == 11 || !alone && m == 12), "{seen:?}");
             assert_eq!(whole, if alone { 0 } else { seen.unwrap() / 2 }, "all games are asked for only when one alone can't be");
         }
+    }
+
+    #[test]
+    fn each_computer_has_a_name_of_its_own() {
+        let named = |list: &[(u64, &str, &str, i32)]| {
+            let sessions: Vec<Session> = list.iter().map(|(id, name, os, kind)| Session { os_name: Some((*os).into()), ..session(*id, name, *kind) }).collect();
+            names(&sessions.iter().collect::<Vec<_>>())
+        };
+        assert_eq!(named(&[(7, " attic ", "Windows 11", 1), (8, "deck", "", 544)]), ["attic", "deck"]);
+        assert_eq!(named(&[(7, "", "Windows 11", 1), (8, "", "", 544), (9, " ", "", 1)]), ["Windows 11", "Steam Deck", "PC"]);
+        assert_eq!(named(&[(7, "attic", "Windows 11", 1), (8, "ATTIC", "Arch Linux", 1), (9, "deck", "", 544)]), ["attic (Windows 11)", "ATTIC (Arch Linux)", "deck"]);
+        assert_eq!(named(&[(71234, "attic", "Windows 11", 1), (80005, "attic", "Windows 11", 1)]), ["attic (Windows 11) (1234)", "attic (Windows 11) (0005)"]);
+        assert_eq!(named(&[(71234, "", "", 1), (80005, "", "", 1)]), ["PC (1234)", "PC (0005)"]);
     }
 
     #[tokio::test]
