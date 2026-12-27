@@ -10,6 +10,7 @@ pub mod gift;
 pub mod events;
 pub mod itad;
 pub mod offers;
+pub mod page;
 pub mod points;
 pub mod query;
 pub mod sale;
@@ -108,6 +109,8 @@ pub struct Details {
     pub kind: String,
     pub short_description: String,
     pub about: Vec<html::Block>,
+    /// The same as Steam sent it, with the films that `about` leaves out.
+    pub about_html: String,
     pub header: String,
     pub background: String,
     pub developers: Vec<String>,
@@ -125,6 +128,8 @@ pub struct Details {
     pub requirements: Vec<Requirements>,
     pub metacritic: Option<u32>,
     pub recommendations: Option<u64>,
+    /// How many achievements the game has, and the name and picture of the first ones.
+    pub achievements: (u64, Vec<(String, String)>),
     pub platforms: (bool, bool, bool),
     pub languages: String,
     pub website: Option<String>,
@@ -386,6 +391,8 @@ impl RawDetails {
             kind: d.kind,
             short_description: html::text(&d.short_description),
             about: html::parse(&d.about_the_game),
+            about_html: d.about_the_game,
+            achievements: d.achievements.map(|a| (a.total, a.highlighted.into_iter().filter_map(|a| Some((a.name, html::valid_http_url(&a.path)?))).collect())).unwrap_or_default(),
             header: html::valid_http_url(&d.header_image).unwrap_or_else(|| model::art::header(id)),
             background: d.background_raw.or(d.background).and_then(|s| html::valid_http_url(&s)).unwrap_or_default(),
             developers: d.developers,
@@ -603,6 +610,7 @@ struct RawDetails {
     linux_requirements: serde_json::Value,
     metacritic: Option<RawMeta>,
     recommendations: Option<RawRecs>,
+    achievements: Option<RawAchievements>,
     platforms: Option<RawPlatforms>,
     #[serde(default)]
     supported_languages: String,
@@ -686,6 +694,20 @@ struct RawShot {
 #[derive(Deserialize)]
 struct RawMeta {
     score: u32,
+}
+#[derive(Deserialize)]
+struct RawAchievements {
+    #[serde(default)]
+    total: u64,
+    #[serde(default)]
+    highlighted: Vec<RawAchievement>,
+}
+#[derive(Deserialize)]
+struct RawAchievement {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    path: String,
 }
 #[derive(Deserialize)]
 struct RawRecs {
