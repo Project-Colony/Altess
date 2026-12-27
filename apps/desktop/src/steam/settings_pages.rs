@@ -13,6 +13,7 @@ use crate::overlay_keys::{Ask, Chord, OverlayKeys, Which};
 use crate::builtin::storage_ui::{RestoreDialog, StorageDialog};
 use crate::steam::glyphs::{self as g, Glyph};
 use crate::steam::settings_window::{self as window, Entry};
+use crate::steam::system_info;
 use egui::{Color32, Rect, pos2};
 use ui::steam_style as s;
 
@@ -650,6 +651,18 @@ fn about(ui: &mut Ui) {
     if button(ui, t!("Data folder"), &dir.display().to_string(), t!("Open")) {
         let _ = std::fs::create_dir_all(&dir);
         local::open_folder(&dir);
+    }
+    if button(ui, t!("System Information"), "", t!("View|steam")) {
+        system_info::open(ui.ctx(), system_info::Page::System);
+    }
+    if button(ui, t!("System Report"), t!("The same with the last crash and the end of the log."), t!("View|steam")) {
+        system_info::open(ui.ctx(), system_info::Page::Report);
+    }
+    s::group_title(ui, t!("Legal|store"));
+    for (name, url) in crate::steam::menus::legal() {
+        if button(ui, name, "", t!("Open")) {
+            web(url);
+        }
     }
     ui.add_space(12.0);
     s::note(ui, t!("Not affiliated with Valve. Steam is a trademark of Valve Corporation."));
