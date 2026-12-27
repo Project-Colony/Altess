@@ -36,7 +36,7 @@ pub(crate) struct License {
     pub access_token: u64,
     /// Unix seconds. Steam omits it (or sends zero) for some licenses.
     pub created_at: Option<u64>,
-    /// It is this account's and has not ended: not lent in a family, not canceled.
+    /// It is this account's, not lent in a family.
     pub own: bool,
     /// The package of the subscription that it came with.
     pub subscription: Option<u32>,
@@ -112,9 +112,10 @@ pub async fn resolve(conn: &Connection, licenses: &[License], steam_id: model::S
     let mut apps = cache.apps.clone();
     annotate_acquired(&mut apps, &acquisitions);
     let everyone = everyone_only(licenses, &cache.packages);
+    let removals = removals(licenses, &cache.packages, &cache.free);
     for app in &mut apps {
         app.everyone = everyone.contains(&app.app_id);
-        app.removal = removal(app.app_id, licenses, &cache.packages, &cache.free);
+        app.removal = removals.get(&app.app_id).copied().unwrap_or_default();
     }
     if current != 0 {
         tokio::task::spawn_blocking(move || crate::offline::write(&path, &cache));
@@ -192,17 +193,28 @@ fn everyone_only(licenses: &[License], packages: &BTreeMap<u32, Vec<AppId>>) -> 
     packages.get(&EVERYONE).into_iter().flatten().copied().filter(|app| !mine.contains(app)).collect()
 }
 
+/// What the account may give up, and how. Nothing while Steam hasn't described a
+/// package of the account: it may be the one with which a game was bought.
+fn removals(licenses: &[License], packages: &BTreeMap<u32, Vec<AppId>>, free: &BTreeSet<u32>) -> HashMap<AppId, model::Removal> {
+    let mut brings: HashMap<AppId, Vec<&License>> = HashMap::new();
+    for license in licenses.iter().filter(|l| l.own && l.package_id != EVERYONE) {
+        let Some(apps) = packages.get(&license.package_id) else { return HashMap::new() };
+        for app in apps {
+            brings.entry(*app).or_default().push(license);
+        }
+    }
+    brings.into_iter().map(|(app, brings)| (app, removal(app, &brings, packages, free))).collect()
+}
+
 /// Whether the account may give an app up. As in Steam's client, everything that
 /// brings the app has to be free or, all of it, from a subscription: one that was
 /// bought keeps it, and what every account has can't be given up.
-fn removal(app: AppId, licenses: &[License], packages: &BTreeMap<u32, Vec<AppId>>, free: &BTreeSet<u32>) -> model::Removal {
-    let brings: Vec<&License> = licenses.iter().filter(|l| l.own && l.package_id != EVERYONE && packages.get(&l.package_id).is_some_and(|apps| apps.contains(&app))).collect();
-    let Some(first) = brings.first() else { return model::Removal::No };
+fn removal(app: AppId, brings: &[&License], packages: &BTreeMap<u32, Vec<AppId>>, free: &BTreeSet<u32>) -> model::Removal {
     if brings.iter().all(|l| l.subscription.is_none() && free.contains(&l.package_id)) {
         return model::Removal::Free;
     }
     // shortcut: the subscription is known by the first app of its package.
-    let master = first.subscription.filter(|_| brings.iter().all(|l| l.subscription.is_some()));
+    let master = brings.first().and_then(|l| l.subscription).filter(|_| brings.iter().all(|l| l.subscription.is_some()));
     match master.and_then(|p| packages.get(&p)).and_then(|apps| apps.first()) {
         Some(master) if *master != app => model::Removal::Subscription(*master),
         _ => model::Removal::No,
@@ -1057,9 +1069,13 @@ mod cache_tests {
         let free = BTreeSet::from([10, 12]);
         let lent = License { own: false, ..license(12, None) };
         let licenses = [license(EVERYONE, None), license(10, None), license(11, None), lent, License { subscription: Some(21), ..license(20, None) }, license(21, None)];
-        let of = |app| removal(app, &licenses, &packages, &free);
+        let all = removals(&licenses, &packages, &free);
+        let of = |app: AppId| all.get(&app).copied().unwrap_or_default();
         assert_eq!([480, 440, 730, 620, 570].map(of), [No, Free, No, No, No]);
         assert_eq!([1000, 90, 5].map(of), [Subscription(90), No, No]);
+        // Steam didn't describe one more package: 440 may have been bought with it.
+        let more: Vec<License> = licenses.into_iter().chain([license(77, None)]).collect();
+        assert!(removals(&more, &packages, &free).is_empty());
     }
 
     #[test]

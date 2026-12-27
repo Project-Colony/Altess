@@ -779,6 +779,9 @@ struct Online {
     without_tools: HashSet<AppId>,
     /// Owned packages and their access tokens, as Steam last sent them.
     licenses: Vec<pics::License>,
+    /// Games that the account has given up since. Those licenses still bring them,
+    /// so they are left out of the library until Steam sends new ones.
+    gone: std::sync::Arc<std::sync::Mutex<HashSet<AppId>>>,
     /// The library being asked from Steam (again after a failure), stopped
     /// when a newer request, a new connection or a sign-out replaces it.
     library_load: tokio::task::JoinSet<()>,
@@ -991,6 +994,7 @@ async fn online(
         tools: Vec::new(),
         without_tools: HashSet::new(),
         licenses: Vec::new(),
+        gone: Default::default(),
         library_load: Default::default(),
         broadcast: Default::default(),
         verifying: HashMap::new(),
@@ -2438,9 +2442,12 @@ async fn online(
                     });
                 }
                 Some(Command::GiveUpGame { app_id }) => {
-                    let (conn, sink) = (conn.clone(), sink.clone());
+                    let (conn, sink, gone) = (conn.clone(), sink.clone(), st.gone.clone());
                     tokio::spawn(async move {
                         let result = crate::once::give_up(&conn, app_id).await.inspect_err(|e| tracing::warn!("give up {app_id}: {e:?}"));
+                        if result.is_ok() {
+                            gone.lock().unwrap().insert(app_id);
+                        }
                         sink(Event::GameGivenUp { app_id, result });
                     });
                 }
@@ -2547,7 +2554,8 @@ async fn online(
                     }
                 }
             },
-            Some(apps) = apps_rx.recv() => {
+            Some(mut apps) = apps_rx.recv() => {
+                st.leave_out_gone(&mut apps);
                 st.keep_apps(&apps);
                 sink(Event::Apps(apps));
                 // Installs queued while the saved library was showing go now.
@@ -2896,19 +2904,18 @@ impl Online {
         match p.emsg {
             emsg::CLIENT_LICENSE_LIST => {
                 let list: CMsgClientLicenseList = p.body()?;
-                let licenses: Vec<pics::License> = list
-                    .licenses
-                    .iter()
+                let licenses: Vec<pics::License> = in_force(&list)
                     .map(|l| pics::License {
                         package_id: l.package_id(),
                         access_token: l.access_token(),
                         created_at: Some(l.time_created() as u64).filter(|t| *t > 0),
-                        own: l.flags() & LICENSE_ENDED == 0 && is_own(l, self.me),
+                        own: is_own(l, self.me),
                         subscription: Some(l.master_package_id()).filter(|p| *p != 0),
                     })
                     .collect();
                 sink(Event::Licenses(own_packages(&list, self.me)));
                 self.licenses = licenses.clone();
+                self.gone.lock().unwrap().clear();
                 let (conn, tx, sink, me) = (self.conn.clone(), apps_tx.clone(), sink.clone(), self.me);
                 self.library_load.abort_all();
                 self.library_load.spawn(async move {
@@ -5776,6 +5783,11 @@ impl Online {
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
 
+    fn leave_out_gone(&self, apps: &mut Vec<OwnedApp>) {
+        let gone = self.gone.lock().unwrap();
+        apps.retain(|a| !gone.contains(&a.app_id));
+    }
+
     /// The library, from Steam or as it was saved.
     fn keep_apps(&mut self, apps: &[OwnedApp]) {
         self.apps = apps.iter().map(|a| (a.app_id, a.clone())).collect();
@@ -6129,13 +6141,18 @@ fn key_error(detail: i32, result: i32) -> String {
 /// by the user, by Steam or for a payment that was taken back.
 const LICENSE_ENDED: u32 = 0x4 | 0x8 | 0x10 | 0x20 | 0x400;
 
+/// The licenses that count. Steam's list can hold some that have ended.
+fn in_force(list: &CMsgClientLicenseList) -> impl Iterator<Item = &c_msg_client_license_list::License> {
+    list.licenses.iter().filter(|l| l.flags() & LICENSE_ENDED == 0)
+}
+
 fn is_own(license: &c_msg_client_license_list::License, me: SteamId) -> bool {
     [0, model::account_id(me)].contains(&license.owner_id())
 }
 
 /// The packages of `me`. The list also has those that the family lends.
 fn own_packages(list: &CMsgClientLicenseList, me: SteamId) -> Vec<u32> {
-    list.licenses.iter().filter(|l| is_own(l, me)).map(|l| l.package_id()).collect()
+    in_force(list).filter(|l| is_own(l, me)).map(|l| l.package_id()).collect()
 }
 
 /// A copy to put in the cart. Steam takes the number of a package or of a bundle.
@@ -6712,6 +6729,7 @@ mod reorder_tests {
         let (ipc, _) = crate::ipc::Server::start();
         super::Online {
             licenses: Vec::new(),
+            gone: Default::default(),
             library_load: Default::default(),
             broadcast: Default::default(),
             conn: conn.clone(),
@@ -7698,6 +7716,32 @@ mod reorder_tests {
     fn receive(st: &mut super::Online, kind: u32, body: &impl proto::Message, sink: &crate::Sink) {
         let raw = net::Packet::encode(kind, &proto::CMsgProtoBufHeader::default(), body);
         st.handle(net::Packet::decode(&raw).unwrap().unwrap(), sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_game_that_was_given_up_stays_out_of_the_library() {
+        let license = |package_id, flags| proto::c_msg_client_license_list::License { package_id: Some(package_id), flags: Some(flags), ..Default::default() };
+        // 8 was canceled by the user, 9 has expired; 0x1 is a license that renews itself.
+        let list = proto::CMsgClientLicenseList { eresult: Some(1), licenses: vec![license(7, 0x1), license(8, 0x10), license(9, 0x8)] };
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::State::default()));
+        let sink: crate::Sink = std::sync::Arc::new({
+            let state = state.clone();
+            move |e| state.lock().unwrap().apply(&e)
+        });
+        let mut st = session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999);
+        // Steam has said yes, and a refresh still goes by the licenses from before.
+        st.gone.lock().unwrap().insert(440);
+        let library = || [440, 620].map(|app_id| model::OwnedApp { app_id, ..Default::default() }).to_vec();
+        let left = |st: &super::Online| {
+            let mut apps = library();
+            st.leave_out_gone(&mut apps);
+            apps.iter().map(|a| a.app_id).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&st), [620]);
+        receive(&mut st, net::emsg::CLIENT_LICENSE_LIST, &list, &sink);
+        assert_eq!(st.licenses.iter().map(|l| l.package_id).collect::<Vec<_>>(), [7]);
+        assert_eq!(state.lock().unwrap().packages, [7].into());
+        assert_eq!(left(&st), [440, 620], "added again, it is there again");
     }
 
     #[tokio::test]
