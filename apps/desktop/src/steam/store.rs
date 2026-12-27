@@ -6,6 +6,7 @@ use super::*;
 use crate::steam::glyphs;
 use crate::steam::web_style::{self as web, Look, Mark};
 use egui::{Id, Pos2, Response, Vec2};
+use store::query::{Due, QueryItem};
 use ui::steam_style::{self as s, hex};
 
 #[path = "store_bar.rs"]
@@ -30,6 +31,7 @@ pub(super) struct State {
     lists: lists::State,
     game: game::State,
     charts: charts::State,
+    home: home::State,
     /// The games on the wishlist, read once per frame.
     wished: HashSet<AppId>,
 }
@@ -54,9 +56,18 @@ impl Store {
         self.steam.wished = self.wishlist_entries(ctx).unwrap_or_default().into_iter().map(|w| w.0).collect();
         let top = ui.cursor().top();
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing);
+        if self.view == View::Home {
+            self.steam_renew();
+        }
+        if let Some(art) = self.sale() {
+            home::sale_ground(ui, &art);
+            if w::image_state(ui, &art.banner) == w::ImageState::Missing {
+                self.steam_no_sale();
+            }
+        }
         self.steam_bar(ui, t, ctx);
         match self.view.clone() {
-            View::Home => self.steam_home(ui),
+            View::Home => self.steam_home(ui, ctx.state.steam_id != 0),
             View::App(id) => match if self.allowed.contains(&id) { Some(false) } else { self.gated(id) } {
                 Some(false) => self.app_page(ui, t, ctx, id),
                 gate => {
@@ -125,14 +136,43 @@ impl Store {
         let size = card_size(ui.available_width(), columns);
         for (r, row) in items.chunks(columns).enumerate() {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y + 12.0), Sense::hover());
-            if !ui.is_rect_visible(line) {
-                continue;
-            }
             for (i, item) in row.iter().enumerate() {
                 let rect = Rect::from_min_size(line.min + vec2(i as f32 * (size.x + 12.0), 0.0), size);
                 self.steam_card(ui, (id, r, i), rect, item);
             }
         }
+    }
+}
+
+/// When a game came out or is due, as closely as Steam tells it. "" if it does not.
+fn release_day(item: &QueryItem) -> String {
+    if !item.coming_soon {
+        return if item.released > 0 { ui::date(item.released) } else { String::new() };
+    }
+    let (year, month, _) = ui::calendar_date(item.released);
+    match item.due {
+        Due::Day => ui::date(item.released),
+        Due::Month => {
+            let months = [
+                t!("January"), t!("February"), t!("March"), t!("April"), t!("May|month"), t!("June"),
+                t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December"),
+            ];
+            let name = months[month as usize - 1];
+            match i18n::language() {
+                i18n::Lang::Chinese => format!("{year}年{month}月"),
+                i18n::Lang::French => format!("{} {year}", name.to_lowercase()),
+                i18n::Lang::Spanish => format!("{} de {year}", name.to_lowercase()),
+                _ => format!("{name} {year}"),
+            }
+        }
+        Due::Quarter => match month {
+            1..=3 => t!("Q1 {year}", year = year),
+            4..=6 => t!("Q2 {year}", year = year),
+            7..=9 => t!("Q3 {year}", year = year),
+            _ => t!("Q4 {year}", year = year),
+        },
+        Due::Year => year.to_string(),
+        Due::Words => i18n::tr_dyn(&item.release_text),
     }
 }
 
@@ -163,6 +203,8 @@ struct Bench {
     /// What the pointer does in the next frame, and what the store has asked Steam for.
     events: Vec<egui::Event>,
     sent: Vec<client::Command>,
+    /// What it told the user.
+    toasts: Vec<String>,
     // Nothing drives it: what the store asks for is never sent.
     _rt: tokio::runtime::Runtime,
 }
@@ -176,7 +218,7 @@ impl Bench {
         theme.apply(&egui);
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let store = Store::new(rt.handle().clone(), egui.clone());
-        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, events: Vec::new(), sent: Vec::new(), _rt: rt }
+        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, events: Vec::new(), sent: Vec::new(), toasts: Vec::new(), _rt: rt }
     }
 
     /// One picture of what `add` draws: its rectangles with their colors, and its texts.
@@ -201,6 +243,7 @@ impl Bench {
         });
         out.textures_delta.clear();
         self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
+        self.toasts.extend(actions.into_iter().filter_map(|a| if let extensions::Action::Toast(text) = a { Some(text) } else { None }));
         let (mut rects, mut texts) = (Vec::new(), Vec::new());
         out.shapes.iter().for_each(|s| walk(&s.shape, &mut rects, &mut texts));
         (rects, texts)
@@ -223,6 +266,17 @@ impl Bench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_is_due_as_closely_as_steam_tells() {
+        // 14 January 2027.
+        let item = |due| QueryItem { released: 1_799_949_600, coming_soon: true, release_text: "Coming soon".into(), due, ..Default::default() };
+        let days = [Due::Day, Due::Month, Due::Quarter, Due::Year, Due::Words].map(|due| release_day(&item(due)));
+        assert_eq!(days, ["14 Jan 2027", "January 2027", "Q1 2027", "2027", "Coming soon"]);
+        // One that is out has its day, whatever was told before.
+        assert_eq!(release_day(&QueryItem { coming_soon: false, ..item(Due::Year) }), "14 Jan 2027");
+        assert_eq!(release_day(&QueryItem { due: Due::Words, ..Default::default() }), "");
+    }
 
     #[test]
     fn cards_have_the_sizes_of_the_front_page() {

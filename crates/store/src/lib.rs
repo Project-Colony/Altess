@@ -13,6 +13,7 @@ pub mod itad;
 pub mod offers;
 pub mod points;
 pub mod query;
+pub mod sale;
 pub mod search;
 pub mod html;
 
@@ -343,6 +344,15 @@ impl StoreClient {
         Ok(items)
     }
 
+    /// The games and programs that the store suggests for the start of a name. It
+    /// also has soundtracks, add-ons and mods, which Steam's chat leaves out.
+    pub async fn suggest(&self, term: &str) -> Result<Vec<(AppId, String)>> {
+        let url = "https://store.steampowered.com/search/suggest";
+        let query = [("term", term), ("f", "json"), ("cc", &self.country), ("l", &self.language)];
+        let all: Vec<Suggestion> = self.http.get(url).query(&query).timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?.json().await?;
+        Ok(all.into_iter().filter_map(Suggestion::game).collect())
+    }
+
     pub async fn details(&self, id: AppId) -> Result<Details> {
         self.details_with_cache(id, DETAILS_FOR).await
     }
@@ -528,6 +538,21 @@ impl From<RawItem> for Item {
 }
 
 #[derive(Deserialize)]
+struct Suggestion {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+    name: String,
+}
+
+impl Suggestion {
+    fn game(self) -> Option<(AppId, String)> {
+        matches!(&self.kind[..], "game" | "software").then_some(())?;
+        Some((self.id.parse().ok()?, self.name))
+    }
+}
+
+#[derive(Deserialize)]
 struct RawSearch {
     #[serde(default)]
     items: Vec<RawSearchItem>,
@@ -700,6 +725,13 @@ mod tests {
         assert_eq!(super::discount(0, 0), 0);
         // $17.99 instead of $29.99 is 40.01 % less: Steam writes -40%.
         assert_eq!(super::discount(2999, 1799), 40);
+    }
+
+    #[test]
+    fn only_games_and_programs_are_suggested() {
+        let answer = r#"[{"id":"620","type":"game","name":"Portal 2"},{"id":"1113550","type":"dlc","name":"A pack"},{"id":"601360","type":"mod","name":"A mod"},{"id":"598190","type":"music","name":"A soundtrack"},{"id":"1178460","type":"software","name":"Desktop Portal"},{"id":"x","type":"game","name":"?"}]"#;
+        let all: Vec<super::Suggestion> = serde_json::from_str(answer).unwrap();
+        assert_eq!(all.into_iter().filter_map(super::Suggestion::game).collect::<Vec<_>>(), [(620, "Portal 2".to_owned()), (1178460, "Desktop Portal".to_owned())]);
     }
 
     #[test]

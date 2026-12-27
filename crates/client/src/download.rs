@@ -476,16 +476,7 @@ pub async fn run(
             return Err(SET_ASIDE.into());
         }
         Err(depot::Error::Cancelled) => {
-            // The official client may have installed the game in the meantime.
-            let fresh = fresh && !recorded(&req);
-            // Unfinished files are reserved at full size: give the space back.
-            remove_unfinished(&req, &dir, fresh);
-            // An update that was adding depots (e.g. DLC): undo those too,
-            // finished files included, so the game is as it was.
-            let added: Vec<&depot::Manifest> = manifests.iter().filter(|m| !on_disk.contains(&m.depot)).collect();
-            if !fresh && !added.is_empty() {
-                remove_added(&req, &dir, &added, &old);
-            }
+            undo(&req, &dir, fresh, &manifests, &old);
             return Err(depot::Error::Cancelled.to_string());
         }
         Err(e) => return Err(e.to_string()),
@@ -563,6 +554,22 @@ fn remove_unwanted(req: &InstallRequest, dir: &Path, manifests: &[depot::Manifes
     let given_up: Vec<&depot::Manifest> = manifests.iter().filter(|m| !next.contains(&m.depot) && !before.iter().any(|(d, _)| *d == m.depot)).collect();
     if !given_up.is_empty() {
         remove_added(req, dir, &given_up, before);
+    }
+}
+
+/// After a cancelled download: delete what it brought. `fresh`: it made the folder
+/// of the game. `before`: the depots that were installed when it began.
+fn undo(req: &InstallRequest, dir: &Path, fresh: bool, manifests: &[depot::Manifest], before: &[(u32, u64)]) {
+    // The official client may have installed the game in the meantime, or still
+    // does: what is there now is its own.
+    let steams = before.is_empty() && recorded(req);
+    // Unfinished files are reserved at full size: give the space back.
+    remove_unfinished(req, dir, fresh && !steams);
+    // An update that was adding depots (e.g. DLC): undo those too, finished
+    // files included, so the game is as it was.
+    let added: Vec<&depot::Manifest> = manifests.iter().filter(|m| !before.iter().any(|(d, _)| *d == m.depot)).collect();
+    if !fresh && !steams && !added.is_empty() {
+        remove_added(req, dir, &added, before);
     }
 }
 
@@ -1161,8 +1168,22 @@ mod cancel_tests {
         remove_unfinished(&req, &game, false);
         assert!(game.join("game.exe").exists());
         assert!(!game.join("data").join("big.pak.sirpart").exists());
+        // The official client has begun with this game since: its files stay.
+        let record = lib.join("steamapps/appmanifest_1.acf");
+        std::fs::write(&record, "").unwrap();
+        std::fs::write(game.join("more.pak.sirpart"), b"half").unwrap();
+        let exe = depot::manifest::FileEntry { name: "game.exe".into(), size: 4, sha: vec![0; 20], ..Default::default() };
+        let manifests = [depot::Manifest { depot: 7, gid: 1, files: vec![exe], ..Default::default() }];
+        for fresh in [true, false] {
+            undo(&req, &game, fresh, &manifests, &[]);
+            assert!(game.join("game.exe").exists() && !game.join("more.pak.sirpart").exists());
+        }
+        // What an update was adding goes.
+        undo(&req, &game, false, &manifests, &[(8, 1)]);
+        assert!(game.exists() && !game.join("game.exe").exists());
+        std::fs::remove_file(&record).unwrap();
         // A new install: the whole folder goes.
-        remove_unfinished(&req, &game, true);
+        undo(&req, &game, true, &manifests, &[]);
         assert!(!game.exists());
         // Never outside steamapps/common.
         let other = lib.join("elsewhere");

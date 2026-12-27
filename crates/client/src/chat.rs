@@ -2,7 +2,7 @@
 //! what somebody wrote, reactions, and the emoticons, stickers and effects one
 //! owns.
 
-use crate::{Event, Sink};
+use crate::{ChatRecipient, Event, Sink};
 use model::chat::{Emoticons, Owned};
 use model::{ChatMessage, MessageReaction, SteamId, steam_id_to_account};
 use net::Connection;
@@ -25,6 +25,44 @@ pub fn update_reaction(conn: Connection, me: SteamId, friend: SteamId, timestamp
             Err(e) => sink(Event::Error(format!("Couldn't update reaction: {e}"))),
         }
     });
+}
+
+/// Tells Steam's moderators of a message. `reason` is Steam's number for it.
+#[allow(clippy::too_many_arguments)]
+pub async fn report(conn: &Connection, me: SteamId, to: ChatRecipient, from: SteamId, (timestamp, ordinal): (u32, u32), reason: i32, text: String, language: String) -> net::Result<()> {
+    match to {
+        ChatRecipient::Friend(_) => {
+            let req = friend_report(me, from, (timestamp, ordinal), reason, text, language);
+            conn.call::<_, CFriendMessagesReportMessageResponse>("FriendMessages.ReportMessage#1", &req).await.map(|_| ())
+        }
+        ChatRecipient::Group { group_id, chat_id } => {
+            let req = CChatRoomReportMessageRequest {
+                chat_group_id: Some(group_id),
+                chat_id: Some(chat_id),
+                steamid_from: Some(from),
+                timestamp: Some(timestamp),
+                ordinal: Some(ordinal),
+                report_reason: Some(reason),
+                report_text: Some(text),
+                language: Some(language),
+                // A message whose author is known.
+                subject_type: Some(5),
+            };
+            conn.call::<_, CChatRoomReportMessageResponse>("ChatRoom.ReportMessage#1", &req).await.map(|_| ())
+        }
+    }
+}
+
+fn friend_report(me: SteamId, from: SteamId, (timestamp, ordinal): (u32, u32), reason: i32, text: String, language: String) -> CFriendMessagesReportMessageRequest {
+    CFriendMessagesReportMessageRequest {
+        steamid_from: Some(from),
+        steamid_to: Some(me),
+        timestamp: Some(timestamp),
+        ordinal: Some(ordinal),
+        report_reason: Some(reason),
+        report_text: Some(text),
+        language: Some(language),
+    }
 }
 
 pub fn reaction_from_notification(n: CFriendMessagesMessageReactionNotification) -> Event {
@@ -97,6 +135,12 @@ mod tests {
         assert_eq!(seen(&e.emoticons), [("steamhappy".into(), 753, 40, 7), ("steamsad".into(), 753, 0, 7)]);
         assert_eq!(seen(&e.stickers), [("Sticker_Hi".into(), 0, 30, 0)]);
         assert_eq!(seen(&e.effects), [("confetti".into(), 0, 0, 0)]);
+    }
+
+    #[test]
+    fn a_report_says_who_wrote_to_whom() {
+        let req = friend_report(ME, FRIEND, (77, 1), 16, "asks for my password".into(), "french".into());
+        assert_eq!((req.steamid_from(), req.steamid_to(), req.timestamp(), req.ordinal(), req.report_reason, req.report_text(), req.language()), (FRIEND, ME, 77, 1, Some(16), "asks for my password", "french"));
     }
 
     #[test]

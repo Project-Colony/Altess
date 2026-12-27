@@ -628,7 +628,8 @@ fn read_news(app_id: AppId, r: CUserNewsGetUserNewsResponse) -> (Vec<ActivityEnt
     (entries, older)
 }
 
-async fn reviews(conn: &Connection, app_id: AppId, writers: Vec<SteamId>) -> Result<Vec<AppReview>, String> {
+/// The reviews of a game by these people. One who wrote none can have an empty one, with the number 0.
+pub(crate) async fn reviews(conn: &Connection, app_id: AppId, writers: Vec<SteamId>) -> Result<Vec<AppReview>, String> {
     use c_user_reviews_get_individual_recommendations_request::RecommendationRequest;
     if writers.is_empty() {
         return Ok(Vec::new());
@@ -693,7 +694,7 @@ fn achievement_image(app_id: AppId, file: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use model::{OwnedApp, Persona};
     use proto::Message;
@@ -792,7 +793,7 @@ mod tests {
 
     /// Steam's side of a connection: `answer` turns a method into a result
     /// code and a body. Also returns the most requests that waited at once.
-    fn steam(answer: impl Fn(&str) -> (i32, Vec<u8>) + Send + 'static) -> (Connection, Arc<Mutex<usize>>) {
+    pub(crate) fn steam(answer: impl Fn(&str) -> (i32, Vec<u8>) + Send + 'static) -> (Connection, Arc<Mutex<usize>>) {
         let (conn, mut sent) = Connection::loopback();
         let (steam, most) = (conn.clone(), Arc::new(Mutex::new(0)));
         let seen = most.clone();

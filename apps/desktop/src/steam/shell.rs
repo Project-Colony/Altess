@@ -608,7 +608,7 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
         "community" => match arg {
             "players" => format!("profiles/{me}/friends/coplay/"),
             "invites" => format!("profiles/{me}/friends/pending/"),
-            "add" => format!("profiles/{me}/friends/add"),
+            add if add.starts_with("add") => format!("profiles/{me}/friends/add"),
             _ => format!("profiles/{me}/friends/"),
         },
         "profile" => match first.strip_prefix("id:") {

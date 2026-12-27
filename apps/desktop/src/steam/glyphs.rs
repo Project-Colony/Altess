@@ -152,6 +152,7 @@ glyph!(SMILE, r##"<circle cx="8" cy="8" r="6.7" fill="none" stroke="#fff" stroke
 glyph!(FACE, r##"<path d="M8 .8a7.2 7.2 0 1 1 0 14.4A7.2 7.2 0 0 1 8 .8zM5.4 4.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM10.6 4.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM3.9 9.2c.4 2.1 2 3.5 4.1 3.5s3.7-1.4 4.1-3.5z"/>"##);
 glyph!(RECENT, r##"<circle cx="8" cy="8" r="6.9" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M8 4v4.4l2.7 1.6" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>"##);
 glyph!(STICKER, r##"<path d="M3.2 1.2h9.6c1.2 0 2 .8 2 2v5.2h-3.4c-1.8 0-3 1.2-3 3v3.4H3.2c-1.2 0-2-.8-2-2V3.2c0-1.2.8-2 2-2z"/><path d="M14.6 9.8 9.8 14.6v-3c0-1.1.7-1.8 1.8-1.8z"/>"##);
+glyph!(COPY_LINK, r##"<path fill-rule="evenodd" d="M5.5 1H14.5V11H12V9.6H13.1V2.4H6.9V3.6H5.5zM1.5 5H10.5V15H1.5zM2.9 6.4V13.6H9.1V6.4z"/>"##);
 glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3.8zM5.5 7.2l.4 6.2h1.2l-.3-6.2zM9.200 7.2l-.3 6.2h1.2l.4-6.2z"/>"##);
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
@@ -169,6 +170,13 @@ glyph!(SONG_REPEAT, r##"<path d="M1.8 8V5.8c0-1 .6-1.6 1.6-1.6h8.4M14.2 8v2.2c0 
 glyph!(SONG_REPEAT_ONE, r##"<path d="M1.8 8V5.8c0-1 .6-1.6 1.6-1.6h8.4M14.2 8v2.2c0 1-.6 1.6-1.6 1.6H4.2" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M10.8 1.7l3.6 2.5-3.6 2.5zM5.2 9.3 1.6 11.8l3.6 2.5zM7.3 6h1.5v4.1H7.5V7.3l-.8.2V6.4z"/>"##);
 glyph!(DISC, r##"<path d="M8 .8a7.2 7.2 0 1 0 0 14.4A7.2 7.2 0 1 0 8 .8zM6 4.6l5.4-1.2v6.5a1.7 1.5 0 1 1-1.2-1.4V5.5L7.2 6.2v4.9a1.7 1.5 0 1 1-1.2-1.4z"/>"##);
 glyph!(SPEAKER_MUTE, r##"<path d="M1 5.6h2.8L8 2v12l-4.2-3.6H1z"/><path d="m10.2 5.8 4.4 4.4M14.6 5.8l-4.4 4.4" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
+// Voice chat. The bubble stands for a voice chat to begin, the door with the arrow for one to leave.
+glyph!(VOICE, r##"<path d="M3 1.7h10c1 0 1.6.6 1.6 1.6v6c0 1-.6 1.6-1.6 1.6H8.3L4.6 14.4v-3.5H3c-1 0-1.6-.6-1.6-1.6v-6c0-1 .6-1.6 1.6-1.6z" fill="none" stroke="#fff" stroke-width="1.2"/><path d="M4.3 5.3h1.2v2H4.3zM6.3 3.7h1.2v5.2H6.3zM8.3 4.8h1.2v3H8.3zM10.4 5.5h1.2v1.6h-1.2z"/>"##);
+glyph!(DOOR, r##"<path d="M9.2 1.7h5v12.6h-5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(ARROW_OUT, r##"<path d="M10.4 8H2M5.4 4.5 1.9 8l3.5 3.5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(MICROPHONE_OFF, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z" opacity=".55"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".55"/><path d="M1.8 14.6 14.2 1.4" stroke="#fff" stroke-width="1.7"/>"##);
+glyph!(HEADPHONES, r##"<path d="M2.2 9.6V8a5.8 5.8 0 0 1 11.6 0v1.6" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M1.4 8.8h3.2v5.6H3c-1 0-1.6-.6-1.6-1.6zM11.4 8.8h3.2v4c0 1-.6 1.6-1.6 1.6h-1.6z"/>"##);
+glyph!(HEADPHONES_OFF, r##"<path d="M2.2 9.6V8a5.8 5.8 0 0 1 11.6 0v1.6" fill="none" stroke="#fff" stroke-width="1.7" opacity=".55"/><path d="M1.4 8.8h3.2v5.6H3c-1 0-1.6-.6-1.6-1.6zM11.4 8.8h3.2v4c0 1-.6 1.6-1.6 1.6h-1.6z" opacity=".55"/><path d="M1.8 14.6 14.2 1.4" stroke="#fff" stroke-width="1.7"/>"##);
 
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
@@ -200,7 +208,8 @@ mod tests {
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
             HOUSE, CURVE, PLAY_ROUND, SONG_PLAY, SONG_PAUSE, SONG_BACK, SONG_NEXT, SONG_SHUFFLE, SONG_REPEAT, SONG_REPEAT_ONE, DISC, SPEAKER_MUTE,
-            SMILE, FACE, RECENT, STICKER, TRASH, SPARKLES,
+            VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
+            SMILE, FACE, RECENT, STICKER, COPY_LINK, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

@@ -610,6 +610,7 @@ impl Extension for Library {
         // An uninstall can end while another page is open.
         self.finish_uninstalls(ctx);
         self.steam.on_event(event);
+        self.steam_pc_event(event, ctx);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
@@ -1551,7 +1552,9 @@ impl Library {
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&id));
         let name = owned.map(|o| o.name.clone()).or_else(|| ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.name.clone())).unwrap_or_else(|| id.to_string());
         let folder = owned.map(|o| o.install_dir.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| name.clone());
-        let dir = library.join("steamapps").join("common").join(folder);
+        // Steam may have put it into another folder than the one chosen here.
+        let there = ctx.local.libraries.iter().find_map(|lib| local::installed_in(lib, id));
+        let dir = there.map_or_else(|| library.join("steamapps").join("common").join(folder), |game| game.install_dir);
         match crate::links::desktop_shortcut(id, &name, crate::links::game_icon(owned, &dir)) {
             Ok(_) => ctx.toast(t!("Shortcut added to your desktop")),
             Err(e) => ctx.toast(t!("Couldn't add a desktop shortcut: {error}", error = e)),
@@ -5254,7 +5257,7 @@ impl ActivityGroup {
             Self::NoActivity => t!("No recorded activity").to_string(),
             Self::Year(std::cmp::Reverse(year)) => year.to_string(),
             Self::Month(std::cmp::Reverse((year, month))) => {
-                let months = [t!("January"), t!("February"), t!("March"), t!("April"), t!("May"), t!("June"), t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December")];
+                let months = [t!("January"), t!("February"), t!("March"), t!("April"), t!("May|month"), t!("June"), t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December")];
                 let name = months[(month - 1) as usize];
                 if year == current_year {
                     name.to_string()
