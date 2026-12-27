@@ -154,7 +154,7 @@ glyph!(FACE, r##"<path d="M8 .8a7.2 7.2 0 1 1 0 14.4A7.2 7.2 0 0 1 8 .8zM5.4 4.9
 glyph!(RECENT, r##"<circle cx="8" cy="8" r="6.9" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M8 4v4.4l2.7 1.6" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>"##);
 glyph!(STICKER, r##"<path d="M3.2 1.2h9.6c1.2 0 2 .8 2 2v5.2h-3.4c-1.8 0-3 1.2-3 3v3.4H3.2c-1.2 0-2-.8-2-2V3.2c0-1.2.8-2 2-2z"/><path d="M14.6 9.8 9.8 14.6v-3c0-1.1.7-1.8 1.8-1.8z"/>"##);
 glyph!(COPY_LINK, r##"<path fill-rule="evenodd" d="M5.5 1H14.5V11H12V9.6H13.1V2.4H6.9V3.6H5.5zM1.5 5H10.5V15H1.5zM2.9 6.4V13.6H9.1V6.4z"/>"##);
-/// Two links of a chain.
+// Two links of a chain.
 glyph!(CHAIN, r##"<path d="m6.4 9.6 3.2-3.2M7.2 4.4l1.9-1.9a3.1 3.1 0 0 1 4.4 4.4l-1.9 1.9M8.8 11.6l-1.9 1.9a3.1 3.1 0 0 1-4.4-4.4l1.9-1.9" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>"##);
 glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3.8zM5.5 7.2l.4 6.2h1.2l-.3-6.2zM9.200 7.2l-.3 6.2h1.2l.4-6.2z"/>"##);
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
