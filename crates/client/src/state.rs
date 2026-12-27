@@ -99,6 +99,8 @@ pub struct State {
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
     pub family: Option<Result<model::FamilyStatus, String>>,
+    /// Who in the family plays which game, as Steam last said.
+    pub family_running: HashMap<AppId, Vec<SteamId>>,
     /// Sequence number and outcome of the most recent family management action.
     pub family_action: Option<(u64, Result<model::FamilyActionDone, String>)>,
     pub support_messages: HashMap<String, Result<Vec<model::SupportMessage>, String>>,
@@ -264,6 +266,7 @@ impl State {
                 if self.steam_id != *steam_id {
                     self.family = None;
                     self.family_action = None;
+                    self.family_running.clear();
                     self.private_apps = None;
                     self.notify_prefs = None;
                     self.email_opt_out = None;
@@ -480,6 +483,7 @@ impl State {
                     self.family = Some(result.clone());
                 }
             }
+            Event::FamilyRunning(running) => self.family_running = running.clone(),
             Event::PreferredCopyChanged { steam_id, family_id, app_id, lender, result, .. } => {
                 if self.phase == Phase::LoggedIn
                     && self.steam_id == *steam_id
@@ -969,7 +973,12 @@ impl State {
             Event::ConnectionError { message, .. } => {
                 *self = State { last_error: Some(message.clone()), ..Default::default() };
             }
-            Event::Link(l) => self.link = *l,
+            Event::Link(l) => {
+                self.link = *l;
+                if !self.online() {
+                    self.family_running.clear();
+                }
+            }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
             Event::CloudPending(list) => self.cloud_pending = list.iter().copied().collect(),
             Event::CloudSkipped { .. } => {}

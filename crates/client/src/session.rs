@@ -2730,6 +2730,7 @@ impl Online {
                 } else if name.starts_with("FamilyGroupsClient.NotifyRunningApps") {
                     let n: proto::webui::CFamilyGroupsClientNotifyRunningAppsNotification = p.body()?;
                     self.family_running = n.running_apps.iter().map(|a| (a.appid(), a.playing_members.iter().map(|m| m.member_steamid()).collect())).collect();
+                    sink(Event::FamilyRunning(self.family_running.clone()));
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));

@@ -859,6 +859,8 @@ pub enum Event {
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),
     Family { steam_id: SteamId, result: Result<model::FamilyStatus, String> },
+    /// Who in the family plays which game now, all of them each time.
+    FamilyRunning(std::collections::HashMap<AppId, Vec<SteamId>>),
     /// Steam's response to a preferred-copy change from the Library.
     PreferredCopyChanged { request_id: u64, steam_id: SteamId, family_id: u64, app_id: AppId, lender: SteamId, result: Result<(), String> },
     /// Outcome of a Steam Family management action.
