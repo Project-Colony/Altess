@@ -3,7 +3,7 @@
 //! Reused across Community, the undocked Friends & Chat window, and the overlay.
 
 use super::chat_outgoing as outgoing;
-use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, emoticon_menu, format_time, game_invite_card};
+use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, emoticon_menu, format_time, game_invite_card, report_entry};
 use crate::steam::effects;
 use crate::steam::picker::{self, Completion};
 use client::{ChatRecipient, Command, State};
@@ -524,6 +524,7 @@ fn message_feed(
         if perms.can_chat {
             outgoing::drop_hint(ui, t, place);
         }
+        crate::steam::chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Group { group_id: g.id, chat_id });
         effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     });
 
@@ -671,6 +672,7 @@ fn group_message_body(
         react(picker::reaction_entries(ui, t, state, client, &m.reactions));
         let copied = super::chat_render::copied(parts, &m.text, &m.media, &state.persona(m.from).display_name());
         super::chat_render::context_menu_items(ui, copied, &m.text, &m.media);
+        report_entry(ui, state, ChatRecipient::Group { group_id: g.id, chat_id }, m.from, (m.time as u32, m.ordinal));
         if can_delete && ui.button(w::text(format!("{}  {}", icons::TRASH, t!("Delete message")), 13.5, t.danger)).clicked() {
             client.send(Command::DeleteGroupMessages { group_id: g.id, chat_id, messages: vec![(m.time as u32, m.ordinal)] });
             ui.close();

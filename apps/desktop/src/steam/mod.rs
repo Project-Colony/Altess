@@ -16,6 +16,7 @@ use crate::app::SteamApp;
 use extensions::Action;
 
 pub mod chat;
+pub mod chat_report;
 pub mod cover;
 pub mod effects;
 pub mod friends;

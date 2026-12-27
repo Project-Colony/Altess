@@ -170,6 +170,9 @@ pub enum Command {
     /// Uploads a picture, which Steam then puts in the chat. `id` tells it from
     /// other pictures in [`Event::ChatUpload`].
     SendChatPicture { id: u64, recipient: ChatRecipient, picture: ChatPicture, spoiler: bool },
+    /// Tells Steam's moderators of a message that `from` wrote. `id` tells it from
+    /// other reports in [`Event::MessageReported`].
+    ReportMessage { id: u64, to: ChatRecipient, from: SteamId, timestamp: u32, ordinal: u32, reason: i32, text: String, language: String },
     /// Asks for the address where others can offer this account a trade.
     LoadTradeOfferUrl,
     /// Invite a friend into the running game's lobby: lets them in (private
@@ -505,6 +508,9 @@ impl std::fmt::Debug for Command {
             Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateFriendReaction").field("friend", friend).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
             Command::LoadEmoticons => f.write_str("LoadEmoticons"),
             Command::SendChatPicture { id, recipient, picture, spoiler } => f.debug_struct("SendChatPicture").field("id", id).field("recipient", recipient).field("picture", picture).field("spoiler", spoiler).finish(),
+            Command::ReportMessage { id, to, from, timestamp, ordinal, reason, .. } => {
+                f.debug_struct("ReportMessage").field("id", id).field("to", to).field("from", from).field("timestamp", timestamp).field("ordinal", ordinal).field("reason", reason).finish_non_exhaustive()
+            }
             Command::LoadTradeOfferUrl => f.write_str("LoadTradeOfferUrl"),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
@@ -696,6 +702,8 @@ pub enum Event {
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatUpload { id: u64, state: ChatUpload },
+    /// With Steam's number for the error if it did not take the report, 0 without one.
+    MessageReported { id: u64, result: Result<(), i32> },
     TradeOfferUrl(Result<String, String>),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).

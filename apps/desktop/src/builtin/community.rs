@@ -405,6 +405,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
         })
         .inner_rect;
     outgoing::drop_hint(ui, t, place);
+    crate::steam::chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Friend(friend));
     effects::follow(ui, ui.scope_id().with(("chat-effects", friend)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     ui.add_space(gap);
     let r = egui::Frame::new()
@@ -485,6 +486,14 @@ pub(super) fn chat_message_continuation(ui: &mut Ui, body: impl FnOnce(&mut Ui))
         .show(ui, body);
 }
 
+/// The entry that reports a message of somebody else.
+pub(super) fn report_entry(ui: &mut Ui, state: &State, to: ChatRecipient, from: SteamId, message: (u32, u32)) {
+    if from != state.steam_id && ui.button(format!("{}  {}", icons::WARNING, t!("Report|steam"))).clicked() {
+        crate::steam::chat_report::ask(ui.ctx(), to, from, message);
+        ui.close();
+    }
+}
+
 /// One message: its text, media previews, reactions, plus any game invite or group chat invite card.
 fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &model::ChatMessage, parts: &[model::chat::Part], join: &mut Option<Action>) {
     let react = |reaction: Option<(i32, String, bool)>| {
@@ -496,6 +505,7 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
         react(picker::reaction_entries(ui, t, state, client, &m.reactions));
         let copied = super::chat_render::copied(parts, &m.text, &m.media, &state.persona(m.from).display_name());
         super::chat_render::context_menu_items(ui, copied, &m.text, &m.media);
+        report_entry(ui, state, ChatRecipient::Friend(m.friend), m.from, (m.time as u32, m.ordinal));
     };
     let mut said = None;
     if !(m.invite.is_some() && m.text.contains("steam://run/")) {

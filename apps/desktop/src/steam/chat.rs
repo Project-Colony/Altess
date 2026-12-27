@@ -5,7 +5,7 @@
 
 use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
 use super::picker::{self, Completion, Picked};
-use super::{effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
+use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
 use crate::app::SteamApp;
 use crate::builtin::{chat_outgoing as outgoing, chat_render};
 use crate::builtin::community::{Attach, Sender, attach, game_invite_card};
@@ -941,6 +941,13 @@ impl Room<'_> {
         });
     }
 
+    fn recipient(&self) -> ChatRecipient {
+        match *self {
+            Room::Friend(friend) => ChatRecipient::Friend(friend),
+            Room::Group { group, channel, .. } => ChatRecipient::Group { group_id: group.id, chat_id: channel },
+        }
+    }
+
     fn may_delete(&self, state: &Client, m: &Said) -> bool {
         matches!(self, Room::Group { perms, .. } if perms.can_kick || m.from == state.steam_id)
     }
@@ -988,6 +995,9 @@ impl<'a, C: Sender> Shown<'a, C> {
                 self.room.react(self.client, m, reaction);
             }
         });
+        if m.from != self.state.steam_id && rows.item(t!("Report|steam")) {
+            chat_report::ask(rows.ui().ctx(), self.room.recipient(), m.from, (m.name.0 as u32, m.name.1));
+        }
         if self.room.may_delete(self.state, m) && rows.item(t!("Delete|steam")) {
             self.delete.set(Some((m.name, m.from)));
         }
@@ -1225,6 +1235,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
         *more = add_another(ui, round);
     }
     shown.buttons(ui, messages, &msgs);
+    chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Friend(friend));
     Seen { messages, end, people, sent, join }
 }
 
@@ -1531,6 +1542,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     });
     effects::follow(ui, id, messages, loaded.is_some(), msgs.iter().map(|m| (m.name, m.raw)));
     shown.buttons(ui, messages, &msgs);
+    chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Group { group_id: g.id, chat_id: channel });
     if let Some(((time, ordinal), from)) = shown.delete.take() {
         ui_state.modal = Some(GroupModal::ConfirmDelete { group_id: g.id, chat_id: channel, message: (time as u32, ordinal), name: state.persona(from).display_name() });
     }

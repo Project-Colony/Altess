@@ -1403,6 +1403,16 @@ async fn online(
                     let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
                 }
                 Some(Command::SendChatPicture { id, recipient, picture, spoiler }) => st.send_chat_picture(id, recipient, picture, spoiler, sink),
+                Some(Command::ReportMessage { id, to, from, timestamp, ordinal, reason, text, language }) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::chat::report(&conn, me, to, from, (timestamp, ordinal), reason, text, language).await;
+                        if let Err(e) = &result {
+                            tracing::warn!("report of a message: {e}");
+                        }
+                        sink(Event::MessageReported { id, result: result.map_err(|e| if let net::Error::EResult(code, _) = e { code } else { 0 }) });
+                    });
+                }
                 Some(Command::LoadTradeOfferUrl) => {
                     let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
                     tokio::spawn(async move { sink(Event::TradeOfferUrl(crate::chat_attachments::trade_offer_url(&conn, me).await)) });

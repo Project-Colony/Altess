@@ -162,6 +162,8 @@ pub struct State {
     pub emoticons: Option<model::chat::Emoticons>,
     /// How the pictures for chats fare, by the number of the upload.
     pub chat_uploads: HashMap<u64, crate::ChatUpload>,
+    /// What Steam said to reports of messages, by their number.
+    pub chat_reports: HashMap<u64, Result<(), i32>>,
     /// Where others can offer this account a trade, once it was asked for.
     pub trade_offer_url: Option<String>,
     /// Conversations by friend, oldest message first.
@@ -904,6 +906,7 @@ impl State {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
             Event::ChatUpload { id, state } => _ = self.chat_uploads.insert(*id, state.clone()),
+            Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
             Event::Error(msg) => {
                 if self.playing.is_none() {

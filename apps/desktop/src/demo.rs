@@ -851,6 +851,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::SendChatPicture { id, .. } => {
                     sink(Event::ChatUpload { id, state: client::ChatUpload::Failed("Attachments require a Steam connection.".into()) });
                 }
+                Command::ReportMessage { id, .. } => sink(Event::MessageReported { id, result: Ok(()) }),
                 Command::LoadTradeOfferUrl => sink(Event::TradeOfferUrl(Ok(format!("https://steamcommunity.com/tradeoffer/new/?partner={}&token=Demo0000", steam_id_to_account(me))))),
                 Command::SendGroupMessage { group_id, chat_id, text } => {
                     ordinal += 1;
