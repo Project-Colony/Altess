@@ -1119,11 +1119,11 @@ impl Store {
         let rows = if names { flow(ui.painter(), &text, count, None, width).rows.len() } else { lines.len() };
         let pictures = counts || names && !bundle;
         let text_end = 42.0 + 19.0 * rows as f32;
-        let bottom = text_end + if pictures { 65.0 } else { 0.0 };
+        let bottom = if pictures { text_end + 65.0 } else if rows > 0 { text_end } else { 31.0 };
         // A lower price is told under what is in the box.
         let told = if names { bottom + 11.0 } else { 48.0 };
-        let height = reduced.map_or(bottom.max(31.0 + 27.0 * f32::from(rows > 0)), |p| sale_end(told, p)) + 34.0;
-        let title = t!("Buy {name}", name = o.name);
+        let height = reduced.map_or(bottom, |p| sale_end(told, p)) + 34.0;
+        let title = if o.presale { t!("Pre-Purchase {name}", name = o.name) } else { t!("Buy {name}", name = o.name) };
         let started = counts && !have.is_empty() && !missing.is_empty();
         let rect = ware(ui, BOX, height, 28.0, &Ware { name: &title, systems: o.platforms, music: o.music, bundle: counts, started });
         for (i, line) in lines.iter().enumerate() {
@@ -1560,9 +1560,6 @@ impl Store {
         if seller {
             rows.push((1, t!("In the Top Sellers").to_owned(), None));
         }
-        if let Some(score) = d.metacritic.filter(|m| *m >= 75) {
-            rows.push((1, t!("Metacritic score: {score}", score = score), None));
-        }
         if d.coming_soon {
             rows.push((0, t!("Not released yet").to_owned(), None));
         }
@@ -1598,7 +1595,7 @@ impl Store {
             };
             let count = rows.len() + groups;
             if !similar.is_empty() {
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::hover());
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 106.0), Sense::hover());
                 sign(ui, Rect::from_center_size(pos2(row.left(), row.top() + 17.0), Vec2::splat(12.0)), 1);
                 s::line(ui.painter(), row.min + vec2(12.0, 17.0), Align::Min, t!("Similar to games you've played:"), w::font(13.0), web::GREY);
                 for (i, (app, minutes)) in similar.iter().enumerate() {
@@ -2083,7 +2080,7 @@ mod tests {
     /// Four games of 10 dollars, 10 % off together.
     fn four(article: Article) -> Offer {
         let part = |app: AppId| OfferPart { apps: vec![app], name: format!("Game {app}"), art: String::new(), cents: Some(1000), usual: Some(1000) };
-        Offer { article, name: "All Four".into(), art: String::new(), platforms: (true, false, false), music: false, addon: false, parts: (1..=4).map(part).collect(), price: Some(price(4000, 3600, 10)), giftable: true, bundle_pct: 10, as_set: false, ends: 0 }
+        Offer { article, name: "All Four".into(), art: String::new(), platforms: (true, false, false), music: false, addon: false, parts: (1..=4).map(part).collect(), price: Some(price(4000, 3600, 10)), giftable: true, bundle_pct: 10, as_set: false, ends: 0, presale: false }
     }
 
     /// What the box of `offer` says and how high it is, for an account with the games `owned`; then what a click on its green button asks for.
@@ -2273,6 +2270,14 @@ mod tests {
             stops.push(bench.egui.read_response(id).expect("a picture").rect.left());
         }
         assert!(stops[0] == 16.0 && stops.is_sorted() && stops[0] < stops[1] && stops[1] < stops[2], "{stops:?}");
+    }
+
+    #[test]
+    fn an_edition_of_a_game_that_is_not_out_is_bought_in_advance() {
+        let mut deluxe = Offer { presale: true, price: Some(price(8999, 8999, 0)), ..four(Article::Package(7)) };
+        deluxe.parts.truncate(1);
+        let (texts, height, _) = offered(&deluxe, &[], "Add to cart");
+        assert!(height == 65.0 && texts.iter().any(|t| t == "Pre-Purchase All Four"), "{height} {texts:?}");
     }
 
     #[test]
