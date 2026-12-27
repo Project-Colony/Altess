@@ -140,7 +140,7 @@ impl Profile {
             }
             kind::FAVORITE_GROUP => {
                 if let Some(g) = &s.group {
-                    favorite_group(ui, t, g);
+                    favorite_group(ui, t, ctx, g);
                 }
             }
             kind::CUSTOM_TEXT => {
@@ -521,7 +521,7 @@ fn achievement_icon(ui: &mut Ui, t: &Theme, a: &ShowcaseAchievement, size: f32) 
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn favorite_group(ui: &mut Ui, t: &Theme, g: &model::ShowcaseGroup) {
+fn favorite_group(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, g: &model::ShowcaseGroup) {
     ui.horizontal(|ui| {
         let (r, resp) = ui.allocate_exact_size(vec2(156.0, 156.0), Sense::click());
         match &g.avatar {
@@ -544,7 +544,7 @@ fn favorite_group(ui: &mut Ui, t: &Theme, g: &model::ShowcaseGroup) {
             });
         });
         if (open || open_name) && !g.url.is_empty() {
-            crate::links::open_http(&g.url);
+            follow(ctx, Some(g.url.clone()));
         }
     });
 }

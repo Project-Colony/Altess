@@ -2,6 +2,8 @@
 //! sees it there. Other programs are the business of `voice::ptt`.
 
 use client::voice::ptt;
+use i18n::t;
+use model::voice::TalkKey;
 use egui::{Context, Event, PointerButton, RawInput, ViewportId};
 
 /// The name that voice chat has for a mouse button. The left one is none that
@@ -14,6 +16,22 @@ pub fn button_name(button: PointerButton) -> Option<&'static str> {
         PointerButton::Extra1 => "Mouse4",
         PointerButton::Extra2 => "Mouse5",
     })
+}
+
+/// The name of a key for the microphone in the language of Aurora.
+pub fn key_name(key: &TalkKey) -> String {
+    let side = |key: &str, right: bool| if right { t!("Right {key}", key = key) } else { t!("Left {key}", key = key) };
+    match key.name.as_str() {
+        "MouseMiddle" => t!("Middle mouse button").into(),
+        "MouseRight" => t!("Right mouse button").into(),
+        "Mouse4" => t!("Mouse button {n}", n = 4),
+        "Mouse5" => t!("Mouse button {n}", n = 5),
+        "ShiftLeft" | "ShiftRight" => side("Shift", key.name.ends_with("Right")),
+        "ControlLeft" | "ControlRight" => side("Ctrl", key.name.ends_with("Right")),
+        "AltLeft" | "AltRight" => side("Alt", key.name.ends_with("Right")),
+        "SuperLeft" | "SuperRight" => side("Super", key.name.ends_with("Right")),
+        _ => key.label.clone(),
+    }
 }
 
 /// eframe tells `App::raw_input_hook` only about the main window.

@@ -12,7 +12,7 @@ use super::*;
 use crate::app::SteamApp;
 use crate::steam::glyphs::{self, Glyph};
 use crate::steam::settings_window;
-use client::{ChatAttachment, ChatRecipient};
+use client::ChatRecipient;
 use egui::{Context, Id, Key, Pos2, Response as Resp, Role, UiBuilder, ViewportId, WidgetInfo, pos2};
 use extensions::{Action, Env};
 use i18n::Lang;
@@ -1070,7 +1070,7 @@ impl Screenshots {
             match answer {
                 Some(0) => {
                     match item.shot {
-                        Some(shot) => ctx.send(Command::SendChatAttachment { recipient: to.clone(), attachment: ChatAttachment::Image(shot.path) }),
+                        Some(shot) => crate::builtin::chat_outgoing::send(ui.ctx(), ctx.state, to, shot.path),
                         // A picture on the profile goes as its address, as in Steam.
                         None => match (&to, item.online.and_then(|o| o.file.image)) {
                             (ChatRecipient::Friend(id), Some(url)) => ctx.send(Command::SendMessage { to: *id, text: url }),

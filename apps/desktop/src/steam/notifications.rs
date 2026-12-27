@@ -492,6 +492,10 @@ fn words(state: &client::State, toast: &Toast) -> (Option<(Sign, String)>, Vec<L
             let game = app.and_then(|a| state.app_name(a)).map(String::from).or_else(|| state.persona(*id).game_name).unwrap_or_else(|| t!("a game").into());
             (None, vec![Line::new(name(*id), 12.0, hex(0xe3ffc2)), Line::new(t!("is playing|toast"), 11.0, SOFT), Line::new(game, 11.0, hex(0x91c257))])
         }
+        News::Call(id) => {
+            let line = Line { sign: Some(Sign::Glyph(glyphs::VOICE)), ..Line::new(t!("Voice Chat Request"), 12.0, SOFT) };
+            (None, vec![Line::new(name(*id), 12.0, Color32::WHITE), line])
+        }
         News::Steam(n) => {
             let entry = entry(state, n);
             (Some((entry.sign, entry.kind.clone())), entry.lines())
@@ -509,7 +513,7 @@ fn words(state: &client::State, toast: &Toast) -> (Option<(Sign, String)>, Vec<L
 /// `width` is that of the box: a window can be narrower than Steam's 283 points.
 fn card(p: &Painter, state: &client::State, toast: &Toast, now: f64, width: f32) -> Card {
     let person = match &toast.news {
-        News::Message { from: id, .. } | News::Friend(id, _) => Some(state.persona(*id)),
+        News::Message { from: id, .. } | News::Friend(id, _) | News::Call(id) => Some(state.persona(*id)),
         News::Steam(n) if n.kind == 5 => n.from.map(|id| state.persona(id)),
         _ => None,
     };
@@ -619,7 +623,7 @@ fn open_news(app: &mut SteamApp, ctx: &egui::Context, news: News) {
             app.friends_window.chat = Some(to);
             app.friends_window.group_ui.chat_id = None;
         }
-        News::Friend(id, _) => actions.push(Action::OpenChat(id)),
+        News::Friend(id, _) | News::Call(id) => actions.push(Action::OpenChat(id)),
         News::Steam(n) => {
             app.client.send(Command::MarkNotificationsRead { ids: vec![n.id] });
             open_notification(&app.state, &n, &mut actions);

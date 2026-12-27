@@ -82,6 +82,10 @@ pub struct State {
     pub private_apps: Option<std::collections::HashSet<AppId>>,
     /// Your own review of each game looked up (`None`: none written).
     pub my_reviews: HashMap<AppId, Result<Option<model::UserReview>, String>>,
+    /// What your friends wrote about each game that was looked at.
+    pub friend_reviews: HashMap<AppId, Result<Vec<model::AppReview>, String>>,
+    /// Your votes on reviews since the start of Aurora. Steam's lists don't say how you voted before.
+    pub review_votes: HashMap<u64, model::ReviewVote>,
     /// The store's personal picks for this account (after sign-in).
     pub store_recs: Option<model::StoreRecommendations>,
     pub groups: HashMap<SteamId, Result<Vec<model::UserGroup>, String>>,
@@ -95,8 +99,13 @@ pub struct State {
     /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
     pub notify_prefs: Option<model::NotifyPrefs>,
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
+    /// Aurora can make and take voice calls.
+    pub voice_ready: bool,
     /// The voice call you're in and who's ringing you.
     pub voice: model::voice::VoiceState,
+    /// What the chats with friends tell of calls, with the times. Steam does not
+    /// keep these lines.
+    pub call_lines: HashMap<SteamId, Vec<(u64, model::voice::CallLine)>>,
     pub voice_settings: model::voice::VoiceSettings,
     /// Microphones and speakers, once asked for.
     pub voice_devices: (Vec<AudioDevice>, Vec<AudioDevice>),
@@ -105,6 +114,9 @@ pub struct State {
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
+    /// The other computers that are signed in to the account, as far as a page
+    /// has asked for them.
+    pub remote_pcs: Vec<crate::client_comm::Pc>,
     /// Purchase history loaded so far (pages appended).
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
@@ -159,11 +171,26 @@ pub struct State {
     pub friends: HashMap<SteamId, Relationship>,
     /// Steam has sent the list of friends, which may be empty.
     pub friends_loaded: bool,
+    /// Groups the account is in, is invited to or has asked to join. Their names
+    /// and pictures are in `personas`, for those that invite it.
+    pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
+    /// When that list last changed.
+    pub clans_changed: Option<std::time::Instant>,
+    /// Members, online and in a game, of the groups that invite the account.
+    pub clan_counts: HashMap<SteamId, (u32, u32, u32)>,
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
     /// The emoticons, stickers and chat effects you own, once Steam has sent them.
     pub emoticons: Option<model::chat::Emoticons>,
+    /// How the pictures for chats fare, by the number of the upload.
+    pub chat_uploads: HashMap<u64, crate::ChatUpload>,
+    /// Who gave a reaction in a group, the first few, once it was asked for.
+    pub reactors: HashMap<crate::GroupReaction, Vec<SteamId>>,
+    /// What Steam said to reports of messages, by their number.
+    pub chat_reports: HashMap<u64, Result<(), i32>>,
+    /// Where others can offer this account a trade, once it was asked for.
+    pub trade_offer_url: Option<String>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -279,6 +306,7 @@ impl State {
             }
             Event::LoggedIn { steam_id, account } => {
                 if self.steam_id != *steam_id {
+                    self.call_lines.clear();
                     self.family = None;
                     self.family_action = None;
                     self.family_running.clear();
@@ -287,10 +315,15 @@ impl State {
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
+                    self.remote_pcs.clear();
                     self.friend_categories.clear();
                     self.emoticons = None;
+                    self.trade_offer_url = None;
                     self.friends_loaded = false;
+                    self.clans.clear();
                     self.friend_apps.clear();
+                    self.friend_reviews.clear();
+                    self.review_votes.clear();
                     self.wallet_country.clear();
                     self.limited = false;
                 }
@@ -489,6 +522,11 @@ impl State {
                     devices.retain(|d| d.id != *id);
                 }
             }
+            Event::RemotePcs(pcs) => {
+                self.remote_pcs = pcs.clone();
+                self.forget_remote_games();
+            }
+            Event::RemotePcAsked { .. } => {}
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
                     page.rows.extend(next.rows.iter().cloned());
@@ -553,7 +591,15 @@ impl State {
                 }
             }
             // Asked for by an account that has signed out since.
-            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } | Event::FriendReviews { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::FriendReviews { app_id, result, .. } => {
+                self.friend_reviews.insert(*app_id, result.clone());
+            }
+            Event::ReviewVoted { review, vote, result: Ok(()) } => {
+                // One vote at a time, as on Steam's pages.
+                self.review_votes.insert(*review, *vote);
+            }
+            Event::ReviewVoted { .. } => {}
             Event::Achievements { app_id, result, .. } => {
                 if let Ok(list) = result {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
@@ -585,6 +631,15 @@ impl State {
                 self.friends = list.iter().copied().collect();
                 self.friends_loaded = true;
             }
+            Event::Clans(list) => {
+                let before = std::mem::replace(&mut self.clans, list.iter().copied().collect());
+                let changed: std::collections::HashSet<SteamId> = before.keys().chain(self.clans.keys()).filter(|id| before.get(id) != self.clans.get(id)).copied().collect();
+                if !changed.is_empty() {
+                    self.clans_changed = Some(std::time::Instant::now());
+                    self.hub.place_changed(&changed);
+                }
+            }
+            Event::ClanCounts { clan, members, online, in_game } => _ = self.clan_counts.insert(*clan, (*members, *online, *in_game)),
             Event::FriendCategories(list) => {
                 self.friend_categories = list.clone();
                 self.friend_categories.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
@@ -791,7 +846,9 @@ impl State {
                     }
                 }
                 self.reaction_used(*reaction_type, reaction, *is_add && *reactor == self.steam_id);
+                self.reactors.remove(&crate::GroupReaction { chat_id: *chat_id, message: (*timestamp, *ordinal), reaction: reaction.clone() });
             }
+            Event::Reactors { reaction, people } => _ = self.reactors.insert(reaction.clone(), people.clone()),
             Event::GroupAck { group_id, chat_id, timestamp } => {
                 if let Some(ch) = self.chat_groups.get_mut(group_id).and_then(|g| g.channel_mut(*chat_id)) {
                     ch.time_last_ack = ch.time_last_ack.max(*timestamp);
@@ -908,7 +965,12 @@ impl State {
             Event::LoggedOut { reason } => {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
-            Event::ChatAttachmentFailed(_) => {}
+            Event::ChatUpload { id, state } => _ = self.chat_uploads.insert(*id, state.clone()),
+            // The page that asked keeps the answer.
+            Event::ProfileFound { .. } | Event::PeopleFound { .. } | Event::FriendInvite(_) | Event::FriendRequestRefused | Event::FriendInviteRedeemed { .. } => {}
+            Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
+            Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
+            Event::HandOverFailed { .. } => {}
             // The page of the screenshots keeps them.
             Event::Screenshots(_) => {}
             Event::Error(msg) => {
@@ -983,7 +1045,9 @@ impl State {
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
             Event::Voice(e) => match e {
+                VoiceEvent::Ready(ready) => self.voice_ready = *ready,
                 VoiceEvent::State(v) => self.voice = v.clone(),
+                VoiceEvent::Line { friend, line, time } => self.call_lines.entry(*friend).or_default().push((*time, *line)),
                 VoiceEvent::Settings(s) => self.voice_settings = s.clone(),
                 VoiceEvent::Devices { inputs, outputs } => self.voice_devices = (inputs.clone(), outputs.clone()),
                 VoiceEvent::MicTest { state, level } => self.mic_test = (*state, *level),
@@ -1001,6 +1065,7 @@ impl State {
                 self.link = *l;
                 if !self.online() {
                     self.family_running.clear();
+                    self.forget_remote_games();
                 }
             }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
@@ -1038,6 +1103,14 @@ impl State {
     /// Connected to Steam (not offline mode, not reconnecting).
     pub fn online(&self) -> bool {
         self.link == crate::Link::Online
+    }
+
+    /// Without a connection nobody knows what the other computers do. They stay
+    /// listed: only Steam's next list says which of them have gone.
+    fn forget_remote_games(&mut self) {
+        if !self.online() {
+            self.remote_pcs.iter_mut().for_each(|pc| (pc.apps, pc.error) = (None, None));
+        }
     }
 
     /// Whether this running game can be told to join somebody. It can on our
@@ -1365,6 +1438,24 @@ mod family_tests {
     }
 
     #[test]
+    fn votes_and_reviews_of_friends_belong_to_the_account() {
+        use model::ReviewVote::*;
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        let reviews = |steam_id| Event::FriendReviews { steam_id, app_id: 570, result: Ok(vec![Default::default()]) };
+        state.apply(&login(20));
+        state.apply(&reviews(20));
+        state.apply(&Event::ReviewVoted { review: 1, vote: Helpful, result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: Funny(true), result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: NotHelpful, result: Err("no".into()) });
+        assert_eq!(state.review_votes[&1], Funny(true), "a refused vote changes nothing");
+        // Somebody else signs in, then the last answer for the first account comes.
+        state.apply(&login(30));
+        state.apply(&reviews(20));
+        assert!(state.review_votes.is_empty() && state.friend_reviews.is_empty());
+    }
+
+    #[test]
     fn a_list_without_friends_is_not_one_that_has_yet_to_come() {
         let mut state = State::default();
         let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
@@ -1567,6 +1658,12 @@ mod group_tests {
         });
         let r = &s.group_messages.get(&(100, 1)).unwrap()[0].reactions[0];
         assert_eq!((r.count, r.reacted), (1, true));
+        // Who reacted is asked for anew when somebody else does.
+        let reaction = crate::GroupReaction { chat_id: 1, message: (50, 1), reaction: ":thumbsup:".into() };
+        s.apply(&Event::Reactors { reaction: reaction.clone(), people: vec![me] });
+        assert_eq!(s.reactors[&reaction], [me]);
+        s.apply(&Event::GroupMessageReaction { group_id: 100, chat_id: 1, timestamp: 50, ordinal: 1, reaction_type: 1, reaction: ":thumbsup:".into(), reactor: 7, is_add: true });
+        assert!(s.reactors.is_empty());
 
         // Ack clears unread.
         assert_eq!(s.mark_group_read(100, 1), Some(50));

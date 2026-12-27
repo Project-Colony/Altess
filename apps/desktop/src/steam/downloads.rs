@@ -15,6 +15,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use ui::steam_style::{self as s, hex};
 
+#[path = "downloads_remote.rs"]
+mod remote;
+
 /// The block at the top.
 const HEAD: f32 = 200.0;
 /// The picture and the graph take this part of its width.
@@ -54,6 +57,8 @@ pub(super) struct State {
     hours: Option<(Instant, bool)>,
     /// When the next update begins by itself, in seconds since 1970.
     wake: Option<u64>,
+    /// The other computer whose downloads the page shows.
+    far: Option<u64>,
 }
 
 struct Sample {
@@ -114,6 +119,8 @@ struct Shown {
     top: Option<Item>,
     paused: bool,
     lists: [Vec<Item>; 5],
+    /// They are those of another computer.
+    far: Option<remote::Far>,
 }
 
 /// What was asked for in this frame.
@@ -139,6 +146,8 @@ enum Act {
     StartAfter(AppId),
     LimitOff,
     Open(&'static str, Option<String>),
+    /// Ask the computer whose page this is for something. A question names the game.
+    Far(client::client_comm::Ask, AppId),
 }
 
 fn now() -> u64 {
@@ -166,7 +175,7 @@ fn when(time: u64, now: u64) -> String {
 }
 
 /// A day that is more than a week away: "Wed, February 24".
-fn far_day(time: u64) -> String {
+pub(crate) fn far_day(time: u64) -> String {
     let names = [t!("Thu"), t!("Fri"), t!("Sat"), t!("Sun"), t!("Mon"), t!("Tue"), t!("Wed")];
     let (_, month, day) = ui::calendar_date(time);
     let (name, month) = (names[(time / 86_400 % 7) as usize], chat::month_name(month));
@@ -365,7 +374,11 @@ impl Downloads {
     /// The page. Limits and speeds are already up to date.
     pub(crate) fn steam_page(&mut self, ui: &mut Ui, _t: &Theme, ctx: &mut Ctx) -> bool {
         let page = ui.max_rect();
-        let shown = self.shown(ctx);
+        ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_look_at_pcs(ui, cx));
+        let shown = match self.far_pc(ctx.state) {
+            Some(pc) => remote::shown(ctx.state, pc),
+            None => self.shown(ctx),
+        };
         ui.painter().add(s::shaded(page, 24, 24, 0.0, |at| {
             let d = ((at - page.min) / page.size()).length() / std::f32::consts::SQRT_2;
             w::mix(hex(0x3d4450), hex(0x23262e), (d / 0.9).min(1.0))
@@ -375,8 +388,12 @@ impl Downloads {
         self.head(ui, ctx, head, &shown, &mut acts);
         self.lists(ui, ctx, page.with_min_y(head.bottom()), &shown, &mut acts);
         self.held_row(ui, ctx, &shown, &mut acts);
+        let top = shown.top.as_ref().map(|i| i.id);
         for act in acts {
-            self.act(ctx, act);
+            match &shown.far {
+                Some(far) => self.act_far(ctx, far.id, act, top),
+                None => self.act(ctx, act),
+            }
         }
         true
     }
@@ -523,6 +540,7 @@ impl Downloads {
                 self.sync_limits(ctx);
             }
             Act::Open(page, arg) => ctx.navigate(page, arg),
+            Act::Far(..) => {}
         }
     }
 
@@ -548,11 +566,21 @@ impl Downloads {
                 }));
             }
         }
-        self.graph(ui, left);
         let column = Rect::from_min_max(pos2(left.right() + 24.0, rect.top() + 20.0), rect.max - vec2(24.0, 14.0));
-        self.figures(ui, ctx, column);
+        if shown.far.is_some() {
+            self.far_figure(ui, column, shown);
+        } else {
+            self.graph(ui, left);
+            self.figures(ui, ctx, column);
+        }
         if let Some(item) = &shown.top {
             self.details(ui, column.with_min_y(column.top() + 37.0), item, shown.paused, acts);
+        }
+        self.steam.places[0] = Some(rect);
+        self.picker(ui, ctx, rect);
+        // As in Steam the settings of this computer have no button beside the downloads of another one.
+        if shown.far.is_some() {
+            return;
         }
         // Over the graph, which has places to hover too.
         let cog = Rect::from_min_size(rect.right_top() + vec2(-52.0, 20.0), Vec2::splat(28.0));
@@ -564,7 +592,6 @@ impl Downloads {
         if s::tip_at(resp, tip, RectAlign::LEFT).clicked() {
             acts.push(Act::Open("settings", Some("downloads".into())));
         }
-        self.steam.places[0] = Some(rect);
     }
 
     /// The wide picture of the game with its logo, both fading into the ground.
@@ -573,6 +600,8 @@ impl Downloads {
         let (hero, logo, header) = (art::hero(item.id), art::logo(item.id), art::header(item.id));
         let missing = |url: &str| w::image_state(ui, url) == w::ImageState::Missing;
         let wide = !missing(&hero);
+        // The list of the computers stands under the logo.
+        let picker = !ctx.state.remote_pcs.is_empty();
         // Half of the window and drawn larger by half, or 330 points for the small picture.
         let width = if wide { (ui.ctx().content_rect().width() / 2.0).min(left.width()) } else { 330.0 };
         let place = Rect::from_min_size(left.min, vec2(width, HEAD));
@@ -592,7 +621,7 @@ impl Downloads {
         let spot_ = place.intersect(left);
         let resp = spot(ui, "download-picture", spot_, &item.name);
         if wide && !missing(&logo) {
-            let slot = Rect::from_min_size(place.min + vec2(20.0, 0.05 * HEAD), vec2((width / 2.0).min(530.0), 0.9 * HEAD));
+            let slot = Rect::from_min_size(place.min + vec2(20.0, 0.05 * HEAD), vec2((width / 2.0).min(530.0), if picker { 0.75 } else { 0.9 } * HEAD));
             if let Some(dark) = w::blurred_texture(ui, &logo, slot.size()) {
                 let scale = (slot.width() / dark.size.x).min(slot.height() / dark.size.y);
                 let at = Rect::from_center_size(slot.center() + vec2(0.0, 4.0), dark.size * scale);
@@ -600,7 +629,7 @@ impl Downloads {
             }
             w::paint_contain(ui, slot, &logo, egui::Align2::CENTER_CENTER);
         } else {
-            let y = place.bottom() - 37.0;
+            let y = place.bottom() - if picker { 67.0 } else { 37.0 };
             let icon = Rect::from_center_size(pos2(place.left() + 30.0, y), Vec2::splat(20.0));
             let known = ctx.state.apps.as_ref().and_then(|a| a.get(&item.id)).and_then(|a| a.icon.as_deref()).map(|i| art::icon(item.id, i));
             let mut x = icon.left();
@@ -677,17 +706,7 @@ impl Downloads {
         });
         let wide = [0, 1, 2].map(|i| texts[i].0.size().x.max(texts[i].1.size().x) + 20.0);
         for ((title, value, bars), x) in texts.into_iter().zip(figure_places(wide, column.width() - 8.0)) {
-            let x = column.left() + x;
-            let y = column.top() + 7.0;
-            if bars {
-                for (from, high) in [(2.0, 5.0), (6.0, 11.0), (10.0, 8.0)] {
-                    p.rect_filled(Rect::from_min_max(pos2(x + from, y + 6.0 - high), pos2(x + from + 2.0, y + 6.0)), SQUARE, s::BLUE.gamma_multiply(0.9));
-                }
-            } else {
-                p.rect_filled(Rect::from_min_size(pos2(x, y - 1.0), vec2(14.0, 2.0)), SQUARE, GREEN);
-            }
-            s::galley(&p, pos2(x + 20.0, y), Align::Min, title, SOFT);
-            s::galley(&p, pos2(x + 20.0, column.top() + 23.0), Align::Min, value, Color32::WHITE);
+            figure(&p, pos2(column.left() + x, column.top()), title, value, bars);
         }
     }
 
@@ -697,7 +716,9 @@ impl Downloads {
         // The first line: the limit, when it is updated, the notes.
         let y = rect.top() + 11.0;
         let mut x = rect.left();
-        if self.settings.limit_bandwidth {
+        // The limit of this computer says nothing about another one.
+        let far = self.steam.far.is_some();
+        if self.settings.limit_bandwidth && !far {
             let grey = if self.steam.limit_off { hex(0x808080) } else { s::TEXT_DIM };
             let text = format!("{} ", t!("Downloads limited to:")).to_uppercase();
             let mut value = self.speed(self.settings.limit_kbps as u64 * 1024);
@@ -776,7 +797,8 @@ impl Downloads {
         }
         let checking = status.is_some_and(DownloadStatus::verifying);
         let mut right = foot.right();
-        if paused || checking {
+        // No request takes a game out of the queue of another computer.
+        if (paused || checking) && !far {
             let cross = Rect::from_min_size(pos2(right - 28.0, foot.top() + 4.0), Vec2::splat(28.0));
             if button(ui, "remove", cross, g::CLOSE, if checking { t!("Cancel") } else { t!("Remove from Queue") }, s::TEXT_DEAD, LIT) {
                 acts.push(self.removes(0, item));
@@ -803,7 +825,7 @@ impl Downloads {
                 // A game page pauses its own download only: this button ends that pause too.
                 acts.push(Act::Hold(!paused));
                 // It is asked for now, and doesn't wait for the hours of the updates.
-                if paused {
+                if paused && !far {
                     acts.push(Act::Start(item.id));
                 }
             }
@@ -839,12 +861,18 @@ impl Downloads {
         let area = egui::ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
         w::page_scroll(&inner, area).show(&mut inner, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if let Some(note) = shown.far.as_ref().and_then(|far| far.note.as_ref()) {
+                let at = view.min + vec2(24.0, 34.0);
+                s::galley(ui.painter(), at, Align::Min, s::cut(ui.painter(), note, w::font(16.0), SOFT, view.width() - 48.0), SOFT);
+                return;
+            }
+            let done = done_title(shown);
             let mut first = true;
             for (section, title) in [
                 (NEXT, t!("Up Next|downloads")),
                 (SCHEDULED, t!("Scheduled")),
                 (WAITING, t!("Unscheduled")),
-                (DONE, t!("Completed|downloads")),
+                (DONE, done),
             ] {
                 let items = &shown.lists[section];
                 let over = target.filter(|t| t.0 == section).map(|t| t.1);
@@ -880,7 +908,8 @@ impl Downloads {
 
     /// The title of a section, how many games it has, and what stands at its right end.
     fn heading(&self, ui: &mut Ui, section: usize, title: &str, items: &[Item], acts: &mut Vec<Act>) {
-        let clear = section == DONE;
+        let far = self.steam.far.is_some();
+        let clear = section == DONE && !far;
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if clear { 44.0 } else { 34.0 }), Sense::hover());
         let y = row.center().y;
         let p = ui.painter();
@@ -889,20 +918,15 @@ impl Downloads {
         let count = spaced(format!("({})", items.len()), w::font_medium(16.0), s::TEXT_DIM);
         let count = s::galley(p, pos2(name.right() + 7.0, y + 1.0), Align::Min, count, s::TEXT_DIM);
         let mut end = row.right() - 50.0;
-        if section == NEXT {
+        if section == NEXT && !far {
             end = self.hours(ui, pos2(end, y), acts) - 10.0;
         } else if clear {
-            let text = p.layout_no_wrap(t!("Clear All").into(), w::font(16.0), Color32::WHITE);
-            let rect = Rect::from_min_max(pos2(end - (text.size().x + 48.0).ceil().max(166.0), y - 20.0), pos2(end, y + 20.0));
-            let resp = spot(ui, "clear", rect, t!("Clear All"));
-            ui.painter().rect_filled(rect, 2.0, if resp.hovered() { s::TEXT_DEAD } else { s::MENU });
-            s::galley(ui.painter(), rect.center(), Align::Center, text, Color32::WHITE);
-            s::focus(ui, &resp, rect, 2.0);
-            if resp.clicked() {
+            let (left, clicked) = grey_button(ui, "clear", pos2(end, y), t!("Clear All"));
+            if clicked {
                 acts.push(Act::Clear(items.iter().map(|i| i.id).collect()));
             }
-            end = rect.left() - 10.0;
-        } else if section == WAITING && items.iter().filter(|i| i.installed).count() > 1 {
+            end = left - 10.0;
+        } else if section == WAITING && !far && items.iter().filter(|i| i.installed).count() > 1 {
             // Steam has no such line: there each game is asked for by itself.
             let text = |hover| LayoutJob::single_section(t!("Download all").into(), egui::TextFormat::simple(w::font(12.0), if hover { s::BLUE } else { s::TEXT_DIM }));
             let (left, clicked) = end_line(ui, "download-all", pos2(end, y), t!("Download all"), text);
@@ -984,7 +1008,9 @@ impl Downloads {
     #[allow(clippy::too_many_arguments)]
     fn row(&mut self, ui: &mut Ui, ctx: &mut Ctx, rect: Rect, section: usize, index: usize, item: &Item, items: &[Item], acts: &mut Vec<Act>) {
         // For the menu and for dragging. The keyboard goes to the grip and the buttons.
-        let sense = if section == DONE { Sense::CLICK } else { Sense::CLICK | Sense::DRAG };
+        // No request changes the order of another computer.
+        let far = self.steam.far;
+        let sense = if section == DONE || far.is_some() { Sense::CLICK } else { Sense::CLICK | Sense::DRAG };
         let ground = ui.interact(rect, ui.scope_id().with(("row", item.id)), sense);
         let lifted = self.steam.held.is_some_and(|h| h.app == item.id);
         let hover = lifted || self.steam.held.is_none() && ui.rect_contains_pointer(rect);
@@ -1005,7 +1031,7 @@ impl Downloads {
         // Under the pointer, and when the keyboard is there.
         let cross = Rect::from_min_size(pos2(rect.right() - 36.0, y - 14.0), Vec2::splat(28.0));
         let gone = item.failed().is_some() && !item.installed;
-        if section != WAITING || gone {
+        if (section != WAITING || gone) && far.is_none() {
             let tip = if section == DONE || gone { t!("Remove from List") } else { t!("Remove from Queue") };
             let id = ui.scope_id().with(("remove", item.id));
             if hover || ui.memory(|m| m.has_focus(id)) {
@@ -1017,7 +1043,9 @@ impl Downloads {
             }
         }
         let mut end = cross.left() - 12.0;
-        if section == DONE {
+        if let Some(pc) = far.filter(|_| section == DONE) {
+            end = self.far_end(ui, ctx, pc, pos2(end, y), item, acts) - 24.0;
+        } else if section == DONE {
             let play = Rect::from_min_max(pos2(end - 164.0, y - 20.0), pos2(end, y + 20.0));
             ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_download_play(ui, cx, play, item.id));
             end = play.left() - 24.0;
@@ -1037,8 +1065,10 @@ impl Downloads {
         let room = end - state - 24.0 - left;
         let p = ui.painter().clone();
         let name = s::cut(&p, &item.name, w::font(18.0), Color32::WHITE, room - 24.0);
-        let name = s::galley(&p, pos2(left, y - 11.5), Align::Min, name, Color32::WHITE);
-        skipped(ui, pos2(name.right() + 14.0, y - 11.5), item);
+        // Another computer may not say how large a game is: then nothing stands under the name.
+        let up = if far.is_some() && item.size.is_none() { 0.0 } else { 11.5 };
+        let name = s::galley(&p, pos2(left, y - up), Align::Min, name, Color32::WHITE);
+        skipped(ui, pos2(name.right() + 14.0, y - up), item);
         let mut x = left;
         if let Some(size) = item.size {
             let text = s::cut_job(&p, sizes(size, 10.0), room);
@@ -1075,6 +1105,8 @@ impl Downloads {
             ui.interact(place, ground.id.with("why"), Sense::hover()).on_hover_text(i18n::tr_dyn(why));
         } else if let Some(d) = item.status.as_ref().filter(|d| d.verifying()) {
             percent(d.fraction(), t!("Validating files"));
+        } else if section == DONE && far.is_some() {
+            // Its state stands where the button is.
         } else if section == DONE {
             let at = item.status.as_ref().and_then(|d| d.ended).map(local).unwrap_or(clock);
             several(&t!("Completed: {when}", when = when(at, clock)), s::TEXT_DIM);
@@ -1093,7 +1125,7 @@ impl Downloads {
         } else if let Some(part) = item.begun() {
             percent(part, "");
         }
-        if section != DONE {
+        if section != DONE && far.is_none() {
             self.grip(ui, rect, hover, section, index, item, items, acts);
         }
     }
@@ -1172,6 +1204,9 @@ impl Downloads {
 
     /// The menu of a game of this page: its own lines, then those of the library.
     fn menu(&mut self, ctx: &mut Ctx, resp: &Response, section: usize, item: &Item, acts: &mut Vec<Act>) {
+        if let Some(pc) = self.steam.far {
+            return self.far_menu(ctx, pc, resp, item, acts);
+        }
         let running = section == 0 && !ctx.state.downloads_held && item.status.as_ref().is_some_and(|d| !d.paused);
         let checking = item.status.as_ref().is_some_and(DownloadStatus::verifying);
         let starts = self.steam.start.is_some_and(|s| s.0 == item.id);
@@ -1179,7 +1214,7 @@ impl Downloads {
         let remove = self.removes(section, item);
         let gone = section == WAITING && !(item.failed().is_some() && !item.installed);
         ctx.with_ext("library", |lib: &mut Library, cx| {
-            lib.steam_download_menu(cx, resp, item.id, |ui| {
+            lib.steam_download_menu(cx, resp, item.id, None, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut add = |ui: &mut Ui, resp: Response, act: Act| {
                     if resp.clicked() {
@@ -1217,7 +1252,7 @@ impl Downloads {
     fn jump_bar(&mut self, ui: &Ui, view: Rect, shown: &Shown, sections: [Option<Rect>; 5]) {
         let below = |s: usize| sections[s].is_some_and(|r| r.top() > view.bottom() - JUMP);
         let first = [SCHEDULED, WAITING, DONE].into_iter().find(|&s| below(s));
-        for (section, title) in [(SCHEDULED, t!("Scheduled")), (WAITING, t!("Unscheduled")), (DONE, t!("Completed|downloads"))] {
+        for (section, title) in [(SCHEDULED, t!("Scheduled")), (WAITING, t!("Unscheduled")), (DONE, done_title(shown))] {
             let k = ui.ctx().animate_bool_with_time(ui.scope_id().with(("jump", section)), first == Some(section) && self.steam.held.is_none(), 0.25);
             if k == 0.0 {
                 continue;
@@ -1247,6 +1282,38 @@ fn figure_places(wide: [f32; 3], room: f32) -> [f32; 3] {
     let part = ((steps[0] + steps[1] + wide[2] - room) / (spare[0] + spare[1])).clamp(0.0, 1.0);
     let second = steps[0] - part * spare[0];
     [0.0, second, second + steps[1] - part * spare[1]]
+}
+
+/// The title of the last section. Steam does not tell what another computer
+/// has finished, so there it is what is installed.
+fn done_title(shown: &Shown) -> &'static str {
+    if shown.far.is_some() { t!("Installed") } else { t!("Completed|downloads") }
+}
+
+/// A figure at the top right: its glyph, its title and the value under it.
+fn figure(p: &Painter, at: Pos2, title: Arc<Galley>, value: Arc<Galley>, bars: bool) {
+    let (x, y) = (at.x, at.y + 7.0);
+    if bars {
+        for (from, high) in [(2.0, 5.0), (6.0, 11.0), (10.0, 8.0)] {
+            p.rect_filled(Rect::from_min_max(pos2(x + from, y + 6.0 - high), pos2(x + from + 2.0, y + 6.0)), SQUARE, s::BLUE.gamma_multiply(0.9));
+        }
+    } else {
+        p.rect_filled(Rect::from_min_size(pos2(x, y - 1.0), vec2(14.0, 2.0)), SQUARE, GREEN);
+    }
+    s::galley(p, pos2(x + 20.0, y), Align::Min, title, SOFT);
+    s::galley(p, pos2(x + 20.0, at.y + 23.0), Align::Min, value, Color32::WHITE);
+}
+
+/// The grey button of 40 points that ends at `at`. Returns its left end and
+/// whether it was clicked.
+fn grey_button(ui: &Ui, id: impl egui::AsIdSalt, at: Pos2, label: &str) -> (f32, bool) {
+    let text = ui.painter().layout_no_wrap(label.into(), w::font(16.0), Color32::WHITE);
+    let rect = Rect::from_min_max(pos2(at.x - (text.size().x + 48.0).ceil().max(166.0), at.y - 20.0), pos2(at.x, at.y + 20.0));
+    let resp = spot(ui, id, rect, label);
+    ui.painter().rect_filled(rect, 2.0, if resp.hovered() { s::TEXT_DEAD } else { s::MENU });
+    s::galley(ui.painter(), rect.center(), Align::Center, text, Color32::WHITE);
+    s::focus(ui, &resp, rect, 2.0);
+    (rect.left(), resp.clicked())
 }
 
 /// A line that ends at `at` and can be clicked. `text` says how it looks, also
@@ -1428,21 +1495,21 @@ mod tests {
     }
 
     /// The page with what it is shown and what it sends.
-    struct Bench {
+    pub(super) struct Bench {
         egui: egui::Context,
-        theme: Theme,
-        state: client::State,
-        local: local::LocalState,
-        registry: extensions::Registry,
-        page: Downloads,
-        sent: Vec<Command>,
+        pub(super) theme: Theme,
+        pub(super) state: client::State,
+        pub(super) local: local::LocalState,
+        pub(super) registry: extensions::Registry,
+        pub(super) page: Downloads,
+        pub(super) sent: Vec<Command>,
         size: Vec2,
         shapes: Vec<egui::epaint::ClippedShape>,
         time: f64,
     }
 
     impl Bench {
-        fn new(state: client::State, local: local::LocalState) -> Self {
+        pub(super) fn new(state: client::State, local: local::LocalState) -> Self {
             let egui = egui::Context::default();
             ui::install_fonts(&egui);
             let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
@@ -1455,7 +1522,7 @@ mod tests {
             bench
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        pub(super) fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.1;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
             let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
@@ -1471,7 +1538,7 @@ mod tests {
         }
 
         /// What a click sends, without the questions for news.
-        fn click(&mut self, at: Pos2) -> Vec<String> {
+        pub(super) fn click(&mut self, at: Pos2) -> Vec<String> {
             self.sent.clear();
             let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             for events in [vec![Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)]] {
@@ -1487,17 +1554,17 @@ mod tests {
             self.sent.iter().filter_map(named).collect()
         }
 
-        fn texts(&self) -> Vec<(String, Rect)> {
+        pub(super) fn texts(&self) -> Vec<(String, Rect)> {
             crate::steam::settings_window::texts(&self.shapes)
         }
 
-        fn text(&self, text: &str) -> Rect {
+        pub(super) fn text(&self, text: &str) -> Rect {
             let texts = self.texts();
             texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1
         }
 
         /// The middle of the row of a game in a list.
-        fn row(&self, name: &str) -> f32 {
+        pub(super) fn row(&self, name: &str) -> f32 {
             self.text(name).center().y + 11.5
         }
     }

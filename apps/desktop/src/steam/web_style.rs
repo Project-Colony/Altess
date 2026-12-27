@@ -97,6 +97,7 @@ pub fn spot(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, nam
 fn named(ui: &Ui, resp: Response, role: Role, name: &str) -> Response {
     resp.widget_info(|| WidgetInfo::labeled(role, ui.is_enabled(), name));
     s::focus(ui, &resp, resp.rect, ROUND);
+    super::friends::follow_keyboard(ui, &resp);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -294,11 +295,11 @@ pub fn old_price(p: &Painter, at: Pos2, text: &str, size: f32, color: Color32) -
 }
 
 /// The price under a card: a black bar 28 high that ends at `corner`, its
-/// right top, with the discount in black on green before it.
-pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) {
+/// right top, with the discount in black on green before it. Returns its left edge.
+pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) -> f32 {
     let label = price_text(price);
     if label.is_empty() {
-        return;
+        return corner.x;
     }
     let new = laid(p, &label, w::font(14.0), Color32::WHITE);
     let old = before(price).map(|o| laid(p, &o, w::font(12.0), GREY).size().x);
@@ -312,13 +313,18 @@ pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) {
         old_price(p, pos2(left - 4.0, y), &text, 12.0, hex(0x777d84));
     }
     if price.lowest.is_some() {
-        sale_tag(p, Rect::from_min_size(bar.min - vec2(28.0, 0.0), Vec2::splat(28.0)), 20.0, hex(0xa1cd44), Color32::BLACK);
-    } else if price.discount > 0 {
+        let block = Rect::from_min_size(bar.min - vec2(26.0, 0.0), vec2(26.0, 28.0));
+        sale_tag(p, block, 20.0, OFFER, hex(0xa4d007));
+        return block.left();
+    }
+    if price.discount > 0 {
         let text = laid(p, &format!("-{}%", price.discount), bold(14.0), Color32::BLACK);
         let block = Rect::from_min_max(pos2((bar.left() - text.size().x - 6.0).round(), bar.top()), bar.left_bottom());
         p.rect_filled(block, SQUARE, hex(0xa1cd44));
         s::galley(p, block.center(), Align::Center, text, Color32::BLACK);
+        return block.left();
     }
+    bar.left()
 }
 
 /// The price in a row of a list, right aligned with its middle at `at`: a green
@@ -451,7 +457,7 @@ impl Mark {
 
 /// The mark in words on a card: a blue strip 18 high, 5 points under its top.
 /// A card narrower than 250 has only the glyph.
-fn mark_strip(ui: &Ui, card: Rect, mark: Mark) {
+pub fn mark_strip(ui: &Ui, card: Rect, mark: Mark) {
     let Some((glyph, words)) = mark.glyph() else { return };
     let p = ui.painter();
     let at = card.min + vec2(0.0, 5.0);
@@ -904,6 +910,11 @@ mod tests {
         assert_eq!((black.right(), black.top(), black.height()), (330.0, 260.0, 28.0));
         let green = found.iter().find(|f| f.1 == hex(0xa1cd44)).expect("the discount").0;
         assert_eq!((green.right(), green.height()), (black.left(), 28.0));
+        // Where the percentage is hidden: a tag on darker green, 26 wide.
+        let found = frame(|ui| {
+            card(ui, "game", rect, "Game", &[], &Price { lowest: Some("9,99€".into()), ..sale() }, Mark::None);
+        });
+        assert_eq!(found.iter().find(|f| f.1 == OFFER).expect("the tag").0.size(), vec2(26.0, 28.0));
         // A game that you own shows no price.
         let found = frame(|ui| {
             card(ui, "game", rect, "Game", &[], &sale(), Mark::Owned);

@@ -92,7 +92,7 @@ pub fn events() -> Vec<Event> {
             authors: "Ferris".into(),
             overview: "Everything a new player needs for the <b>first clear</b>, step by step. No spoilers past the first ending.".into(),
             sections: vec![
-                Section { title: "Before you start".into(), html: "Take your time in the house between runs. Talk to everyone: conversations unlock upgrades.<br><br><div class=\"bb_h2\">What to buy first</div><ul class=\"bb_ul\"><li>The extra death defiance from the mirror</li><li>Cheaper healing in shops</li><li>More gold from rooms</li></ul>".into() },
+                Section { title: "Before you start".into(), html: "Take your time in the house between runs <img src=\"https://community.fastly.steamstatic.com/economy/emoticon/steamhappy\" alt=\":steamhappy:\" class=\"emoticon\">. Talk to everyone 😀: conversations unlock upgrades.<br><br><div class=\"bb_h2\">What to buy first</div><ul class=\"bb_ul\"><li>The extra death defiance from the mirror</li><li>Cheaper healing in shops</li><li>More gold from rooms</li></ul>".into() },
                 Section { title: "Picking a weapon".into(), html: format!("The starting sword is a fine choice. If a run feels slow, try the bow from a distance.<br><img src=\"{}\"><br><blockquote class=\"bb_blockquote\"><div class=\"bb_quoteauthor\">Originally posted by <b>Nova</b>:</div>Dash-strike builds are the easiest to learn.</blockquote>", art::hero(HADES)) },
                 Section { title: "Boss tips".into(), html: "Watch for the tell before each big attack and dash <i>through</i> it, not away. <span class=\"bb_spoiler\"><span>The last boss has a second phase.</span></span><br>More in the <a href=\"https://steamcommunity.com/app/1145360/discussions/0/3001/\" class=\"bb_link\">discussion thread</a>.".into() },
             ],
@@ -179,15 +179,16 @@ pub fn events() -> Vec<Event> {
         awards: if i == 4 { 3 } else { 0 },
     })
     .collect();
-    out.push(Event::Hub(Response::Topics { key: client::hub::topics_key(HADES, "", 1), result: Ok(TopicPage { game: "Hades".into(), forum: "General Discussions".into(), total: 247, page_size: 15, topics, forums }) }));
-    let post = |who: u64, name: &str, ago: u64, html: &str| Post { id: ago, author: friend(who), name: name.into(), avatar: None, time: now - ago, html: html.into(), owns: true, ..Default::default() };
+    out.push(Event::Hub(Response::Topics { key: client::hub::topics_key(HADES, "", 1), result: Ok(TopicPage { game: "Hades".into(), forum: "General Discussions".into(), total: 247, page_size: 15, topics, forums, new_topic: Some(crate::demo::groups::form(Some(HADES), "https://steamcommunity.com/app/1145360/discussions/0/")) }) }));
+    let post = |who: u64, name: &str, ago: u64, html: &str| Post { id: ago, author: friend(who), name: name.into(), avatar: None, time: now - ago, html: html.into(), owns: true, raw: client::hub::strip_tags(html), ..Default::default() };
     out.push(Event::Hub(Response::Thread {
         key: client::hub::thread_key(THREAD, 1),
         result: Ok(Thread {
             title: "How do I unlock the third weapon?".into(),
             forum: "General Discussions".into(),
             forum_url: "https://steamcommunity.com/app/1145360/discussions/0/".into(),
-            op: post(2, "Pixel", 7200, "I have the sword and the spear. Where does the <b>third</b> one come from?"),
+            op: Post { id: 3001, ..post(2, "Pixel", 7200, "I have the sword and the spear. Where does the <b>third</b> one come from?") },
+            reply: crate::demo::groups::reply(3001),
             posts: vec![
                 post(1, "Nova", 6400, "You buy it with the keys you find during runs, from the weapon rack in the courtyard."),
                 post(3, "Quartz", 5000, "<blockquote class=\"bb_blockquote\"><div class=\"bb_quoteauthor\">Originally posted by <b>Nova</b>:</div>from the weapon rack</blockquote>This. Keys also drop from some reward rooms."),

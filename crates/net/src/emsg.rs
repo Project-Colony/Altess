@@ -16,6 +16,9 @@ pub const CLIENT_PERSONA_STATE: u32 = 766;
 pub const CLIENT_FRIENDS_LIST: u32 = 767;
 pub const CLIENT_ACCOUNT_INFO: u32 = 768;
 pub const CLIENT_LICENSE_LIST: u32 = 780;
+/// How many are in a group, online and in a game (asked for with 5554).
+pub const CLIENT_CLAN_STATE: u32 = 822;
+pub const CLIENT_GET_CLAN_ACTIVITY_COUNTS: u32 = 5554;
 pub const CLIENT_REQUEST_FRIEND_DATA: u32 = 815;
 pub const CLIENT_LOGON: u32 = 5514;
 pub const CLIENT_WALLET_INFO_UPDATE: u32 = 5528;
@@ -25,6 +28,7 @@ pub const CLIENT_REQUEST_FREE_LICENSE: u32 = 5572;
 pub const CLIENT_EMAIL_ADDR_INFO: u32 = 5456;
 pub const CLIENT_IS_LIMITED_ACCOUNT: u32 = 5430;
 pub const CLIENT_ADD_FRIEND: u32 = 791;
+pub const CLIENT_ADD_FRIEND_RESPONSE: u32 = 792;
 pub const CLIENT_REMOVE_FRIEND: u32 = 714;
 /// Your nicknames for friends (sent at sign-in and when they change).
 pub const CLIENT_PLAYER_NICKNAME_LIST: u32 = 5587;

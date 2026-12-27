@@ -149,7 +149,7 @@ fn button(ui: &mut Ui, label: &str, theme: Option<themes::SteamTheme>) -> Respon
 }
 
 /// A group of the profile: the first one large, the others small. A click opens its page.
-pub(super) fn group(ui: &mut Ui, t: &Theme, group: &model::PageGroup, first: bool) {
+pub(super) fn group(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, group: &model::PageGroup, first: bool) {
     let (size, step, text) = if first { (64.0, 80.0, 80.0) } else { (32.0, 37.0, 42.0) };
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), step - ui.spacing().item_spacing.y), Sense::hover());
     let row = row.with_max_y(row.top() + size);
@@ -166,7 +166,7 @@ pub(super) fn group(ui: &mut Ui, t: &Theme, group: &model::PageGroup, first: boo
         s::galley(ui.painter(), row.min + vec2(text, y), Align::Min, line, color);
     }
     if resp.clicked() && !group.url.is_empty() {
-        crate::links::open_http(&group.url);
+        showcases::follow(ctx, Some(group.url.clone()));
     }
 }
 
