@@ -670,6 +670,10 @@ impl Extension for Library {
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);
+                // Also asks who in the family plays what: Play looks at that.
+                if ctx.state.online() {
+                    self.load_family(ctx);
+                }
                 // Account-wide play history, for "Recent games".
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
