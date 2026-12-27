@@ -1341,7 +1341,7 @@ pub fn run(pixels: Option<File>) {
         let above_the_theme = 600;
         (api.gtk_style_context_add_provider_for_screen)((api.gdk_screen_get_default)(), css, above_the_theme);
 
-        let context = (api.webkit_web_context_new_ephemeral)();
+        let context = hidden::new_context().unwrap_or_else(|| (api.webkit_web_context_new_ephemeral)());
         // The process that draws the pages, with frames of other sites in them, cannot
         // read the player's files. Where that is impossible WebKit ends this process,
         // and the app goes on with the browser.

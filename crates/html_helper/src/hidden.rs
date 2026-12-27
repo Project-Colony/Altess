@@ -12,7 +12,9 @@
 //!
 //! The pixels go through a file in memory that the app has made. It holds one
 //! rectangle, RGBA and without gaps. The next one is written after `TAKEN`, so
-//! nothing is copied while the app does not draw.
+//! nothing is copied while the app does not draw. WebKit draws pages with
+//! anything in motion again and again, also what looks the same as before, so
+//! it has to wait when that goes on, see [`on_damage`].
 //!
 //! The lines come on top of those in `pages.rs`. Places are pixels of the page.
 //! `held` has the bits of GDK for the keys and buttons that are down. In a text,
@@ -73,6 +75,8 @@ library! { Extra:
     gtk_widget_get_has_tooltip(Ptr) -> c_int;
     gtk_widget_realize(Ptr);
     gtk_widget_event(Ptr, Ptr) -> c_int;
+    gdk_window_freeze_updates(Ptr);
+    gdk_window_thaw_updates(Ptr);
     gtk_clipboard_request_text(Ptr, unsafe extern "C" fn(Ptr, Str, Ptr), Ptr);
     gtk_clipboard_clear(Ptr);
     gdk_atom_intern(Str, c_int) -> Ptr;
@@ -103,6 +107,11 @@ library! { Extra:
     webkit_find_controller_search_next(Ptr);
     webkit_find_controller_search_previous(Ptr);
     webkit_find_controller_search_finish(Ptr);
+    webkit_web_context_get_type() -> usize;
+    webkit_website_data_manager_new_ephemeral() -> Ptr;
+    webkit_memory_pressure_settings_new() -> Ptr;
+    webkit_memory_pressure_settings_set_memory_limit(Ptr, c_uint);
+    webkit_memory_pressure_settings_free(Ptr);
     webkit_web_view_get_type() -> usize;
     webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
     webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
@@ -395,6 +404,9 @@ struct Shown {
     cursors: Vec<Ptr>,
     size: Cell<(c_int, c_int)>,
     zoom: Cell<f64>,
+    /// Pictures in a row that were nothing new for the app, and whether WebKit waits.
+    still: Cell<u32>,
+    frozen: Cell<bool>,
     /// What has changed since the last `FRAME`.
     dirty: Cell<Option<Area>>,
     /// The pixels as Cairo has them, of the page that the app knows.
@@ -456,6 +468,26 @@ pub(super) fn begin(pixels: File) -> bool {
     start().is_some_and(|started| HIDDEN.with(|hidden| hidden.set(Box::leak(Box::new(started))).is_ok()))
 }
 
+/// The most memory for the process that draws the page, in megabytes. From a third
+/// of it on WebKit throws away what it does not need. By itself it takes 3 GB.
+const MEMORY: c_uint = 1800;
+
+/// A private session, like the one of the windows, but with a limit for its
+/// memory. `None` when the first page gets a window.
+pub(super) fn new_context() -> Option<Ptr> {
+    let Hidden { gtk, varied, .. } = hidden()?;
+    let no_more: Ptr = std::ptr::null_mut();
+    unsafe {
+        let memory = (gtk.webkit_memory_pressure_settings_new)();
+        (gtk.webkit_memory_pressure_settings_set_memory_limit)(memory, MEMORY);
+        let data = (gtk.webkit_website_data_manager_new_ephemeral)();
+        let context = (varied.g_object_new)((gtk.webkit_web_context_get_type)(), c"website-data-manager".as_ptr(), data, c"memory-pressure-settings".as_ptr(), memory, no_more);
+        (gtk.g_object_unref)(data);
+        (gtk.webkit_memory_pressure_settings_free)(memory);
+        Some(context)
+    }
+}
+
 /// The web view of the first page. `None` when it gets a window.
 pub(super) fn new_view(context: Ptr) -> Option<Ptr> {
     let hidden = hidden()?;
@@ -498,6 +530,8 @@ pub(super) fn take(page: &'static Page) {
             cursors: CURSORS.map(|name| (gtk.gdk_cursor_new_from_name)(display, name.as_ptr())).into(),
             size: Cell::new((1, 1)),
             zoom: Cell::new(1.0),
+            still: Cell::new(0),
+            frozen: Cell::new(false),
             dirty: Cell::new(None),
             known: RefCell::default(),
             waits: Cell::new(false),
@@ -571,6 +605,11 @@ fn resize(gtk: &Extra, shown: &Shown, (width, height, zoom): (c_int, c_int, f64)
 
 // ---------- what the app hears ----------
 
+/// WebKit has drawn something, and draws the next picture when this one is done.
+/// After half a second in which nothing came of it for the app, that is held up
+/// for a quarter of a second each time: on the front of the store it takes a
+/// whole processor core otherwise, without a pixel that changes. The app may not
+/// draw either, on another workspace. Whatever it says ends that at once.
 unsafe extern "C" fn on_damage(_: Ptr, event: Ptr, _: Ptr) -> c_int {
     #[repr(C)]
     struct Damage {
@@ -579,13 +618,36 @@ unsafe extern "C" fn on_damage(_: Ptr, event: Ptr, _: Ptr) -> c_int {
         send_event: i8,
         area: Area,
     }
-    if let Some((_, shown)) = both() {
+    if let Some((gtk, shown)) = both() {
         let area = unsafe { (*event.cast::<Damage>()).area };
         shown.dirty.set(Some(shown.dirty.get().map_or(area, |before| before.and(area))));
         shown.frames.set(shown.frames.get().map(|n| n.saturating_add(1)));
+        shown.still.set(shown.still.get() + 1);
         send_pixels();
+        if shown.still.get() > HALF_A_SECOND && !shown.frozen.replace(true) {
+            unsafe {
+                (gtk.gdk_window_freeze_updates)((gtk.gtk_widget_get_window)(shown.window));
+                (api().g_timeout_add)(250, on_quarter, std::ptr::null_mut());
+            }
+        }
     }
     0
+}
+
+/// With 60 pictures a second.
+const HALF_A_SECOND: u32 = 30;
+
+unsafe extern "C" fn on_quarter(_: Ptr) -> c_int {
+    if let Some((gtk, shown)) = both().filter(|(_, shown)| !shown.page.closed.get()) {
+        thaw(gtk, shown);
+    }
+    0
+}
+
+fn thaw(gtk: &Extra, shown: &Shown) {
+    if shown.frozen.replace(false) {
+        unsafe { (gtk.gdk_window_thaw_updates)((gtk.gtk_widget_get_window)(shown.window)) };
+    }
 }
 
 /// Hand over what has changed, when there is something and the app can take it.
@@ -624,6 +686,7 @@ fn send_pixels() {
     }
     if hidden.pixels.write_all_at(&pixels, 0).is_ok() {
         shown.waits.set(true);
+        shown.still.set(0);
         emit(&format!("FRAME {} {} {} {} {} {}", size.0, size.1, area.x, area.y, area.width, area.height));
     }
 }
@@ -981,6 +1044,8 @@ pub(super) fn on_line(line: Line) {
     let keyboard = unsafe { (gtk.gdk_seat_get_keyboard)(seat) };
     // The event keeps it and lets it go.
     let window = || unsafe { (gtk.g_object_ref)((gtk.gtk_widget_get_window)(view)) };
+    shown.still.set(0);
+    thaw(gtk, shown);
     match line {
         Line::Size(width, height, zoom) => resize(gtk, shown, (width, height, zoom)),
         Line::Move(x, y, held) => {
