@@ -1,6 +1,7 @@
 //! The right column of a game's page: one box per subject, in Steam's order.
 //! A box without anything to show is left out.
 
+use model::parental::Feature;
 use super::*;
 use client::game_page::PlayTime;
 
@@ -97,21 +98,34 @@ fn highlight(ui: &Ui, height: f32) {
 impl Library {
     pub(super) fn steam_side(&mut self, ui: &mut Ui, game: &Shown, t: &Theme, ctx: &mut Ctx) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
+        // As in Steam, a box of a closed part is not there.
+        let state = ctx.state;
+        let open = |part| !state.closed(part);
         if game.custom.is_none() {
-            if ctx.state.online() && self.steam.game.side.asked.insert(game.id) && !ctx.state.my_reviews.contains_key(&game.id) {
+            if ctx.state.online() && open(Feature::Community) && self.steam.game.side.asked.insert(game.id) && !ctx.state.my_reviews.contains_key(&game.id) {
                 ctx.send(Command::LoadMyReview { app_id: game.id });
             }
-            self.steam_friends(ui, game, t, ctx);
+            if open(Feature::Friends) {
+                self.steam_friends(ui, game, t, ctx);
+            }
             steam_albums(ui, game, ctx);
-            self.steam_achievements(ui, game, ctx);
+            if open(Feature::Profile) {
+                self.steam_achievements(ui, game, ctx);
+            }
         }
         self.steam_notes(ui, game);
         if game.custom.is_none() {
-            steam_cards(ui, game, ctx);
+            if open(Feature::Profile) {
+                steam_cards(ui, game, ctx);
+            }
             self.steam_dlc(ui, game, ctx);
-            self.steam_workshop(ui, game, ctx);
-            steam_screenshots(ui, game, ctx);
-            self.steam_review(ui, game, ctx);
+            if open(Feature::Community) {
+                self.steam_workshop(ui, game, ctx);
+            }
+            if open(Feature::Profile) {
+                steam_screenshots(ui, game, ctx);
+                self.steam_review(ui, game, ctx);
+            }
         }
     }
 

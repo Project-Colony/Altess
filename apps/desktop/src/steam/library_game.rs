@@ -2,6 +2,7 @@
 //! is in `library_game_feed.rs` (left) and `library_game_side.rs` (right).
 //! Places and colors were read off pictures of the Steam client at scale 1.
 
+use model::parental::Feature;
 use super::*;
 use crate::steam::glyphs::{self, Glyph};
 use egui::epaint::Vertex;
@@ -1402,11 +1403,18 @@ impl Library {
         let rect = Rect::from_min_size(full.min, vec2(full.width(), 33.0 * rows as f32 + 6.0));
         let soft = Color32::from_rgba_unmultiplied(0x6c, 0x77, 0x86, 0x1a);
         ui.painter().add(glass(rect, [soft, soft, BOX[2]]));
+        // Links into a closed part are dim, and a click asks for it.
+        let part = |i: usize| match links[i].1 {
+            "dlc" => Some(Feature::Store),
+            "market" | "reviews" => Some(Feature::Community),
+            page => crate::parental::part_of(page, links[i].2.as_deref(), ctx.state.steam_id),
+        };
+        let shade = |i: usize| if part(i).is_some_and(|part| ctx.state.closed(part)) { white(0x26) } else { white(0x52) };
         let mut go = None;
         for (i, place) in places.iter().enumerate() {
             if let Some((x, row)) = place {
                 let at = pos2(rect.left() + 10.0 + x, rect.top() + 19.0 + 33.0 * *row as f32);
-                if link(ui, ("link", i), at, false, links[i].0, white(0x52)).clicked() {
+                if link(ui, ("link", i), at, false, links[i].0, shade(i)).clicked() {
                     go = Some(i);
                 }
             }
@@ -1417,7 +1425,7 @@ impl Library {
             glyphs::paint(ui, dots.shrink(4.0), glyphs::MORE, if resp.hovered() || resp.has_focus() { Color32::WHITE } else { white(0x52) });
             s::menu_under(&resp, 4, |ui| {
                 for i in (0..links.len()).filter(|i| places[*i].is_none()) {
-                    if s::menu_item(ui, links[i].0).clicked() {
+                    if crate::parental::menu_item(ui, part(i), None, |ui| s::menu_item(ui, links[i].0)) {
                         go = Some(i);
                         ui.close();
                     }
@@ -1432,6 +1440,7 @@ impl Library {
             Some((_, "market", _)) => {
                 ctx.navigate(crate::steam::market::PAGE, Some(format!("search/{id}/")));
             }
+            Some((_, "reviews", _)) if !crate::parental::opens(ui.ctx(), Some(Feature::Community), None) => {}
             Some((_, "reviews", _)) => self.reviews = Some(crate::builtin::reviews::ReviewWindow::new(id, &game.name, true, false)),
             Some((_, page, arg)) => ctx.navigate(page, arg),
             None => {}

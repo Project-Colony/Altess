@@ -85,10 +85,11 @@ impl Library {
             ui.add_space(38.0 - FOOT);
         }
         title(ui, t!("Activity|steam"));
-        if ctx.state.online() && game.owned.is_some() {
+        let friends = !ctx.state.closed(model::parental::Feature::Friends);
+        if ctx.state.online() && game.owned.is_some() && friends {
             self.steam_status_field(ui, game, ctx);
         }
-        let entries = ctx.state.game_pages.get(&game.id).and_then(|p| p.activity.as_ref()).map_or(&[][..], |a| &a.entries);
+        let entries = ctx.state.game_pages.get(&game.id).filter(|_| friends).and_then(|p| p.activity.as_ref()).map_or(&[][..], |a| &a.entries);
         match &events {
             None => {
                 for _ in 0..3 {
@@ -234,6 +235,9 @@ impl Library {
     /// Screenshots and artwork of the game's community. False when there is
     /// nothing to show.
     pub(super) fn steam_community(&mut self, ui: &mut Ui, game: &Shown, ctx: &mut Ctx) -> bool {
+        if ctx.state.closed(model::parental::Feature::Community) {
+            return false;
+        }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let ask = |kind, per_page| FileQuery { app_id: game.id, kind, sort: 3, days: 7, page: 1, per_page, language: i18n::language().steam_name().into(), ..Default::default() };
         // The same lists as on the front of the hub, so that both share them.
