@@ -2,7 +2,7 @@
 //! the keyboard. What was pressed is remembered so that it can be released.
 use crate::{layout, overlay, pads};
 use std::{collections::BTreeSet, mem::size_of, thread, time::Duration};
-use vdf::controller::engine::{Key, Outbox};
+use vdf::controller::engine::{Key, Menu, Outbox};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::{
@@ -91,10 +91,24 @@ fn point_at([x, y]: [f32; 2]) {
     }
 }
 
+fn on_screen(menu: &Menu) -> overlay::wire::Menu {
+    overlay::wire::Menu {
+        radial: menu.radial,
+        labels: menu.labels,
+        selected: menu.selected.map(|n| n as u32),
+        at: menu.at,
+        place: menu.place,
+        scale: menu.scale,
+        opacity: menu.opacity,
+        items: menu.items.clone(),
+    }
+}
+
 fn run() {
     let mut held = BTreeSet::<Key>::new();
     let mut rest = [0.0f32; 2];
     let mut had_focus = false;
+    let mut menus = Vec::new();
     loop {
         let active = layout::runs() && game_has_focus();
         if had_focus && !active {
@@ -124,6 +138,10 @@ fn run() {
         }
         if out.screenshot {
             overlay::screenshot_key();
+        }
+        if out.menus != menus {
+            menus = out.menus;
+            overlay::tell_app(overlay::wire::FromGame::Menus(menus.iter().map(on_screen).collect()));
         }
         thread::sleep(Duration::from_millis(if active { 4 } else { 50 }));
     }
