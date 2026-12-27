@@ -42,7 +42,8 @@
 //!             `AT <loading> <back> <forward> <secure> <url>`
 //!             `STEP <url>`, a tab and the address of the page that came after it
 //!             `TITLE <text>` | `CURSOR <name in CSS>` | `HINT <text>`
-//!             `CARET <x> <y> <width> <height>` | `CARET`: outside a field
+//!             `CARET <x> <y> <width> <height> <1: password>` | `CARET`: outside
+//!             a field
 //!             `LIST <x> <y> <width> <height>`, then for each entry a tab, its
 //!             kind and its text. The kind adds 1 for the chosen one, 2 for one
 //!             that can be chosen, 4 for one of a group and 8 for a group.
@@ -51,6 +52,7 @@
 //!             `ASK <0: tell, 1: yes or no, 2: text, 3: leave>`, a tab, the
 //!             question, a tab and the text that is there already
 //!             `COPIED <text>` | `FULL <0|1>` | `FOUND <how many>`
+//!             `TAB <url>`: opened with the middle button or with Ctrl
 //!             `LOST <url>`: no server answers there
 //!             `KEPT <host> <name> <value>`: a cookie for the next helper, see [`KEPT`]
 //!             `UNSEEN <why>` | `AGAIN`: another helper has to show the page
@@ -140,6 +142,7 @@ library! { Extra:
     webkit_web_view_set_zoom_level(Ptr, f64);
     webkit_web_view_set_input_method_context(Ptr, Ptr);
     webkit_input_method_context_get_type() -> usize;
+    webkit_input_method_context_get_input_purpose(Ptr) -> c_int;
     webkit_input_method_underline_new(c_uint, c_uint) -> Ptr;
     webkit_option_menu_get_n_items(Ptr) -> c_uint;
     webkit_option_menu_get_item(Ptr, c_uint) -> Ptr;
@@ -1011,8 +1014,10 @@ unsafe extern "C" fn get_preedit(_: Ptr, text: *mut *mut c_char, underlines: *mu
     }
 }
 
-unsafe extern "C" fn on_caret(_: Ptr, x: c_int, y: c_int, width: c_int, height: c_int) {
-    emit(&format!("CARET {x} {y} {width} {height}"));
+unsafe extern "C" fn on_caret(input: Ptr, x: c_int, y: c_int, width: c_int, height: c_int) {
+    let password = 6;
+    let secret = both().is_some_and(|(gtk, _)| unsafe { (gtk.webkit_input_method_context_get_input_purpose)(input) } == password);
+    emit(&format!("CARET {x} {y} {width} {height} {}", c_int::from(secret)));
 }
 
 unsafe extern "C" fn on_field_left(_: Ptr) {
@@ -1245,6 +1250,12 @@ fn go(gtk: &Extra, page: &Page, way: c_int, url: CString) {
     }
 }
 
+/// What a turn of the wheel by `notches` is for WebKit, which goes on by the size
+/// of the page to the power of 2/3 for each. Steam's client goes 100 points.
+fn wheel(notches: f64, side: c_int, zoom: f64) -> f64 {
+    notches * 100.0 * zoom / f64::from(side).powf(2.0 / 3.0)
+}
+
 /// Send `widget` an event of this `kind`, filled in by `fill`. Not through the
 /// main loop of GTK, which would put hints and menus of its own on the desktop.
 unsafe fn send<T>(widget: Ptr, kind: c_int, device: Option<Ptr>, fill: impl FnOnce(&mut T)) {
@@ -1320,11 +1331,11 @@ pub(super) fn on_line(line: Line) {
             }
         }
         Line::Wheel { x, y, right, down, held } => {
-            let (scroll, smooth) = (31, 4);
+            let (scroll, smooth, (width, height), zoom) = (31, 4, shown.size.get(), shown.zoom.get());
             unsafe {
                 send(view, scroll, Some(pointer), |event: &mut WheelEvent| {
                     (event.window, event.time, event.x, event.y, event.held) = (window(), now, x, y, held);
-                    (event.direction, event.right, event.down) = (smooth, right, down);
+                    (event.direction, event.right, event.down) = (smooth, wheel(right, width, zoom), wheel(down, height, zoom));
                 });
             }
         }
@@ -1459,6 +1470,15 @@ mod tests {
             assert_eq!(plain(&line), text);
         }
         assert_eq!(plain("end\\"), "end");
+    }
+
+    #[test]
+    fn a_notch_of_the_wheel_is_100_points_at_any_height() {
+        // What WebKit makes of one, as it was measured.
+        for (height, step) in [(656, 75.0), (1240, 115.0), (1290, 118.0)] {
+            assert!((wheel(1.0, height, 1.0) * step - 100.0).abs() < 1.0, "{height}");
+        }
+        assert!((wheel(-2.0, 1240, 1.5) * 115.4 + 300.0).abs() < 1.0);
     }
 
     #[test]

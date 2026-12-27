@@ -1077,7 +1077,7 @@ impl State {
             | Event::ControllerLayoutRoute { .. }
             | Event::ControllerLayoutApplied { .. }
             | Event::WebLink(_)
-            | Event::WebPay(_)
+            | Event::WebBeside(_)
             | Event::WebPageFailed(_)
             | Event::WebPageWaits
             | Event::MaybePaid

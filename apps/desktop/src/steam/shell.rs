@@ -112,9 +112,9 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     account_area(app, ui, &t, &at, start, actions);
     tabs(app, ui, &at, actions);
     if let Some(url) = &address
-        && address_bar(&mut app.steam.shell, ui, &at, url)
+        && let Some(clicked) = address_bar(&mut app.steam.shell, ui, &at, url)
     {
-        web_page::with(app, |page| page.reload());
+        web_page::with(app, |page| page.bar_clicked(clicked == Bar::Reload));
     }
     footer(app, ui, &at, actions);
     if let Some(update) = &update {
@@ -652,13 +652,19 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
     Some(format!("https://steamcommunity.com/{path}"))
 }
 
-/// The address of the page. A click copies it. True when the button before it
-/// was clicked, which loads the page again and goes while that lasts. Only a page
-/// of Steam's website has it: Aurora's own keep what they have loaded and cannot
-/// be told to.
-fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
+/// What was clicked in the row of the address.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bar {
+    Reload,
+    Address,
+}
+
+/// The address of the page. A click copies it. The button before it loads the
+/// page again, and goes while that lasts. Only a page of Steam's website has it:
+/// Aurora's own keep what they have loaded and cannot be told to.
+fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> Option<Bar> {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
-    let mut again = false;
+    let mut clicked = None;
     if state.web.as_ref().is_some_and(|web| !web.loading) {
         let rect = Rect::from_min_size(row.min, vec2(24.0, 22.0));
         let resp = spot(ui, "reload", rect, t!("Reload|steam"));
@@ -666,7 +672,7 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
         ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
         glyphs::paint(ui, Rect::from_center_size(rect.center() + vec2(3.0, 0.0), Vec2::splat(18.0)), glyphs::RELOAD_PAGE, w::mix(IDLE, SOFT, k));
         s::focus(ui, &resp, rect, CornerRadius::same(11));
-        again = hand(resp).clicked();
+        clicked = hand(resp).clicked().then_some(Bar::Reload);
     }
     let (shown, width) = text(ui, url, w::font(11.0), row.width() - 30.0 - 33.0 - 16.0);
     let rect = Rect::from_min_size(row.min + vec2(30.0, 0.0), vec2(33.0 + width + 16.0, 22.0));
@@ -685,6 +691,7 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
     let resp = hand(resp);
     let now = ui.input(|i| i.time);
     if resp.clicked() {
+        clicked = Some(Bar::Address);
         ui.ctx().copy_text(url.to_owned());
         state.copied = Some((resp.interact_pointer_pos().unwrap_or(rect.center()), now));
     }
@@ -696,7 +703,7 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
             state.copied = None;
         }
     }
-    again
+    clicked
 }
 
 /// "Copied!" goes up from the pointer and fades, `k` from 0 to 1.
@@ -999,12 +1006,21 @@ mod tests {
     #[test]
     fn a_click_on_the_address_copies_it() {
         let (ctx, mut state, url) = (context(), State::default(), "https://store.steampowered.com/");
-        let mut copied = false;
+        let (mut copied, mut clicked) = (false, None);
         for events in click(pos2(120.0, 77.0)) {
-            let out = frame(&ctx, events, |ui| _ = address_bar(&mut state, ui, &at_1268(true), url));
+            let out = frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url)));
             copied |= out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == url));
         }
-        assert!(copied && state.copied.is_some());
+        assert!(copied && state.copied.is_some() && clicked == Some(Bar::Address));
+        // A page of the website has a button before it, but not while it loads.
+        for (loading, reload) in [(false, Some(Bar::Reload)), (true, None)] {
+            state.web = Some(web_page::Bar { url: url.into(), loading, secure: true });
+            let mut clicked = None;
+            for events in click(pos2(22.0, 77.0)) {
+                frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url)));
+            }
+            assert_eq!(clicked, reload);
+        }
     }
 
     #[test]

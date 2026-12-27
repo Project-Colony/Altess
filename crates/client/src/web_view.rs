@@ -104,6 +104,8 @@ pub struct Seen {
     pub hint: String,
     /// The caret, while the keyboard is in a field.
     pub caret: Option<[i32; 4]>,
+    /// That field is for a password.
+    pub secret: bool,
     pub list: Option<List>,
     pub menu: Option<Menu>,
     pub question: Option<Question>,
@@ -242,7 +244,11 @@ impl Seen {
             "TITLE" => self.title = plain(about),
             "CURSOR" => self.cursor = about.into(),
             "HINT" => self.hint = plain(about),
-            "CARET" => self.caret = numbers(about),
+            "CARET" => {
+                let place = numbers::<i32, 5>(about);
+                self.caret = place.map(|[x, y, width, height, _]| [x, y, width, height]);
+                self.secret = place.is_some_and(|place| place[4] == 1);
+            }
             "LIST" => {
                 let entry = |entry: &str| {
                     let (kind, text) = entry.split_once(' ')?;
@@ -461,8 +467,9 @@ impl Views {
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
                 match line.split_once(' ') {
-                    Some(("LINK", url)) if url.strip_prefix("https://").is_some_and(|rest| rest.split(['/', '?', '#']).next() == Some(CHECKOUT)) => sink(Event::WebPay(url.into())),
+                    Some(("LINK", url)) if url.strip_prefix("https://").is_some_and(|rest| rest.split(['/', '?', '#']).next() == Some(CHECKOUT)) => sink(Event::WebBeside(url.into())),
                     Some(("LINK", url)) => sink(Event::WebLink(url.into())),
+                    Some(("TAB", url)) => sink(Event::WebBeside(url.into())),
                     Some(("KEPT", cookie)) => {
                         if let (Some(session), [host, name, value]) = (session.upgrade(), &cookie.splitn(3, ' ').collect::<Vec<_>>()[..]) {
                             session.cookies.lock().unwrap().insert([host.to_string(), name.to_string()], value.to_string());
@@ -533,8 +540,11 @@ mod tests {
         assert!(at.loading && !at.back && at.forward && at.secure && at.url == "https://store.steampowered.com/app/620/?a=b c");
         assert_eq!(hear(r"TITLE a\tb").title, "a\tb");
         assert_eq!(hear("CURSOR ew-resize").cursor, "ew-resize");
-        assert_eq!(hear("CARET 10 -20 1 18").caret, Some([10, -20, 1, 18]));
-        assert_eq!(hear("CARET").caret, None);
+        let caret = hear("CARET 10 -20 1 18 0");
+        assert_eq!((caret.caret, caret.secret), (Some([10, -20, 1, 18]), false));
+        assert!(hear("CARET 10 -20 1 18 1").secret);
+        let none = hear("CARET");
+        assert_eq!((none.caret, none.secret), (None, false));
         assert_eq!(hear("STEP https://store.steampowered.com/\thttps://store.steampowered.com/app/620/").steps, [["https://store.steampowered.com/".to_string(), "https://store.steampowered.com/app/620/".into()]]);
         assert_eq!(hear("FRAME 1266 1240 27 213 808 455").frame, Some(Frame { page: [1266, 1240], at: [27, 213], size: [808, 455] }));
         for outside in ["FRAME 10 10 5 5 6 5", "FRAME 10 10 0 0 0 5", "FRAME 9000 10 0 0 1 1", "FRAME 10 10 0 0 10"] {
@@ -584,7 +594,7 @@ mod tests {
         fn a_page_is_drawn_into_the_memory_and_ends_with_the_view() {
             let dir = tempfile::tempdir().unwrap();
             // Two pixels, then what the interface says until it leaves.
-            let says = "printf abcdefgh > /proc/self/fd/$3\necho 'FRAME 4 3 1 2 2 1'\necho 'LINK https://example.com/'\necho 'LINK https://checkout.steampowered.com/checkout/?a=1'\n\
+            let says = "printf abcdefgh > /proc/self/fd/$3\necho 'FRAME 4 3 1 2 2 1'\necho 'LINK https://example.com/'\necho 'LINK https://checkout.steampowered.com/checkout/?a=1'\necho 'TAB https://store.steampowered.com/app/400/'\n\
                         while read -r line; do echo \"$line\" >> input; [ \"$line\" = LEAVE ] && break; done\necho 'KEPT store.steampowered.com birthtime 1 2'\necho GONE\necho CLOSED\ntouch ended";
             let helper = stand_in(dir.path(), says);
             let (sink, rx) = sink();
@@ -597,7 +607,8 @@ mod tests {
             assert_eq!(view.frame(), Some((Frame { page: [4, 3], at: [1, 2], size: [2, 1] }, b"abcdefgh".to_vec())));
             assert_eq!(view.frame(), None);
             assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebLink(url)) if url == "https://example.com/"));
-            assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebPay(url)) if url == "https://checkout.steampowered.com/checkout/?a=1"));
+            assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebBeside(url)) if url == "https://checkout.steampowered.com/checkout/?a=1"));
+            assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebBeside(url)) if url == "https://store.steampowered.com/app/400/"));
             views.open_with(Path::new("/nonexistent"), &web, &view.door(), &page("https://steamcommunity.com/market/"), &sink).unwrap();
             let door = view.door();
             drop(view);

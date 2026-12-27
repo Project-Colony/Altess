@@ -770,9 +770,9 @@ pub enum Event {
     /// An address in the web window that isn't Steam's, a file or `steam://`; or
     /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
-    /// A page inside Aurora's window leads to this one, where something is paid.
-    /// That is for the web window, or for the browser.
-    WebPay(String),
+    /// An address for the web window, or for the browser, from a page inside
+    /// Aurora's window: something is paid there, or it is to open beside the page.
+    WebBeside(String),
     /// Valve's programs did not get this, and why.
     HandOverFailed { errand: Errand, error: String },
     /// The web window can't show this page, so it is for the browser.

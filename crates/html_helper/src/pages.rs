@@ -179,6 +179,8 @@ library! { Api:
     webkit_navigation_action_get_navigation_type(Ptr) -> c_int;
     webkit_navigation_action_is_user_gesture(Ptr) -> c_int;
     webkit_navigation_action_is_redirect(Ptr) -> c_int;
+    webkit_navigation_action_get_mouse_button(Ptr) -> c_uint;
+    webkit_navigation_action_get_modifiers(Ptr) -> c_uint;
     webkit_response_policy_decision_get_request(Ptr) -> Ptr;
     webkit_response_policy_decision_is_mime_type_supported(Ptr) -> c_int;
     webkit_response_policy_decision_is_main_frame_main_resource(Ptr) -> c_int;
@@ -1059,6 +1061,15 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     // shortcut: a link in a frame of PayPal goes the same way. WebKit does not say where a click was.
     if in_payment && !abroad(page) && of_payment(page, &url) && clicked && way == link && kind == new_window {
         give(page, &url);
+        return ignore();
+    }
+    // A link that is to open beside this page: the app does so.
+    let (middle, ctrl) = (2, 4);
+    let beside = || unsafe { (api.webkit_navigation_action_get_mouse_button)(action) == middle || (api.webkit_navigation_action_get_modifiers)(action) & ctrl != 0 };
+    if way == link && hidden::is(page) && matches!(place_of(page, &url), Place::Here | Place::Secure(_)) && beside() {
+        if page.acted.take() {
+            emit(&format!("TAB {url}"));
+        }
         return ignore();
     }
     match place_of(page, &url) {

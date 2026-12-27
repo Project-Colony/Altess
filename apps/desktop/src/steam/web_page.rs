@@ -52,6 +52,8 @@ pub struct WebPage {
     hands: Hands,
     /// The drop-down list and the row of the keyboard in it.
     list: Option<(List, Option<usize>)>,
+    /// What was typed while it is open, and when.
+    typed: (String, f64),
     /// The menu of the right button, and whether it was opened already.
     menu: Option<(Menu, bool)>,
     /// The question and the text that is written as an answer.
@@ -175,6 +177,11 @@ pub fn turned(app: &mut SteamApp, back: bool) {
     with(app, |page| (page.turned, page.greeted) = (Some(back), false));
 }
 
+/// The pointer is on a page of the website.
+pub fn under_pointer(app: &mut SteamApp) -> bool {
+    with(app, |page| page.hands.inside && page.is_there()).unwrap_or(false)
+}
+
 /// End the program that draws the page. It takes several hundred megabytes.
 pub fn end(app: &mut SteamApp) {
     let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut Vec::new() };
@@ -257,8 +264,12 @@ impl WebPage {
         self.view.as_ref().is_some_and(|view| view.seen().lost.is_none())
     }
 
-    /// Load it again, or try a lost one again.
-    pub fn reload(&mut self) {
+    /// Something in the row of the address was clicked, which leaves the keyboard with the page.
+    pub fn bar_clicked(&mut self, reload: bool) {
+        self.greeted = false;
+        if !reload {
+            return;
+        }
         let lost = self.view.as_ref().and_then(|view| view.seen().lost.clone());
         match lost {
             Some(url) => self.wanted = Some(url),
@@ -345,6 +356,7 @@ impl WebPage {
         let (end, url) = (seen.end.take(), Some(seen.url.clone()).filter(|url| !url.is_empty()).unwrap_or(self.asked.clone()));
         if self.list.as_ref().map(|(list, _)| list) != seen.list.as_ref() {
             self.list = seen.list.clone().map(|list| (list, None));
+            self.typed = Default::default();
         }
         drop(seen);
         self.menu = menu.map(|menu| (menu, false)).or(self.menu.take());
@@ -420,7 +432,9 @@ impl WebPage {
         }
         if let Some(caret) = seen.caret.filter(|_| resp.has_focus()) {
             let caret = on_screen(caret);
-            ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: area, cursor_rect: caret, should_interrupt_composition: false }));
+            // An input method must not learn a password.
+            let purpose = if seen.secret { egui::IMEPurpose::Password } else { Default::default() };
+            ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose, rect: area, cursor_rect: caret, should_interrupt_composition: false }));
         }
         if let Some(url) = &seen.lost
             && server_is_lost(ui, area)
@@ -429,7 +443,7 @@ impl WebPage {
             self.greeted = false;
         }
         self.find_bar(ui, &resp, area, seen.found);
-        self.drop_down(ui, on_screen);
+        self.drop_down(ui, &resp, on_screen);
         self.context_menu(ui, &resp, origin, scale, &seen);
         self.ask(ui.ctx(), &seen.url);
     }
@@ -530,7 +544,9 @@ impl WebPage {
     }
 
     /// The list of a field, under it. The page waits until an entry is picked or it is closed.
-    fn drop_down(&mut self, ui: &mut Ui, on_screen: impl Fn([i32; 4]) -> Rect) {
+    fn drop_down(&mut self, ui: &mut Ui, page: &Response, on_screen: impl Fn([i32; 4]) -> Rect) {
+        /// The most rows that show at once.
+        const ROWS: f32 = 20.0;
         let Some((list, row)) = &mut self.list else { return };
         let field = ui.interact(on_screen(list.field), ui.scope_id().with("web-field"), Sense::hover());
         let popup = egui::Popup::default_response_id(&field);
@@ -540,15 +556,24 @@ impl WebPage {
         }
         let can = |at: &usize| list.entries.get(*at).is_some_and(|entry| entry.enabled);
         let at = row.unwrap_or(0);
-        let (up, down, enter, tab) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown), i.key_pressed(Key::Enter), i.key_pressed(Key::Tab)));
-        let next = if down { (at + 1..list.entries.len()).find(can) } else if up { (0..at).rev().find(can) } else { None };
+        let (enter, tab) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Tab)));
+        let (last, step) = (list.entries.len().saturating_sub(1), ROWS as usize);
+        let next = ui.input(|i| match () {
+            () if i.key_pressed(Key::ArrowDown) => (at + 1..=last).find(can),
+            () if i.key_pressed(Key::ArrowUp) => (0..at).rev().find(can),
+            () if i.key_pressed(Key::PageDown) => (at + 1..=last.min(at + step)).rev().find(can),
+            () if i.key_pressed(Key::PageUp) => (at.saturating_sub(step)..at).find(can),
+            () if i.key_pressed(Key::End) => (at + 1..=last).rev().find(can),
+            () if i.key_pressed(Key::Home) => (0..at).find(can),
+            () => typed_row(i, &mut self.typed, &list.entries, at),
+        });
         *row = next.or(*row);
         let mut picked = (enter || tab).then_some(at).filter(can);
 
         let sizes = s::List::SHELF;
         let window = ui.ctx().content_rect();
         let room = (field.rect.top() - window.top()).max(window.bottom() - field.rect.bottom());
-        let most = (room - 4.0 - 2.0 * sizes.pad[1] as f32).clamp(sizes.row, 20.0 * sizes.row);
+        let most = (room - 4.0 - 2.0 * sizes.pad[1] as f32).clamp(sizes.row, ROWS * sizes.row);
         let shown = s::drop_list(&field, sizes, |ui| {
             egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 for (n, entry) in list.entries.iter().enumerate() {
@@ -570,6 +595,7 @@ impl WebPage {
                 view.seen().list = None;
                 view.say(Input::Pick(picked));
             }
+            page.request_focus();
         }
     }
 
@@ -657,6 +683,8 @@ impl WebPage {
             let answer = std::mem::take(answer);
             self.say(Input::Answer(picked == 0, &answer));
             self.question = None;
+            // In the next frame: the dialog still keeps the keyboard from everything else.
+            self.greeted = false;
         }
     }
 }
@@ -676,6 +704,25 @@ fn server_is_lost(ui: &mut Ui, area: Rect) -> bool {
     ui.painter().galley(pos2(area.center().x, top), text, Color32::WHITE);
     let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(button).layout(egui::Layout::top_down(egui::Align::Center)));
     s::button_sized(ui, t!("Retry"), s::Look::Blue, 32.0, 14.0, 120.0).clicked()
+}
+
+/// The entry that begins with what was typed within a second of each other. The
+/// same letter again leads to the next one that begins with it.
+fn typed_row(i: &egui::InputState, typed: &mut (String, f64), entries: &[client::web_view::Entry], at: usize) -> Option<usize> {
+    let letters: String = i.events.iter().filter_map(|event| if let Event::Text(text) = event { Some(text.to_lowercase()) } else { None }).collect();
+    if letters.is_empty() {
+        return None;
+    }
+    if i.time - typed.1 > 1.0 {
+        typed.0.clear();
+    }
+    typed.0 += &letters;
+    typed.1 = i.time;
+    let first = typed.0.chars().next()?;
+    let same = typed.0.chars().all(|c| c == first);
+    let wanted = if same { first.to_string() } else { typed.0.clone() };
+    let from = at + usize::from(same);
+    (from..entries.len()).chain(0..from.min(entries.len())).find(|n| entries[*n].enabled && entries[*n].text.trim_start().to_lowercase().starts_with(&wanted))
 }
 
 const ESCAPE: u32 = 0xff1b;
@@ -776,8 +823,9 @@ impl Hands {
                     }
                 }
                 Event::MouseWheel { unit, delta, modifiers, .. } if over => {
-                    // GTK has 10 of the desktop's units in a notch.
-                    let notches = *delta * match unit {
+                    // GTK has 10 of the desktop's units in a notch. The setting for the
+                    // wheel makes Aurora's own pages go twice as far, unless it is changed.
+                    let notches = *delta / crate::app::SCROLL_SPEED * match unit {
                         MouseWheelUnit::Point => -0.1,
                         MouseWheelUnit::Line => -1.0,
                         MouseWheelUnit::Page => -10.0,
@@ -844,7 +892,8 @@ mod tests {
         assert_eq!(said(hands, &[press(a, PointerButton::Extra1, true)], true, false), [""; 0]);
         hands.at = [40.0, 20.0];
         let wheel = |unit, y| Event::MouseWheel { unit, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::SHIFT };
-        assert_eq!(said(hands, &[wheel(MouseWheelUnit::Line, -2.0), wheel(MouseWheelUnit::Point, 15.0)], true, false), ["WHEEL 40 20 -0 2 1", "WHEEL 40 20 -0 -1.5 1"]);
+        // The settings have already doubled what the desktop says.
+        assert_eq!(said(hands, &[wheel(MouseWheelUnit::Line, -2.0), wheel(MouseWheelUnit::Point, 30.0)], true, false), ["WHEEL 40 20 -0 1 1", "WHEEL 40 20 -0 -1.5 1"]);
     }
 
     #[test]
@@ -933,6 +982,62 @@ mod tests {
             said
         }
 
+        fn types(&mut self, text: &str) -> Vec<String> {
+            self.frame(vec![Event::Text(text.into())])
+        }
+    }
+
+    fn list(entries: &[&str]) -> List {
+        let entry = |text: &&str| client::web_view::Entry { text: text.to_string(), chosen: false, enabled: !text.starts_with('-'), inside: false, group: false };
+        List { field: [100, 100, 200, 30], entries: entries.iter().map(entry).collect() }
+    }
+
+    #[test]
+    fn the_keyboard_comes_back_to_the_page() {
+        let mut stage = Stage::new();
+        assert_eq!(stage.types("x"), ["TEXT x"]);
+        // After an entry of a list was picked with the mouse.
+        stage.seen(|seen| seen.list = Some(list(&["one", "two", "three"])));
+        stage.frame(vec![]);
+        assert_eq!(stage.types("t"), [""; 0]);
+        let picked = stage.click(pos2(150.0, 92.0 + 130.0 + 45.0));
+        assert!(stage.page.list.is_none() && picked.iter().any(|line| line.starts_with("PICK ")), "{picked:?}");
+        assert_eq!(stage.types("x"), ["TEXT x"]);
+        // After a question was answered.
+        stage.seen(|seen| seen.question = Some(Question { asks: Asks::YesOrNo, text: "Sure?".into(), there: String::new() }));
+        stage.frame(vec![]);
+        assert!(stage.frame(vec![key(Key::Enter, Modifiers::NONE)]).contains(&"ANSWER 1 ".to_string()));
+        assert_eq!(stage.types("x"), ["TEXT x"]);
+        // After a click on the button that loads the page again, or on the address.
+        for reload in [true, false] {
+            stage.click(pos2(24.0, 77.0));
+            assert_eq!(stage.types("x"), [""; 0]);
+            stage.page.bar_clicked(reload);
+            stage.frame(vec![]);
+            assert_eq!(stage.types("x"), ["TEXT x"]);
+        }
+    }
+
+    #[test]
+    fn keys_and_letters_go_through_an_open_list() {
+        let mut stage = Stage::new();
+        let years: Vec<String> = (1900..=1999).rev().map(|year| year.to_string()).collect();
+        let entries: Vec<&str> = ["-Year"].into_iter().chain(years.iter().map(String::as_str)).chain(["Belgium", "Brazil", "France", "-Fiji"]).collect();
+        stage.seen(|seen| seen.list = Some(list(&entries)));
+        stage.frame(vec![]);
+        let press = |k| key(k, Modifiers::NONE);
+        let text = |text: &str| Event::Text(text.into());
+        for (pause, event, at) in [
+            (0.0, press(Key::ArrowDown), "1999"), (0.0, press(Key::PageDown), "1979"), (0.0, press(Key::PageUp), "1999"),
+            (0.0, text("b"), "Belgium"), (0.0, text("B"), "Brazil"), (2.0, text("b"), "Belgium"), (2.0, text("f"), "France"),
+            // The digits of a year.
+            (2.0, text("1"), "1999"), (0.0, text("9"), "1999"), (0.0, text("8"), "1989"), (0.0, text("4"), "1984"),
+            (0.0, press(Key::End), "France"), (0.0, press(Key::Home), "1999"),
+        ] {
+            stage.now += pause;
+            assert_eq!(stage.frame(vec![event]), [""; 0]);
+            assert_eq!(entries[stage.page.list.as_ref().unwrap().1.unwrap()], at);
+        }
     }
 
     #[test]
@@ -951,14 +1056,35 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_hangs_leaves_the_whole_screen() {
+    fn a_password_and_the_whole_screen() {
         let mut stage = Stage::new();
+        for secret in [false, true] {
+            stage.seen(|seen| (seen.caret, seen.secret) = (Some([10, 10, 1, 18]), secret));
+            let (page, screen) = (&mut stage.page, Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)));
+            let mut out = stage.ctx.run_ui(egui::RawInput { focused: true, screen_rect: Some(screen), ..Default::default() }, |ui| page.show(ui, screen));
+            assert_eq!(out.platform_output.ime.unwrap().purpose, if secret { egui::IMEPurpose::Password } else { egui::IMEPurpose::Normal });
+            out.textures_delta.clear();
+        }
+        stage.frame(vec![]);
+        // Escape is enough, also when the page does not answer any more.
         stage.seen(|seen| seen.full = true);
         assert_eq!(stage.frame(vec![key(Key::Escape, Modifiers::NONE)]), ["KEY 1 65307 0"]);
         assert!(!stage.page.view.as_ref().unwrap().seen().full);
         // The arrows are Aurora's.
         assert_eq!(stage.frame(vec![key(Key::ArrowLeft, Modifiers::ALT)]), [""; 0]);
         assert_eq!(stage.page.arrow, Some(true));
+    }
+
+    #[test]
+    fn a_size_that_does_not_last_is_not_told() {
+        let mut stage = Stage::new();
+        let said = |stage: &Stage| stage.page.view.as_ref().unwrap().waiting().lines().filter(|line| line.starts_with("SIZE")).map(String::from).collect::<Vec<_>>();
+        assert_eq!(said(&stage), ["SIZE 1266 1241 1"]);
+        for bottom in [1347.0, 1333.0, 1333.0, 1200.0, 1200.0, 1200.0] {
+            let page = &mut stage.page;
+            stage.ctx.run_ui(egui::RawInput::default(), |ui| page.show(ui, Rect::from_min_max(pos2(1.0, 92.0), pos2(1267.0, bottom)))).textures_delta.clear();
+        }
+        assert_eq!(said(&stage), ["SIZE 1266 1241 1", "SIZE 1266 1108 1"]);
     }
 
     /// Aurora's side of a page: what it is shown and asked, frame by frame.
