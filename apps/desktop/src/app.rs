@@ -535,6 +535,7 @@ impl SteamApp {
             steam_profile_ui: prefs.steam_profile_ui,
         }));
         cc.egui_ctx.add_plugin(crate::steam::settings_window::Wheel::new(flags.clone()));
+        cc.egui_ctx.add_plugin(crate::voice_keys::VoiceKeys);
         client::set_proton_override(prefs.proton_override.clone());
         client::set_app_protons(prefs.proton_per_app.clone());
         client::set_anti_cheat_acknowledged(prefs.anti_cheat_acknowledged.clone());
@@ -968,6 +969,7 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
+                Event::Voice(model::voice::VoiceEvent::Problem(why)) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
                         let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));

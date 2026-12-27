@@ -54,9 +54,13 @@ fn find(name: &str) -> Option<&'static Key> {
     KEYS.iter().find(|k| k.0 == name)
 }
 
-/// Is this a key or mouse button that can be chosen?
+/// Every key and mouse button that can be chosen.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    KEYS.iter().map(|k| k.0).chain(BUTTONS.iter().map(|b| b.0))
+}
+
 pub fn known(name: &str) -> bool {
-    find(name).is_some() || BUTTONS.iter().any(|b| b.0 == name)
+    names().any(|n| n == name)
 }
 
 /// The line that the person has to add to the configuration of the desktop, so

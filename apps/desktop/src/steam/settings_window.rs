@@ -96,6 +96,9 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         super::menus::leaving(app, ui.ctx());
     });
     (app.steam.settings.open, app.steam.settings.seen) = (open, open);
+    if !open && app.state.mic_test.0 != model::voice::MicTest::Off {
+        app.client.send(client::Command::Voice(model::voice::VoiceOp::MicTest(model::voice::MicTestOp::Cancel)));
+    }
     for action in asked {
         // What opens in the main window brings it to the front.
         if let Action::Navigate { page, .. } = &action {

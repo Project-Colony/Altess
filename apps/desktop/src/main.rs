@@ -31,6 +31,7 @@ mod tray;
 #[cfg(target_os = "linux")]
 mod tray_linux;
 mod updater;
+mod voice_keys;
 #[cfg(target_os = "linux")]
 mod wayland_activate;
 
