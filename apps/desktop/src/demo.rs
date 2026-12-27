@@ -11,6 +11,7 @@ mod chat;
 mod cloud;
 mod friends;
 mod game_page;
+pub mod groups;
 mod profile_page;
 mod screenshots;
 mod tools;
@@ -160,6 +161,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     events.extend(inventory(me, now));
     events.extend(profile_page::events(now));
     events.extend(crate::builtin::hub::demo::events());
+    events.extend(groups::events(now));
     events.extend(crate::builtin::community_home::demo_events());
     events
 }
@@ -578,8 +580,8 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             total: 3,
         }),
     });
-    let group = |name: &str, members: &str, online: &str| model::UserGroup { name: name.into(), url: "https://steamcommunity.com/groups/".into(), members: members.into(), online: online.into(), avatar: None };
-    out.push(Event::Groups { steam_id: me, result: Ok(vec![group("Aurora Testers", "1,204 Members", "88 Online"), group("Cozy Farmers", "52,310 Members", "3,021 Online")]) });
+    let group = |name: &str, members: &str, online: &str| model::UserGroup { name: name.into(), url: groups::NIGHT_OWLS.into(), members: members.into(), online: online.into(), avatar: None };
+    out.push(Event::Groups { steam_id: me, result: Ok(vec![group("Night Owls", "1,204 Members", "96 Online"), group("Cozy Farmers", "52,310 Members", "3,021 Online")]) });
 
     // Demo store state: wishlist, empty cart, discovery queue, and offline game reviews.
     out.push(Event::Wishlist(vec![
@@ -819,6 +821,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         .unwrap_or_default();
     let mut demo_edit = demo_profile_edit();
     let mut people = friends::People::new(&initial);
+    let mut community = groups::Community::new(&initial);
     for e in initial {
         sink(e);
     }
@@ -851,6 +854,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::Hub(client::hub::Request::Marks { file_ids, .. }) => sink(Event::Hub(client::hub::Response::Marks { marks: crate::builtin::hub::demo::marks(&file_ids) })),
                 Command::Hub(req) => {
+                    let own = community.answer(&req, now());
+                    if !own.is_empty() {
+                        own.into_iter().for_each(|e| sink(e));
+                        continue;
+                    }
                     let sink = sink.clone();
                     tokio::spawn(async move {
                         if let Some(answer) = client::hub::read_page(&client::market::Web::anonymous(), &req).await {

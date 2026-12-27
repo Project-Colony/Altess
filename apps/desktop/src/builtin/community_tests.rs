@@ -1,5 +1,6 @@
 //! The community pages of the Steam interface, drawn and clicked on without a
-//! window: hubs, the Workshop, the Market and Steam Support.
+//! window: hubs, groups, the Workshop, the Market and Steam Support. Groups and
+//! what is written are tried in the form of the other themes too.
 
 use super::*;
 use client::web_pages::{Found, Front, Good, HubHead, Page, Query, Request, Response};
@@ -253,4 +254,188 @@ fn support_shows_what_was_played_last() {
     b.state.player_games.insert(1, Ok((1..=9).map(played).collect()));
     let shown: Vec<String> = b.settle().into_iter().map(|t| t.0).filter(|t| t.starts_with("Game ")).collect();
     assert_eq!(shown, ["Game 4", "Game 9", "Game 8", "Game 7"]);
+}
+
+/// The hub at `page` with what the demo has, in the Steam interface or in Aurora's own.
+fn community(page: &'static str, arg: &str, steam: bool) -> Bench<hub::Hub> {
+    let mut b = Bench::new(hub::Hub::default(), page, Some(arg));
+    if !steam {
+        b.theme = Theme::nevko();
+        b.theme.apply(&b.egui);
+    }
+    b.state.apply(&Event::LoggedIn { steam_id: 76561197960265729, account: "demo".into() });
+    crate::demo::groups::events(1_798_000_000).iter().for_each(|e| b.state.apply(e));
+    b
+}
+
+impl Bench<hub::Hub> {
+    /// What was asked of the hub and changes something.
+    fn changes(&mut self) -> Vec<client::hub::Request> {
+        use client::hub::Request::*;
+        self.commands().into_iter().filter_map(|c| if let Command::Hub(r) = c { Some(r) } else { None }).filter(|r| matches!(r, Reply { .. } | NewTopic { .. } | GroupComment { .. } | JoinGroup { .. } | LeaveGroup { .. } | AnswerGroupInvite { .. })).collect()
+    }
+
+    /// The last button with this label, with a glyph before it in Aurora's own form.
+    fn tap(&mut self, label: &str) {
+        let face = self.settle().into_iter().rfind(|t| t.0 == label || t.0.ends_with(&format!("  {label}"))).map(|t| t.0);
+        self.press(&face.unwrap_or_else(|| panic!("no {label}")));
+    }
+
+    fn write(&mut self, hint: &str, text: &str) {
+        self.press(hint);
+        self.draw(vec![egui::Event::Text(text.into())]);
+    }
+
+    fn says(&mut self, r: client::hub::Response) {
+        self.state.apply(&Event::Hub(r));
+    }
+}
+
+const TALK: &str = "https://steamcommunity.com/groups/demo-night-owls/discussions/0/4101/";
+
+#[test]
+fn an_answer_is_posted_once_and_kept_until_steam_has_taken_it() {
+    use client::hub::{Request, Response};
+    for steam in [true, false] {
+        let mut b = community("thread", TALK, steam);
+        b.write("Say something…", "I bring cake");
+        b.tap("Post a reply");
+        // Pressed again before Steam has said anything.
+        assert!(!b.settle().iter().any(|t| t.0 == "Post a reply" && steam), "the button says that it is on its way");
+        b.tap("Posting…");
+        b.tap("Posting…");
+        let sent = b.changes();
+        let [Request::Reply { thread_url, target, text }] = &sent[..] else { panic!("{sent:?}") };
+        assert_eq!((thread_url.as_str(), target.topic.as_str(), text.as_str()), (TALK, "4101", "I bring cake"));
+        b.says(Response::Posted { to: TALK.into(), result: Err("The settings on this account do not allow you to add comments.".into()) });
+        assert!(b.has("The settings on this account") && b.has("I bring cake"), "the reason and the text");
+        b.tap("Post a reply");
+        assert_eq!(b.changes().len(), 1);
+        let thread = b.state.hub.threads.get(&client::hub::thread_key(TALK, 1)).cloned().unwrap();
+        b.says(Response::Posted { to: TALK.into(), result: Ok(String::new()) });
+        b.settle();
+        // The discussion is read again, and the field is empty.
+        assert!(b.commands().iter().any(|c| matches!(c, Command::Hub(Request::Thread { url, .. }) if url == TALK)));
+        b.says(Response::Thread { key: client::hub::thread_key(TALK, 1), result: thread });
+        assert!(b.has("Say something…") && !b.has("I bring cake"));
+    }
+}
+
+#[test]
+fn nobody_who_is_signed_out_gets_a_field() {
+    for steam in [true, false] {
+        let mut b = community("thread", TALK, steam);
+        b.state.steam_id = 0;
+        assert!(!b.has("Say something…"));
+        let mut b = community("discussions", "0/groups/demo-night-owls/discussions/", steam);
+        b.state.steam_id = 0;
+        if steam {
+            b.tap("Start a New Discussion");
+        }
+        assert!(b.has("Sign in to start a discussion.") && !b.has("Post discussion"));
+    }
+}
+
+#[test]
+fn a_discussion_is_started_in_the_forum_that_was_chosen() {
+    use client::hub::{Request, Response};
+    for steam in [true, false] {
+        let mut b = community("discussions", "0/groups/demo-night-owls/discussions/", steam);
+        b.tap("Start a New Discussion");
+        b.write(if steam { "Enter a title" } else { "Title" }, "Chess on Sunday");
+        b.write("Say something…", "Who [b]plays[/b]?");
+        for _ in 0..3 {
+            // The words change once it is sent, so the place is what is clicked.
+            let label = if b.has("Posting…") { "Posting…" } else { "Post discussion" };
+            b.tap(label);
+        }
+        let sent = b.changes();
+        let [Request::NewTopic { key, subject, text, subforum, form }] = &sent[..] else { panic!("{sent:?}") };
+        assert_eq!((key.as_str(), subject.as_str(), text.as_str(), subforum), ("0/groups/demo-night-owls/discussions/", "Chess on Sunday", "Who [b]plays[/b]?", &None));
+        assert_eq!(form.default_subforum().unwrap().name, "General Discussions");
+        let url = "https://steamcommunity.com/groups/demo-night-owls/discussions/0/5001/";
+        let to = key.clone();
+        b.says(Response::Posted { to, result: Ok(url.into()) });
+        b.draw(vec![]);
+        assert_eq!(b.follow(), ("thread".into(), Some(url.into())));
+    }
+}
+
+#[test]
+fn a_quote_goes_into_the_answer() {
+    let mut b = community("thread", TALK, false);
+    b.tap("Quote");
+    assert!(b.settle().iter().any(|t| t.0.starts_with("[quote=Juniper;4113]Anything but horror, please. [/quote]")), "the last post has the last button");
+}
+
+#[test]
+fn the_front_of_a_group_leads_to_its_parts() {
+    let mut b = community("group", "103582791429611409", true);
+    for text in ["Night Owls", "STEAM GROUP", "ABOUT NIGHT OWLS", "Late games only", "POPULAR DISCUSSIONS", "Which co-op game on Friday?", "Friday session: two teams", "Good games last night!", "Administrators", "1,204", "9 August, 2007", "ASSOCIATED GAMES", "Leave Group"] {
+        assert!(b.has(text), "{text}");
+    }
+    for (label, to) in [
+        ("Members", ("group", "103582791429611409/members")),
+        ("Announcements", ("group", "103582791429611409/announcements")),
+        ("Discussions", ("discussions", "0/groups/demo-night-owls/discussions/")),
+        ("Which co-op game on Friday?", ("thread", TALK)),
+        ("Hades", ("hub", "1145360")),
+    ] {
+        let mut b = community("group", "103582791429611409", true);
+        // The tab, not the caption of the number at the right.
+        let at = b.settle().iter().find(|t| t.0 == label).unwrap_or_else(|| panic!("no {label}")).1.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            b.draw(vec![event]);
+        }
+        assert_eq!(b.follow(), (to.0.to_string(), Some(to.1.to_string())), "{label}");
+    }
+}
+
+#[test]
+fn a_group_is_joined_and_left_with_one_command_each() {
+    use client::community_actions::ClanRelationship as Clan;
+    use client::hub::{Join, Request};
+    for steam in [true, false] {
+        // An id for each form: both tests of it share what is on its way.
+        let id = 103582791429900000 + u64::from(steam);
+        let mut b = community("group", &id.to_string(), steam);
+        let group = client::hub::Group { id, name: "Open House".into(), url: "openhouse".into(), join: Join::Button("Join Group".into()), ..Default::default() };
+        b.says(client::hub::Response::Group { key: id.to_string(), result: Ok(group) });
+        b.tap("Join Group");
+        b.tap("Join Group");
+        let sent = b.changes();
+        assert!(matches!(&sent[..], [Request::JoinGroup { group, key }] if *group == id && key == "openhouse"), "{sent:?}");
+        b.state.clans.insert(id, Clan::Member);
+        assert!(!b.has("Join Group"));
+        b.tap("Leave Group");
+        assert!(b.changes().is_empty() && b.has("Are you sure you want to leave this group?"));
+        b.tap("Leave Group");
+        b.settle();
+        let sent = b.changes();
+        assert!(matches!(&sent[..], [Request::LeaveGroup { group }] if *group == id), "{sent:?}");
+        b.state.clans.remove(&id);
+        b.settle();
+    }
+}
+
+#[test]
+fn members_are_searched_for_and_a_comment_is_written() {
+    use client::hub::Request;
+    for steam in [true, false] {
+        let mut b = community("group", "103582791429611409/members", steam);
+        b.settle();
+        b.commands();
+        b.write("Enter a name or friend code to search...", "nova");
+        b.tap("Search");
+        b.settle();
+        let asked = b.commands();
+        assert!(asked.iter().any(|c| matches!(c, Command::Hub(Request::GroupMembers { search, page: 1, .. }) if search == "nova")), "{asked:?}");
+        let mut b = community("group", "103582791429611409/comments", steam);
+        b.write("Add a comment", "See you");
+        b.tap("Post Comment");
+        b.tap("Posting…");
+        let sent = b.changes();
+        assert!(matches!(&sent[..], [Request::GroupComment { text, .. }] if text == "See you"), "{sent:?}");
+    }
 }
