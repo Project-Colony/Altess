@@ -1604,6 +1604,13 @@ impl Library {
         }
     }
 
+    /// Draw a frame then, even if nothing happens until there.
+    pub(crate) fn wake_after(&self, wait: std::time::Duration) {
+        if let Some(egui) = &self.egui {
+            egui.request_repaint_after_for(wait, egui::ViewportId::ROOT);
+        }
+    }
+
     /// Not at its next start, not in the downloads and not queued before.
     fn updates_by_itself(&self, ctx: &Ctx, id: AppId) -> bool {
         self.update_rule(id) != 1

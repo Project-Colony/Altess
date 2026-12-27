@@ -52,6 +52,8 @@ pub(super) struct State {
     jump: Option<usize>,
     /// Whether updates were allowed at this hour, and when that was looked at.
     hours: Option<(Instant, bool)>,
+    /// When the next update begins by itself, in seconds since 1970.
+    wake: Option<u64>,
 }
 
 struct Sample {
@@ -334,12 +336,21 @@ impl Downloads {
             self.steam.limit_off = false;
         }
         // The hours for updates have begun, or the time that Steam has planned for one.
-        if self.steam.hours.is_none_or(|(at, _)| at.elapsed().as_secs() >= 30) {
+        if self.steam.wake.is_some_and(|at| at <= now()) || self.steam.hours.is_none_or(|(at, _)| at.elapsed().as_secs() >= 30) {
             let allowed = self.hours_allow();
             let begun = self.steam.hours.replace((Instant::now(), allowed)).is_some_and(|(_, before)| !before);
             if allowed {
                 ctx.with_ext("library", |lib: &mut Library, cx| if begun || lib.steam_planned_due() { lib.auto_update(cx) });
             }
+            let (seconds, clock) = (now(), local(now()));
+            let updates = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap_or_default();
+            let begins = updates.iter().filter(|u| u.by_itself).map(|u| self.begins(u.at.map(local), clock));
+            self.steam.wake = begins.filter(|at| *at > clock).min().map(|at| seconds + at - clock);
+        }
+        // With Aurora idle or in the tray nothing else draws a frame then.
+        if let Some(at) = self.steam.wake {
+            let wait = std::time::Duration::from_secs(at.saturating_sub(now()));
+            ctx.with_ext("library", |lib: &mut Library, _| lib.wake_after(wait));
         }
     }
 
@@ -1649,6 +1660,51 @@ mod tests {
         assert!(bench.text("Scheduled").bottom() < soon && soon < later && later < bench.text("Unscheduled").top() && bench.text("Unscheduled").bottom() < any);
         let day = when(super::local(at), super::local(now())).to_uppercase();
         assert!((bench.text(&day).center().y - soon).abs() < 2.0);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_frame_is_drawn_when_the_next_update_begins() {
+        let (top, local) = library("wake", &[(2, r#""StateFlags" "6""#)]);
+        let plan = |at: u64| std::fs::write(top.join("steamapps/appmanifest_2.acf"), format!(r#""AppState" {{ "appid" "2" "name" "App 2" "installdir" "2" "StateFlags" "6" "ScheduledAutoUpdate" "{at}" }}"#)).unwrap();
+        let mut bench = Bench::new(client::State { apps: Some(Default::default()), ..Default::default() }, local);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let start = |bench: &mut Bench| {
+            let flags = crate::builtin::settings::SharedFlags::default();
+            flags.lock().unwrap().auto_updates = true;
+            bench.registry = Default::default();
+            bench.registry.register(Library::new(rt.handle().clone(), bench.egui.clone(), flags, Default::default(), Default::default()));
+            Downloads::new(Default::default())
+        };
+        // What an idle frame sends, and when the next one is drawn.
+        let tick = |bench: &mut Bench, page: &mut Downloads| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, bench.size)), ..Default::default() };
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (client, mut actions) = (client::Client::from_sender(sender), Vec::new());
+            let Bench { egui, state, local, theme, registry, .. } = bench;
+            let mut out = egui.clone().run_ui(input, |_| page.steam_tick(&mut Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions)));
+            out.textures_delta.clear();
+            let installs = std::iter::from_fn(|| sent.try_recv().ok()).filter(|c| matches!(c, Command::Install(_))).count();
+            (installs, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs())
+        };
+        let mut page = start(&mut bench);
+        plan(now() + 400);
+        for _ in 0..4 {
+            let (installs, wait) = tick(&mut bench, &mut page);
+            assert!(installs == 0 && (398..=400).contains(&wait), "{wait}");
+        }
+        // The time has come, less than 30 s after the last look.
+        plan(now() - 1);
+        page.steam.wake = Some(now());
+        page.steam.hours = Some((Instant::now(), false));
+        assert_eq!(tick(&mut bench, &mut page).0, 1);
+        assert!(page.steam.wake.is_none() && tick(&mut bench, &mut page).1 > 86_400, "nothing more to wait for");
+        // Outside the hours it is the next hour that counts.
+        let mut page = start(&mut bench);
+        let hour = (super::local(now()) / 3600 % 24) as u8;
+        (page.settings.schedule, page.settings.schedule_from, page.settings.schedule_to) = (true, (hour + 2) % 24, (hour + 3) % 24);
+        let (installs, wait) = tick(&mut bench, &mut page);
+        assert!(installs == 0 && (3600..=7200).contains(&wait), "{wait}");
         let _ = std::fs::remove_dir_all(&top);
     }
 
