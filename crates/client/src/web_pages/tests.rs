@@ -150,7 +150,7 @@ fn a_search_asks_only_for_what_was_chosen() {
 
 #[test]
 fn reads_the_page_of_an_item_of_the_market() {
-    let d = |name: &str, commodity: bool| json!({ "market_name": name, "type": "Rifle", "name_color": "d32ce6", "icon_url": "small", "icon_url_large": "", "commodity": commodity, "descriptions": [{ "type": "html", "value": "Phoenix", "color": "9da1a9" }], "tags": [{ "localized_category_name": "Weapon", "localized_tag_name": "AK-47" }] });
+    let d = |name: &str, commodity: bool| json!({ "market_name": name, "type": "Rifle", "name_color": "d32ce6", "icon_url": "small", "icon_url_large": "", "commodity": commodity, "descriptions": [{ "type": "html", "value": "[container_item index=\"0\"]Phoenix[/container_item] [old]", "color": "9da1a9" }], "tags": [{ "localized_category_name": "Weapon", "localized_tag_name": "AK-47" }] });
     let offer = json!({ "listingid": "34", "strSubtotal": "20,49 €", "description": { "market_name": "Red", "icon_url": "i" }, "asset": { "asset_properties": [{ "propertyid": 1, "int_value": "141" }, { "propertyid": 9, "int_value": "1" }] } });
     let queries = json!([
         asked(json!(["market_item_search", { "appid": 730, "strItemName": "G18" }]), json!({ "pages": [{ "total_count": 1448, "listings": [offer, { "listingid": "0" }] }] })),
@@ -168,6 +168,7 @@ fn reads_the_page_of_an_item_of_the_market() {
     assert_eq!((group.good.hash_name.as_str(), group.book.is_none(), group.variants.len()), ("Red (Worn)", true, 2));
     let item = market::read_item(&body, &all, 730, "Red (New)").unwrap();
     assert_eq!((item.good.name.as_str(), item.currency, item.history.as_slice()), ("Red (neuve)", 3, [(100, 1.5, 4)].as_slice()));
+    assert_eq!(item.lines[0].0, "Phoenix [old]");
     assert_eq!(item.book.unwrap().sell, [(196, 1), (197, 2)]);
     assert_eq!((item.listing.total, item.listing.offers.len()), (1448, 1));
     assert_eq!(item.listing.offers[0].notes, [("Pattern".to_owned(), "141".to_owned())]);

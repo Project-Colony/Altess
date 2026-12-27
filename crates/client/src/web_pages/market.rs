@@ -382,7 +382,7 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         },
         large_icon: Some(text(d, "icon_url_large")).filter(|i| !i.is_empty()).unwrap_or(icon),
         // The state stands in the tabs already.
-        lines: rows(&d["descriptions"]).iter().filter(|l| l["name"] != "exterior_wear").map(|l| (text(l, "value"), color(l, "color"))).collect(),
+        lines: rows(&d["descriptions"]).iter().filter(|l| l["name"] != "exterior_wear").map(|l| (without_marks(&text(l, "value")), color(l, "color"))).collect(),
         tags: rows(&d["tags"]).iter().map(|t| (text(t, "localized_category_name"), text(t, "localized_tag_name"))).filter(|t| !t.1.is_empty()).collect(),
         commodity: d["commodity"] == true,
         variants,
@@ -391,6 +391,18 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         book,
         listing,
     })
+}
+
+/// Without the marks around what is in a case (`[container_item index="0"]…[/container_item]`).
+fn without_marks(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = ["[container_item", "[/container_item"].iter().filter_map(|m| rest.find(m)).min() {
+        let Some(end) = rest[at..].find(']') else { break };
+        out.push_str(&rest[..at]);
+        rest = &rest[at + end + 1..];
+    }
+    out + rest
 }
 
 fn read_variant(v: &Value) -> Variant {

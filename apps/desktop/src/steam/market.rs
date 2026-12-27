@@ -1128,7 +1128,7 @@ fn scene(ui: &Ui, app: AppId) {
         ui.painter().add(shape);
         ui.painter().add(s::shaded(area, 24, 12, 0.0, |at| {
             let end = (1.0 - (at.y - area.top()) / area.height()).max(0.0);
-            w::mix(GROUND, hex(0x30343c), end).gamma_multiply(1.0 - 0.18 * end)
+            w::mix(GROUND, hex(0x30343c), end).gamma_multiply(1.0 - 0.12 * end)
         }));
     }
 }
