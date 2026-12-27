@@ -562,6 +562,9 @@ struct Online {
     account: String,
     friends: HashMap<SteamId, Relationship>,
     personas: HashMap<SteamId, Persona>,
+    /// What only games ask about somebody's game: the query port of the server
+    /// and the rich presence, as Steam last sent them.
+    friend_games: HashMap<SteamId, (u16, Vec<(String, String)>)>,
     apps: HashMap<AppId, OwnedApp>,
     /// Games Aurora reports as playing on its own CM session (`(app_id, pid)`),
     /// in launch order. Excludes `HeadlessHost` and `OfficialSteam` launches.
@@ -785,6 +788,7 @@ async fn online(
         account: account.account_name.clone(),
         friends: HashMap::new(),
         personas: HashMap::new(),
+        friend_games: HashMap::new(),
         apps: HashMap::new(),
         playing: Vec::new(),
         rich_presence: HashMap::new(),
@@ -2598,6 +2602,8 @@ impl Online {
                         };
                         entry.lobby = f.game_lobby_id.filter(|l| *l != 0);
                         entry.broadcasting = f.broadcast_id.is_some_and(|b| b != 0);
+                        let rich = f.rich_presence.iter().map(|kv| (kv.key().to_string(), kv.value().to_string())).collect();
+                        self.friend_games.insert(id, (f.query_port.and_then(|p| p.try_into().ok()).unwrap_or(0), rich));
                     }
                     if let Some(nick) = self.nicknames.get(&id) {
                         entry.nickname = Some(nick.clone());
@@ -2626,6 +2632,16 @@ impl Online {
                         });
                     }
                     changed.push(entry.clone());
+                }
+                // Games we run see their friends' games and lobbies change, like with Steam.
+                let running = self.ipc.running_apps();
+                if !running.is_empty() {
+                    for p in changed.iter().filter(|p| p.steam_id != self.me) {
+                        let Some(rel) = self.friends.get(&p.steam_id) else { continue };
+                        for app in &running {
+                            self.ipc.push(*app, crate::ipc::protocol::GameEvent::FriendChanged(self.game_friend(*app, p.steam_id, *rel)));
+                        }
+                    }
                 }
                 sink(Event::Personas(changed));
                 self.cache_dirty = true;
@@ -4254,7 +4270,7 @@ impl Online {
                 #[cfg(not(windows))]
                 let overlay = if launch::app_overlay_enabled(app_id) {
                     self.ipc.overlay_port().map(|port| {
-                        let tok = self.ipc.register(app_id);
+                        let tok = self.ipc.register_overlay(app_id);
                         self.launch_tokens.insert(app_id, tok.clone());
                         (port, tok)
                     })
@@ -4390,7 +4406,7 @@ impl Online {
                 #[cfg(target_os = "linux")]
                 let overlay = if launch::app_overlay_enabled(app_id) {
                     self.ipc.overlay_port().map(|port| {
-                        let tok = self.ipc.register(app_id);
+                        let tok = self.ipc.register_overlay(app_id);
                         (port, tok)
                     })
                 } else {
@@ -4957,9 +4973,30 @@ impl Online {
         self.personas.get(&self.me).map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.account.clone())
     }
 
+    /// A friend as the game `app_id` sees them. Rich presence is shared between
+    /// friends in the same game only, as Steam does it.
+    fn game_friend(&self, app_id: AppId, id: SteamId, rel: Relationship) -> crate::ipc::protocol::Friend {
+        let p = self.personas.get(&id);
+        let game = p.and_then(|p| p.game_app_id).unwrap_or(0);
+        let server: Option<std::net::SocketAddrV4> = p.and_then(|p| p.server.as_deref()?.parse().ok());
+        let (query_port, rich) = self.friend_games.get(&id).cloned().unwrap_or_default();
+        crate::ipc::protocol::Friend {
+            steam_id: id,
+            name: p.map(|p| p.name.clone()).unwrap_or_default(),
+            state: p.map(|p| p.state.as_u32()).unwrap_or(0),
+            relationship: relationship_code(rel),
+            game,
+            lobby: p.and_then(|p| p.lobby).unwrap_or(0),
+            server_ip: server.map_or(0, |a| (*a.ip()).into()),
+            server_port: server.map_or(0, |a| a.port()),
+            query_port,
+            rich: if game == app_id { rich } else { Vec::new() },
+        }
+    }
+
     /// What a game learns about the player at start-up.
     fn ipc_session(&self, app_id: AppId) -> crate::ipc::protocol::Session {
-        use crate::ipc::protocol::{Friend, Session};
+        use crate::ipc::protocol::Session;
         let install_dir = self.launched_dirs.get(&app_id).cloned().unwrap_or_default();
         let (language, beta, build_id) = crate::ipc::manifest_info(app_id, &install_dir);
         let ui_language = crate::ipc::steam_ui_language().unwrap_or_else(|| "english".into());
@@ -4979,20 +5016,7 @@ impl Online {
             level: 0,
             owned: self.apps.keys().copied().collect(),
             dlc: self.apps.values().filter(|a| a.parent == Some(app_id)).map(|a| (a.app_id, a.name.clone())).collect(),
-            friends: self
-                .friends
-                .iter()
-                .map(|(id, rel)| {
-                    let p = self.personas.get(id);
-                    Friend {
-                        steam_id: *id,
-                        name: p.map(|p| p.name.clone()).unwrap_or_default(),
-                        state: p.map(|p| p.state.as_u32()).unwrap_or(0),
-                        relationship: relationship_code(*rel),
-                        game: p.and_then(|p| p.game_app_id).unwrap_or(0),
-                    }
-                })
-                .collect(),
+            friends: self.friends.iter().map(|(id, rel)| self.game_friend(app_id, *id, *rel)).collect(),
             install_dir: install_dir.to_string_lossy().into_owned(),
             steam_root: self.steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam")).to_string_lossy().into_owned(),
             build_id,
@@ -5929,6 +5953,7 @@ mod reorder_tests {
             account: "tester".into(),
             friends: HashMap::from([(friend, model::Relationship::Friend)]),
             personas: HashMap::from([(friend, model::Persona { steam_id: friend, state: model::PersonaState::Online, ..Default::default() })]),
+            friend_games: HashMap::new(),
             apps: HashMap::new(),
             playing: vec![(730, 1234)],
             rich_presence: HashMap::from([(730, vec![("steam_display".into(), "#Status_Playing".into())])]),
@@ -6684,6 +6709,38 @@ mod reorder_tests {
         let friend = proto::c_msg_client_persona_state::Friend { friendid: Some(new), persona_state: Some(1), game_played_app_id: Some(526870), game_lobby_id: Some(109775242473528898), ..Default::default() };
         receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends: vec![friend], ..Default::default() }, &sink);
         assert_eq!(st.personas[&new].join_args().as_deref(), Some("+connect_lobby 109775242473528898"));
+    }
+
+    #[tokio::test]
+    async fn games_see_what_their_friends_play() {
+        use crate::ipc::protocol::GameEvent;
+        let (me, friend) = (76561198000000123, 76561198000000999);
+        let mut st = session(&net::Connection::loopback().0, me, friend);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let game = st.ipc.register(526870);
+        let state = |id| proto::c_msg_client_persona_state::Friend {
+            friendid: Some(id),
+            persona_state: Some(1),
+            player_name: Some("Nova".into()),
+            game_played_app_id: Some(526870),
+            game_server_ip: Some(0x0A00_0001),
+            game_server_port: Some(7777),
+            query_port: Some(15777),
+            game_lobby_id: Some(42),
+            rich_presence: vec![proto::c_msg_client_persona_state::friend::Kv { key: Some("connect".into()), value: Some("+connect_lobby 42".into()) }],
+            ..Default::default()
+        };
+        // Our own state and that of somebody who is no friend stay here.
+        let friends = [friend, me, 76561198000000555].map(state).to_vec();
+        receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends, ..Default::default() }, &sink);
+        let events = st.ipc.waiting(&game);
+        let [GameEvent::FriendChanged(f)] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((f.steam_id, f.relationship, f.game, f.lobby), (friend, 3, 526870, 42));
+        assert_eq!((f.server_ip, f.server_port, f.query_port), (0x0A00_0001, 7777, 15777));
+        assert_eq!(f.rich, [("connect".to_string(), "+connect_lobby 42".to_string())]);
+        // A game that starts now hears the same at once; another one no rich presence.
+        assert_eq!(serde_json::to_string(&st.ipc_session(526870).friends).unwrap(), serde_json::to_string(&[f]).unwrap());
+        assert!(st.ipc_session(480).friends[0].rich.is_empty());
     }
 
     #[tokio::test]

@@ -123,6 +123,11 @@ While developing, the launcher also finds
   were already covered).
 - **Friends**: friends list, names, online state, what they're playing.
 - **Rich presence**: what the game sets is sent to Steam, so friends see it.
+- **Friends' games**: the game sees which game, lobby and server a friend is
+  in, and the rich presence of friends in the same game, at the start and when
+  Steam says that they change (`PersonaStateChange_t`,
+  `FriendRichPresenceUpdate_t`). Games that list the sessions of friends use
+  this.
 - **Playing status and playtime**: Aurora reports the game as played.
 - **In-game overlay**: in D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and Vulkan games
   our steamclient draws Aurora's Shift+Tab overlay inside the game, like

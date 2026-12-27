@@ -714,6 +714,7 @@ fn apply(e: GameEvent) {
         }
         GameEvent::Signal { from, data } => crate::p2p::signal(from, &data),
         GameEvent::Rendezvous { from, data } => crate::sns::rendezvous(from, &data),
+        GameEvent::FriendChanged(friend) => crate::ifaces::friend_changed(friend),
         GameEvent::JoinRequested { lobby, friend, connect } => {
             crate::log!("join requested: lobby {lobby}, connect {connect:?}");
             if lobby != 0 {
