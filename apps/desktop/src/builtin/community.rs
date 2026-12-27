@@ -391,7 +391,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
             }
             let mut last: Option<(SteamId, u64)> = None;
             for m in msgs {
-                let parts = super::chat_render::parts(&m.raw, &m.text);
+                let parts = super::chat_render::kept_parts(ui.ctx(), &m.raw, &m.text);
                 // Nothing to show (e.g. markup we don't draw): skip it.
                 if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                     continue;

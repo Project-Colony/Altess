@@ -9,6 +9,7 @@ use egui::text::{LayoutJob, TextFormat};
 use crate::builtin::chat_render;
 use crate::builtin::emoticons;
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use std::collections::HashMap;
 use ui::{Theme, icons, widgets as w};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -684,6 +685,9 @@ fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, colo
     let web = ui::steam(t);
     // The last text was a title; the room under it comes after its line ends.
     let (mut after_title, mut room_due) = (false, false);
+    // Long texts use the same few pictures again and again.
+    let mut emoticons_there: HashMap<&str, bool> = HashMap::new();
+    let mut emoji_there: HashMap<String, Option<String>> = HashMap::new();
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -742,7 +746,7 @@ fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, colo
         if let Some(ui) = ui.filter(|_| st.emoticon) {
             let name = s.text.trim_matches(':');
             // One that cannot be had is read by its name.
-            if emoticons::texture(ui.ctx(), emoticons::Kind::Emoticon, name, vec2(large, large), false, false) != (None, false) {
+            if *emoticons_there.entry(name).or_insert_with(|| emoticons::texture(ui.ctx(), emoticons::Kind::Emoticon, name, vec2(large, large), false, false) != (None, false)) {
                 put(&mut job, ui, large, Picture::Emoticon(name.to_owned()));
                 links.extend(st.link.map(|link| (from..job.text.len(), link)));
                 continue;
@@ -758,8 +762,9 @@ fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, colo
                 // An entry of a list stands a little to the right.
                 let mut stands_in = if web && line.starts_with("•  ") { 14.0 } else { 0.0 };
                 for (text, emoji) in chat_render::cut_at_emoji(line) {
-                    let address = ui.zip(emoji).and_then(|(ui, file)| Some((ui, ui::emoji::address(ui.ctx(), &file)?)));
-                    match address.filter(|(ui, address)| w::image_state(ui, address) != w::ImageState::Missing) {
+                    let find = |ui: &Ui, file: &str| ui::emoji::address(ui.ctx(), file).filter(|address| w::image_state(ui, address) != w::ImageState::Missing);
+                    let address = ui.zip(emoji).and_then(|(ui, file)| Some((ui, emoji_there.entry(file).or_insert_with_key(|file| find(ui, file)).clone()?)));
+                    match address {
                         Some((ui, address)) => put(&mut job, ui, (fs * 1.2).round(), Picture::Emoji(address)),
                         None => job.append(text, std::mem::take(&mut stands_in), f.clone()),
                     }
@@ -821,8 +826,10 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: 
                 let galley = ui.painter().layout_job(job);
                 let has_spoiler = spans.iter().any(|s| s.style.spoiler);
                 // What a spoiler hides, it hides with its pictures.
-                let hides = |at: usize| galley.job.sections.iter().any(|s| s.byte_range.contains(&egui::text::ByteIndex(at)) && s.format.color == Color32::TRANSPARENT);
-                let pictures: Vec<(Rect, Picture)> = pictures.into_iter().filter(|p| !hides(p.at)).map(|p| (chat_render::slot_at(&galley, Pos2::ZERO, p.at, p.size), p.what)).collect();
+                let sections = &galley.job.sections;
+                let hides = |at: usize| sections.get(sections.partition_point(|s| s.byte_range.end.0 <= at)).is_some_and(|s| s.format.color == Color32::TRANSPARENT);
+                let places = chat_render::slots_at(&galley, Pos2::ZERO, pictures.iter().map(|p| (p.at, p.size)));
+                let pictures: Vec<(Rect, Picture)> = places.into_iter().zip(pictures).filter(|(_, p)| !hides(p.at)).map(|(place, p)| (place, p.what)).collect();
                 // Text with nothing to click in it leaves the click to what is under it.
                 let live = has_spoiler || link_at.iter().any(|(_, l)| links.get(*l).is_some_and(|url| !url.is_empty()));
                 let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y), if live { Sense::click() } else { Sense::hover() });
@@ -835,6 +842,9 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: 
                 ui.painter().galley(rect.min, galley, t.text);
                 for (n, (place, picture)) in pictures.into_iter().enumerate() {
                     let place = place.translate(rect.min.to_vec2());
+                    if !ui.is_rect_visible(place) {
+                        continue;
+                    }
                     match picture {
                         Picture::Emoji(address) => _ = w::paint_contain(ui, place, &address, egui::Align2::CENTER_CENTER),
                         Picture::Emoticon(name) => {

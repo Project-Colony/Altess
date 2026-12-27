@@ -6,8 +6,9 @@ use skrifa::bitmap::BitmapData;
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::gsub::SubstitutionSubtables;
 use skrifa::{FontRef, GlyphId, MetadataProvider, instance::Size};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 /// The same pictures on the web, for a computer without such a font.
 const TWEMOJI: &str = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72/";
@@ -22,12 +23,21 @@ static FONT: LazyLock<Option<EmojiFont<'static>>> = LazyLock::new(|| {
     found
 });
 
+/// The picture that [`FONT`] has for a name, which takes a long look at its rules.
+static FOUND: LazyLock<Mutex<HashMap<String, Option<&'static [u8]>>>> = LazyLock::new(Default::default);
+
 /// Where the picture of an emoji is, by the name that [`crate::steam_text::emoji_at`]
 /// gives it. `None` if the font of this computer does not have it: nobody is asked
 /// for it then. Call it on each frame, since what was loaded can be dropped.
 pub fn address(ctx: &egui::Context, file: &str) -> Option<String> {
     let Some(font) = &*FONT else { return Some(format!("{TWEMOJI}{file}.png")) };
-    let png = font.picture(letters(file))?;
+    let mut found = FOUND.lock().unwrap();
+    let known = found.get(file).copied();
+    let png = known.unwrap_or_else(|| {
+        let png = font.picture(letters(file));
+        found.insert(file.to_owned(), png);
+        png
+    })?;
     let uri = format!("{FROM_FONT}{file}.png");
     ctx.include_bytes(uri.clone(), png);
     Some(uri)

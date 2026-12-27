@@ -876,7 +876,7 @@ struct Said<'a> {
     /// What tells it from the others.
     name: (u64, u32),
     raw: &'a str,
-    parts: Vec<Piece>,
+    parts: std::sync::Arc<[Piece]>,
     text: &'a str,
     media: &'a [model::ChatMedia],
     reactions: &'a [model::MessageReaction],
@@ -888,12 +888,12 @@ struct Said<'a> {
 }
 
 impl<'a> Said<'a> {
-    fn by_friend(m: &'a ChatMessage) -> Self {
+    fn by_friend(ctx: &egui::Context, m: &'a ChatMessage) -> Self {
         Self {
             from: m.from,
             name: (m.time, m.ordinal),
             raw: &m.raw,
-            parts: chat_render::parts(&m.raw, &m.text),
+            parts: chat_render::kept_parts(ctx, &m.raw, &m.text),
             text: &m.text,
             media: &m.media,
             reactions: &m.reactions,
@@ -904,12 +904,12 @@ impl<'a> Said<'a> {
         }
     }
 
-    fn in_group(m: &'a GroupMessage) -> Self {
+    fn in_group(ctx: &egui::Context, m: &'a GroupMessage) -> Self {
         Self {
             from: m.from,
             name: (m.time, m.ordinal),
             raw: &m.raw,
-            parts: chat_render::parts(&m.raw, &m.text),
+            parts: chat_render::kept_parts(ctx, &m.raw, &m.text),
             text: &m.text,
             media: &m.media,
             reactions: &m.reactions,
@@ -1209,7 +1209,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
     let id = ui.scope_id().with(("steam-body", friend));
     let mut join = None;
     let loaded = state.chats.get(&friend);
-    let msgs: Vec<Said> = loaded.into_iter().flatten().map(Said::by_friend).filter(|m| !m.is_empty()).collect();
+    let msgs: Vec<Said> = loaded.into_iter().flatten().map(|m| Said::by_friend(ui.ctx(), m)).filter(|m| !m.is_empty()).collect();
     let field = entry(ui, id, all, input, true, ChatRecipient::Friend(friend), t, state, client, in_overlay, |_, _| {});
     if field.began {
         client.send(Command::Typing { to: friend });
@@ -1511,7 +1511,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
         client.send(Command::SendGroupMessage { group_id: g.id, chat_id: channel, text: group_chat::with_mentions(state, g, &text) });
     }
     let loaded = state.group_messages.get(&(g.id, channel));
-    let (told, msgs): (Vec<_>, Vec<_>) = loaded.into_iter().flatten().map(|m| (m.server_msg.as_ref(), Said::in_group(m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
+    let (told, msgs): (Vec<_>, Vec<_>) = loaded.into_iter().flatten().map(|m| (m.server_msg.as_ref(), Said::in_group(ui.ctx(), m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
     let messages = middle.with_max_y(field.top);
     let shown = Shown::new(id, t, state, client, Room::Group { group: g, channel, perms: &perms }, None);
     let mut people = Vec::new();

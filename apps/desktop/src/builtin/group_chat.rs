@@ -487,7 +487,7 @@ fn message_feed(
                         last = None;
                         continue;
                     }
-                    let parts = super::chat_render::parts(&m.raw, &m.text);
+                    let parts = super::chat_render::kept_parts(ui.ctx(), &m.raw, &m.text);
                     if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                         continue;
                     }

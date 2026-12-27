@@ -9,12 +9,14 @@ use crate::links;
 use crate::sized_images;
 use crate::steam::effects;
 use client::State;
+use egui::cache::{ComputerMut, FrameCache};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use i18n::t;
 use model::chat::{Card, Part};
 use model::{ChatMedia, ChatMediaKind, SteamId};
 use std::collections::HashSet;
+use std::sync::Arc;
 use ui::steam_style as s;
 use ui::{Theme, icons, widgets as w};
 
@@ -253,16 +255,52 @@ pub fn parts(raw: &str, text: &str) -> Vec<Part> {
     if parts.is_empty() && !text.is_empty() { vec![Part::Text(text.to_owned())] } else { parts }
 }
 
+/// [`parts`], kept from one frame to the next: a chat asks for those of all its
+/// messages in each.
+pub fn kept_parts(ctx: &egui::Context, raw: &str, text: &str) -> Arc<[Part]> {
+    #[derive(Default)]
+    struct Apart;
+    impl ComputerMut<(&str, &str), Arc<[Part]>> for Apart {
+        fn compute(&mut self, (raw, text): (&str, &str)) -> Arc<[Part]> {
+            parts(raw, text).into()
+        }
+    }
+    ctx.memory_mut(|m| m.caches.cache::<FrameCache<Arc<[Part]>, Apart>>().get((raw, text)).clone())
+}
+
+/// An address in a text: where it stands, and the site behind it if the text names
+/// another one.
+struct Address {
+    place: std::ops::Range<usize>,
+    url: String,
+    real: Option<String>,
+}
+
+/// The addresses in `text`, or `url` if that is given and `text` is its label. They
+/// are kept like the parts.
+fn addresses(ctx: &egui::Context, text: &str, url: Option<&str>) -> Arc<[Address]> {
+    #[derive(Default)]
+    struct Find;
+    impl ComputerMut<(&str, Option<&str>), Arc<[Address]>> for Find {
+        fn compute(&mut self, (text, url): (&str, Option<&str>)) -> Arc<[Address]> {
+            let found = url.map_or_else(|| model::chat::find_http_urls(text), |url| vec![(0..text.len(), url.to_owned())]);
+            let valid = found.into_iter().filter(|(_, url)| links::validate_http_url(url).is_some());
+            valid.map(|(place, url)| Address { real: real_host(&text[place.clone()], &url), place, url }).collect()
+        }
+    }
+    ctx.memory_mut(|m| m.caches.cache::<FrameCache<Arc<[Address]>, Find>>().get((text, url)).clone())
+}
+
 /// The store pages among the words of a message, which get their cards under it.
-fn store_links(parts: &[Part]) -> Vec<Card> {
+fn store_links(ctx: &egui::Context, parts: &[Part]) -> Vec<Card> {
     let mut found: Vec<Card> = Vec::new();
     for part in parts {
-        let urls = match part {
-            Part::Text(text) => model::chat::find_http_urls(text).into_iter().map(|(_, url)| url).collect(),
-            Part::Link { url, .. } => vec![url.clone()],
-            _ => Vec::new(),
+        let addresses = match part {
+            Part::Text(text) => addresses(ctx, text, None),
+            Part::Link { url, text } => addresses(ctx, text, Some(url)),
+            _ => continue,
         };
-        for card in urls.iter().filter_map(|url| Card::store(url)) {
+        for card in addresses.iter().filter_map(|address| Card::store(&address.url)) {
             if !found.iter().any(|c| c.of == card.of) {
                 found.push(card);
             }
@@ -344,7 +382,7 @@ pub fn render_said(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], from: 
 pub fn render_message(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], from: SteamId, color: Color32) -> Option<Response> {
     let words = Words { from, color, italics: false, large: only_emoticons(parts), emoji: only_emoji(parts), hidden: false };
     let mut said = blocks(ui, t, state, parts, words);
-    for card in store_links(parts) {
+    for card in store_links(ui.ctx(), parts) {
         if let Some(card) = chat_cards::draw(ui, t, state, from, &card) {
             said = Some(said.map_or(card.clone(), |said| said.union(card)));
         }
@@ -382,6 +420,12 @@ enum Inline {
     Emoji(String),
 }
 
+/// Whether an emoji can begin with `c`: a quick look that spares long texts in
+/// other alphabets a closer one at each letter.
+fn may_begin_emoji(c: char) -> bool {
+    matches!(c, '0'..='9' | '#' | '*' | '\u{a9}' | '\u{ae}' | '\u{203c}'..='\u{3299}' | '\u{1f000}'..)
+}
+
 /// Text cut at its emoji, each of which comes with the name of its picture.
 pub(super) fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
     // Every emoji has at least one letter that is not of ASCII.
@@ -391,7 +435,7 @@ pub(super) fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
     let mut out = Vec::new();
     let (mut begin, mut at) = (0, 0);
     while let Some(c) = text[at..].chars().next() {
-        let Some((len, file)) = ui::steam_text::emoji_at(&text[at..]) else {
+        let Some((len, file)) = may_begin_emoji(c).then(|| ui::steam_text::emoji_at(&text[at..])).flatten() else {
             at += c.len_utf8();
             continue;
         };
@@ -447,24 +491,25 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
                 let text = if n == 0 { text.trim_start_matches('\n') } else { text };
                 let text = if n + 1 == parts.len() { text.trim_end_matches('\n') } else { text };
                 let mut cursor = 0;
-                for (range, url) in model::chat::find_http_urls(text).into_iter().filter(|(_, u)| links::validate_http_url(u).is_some()) {
-                    put_words(&mut job, &mut put, &text[cursor..range.start]);
-                    let real = real_host(&text[range.clone()], &url);
-                    put(&mut job, &text[range.clone()], &linked, Some(Inline::Link(url)));
+                for Address { place, url, real } in addresses(ui.ctx(), text, None).iter() {
+                    put_words(&mut job, &mut put, &text[cursor..place.start]);
+                    put(&mut job, &text[place.clone()], &linked, Some(Inline::Link(url.clone())));
                     if let Some(real) = real {
                         put(&mut job, &format!(" ({real})"), &aside, None);
                     }
-                    cursor = range.end;
+                    cursor = place.end;
                 }
                 put_words(&mut job, &mut put, &text[cursor..]);
             }
-            Part::Link { url, text } if links::validate_http_url(url).is_some() => {
-                put(&mut job, text, &linked, Some(Inline::Link(url.clone())));
-                if let Some(real) = real_host(text, url) {
-                    put(&mut job, &format!(" ({real})"), &aside, None);
+            Part::Link { url, text } => match &addresses(ui.ctx(), text, Some(url))[..] {
+                [Address { real, .. }] => {
+                    put(&mut job, text, &linked, Some(Inline::Link(url.clone())));
+                    if let Some(real) = real {
+                        put(&mut job, &format!(" ({real})"), &aside, None);
+                    }
                 }
-            }
-            Part::Link { text, .. } => put(&mut job, text, &plain, None),
+                _ => put(&mut job, text, &plain, None),
+            },
             Part::Mention { text, .. } => {
                 let (color, background) = if ui::steam(t) { (s::hex(0x8d8d8d), s::hex(0x313236)) } else { (t.accent, Color32::TRANSPARENT) };
                 put(&mut job, text, &if words.hidden { plain.clone() } else { TextFormat { color, background, ..plain.clone() } }, None);
@@ -500,14 +545,14 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     let text = &galley.job.text;
     let under = resp.hover_pos().and_then(|pos| text.char_indices().nth(galley.cursor_from_pos(pos - at).index.0)).map(|(byte, _)| byte);
     let (mut link, mut removed) = (None, false);
-    let place = |range: &std::ops::Range<usize>, size: f32| slot_at(&galley, at, range.start, size);
-    for (n, (range, what)) in spans.iter().enumerate() {
+    let slots = spans.iter().map(|(range, what)| (range.start, if let Inline::Emoji(_) = what { emoji_size } else { size }));
+    let places = slots_at(&galley, at, slots);
+    for (n, ((range, what), place)) in spans.iter().zip(places).enumerate() {
         match what {
             Inline::Link(url) => link = link.or(under.filter(|byte| range.contains(byte)).map(|_| url)),
             Inline::Removed => removed |= under.is_some_and(|byte| range.contains(&byte)),
-            Inline::Emoji(url) => _ = w::paint_contain(ui, place(range, emoji_size), url, Align2::CENTER_CENTER),
+            Inline::Emoji(url) => _ = w::paint_contain(ui, place, url, Align2::CENTER_CENTER),
             Inline::Emoticon(name) => {
-                let place = place(range, size);
                 emoticons::cell(ui, place, Kind::Emoticon, name, words.large, words.color);
                 emoticons::card(ui.interact(place, resp.id.with(("emoticon", n)), Sense::hover()), state, Kind::Emoticon, name);
             }
@@ -536,13 +581,19 @@ pub(super) fn slot_font(ui: &Ui, size: f32) -> egui::FontId {
     ui.fonts_mut(|f| w::font(size * size / f.glyph_width(&w::font(size), WIDE_SPACE).max(1.0)))
 }
 
-/// The place of the picture whose space begins at the byte `start` of a text that
-/// was painted at `at`.
-pub(super) fn slot_at(galley: &egui::Galley, at: Pos2, start: usize, size: f32) -> Rect {
-    let mut cursor = egui::text::CCursor::new(galley.job.text[..start].chars().count());
-    cursor.prefer_next_row = true;
-    let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
-    Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size))
+/// The places of the pictures in a text that was painted at `at`. `slots`: the byte
+/// where the space of each begins, in their order, and its size.
+pub(super) fn slots_at(galley: &egui::Galley, at: Pos2, slots: impl Iterator<Item = (usize, f32)>) -> Vec<Rect> {
+    let (mut byte, mut letters) = (0, 0);
+    let place = |(start, size): (usize, f32)| {
+        letters += galley.job.text[byte..start].chars().count();
+        byte = start;
+        let mut cursor = egui::text::CCursor::new(letters);
+        cursor.prefer_next_row = true;
+        let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
+        Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size))
+    };
+    slots.map(place).collect()
 }
 
 /// Puts `ground` behind what `add` draws, with `pad` around it.
@@ -989,8 +1040,8 @@ mod tests {
         let card = |app: u32| Card::store(&format!("https://store.steampowered.com/app/{app}/")).unwrap();
         assert_eq!(parts("https://store.steampowered.com/app/620/", ""), [Part::Card(Box::new(card(620)))]);
         let said = parts("a https://store.steampowered.com/app/620/ b https://store.steampowered.com/app/620/ https://store.steampowered.com/app/440/ [spoiler]https://store.steampowered.com/app/570/[/spoiler]", "");
-        assert_eq!(store_links(&said), [card(620), card(440)]);
-        assert!(store_links(&parts("https://store.steampowered.com/app/620/", "")).is_empty(), "it has its card already");
+        assert_eq!(store_links(&egui::Context::default(), &said), [card(620), card(440)]);
+        assert!(store_links(&egui::Context::default(), &parts("https://store.steampowered.com/app/620/", "")).is_empty(), "it has its card already");
     }
 
     #[test]
