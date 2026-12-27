@@ -309,14 +309,24 @@ pub(crate) struct ExitWait {
     since: std::time::Instant,
     /// What the computer is to do then. `None`: Aurora exits.
     power: Option<Power>,
-    /// A game that has closed, although the session doesn't say so yet. That
-    /// takes it up to 3 s, and only then it sends the saves.
+    /// A game that has closed or is told to, although the session doesn't say so
+    /// yet. That takes it up to 3 s, and only then it sends the saves.
     closed: Option<model::AppId>,
 }
 
 impl ExitWait {
     /// What isn't sent by then goes up after the next sign-in.
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// The wait before `power`, or before Aurora exits, and the game to close for
+    /// it. `game`: see [`SteamApp::saves_to_come`]. Aurora can exit without a game
+    /// that runs. The computer ends it, too late for its saves to be sent.
+    fn begin(power: Option<Power>, game: Option<(model::AppId, bool)>) -> (Self, Option<model::AppId>) {
+        let ends = matches!(power, Some(Power::TurnOff | Power::Restart));
+        let stop = game.and_then(|(id, closed)| (ends && !closed).then_some(id));
+        let closed = game.and_then(|(id, closed)| (closed || ends).then_some(id));
+        (Self { since: std::time::Instant::now(), power, closed }, stop)
+    }
 
     fn over(&self, state: &client::State, now: std::time::Instant) -> bool {
         let to_come = self.closed.is_some() && state.playing == self.closed;
@@ -2002,8 +2012,11 @@ impl SteamApp {
         if let Some(app_id) = self.state.launching.filter(|id| power != Some(Power::Suspend) && self.state.cloud_syncing.contains(id)) {
             self.client.send(Command::StopGame { app_id });
         }
-        let closed = self.saves_to_come().and_then(|(id, closed)| closed.then_some(id));
-        self.exit_wait = Some(ExitWait { since: std::time::Instant::now(), power, closed });
+        let (wait, stop) = ExitWait::begin(power, self.saves_to_come());
+        if let Some(app_id) = stop {
+            self.client.send(Command::StopGame { app_id });
+        }
+        self.exit_wait = Some(wait);
         self.finish_exit(ctx);
     }
 }
@@ -2841,6 +2854,23 @@ mod tests {
         }
         state.apply(&sent);
         assert!(wait.over(&state, t0 + s(3)));
+    }
+
+    #[test]
+    fn turning_off_closes_the_game_and_waits_for_its_saves() {
+        let begin = |power, game| {
+            let (wait, stop) = ExitWait::begin(power, game);
+            (wait.closed, stop)
+        };
+        for power in [Power::TurnOff, Power::Restart] {
+            assert_eq!(begin(Some(power), Some((620, false))), (Some(620), Some(620)));
+            assert_eq!(begin(Some(power), Some((620, true))), (Some(620), None), "it has closed by itself");
+            assert_eq!(begin(Some(power), None), (None, None), "nothing runs, or the official client sends the saves");
+        }
+        for power in [None, Some(Power::Suspend)] {
+            assert_eq!(begin(power, Some((620, false))), (None, None), "the game goes on");
+            assert_eq!(begin(power, Some((620, true))), (Some(620), None));
+        }
     }
 
     #[test]
