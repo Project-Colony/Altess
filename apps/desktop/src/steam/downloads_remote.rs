@@ -74,11 +74,7 @@ pub(super) fn shown(state: &client::State, pc: &Pc) -> Shown {
         }
     }
     out.lists[SCHEDULED].sort_by_key(|i| i.at);
-    let note = match &pc.error {
-        _ if pc.apps.is_some() => None,
-        Some(why) => Some(t!("{pc} does not answer: {error}", pc = pc.name, error = i18n::tr_dyn(why))),
-        None => Some(t!("Asking {pc} for its games…", pc = pc.name)),
-    };
+    let note = pc.apps.is_none().then(|| Library::steam_pc_silent(state, pc));
     out.far = Some(Far { id: pc.id, note });
     out
 }
@@ -94,9 +90,10 @@ impl Downloads {
         self.steam.far = arg.and_then(|a| a.strip_prefix("pc:")?.parse().ok());
     }
 
-    /// The computer that is picked. One that has gone gives way to this one, as in Steam.
+    /// The computer that is picked. One that has gone gives way to this one, as
+    /// in Steam. Without a connection they are all still listed.
     pub(super) fn far_pc<'a>(&mut self, state: &'a client::State) -> Option<&'a Pc> {
-        let pc = self.steam.far.and_then(|id| pcs(state).iter().find(|p| p.id == id));
+        let pc = self.steam.far.and_then(|id| state.remote_pcs.iter().find(|p| p.id == id));
         self.steam.far = pc.map(|p| p.id);
         pc
     }
@@ -125,20 +122,18 @@ impl Downloads {
     pub(super) fn far_menu(&mut self, ctx: &mut Ctx, pc: u64, resp: &Response, item: &Item, acts: &mut Vec<Act>) {
         let doing = doing(ctx.state, pc, item.id);
         ctx.with_ext("library", |lib: &mut Library, cx| {
-            lib.steam_on_pc(item.id, pc, |lib| {
-                lib.steam_download_menu(cx, resp, item.id, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let mut line = |ui: &mut Ui, label: &str, act: Act| {
-                        if s::menu_item(ui, label).clicked() {
-                            acts.push(act);
-                            ui.close();
-                        }
-                    };
-                    if matches!(doing, Some(Doing::Loading | Doing::Waiting)) {
-                        line(ui, t!("Pause only this download"), Act::Far(Ask::Pause(item.id), item.id));
+            lib.steam_download_menu(cx, resp, item.id, Some(pc), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut line = |ui: &mut Ui, label: &str, act: Act| {
+                    if s::menu_item(ui, label).clicked() {
+                        acts.push(act);
+                        ui.close();
                     }
-                    line(ui, t!("View in Library"), Act::Open("library", Some(item.id.to_string())));
-                });
+                };
+                if matches!(doing, Some(Doing::Loading | Doing::Waiting)) {
+                    line(ui, t!("Pause only this download"), Act::Far(Ask::Pause(item.id), item.id));
+                }
+                line(ui, t!("View in Library"), Act::Open("library", Some(item.id.to_string())));
             });
         });
     }
@@ -164,7 +159,7 @@ impl Downloads {
 
     /// "Managing downloads for", at the bottom left of the block at the top.
     pub(super) fn picker(&mut self, ui: &mut Ui, ctx: &mut Ctx, head: Rect) {
-        let pcs = pcs(ctx.state);
+        let pcs = &ctx.state.remote_pcs;
         if pcs.is_empty() {
             return;
         }
@@ -201,11 +196,6 @@ impl Downloads {
             ctx.navigate("downloads", id.map(|id| format!("pc:{id}")));
         }
     }
-}
-
-/// The other computers, while there is a connection to reach them.
-pub(super) fn pcs(state: &client::State) -> &[Pc] {
-    if state.online() { &state.remote_pcs } else { &[] }
 }
 
 #[cfg(test)]
@@ -292,6 +282,41 @@ mod tests {
         bench.state.remote_pcs.truncate(1);
         bench.frame(vec![]);
         assert_eq!(bench.page.steam.far, None);
+    }
+
+    #[test]
+    fn the_page_of_this_computer_does_not_know_what_was_picked_for_a_game() {
+        let mut state = client::State { link: client::Link::Online, remote_pcs: vec![attic(vec![(50, app("Fifty", -1))])], ..Default::default() };
+        state.downloads.insert(50, DownloadStatus { app_id: 50, phase: DownloadPhase::Done, downloaded: 4 << 20, download_total: 4 << 20, ended: Some(now()), ..Default::default() });
+        let mut bench = Bench::new(state, Default::default());
+        let env = extensions::Env { state: &bench.state, local: &bench.local, theme: &bench.theme, zoom: 1.0, client: &client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0), actions: &mut Vec::new() };
+        bench.registry.with_ext("library", env, |lib: &mut Library, _| lib.steam_pick_pc(50, 7));
+        let row = pos2(700.0, bench.row("App 50"));
+        let press = |pressed| egui::Event::PointerButton { pos: row, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+        for events in [vec![egui::Event::PointerMoved(row)], vec![press(true)], vec![press(false)], vec![], vec![]] {
+            bench.frame(events);
+        }
+        let texts: Vec<String> = bench.texts().into_iter().map(|t| t.0).collect();
+        assert_eq!(texts.iter().filter(|t| *t == "PURCHASE").count(), 2, "the button and the first line of the menu: {texts:?}");
+        assert!(texts.iter().any(|t| t == "View in Library") && !texts.iter().any(|t| t.contains("UNINSTALL") || t.contains("ATTIC")), "{texts:?}");
+    }
+
+    #[test]
+    fn a_short_loss_of_the_connection_keeps_the_computer() {
+        let mut bench = bench(vec![busy()]);
+        bench.page.steam_opened(Some("pc:7"));
+        let has = |bench: &mut Bench, event: client::Event, text: &str| {
+            bench.state.apply(&event);
+            bench.frame(vec![]);
+            bench.frame(vec![]);
+            let texts = bench.texts();
+            assert!(bench.page.steam.far == Some(7) && texts.iter().any(|t| t.0 == "attic") && texts.iter().any(|t| t.0 == text), "{text}: {texts:?}");
+            assert_eq!(texts.iter().any(|t| t.0 == "Fifty"), text == "Fifty");
+        };
+        has(&mut bench, client::Event::RemotePcs(vec![busy()]), "Fifty");
+        has(&mut bench, client::Event::Link(client::Link::Reconnecting { attempt: 1, retry_in: 0 }), "No Connection");
+        has(&mut bench, client::Event::Link(client::Link::Online), "Asking attic for its games…");
+        has(&mut bench, client::Event::RemotePcs(vec![busy()]), "Fifty");
     }
 
     #[test]

@@ -110,9 +110,10 @@ impl Library {
         }
     }
 
-    /// The menu of a game with `more` lines after its first one.
-    pub(crate) fn steam_download_menu(&mut self, ctx: &mut Ctx, resp: &egui::Response, id: AppId, more: impl FnOnce(&mut Ui)) {
-        self.steam_menu_with(ctx, resp, id, more);
+    /// The menu of a game with `more` lines after its first one. `pc`: the
+    /// other computer whose downloads the page shows.
+    pub(crate) fn steam_download_menu(&mut self, ctx: &mut Ctx, resp: &egui::Response, id: AppId, pc: Option<u64>, more: impl FnOnce(&mut Ui)) {
+        self.steam_menu_with(ctx, resp, id, pc, more);
         // The page that takes the choices of the menus is not open here.
         if let Some((id, act)) = self.menu_request.take() {
             self.apply_menu(ctx, id, act);

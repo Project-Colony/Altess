@@ -27,9 +27,15 @@ pub(super) struct State {
     looked: Option<Instant>,
 }
 
+/// Another computer and a game on it. No game: what is there is not known,
+/// for want of a connection or of an answer.
+pub(in crate::builtin::library) type There<'a> = (&'a Pc, Option<&'a RemoteApp>);
+
 /// The main button when it is for another computer.
 pub(super) struct Far {
     pub pc: u64,
+    /// Its name for a screen reader, with the computer.
+    pub name: String,
     /// What the button says instead of its label.
     pub lines: Option<Lines>,
 }
@@ -84,6 +90,15 @@ fn fits(pc: &Pc, app: AppId, ask: Ask) -> bool {
 }
 
 impl Library {
+    /// Why the games of a computer are not known.
+    pub(crate) fn steam_pc_silent(state: &client::State, pc: &Pc) -> String {
+        match &pc.error {
+            _ if !state.online() => t!("No Connection").into(),
+            Some(why) => t!("{pc} does not answer: {error}", pc = pc.name, error = i18n::tr_dyn(why)),
+            None => t!("Asking {pc} for its games…", pc = pc.name),
+        }
+    }
+
     /// Every frame of a page with the other computers calls this. The session
     /// knows when each question to Steam is due.
     pub(crate) fn steam_look_at_pcs(&mut self, ui: &Ui, ctx: &Ctx) {
@@ -103,31 +118,42 @@ impl Library {
 
     /// The other computers on which something can be done with a game.
     fn steam_pcs<'a>(&self, state: &'a client::State, id: AppId) -> impl Iterator<Item = (&'a Pc, &'a RemoteApp)> + use<'a> {
-        let pcs = if state.online() { &state.remote_pcs[..] } else { &[] };
-        pcs.iter().filter_map(move |pc| Some((pc, pc.apps.as_ref()?.get(&id)?))).filter(|(_, app)| app.doing() != Doing::Unavailable)
+        state.remote_pcs.iter().filter_map(move |pc| Some((pc, pc.apps.as_ref()?.get(&id)?))).filter(|(_, app)| app.doing() != Doing::Unavailable)
     }
 
-    /// The computer that was picked for a game, as long as it is there.
-    pub(in crate::builtin::library) fn steam_pc_of<'a>(&self, state: &'a client::State, id: AppId) -> Option<(&'a Pc, &'a RemoteApp)> {
-        let chosen = *self.steam.game.remote.chosen.get(&id)?;
-        self.steam_pcs(state, id).find(|(pc, _)| pc.id == chosen)
+    /// The computer `pc` and a game on it, as long as it is there and can do
+    /// something with the game.
+    pub(in crate::builtin::library) fn steam_there<'a>(&self, state: &'a client::State, id: AppId, pc: u64) -> Option<There<'a>> {
+        let pc = state.remote_pcs.iter().find(|p| p.id == pc)?;
+        let Some(apps) = &pc.apps else { return Some((pc, None)) };
+        apps.get(&id).filter(|app| app.doing() != Doing::Unavailable).map(|app| (pc, Some(app)))
     }
 
-    /// Run `f` as if this computer were the one that was picked for a game.
-    pub(crate) fn steam_on_pc<R>(&mut self, id: AppId, pc: u64, f: impl FnOnce(&mut Self) -> R) -> R {
-        let before = self.steam.game.remote.chosen.insert(id, pc);
-        let out = f(self);
-        match before {
-            Some(before) => self.steam.game.remote.chosen.insert(id, before),
-            None => self.steam.game.remote.chosen.remove(&id),
-        };
-        out
+    /// The computer that was picked on the page of a game. Only what stands on
+    /// that page is for it: the rows, the covers and the downloads of this
+    /// computer are not.
+    pub(in crate::builtin::library) fn steam_pc_of(&self, id: AppId) -> Option<u64> {
+        self.steam.game.remote.chosen.get(&id).copied()
     }
 
-    /// What the main button does when another computer was picked for the game.
-    pub(super) fn steam_far_primary(&self, ctx: &Ctx, id: AppId) -> Option<Primary> {
+    /// The main button on the page of a game.
+    pub(super) fn steam_page_primary(&mut self, ctx: &Ctx, id: AppId) -> Primary {
+        match self.steam_pc_of(id).and_then(|pc| self.steam_there(ctx.state, id, pc)) {
+            Some(there) => self.steam_far_primary(ctx, id, there),
+            None => self.steam_primary(ctx, id),
+        }
+    }
+
+    /// What the main button does when it is for another computer.
+    pub(in crate::builtin::library) fn steam_far_primary(&self, ctx: &Ctx, id: AppId, (pc, app): There) -> Primary {
         use s::Action as Look;
-        let (pc, app) = self.steam_pc_of(ctx.state, id)?;
+        let Some(app) = app else {
+            // Dead, not the button of this computer: it would start or remove another copy of the game.
+            let label = if ctx.state.online() && pc.error.is_none() { t!("Loading…") } else { t!("Offline") };
+            let status = Status { text: Self::steam_pc_silent(ctx.state, pc), about: String::new(), part: None };
+            let far = Far { pc: pc.id, name: format!("{label} ({})", pc.name), lines: None };
+            return Primary { label, look: Look::Install, dead: true, press: Press::Main, status: Some(status), far: Some(far) };
+        };
         let name = if pc.name.chars().count() > NAME { pc.name.chars().take(NAME).chain(['…']).collect() } else { pc.name.clone() };
         let on = |text: String| lines(&text);
         let (label, look, ask, lines) = match app.doing() {
@@ -141,14 +167,15 @@ impl Library {
         };
         let part = matches!(app.doing(), Doing::Loading | Doing::Paused).then(|| app.part());
         let quiet = matches!(app.doing(), Doing::Absent | Doing::Unavailable | Doing::Here);
-        Some(Primary {
+        let spoken = lines.as_ref().map_or_else(|| format!("{label} ({})", pc.name), |l| if l.small_first { format!("{} {}", l.small, l.label) } else { format!("{} {}", l.label, l.small) });
+        Primary {
             label,
             look,
             dead: matches!(app.doing(), Doing::Running | Doing::Leaving) || self.steam_pc_is_asked(pc.id, id),
             press: Press::Far(pc.id, ask),
             status: (!quiet).then(|| Status { text: status(app, &pc.name), about: String::new(), part }),
-            far: Some(Far { pc: pc.id, lines }),
-        })
+            far: Some(Far { pc: pc.id, name: spoken, lines }),
+        }
     }
 
     /// Something about this game, or about all downloads, is on its way there.
@@ -173,6 +200,12 @@ impl Library {
         } else {
             self.steam.game.remote.asked = Some((pc, ask, id));
         }
+    }
+
+    /// Pick a computer as the list of the arrow does.
+    #[cfg(test)]
+    pub(crate) fn steam_pick_pc(&mut self, id: AppId, pc: u64) {
+        self.steam.game.remote.chosen.insert(id, pc);
     }
 
     /// What the player is asked now.
@@ -256,8 +289,8 @@ impl Library {
     }
 
     /// Whether the main button of a game has the arrow at its right.
-    pub(super) fn steam_has_arrow(&self, ctx: &Ctx, game: &Shown) -> bool {
-        game.custom.is_none() && self.steam_pcs(ctx.state, game.id).next().is_some()
+    pub(super) fn steam_has_arrow(&self, ctx: &Ctx, game: &Shown, primary: &Primary) -> bool {
+        game.custom.is_none() && (primary.far.is_some() || self.steam_pcs(ctx.state, game.id).next().is_some())
     }
 
     /// The arrow beside the main button: which computer the button is for.
@@ -277,7 +310,7 @@ impl Library {
         };
         s::arrow_down(p, rect.center(), glyph);
         s::focus(ui, &resp, rect, round);
-        let chosen = self.steam_pc_of(ctx.state, id).map(|(pc, _)| pc.id);
+        let chosen = primary.far.as_ref().map(|far| far.pc);
         let mut pick = None;
         egui::Popup::menu(&resp).anchor(main).align(egui::RectAlign::BOTTOM_START).gap(0.0).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -288,6 +321,10 @@ impl Library {
                 }
             };
             line(ui, t!("This device|play from"), None);
+            // The one that was picked stays in the list while its games are not known.
+            if let Some((pc, None)) = chosen.and_then(|pc| self.steam_there(ctx.state, id, pc)) {
+                line(ui, &pc.name, Some(pc.id));
+            }
             for (pc, app) in self.steam_pcs(ctx.state, id) {
                 line(ui, &status(app, &pc.name), Some(pc.id));
             }
@@ -372,10 +409,72 @@ mod tests {
         // While Steam has not answered the button is dead.
         click(&mut bench, main.center());
         assert!(bench.library.steam.game.remote.asked.is_none());
-        // Without a connection it is for this one again.
-        bench.apply(client::Event::Link(client::Link::Offline));
-        bench.frame(vec![]);
-        assert!(has(&texts(&bench.frame(vec![]).1), "PLAY"));
+        // When the computer has gone it is for this one again.
+        assert!(has(&page(&mut bench, vec![pc(8, "deck", there())]), "PLAY"));
+    }
+
+    #[test]
+    fn a_short_loss_of_the_connection_keeps_the_computer() {
+        let mut bench = Bench::new(true);
+        bench.library.steam.game.remote.chosen.insert(GAME, 7);
+        let main = pos2(100.0, 353.0);
+        let shown = page(&mut bench, vec![pc(7, "attic", there())]);
+        assert!(has(&shown, "UNINSTALL") && has(&shown, "FROM ATTIC"), "{shown:?}");
+        click(&mut bench, main);
+        assert!(bench.library.steam.game.remote.asked.is_some());
+        let quiet = |bench: &mut Bench, words: [&str; 2]| {
+            let shown = click(bench, main);
+            assert!(words.iter().all(|w| has(&shown, w)) && !has(&shown, "PLAY"), "{shown:?}");
+            assert!(bench.library.steam.game.remote.asked.is_none());
+            let sent = bench.with(|library, cx| {
+                let primary = library.steam_page_primary(cx, GAME);
+                library.steam_do(cx, GAME, &primary);
+            });
+            assert!(!sent.iter().any(|c| c.starts_with("Launch") || c.starts_with("AskRemotePc")), "{sent:?}");
+        };
+        bench.apply(client::Event::Link(client::Link::Reconnecting { attempt: 1, retry_in: 0 }));
+        quiet(&mut bench, ["OFFLINE", "NO CONNECTION"]);
+        // The way back to this computer is still there.
+        let menu = click(&mut bench, pos2(20.0 + 190.0 + 3.0 + 12.0, main.y));
+        assert!(has(&menu, "This device") && has(&menu, "attic"), "{menu:?}");
+        bench.frame(vec![key(egui::Key::Escape)]);
+        // The connection is back: first nothing is known, then the names of the computers, then their games.
+        bench.apply(client::Event::Link(client::Link::Online));
+        quiet(&mut bench, ["LOADING…", "ASKING ATTIC FOR ITS GAMES…"]);
+        bench.apply(client::Event::RemotePcs(vec![Pc { apps: None, ..pc(7, "attic", there()) }]));
+        quiet(&mut bench, ["LOADING…", "ASKING ATTIC FOR ITS GAMES…"]);
+        assert!(has(&page(&mut bench, vec![pc(7, "attic", there())]), "FROM ATTIC"));
+        bench.apply(client::Event::RemotePcs(vec![Pc { apps: None, error: Some("request timed out".into()), ..pc(7, "attic", there()) }]));
+        quiet(&mut bench, ["OFFLINE", "ATTIC DOES NOT ANSWER: REQUEST TIMED OUT"]);
+    }
+
+    #[test]
+    fn what_is_not_on_the_page_of_the_game_is_for_this_computer() {
+        let mut bench = Bench::new(true);
+        bench.library.steam.game.remote.chosen.insert(GAME, 7);
+        for app in [there(), RemoteApp { paused: true, queue: 0, ..there() }] {
+            page(&mut bench, vec![pc(7, "attic", app)]);
+            // The button of a row of the downloads, and the first line of the menu of a row or a cover.
+            bench.with(|library, cx| assert_eq!(library.steam_primary(cx, GAME).label, "Play"));
+            let sent = bench.with(|library, cx| library.apply_menu(cx, GAME, MenuAct::Main));
+            assert!(sent.iter().any(|c| c.starts_with("Launch")) && !sent.iter().any(|c| c.starts_with("AskRemotePc")), "{sent:?}");
+            assert!(bench.library.steam.game.remote.asked.is_none());
+        }
+    }
+
+    #[test]
+    fn the_button_tells_a_screen_reader_which_computer_it_is_for() {
+        let mut bench = Bench::new(false);
+        let mut name = |app: RemoteApp| {
+            bench.library.steam.game.remote.chosen.insert(GAME, 7);
+            bench.apply(client::Event::RemotePcs(vec![pc(7, "attic", app)]));
+            let mut name = String::new();
+            bench.with(|library, cx| name = library.steam_page_primary(cx, GAME).far.map_or(String::new(), |far| far.name));
+            name
+        };
+        assert_eq!(name(there()), "Uninstall from attic");
+        assert_eq!(name(absent()), "Install on attic");
+        assert_eq!(name(RemoteApp { downloading: true, ..there() }), "Pause (attic)");
     }
 
     #[test]
@@ -388,10 +487,13 @@ mod tests {
             bench.apply(client::Event::RemotePcs(vec![pc(7, "attic", app)]));
             let mut out = Default::default();
             bench.with(|library, cx| {
-                let p = library.steam_primary(cx, GAME);
+                let p = library.steam_page_primary(cx, GAME);
                 out = (p.label, p.dead, p.status.map(|s| (s.text, s.part)));
             });
-            let sent = asks(bench.with(|library, cx| library.steam_press(cx, GAME)));
+            let sent = asks(bench.with(|library, cx| {
+                let primary = library.steam_page_primary(cx, GAME);
+                library.steam_do(cx, GAME, &primary);
+            }));
             bench.library.steam.game.remote.sent.clear();
             (out, bench.library.steam.game.remote.asked.take().map(|a| a.1), sent.len())
         };

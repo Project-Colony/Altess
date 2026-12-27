@@ -16,6 +16,7 @@ mod feed;
 mod logo;
 #[path = "library_game_remote.rs"]
 mod remote;
+pub(super) use remote::There;
 #[path = "library_game_side.rs"]
 mod side;
 
@@ -96,7 +97,7 @@ pub(super) struct Primary {
     pub look: s::Action,
     /// Nothing can be done: the button is dead.
     pub dead: bool,
-    press: Press,
+    pub press: Press,
     status: Option<Status>,
     /// It is for another computer.
     far: Option<remote::Far>,
@@ -112,7 +113,7 @@ struct Status {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Press {
+pub(super) enum Press {
     /// [`Library::run_main_action`].
     Main,
     Install,
@@ -668,12 +669,9 @@ impl Library {
 
     // ---------- play bar ----------
 
-    /// What the main button of a game does now.
+    /// What the main button of a game does now, on this computer.
     pub(super) fn steam_primary(&mut self, ctx: &Ctx, id: AppId) -> Primary {
         use s::Action as Look;
-        if let Some(far) = self.steam_far_primary(ctx, id) {
-            return far;
-        }
         let make = |label, look, press| Primary { label, look, dead: false, press, status: None, far: None };
         let dead = |label, look| Primary { dead: true, ..make(label, look, Press::Main) };
         let with = |p: Primary, text: String, part: Option<f32>| Primary { status: Some(Status { text, about: String::new(), part }), ..p };
@@ -716,13 +714,17 @@ impl Library {
         }
     }
 
-    /// Do what the main button says.
+    /// Do what the main button says that is for this computer.
     pub(crate) fn steam_press(&mut self, ctx: &mut Ctx, id: AppId) {
+        let primary = self.steam_primary(ctx, id);
+        self.steam_do(ctx, id, &primary);
+    }
+
+    fn steam_do(&mut self, ctx: &mut Ctx, id: AppId, primary: &Primary) {
         if let Some(i) = self.custom_index(id) {
             self.launch_custom(ctx, i);
             return;
         }
-        let primary = self.steam_primary(ctx, id);
         if primary.dead {
             return;
         }
@@ -806,11 +808,11 @@ impl Library {
         }
         let high = if small { 32.0 } else { 46.0 };
         let row = Rect::from_min_size(rect.min + vec2(SIDE, 10.0), vec2(rect.width() - 2.0 * SIDE, high));
-        let primary = self.steam_primary(ctx, game.id);
-        let arrow = self.steam_has_arrow(ctx, game);
+        let primary = self.steam_page_primary(ctx, game.id);
+        let arrow = self.steam_has_arrow(ctx, game, &primary);
         let main = main_button(ui, row, &primary, arrow);
         if main.clicked() {
-            self.steam_press(ctx, game.id);
+            self.steam_do(ctx, game.id, &primary);
         }
         let mut end = main.rect.right();
         if arrow {
@@ -1508,7 +1510,7 @@ pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary, arrow: bool
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
     // A dead one keeps the keyboard: it is dead for a moment only.
     let resp = ui.interact(rect, ui.scope_id().with("main"), if primary.dead { Sense::focusable_noninteractive() } else { Sense::click() });
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.far.as_ref().map_or(primary.label, |far| &far.name)));
     let k = over(ui, &resp, 0.2);
     let round = if arrow { CornerRadius { nw: 2, sw: 2, ..SQUARE } } else { CornerRadius::same(2) };
     let p = ui.painter();

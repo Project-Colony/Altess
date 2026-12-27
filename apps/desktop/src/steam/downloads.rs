@@ -601,7 +601,7 @@ impl Downloads {
         let missing = |url: &str| w::image_state(ui, url) == w::ImageState::Missing;
         let wide = !missing(&hero);
         // The list of the computers stands under the logo.
-        let picker = !remote::pcs(ctx.state).is_empty();
+        let picker = !ctx.state.remote_pcs.is_empty();
         // Half of the window and drawn larger by half, or 330 points for the small picture.
         let width = if wide { (ui.ctx().content_rect().width() / 2.0).min(left.width()) } else { 330.0 };
         let place = Rect::from_min_size(left.min, vec2(width, HEAD));
@@ -1212,7 +1212,7 @@ impl Downloads {
         let remove = self.removes(section, item);
         let gone = section == WAITING && !(item.failed().is_some() && !item.installed);
         ctx.with_ext("library", |lib: &mut Library, cx| {
-            lib.steam_download_menu(cx, resp, item.id, |ui| {
+            lib.steam_download_menu(cx, resp, item.id, None, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut add = |ui: &mut Ui, resp: Response, act: Act| {
                     if resp.clicked() {
