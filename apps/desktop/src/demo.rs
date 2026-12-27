@@ -3,7 +3,7 @@
 
 use client::Event;
 use model::{
-    ChatGroup, ChatGroupMember, ChatMessage, ChatRole, ChatRoleActions, ChatRoomChannel, GroupInviteInfo, GroupInviteLink, GroupInviteRef, GroupMessage,
+    ChatGroup, ChatGroupMember, ChatMessage, ChatRoomChannel, GroupInviteInfo, GroupInviteLink, GroupInviteRef, GroupMessage,
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
@@ -12,6 +12,7 @@ mod cloud;
 mod friends;
 mod game_page;
 pub mod groups;
+mod roles;
 mod profile_page;
 mod remote;
 mod screenshots;
@@ -180,13 +181,13 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
     let my_acc = steam_id_to_account(me);
     let members = vec![
         ChatGroupMember { steam_id: me, account_id: my_acc, rank: 50, state: 2, time_kick_expire: 0, role_ids: vec![1] },
-        ChatGroupMember { steam_id: ferris, account_id: steam_id_to_account(ferris), rank: 40, state: 2, time_kick_expire: 0, role_ids: vec![2] },
-        ChatGroupMember { steam_id: nova, account_id: steam_id_to_account(nova), rank: 30, state: 2, time_kick_expire: 0, role_ids: vec![3] },
-        ChatGroupMember { steam_id: pixel, account_id: steam_id_to_account(pixel), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4] },
-        ChatGroupMember { steam_id: quartz, account_id: steam_id_to_account(quartz), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4] },
-        ChatGroupMember { steam_id: juniper, account_id: steam_id_to_account(juniper), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4] },
+        ChatGroupMember { steam_id: ferris, account_id: steam_id_to_account(ferris), rank: 40, state: 2, time_kick_expire: 0, role_ids: vec![2, 1] },
+        ChatGroupMember { steam_id: nova, account_id: steam_id_to_account(nova), rank: 30, state: 2, time_kick_expire: 0, role_ids: vec![3, 1] },
+        ChatGroupMember { steam_id: pixel, account_id: steam_id_to_account(pixel), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![4, 1] },
+        ChatGroupMember { steam_id: quartz, account_id: steam_id_to_account(quartz), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![1] },
+        ChatGroupMember { steam_id: juniper, account_id: steam_id_to_account(juniper), rank: 20, state: 2, time_kick_expire: 0, role_ids: vec![1] },
     ];
-    let squad = ChatGroup {
+    let mut squad = ChatGroup {
         id: gid1,
         name: "Aurora Co-op Squad".into(),
         tagline: "Weekend co-op nights & speedruns".into(),
@@ -226,18 +227,11 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
         active_voice_member_count: 3,
         my_rank: 50,
         my_role_ids: vec![1],
-        roles: vec![
-            ChatRole { role_id: 1, name: "Owner".into(), ordinal: 1 },
-            ChatRole { role_id: 2, name: "Officer".into(), ordinal: 2 },
-            ChatRole { role_id: 3, name: "Moderator".into(), ordinal: 3 },
-            ChatRole { role_id: 4, name: "Member".into(), ordinal: 4 },
-        ],
-        role_actions: vec![ChatRoleActions { role_id: 1, ..ChatRoleActions::all() }],
-        default_role_id: 4,
         time_joined: (now - 86_400) as u32,
         full_loaded: true,
         ..Default::default()
     };
+    roles::roles(&mut squad);
 
     let party = ChatGroup {
         id: gid2,
@@ -827,6 +821,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     let mut demo_edit = demo_profile_edit();
     let mut people = friends::People::new(&initial);
     let mut community = groups::Community::new(&initial);
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut chats = roles::Groups::new(ME, &initial, now());
     // The group that has voice channels.
     let rooms = initial.iter().find_map(|e| if let Event::ChatGroups(groups) = e { groups.iter().find(|g| g.voice_channels().next().is_some()).map(|g| (g.id, g.rooms.clone())) } else { None });
     for e in initial {
@@ -843,7 +839,6 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut voice = voice::Voice::new(me, group, rooms);
         let start = tokio::time::Instant::now();
         let web_window = client::web_window::Window::default();
-        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
         loop {
@@ -856,7 +851,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
             };
             let Some(cmd) = cmd else { break };
-            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
+            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).chain(chats.answer(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     ordinal += 1;
