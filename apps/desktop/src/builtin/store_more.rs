@@ -207,7 +207,7 @@ impl Store {
             let slot = self.fetch(async move {
                 let (items, total) = match new {
                     Some(search) => {
-                        let (mut items, total) = api.results(&search, page * 48).await?;
+                        let (mut items, total, _) = api.results(&search, page * 48).await?;
                         items.truncate(48);
                         (items, total)
                     }

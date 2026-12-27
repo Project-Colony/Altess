@@ -12,6 +12,10 @@ const ROW: f32 = 72.0;
 const STEP: f32 = 77.0;
 /// How many languages or tags stand in a block: as long as none is ticked, and then.
 const FEW: usize = 5;
+/// So many pages of results without a row that may be shown, then the list stops.
+const IDLE: u32 = 3;
+/// Steam gives a game with fewer reviews than this neither a thumb nor a class.
+const JUDGED: u64 = 10;
 const MANY: usize = 16;
 /// The filters that Steam shows folded, in the order of its page. Those for the
 /// Steam Deck, VR and the system come after them.
@@ -53,23 +57,34 @@ struct Found {
     total: Option<u64>,
     /// Where the next page begins.
     next: u32,
-    page: Option<Shared<(Vec<QueryItem>, u64)>>,
+    page: Option<Shared<Answer>>,
     failed: Option<String>,
     facts: Facts,
-    asked: Option<Shared<Facts>>,
+    /// How many rows were shown when the last page was asked for, and how many
+    /// pages in a row have brought none.
+    shown: usize,
+    idle: u32,
 }
 
+type Answer = (Vec<QueryItem>, u64, Option<Facts>);
+
 impl Found {
-    /// Another search, from its start. True when its tags have to be asked for too.
-    fn begin(&mut self, search: Search) -> bool {
-        // The order alone changes neither the tags nor their numbers.
-        let new = self.unasked() || Search { order: self.search.order, ..search.clone() } != self.search;
+    /// Another search, from its start.
+    fn begin(&mut self, search: Search) {
         if (&search.term, &search.maker) != (&self.search.term, &self.search.maker) {
             self.items.clear();
             self.facts = Facts::default();
         }
         (self.search, self.total, self.next, self.failed) = (search, None, 0, None);
-        new
+        (self.shown, self.idle) = (0, 0);
+    }
+
+    /// The end of the list is in sight with `shown` rows in it: whether to load
+    /// the next page. After a few without a row to show, a click decides.
+    fn goes_on(&mut self, shown: usize) -> bool {
+        self.idle = if shown > self.shown { 0 } else { self.idle + 1 };
+        self.shown = shown;
+        self.idle < IDLE
     }
 
     /// Nothing was looked for so far.
@@ -78,12 +93,13 @@ impl Found {
     }
 
     /// A page has arrived.
-    fn take(&mut self, answer: Result<(Vec<QueryItem>, u64), String>) {
+    fn take(&mut self, answer: Result<Answer, String>) {
         match answer {
-            Ok((items, total)) => {
+            Ok((items, total, facts)) => {
                 if self.next == 0 {
                     self.items.clear();
                 }
+                self.facts = facts.unwrap_or_else(|| std::mem::take(&mut self.facts));
                 // The list can move between two pages: no game twice.
                 for item in items {
                     if self.items.iter().all(|i| i.app_id != item.app_id) {
@@ -253,10 +269,7 @@ impl Store {
             }
         }
         if self.steam.search.found.search != want || self.steam.search.found.unasked() {
-            if self.steam.search.found.begin(want.clone()) {
-                let (api, want) = (self.api.clone(), want.clone());
-                self.steam.search.found.asked = Some(self.fetch(async move { api.result_facts(&want).await }));
-            }
+            self.steam.search.found.begin(want.clone());
             self.next_results();
         }
         let found = &mut self.steam.search.found;
@@ -264,20 +277,15 @@ impl Store {
             found.page = None;
             found.take(answer);
         }
-        if let Some(answer) = found.asked.as_ref().and_then(snapshot) {
-            found.asked = None;
-            // Without them the column has no numbers and the rest works.
-            found.facts = answer.unwrap_or_default();
-        }
 
         // Taken out for as long as the rows are drawn from it.
         let items = std::mem::take(&mut self.steam.search.found.items);
-        let (mut rows, mut left_out) = (Vec::new(), 0);
+        let (mut rows, mut left_out, mut waiting) = (Vec::new(), 0, false);
         for item in &items {
             let mark = self.steam_mark(item.app_id);
             match self.safe(item.app_id) {
                 // Shown once its content is known.
-                None => {}
+                None => waiting = true,
                 Some(false) => left_out += 1,
                 // Steam's page hides these rows too and counts them all the same.
                 Some(true) if self.steam.hide.owned && mark == Mark::Owned || self.steam.hide.wished && mark == Mark::Wished => {}
@@ -300,7 +308,7 @@ impl Store {
                     };
                     settings = count_line(ui, &line);
                     store.rows(ui, &rows);
-                    store.more_results(ui);
+                    store.more_results(ui, rows.len(), waiting);
                 },
                 |store, ui| store.narrow_blocks(ui, &mut side, &groups),
             )
@@ -328,7 +336,8 @@ impl Store {
     }
 
     /// The end of the results: Steam loads the next ones when it comes near.
-    fn more_results(&mut self, ui: &mut Ui) {
+    /// `shown`: the rows over it. `waiting`: it is not known of all whether they may be shown.
+    fn more_results(&mut self, ui: &mut Ui, shown: usize, waiting: bool) {
         let found = &mut self.steam.search.found;
         if let Some(why) = found.failed.clone() {
             note(ui, t!("Search failed"), &i18n::tr_dyn(&why));
@@ -337,10 +346,17 @@ impl Store {
                 found.failed = None;
                 self.next_results();
             }
-        } else if found.page.is_none() && !found.whole() && ui.cursor().top() < ui.clip_rect().bottom() + 600.0 {
+        } else if found.page.is_none() && !found.whole() && !waiting && found.idle >= IDLE {
+            // Most of what is found is hidden, and Steam refuses who asks too often.
+            ui.add_space(12.0);
+            if w::centered(ui, 140.0, 0.0, |ui| web::button(ui, t!("Load more"), Look::Tint).clicked()) {
+                found.idle = 0;
+                self.next_results();
+            }
+        } else if found.page.is_none() && !found.whole() && !waiting && ui.cursor().top() < ui.clip_rect().bottom() + 600.0 && found.goes_on(shown) {
             self.next_results();
         }
-        if self.steam.search.found.page.is_some() && self.steam.search.found.total.is_some() {
+        if (self.steam.search.found.page.is_some() || waiting) && self.steam.search.found.total.is_some() {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
             s::line(ui.painter(), row.center(), Align::Center, t!("Loading…"), w::font(13.0), web::GREY);
         }
@@ -481,23 +497,33 @@ impl Store {
 
     /// The light at the top of a list with what it is narrowed to. Returns the one that was taken away.
     fn chips(&mut self, ui: &mut Ui, chips: &[(Chip, String)]) -> Option<Chip> {
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 106.0), Sense::hover());
-        web::glow(ui.painter(), head.with_max_y(head.top() + 86.0), false);
+        const DOWN: f32 = 36.0;
+        let texts: Vec<_> = chips.iter().map(|(_, name)| web::cut(ui.painter(), name, w::font(12.0), web::LINK, 300.0)).collect();
+        let wide: Vec<f32> = texts.iter().map(|text| (text.size().x + 45.0).round()).collect();
+        let side = ((ui.available_width() - WIDE) / 2.0).max(26.0);
+        let rows = game::rows_of(&wide, 6.0, ui.available_width() - 2.0 * side);
+        let further = DOWN * rows.len().saturating_sub(1) as f32;
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 106.0 + further), Sense::hover());
+        web::glow(ui.painter(), head.with_max_y(head.bottom() - 20.0), false);
         let mut gone = None;
-        let mut x = head.left() + ((head.width() - WIDE) / 2.0).max(26.0);
-        for (i, (chip, name)) in chips.iter().enumerate() {
-            let text = web::cut(ui.painter(), name, w::font(12.0), web::LINK, 300.0);
-            let place = Rect::from_min_size(pos2(x, head.top() + 36.0), vec2((text.size().x + 45.0).round(), 30.0));
+        // The first of each row but the first one.
+        let turns: Vec<usize> = rows.iter().scan(0, |at, row| { *at += row; Some(*at) }).collect();
+        let mut at = head.min + vec2(side, 36.0);
+        for (i, ((chip, name), text)) in chips.iter().zip(texts).enumerate() {
+            if turns.contains(&i) {
+                at = pos2(head.left() + side, at.y + DOWN);
+            }
+            let place = Rect::from_min_size(at, vec2(wide[i], 30.0));
             let resp = web::spot(ui, ("chip", i), place, &t!("Remove {name}", name = name));
             ui.painter().rect_filled(place, web::SQUARE, web::ROW);
             s::galley(ui.painter(), place.left_center() + vec2(10.0, 0.0), Align::Min, text, web::LINK);
-            let at = pos2(place.right() - 16.0, place.center().y);
-            ui.painter().circle_filled(at, 6.0, w::mix(hex(0x56606b), Color32::WHITE, web::over(ui, &resp)));
-            glyphs::paint(ui, Rect::from_center_size(at, Vec2::splat(8.0)), glyphs::CLOSE, web::ROW);
+            let cross = pos2(place.right() - 16.0, place.center().y);
+            ui.painter().circle_filled(cross, 6.0, w::mix(hex(0x56606b), Color32::WHITE, web::over(ui, &resp)));
+            glyphs::paint(ui, Rect::from_center_size(cross, Vec2::splat(8.0)), glyphs::CLOSE, web::ROW);
             if resp.clicked() {
                 gone = Some(*chip);
             }
-            x += place.width() + 6.0;
+            at.x += place.width() + 6.0;
         }
         gone
     }
@@ -608,12 +634,13 @@ fn result(ui: &Ui, row: Rect, item: &QueryItem, mark: Mark) -> Response {
         }
     }
     let y = row.top() + 53.5;
-    if item.review_count > 0 {
+    let judged = item.review_count >= JUDGED;
+    if judged {
         web::verdict(ui, Rect::from_min_size(pos2(row.right() - 201.0, row.top() + 45.0), Vec2::splat(16.0)), item.review_percent);
     }
     let date = release_day(item);
     s::line(p, pos2(row.right() - 209.0, y), Align::Max, &date, w::font(12.0), hex(0x4c6c8c));
-    if item.review_count > 0 {
+    if judged {
         let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_default();
         return resp.on_hover_text(t!("{words}: {percent}% of the {count} user reviews are positive.", words = words, percent = item.review_percent, count = web::count(item.review_count)));
     }
@@ -719,25 +746,104 @@ mod tests {
     fn pages_of_results_follow_each_other_and_another_search_starts_again() {
         let mut found = Found::default();
         let hades = Search { term: "hades".into(), ..Default::default() };
-        assert!(found.begin(hades.clone()));
+        found.begin(hades.clone());
         assert!(!found.whole());
-        found.take(Ok((page(0..50), 70)));
+        let facts = Facts { left_out: 12, ..Default::default() };
+        found.take(Ok((page(0..50), 70, Some(facts.clone()))));
         assert_eq!((found.items.len(), found.next, found.whole()), (50, 50, false));
         // Two games have moved to the second page meanwhile.
-        found.take(Ok((page(48..70), 70)));
-        assert_eq!((found.items.len(), found.whole()), (70, true));
-        // Another order: the same tags, and the rows stay until the new ones are there.
-        assert!(!found.begin(Search { order: Order::Name, ..hades.clone() }));
+        found.take(Ok((page(48..70), 70, None)));
+        assert_eq!((found.items.len(), found.whole(), &found.facts), (70, true, &facts));
+        // Another order: the rows stay until the new ones are there.
+        found.begin(Search { order: Order::Name, ..hades.clone() });
         assert_eq!((found.items.len(), found.total, found.next), (70, None, 0));
         found.take(Err("network error".into()));
         assert_eq!((found.items.len(), found.failed.is_some()), (70, true));
         found.failed = None;
-        found.take(Ok((page(10..12), 2)));
+        found.take(Ok((page(10..12), 2, Some(facts))));
         assert_eq!((found.items.len(), found.whole()), (2, true));
-        assert!(found.begin(Search { on_sale: true, ..hades.clone() }));
         // Another word: nothing of the old search stays.
-        assert!(found.begin(Search { term: "portal".into(), ..hades }));
-        assert!(found.items.is_empty());
+        found.begin(Search { term: "portal".into(), ..hades });
+        assert!(found.items.is_empty() && found.facts == Facts::default());
+    }
+
+    /// Give the page that is asked for the next 50 of 10000 games. Their ratings follow: `None` never,
+    /// else what the games contain. Returns how many pages were asked for until the list rests.
+    fn answer(bench: &mut Bench, rating: Option<u32>) -> usize {
+        let mut asked = 0;
+        bench.frame(draw);
+        while let Some(slot) = bench.store.steam.search.found.page.clone().filter(|_| asked < 20) {
+            let first = 1 + bench.store.steam.search.found.next;
+            *slot.lock().unwrap() = Load::Ready((page(first..first + PAGE), 10_000, (first == 1).then(Facts::default)));
+            asked += 1;
+            bench.frame(draw);
+            // They come one round later than the rows.
+            for id in first..first + PAGE {
+                bench.store.ratings.lock().unwrap().extend(rating.map(|r| (id, vec![r])));
+            }
+            bench.frame(draw);
+        }
+        asked
+    }
+
+    #[test]
+    fn a_search_and_every_filter_cost_one_request() {
+        let mut bench = bench("hades");
+        assert_eq!(answer(&mut bench, Some(1)), 1);
+        assert_eq!(bench.store.steam.search.found.items.len(), 50);
+        let texts = bench.frame(draw).1;
+        bench.click(text(&texts, "Verified").center(), draw);
+        assert_eq!(answer(&mut bench, Some(1)), 1);
+        // While the ratings are on their way the list is empty and asks for no more.
+        bench.store.ratings.lock().unwrap().clear();
+        let texts = bench.frame(draw).1;
+        bench.click(text(&texts, "Playable").center(), draw);
+        assert_eq!(answer(&mut bench, None), 1);
+        assert!(bench.frame(draw).1.iter().any(|t| t.1 == "Loading…"));
+    }
+
+    #[test]
+    fn a_list_of_hidden_games_stops_until_a_click() {
+        let mut bench = bench("game");
+        bench.store.hidden.insert(5);
+        assert_eq!(answer(&mut bench, Some(5)), IDLE as usize);
+        let texts = bench.frame(draw).1;
+        bench.click(text(&texts, "Load more").center(), draw);
+        assert_eq!(answer(&mut bench, Some(5)), IDLE as usize);
+        assert_eq!(bench.store.steam.search.found.next, 2 * IDLE * PAGE);
+        // There are games to show again: the list goes on by itself.
+        let texts = bench.frame(draw).1;
+        bench.click(text(&texts, "Load more").center(), draw);
+        assert_eq!(answer(&mut bench, Some(1)), 1);
+        assert_eq!(bench.store.steam.search.found.idle, 0);
+    }
+
+    #[test]
+    fn many_tags_stand_in_further_rows() {
+        let mut bench = bench("hades");
+        let names: Vec<(u32, String)> = (1..=14).map(|tag| (tag, format!("A tag with number {tag}"))).collect();
+        bench.store.tags = Some(Arc::new(Mutex::new(Load::Ready(names.into_iter().collect()))));
+        let one = bench.frame(draw).1;
+        bench.store.steam.search.find.tags = (1..=14).collect();
+        let texts = bench.frame(draw).1;
+        // Those over the field are the chips; the same names stand in the column below.
+        let field = text(&texts, "Search").top();
+        let chips: Vec<Rect> = texts.iter().filter(|t| t.1.starts_with("A tag") && t.0.top() < field).map(|t| t.0).collect();
+        assert_eq!(chips.len(), 14);
+        assert!(chips.iter().all(|c| c.right() < 1252.0 - 26.0), "{chips:?}");
+        let rows: HashSet<i32> = chips.iter().map(|c| c.top().round() as i32).collect();
+        assert_eq!(field - text(&one, "Search").top(), 36.0 * (rows.len() - 1) as f32);
+        assert!(rows.len() > 1);
+    }
+
+    #[test]
+    fn a_game_with_few_reviews_has_no_thumb() {
+        let drawn = |count: u64| {
+            let game = QueryItem { app_id: 1, review_count: count, review_percent: 90, ..Default::default() };
+            Bench::new().frame(|_, ui, _, _| _ = result(ui, Rect::from_min_size(Pos2::ZERO, vec2(800.0, ROW)), &game, Mark::None)).0
+        };
+        assert!(drawn(9).len() < drawn(10).len());
+        assert_eq!(drawn(9).len(), drawn(0).len());
     }
 
     fn text<'a>(texts: &'a [(Rect, String)], text: &str) -> &'a Rect {
@@ -822,7 +928,7 @@ mod tests {
         let mut bench = Bench::new();
         extensions::Extension::on_navigate(&mut bench.store, "store", Some("results:"));
         bench.frame(draw);
-        assert!(bench.store.steam.search.found.search == Search { adult: bench.store.adult(), ..Default::default() } && bench.store.steam.search.found.asked.is_some());
+        assert!(bench.store.steam.search.found.search == Search { adult: bench.store.adult(), ..Default::default() } && bench.store.steam.search.found.page.is_some());
     }
 
     #[test]

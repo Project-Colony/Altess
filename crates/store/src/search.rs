@@ -172,19 +172,26 @@ impl StoreClient {
         Ok(self.http.get("https://store.steampowered.com/search/results/").query(params).query(form).query(&at).send().await?.error_for_status()?.text().await?)
     }
 
-    /// The results of `search` from place `start`, at most [`PAGE`], and how many there are in all.
-    pub async fn results(&self, search: &Search, start: u32) -> Result<(Vec<QueryItem>, u64)> {
-        let (ids, total) = self.results_page(&search.params(), start).await?;
+    /// The results of `search` from place `start`, at most [`PAGE`], how many there are in all,
+    /// and with the first ones what Steam says about all of them.
+    pub async fn results(&self, search: &Search, start: u32) -> Result<(Vec<QueryItem>, u64, Option<Facts>)> {
+        let (ids, total, facts) = if start == 0 {
+            // The facts stand in the whole page only, and it has the rows too. Steam's
+            // own page asks once as well: after some thirty requests in a few minutes
+            // the server refuses the next ones.
+            let page = self.results_html(&search.params(), &[], 0).await?;
+            let ids = row_ids(&page);
+            // Without the number the list ends with these rows.
+            let total = count(&page).unwrap_or(ids.len() as u64);
+            (ids, total, Some(facts(&page)))
+        } else {
+            let (ids, total) = self.results_page(&search.params(), start).await?;
+            (ids, total, None)
+        };
         let mut known = self.items(&ids).await?;
         // Keep Steam's order.
         known.sort_by_key(|item| ids.iter().position(|id| *id == item.app_id));
-        Ok((known, total))
-    }
-
-    /// The tags of all results of `search` and how many games were left out.
-    /// They stand in the whole page only, not in the answer to [`Self::results`].
-    pub async fn result_facts(&self, search: &Search) -> Result<Facts> {
-        Ok(facts(&self.results_html(&search.params(), &[], 0).await?))
+        Ok((known, total, facts))
     }
 
     /// The filters that Steam's search page has. It is a large page, so its answer is worth keeping.
@@ -238,15 +245,27 @@ pub(crate) fn row_ids(page: &str) -> Vec<AppId> {
     ids
 }
 
+/// The sentence over the rows without the names in it: "333 results match your
+/// search. 12 titles (including <a>…</a>) have been excluded …". In every
+/// language the first number is that of the results. The names of games in the
+/// links can have numbers too.
+fn sentence(page: &str) -> String {
+    let line = page.split_once("id=\"search_results_filtered_warning\"").and_then(|(_, rest)| rest.split_once("<div>")?.1.split_once("</div>"));
+    // Steam writes it elsewhere when nothing was found.
+    let line = line.or_else(|| page.split_once("class=\"search_results_count\">")?.1.split_once("</div>")).map_or("", |line| line.0);
+    let words: String = line.split("<a ").enumerate().map(|(i, part)| if i == 0 { part } else { part.split_once("</a>").map_or("", |p| p.1) }).collect();
+    html::text(&words)
+}
+
+/// How many results a whole results page says there are.
+fn count(page: &str) -> Option<u64> {
+    numbers(&sentence(page)).first().copied()
+}
+
 /// Read [`Facts`] off a results page. What is not found stays empty.
 fn facts(page: &str) -> Facts {
     let tags = page.split_once("PopulateTagFacetData(").and_then(|(_, rest)| serde_json::Deserializer::from_str(rest).into_iter::<Vec<(u32, String)>>().next()?.ok());
-    // "333 results match your search. 12 titles (including <a>…</a>) have been
-    // excluded …": in every language the first number is the total. The names
-    // of games in the links can have numbers too.
-    let line = page.split_once("id=\"search_results_filtered_warning\"").and_then(|(_, rest)| rest.split_once("<div>")?.1.split_once("</div>")).map_or("", |line| line.0);
-    let words: String = line.split("<a ").enumerate().map(|(i, part)| if i == 0 { part } else { part.split_once("</a>").map_or("", |p| p.1) }).collect();
-    let left_out = numbers(&html::text(&words)).get(1).copied().unwrap_or(0);
+    let left_out = numbers(&sentence(page)).get(1).copied().unwrap_or(0);
     // The first list in the script is that of the Steam Deck.
     let deck = page.split_once("jsonCompatData = [").and_then(|(_, rest)| serde_json::Deserializer::from_str(&format!("[{rest}")).into_iter::<Vec<(u32, String)>>().next()?.ok());
     let known = |list: Option<Vec<(u32, String)>>| list.unwrap_or_default().into_iter().filter_map(|(id, n)| Some((id, n.parse().ok()?))).collect();
@@ -338,8 +357,11 @@ mod tests {
             <div>4,333 résultats correspondent à votre recherche. 12 titres (dont <a href="https://store.steampowered.com/app/7">Game 2</a>) ont été exclus.</div>
             <div class="settings_tab"> </div></div>"#;
         assert_eq!(facts(page), Facts { tags: vec![(4182, 206), (492, 169)], left_out: 12, deck: vec![(0, 277), (2, 29), (3, 17)] });
+        assert_eq!(count(page), Some(4333));
         let page = r#"PopulateTagFacetData( [], [], false ); <div id="search_results_filtered_warning"><div>7 results match your search.</div></div>"#;
-        assert_eq!(facts(page), Facts::default());
-        assert_eq!(facts("another page"), Facts::default());
+        assert_eq!((facts(page), count(page)), (Facts::default(), Some(7)));
+        // Nothing was found.
+        assert_eq!(count(r#"<div class="search_results_count">0 résultats correspondent à votre recherche.</div>"#), Some(0));
+        assert_eq!((facts("another page"), count("another page")), (Facts::default(), None));
     }
 }
