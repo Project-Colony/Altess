@@ -7,9 +7,9 @@ pub fn devices() -> Result<Devices, String> {
 }
 
 pub fn open_input(_device: Option<&str>, _on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
-    Err("Voice chat audio isn't available on this system".into())
+    Err("Voice chat isn't available in this version.".into())
 }
 
 pub fn open_output(_device: Option<&str>, _pull: Pull) -> Result<Box<dyn Stream>, String> {
-    Err("Voice chat audio isn't available on this system".into())
+    Err("Voice chat isn't available in this version.".into())
 }

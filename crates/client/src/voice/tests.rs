@@ -333,6 +333,20 @@ async fn three_people_in_a_channel_hear_each_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_channel_that_steam_moves_is_joined_again() {
+    let steam = Steam::new();
+    let (a, b) = (steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0));
+    [&a, &b].iter().for_each(|u| u.voice.op(ROOM));
+    wait(|| a.sees(&b).is_some() && b.sees(&a).is_some(), "both in the channel");
+    for u in [&a, &b] {
+        steam.tell(u.me, "ChatRoomClient.NotifyShouldRejoinChatRoomVoiceChat", &CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification { chat_group_id: Some(5), chat_id: Some(60) });
+    }
+    wait(|| [&a, &b].iter().all(|u| steam.asked(u, "ChatRoom.JoinVoiceChat") == 2 && u.in_call()), "the second time");
+    assert!(a.hears(1000.0) && b.hears(440.0));
+    assert_eq!(a.ended(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lost_packets_do_not_end_the_sound() {
     let steam = Steam::new();
     // One in six, sometimes two in a row.

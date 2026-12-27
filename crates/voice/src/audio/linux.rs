@@ -439,4 +439,25 @@ mod tests {
         let _speakers = play(Some("gone too"), 1000.0);
         hears(&heard, 1000.0);
     }
+
+    #[test]
+    #[ignore = "wants a sound server of its own, see AURORA_PRIVATE_SOUND"]
+    fn the_microphone_test_records_one_device_and_plays_on_another() {
+        use crate::{EngineConfig, MicTester, TestEvent};
+        use model::voice::{MicTest, MicTestOp};
+        let (from, to) = (Cable::new("test-from"), Cable::new("test-to"));
+        let speaking = play(Some(from.name), 440.0);
+        let (tx, events) = mpsc::channel();
+        let config = EngineConfig { input: Some(from.mic()), output: Some(to.name.into()), ..Default::default() };
+        let test = MicTester::start(config, Box::new(crate::audio::System), Box::new(move |e| _ = tx.send(e)));
+        test.op(MicTestOp::Record);
+        std::thread::sleep(Duration::from_millis(1500));
+        test.op(MicTestOp::StopRecording);
+        let seen: Vec<TestEvent> = std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(5)).ok().filter(|e| *e != TestEvent::State(MicTest::Recorded))).collect();
+        assert!(seen.iter().any(|e| matches!(e, TestEvent::Level(l) if *l > 0.2)), "{seen:?}");
+        drop(speaking);
+        let (_mic, heard) = record(Some(&to.mic()));
+        test.op(MicTestOp::Play);
+        hears(&heard, 440.0);
+    }
 }
