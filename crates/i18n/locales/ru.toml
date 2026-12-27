@@ -1549,6 +1549,8 @@
 "Exit anyway" = "Всё равно выйти"
 "{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora." = "Игра {game} ещё запущена. Если выйти сейчас, её сохранения не отправятся в Steam Cloud, когда она закроется. Они отправятся при следующем запуске Aurora."
 "Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora." = "Aurora закроется, как только сохранения {game} окажутся в Steam Cloud. Если выйти сейчас, они отправятся при следующем запуске Aurora."
+"Aurora is not responding" = "Aurora не отвечает"
+"Aurora is already running, but it has not answered for {seconds} seconds. End that process, then try again." = "Aurora уже запущена, но не отвечает в течение {seconds} сек. Завершите этот процесс и попробуйте ещё раз."
 "Keep downloading in the tray" = "Продолжить загрузку в трее"
 
 # --- Library install states ---

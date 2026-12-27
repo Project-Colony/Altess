@@ -1444,6 +1444,8 @@
 "Exit anyway" = "Quitter quand même"
 "{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora." = "{game} est toujours en cours d'exécution. Si vous quittez maintenant, ses sauvegardes ne seront pas envoyées sur Steam Cloud à sa fermeture. Elles le seront à la prochaine ouverture d'Aurora."
 "Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora." = "Aurora se fermera dès que les sauvegardes de {game} seront sur Steam Cloud. Si vous quittez maintenant, elles seront envoyées à la prochaine ouverture d'Aurora."
+"Aurora is not responding" = "Aurora ne répond pas"
+"Aurora is already running, but it has not answered for {seconds} seconds. End that process, then try again." = "Aurora est déjà en cours d'exécution, mais ne répond pas depuis {seconds} secondes. Terminez ce processus, puis réessayez."
 "Keep downloading in the tray" = "Continuer le téléchargement en arrière-plan"
 "Resume download" = "Reprendre le téléchargement"
 "Pause download" = "Mettre le téléchargement en pause"
