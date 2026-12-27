@@ -5,7 +5,7 @@
 use super::*;
 use crate::bigpicture::system::local_time as local;
 use crate::builtin::library::{Library, WaitingUpdate};
-use crate::steam::{clock, cover, glyphs as g};
+use crate::steam::{chat, clock, cover, glyphs as g};
 use client::Command;
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontId, Galley, Key, LayerId, Order, Painter, Pos2, RectAlign, Response, Role, Shape, Stroke, UiBuilder, Vec2, WidgetInfo, pos2};
@@ -90,6 +90,8 @@ struct Item {
     rule: u8,
     /// The post about the update, by its place among the posts of the game.
     notes: Option<usize>,
+    /// When it begins by itself, on the local clock.
+    at: u64,
 }
 
 impl Item {
@@ -152,9 +154,26 @@ fn when(time: u64, now: u64) -> String {
         d if d == now / 86_400 => t!("Today|steam").to_owned(),
         d if d == now / 86_400 + 1 => t!("Tomorrow").to_owned(),
         d if d + 1 == now / 86_400 => t!("Yesterday|steam").to_owned(),
-        _ => ui::date(time),
+        d if d < now / 86_400 => ui::date(time),
+        // As in Steam a day of the next week has its name only.
+        d if d < now / 86_400 + 7 => chat::weekday(time as i64).to_owned(),
+        _ => far_day(time),
     };
     format!("{day} {}", clock(time))
+}
+
+/// A day that is more than a week away: "Wed, February 24".
+fn far_day(time: u64) -> String {
+    let names = [t!("Thu"), t!("Fri"), t!("Sat"), t!("Sun"), t!("Mon"), t!("Tue"), t!("Wed")];
+    let (_, month, day) = ui::calendar_date(time);
+    let (name, month) = (names[(time / 86_400 % 7) as usize], chat::month_name(month));
+    match i18n::language() {
+        i18n::Lang::English => format!("{name}, {month} {day}"),
+        i18n::Lang::Spanish => format!("{name}, {day} de {month}"),
+        i18n::Lang::Russian => format!("{name}, {day} {month}"),
+        i18n::Lang::Chinese => format!("{month}{day}日{name}"),
+        _ => format!("{name} {day} {month}"),
+    }
 }
 
 /// The time that is left, as Steam writes it.
@@ -313,13 +332,22 @@ impl Downloads {
         if self.steam.limit_off && running(ctx.state).next().is_none() && ctx.state.download_queue.is_empty() {
             self.steam.limit_off = false;
         }
-        // The hours for updates have begun.
+        // The hours for updates have begun, or the time that Steam has planned for one.
         if self.steam.hours.is_none_or(|(at, _)| at.elapsed().as_secs() >= 30) {
             let allowed = self.hours_allow();
-            if self.steam.hours.replace((Instant::now(), allowed)).is_some_and(|(_, before)| !before && allowed) {
-                ctx.with_ext("library", |lib: &mut Library, cx| lib.auto_update(cx));
+            let begun = self.steam.hours.replace((Instant::now(), allowed)).is_some_and(|(_, before)| !before);
+            if allowed {
+                ctx.with_ext("library", |lib: &mut Library, cx| if begun || lib.steam_planned_due() { lib.auto_update(cx) });
             }
         }
+    }
+
+    /// When an update begins by itself: at the time that Steam has planned, else
+    /// now, but only in the hours for it. All on the local clock.
+    fn begins(&self, planned: Option<u64>, now: u64) -> u64 {
+        let at = planned.unwrap_or(now);
+        let open = client::download::in_hours(self.update_hours(), (at / 3600 % 24) as u8);
+        if open { at } else { next(at, self.settings.schedule_from) }
     }
 
     /// The page. Limits and speeds are already up to date.
@@ -382,14 +410,16 @@ impl Downloads {
         }
 
         let mut waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap_or_default();
-        let later = !self.hours_allow();
+        let clock = local(now());
         // The order among those that wait.
         waiting.sort_by_key(|u| u.rule != 2);
-        for WaitingUpdate { id, name, rule, size, by_itself } in waiting {
+        for WaitingUpdate { id, name, rule, size, by_itself, at } in waiting {
             let failed = state.downloads.get(&id).filter(|d| d.phase == DownloadPhase::Failed && !cancelled(d)).cloned();
-            let section = if by_itself && later { SCHEDULED } else { WAITING };
-            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None });
+            let at = self.begins(at.map(local), clock);
+            let section = if by_itself && at > clock { SCHEDULED } else { WAITING };
+            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None, at });
         }
+        out.lists[SCHEDULED].sort_by_key(|i| i.at);
         let mut ended: Vec<&DownloadStatus> = state.downloads.values().filter(|d| !next.iter().chain(&out.top).chain(&out.lists[WAITING]).chain(&out.lists[SCHEDULED]).any(|i| i.id == d.app_id)).collect();
         ended.sort_by_key(|d| (std::cmp::Reverse(d.ended), d.app_id));
         for d in ended {
@@ -1037,7 +1067,7 @@ impl Downloads {
             let at = item.status.as_ref().and_then(|d| d.ended).map(local).unwrap_or(clock);
             several(&t!("Completed: {when}", when = when(at, clock)), s::TEXT_DIM);
         } else if section == SCHEDULED {
-            several(&when(next(clock, self.settings.schedule_from), clock), s::TEXT_DIM);
+            several(&when(item.at, clock), s::TEXT_DIM);
         } else if section == NEXT && items.iter().find(|i| i.status.is_none()).is_some_and(|i| i.id == item.id) {
             match item.begun() {
                 Some(part) => percent(part, t!("Next|downloads")),
@@ -1304,6 +1334,24 @@ mod tests {
         assert_eq!(next(noon, 14) - noon, 2 * 3600);
         assert_eq!(next(noon, 12) - noon, 86_400, "it has begun already, so the next one is tomorrow");
         assert_eq!(next(noon, 3) - noon, 15 * 3600);
+    }
+
+    #[test]
+    fn a_planned_update_says_its_day_as_steam_does() {
+        // Sunday 14 February 2027, 3:00.
+        let now = 20_863 * 86_400 + 3 * 3600;
+        let day = |days: u64| when(now + days * 86_400 + 5 * 3600 + 5 * 60, now);
+        assert_eq!([0, 1, 2, 6].map(day), ["Today 8:05 AM", "Tomorrow 8:05 AM", "Tuesday 8:05 AM", "Saturday 8:05 AM"]);
+        assert_eq!([7, 10].map(day), ["Sun, February 21 8:05 AM", "Wed, February 24 8:05 AM"]);
+        assert_eq!(when(now - 9 * 86_400, now), "5 Feb 2027 3:00 AM", "what is past has the year");
+
+        // Only in the hours that were chosen, also on a day that is far away.
+        let mut page = Downloads::new(Default::default());
+        let planned = now + 10 * 86_400;
+        assert_eq!([page.begins(None, now), page.begins(Some(planned), now)], [now, planned]);
+        (page.settings.schedule, page.settings.schedule_from, page.settings.schedule_to) = (true, 22, 2);
+        assert_eq!([page.begins(None, now), page.begins(Some(planned), now)], [now + 19 * 3600, planned + 19 * 3600]);
+        assert_eq!(page.begins(Some(planned - 2 * 3600), now), planned - 2 * 3600);
     }
 
     #[test]
@@ -1586,6 +1634,19 @@ mod tests {
         assert_eq!(bench.click(pos2(CROSS, row)), ["cancel 2"]);
         let other = bench.row("App 3");
         assert!(bench.click(pos2(CROSS, other)).is_empty(), "the engine doesn't know it");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_planned_update_is_scheduled_with_its_day() {
+        let at = now() + 9 * 86_400;
+        let (one, two) = (format!(r#""StateFlags" "6" "BytesToDownload" "50000" "ScheduledAutoUpdate" "{}""#, at + 3600), format!(r#""StateFlags" "6" "ScheduledAutoUpdate" "{at}""#));
+        let (top, local) = library("planned", &[(2, &one), (3, &two), (4, r#""StateFlags" "6""#)]);
+        let bench = Bench::new(client::State::default(), local);
+        let (soon, later, any) = (bench.row("App 3"), bench.row("App 2"), bench.row("App 4"));
+        assert!(bench.text("Scheduled").bottom() < soon && soon < later && later < bench.text("Unscheduled").top() && bench.text("Unscheduled").bottom() < any);
+        let day = when(super::local(at), super::local(now())).to_uppercase();
+        assert!((bench.text(&day).center().y - soon).abs() < 2.0);
         let _ = std::fs::remove_dir_all(&top);
     }
 

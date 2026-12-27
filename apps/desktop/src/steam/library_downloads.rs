@@ -18,6 +18,8 @@ pub(crate) struct WaitingUpdate {
     pub size: Option<(u64, u64)>,
     /// It is downloaded without being asked for, as soon as updates may run.
     pub by_itself: bool,
+    /// Not before this time, in seconds since 1970: Steam has planned it so.
+    pub at: Option<u64>,
 }
 
 impl Library {
@@ -33,10 +35,16 @@ impl Library {
             name: ctx.state.app_name(g.app_id).unwrap_or(&g.name).to_owned(),
             rule: self.update_rule(g.app_id),
             size: ctx.state.download_requests.iter().find(|r| r.app_id == g.app_id).map(|r| r.fetched).filter(|f| f.1 > 0).or_else(|| local::manage::pending_update(g)),
+            at: self.planned(g),
             by_itself: g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id) || ctx.state.download_requests.iter().any(|r| r.app_id == g.app_id && r.waits),
         }).collect();
         list.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
         list
+    }
+
+    /// Whether the time for which Steam has planned an update has come.
+    pub(crate) fn steam_planned_due(&self) -> bool {
+        self.next_planned.is_some_and(|at| at <= unix_now())
     }
 
     /// Leave an update that waits for its time to the player.
@@ -160,6 +168,41 @@ mod tests {
         bench.local.games.clear();
         assert!(!bench.with(|library, ctx| library.steam_fetch(ctx, 3, true)));
         assert!(bench.sent.is_empty() && bench.library.install_dialog.as_ref().is_some_and(|d| d.now));
+    }
+
+    #[test]
+    fn an_update_is_left_until_the_time_that_steam_has_planned() {
+        let mut bench = Bench::new(&[(2, 0, 0), (3, 0, 0), (4, 0, 0)], 3);
+        let top = std::env::temp_dir().join(format!("sir-planned-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("steamapps")).unwrap();
+        let plan = |id: AppId, at: u64| std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "ScheduledAutoUpdate" "{at}" }}"#)).unwrap();
+        for game in &mut bench.local.games {
+            (game.state, game.library) = (model::InstallState::UpdateRequired, top.clone());
+        }
+        let far = unix_now() + 9 * 86_400;
+        (plan(2, far), plan(3, far + 60), plan(4, 1_700_000_000));
+        let flags = crate::builtin::settings::SharedFlags::default();
+        flags.lock().unwrap().auto_updates = true;
+        bench.library.flags = Some(flags);
+        bench.library.games.entry(3).or_default().auto_update = 2;
+        let queued = |bench: &mut Bench| {
+            bench.with(|library, ctx| library.auto_update(ctx));
+            bench.sent.drain(..).filter_map(|c| if let Command::Install(r) = c { Some(r.app_id) } else { None }).collect::<Vec<_>>()
+        };
+        let list = bench.with(|library, ctx| library.steam_updates(ctx).iter().map(|u| (u.id, u.at)).collect::<Vec<_>>());
+        assert_eq!(list, [(2, Some(far)), (3, None), (4, None)], "high priority doesn't wait, and the time of game 4 has come");
+        assert_eq!(queued(&mut bench), [3, 4]);
+        assert!(bench.library.next_planned == Some(far) && !bench.library.steam_planned_due());
+        // By hand at any time.
+        assert!(bench.with(|library, ctx| library.steam_fetch(ctx, 2, false)));
+        assert!(matches!(&bench.sent.drain(..).collect::<Vec<_>>()[..], [Command::Install(r)] if r.app_id == 2 && !r.auto));
+        // The time comes.
+        plan(2, 1_700_000_000);
+        bench.library.next_planned = Some(unix_now());
+        assert!(bench.library.steam_planned_due());
+        assert_eq!(queued(&mut bench), [2]);
+        assert!(!bench.library.steam_planned_due());
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

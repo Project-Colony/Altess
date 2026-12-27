@@ -3453,15 +3453,27 @@ pub fn delete_workshop_files(item: &WorkshopItem) -> Result<(), String> {
 /// What Steam has fetched of the update that waits for this game, and what it
 /// fetches in all. `None` until Steam has worked it out.
 pub fn pending_update(game: &InstalledGame) -> Option<(u64, u64)> {
-    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, Option<(u64, u64)>)>>> = std::sync::Mutex::new(None);
+    waiting_update(game).0
+}
+
+/// When Steam has planned the update that waits for this game, in seconds since
+/// 1970. `None` when it named no time.
+pub fn planned_update(game: &InstalledGame) -> Option<u64> {
+    waiting_update(game).1
+}
+
+type WaitingUpdate = (Option<(u64, u64)>, Option<u64>);
+
+fn waiting_update(game: &InstalledGame) -> WaitingUpdate {
+    static CACHE: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, u64, WaitingUpdate)>>> = std::sync::Mutex::new(None);
     if game.state == InstallState::Installed {
-        return None; // the numbers are those of the last update
+        return Default::default(); // the numbers are those of the last update
     }
     cached_read(&CACHE, &manifest_file(game), |text| {
-        let doc = vdf::parse(&text?).ok()?;
-        let app = doc.obj("AppState")?;
-        let all = app.u64("BytesToDownload").filter(|&b| b > 0)?;
-        Some((app.u64("BytesDownloaded").unwrap_or(0).min(all), all))
+        let Some(doc) = text.and_then(|t| vdf::parse(&t).ok()) else { return Default::default() };
+        let Some(app) = doc.obj("AppState") else { return Default::default() };
+        let size = app.u64("BytesToDownload").filter(|&b| b > 0).map(|all| (app.u64("BytesDownloaded").unwrap_or(0).min(all), all));
+        (size, app.u64("ScheduledAutoUpdate").filter(|&t| t > 0))
     })
 }
 
@@ -3491,6 +3503,28 @@ fn parse_installed_build(text: Option<String>) -> (u64, String) {
     let build = app.and_then(|a| a.u64("buildid")).unwrap_or(0);
     let branch = app.and_then(|a| a.path(&["UserConfig"])).and_then(|u| u.str("BetaKey")).filter(|b| !b.is_empty()).unwrap_or("public").to_string();
     (build, branch)
+}
+
+#[cfg(test)]
+mod waiting_update_tests {
+    use super::*;
+
+    #[test]
+    fn the_record_of_a_game_tells_the_size_and_the_time_of_its_update() {
+        let top = std::env::temp_dir().join(format!("sir-waiting-{}", std::process::id()));
+        fs::create_dir_all(top.join("steamapps")).unwrap();
+        let read = |id: u32, more: &str| {
+            fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "name" "Game {id}" "installdir" "{id}" {more} }}"#)).unwrap();
+            let game = crate::scan_library(&top).into_iter().find(|g| g.app_id == id).unwrap();
+            (pending_update(&game), planned_update(&game))
+        };
+        assert_eq!(read(1, r#""StateFlags" "6" "BytesToDownload" "50000" "BytesDownloaded" "0" "ScheduledAutoUpdate" "1800000000""#), (Some((0, 50000)), Some(1_800_000_000)));
+        assert_eq!(read(2, r#""StateFlags" "6" "ScheduledAutoUpdate" "0""#), (None, None));
+        assert_eq!(read(3, r#""StateFlags" "6""#), (None, None));
+        // Steam leaves the time of an old update in the record of a game that is up to date.
+        assert_eq!(read(4, r#""StateFlags" "4" "BytesToDownload" "9" "ScheduledAutoUpdate" "1700000000""#), (None, None));
+        let _ = fs::remove_dir_all(&top);
+    }
 }
 
 #[cfg(test)]

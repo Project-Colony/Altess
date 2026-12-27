@@ -391,6 +391,10 @@ pub(crate) enum MainAction {
     StorePage,
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 pub(crate) fn setup_state(ctx: &Ctx, id: AppId, installed: bool) -> Setup {
     if let Some(d) = ctx.state.downloads.get(&id).filter(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed)) {
         return Setup::Downloading(d.clone());
@@ -479,6 +483,8 @@ pub struct Library {
     notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
     auto_queued: BTreeSet<AppId>,
+    /// The next time for which Steam has planned an update that was left alone.
+    next_planned: Option<u64>,
     /// Games whose cloud usage was looked up this session.
     cloud_checked: BTreeSet<AppId>,
     /// Steam Cloud file list shown in Properties for this game.
@@ -1550,7 +1556,8 @@ impl Library {
     }
 
     /// Like Steam: queue games that need an update, unless they wait for their
-    /// next start. The choice for a game goes before the one in the settings.
+    /// next start or for the time that Steam has planned. The choice for a game
+    /// goes before the one in the settings.
     pub(crate) fn auto_update(&mut self, ctx: &mut Ctx) {
         if self.flags.is_none() || ctx.state.apps.is_none() {
             return;
@@ -1559,19 +1566,22 @@ impl Library {
         if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
-        let mut due: Vec<(AppId, std::path::PathBuf)> = ctx
-            .local
-            .games
-            .iter()
-            .filter(|g| g.state == model::InstallState::UpdateRequired)
-            .filter(|g| self.updates_by_itself(ctx, g.app_id))
-            .map(|g| (g.app_id, g.library.clone()))
-            .collect();
+        let mine = ctx.local.games.iter().filter(|g| g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id));
+        let (later, now): (Vec<_>, Vec<_>) = mine.map(|g| (g, self.planned(g))).partition(|(_, at)| at.is_some());
+        self.next_planned = later.iter().filter_map(|(_, at)| *at).min();
+        let mut due: Vec<(AppId, std::path::PathBuf)> = now.into_iter().map(|(g, _)| (g.app_id, g.library.clone())).collect();
         due.sort_by_key(|(id, _)| self.update_rule(*id) != 2);
         for (id, lib) in due {
             self.auto_queued.insert(id);
             self.queue_request(ctx, id, Some(lib), String::new(), true);
         }
+    }
+
+    /// The time to come for which Steam has planned the update of a game. One
+    /// that goes before the others doesn't wait for it.
+    fn planned(&self, game: &InstalledGame) -> Option<u64> {
+        let at = local::manage::planned_update(game).filter(|_| self.update_rule(game.app_id) != 2)?;
+        (at > unix_now()).then_some(at)
     }
 
     /// When a game is updated: 0 by itself, 1 at its next start, 2 before the
