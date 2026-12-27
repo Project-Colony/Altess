@@ -211,7 +211,7 @@ and package.
 | Library and collections | 0.75 | Search, filters, non-Steam shortcuts, synced collections, and optional hiding of the What's new shelf. Steam's dynamic collections are filled by their filters; the Steam Desktop theme can make them and change their filters. |
 | Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Aurora's scope. |
 | Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. Payment is handled on Steam's website, on Linux in Aurora's own window. |
-| Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Voice channels are visible in group chat, with no support for voice calls. |
+| Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Aurora has no connection to Steam's voice servers yet: its buttons for voice chat open Steam's web chat in Chrome, Chromium or Edge. |
 | Community | 0.75 | Activity feed, profile editing, game hubs, guides, and discussion browsing. Some community actions still open Steam's website. |
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
 | Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
