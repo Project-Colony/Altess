@@ -35,6 +35,29 @@ pub(crate) struct Crafting {
     done: Option<Result<Crafted, Miss>>,
 }
 
+/// What these pages remember between frames.
+#[derive(Default)]
+pub(crate) struct State {
+    crafting: Option<Crafting>,
+    /// The set that was asked for since its page was opened, and whether the answer
+    /// is there. Nothing is crafted from an older page: its cards may be gone.
+    set: Option<(CardsOf, bool)>,
+    /// The part of a list that is wanted when it isn't its first page as Steam
+    /// sorts it, which `client::State` has, and what came of it.
+    wanted: Option<(SteamId, BadgeOrder, u32)>,
+    list: Option<(SteamId, model::Badges)>,
+}
+
+/// The cards of a game on a profile. `true`: the foil set.
+type CardsOf = (SteamId, AppId, bool);
+
+impl State {
+    /// A page of the profile was opened: its cards can be others by now.
+    pub(crate) fn opened(&mut self) {
+        self.set = None;
+    }
+}
+
 impl Profile {
     /// The badges of a profile, or the cards of one of them. `false`: another
     /// theme or another list.
@@ -48,7 +71,11 @@ impl Profile {
         ui.painter().rect_filled(ui.clip_rect(), CornerRadius::ZERO, web::GROUND);
         let top = ui.cursor().top();
         let app = self.cards.0;
-        let game = (section == Section::Cards).then(|| ctx.state.app_name(app).map(str::to_owned).unwrap_or_default());
+        let game = (section == Section::Cards).then(|| {
+            // Steam's page names a game that isn't in the library.
+            let read = || ctx.state.card_sets.get(&(id, app, self.cards.1))?.as_ref().ok().map(|set| set.game.as_str());
+            ctx.state.app_name(app).or_else(read).unwrap_or_default().to_owned()
+        });
         self.badge_head(ui, ctx, id, name, game.as_deref());
         ui.add_space(15.0);
         let all = Rect::from_min_size(pos2(ui.max_rect().center().x - WIDE.min(ui.max_rect().width()) / 2.0, ui.cursor().top()), vec2(WIDE.min(ui.max_rect().width()), f32::INFINITY));
@@ -107,7 +134,8 @@ impl Profile {
 
     fn steam_badge_list(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId) {
         self.request_social(ctx, id);
-        let b = match ctx.state.badges.get(&id).cloned() {
+        let turned_to = self.badges.list.as_ref().filter(|l| l.0 == id).map(|l| Ok(l.1.clone()));
+        let b = match turned_to.or_else(|| ctx.state.badges.get(&id).cloned()) {
             None => return skeleton_rows(ui, t, 146.0),
             Some(Err(e)) => return hidden(ui, t, &e, t!("These badges are hidden")),
             Some(Ok(b)) => b,
@@ -152,6 +180,11 @@ impl Profile {
         }
         to = to.or(pages(ui, "bottom").map(|page| (b.order, page)));
         if let Some((order, page)) = to {
+            let first = (order, page) == (BadgeOrder::default(), 1);
+            self.badges.wanted = (!first).then_some((id, order, page));
+            if first {
+                self.badges.list = None;
+            }
             ctx.send(Command::LoadBadges { steam_id: id, language: i18n::language().steam_name().into(), order, page });
             ui.scroll_to_rect(head, Some(Align::TOP));
         }
@@ -161,8 +194,8 @@ impl Profile {
     /// every card, the missing ones as an empty place.
     fn steam_card_set(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool) {
         let (app, foil) = self.cards;
-        if self.lists_requested.insert((id, Section::Cards, app * 2 + u32::from(foil))) {
-            ctx.send(Command::LoadCardSet { steam_id: id, app_id: app, foil, language: i18n::language().steam_name().into() });
+        if self.badges.set.is_none_or(|(set, _)| set != (id, app, foil)) {
+            self.ask_card_set(ctx, (id, app, foil));
         }
         let set = match ctx.state.card_sets.get(&(id, app, foil)).cloned() {
             None => return skeleton_rows(ui, t, 180.0),
@@ -214,12 +247,12 @@ impl Profile {
         p.set(ground, Shape::Vec(vec![Shape::rect_filled(all, CornerRadius::same(5), hex(0x1d1e1f)), Shape::rect_stroke(all.shrink(1.0), CornerRadius::same(5), Stroke::new(2.0, Color32::from_black_alpha(120)), StrokeKind::Inside)]));
         ui.allocate_rect(all, Sense::hover());
         if let Some(craft) = craft
-            && self.crafting.is_none()
+            && self.badges.crafting.is_none()
         {
             // More cards turn when several levels are made, as in Steam up to five sets.
             let sets = craft.levels.clamp(1, 5) as usize;
             let pictures = std::iter::repeat_n(&set.cards, sets).flatten().map(|c| c.image.clone()).collect();
-            self.crafting = Some(Crafting { app, foil, since: ui.input(|i| i.time), pictures, done: None });
+            self.badges.crafting = Some(Crafting { app, foil, since: ui.input(|i| i.time), pictures, done: None });
             ctx.send(Command::CraftBadge { app_id: app, foil, craft });
         }
     }
@@ -239,12 +272,13 @@ impl Profile {
         let (x, align) = if set.next.is_some() { (place.left(), Align::Min) } else { (corner.x, Align::Max) };
         s::line(ui.painter(), pos2(x, y), align, &words, w::font(13.0), if have == total { BLUE } else { TEXT });
         let mut picked = None;
-        let online = ctx.state.link == client::Link::Online;
+        let read = self.badges.set.is_some_and(|(_, there)| there);
+        let ready = !set.craft.is_empty() && s::settled(ui, "craft") && read && ctx.state.link == client::Link::Online;
         let high = (70.0 - 4.0 * set.craft.len().saturating_sub(1) as f32) / set.craft.len().max(1) as f32;
         for (i, craft) in set.craft.iter().enumerate() {
             let rect = Rect::from_min_size(pos2(corner.x - 166.0, corner.y - 70.0 + (high + 4.0) * i as f32), vec2(166.0, high));
             let label = if craft.label.is_empty() { t!("Craft badge") } else { &craft.label };
-            let resp = ui.add_enabled_ui(online, |ui| craft_button(ui, ("craft", i), rect, label)).inner;
+            let resp = ui.add_enabled_ui(ready, |ui| craft_button(ui, ("craft", i), rect, label)).inner;
             if resp.clicked() {
                 picked = Some(craft.clone());
             }
@@ -252,21 +286,53 @@ impl Profile {
         picked
     }
 
-    /// Steam's answer to the craft. The page is asked for again either way.
-    pub(in super::super) fn steam_crafted(&mut self, event: &client::Event) {
-        if let client::Event::BadgeCrafted { app_id, foil, result } = event
-            && let Some(crafting) = self.crafting.as_mut().filter(|c| (c.app, c.foil) == (*app_id, *foil))
-        {
-            crafting.done = Some(result.clone());
+    fn ask_card_set(&mut self, ctx: &Ctx, set: CardsOf) {
+        self.badges.set = Some((set, false));
+        let (steam_id, app_id, foil) = set;
+        ctx.send(Command::LoadCardSet { steam_id, app_id, foil, language: i18n::language().steam_name().into() });
+    }
+
+    pub(in super::super) fn steam_badges_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        match event {
+            client::Event::BadgeCrafted { app_id, foil, result } => {
+                if let Some(crafting) = self.badges.crafting.as_mut().filter(|c| (c.app, c.foil) == (*app_id, *foil)) {
+                    crafting.done = Some(result.clone());
+                    self.read_after_craft(ctx, *app_id, *foil);
+                }
+            }
+            client::Event::CardSet { steam_id, app_id, foil, .. } => {
+                if let Some((set, there)) = &mut self.badges.set {
+                    *there |= *set == (*steam_id, *app_id, *foil);
+                }
+            }
+            client::Event::Badges { steam_id, order, page, result } if self.badges.wanted == Some((*steam_id, *order, *page)) => match result {
+                Ok(badges) => self.badges.list = Some((*steam_id, badges.clone())),
+                Err(e) => ctx.toast(i18n::tr_dyn(e)),
+            },
+            _ => {}
+        }
+    }
+
+    /// Whatever Steam said to the craft, or didn't: the page of the set and the list
+    /// are read again. Until the set is there nothing else can be crafted.
+    fn read_after_craft(&mut self, ctx: &Ctx, app: AppId, foil: bool) {
+        let me = ctx.state.steam_id;
+        self.ask_card_set(ctx, (me, app, foil));
+        let turned_to = self.badges.wanted.filter(|w| w.0 == me).map(|w| (w.1, w.2));
+        for (order, page) in std::iter::once((BadgeOrder::default(), 1)).chain(turned_to) {
+            ctx.send(Command::LoadBadges { steam_id: me, language: i18n::language().steam_name().into(), order, page });
         }
     }
 
     fn crafting_box(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx) {
-        let Some(crafting) = &mut self.crafting else { return };
-        let time = (ui.input(|i| i.time) - crafting.since) as f32;
-        if crafting.done.is_none() && f64::from(time) > LONGEST {
+        let now = ui.input(|i| i.time);
+        if let Some(crafting) = self.badges.crafting.as_mut().filter(|c| c.done.is_none() && now > c.since + LONGEST) {
             crafting.done = Some(Err(Miss::Unknown));
+            let (app, foil) = (crafting.app, crafting.foil);
+            self.read_after_craft(ctx, app, foil);
         }
+        let Some(crafting) = &self.badges.crafting else { return };
+        let time = (now - crafting.since) as f32;
         let step = COME / crafting.pictures.len().max(1) as f32;
         // The badge comes up half a second before the last card is gone.
         let turning = time < step * crafting.pictures.len().saturating_sub(1) as f32 + TURN - 0.5;
@@ -318,11 +384,7 @@ impl Profile {
         });
         // Steam's box can't be left before the answer is there.
         if modal.inner || done.is_some() && modal.should_close() {
-            let (me, app, foil) = (ctx.state.steam_id, crafting.app, crafting.foil);
-            self.crafting = None;
-            self.lists_requested.remove(&(me, Section::Cards, app * 2 + u32::from(foil)));
-            let (order, page) = ctx.state.badges.get(&me).and_then(|b| b.as_ref().ok()).map_or((BadgeOrder::default(), 1), |b| (b.order, b.page.max(1)));
-            ctx.send(Command::LoadBadges { steam_id: me, language: i18n::language().steam_name().into(), order, page });
+            self.badges.crafting = None;
         }
     }
 }
@@ -404,16 +466,7 @@ fn badge_row(ui: &mut Ui, t: &Theme, i: usize, badge: &Badge) -> bool {
         }
         None => _ = p.circle_stroke(icon.center(), 34.0, Stroke::new(2.0, hex(0x656565))),
     }
-    // A long name takes two lines.
-    let mut at = pos2(icon.right() + 24.0, from.y + 67.0);
-    for (text, size, high, rows, color) in [(&badge.title, 14.0, 16.0, 2, Color32::WHITE), (&badge.detail, 14.0, 16.0, 1, TEXT), (&badge.unlocked, 12.0, 14.0, 1, TEXT)] {
-        let format = egui::TextFormat { line_height: Some(high), ..egui::TextFormat::simple(w::font(size), color) };
-        let mut job = egui::text::LayoutJob::single_section(text.clone(), format);
-        job.wrap = egui::text::TextWrapping { max_width: 178.0, max_rows: rows, ..Default::default() };
-        let text = p.layout_job(job);
-        at.y += text.size().y;
-        p.galley(at - vec2(0.0, text.size().y), text, color);
-    }
+    badge_words(&p, pos2(icon.right() + 24.0, from.y + 67.0), 178.0, 2, [&badge.title, &badge.detail, &badge.unlocked]);
     let mut x = from.x + 308.0;
     let info = if badge.progress.is_empty() { all.right() - 12.0 } else { all.right() - 114.0 };
     if !badge.craft.is_empty() {
@@ -436,6 +489,20 @@ fn badge_row(ui: &mut Ui, t: &Theme, i: usize, badge: &Badge) -> bool {
     resp.clicked()
 }
 
+/// The name of a badge in at most `rows` lines, its level, and when it was unlocked:
+/// a date with its hour takes two lines.
+fn badge_words(p: &egui::Painter, mut at: egui::Pos2, wide: f32, rows: usize, [name, level, unlocked]: [&str; 3]) {
+    for (text, size, high, rows, color) in [(name, 14.0, 16.0, rows, Color32::WHITE), (level, 14.0, 16.0, 1, TEXT), (unlocked, 12.0, 14.0, 2, TEXT)] {
+        let format = egui::TextFormat { line_height: Some(high), ..egui::TextFormat::simple(w::font(size), color) };
+        let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+        job.wrap = egui::text::TextWrapping { max_width: wide, max_rows: rows, ..Default::default() };
+        let text = p.layout_job(job);
+        let high = text.size().y;
+        p.galley(at, text, color);
+        at.y += high;
+    }
+}
+
 /// A badge with its picture in a thin frame.
 fn badge_box(ui: &Ui, t: &Theme, rect: Rect, badge: &CardBadge) {
     let p = ui.painter();
@@ -451,10 +518,8 @@ fn badge_box(ui: &Ui, t: &Theme, rect: Rect, badge: &CardBadge) {
         None => _ = p.circle_stroke(icon.center(), 0.42 * size, Stroke::new(2.0, hex(0x656565))),
     }
     let x = icon.right() + if rect.width() > 260.0 { 24.0 } else { 12.0 };
-    let top = rect.center().y - if badge.unlocked.is_empty() { 8.0 } else { 19.0 };
-    for (y, text, size, color) in [(0.0, &badge.name, 14.0, Color32::WHITE), (16.0, &badge.level, 14.0, TEXT), (32.0, &badge.unlocked, 12.0, TEXT)] {
-        s::galley(p, pos2(x, top + y), Align::Min, web::cut(p, text, w::font(size), color, rect.right() - 6.0 - x), color);
-    }
+    let top = rect.center().y - if badge.unlocked.is_empty() { 16.0 } else { 27.0 };
+    badge_words(p, pos2(x, top), rect.right() - 6.0 - x, 1, [&badge.name, &badge.level, &badge.unlocked]);
 }
 
 /// The place of a badge that was never crafted.
@@ -650,30 +715,42 @@ mod tests {
     }
 
     impl Bench {
+        /// The page of a set, which Steam has just sent.
         fn new(set: CardSet) -> Self {
             let egui = egui::Context::default();
             ui::install_fonts(&egui);
-            let mut state = client::State { steam_id: 7, ..Default::default() };
-            state.card_sets.insert((7, 440, false), Ok(set));
-            let mut profile = Profile::new(Default::default());
-            extensions::Extension::on_navigate(&mut profile, "profile", Some("7/cards/440"));
-            Self { profile, state, egui, time: 0.0, sent: Vec::new(), actions: Vec::new() }
+            let state = client::State { steam_id: 7, ..Default::default() };
+            let mut bench = Self { profile: Profile::new(Default::default()), state, egui, time: 0.0, sent: Vec::new(), actions: Vec::new() };
+            bench.go("7/cards/440");
+            bench.frame(vec![]);
+            bench.hear_set(set);
+            bench
+        }
+
+        fn go(&mut self, to: &str) {
+            extensions::Extension::on_navigate(&mut self.profile, "profile", Some(to));
+        }
+
+        fn with(&mut self, f: impl FnOnce(&mut Profile, &Theme, &mut Ctx)) {
+            let t = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(tx);
+            let (local, mut registry) = (local::LocalState::default(), extensions::Registry::default());
+            f(&mut self.profile, &t, &mut Ctx::new(&self.state, &local, &t, 1.0, &client, &mut registry, &mut self.actions));
+            self.sent.extend(std::iter::from_fn(|| rx.try_recv().ok()));
         }
 
         /// A frame of the page: the texts with where they are, and the rectangles.
         fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<(Rect, String)>, Vec<(Rect, Color32)>) {
             self.time += 0.1;
-            let t = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
-            t.apply(&self.egui);
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let client = client::Client::from_sender(tx);
-            let (local, mut registry) = (local::LocalState::default(), extensions::Registry::default());
-            let mut ctx = Ctx::new(&self.state, &local, &t, 1.0, &client, &mut registry, &mut self.actions);
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(976.0, 1400.0))), time: Some(self.time), events, ..Default::default() };
-            let (egui, profile) = (self.egui.clone(), &mut self.profile);
-            let mut out = egui.run_ui(input, |ui| assert!(profile.steam_badges(ui, &t, &mut ctx, 7, "Name", true, profile.section)));
+            let egui = self.egui.clone();
+            let mut out = egui::FullOutput::default();
+            self.with(|profile, t, ctx| {
+                t.apply(&egui);
+                out = egui.run_ui(input, |ui| assert!(profile.steam_badges(ui, t, ctx, 7, "Name", true, profile.section)));
+            });
             out.textures_delta.clear();
-            self.sent.extend(std::iter::from_fn(|| rx.try_recv().ok()));
             let (mut texts, mut rects) = (Vec::new(), Vec::new());
             fn walk(shape: &Shape, texts: &mut Vec<(Rect, String)>, rects: &mut Vec<(Rect, Color32)>) {
                 match shape {
@@ -696,11 +773,26 @@ mod tests {
 
         fn hear(&mut self, event: client::Event) {
             self.state.apply(&event);
-            self.profile.steam_crafted(&event);
+            self.with(|profile, _, ctx| profile.steam_badges_event(&event, ctx));
+        }
+
+        fn hear_set(&mut self, set: CardSet) {
+            self.hear(client::Event::CardSet { steam_id: 7, app_id: 440, foil: false, result: Ok(set) });
+        }
+
+        /// The buttons of the page are half a second old.
+        fn settle(&mut self) -> Vec<(Rect, String)> {
+            self.frame(vec![]);
+            self.time += 0.5;
+            self.frame(vec![]).0
+        }
+
+        fn asked(&self, what: fn(&Command) -> bool) -> usize {
+            self.sent.iter().filter(|c| what(c)).count()
         }
 
         fn crafts(&self) -> usize {
-            self.sent.iter().filter(|c| matches!(c, Command::CraftBadge { .. })).count()
+            self.asked(|c| matches!(c, Command::CraftBadge { .. }))
         }
     }
 
@@ -736,10 +828,10 @@ mod tests {
     #[test]
     fn steam_sorts_the_badges_and_turns_their_pages() {
         let mut bench = Bench::new(set());
-        extensions::Extension::on_navigate(&mut bench.profile, "profile", Some("7/badges"));
+        bench.go("7/badges");
         let badge = |title: &str| Badge { title: title.into(), ..Default::default() };
         let badges = model::Badges { items: vec![badge("Zebra"), badge("Ant")], page: 1, pages: 3, showing: "Showing 1-150 of 400 badges".into(), ..Default::default() };
-        bench.hear(client::Event::Badges { steam_id: 7, result: Ok(badges) });
+        bench.hear(client::Event::Badges { steam_id: 7, order: BadgeOrder::Completed, page: 1, result: Ok(badges) });
         bench.frame(vec![]);
         let (texts, _) = bench.frame(vec![]);
         assert_eq!(texts.iter().filter(|t| t.1 == "Showing 1-150 of 400 badges").count(), 2);
@@ -748,20 +840,75 @@ mod tests {
         bench.click(at(&texts, "2").center());
         let asked: Vec<_> = bench.sent.iter().filter_map(|c| if let Command::LoadBadges { order, page, .. } = c { Some((*order, *page)) } else { None }).collect();
         assert_eq!(asked, [(BadgeOrder::Rarity, 1), (BadgeOrder::Completed, 2)]);
+
+        // The page that is wanted shows here. The profile goes on with the first one.
+        let part = |title: &str, order, page| client::Event::Badges { steam_id: 7, order, page, result: Ok(model::Badges { items: vec![badge(title)], order, page, pages: 3, ..Default::default() }) };
+        let shown = |bench: &mut Bench, title: &str| bench.frame(vec![]).0.iter().any(|t| t.1 == title);
+        bench.hear(part("Rare", BadgeOrder::Rarity, 1));
+        assert!(shown(&mut bench, "Zebra") && !shown(&mut bench, "Rare"), "another page was asked for since");
+        bench.hear(part("Late", BadgeOrder::Completed, 2));
+        assert!(shown(&mut bench, "Late") && !shown(&mut bench, "Zebra"));
+        assert_eq!(bench.state.badges.get(&7).unwrap().as_ref().unwrap().items.len(), 2);
+        bench.go("7/cards/440");
+        bench.frame(vec![]);
+        bench.go("7/badges");
+        assert!(shown(&mut bench, "Late"), "back from a badge");
+        let texts = bench.frame(vec![]).0;
+        bench.click(at(&texts, "Completed").center());
+        assert!(shown(&mut bench, "Zebra"));
+    }
+
+    #[test]
+    fn the_cards_are_read_again_each_time_their_page_opens() {
+        let mut bench = Bench::new(set());
+        for visit in 1..4 {
+            bench.settle();
+            assert_eq!(bench.asked(|c| matches!(c, Command::LoadCardSet { .. })), visit);
+            bench.go("7/badges");
+            bench.frame(vec![]);
+            bench.go("7/cards/440");
+        }
+        // The set from before shows meanwhile. Its button does nothing.
+        let texts = bench.settle();
+        bench.click(at(&texts, "Craft Badge").center());
+        assert_eq!(bench.crafts(), 0);
+        bench.hear_set(set());
+        bench.click(at(&texts, "Craft Badge").center());
+        assert_eq!(bench.crafts(), 1);
+    }
+
+    #[test]
+    fn a_date_with_its_hour_and_the_name_of_a_strange_game_are_shown() {
+        let badge = CardBadge { name: "Alien".into(), level: "Niveau 1, 100 XP".into(), unlocked: "Débloqué le 24 févr. 2016 à 21h59".into(), icon: None };
+        let mut bench = Bench::new(CardSet { badge: Some(badge.clone()), game: "XCOM 2".into(), ..set() });
+        bench.frame(vec![]);
+        let (texts, _) = bench.frame(vec![]);
+        at(&texts, "XCOM 2");
+        // Two lines of 14, whole and inside the box of 82.
+        let date = at(&texts, &badge.unlocked);
+        assert!(date.height() > 14.0 && date.bottom() < at(&texts, "Alien").top() + 82.0 - 14.0, "{date:?}");
+        bench.go("7/badges");
+        let row = Badge { title: "Badge XCOM 2".into(), unlocked: badge.unlocked.clone(), ..Default::default() };
+        bench.hear(client::Event::Badges { steam_id: 7, order: BadgeOrder::Completed, page: 1, result: Ok(model::Badges { items: vec![row], ..Default::default() }) });
+        bench.frame(vec![]);
+        assert!(at(&bench.frame(vec![]).0, &badge.unlocked).height() > 14.0);
     }
 
     #[test]
     fn one_click_crafts_once_and_the_page_is_read_again() {
         let mut bench = Bench::new(set());
-        bench.frame(vec![]);
-        let (texts, _) = bench.frame(vec![]);
-        let button = at(&texts, "Craft Badge").center();
+        let button = at(&bench.frame(vec![]).0, "Craft Badge").center();
+        // The second click of a double click on what led here.
+        bench.click(button);
+        assert_eq!(bench.crafts(), 0);
+        bench.settle();
         bench.click(button);
         bench.click(button);
         assert_eq!(bench.crafts(), 1, "{:?}", bench.sent);
         // An answer for another set is not ours.
         bench.hear(client::Event::BadgeCrafted { app_id: 440, foil: true, result: Err(Miss::Refused(0)) });
-        assert!(bench.profile.crafting.as_ref().unwrap().done.is_none());
+        assert!(bench.profile.badges.crafting.as_ref().unwrap().done.is_none());
+        bench.sent.clear();
         bench.hear(client::Event::BadgeCrafted { app_id: 440, foil: false, result: Ok(Crafted { name: "Mercenary".into(), xp: "100".into(), level: Some(8), ..Default::default() }) });
         // The cards still turn.
         assert!(!bench.frame(vec![]).0.iter().any(|t| t.1 == "Mercenary"));
@@ -769,24 +916,42 @@ mod tests {
         bench.frame(vec![]);
         let (texts, _) = bench.frame(vec![]);
         assert!(texts.iter().any(|t| t.1 == "Mercenary") && texts.iter().any(|t| t.1 == "Level 8 achieved"));
-        bench.sent.clear();
         bench.click(at(&texts, "Close").center());
-        assert!(bench.profile.crafting.is_none());
+        assert!(bench.profile.badges.crafting.is_none());
         bench.frame(vec![]);
-        let asked = |c: &Command| matches!(c, Command::LoadBadges { steam_id: 7, .. } | Command::LoadCardSet { app_id: 440, foil: false, .. });
-        assert_eq!((bench.sent.iter().filter(|c| asked(c)).count(), bench.crafts()), (2, 0));
+        assert_eq!((bench.asked(read), bench.crafts()), (2, 0));
+    }
+
+    /// The list and the page of the set are read.
+    fn read(c: &Command) -> bool {
+        matches!(c, Command::LoadBadges { steam_id: 7, .. } | Command::LoadCardSet { app_id: 440, foil: false, .. })
     }
 
     #[test]
     fn a_lost_answer_is_told_and_not_sent_again() {
-        let mut bench = Bench::new(set());
-        bench.frame(vec![]);
-        let (texts, _) = bench.frame(vec![]);
-        bench.click(at(&texts, "Craft Badge").center());
-        bench.time += LONGEST;
-        bench.frame(vec![]);
-        let (texts, _) = bench.frame(vec![]);
-        assert!(texts.iter().any(|t| t.1.starts_with("Steam didn't answer, so the badge may have been crafted")));
-        assert_eq!(bench.crafts(), 1);
+        for time_out in [true, false] {
+            let mut bench = Bench::new(set());
+            let button = at(&bench.settle(), "Craft Badge").center();
+            bench.click(button);
+            assert_eq!(bench.crafts(), 1);
+            bench.sent.clear();
+            if time_out {
+                bench.time += LONGEST;
+            } else {
+                bench.hear(client::Event::BadgeCrafted { app_id: 440, foil: false, result: Err(Miss::Unknown) });
+            }
+            bench.frame(vec![]);
+            let (texts, _) = bench.frame(vec![]);
+            assert!(texts.iter().any(|t| t.1.starts_with("Steam didn't answer, so the badge may have been crafted")));
+            // The text sends the user to the page behind it: that is read at once, and
+            // the one from before can't craft.
+            assert_eq!(bench.asked(read), 2, "{:?}", bench.sent);
+            bench.click(at(&texts, "Close").center());
+            bench.click(button);
+            assert_eq!(bench.crafts(), 0);
+            bench.hear_set(set());
+            bench.click(button);
+            assert_eq!((bench.crafts(), bench.asked(read)), (1, 2));
+        }
     }
 }

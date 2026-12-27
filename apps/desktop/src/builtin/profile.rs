@@ -105,8 +105,8 @@ pub struct Profile {
     comment_start: std::collections::HashMap<SteamId, u32>,
     /// Editing your profile ("Edit profile" pages).
     edit: edit::EditState,
-    /// In the Steam interface: the badge that is being crafted.
-    crafting: Option<pages::steam_badges::Crafting>,
+    /// The pages of badges in the Steam interface.
+    badges: pages::steam_badges::State,
 }
 
 impl Profile {
@@ -141,7 +141,7 @@ impl Extension for Profile {
             _ => {}
         }
         self.edit_event(event, ctx);
-        self.steam_crafted(event);
+        self.steam_badges_event(event, ctx);
         if let client::Event::AliasesCleared(result) = event {
             match result {
                 Ok(()) => ctx.toast(t!("Name history cleared")),
@@ -182,6 +182,7 @@ impl Extension for Profile {
         if self.section == Section::Cards {
             self.cards = (parts.next().and_then(|a| a.parse().ok()).unwrap_or(0), parts.next() == Some("foil"));
         }
+        self.badges.opened();
         self.games_search.clear();
     }
 

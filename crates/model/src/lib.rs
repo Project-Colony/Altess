@@ -1668,6 +1668,8 @@ pub struct UserGroup {
 pub struct CardSet {
     /// e.g. "The Witcher 2 Badge".
     pub title: String,
+    /// The name of the game.
+    pub game: String,
     /// The badge reached so far (`None` before the first craft).
     pub badge: Option<CardBadge>,
     /// e.g. "29 hrs on record".

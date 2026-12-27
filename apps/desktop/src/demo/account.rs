@@ -26,7 +26,7 @@ impl Account {
 
     /// The events at the start of the demo.
     pub fn events(&self) -> Vec<Event> {
-        vec![Event::Badges { steam_id: self.me, result: Ok(self.badges()) }, self.set(), self.stardew()]
+        vec![Event::Badges { steam_id: self.me, order: Default::default(), page: 1, result: Ok(self.badges()) }, self.set(), self.stardew()]
     }
 
     pub fn answer(&mut self, cmd: &Command, now: u64) -> Vec<Event> {
@@ -48,12 +48,12 @@ impl Account {
             }
             Command::EquipReward { id, .. } => vec![Event::RewardEquipped { id: *id, result: Ok(()) }],
             Command::GiveUpGame { app_id } => vec![Event::GameGivenUp { app_id: *app_id, result: Ok(()) }],
-            Command::LoadBadges { steam_id, order, .. } if *steam_id == self.me => {
+            Command::LoadBadges { steam_id, order, page, .. } if *steam_id == self.me => {
                 let mut badges = Badges { order: *order, ..self.badges() };
                 if *order == model::BadgeOrder::Name {
                     badges.items.sort_by(|a, b| model::cmp_ignore_case(&a.title, &b.title));
                 }
-                vec![Event::Badges { steam_id: self.me, result: Ok(badges) }]
+                vec![Event::Badges { steam_id: self.me, order: *order, page: *page, result: Ok(badges) }]
             }
             Command::LoadCardSet { steam_id, app_id: FULL, foil: false, .. } if *steam_id == self.me => vec![self.set()],
             Command::LoadCardSet { steam_id, app_id: 413150, foil: false, .. } if *steam_id == self.me => vec![self.stardew()],
@@ -96,16 +96,16 @@ impl Account {
             next: "85 XP to reach Level 19".into(),
             progress: 0.6,
             items: vec![
-                Badge { craft: craft.into(), notes: vec!["31 hrs on record".into(), "No card drops remaining".into()], progress: "4 of 4 cards collected".into(), ..badge("Portal 2 Badge", &format!("Level {}, {} XP", self.level, self.level * 100), "Unlocked 2 Mar, 2024", "gamecards/620/") },
+                Badge { craft: craft.into(), notes: vec!["31 hrs on record".into(), "No card drops remaining".into()], progress: "4 of 4 cards collected".into(), ..badge("Portal 2 Badge", &format!("Level {}, {} XP", self.level, self.level * 100), "Unlocked 12 Mar, 2024 @ 10:06pm", "gamecards/620/") },
                 Badge {
                     notes: vec!["212 hrs on record".into()],
                     progress: "4 of 6 cards collected".into(),
                     cards: [2, 0, 1, 0, 3, 1].map(|n| (art::capsule(413150), n > 0)).into(),
-                    ..badge("Stardew Valley Badge", "Level 2, 200 XP", "Unlocked 9 Mar, 2023", "gamecards/413150/")
+                    ..badge("Stardew Valley Badge", "Level 2, 200 XP", "Unlocked 19 Dec, 2023 @ 7:41pm", "gamecards/413150/")
                 },
-                badge("Years of Service", "300 XP", "Unlocked 3 Feb, 2019", "badges/1"),
-                badge("Community Leader", "100 XP", "Unlocked 14 Jun, 2021", "badges/2"),
-                badge("Game Collector", "250 XP", "Unlocked 2 Jan, 2024", "badges/13"),
+                badge("Years of Service", "300 XP", "Unlocked 13 Feb, 2019 @ 9:15am", "badges/1"),
+                badge("Community Leader", "100 XP", "Unlocked 14 Jun, 2021 @ 11:52am", "badges/2"),
+                badge("Game Collector", "250 XP", "Unlocked 22 Jan, 2024 @ 4:30pm", "badges/13"),
             ],
             ..Default::default()
         }
@@ -119,7 +119,7 @@ impl Account {
         let badge = |name: &str, level: u32| CardBadge { name: name.into(), icon: Some(art::header(FULL)), level: format!("Level {level}, {} XP", level * 100), ..Default::default() };
         self.answer_with(FULL, CardSet {
             title: "Portal 2 Badge".into(),
-            badge: Some(CardBadge { unlocked: "Unlocked 2 Mar, 2024".into(), ..badge("I'm A Potato!", self.level) }),
+            badge: Some(CardBadge { unlocked: "Unlocked 12 Mar, 2024 @ 10:06pm".into(), ..badge("I'm A Potato!", self.level) }),
             playtime: "31 hrs on record".into(),
             drops: "No card drops remaining".into(),
             cards: ["Chell", "Wheatley", "GLaDOS", "Atlas"].into_iter().enumerate().map(card).collect(),
@@ -133,7 +133,7 @@ impl Account {
         let card = |(i, (name, count)): (usize, (&str, u32))| Card { name: name.into(), count, series: format!("{} of 6, Series 1", i + 1), image: art::header(413150), market: if count == 0 { format!("https://steamcommunity.com/market/listings/753/413150-{name}") } else { String::new() } };
         self.answer_with(413150, CardSet {
             title: "Stardew Valley Badge".into(),
-            badge: Some(CardBadge { name: "Farmhand".into(), icon: None, level: "Level 2, 200 XP".into(), unlocked: "Unlocked 9 Mar, 2023".into() }),
+            badge: Some(CardBadge { name: "Farmhand".into(), icon: None, level: "Level 2, 200 XP".into(), unlocked: "Unlocked 19 Dec, 2023 @ 7:41pm".into() }),
             playtime: "212 hrs on record".into(),
             drops: "No card drops remaining".into(),
             cards: [("Abigail", 2), ("Linus", 0), ("Shane", 1), ("Krobus", 0), ("Pierre's Shop", 3), ("Spring Festival", 1)].into_iter().enumerate().map(card).collect(),

@@ -1023,7 +1023,8 @@ pub enum Event {
     RecentPlayers(Result<Vec<model::RecentPlayer>, String>),
     CoplayRecorded { steam_id: SteamId, app_id: AppId, time: u64 },
     Blocked { steam_id: SteamId, result: Result<bool, String> },
-    Badges { steam_id: SteamId, result: Result<model::Badges, String> },
+    /// Answer to [`Command::LoadBadges`].
+    Badges { steam_id: SteamId, order: model::BadgeOrder, page: u32, result: Result<model::Badges, String> },
     Reviews { steam_id: SteamId, page: u32, result: Result<model::UserReviews, String> },
     /// A page of a game's reviews (`more`: added after the loaded ones).
     AppReviews { app_id: AppId, filter: model::ReviewFilter, more: bool, result: Result<model::AppReviews, String> },

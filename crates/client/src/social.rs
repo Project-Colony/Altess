@@ -407,6 +407,8 @@ pub async fn card_set(web: Option<&Web>, steam_id: SteamId, app: model::AppId, f
 
 pub fn parse_card_set(body: &str) -> model::CardSet {
     let title = between(body, "class=\"badge_title\">", "</div>").map(clean).unwrap_or_default();
+    // The way back over the page: the list of badges, then the game.
+    let game = body.split("class=\"profile_small_header_location\">").nth(2).and_then(|l| l.split("</span>").next()).map(clean).unwrap_or_default();
     let playtime = between(body, "class=\"badge_title_stats_playtime\">", "</div>").map(clean).unwrap_or_default();
     let drops = between(body, "class=\"badge_title_stats_drops\">", "</div>").map(clean).unwrap_or_default();
     // The badge as it is, then the next level, then the cards.
@@ -443,7 +445,7 @@ pub fn parse_card_set(body: &str) -> model::CardSet {
             Some(model::Card { name, image, count, series, market })
         })
         .collect();
-    model::CardSet { title, badge, playtime, drops, cards, first, next: card_badge(then), progress, craft: crafts(then) }
+    model::CardSet { title, game, badge, playtime, drops, cards, first, next: card_badge(then), progress, craft: crafts(then) }
 }
 
 /// The first badge described in this part of the page.
@@ -643,12 +645,14 @@ mod tests {
     /// The page of a set that was never crafted, as Steam shows it to everybody.
     #[test]
     fn a_badge_that_was_never_crafted_is_named() {
-        let page = r#"<div class="badge_title">
+        let page = r#"<a href="https://x/badges/"><span class="profile_small_header_location">Badges</span></a><a href="https://x/gamecards/620/"><span class="profile_small_header_location">Portal 2 &amp; more</span></a>
+            <div class="badge_title">
             Badge Portal 2	</div><div class="badge_current"><div class="badge_info"><div class="badge_empty_circle"></div>
             <div class="badge_empty_right"><div class="badge_empty_name">I'm A Potato!</div><div class="badge_empty_name">100 XP</div></div></div></div>
             <div class="badge_detail_tasks_rule"></div>"#;
         let s = super::parse_card_set(page);
         assert!(s.badge.is_none());
+        assert_eq!(s.game, "Portal 2 & more");
         let first = s.first.unwrap();
         assert_eq!((first.name.as_str(), first.level.as_str()), ("I'm A Potato!", "100 XP"));
     }

@@ -2007,7 +2007,7 @@ async fn online(
                 }
                 Some(Command::LoadBadges { steam_id, language, order, page }) => st.with_web(sink, move |web, sink| async move {
                     let result = crate::social::badges(web.as_deref().ok(), steam_id, &language, order, page).await;
-                    sink(Event::Badges { steam_id, result });
+                    sink(Event::Badges { steam_id, order, page, result });
                 }),
                 Some(Command::LoadReviews { steam_id, page }) => st.with_web(sink, move |web, sink| async move {
                     let result = crate::social::reviews(web.as_deref().ok(), steam_id, page).await;

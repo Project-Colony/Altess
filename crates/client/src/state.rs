@@ -400,8 +400,12 @@ impl State {
                 self.aliases.insert(me, Ok(Vec::new()));
             }
             Event::AliasesCleared(Err(_)) => {}
-            Event::Badges { steam_id, result } => {
-                self.badges.insert(*steam_id, result.clone());
+            // What a profile shows is the first page as Steam sorts it. The other
+            // pages are for the one who turned to them.
+            Event::Badges { steam_id, order, page, result } => {
+                if (*order, *page) == (Default::default(), 1) {
+                    self.badges.insert(*steam_id, result.clone());
+                }
             }
             Event::Reviews { steam_id, page, result } => {
                 self.reviews.insert((*steam_id, *page), result.clone());
