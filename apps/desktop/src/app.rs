@@ -1264,6 +1264,11 @@ impl SteamApp {
                         self.navigate("library".into(), Some(format!("install:{app_id}")));
                     }
                 }
+                Action::HandOver(errand) => {
+                    let title = if errand == client::Errand::SteamLink { i18n::t!("Opening Steam Link…") } else { i18n::t!("Opening Steam…") };
+                    self.toast(ctx.input(|i| i.time), title, i18n::t!("This can take a minute."));
+                    self.client.send(Command::HandOver(errand));
+                }
                 Action::SetLanguage(code) => {
                     if let Some(lang) = i18n::Lang::from_code(&code) {
                         i18n::set_language(lang);
