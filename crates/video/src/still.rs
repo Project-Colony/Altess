@@ -150,6 +150,22 @@ fn picture(pieces: &Pieces, piece: &Piece, (w, h): (u32, u32)) -> Option<ColorIm
     (out.stdout.len() == (wide * high * 4) as usize).then(|| ColorImage::from_rgba_unmultiplied([wide as usize, high as usize], &out.stdout))
 }
 
+/// The whole picture at a second, as large as it was recorded: width, height and
+/// three bytes for each point. It takes as long as decoding up to three seconds does.
+pub fn whole(video: &Video, second: f64) -> Option<(u32, u32, Vec<u8>)> {
+    let (pieces, _) = video.pieces().ok()?;
+    let (w, h) = video.size;
+    let out = program()?
+        .args(["-seek_timestamp", "1", "-ss", &format!("{second:.3}"), "-i", &concat(&pieces, pieces.between(second, second + 0.5))?])
+        .args(["-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+        .current_dir(&video.dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    (w > 0 && h > 0 && out.stdout.len() as u64 == u64::from(w) * u64::from(h) * 3).then_some((w, h, out.stdout))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +188,9 @@ mod tests {
         };
         let Still::There(first) = get(6500) else { panic!("no picture") };
         assert_eq!(first.size(), [480, 270]);
+        let (w, h, all) = whole(&video, 7.2).unwrap();
+        assert_eq!((w, h, all.len()), (1280, 720, 1280 * 720 * 3));
+        assert!(whole(&video, 2.0).is_none() && whole(&video, 90.0).is_none(), "nothing is there");
         let Still::There(same) = get(0) else { panic!("no picture") };
         assert_eq!(first.id(), same.id(), "the first one there is for what is gone");
         let mut gone = video.clone();

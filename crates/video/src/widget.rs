@@ -50,7 +50,8 @@ pub fn prefs(ctx: &egui::Context) -> (f32, bool) {
     ctx.data_mut(|d| d.get_persisted::<(f32, bool)>(prefs_id())).unwrap_or((0.7, true))
 }
 
-fn save_prefs(ctx: &egui::Context, volume: f32, muted: bool) {
+/// Remembers them.
+pub fn save_prefs(ctx: &egui::Context, volume: f32, muted: bool) {
     ctx.data_mut(|d| d.insert_persisted(prefs_id(), (volume, muted)));
 }
 
