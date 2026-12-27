@@ -1255,6 +1255,8 @@
 "Message Deleted" = "Message supprimé"
 "React" = "Réagir"
 "Delete|steam" = "Supprimer"
+"Delete Message" = "Supprimer le message"
+"Are you sure you want to delete this message from {name}?" = "Voulez-vous vraiment supprimer ce message de {name} ?"
 "Text Channels" = "Canaux de texte"
 "Delete Channel|steam" = "Supprimer le canal"
 "Voice channels" = "Canaux vocaux"

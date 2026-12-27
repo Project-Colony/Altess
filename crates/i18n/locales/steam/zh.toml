@@ -1255,6 +1255,8 @@
 "Message Deleted" = "消息已删除"
 "React" = "响应"
 "Delete|steam" = "删除"
+"Delete Message" = "删除消息"
+"Are you sure you want to delete this message from {name}?" = "您确定要删除本条来自 {name} 的消息吗？"
 "Text Channels" = "文字频道"
 "Delete Channel|steam" = "删除频道"
 "Voice channels" = "语音频道"
