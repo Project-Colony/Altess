@@ -2043,6 +2043,10 @@ async fn online(
                     let (conn, me) = (conn.clone(), st.me);
                     st.with_web(sink, move |web, sink| crate::hub::handle(conn, me, web, req, sink));
                 }
+                Some(Command::WebPage(req)) => st.with_web(sink, move |web, sink| async move {
+                    let web = web.unwrap_or_else(|_| std::sync::Arc::new(crate::market::Web::anonymous()));
+                    sink(Event::WebPage(crate::web_pages::handle(web, req).await));
+                }),
                 Some(Command::Typing { to }) => {
                     let conn = conn.clone();
                     tokio::spawn(async move {

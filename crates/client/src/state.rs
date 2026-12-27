@@ -169,6 +169,8 @@ pub struct State {
     pub guard_error: Option<String>,
     /// Community pages loaded so far (Workshop items, guides, discussions).
     pub hub: crate::hub::Cache,
+    /// The Workshop, the Market and Steam's forums, as far as they were opened.
+    pub web_pages: crate::web_pages::Cache,
     /// Online, offline mode, or reconnecting.
     pub link: crate::Link,
     /// Play time recorded while not connected: game -> (seconds in all,
@@ -929,6 +931,7 @@ impl State {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
             Event::Hub(r) => self.hub.apply(r),
+            Event::WebPage(r) => self.web_pages.apply(r),
             Event::ConnectionError { message, .. } => {
                 *self = State { last_error: Some(message.clone()), ..Default::default() };
             }

@@ -853,6 +853,19 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
                 // The real page, signed out.
+                // Public pages show what they hold today, read without an account.
+                Command::WebPage(req) => {
+                    let sink = sink.clone();
+                    tokio::spawn(async move { sink(Event::WebPage(client::web_pages::handle(client::market::Web::anonymous().into(), req).await)) });
+                }
+                Command::Hub(req) => {
+                    let sink = sink.clone();
+                    tokio::spawn(async move {
+                        if let Some(answer) = client::hub::read_page(&client::market::Web::anonymous(), &req).await {
+                            sink(Event::Hub(answer));
+                        }
+                    });
+                }
                 Command::OpenWebPage(page) => {
                     if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {
                         sink(Event::WebPageFailed(page.url));

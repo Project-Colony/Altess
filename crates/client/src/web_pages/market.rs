@@ -1,0 +1,336 @@
+//! The Community Market: its front page, a search, and the page of an item.
+
+use super::{Answers, answer, number, rows, text};
+use crate::market::{Web, embedded, ladder, query_action};
+use model::AppId;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// A game in the row "Filter by game".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MarketGame {
+    pub app_id: AppId,
+    pub name: String,
+}
+
+/// A kind of item as a card shows it, with the cheapest offer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Good {
+    pub app_id: AppId,
+    pub game: String,
+    pub game_icon: Option<String>,
+    pub hash_name: String,
+    pub name: String,
+    pub kind: String,
+    /// The colors of its name and of its card, as six hex digits.
+    pub color: String,
+    pub icon: String,
+    pub for_sale: u64,
+    pub price: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Front {
+    pub games: Vec<MarketGame>,
+    /// Items that sell well now, by game.
+    pub shelves: Vec<Vec<Good>>,
+    /// Backgrounds and emoticons of the Steam community.
+    pub community: Vec<Good>,
+}
+
+/// One search. `sort` and `up` are Steam's numbers for the order: 5 featured,
+/// 4 popular, 3 price, 2 quantity, 1 name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Query {
+    /// 0: every game.
+    pub app_id: AppId,
+    pub text: String,
+    pub descriptions: bool,
+    pub sort: u8,
+    pub up: bool,
+    /// Chosen tags by their group.
+    pub tags: BTreeMap<String, Vec<String>>,
+    /// The least and the most it may cost in cents (0: any).
+    pub price: (u64, u64),
+    pub currency: i32,
+    pub start: u32,
+    pub language: String,
+}
+
+impl Default for Query {
+    fn default() -> Self {
+        Self { app_id: 0, text: String::new(), descriptions: false, sort: 5, up: false, tags: BTreeMap::new(), price: (0, 0), currency: 1, start: 0, language: String::new() }
+    }
+}
+
+/// A group of tags that a game's items can be filtered by.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facet {
+    pub name: String,
+    pub label: String,
+    /// The tag, its name, how many offers have it.
+    pub tags: Vec<(String, String, u64)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    pub goods: Vec<Good>,
+    pub total: u64,
+    /// Only with the first page of a game: its groups of tags.
+    pub facets: Vec<Facet>,
+    /// Every game that has something to sell, with the first page.
+    pub games: Vec<MarketGame>,
+}
+
+/// One item that somebody sells.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Offer {
+    pub id: u64,
+    pub name: String,
+    pub kind: String,
+    pub color: String,
+    pub icon: String,
+    pub price: String,
+    /// What sets this one apart, as name and value ("Wear", "0.59").
+    pub notes: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Listing {
+    pub offers: Vec<Offer>,
+    pub total: u64,
+}
+
+/// The same item in another state, with its own price.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Variant {
+    pub hash_name: String,
+    pub label: String,
+    pub price: String,
+}
+
+/// What people ask and offer: prices in cents, best first, each with its count.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Book {
+    pub currency: i32,
+    pub sell: Vec<(u64, u64)>,
+    pub buy: Vec<(u64, u64)>,
+    pub sellers: u64,
+    pub buyers: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ItemPage {
+    pub good: Good,
+    pub large_icon: String,
+    /// The lines of its description: text or HTML, and its color.
+    pub lines: Vec<(String, String)>,
+    /// Its tags as group and name.
+    pub tags: Vec<(String, String)>,
+    /// Every copy is the same: there is a book of orders and no list of offers.
+    pub commodity: bool,
+    pub variants: Vec<Variant>,
+    pub book: Option<Book>,
+    pub currency: i32,
+    /// Median price by hour or day: time, price, how many were sold.
+    pub history: Vec<(u64, f64, u32)>,
+    pub listing: Listing,
+}
+
+fn color(v: &Value, key: &str) -> String {
+    text(v, key).trim_start_matches('#').to_owned()
+}
+
+fn read_good(v: &Value) -> Good {
+    let d = &v["asset_description"];
+    Good {
+        app_id: number(&v["app"], "appid") as AppId,
+        game: text(&v["app"], "strName"),
+        game_icon: super::web_picture(&text(&v["app"], "strIcon")),
+        hash_name: text(v, "strHash"),
+        name: [text(d, "market_name"), text(d, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_else(|| text(v, "strHash")),
+        kind: text(d, "type"),
+        color: color(d, "name_color"),
+        icon: text(d, "icon_url"),
+        for_sale: number(v, "cSellOrders"),
+        price: text(v, "strMinSellSubtotal"),
+    }
+}
+
+/// The goods of a list that is kept page by page.
+fn first_page(v: &Value) -> &Value {
+    &v["pages"][0]
+}
+
+fn read_goods(v: &Value) -> Vec<Good> {
+    rows(&v["results"]).iter().map(read_good).filter(|g| !g.hash_name.is_empty()).collect()
+}
+
+/// The games whose pictures the page asked for, in their order there.
+fn read_games(all: &Answers) -> Vec<MarketGame> {
+    let of = |key: &Value| key[1].as_str()?.strip_prefix("app_")?.parse().ok();
+    let mut out: Vec<MarketGame> = Vec::new();
+    for (key, data) in all.iter().filter(|(key, _)| key[0] == "StoreItem" && key[2] == "include_assets") {
+        let Some(app_id) = of(key) else { continue };
+        // Its name stands in the answer to the other question about it.
+        let other = all.iter().find(|(k, _)| k[0] == "StoreItem" && k[1] == key[1] && k[2] == "default_info").map_or(&Value::Null, |a| &a.1);
+        let name = [text(data, "name"), text(other, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
+        if !name.is_empty() && out.iter().all(|g| g.app_id != app_id) {
+            out.push(MarketGame { app_id, name });
+        }
+    }
+    out
+}
+
+pub(super) fn read_front(all: &Answers) -> Result<Front, String> {
+    let mut front = Front { games: read_games(all), ..Default::default() };
+    for (key, data) in all.iter().filter(|(key, _)| key[0] == "market_search") {
+        let goods = read_goods(first_page(data));
+        if key[1]["filters"].is_object() {
+            front.community = goods;
+        } else if !goods.is_empty() {
+            front.shelves.push(goods);
+        }
+    }
+    if front.shelves.is_empty() && front.games.is_empty() { Err("Steam didn't send this page".into()) } else { Ok(front) }
+}
+
+fn read_facets(v: &Value) -> Vec<Facet> {
+    let Some(groups) = v.as_object() else { return Vec::new() };
+    let tags = |g: &Value| g["tags"].as_object().map(|t| t.iter().map(|(tag, v)| (tag.clone(), text(v, "localized_name"), number(v, "matches"))).collect()).unwrap_or_default();
+    groups.iter().map(|(name, g)| Facet { name: name.clone(), label: text(g, "localized_name"), tags: tags(g) }).filter(|f| !f.tags.is_empty()).collect()
+}
+
+fn search_args(q: &Query) -> Value {
+    let mut price = json!({ "eCurrency": q.currency });
+    if q.price.0 > 0 {
+        price["unMin"] = q.price.0.into();
+    }
+    if q.price.1 > 0 {
+        price["unMax"] = q.price.1.into();
+    }
+    let mut args = json!({ "filters": q.tags, "price": price, "accessoryFilters": {}, "sort": q.sort, "direction": if q.up { 1 } else { 2 }, "start": q.start });
+    if q.app_id != 0 {
+        args["appid"] = q.app_id.into();
+    }
+    if !q.text.trim().is_empty() {
+        args["strQuery"] = q.text.trim().into();
+        args["bSearchDescriptions"] = q.descriptions.into();
+    }
+    args
+}
+
+pub(super) async fn search(web: &Web, q: &Query) -> Result<Found, String> {
+    let list = query_action(&web.http, "Search", &[search_args(q)], &q.language).await?;
+    let mut found = Found { goods: read_goods(&list), total: number(&list, "total_count"), ..Default::default() };
+    if q.start == 0 {
+        // The groups of tags and the games stand in the page itself.
+        let app = q.app_id.to_string();
+        let mut args = vec![("l", q.language.as_str())];
+        if q.app_id != 0 {
+            args.push(("appid", &app));
+        }
+        let url = reqwest::Url::parse_with_params("https://steamcommunity.com/market/search", args).map_err(|e| e.to_string())?;
+        // A list without its filters is better than none.
+        if let Ok(all) = crate::market::page(web, url.as_str()).await.and_then(|body| super::answers(&body)) {
+            found.facets = match q.app_id {
+                753 => read_facets(&answer(&all, "marketfilters")["facets"]),
+                _ => all.iter().find(|(key, _)| key[1] == "app_facets").map(|a| read_facets(&a.1)).unwrap_or_default(),
+            };
+            found.games = read_games(&all);
+        }
+    }
+    Ok(found)
+}
+
+/// Offers of an item, with the names of what sets each apart.
+fn read_offers(v: &Value, schema: &Value) -> Listing {
+    let names = rows(&schema["property_schemas"]);
+    let offers = rows(&v["listings"])
+        .iter()
+        .map(|l| {
+            let d = &l["description"];
+            let notes = rows(&l["asset"]["asset_properties"]).iter().filter_map(|p| {
+                let label = names.iter().find(|n| n["id"] == p["propertyid"]).map(|n| text(n, "localized_label")).filter(|n| !n.is_empty())?;
+                let value = ["float_value", "int_value"].into_iter().find_map(|k| match &p[k] {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })?;
+                Some((label, value))
+            });
+            Offer {
+                id: number(l, "listingid"),
+                name: [text(d, "market_name"), text(d, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default(),
+                kind: text(d, "type"),
+                color: color(d, "name_color"),
+                icon: text(d, "icon_url"),
+                price: text(l, "strSubtotal"),
+                notes: notes.collect(),
+            }
+        })
+        .filter(|o| o.id != 0 && !o.price.is_empty())
+        .collect();
+    Listing { offers, total: number(v, "total_count") }
+}
+
+pub(super) async fn offers(web: &Web, app: AppId, name: &str, start: u32, language: &str) -> Result<Listing, String> {
+    let args = json!({ "appid": app, "strItemName": name, "filters": {}, "accessoryFilters": {}, "propertyFilters": {}, "start": start });
+    let v = query_action(&web.http, "QueryListingsForItem", &[args], language).await?;
+    Ok(read_offers(&v, &Value::Null))
+}
+
+/// The page of an item. `name` may stand for a group of items (every state of
+/// a weapon): then the first of them is shown, with the others beside it.
+pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Result<ItemPage, String> {
+    let of = |what: &str, item: &str| all.iter().find(|(key, _)| key[0] == "market" && key[1] == what && key[3] == item).map(|a| &a.1);
+    let first = |what: &str| all.iter().find(|(key, _)| key[0] == "market" && key[1] == what && key[3].is_string());
+    let (item, d) = match of("description", name) {
+        Some(d) => (name.to_owned(), d),
+        None => first("description").map(|(key, d)| (text_of(&key[3]), d)).ok_or("Steam didn't send this item")?,
+    };
+    let icon = text(d, "icon_url");
+    let game = all.iter().find(|(key, _)| key[0] == "StoreItem" && key[1] == format!("app_{app}")).map(|a| text(&a.1, "name")).unwrap_or_default();
+    let listing = read_offers(first_page(answer(all, "market_item_search")), answer(all, "AssetPropertySchema"));
+    let history = of("pricehistory", &item);
+    let book = of("orderbook", &item).map(|b| Book {
+        currency: number(b, "eCurrency") as i32,
+        sell: ladder(b.get("rgCompactSellOrders")),
+        buy: ladder(b.get("rgCompactBuyOrders")),
+        sellers: number(b, "cSellOrders"),
+        buyers: number(b, "cBuyOrders"),
+    });
+    let variants = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(|b| Variant { hash_name: text(b, "bucket_id"), label: text(b, "localized_name_inside_group"), price: text(b, "strPrice") }).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
+    Ok(ItemPage {
+        good: Good {
+            app_id: app,
+            game,
+            game_icon: None,
+            hash_name: item,
+            name: [text(d, "market_name"), text(d, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default(),
+            kind: text(d, "type"),
+            color: color(d, "name_color"),
+            icon: icon.clone(),
+            for_sale: listing.total,
+            price: listing.offers.first().map(|o| o.price.clone()).unwrap_or_default(),
+        },
+        large_icon: Some(text(d, "icon_url_large")).filter(|i| !i.is_empty()).unwrap_or(icon),
+        lines: rows(&d["descriptions"]).iter().map(|l| (text(l, "value"), color(l, "color"))).collect(),
+        tags: rows(&d["tags"]).iter().map(|t| (text(t, "localized_category_name"), text(t, "localized_tag_name"))).filter(|t| !t.1.is_empty()).collect(),
+        commodity: d["commodity"] == true,
+        variants,
+        currency: history.map(|h| number(h, "ecurrency")).filter(|c| *c > 0).or(book.as_ref().map(|b| b.currency as u64)).unwrap_or(1) as i32,
+        history: history.map(|h| rows(&h["prices"]).iter().filter_map(|p| Some((p["time"].as_u64()?, p["price_median"].as_f64()?, number(p, "purchases") as u32))).collect()).unwrap_or_default(),
+        book,
+        listing,
+    })
+}
+
+fn text_of(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+pub(super) fn args_of(q: &Query) -> Value {
+    search_args(q)
+}

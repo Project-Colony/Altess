@@ -46,15 +46,26 @@ fn action_url(action: &str, args: &[Value]) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
+/// What a browser would ask with, for Steam's name of a language.
+fn accept_language(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "french" => "fr",
+        "spanish" => "es",
+        "russian" => "ru",
+        "schinese" => "zh-CN",
+        "english" => "en",
+        _ => return None,
+    })
+}
+
 /// Ask the Market something. The answer comes wrapped in `data`.
-async fn query_action(http: &reqwest::Client, action: &str, args: &[Value]) -> Result<Value, String> {
-    let resp = http
-        .get(action_url(action, args)?)
-        .header("x-valve-request-type", "queryAction")
-        .header("Referer", format!("{COMMUNITY}/market/"))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+/// `language`: the one its texts come in, "" for the account's own.
+pub(crate) async fn query_action(http: &reqwest::Client, action: &str, args: &[Value], language: &str) -> Result<Value, String> {
+    let mut ask = http.get(action_url(action, args)?).header("x-valve-request-type", "queryAction").header("Referer", format!("{COMMUNITY}/market/"));
+    if let Some(language) = accept_language(language) {
+        ask = ask.header("Accept-Language", language);
+    }
+    let resp = ask.send().await.map_err(|e| e.to_string())?;
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(MARKET_BUSY.into());
     }
@@ -407,7 +418,7 @@ async fn listing_page(http: &reqwest::Client, app: AppId, hash_name: &str) -> Pa
 }
 
 /// Parse the JSON object starting at `marker` inside a JS string literal.
-fn embedded(body: &str, marker: &str) -> Option<Value> {
+pub(crate) fn embedded(body: &str, marker: &str) -> Option<Value> {
     let at = body.find(marker)?;
     let mut text = String::new();
     let mut chars = body[at..].chars();
@@ -432,7 +443,7 @@ fn embedded(body: &str, marker: &str) -> Option<Value> {
 }
 
 /// [price, count, price, count, ...] -> pairs, best first as Steam sends them.
-fn ladder(v: Option<&Value>) -> Vec<(u64, u64)> {
+pub(crate) fn ladder(v: Option<&Value>) -> Vec<(u64, u64)> {
     let nums: Vec<u64> = v.and_then(|x| x.as_array()).map(|a| a.iter().filter_map(num).collect()).unwrap_or_default();
     nums.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect()
 }
@@ -631,7 +642,7 @@ pub async fn my_listings(web: &Web) -> Result<model::MyListings, String> {
         all_rows(move |start| {
             let args = [start.into(), 100.into(), which.clone()];
             async move {
-                query_action(&web.http, action, &args).await.map_err(|e| {
+                query_action(&web.http, action, &args, "").await.map_err(|e| {
                     tracing::warn!("market {action}: {e}");
                     if e == MARKET_BUSY { e } else { "Couldn't read your listings. Is the market available on your account?".into() }
                 })
