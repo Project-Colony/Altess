@@ -352,15 +352,16 @@ impl Library {
         let all: Vec<AppId> = std::iter::once(id).chain(dlg.also.iter().copied()).collect();
         let names: Vec<&str> = all.iter().map(|id| ctx.state.app_name(*id).unwrap_or_default()).collect();
         let name = side::listing(&names);
-        let platforms: Vec<(String, bool)> = all.iter().map(|id| InstallDialog::new(*id, ctx)).map(|d| (d.platform, d.choose_platform)).collect();
+        let platforms: Vec<(String, bool)> = all.iter().map(|id| InstallDialog::unsearched(*id, ctx)).map(|d| (d.platform, d.choose_platform)).collect();
         dlg.choose_platform = platforms.iter().any(|p| p.1);
         // Folders that were added while this is open show up too.
         let mut folders = self.steam.dialogs.folders.get(ctx).to_vec();
         for path in dlg.libraries.iter().filter(|p| !ctx.local.libraries.contains(p)) {
             folders.push(Folder { path: path.clone(), name: path.display().to_string(), free: fs4_free(path).unwrap_or(0), total: 0, usual: false });
         }
-        let size = dlg.size(ctx) + dlg.also.iter().map(|id| InstallDialog { platform: dlg.platform.clone(), ..InstallDialog::new(*id, ctx) }.size(ctx)).sum::<u64>();
-        let fits = |folder: &Folder| size < folder.free;
+        let size = dlg.size(ctx) + dlg.also.iter().map(|id| InstallDialog { platform: dlg.platform.clone(), ..InstallDialog::unsearched(*id, ctx) }.size(ctx)).sum::<u64>();
+        let (found, egui) = (dlg.found.clone(), ui.ctx().clone());
+        let fits = |folder: &Folder| size < folder.free + found.as_ref().map_or(0, |f| f.there(&egui, &folder.path));
         let room = folders.iter().find(|f| f.path == dlg.library).is_some_and(fits);
         let (mut manage, mut go, mut close) = (false, false, false);
         let modal = w::modal(ui.ctx(), egui::Id::unique(("steam-install", id))).show(ui.ctx(), |ui| {
@@ -404,6 +405,9 @@ impl Library {
                 let at = pos2(line.right() - 4.0, line.bottom() - 8.5);
                 let text = s::galley(ui.painter(), at, Align::Max, text, YELLOW);
                 g::paint(ui, Rect::from_center_size(pos2(text.left() - 14.0, at.y - 1.0), Vec2::splat(16.0)), g::ALERT, YELLOW);
+            } else if found.as_ref().is_some_and(|f| f.library == dlg.library) {
+                let text = s::cut(ui.painter(), t!("The folder of this game already has files here."), w::font(12.0), s::TEXT_DIM, line.width());
+                s::galley(ui.painter(), pos2(line.left(), line.bottom() - 8.5), Align::Min, text, s::TEXT_DIM);
             }
             // The buttons stand at the foot of the dialog.
             ui.add_space((area.top() + 432.0 - 48.0 - ui.cursor().top()).max(0.0));
@@ -943,7 +947,7 @@ mod tests {
         bench.local.libraries = folders.to_vec();
         let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
         let open = |bench: &mut Bench| bench.library.install_dialog = Some(InstallDialog {
-            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), desktop: false, platform: "linux".into(), choose_platform: false, now: true, also: Vec::new(),
+            app: 1, libraries: folders.to_vec(), library: folders[0].clone(), found: None, desktop: false, platform: "linux".into(), choose_platform: false, now: true, also: Vec::new(),
         });
         open(&mut bench);
         let painted = draw(&mut bench, vec![], install);
@@ -959,6 +963,50 @@ mod tests {
         assert!(bench.library.install_dialog.is_none());
         // Only now that it is in the queue can it go before the others.
         assert!(matches!(&bench.sent[..], [Command::Install(r), Command::StartDownload { app_id: 1 }] if r.app_id == 1 && r.library == folders[1]));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_game_goes_back_to_its_files() {
+        let mut bench = Bench::new(&[(1, 0, 0), (2, 0, 0)], 0);
+        let top = std::env::temp_dir().join(format!("sir-install-found-{}", std::process::id()));
+        let folders = [top.join("one"), top.join("two")];
+        folders.iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+        bench.local.libraries = folders.to_vec();
+        // Whichever is the usual one, the files are in the other.
+        let usual = bench.with(|_, ctx| InstallDialog::new(1, ctx)).library;
+        let other = folders.iter().find(|f| **f != usual).unwrap().clone();
+        std::fs::create_dir_all(other.join("steamapps/common/Game 1")).unwrap();
+        std::fs::write(other.join("steamapps/common/Game 1/game.pak"), "x").unwrap();
+        // It needs more than the disk has free.
+        let depot = model::DepotInfo { id: 5, manifests: vec![("public".into(), 1, fs4_free(&top).unwrap() + (1 << 40))], ..Default::default() };
+        bench.state.apps.as_mut().unwrap().get_mut(&1).unwrap().depots = vec![depot];
+        assert!(bench.with(|_, ctx| InstallDialog::new(2, ctx)).found.is_none());
+        let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
+        let open = |bench: &mut Bench| {
+            let dialog = bench.with(|_, ctx| InstallDialog::new(1, ctx));
+            let found = dialog.found.clone().unwrap();
+            assert_eq!((&dialog.library, &found.library), (&other, &other));
+            while found.size.get().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            bench.library.install_dialog = Some(dialog);
+            draw(bench, vec![], install)
+        };
+        // One small file takes no part of that.
+        let line = "The folder of this game already has files here.";
+        let painted = open(&mut bench);
+        assert!(!painted.has(line) && painted.has("NOT ENOUGH SPACE"), "{:?}", painted.texts);
+        // Most of the game does (a file without content takes no room).
+        std::fs::File::create(other.join("steamapps/common/Game 1/big.pak")).unwrap().set_len(2 << 40).unwrap();
+        let painted = open(&mut bench);
+        assert!(painted.has(line) && !painted.has("NOT ENOUGH SPACE"), "{:?}", painted.texts);
+        // Until they are counted, and in another library, the room has to be free.
+        bench.library.install_dialog.as_mut().unwrap().found.as_mut().unwrap().size = Default::default();
+        assert!(draw(&mut bench, vec![], install).has("NOT ENOUGH SPACE"));
+        bench.library.install_dialog.as_mut().unwrap().library = usual;
+        let painted = draw(&mut bench, vec![], install);
+        assert!(!painted.has(line) && painted.has("NOT ENOUGH SPACE"));
         let _ = std::fs::remove_dir_all(&top);
     }
 

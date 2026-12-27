@@ -8,7 +8,7 @@ use net::{Packet, emsg};
 use prost::Message;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -333,6 +333,36 @@ impl Pc {
     async fn waits(&mut self) {
         let app = self.app;
         self.until("list of waiting games", |e| matches!(e, Event::CloudPending(l) if l == [app]).then_some(())).await;
+    }
+
+    /// The game in a library folder of its own, and an empty one that it can move to.
+    async fn in_a_library(number: u32) -> (Pc, PathBuf, PathBuf) {
+        let mut pc = Pc::new(number, true).await;
+        let [from, to] = ["one", "two"].map(|name| store::config_dir().join(format!("libraries/{number}/{name}")));
+        std::fs::create_dir_all(from.join("steamapps/common")).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let dir = from.join("steamapps/common/Invented");
+        std::fs::rename(&pc.game, &dir).unwrap();
+        pc.game = dir;
+        let record = format!("\"AppState\"\n{{\n\"appid\" \"{}\"\n\"name\" \"Invented\"\n\"installdir\" \"Invented\"\n\"StateFlags\" \"4\"\n}}\n", pc.app);
+        std::fs::write(from.join(format!("steamapps/appmanifest_{}.acf", pc.app)), record).unwrap();
+        pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+        (pc, from, to)
+    }
+
+    fn move_to(&self, library: &Path) -> Command {
+        let from = local::library_root_of(&self.game);
+        Command::MoveGame { game: local::scan_library(&from).remove(0), dest_library: library.into() }
+    }
+
+    /// Ask for a move, and wait for its end.
+    async fn moved(&mut self, library: &Path) -> Result<local::manage::MoveReport, String> {
+        self.commands.send(self.move_to(library)).unwrap();
+        let result = self.until("end of the move", |e| if let Event::MoveFinished { result, .. } = e { Some(result) } else { None }).await;
+        if let Ok(report) = &result {
+            self.game = report.new_install_dir.clone();
+        }
+        result
     }
 
     /// What the game found when it started.
@@ -809,6 +839,133 @@ async fn the_official_client_takes_over_without_a_session_of_ours() {
         tokio::task::yield_now().await;
     }
     assert_eq!(steam.lock().unwrap().calls, ["SignalAppExitSyncDone required=false completed=true"]);
+}
+
+const RUNS: &str = "Close the game before moving it.";
+
+#[tokio::test]
+async fn a_game_that_runs_is_not_moved() {
+    let (mut pc, _, to) = Pc::in_a_library(30).await;
+    pc.play(pc.launch(Default::default())).await;
+    assert_eq!(pc.moved(&to).await.unwrap_err(), RUNS);
+    // Aurora ends and starts again. The game doesn't.
+    pc.restart().await;
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    assert_eq!(pc.moved(&to).await.unwrap_err(), RUNS);
+    pc.end("one", "");
+    pc.report().await;
+
+    // Somebody else started it, as Steam's own client does.
+    let mut game = std::process::Command::new(pc.game.join("game.sh")).current_dir(&pc.game).spawn().unwrap();
+    assert_eq!(pc.moved(&to).await.unwrap_err(), RUNS);
+    pc.end("two", "");
+    game.wait().unwrap();
+    pc.moved(&to).await.unwrap();
+    assert_eq!((pc.saved(), pc.game.starts_with(&to)), ("two".into(), true));
+}
+
+#[tokio::test]
+async fn only_a_sync_that_sends_saves_says_so() {
+    let mut pc = Pc::new(40, true).await;
+    pc.steam.lock().unwrap().put(b"one");
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    let mut state = crate::State::default();
+    // The page of a game looks, a download and a start fetch.
+    let commands = [pc.sync(cloud::Mode::Check, None, None), pc.sync(cloud::Mode::Download, None, None), pc.sync(cloud::Mode::Sync, None, None), pc.launch(Default::default())];
+    for (command, sends) in commands.into_iter().zip([false, false, true, false]) {
+        pc.commands.send(command).unwrap();
+        state.apply(&pc.until("sync", |e| matches!(e, Event::CloudSyncing { .. }).then_some(e)).await);
+        assert_eq!((state.cloud_syncing.contains(&pc.app), state.cloud_sending.contains(&pc.app)), (true, sends));
+        state.apply(&pc.until("report", |e| matches!(e, Event::CloudReport { .. }).then_some(e)).await);
+        assert!(state.cloud_syncing.is_empty() && state.cloud_sending.is_empty());
+    }
+    pc.until("start", |e| matches!(e, Event::GameStarted { .. }).then_some(())).await;
+    pc.end("two", "");
+    let sync = pc.until("upload", |e| if let Event::CloudSyncing { sends, .. } = e { Some(sends) } else { None }).await;
+    assert!(sync, "the saves of a game that has closed go up");
+}
+
+#[tokio::test]
+async fn a_move_and_steam_cloud_keep_out_of_each_others_way() {
+    let (mut pc, _, to) = Pc::in_a_library(31).await;
+    pc.steam.lock().unwrap().put(b"level 9");
+    pc.steam.lock().unwrap().slow = Duration::from_millis(200);
+    // A save is on its way down.
+    pc.commands.send(pc.sync(cloud::Mode::Sync, None, None)).unwrap();
+    assert_eq!(pc.moved(&to).await.unwrap_err(), "Steam Cloud is already syncing this game.");
+    assert_eq!((pc.report().await.downloaded, pc.saved()), (1, "level 9".into()));
+    // Play was pressed, and the start waits for the cloud.
+    pc.commands.send(pc.launch(Default::default())).unwrap();
+    pc.until("sync", |e| matches!(e, Event::CloudSyncing { .. }).then_some(())).await;
+    assert_eq!(pc.moved(&to).await.unwrap_err(), RUNS);
+    pc.until("start", |e| matches!(e, Event::GameStarted { .. }).then_some(())).await;
+    pc.end("level 10", "");
+    // The save goes up after the game.
+    pc.stopped().await;
+    assert_eq!(pc.moved(&to).await.unwrap_err(), "Steam Cloud is already syncing this game.");
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert!(pc.cloud_has("level 10"));
+
+    // The other way round.
+    pc.calls();
+    let delete = Command::CloudDelete { app_id: pc.app, install_dir: pc.game.clone(), names: vec![SAVE.into()] };
+    for command in [pc.move_to(&to), pc.sync(cloud::Mode::Sync, None, None), pc.sync(cloud::Mode::Sync, None, Some(Default::default())), delete, pc.sync(cloud::Mode::Check, None, None)] {
+        pc.commands.send(command).unwrap();
+    }
+    let mut refused = Vec::new();
+    let game = pc.until("end of the move", |e| match e {
+        Event::MoveFinished { result, .. } => Some(result.unwrap().new_install_dir),
+        Event::Error(why) => {
+            refused.push(why);
+            None
+        }
+        Event::CloudReport { .. } | Event::GameStarted { .. } => panic!("not refused: {e:?}"),
+        _ => None,
+    })
+    .await;
+    pc.game = game;
+    assert_eq!(refused, ["Another file operation is already in progress for this game."; 3]);
+    assert_eq!((pc.calls(), pc.saved()), (vec![], "level 10".into()));
+}
+
+#[tokio::test]
+async fn a_save_that_waits_goes_up_from_the_new_folder() {
+    let (mut pc, _, to) = Pc::in_a_library(32).await;
+    pc.save("old");
+    pc.commands.send(pc.sync(cloud::Mode::Upload, None, None)).unwrap();
+    assert_eq!(pc.report().await.uploaded, 1);
+    // As after a run without a connection.
+    pc.save("new");
+    offline::add_cloud_pending(pc.me, pc.app, &pc.game);
+    offline::add_cloud_open(pc.me, pc.app, &pc.game);
+    pc.moved(&to).await.unwrap();
+    let there = vec![(pc.app, pc.game.clone())];
+    assert_eq!((offline::cloud_pending(pc.me), offline::cloud_open(pc.me)), (there.clone(), there));
+    offline::remove_cloud_open(pc.me, pc.app);
+    pc.restart().await;
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert!(pc.cloud_has("new") && offline::cloud_pending(pc.me).is_empty());
+}
+
+#[tokio::test]
+async fn an_old_prefix_in_the_new_library_is_no_progress() {
+    let (mut pc, from, to) = Pc::in_a_library(33).await;
+    for library in [&from, &to] {
+        let prefix = library.join(format!("steamapps/compatdata/{}/pfx", pc.app));
+        std::fs::create_dir_all(prefix).unwrap();
+    }
+    pc.save("level 50");
+    pc.commands.send(pc.sync(cloud::Mode::Upload, None, None)).unwrap();
+    assert_eq!(pc.report().await.uploaded, 1);
+    assert!(pc.moved(&to).await.unwrap().prefix_stayed);
+    // Shorter than a prefix with the saves in it: what the game finds now is older.
+    pc.save("level 1");
+    for mode in [cloud::Mode::Download, cloud::Mode::Upload] {
+        pc.commands.send(pc.sync(mode, None, None)).unwrap();
+        let report = pc.report().await;
+        assert_eq!((report.conflicts.len(), report.uploaded, report.downloaded), (1, 0, 0));
+    }
+    assert!(pc.cloud_has("level 50") && pc.saved() == "level 1");
 }
 
 #[test]

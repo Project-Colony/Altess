@@ -185,7 +185,12 @@ Get the latest build from
 > Steam engine for the headless launch path. Use a native package or AppImage
 > for the smoothest host Steam, Proton, and in-game overlay integration.
 
-Store trailers on Linux need `ffmpeg`, and `libpulse` for sound.
+Store trailers on Linux need `ffmpeg`, and `libpulse` for sound. Pages that
+only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
+installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
+Ubuntu), otherwise in your browser. The cart and adding funds are among them:
+a payment goes on to PayPal or a bank in the same window, which stays open if
+you exit Aurora meanwhile. A link in the cart opens the browser instead.
 
 ## Status
 
@@ -205,7 +210,7 @@ and package.
 | Offline mode and reconnecting | 0.75 | Cached library, offline launches for supported games, and automatic reconnect. Steam's handling of reported offline playtime is unconfirmed. |
 | Library and collections | 0.75 | Search, filters, non-Steam shortcuts, synced collections, and optional hiding of the What's new shelf. Steam's dynamic collections are filled by their filters; the Steam Desktop theme can make them and change their filters. |
 | Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Aurora's scope. |
-| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. Payment is handled on Steam's website. |
+| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. Payment is handled on Steam's website, on Linux in Aurora's own window. |
 | Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Voice channels are visible in group chat, with no support for voice calls. |
 | Community | 0.75 | Activity feed, profile editing, game hubs, guides, and discussion browsing. Some community actions still open Steam's website. |
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
@@ -243,7 +248,7 @@ Needs [Rust](https://rustup.rs). On Linux, install the libudev development packa
 ```sh
 git clone https://github.com/mollie2999/Aurora.git
 cd Aurora
-cargo build --release -p aurora -p steamhost
+cargo build --release -p aurora -p steamhost -p html_helper
 target/release/aurora            # sign in with your account
 target/release/aurora --demo     # sample data, no sign-in
 ```

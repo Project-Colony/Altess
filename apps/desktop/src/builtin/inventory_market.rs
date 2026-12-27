@@ -377,7 +377,7 @@ impl Inventory {
                 if ui.add_enabled_ui(!self.listings_loading, |ui| w::button(ui, t, Some(icons::REFRESH), t!("Refresh"), w::Kind::Ghost, w::Size::Sm).clicked()).inner {
                     self.load_listings(ctx);
                 }
-                if w::button(ui, t, Some(icons::EXTERNAL), t!("Market history"), w::Kind::Ghost, w::Size::Sm).on_hover_text(t!("Opens in your browser")).clicked() {
+                if w::button(ui, t, Some(icons::EXTERNAL), t!("Market history"), w::Kind::Ghost, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {
                     crate::links::open_http("https://steamcommunity.com/market/#myhistory");
                 }
             });
@@ -478,7 +478,7 @@ fn row(ui: &mut Ui, t: &Theme, icon: &str, name: &str, color: Option<&str>, sub:
 }
 
 fn market_link(ui: &mut Ui, t: &Theme, app: AppId, hash: &str) {
-    if ui.link(w::text(format!("{}  {}", icons::EXTERNAL, t!("Open the market page")), 12.5, t.accent)).on_hover_text(t!("Opens in your browser")).clicked() {
+    if ui.link(w::text(format!("{}  {}", icons::EXTERNAL, t!("Open the market page")), 12.5, t.accent)).on_hover_text(crate::links::where_it_opens()).clicked() {
         crate::links::open_http(&client::market::listing_url(app, hash));
     }
 }

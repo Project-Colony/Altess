@@ -3,6 +3,7 @@
 //! opens and closes them; here is what they hold.
 
 use super::login as login_window;
+use super::system_info;
 use crate::app::SteamApp;
 use crate::builtin::community_home;
 use crate::login;
@@ -35,7 +36,7 @@ fn page(ui: &mut Ui, actions: &mut Vec<Action>, label: &str, page: &str, arg: Op
     }
 }
 
-/// An entry that opens a web page in the browser.
+/// An entry that opens a page of the web.
 fn web(ui: &mut Ui, label: &str, url: &str) {
     if item(ui, label) {
         crate::links::open_http(url);
@@ -273,14 +274,32 @@ pub fn games(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     page(ui, actions, t!("Add a Non-Steam Game to My Library…"), "library", Some("add"));
 }
 
-/// Steam also has a system report, system information and a test of its
-/// runtime here. Aurora has none of the three.
+/// The pages of Valve about the law, with their names.
+pub fn legal() -> [(&'static str, &'static str); 3] {
+    [
+        (t!("Privacy Policy"), "https://store.steampowered.com/privacy_agreement/"),
+        (t!("Legal Information"), "https://store.steampowered.com/legal/"),
+        (t!("Steam Subscriber Agreement"), "https://store.steampowered.com/subscriber_agreement/"),
+    ]
+}
+
+/// Steam also has a test of its runtime here, which Aurora does not have.
 pub fn help(ui: &mut Ui, actions: &mut Vec<Action>) {
     page(ui, actions, t!("Steam Support|steam"), "support", None);
     s::menu_line(ui);
-    web(ui, t!("Privacy Policy"), "https://store.steampowered.com/privacy_agreement/");
-    web(ui, t!("Legal Information"), "https://store.steampowered.com/legal/");
-    web(ui, t!("Steam Subscriber Agreement"), "https://store.steampowered.com/subscriber_agreement/");
+    for (name, url) in legal() {
+        web(ui, name, url);
+    }
+    s::menu_line(ui);
+    if item(ui, t!("System Report")) {
+        system_info::open(ui.ctx(), system_info::Page::Report);
+    }
+    if item(ui, t!("System Information")) {
+        system_info::open(ui.ctx(), system_info::Page::System);
+    }
+    if item(ui, t!("Open the log folder")) {
+        local::open_folder(&crate::diagnostics::log_folder());
+    }
     s::menu_line(ui);
     page(ui, actions, t!("About Aurora"), "settings", Some("about"));
 }

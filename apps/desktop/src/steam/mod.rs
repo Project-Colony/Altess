@@ -32,6 +32,7 @@ pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod system_info;
 pub mod web_style;
 
 /// What the views remember between frames, one structure per file.
@@ -66,6 +67,7 @@ pub fn clock(time: u64) -> String {
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     if ui::steam(&app.prefs.theme) {
         settings_window::show(app, ctx, actions);
+        system_info::show(app, ctx);
         menus::leaving(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.

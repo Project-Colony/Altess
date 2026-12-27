@@ -684,19 +684,24 @@ fn now() -> u64 {
 }
 
 /// 1 January 1970 was a Thursday.
-fn weekday(clock: i64) -> &'static str {
+pub(crate) fn weekday(clock: i64) -> &'static str {
     let names = [t!("Thursday"), t!("Friday"), t!("Saturday"), t!("Sunday"), t!("Monday"), t!("Tuesday"), t!("Wednesday")];
     names[clock.div_euclid(DAY).rem_euclid(7) as usize]
+}
+
+/// The name of a month, 1 to 12, as it stands in a date.
+pub(crate) fn month_name(month: u32) -> &'static str {
+    let months = [
+        t!("January|day"), t!("February|day"), t!("March|day"), t!("April|day"), t!("May|day"), t!("June|day"),
+        t!("July|day"), t!("August|day"), t!("September|day"), t!("October|day"), t!("November|day"), t!("December|day"),
+    ];
+    months[month as usize - 1]
 }
 
 /// The day of a line, written out.
 fn day_name(clock: i64) -> String {
     let (year, month, day) = ui::calendar_date(clock.max(0) as u64);
-    let months = [
-        t!("January|day"), t!("February|day"), t!("March|day"), t!("April|day"), t!("May|day"), t!("June|day"),
-        t!("July|day"), t!("August|day"), t!("September|day"), t!("October|day"), t!("November|day"), t!("December|day"),
-    ];
-    let (month, name) = (months[month as usize - 1], weekday(clock));
+    let (month, name) = (month_name(month), weekday(clock));
     match i18n::language() {
         i18n::Lang::English => format!("{name}, {month} {day}, {year}"),
         i18n::Lang::Spanish => format!("{name}, {day} de {month} de {year}"),

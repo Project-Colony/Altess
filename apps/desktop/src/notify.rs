@@ -211,6 +211,41 @@ mod imp {
     }
 }
 
+/// Runs `test` again on a bus of its own, so that it finds neither the services
+/// of the session nor anybody to disturb. True in that second run.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn on_a_private_bus(test: &str) -> bool {
+    use std::io::BufRead as _;
+    use std::process::{Command, Stdio};
+
+    if std::env::var_os("AURORA_PRIVATE_BUS").is_some() {
+        return true;
+    }
+    let dir = std::env::temp_dir().join(format!("aurora-bus-{}-{}", std::process::id(), test.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("bus.conf");
+    let rules = r#"<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>"#;
+    std::fs::write(&config, format!("<busconfig><type>session</type><listen>unix:dir={}</listen>{rules}</busconfig>", dir.display())).unwrap();
+    let bus = Command::new("dbus-daemon").arg("--config-file").arg(&config).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn();
+    let Ok(mut bus) = bus else {
+        eprintln!("skipped: no dbus-daemon here");
+        return false;
+    };
+    let mut address = String::new();
+    std::io::BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    let run = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("AURORA_PRIVATE_BUS", "1")
+        .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
+        .output()
+        .unwrap();
+    let _ = bus.kill();
+    let _ = bus.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,39 +289,14 @@ mod tests {
         assert_eq!(body, "a &lt; b &amp; &lt;a href='x'&gt;c&lt;/a&gt;");
         assert_eq!(imp::request(&notice, 7, false).4, notice.body);
     }
-    /// Runs itself again on a bus of its own, so that it finds neither the
-    /// session's notification service nor anybody to disturb.
+
     #[cfg(target_os = "linux")]
     #[test]
     fn notifications_survive_refusals_and_a_new_service() {
-        use std::io::BufRead as _;
-        use std::process::{Command, Stdio};
         use std::sync::mpsc::{Receiver, Sender, channel};
         use std::time::Duration;
 
-        if std::env::var_os("AURORA_PRIVATE_BUS").is_none() {
-            let dir = std::env::temp_dir().join(format!("aurora-notify-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let config = dir.join("bus.conf");
-            let rules = r#"<policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>"#;
-            std::fs::write(&config, format!("<busconfig><type>session</type><listen>unix:dir={}</listen>{rules}</busconfig>", dir.display())).unwrap();
-            let bus = Command::new("dbus-daemon").arg("--config-file").arg(&config).args(["--nofork", "--print-address"]).stdout(Stdio::piped()).spawn();
-            let Ok(mut bus) = bus else {
-                eprintln!("skipped: no dbus-daemon here");
-                return;
-            };
-            let mut address = String::new();
-            std::io::BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
-            let run = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "notify::tests::notifications_survive_refusals_and_a_new_service", "--nocapture"])
-                .env("AURORA_PRIVATE_BUS", "1")
-                .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
-                .output()
-                .unwrap();
-            let _ = bus.kill();
-            let _ = bus.wait();
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        if !super::on_a_private_bus("notify::tests::notifications_survive_refusals_and_a_new_service") {
             return;
         }
 

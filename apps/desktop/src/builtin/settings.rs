@@ -87,6 +87,8 @@ pub struct AppFlags {
     pub close_to_tray: bool,
     /// The system's title bar and borders instead of our own.
     pub system_title_bar: bool,
+    /// Steam's web pages open in Aurora's own window.
+    pub web_window: bool,
     pub ask_account: bool,
     /// Big Picture opens by itself after the sign-in.
     pub bigpicture_start: bool,
@@ -115,6 +117,8 @@ pub struct AppFlags {
     pub drm_host_ack: bool,
     /// Enable the in-game overlay.
     pub overlay_enabled: bool,
+    /// What opens it in a game and what takes a screenshot there.
+    pub overlay_keys: crate::overlay_keys::OverlayKeys,
     /// Where to draw the in-game FPS counter.
     pub fps_counter: FpsCorner,
     /// High-contrast green color for the in-game FPS counter.
@@ -138,6 +142,8 @@ pub struct Settings {
     /// Cached "are we the steam:// handler?" (registry lookups are slow).
     handler: Option<bool>,
     restore: Option<super::storage_ui::StorageDialog>,
+    /// The dialog that waits for a key of the overlay.
+    ask_keys: Option<crate::overlay_keys::Ask>,
     /// What the Steam view of the pages remembers.
     steam: steam::State,
 }
@@ -154,6 +160,7 @@ impl Settings {
             option_hex_bufs: Default::default(),
             handler: None,
             restore: None,
+            ask_keys: None,
             steam: Default::default(),
         }
     }
@@ -197,9 +204,10 @@ impl Extension for Settings {
         }
     }
 
-    fn on_event(&mut self, event: &client::Event, _ctx: &mut Ctx) {
+    fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         self.controller.on_event(event);
         self.acct.on_event(event);
+        self.steam.on_event(event, ctx);
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
@@ -267,10 +275,10 @@ impl Extension for Settings {
                             ctx.settings_for("store", ui);
                         });
                     }
-                    Section::Overlay => overlay(ui, &t, ctx, &self.flags),
+                    Section::Overlay => overlay(ui, &t, ctx, &self.flags, &mut self.ask_keys),
                     Section::Controller => self.controller.show(ui, &t, ctx),
                     Section::Folders => folders(ui, &t, ctx, &mut self.restore),
-                    Section::About => about(ui, &t),
+                    Section::About => about(ui, &t, ctx),
                 });
                 ui.add_space(40.0);
             });
@@ -491,6 +499,9 @@ fn notifications(ui: &mut Ui, t: &Theme, flags: &SharedFlags) {
     let mut f = *flags.lock().unwrap();
     switch(ui, t, t!("New chat messages"), t!("Show a pop-up when a friend messages you."), &mut f.toast_messages);
     switch(ui, t, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
+    if info_row(ui, t, t!("Kinds with a pop-up"), t!("Your Steam account decides which ones."), Some(t!("Open website|steam"))) {
+        crate::links::open_http(steam::NOTIFICATIONS_WEBSITE);
+    }
     if cfg!(target_os = "linux") {
         ui.add_space(12.0);
         ui.label(w::text_semibold(t!("While the window is hidden"), 15.0, t.text));
@@ -1140,6 +1151,8 @@ fn interface(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, handler
         row(ui, t!("Ask which account to use"), t!("Show the account picker at startup instead of signing in automatically."), &mut f.ask_account);
         row(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
+        row(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        #[cfg(target_os = "linux")]
         if crate::desktop_entry::supported() {
             use crate::desktop_entry::{autostart, set_autostart};
             let was = autostart();
@@ -1202,14 +1215,16 @@ fn steam_links(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, handler: &mut Option<bool>
     });
 }
 
-fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
+fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, ask: &mut Option<crate::overlay_keys::Ask>) {
+    use crate::overlay_keys::{Ask, OverlayKeys, Which};
     w::page_title(ui, t, t!("In-game overlay"), None);
     let mut f = flags.lock().unwrap();
+    let (keys, shot) = (f.overlay_keys.overlay.label(), f.overlay_keys.screenshot.label());
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(w::text_semibold(t!("Shift+Tab"), 15.0, t.text));
+        ui.label(w::text_semibold(&keys, 15.0, t.text));
         ui.add(egui::Label::new(w::text(
-            t!("Press Shift+Tab (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press F12 to take a screenshot."),
+            t!("Press {keys} (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press {shot} to take a screenshot.", keys = keys, shot = shot),
             13.5,
             t.text_dim,
         )).wrap());
@@ -1221,6 +1236,18 @@ fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
         }
     });
     ui.add_space(14.0);
+    if info_row(ui, t, t!("Overlay shortcut key(s)"), &keys, Some(t!("Change"))) {
+        *ask = Some(Ask::new(Which::Overlay, f.overlay_keys));
+    }
+    if info_row(ui, t, t!("Take a screenshot"), &shot, Some(t!("Change"))) {
+        *ask = Some(Ask::new(Which::Screenshot, f.overlay_keys));
+    }
+    let usual = OverlayKeys::default();
+    if f.overlay_keys != usual && info_row(ui, t, t!("Usual shortcut keys"), &usual.names(), Some(t!("Reset"))) {
+        f.overlay_keys = usual;
+    }
+    crate::overlay_keys::ask(ui.ctx(), t, ask, &mut f.overlay_keys);
+    ui.add_space(8.0);
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(w::text_semibold(t!("In-game FPS counter"), 15.0, t.text));
@@ -1320,7 +1347,7 @@ fn folders(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, restore: &mut Option<super::st
     }
 }
 
-fn about(ui: &mut Ui, t: &Theme) {
+fn about(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
     w::page_title(ui, t, t!("About"), None);
     crate::updater::settings_ui(ui, t);
     ui.add_space(12.0);
@@ -1343,6 +1370,22 @@ fn about(ui: &mut Ui, t: &Theme) {
             if w::button(ui, t, Some(icons::FOLDER), t!("Open"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 let _ = std::fs::create_dir_all(&dir);
                 local::open_folder(&dir);
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let copy = |ui: &mut Ui, label: &str| w::button(ui, t, Some(icons::COPY), label, w::Kind::Secondary, w::Size::Sm).clicked();
+            let system = || crate::diagnostics::system_info(None, &ctx.local.libraries);
+            let mut text = None;
+            if copy(ui, t!("Copy the system information")) {
+                text = Some(system());
+            }
+            if copy(ui, t!("Copy the system report")) {
+                text = Some(crate::diagnostics::report(&system()));
+            }
+            if let Some(text) = text {
+                ui.ctx().copy_text(text);
+                ctx.toast(t!("Copied!"));
             }
         });
     });

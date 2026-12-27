@@ -147,6 +147,15 @@ fn open_lightbox(ctx: &egui::Context, url: String, label: Option<String>) {
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), Some(ChatLightbox { url, label })));
 }
 
+/// The overlay takes what Aurora has a page for from egui, so those go that way.
+fn open_link(ctx: &egui::Context, url: &str) {
+    if links::is_aurora_link(url) {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    } else {
+        links::open_http(url);
+    }
+}
+
 fn media_context_menu(resp: egui::Response, url: &str) {
     let url_owned = url.to_string();
     resp.context_menu(move |ui| {
@@ -155,7 +164,7 @@ fn media_context_menu(resp: egui::Response, url: &str) {
             ui.close();
         }
         if ui.button(format!("{}  {}", icons::EXTERNAL, t!("Open in browser"))).clicked() {
-            links::open_http(&url_owned);
+            links::open_in_browser(&url_owned);
             ui.close();
         }
     });
@@ -409,7 +418,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
     if no_drag && resp.clicked() && let Some(url) = links::validate_http_url(url) {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
+        open_link(ui.ctx(), url.as_str());
     }
     Some(resp)
 }
@@ -564,7 +573,7 @@ pub fn context_menu_items(ui: &mut Ui, copy_val: String, text: &str, media: &[Ch
             .button(format!("{}  {}{}", icons::EXTERNAL, t!("Open in browser"), suffix))
             .clicked()
         {
-            links::open_http(&url);
+            links::open_in_browser(&url);
             ui.close();
         }
     }
@@ -625,7 +634,7 @@ pub fn render_media(ui: &mut Ui, t: &Theme, media: &[ChatMedia]) {
                                             });
                                         }
                                         if w::button(ui, t, Some(icons::EXTERNAL), t!("Open in browser"), w::Kind::Ghost, w::Size::Sm).clicked() {
-                                            links::open_http(&m.url);
+                                            links::open_in_browser(&m.url);
                                         }
                                     });
                                 });
@@ -728,7 +737,7 @@ pub fn show_lightbox(ctx: &egui::Context, t: &Theme) {
                                         ui.ctx().copy_text(lb.url.clone());
                                     }
                                     if w::button(ui, t, Some(icons::EXTERNAL), t!("Open in browser"), w::Kind::Primary, w::Size::Sm).clicked() {
-                                        links::open_http(&lb.url);
+                                        links::open_in_browser(&lb.url);
                                     }
                                 });
                             });

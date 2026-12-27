@@ -2,7 +2,7 @@
 //!
 //! Browses Steam's catalog of profile items, avatars, frames, backgrounds,
 //! stickers, chat effects, keyboards, and startup movies via `ILoyaltyRewardsService`.
-//! Clicking an item opens Steam's Points Shop page in the browser for redeeming.
+//! Clicking an item opens Steam's Points Shop page on the web for redeeming.
 
 use super::{Load, Shared, Store, View};
 use egui::{Align, Align2, CornerRadius, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -140,7 +140,7 @@ impl Store {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if w::button(ui, t, Some(icons::EXTERNAL), t!("Open on Steam"), w::Kind::Secondary, w::Size::Sm)
-                    .on_hover_text(t!("Your points balance is on Steam's Points Shop page (opens in your browser)."))
+                    .on_hover_text(format!("{}\n{}", t!("Your points balance is on Steam's Points Shop page."), crate::links::where_it_opens()))
                     .clicked()
                 {
                     let url = match self.points.shelf {
