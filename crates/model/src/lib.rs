@@ -1461,6 +1461,14 @@ pub struct AppReview {
     pub free: bool,
 }
 
+/// A vote on somebody's review. Only "funny" can be taken back (`false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewVote {
+    Helpful,
+    NotHelpful,
+    Funny(bool),
+}
+
 /// A game's reviews: the summary and one or more pages of reviews.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppReviews {
@@ -2900,12 +2908,16 @@ pub struct GroupBanInfo {
 }
 
 /// "Come play with me": which game, and how to join the inviter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameInvite {
     pub app_id: AppId,
     /// Launch arguments that join the inviter (`+connect_lobby 123`,
     /// `+invite 456 …`); empty to just start the game.
     pub connect: String,
+    /// Remote Play Together: the game runs on the inviter's computer, and this
+    /// is what Valve's programs need to connect to it (`a=1&b=2`).
+    #[serde(default)]
+    pub remoteplay: Option<String>,
 }
 
 impl GameInvite {
@@ -2918,15 +2930,32 @@ impl GameInvite {
         if self.connect.is_empty() {
             return format!("steam://run/{}", self.app_id);
         }
-        let mut args = String::new();
-        for b in self.connect.bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'+' | b':' => args.push(b as char),
-                _ => args.push_str(&format!("%{b:02X}")),
-            }
-        }
-        format!("steam://run/{}//{args}", self.app_id)
+        format!("steam://run/{}//{}", self.app_id, percent_encoded(&self.connect, b"-_.+:"))
     }
+
+    /// Where Valve's programs connect to `inviter`, after `steam://` or
+    /// `https://s.team/`. `None` when it isn't about Remote Play Together.
+    ///
+    /// The friend's own words are at the end of it. What an address can't hold,
+    /// such as a space, is encoded: a program that gets it can't take a part of
+    /// it for something else.
+    pub fn remote_play_path(&self, inviter: SteamId) -> Option<String> {
+        let field = percent_encoded(self.remoteplay.as_ref()?, b"-._~!*+,;=:@/?%&");
+        Some(format!("remoteplay/connect/{inviter}?appid={}&{field}", self.app_id))
+    }
+}
+
+/// `text` with every byte as `%XX` that is no letter or digit of ASCII and not in `keep`.
+fn percent_encoded(text: &str, keep: &[u8]) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || keep.contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Steam chat markup ("BBCode") to plain text plus any embedded game or
@@ -3198,15 +3227,25 @@ pub mod chat {
         (value, chars.as_str())
     }
 
+    /// The most that is taken of [`GameInvite::remoteplay`]. How long Steam makes
+    /// it is not known. This leaves room and still fits into any command line.
+    const LONGEST_REMOTE_PLAY: usize = 2048;
+
     fn invite_from(tag: &str) -> Option<GameInvite> {
         let app_id = attr(tag, "appid")?.parse().ok()?;
+        // Steam takes it from this tag alone.
+        let remoteplay = attr(tag, "remoteplay").filter(|field| !field.is_empty() && tag.to_ascii_lowercase().starts_with("gameinvite"));
+        // Without this part it would ask to start one's own copy of the game.
+        if remoteplay.as_ref().is_some_and(|field| field.len() > LONGEST_REMOTE_PLAY || field.contains(char::is_control)) {
+            return None;
+        }
         let mut connect = attr(tag, "connect").unwrap_or_default();
         if connect.is_empty() {
             if let Some(lobby) = attr(tag, "lobbyid").filter(|l| !l.is_empty() && l != "0") {
                 connect = format!("+connect_lobby {lobby}");
             }
         }
-        Some(GameInvite { app_id, connect })
+        Some(GameInvite { app_id, connect, remoteplay })
     }
 
     fn group_invite_from(tag: &str) -> Option<GroupInviteRef> {
@@ -3418,7 +3457,7 @@ pub mod chat {
                 }
             }
         }
-        Some(GameInvite { app_id, connect: String::from_utf8_lossy(&bytes).into_owned() })
+        Some(GameInvite { app_id, connect: String::from_utf8_lossy(&bytes).into_owned(), remoteplay: None })
     }
 
     #[cfg(test)]
@@ -3429,9 +3468,38 @@ pub mod chat {
         fn steam_invites() {
             let (text, inv) = parse(r#"[gameinvite  appid="570" connect="+invite 30095787509687845 -launchsource2"][/gameinvite]"#);
             assert_eq!(text, "");
-            assert_eq!(inv, Some(GameInvite { app_id: 570, connect: "+invite 30095787509687845 -launchsource2".into() }));
+            assert_eq!(inv, Some(GameInvite { app_id: 570, connect: "+invite 30095787509687845 -launchsource2".into(), remoteplay: None }));
             let (_, inv) = parse(r#"[lobbyinvite appid="477160" lobbyid="109775241000000001"][/lobbyinvite]"#);
             assert_eq!(inv.unwrap().connect, "+connect_lobby 109775241000000001");
+        }
+
+        #[test]
+        fn remote_play_invites() {
+            let field = |text: &str| parse(&format!(r#"[gameinvite appid="620" connect="" remoteplay="{text}"][/gameinvite]"#)).1.map(|invite| invite.remoteplay);
+            let sent = "session=1a2B%2F3&transport=sdr&restricted_countries=XA,XB";
+            assert_eq!(field(sent), Some(Some(sent.into())));
+            // An ordinary invitation, as Steam reads it.
+            assert_eq!(field(""), Some(None));
+            assert_eq!(parse(r#"[gameinvite appid="620" connect=""][/gameinvite]"#).1, Some(GameInvite { app_id: 620, ..Default::default() }));
+            // One that can't be handed over is none, and not an ordinary one either.
+            for bad in ["a=1\n&b=2", "a=1\0", "a=1\u{1b}[2J", "a=\u{85}1"] {
+                assert_eq!(field(bad), None, "{bad:?}");
+            }
+            // Neither from inside another value nor from another tag.
+            let ordinary = |raw: &str| assert_eq!(parse(raw).1, Some(GameInvite { app_id: 620, connect: "+connect_lobby 5 remoteplay=evil appid=7".into(), remoteplay: None }), "{raw}");
+            ordinary(r#"[gameinvite connect="+connect_lobby 5 remoteplay=evil appid=7" appid="620"][/gameinvite]"#);
+            ordinary(r#"[lobbyinvite appid="620" connect="+connect_lobby 5 remoteplay=evil appid=7" remoteplay="a=1"][/lobbyinvite]"#);
+            assert_eq!(parse(r#"[GameInvite appid="620" connect="x remoteplay=evil" remoteplay="a=1"][/GameInvite]"#).1.unwrap().remoteplay, Some("a=1".into()));
+            assert!(field(&"a".repeat(LONGEST_REMOTE_PLAY)).is_some());
+            assert_eq!(field(&"a".repeat(LONGEST_REMOTE_PLAY + 1)), None);
+
+            let path = |text: &str| GameInvite { app_id: 620, remoteplay: Some(text.into()), ..Default::default() }.remote_play_path(76561197960265729).unwrap();
+            assert_eq!(path(sent), format!("remoteplay/connect/76561197960265729?appid=620&{sent}"));
+            // Steam's programs may take these apart where they stand as they are.
+            assert_eq!(path("a=1 2\" -shutdown '$x' \\é"), "remoteplay/connect/76561197960265729?appid=620&a=1%202%22%20-shutdown%20%27%24x%27%20%5C%C3%A9");
+            assert_eq!(GameInvite::default().remote_play_path(1), None);
+            // A chat that was kept by an earlier version.
+            assert_eq!(serde_json::from_str::<GameInvite>(r#"{"app_id":10,"connect":""}"#).unwrap(), GameInvite { app_id: 10, ..Default::default() });
         }
 
         #[test]
@@ -3462,10 +3530,10 @@ pub mod chat {
 
         #[test]
         fn links() {
-            let me = GameInvite { app_id: 10, connect: "+connect_lobby 1234 -x \"a b\"".into() };
+            let me = GameInvite { app_id: 10, connect: "+connect_lobby 1234 -x \"a b\"".into(), remoteplay: None };
             assert_eq!(me.link(), "steam://run/10//+connect_lobby%201234%20-x%20%22a%20b%22");
             assert_eq!(parse(&format!("Join me! {}", me.link())).1, Some(me));
-            let plain = GameInvite { app_id: 477160, connect: String::new() };
+            let plain = GameInvite { app_id: 477160, ..Default::default() };
             assert_eq!(plain.link(), "steam://run/477160");
             assert_eq!(parse("Play it with me! steam://run/477160 now").1, Some(plain));
         }
@@ -3480,7 +3548,7 @@ pub mod chat {
             assert_eq!(parse("no tags").1, None);
             let (text, inv) = parse("Сыграем в Human Fall Flat? steam://run/477160");
             assert_eq!(text, "Сыграем в Human Fall Flat? steam://run/477160");
-            assert_eq!(inv, Some(GameInvite { app_id: 477160, connect: String::new() }));
+            assert_eq!(inv, Some(GameInvite { app_id: 477160, ..Default::default() }));
         }
 
         #[test]

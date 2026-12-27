@@ -12,6 +12,7 @@ mod cloud;
 mod friends;
 mod game_page;
 mod profile_page;
+mod remote;
 mod screenshots;
 mod tools;
 mod voice;
@@ -140,6 +141,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     });
     events.push(Event::History { friend: ferris, messages: history });
     events.extend([self::chat::history(now), self::chat::links(now)]);
+    events.extend(self::chat::invitations(now));
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
         steam_id: me,
@@ -598,7 +600,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
         cursor: None,
         items: vec![
             model::AppReview {
-                id: "demo-1".into(),
+                id: "1".into(),
                 author: 76561197960265729 + 100,
                 minutes_played: 5_400,
                 minutes_at_review: 1_800,
@@ -611,7 +613,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
                 free: false,
             },
             model::AppReview {
-                id: "demo-2".into(),
+                id: "2".into(),
                 author: 76561197960265729 + 101,
                 minutes_played: 12_200,
                 minutes_at_review: 9_000,
@@ -624,7 +626,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
                 free: false,
             },
             model::AppReview {
-                id: "demo-3".into(),
+                id: "3".into(),
                 author: 76561197960265729 + 102,
                 minutes_played: 420,
                 minutes_at_review: 360,
@@ -638,6 +640,9 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             },
         ],
     };
+    let friend = model::AppReview { id: "4".into(), author: BASE + 100, minutes_played: 3_000, minutes_at_review: 3_000, recommended: true, text: "Play it with a pad.".into(), created: now - 86_400 * 40, ..Default::default() };
+    out.push(Event::FriendReviews { steam_id: ME, app_id: 1145360, result: Ok(vec![friend]) });
+    out.push(Event::ReviewVoted { review: 2, vote: model::ReviewVote::Helpful, result: Ok(()) });
     for id in [1145360, 413150, 367520, 646570, 268910, 477160, 1245620, 570] {
         out.push(Event::AppReviews { app_id: id, filter: model::ReviewFilter::default(), more: false, result: Ok(sample_reviews.clone()) });
     }
@@ -830,6 +835,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
         while let Some(cmd) = rx.recv().await {
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
@@ -842,6 +848,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
+                Command::HandOver(errand) => sink(Event::HandOverFailed { errand, error: "The demo starts no other programs.".into() }),
                 Command::Voice(op) => voice.answer(op).into_iter().for_each(|e| sink(e)),
                 // The real page, signed out.
                 // Public pages show what they hold today, read without an account.
@@ -913,6 +920,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::LoadRemotePcs => sink(pcs.list()),
+                Command::AskRemotePc { pc, ask } => pcs.ask(pc, ask).into_iter().for_each(|e| sink(e)),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),

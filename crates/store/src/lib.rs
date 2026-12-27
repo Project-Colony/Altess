@@ -12,6 +12,7 @@ pub mod itad;
 pub mod offers;
 pub mod points;
 pub mod query;
+pub mod sale;
 pub mod search;
 pub mod html;
 

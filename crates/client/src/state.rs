@@ -82,6 +82,10 @@ pub struct State {
     pub private_apps: Option<std::collections::HashSet<AppId>>,
     /// Your own review of each game looked up (`None`: none written).
     pub my_reviews: HashMap<AppId, Result<Option<model::UserReview>, String>>,
+    /// What your friends wrote about each game that was looked at.
+    pub friend_reviews: HashMap<AppId, Result<Vec<model::AppReview>, String>>,
+    /// Your votes on reviews since the start of Aurora. Steam's lists don't say how you voted before.
+    pub review_votes: HashMap<u64, model::ReviewVote>,
     /// The store's personal picks for this account (after sign-in).
     pub store_recs: Option<model::StoreRecommendations>,
     pub groups: HashMap<SteamId, Result<Vec<model::UserGroup>, String>>,
@@ -105,6 +109,9 @@ pub struct State {
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
+    /// The other computers that are signed in to the account, as far as a page
+    /// has asked for them.
+    pub remote_pcs: Vec<crate::client_comm::Pc>,
     /// Purchase history loaded so far (pages appended).
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
@@ -295,11 +302,14 @@ impl State {
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
+                    self.remote_pcs.clear();
                     self.friend_categories.clear();
                     self.emoticons = None;
                     self.trade_offer_url = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
+                    self.friend_reviews.clear();
+                    self.review_votes.clear();
                     self.wallet_country.clear();
                     self.limited = false;
                 }
@@ -498,6 +508,11 @@ impl State {
                     devices.retain(|d| d.id != *id);
                 }
             }
+            Event::RemotePcs(pcs) => {
+                self.remote_pcs = pcs.clone();
+                self.forget_remote_games();
+            }
+            Event::RemotePcAsked { .. } => {}
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
                     page.rows.extend(next.rows.iter().cloned());
@@ -562,7 +577,15 @@ impl State {
                 }
             }
             // Asked for by an account that has signed out since.
-            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } | Event::FriendReviews { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::FriendReviews { app_id, result, .. } => {
+                self.friend_reviews.insert(*app_id, result.clone());
+            }
+            Event::ReviewVoted { review, vote, result: Ok(()) } => {
+                // One vote at a time, as on Steam's pages.
+                self.review_votes.insert(*review, *vote);
+            }
+            Event::ReviewVoted { .. } => {}
             Event::Achievements { app_id, result, .. } => {
                 if let Ok(list) = result {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
@@ -924,6 +947,7 @@ impl State {
             Event::ProfileFound { .. } | Event::PeopleFound { .. } | Event::FriendInvite(_) | Event::FriendRequestRefused | Event::FriendInviteRedeemed { .. } => {}
             Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
+            Event::HandOverFailed { .. } => {}
             // The page of the screenshots keeps them.
             Event::Screenshots(_) => {}
             Event::Error(msg) => {
@@ -1016,6 +1040,7 @@ impl State {
                 self.link = *l;
                 if !self.online() {
                     self.family_running.clear();
+                    self.forget_remote_games();
                 }
             }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
@@ -1052,6 +1077,14 @@ impl State {
     /// Connected to Steam (not offline mode, not reconnecting).
     pub fn online(&self) -> bool {
         self.link == crate::Link::Online
+    }
+
+    /// Without a connection nobody knows what the other computers do. They stay
+    /// listed: only Steam's next list says which of them have gone.
+    fn forget_remote_games(&mut self) {
+        if !self.online() {
+            self.remote_pcs.iter_mut().for_each(|pc| (pc.apps, pc.error) = (None, None));
+        }
     }
 
     /// Whether this running game can be told to join somebody. It can on our
@@ -1376,6 +1409,24 @@ mod family_tests {
             state.apply(&Event::LaunchMode { app_id: 10, mode });
             assert_eq!(state.hears_joins(10), hears);
         }
+    }
+
+    #[test]
+    fn votes_and_reviews_of_friends_belong_to_the_account() {
+        use model::ReviewVote::*;
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        let reviews = |steam_id| Event::FriendReviews { steam_id, app_id: 570, result: Ok(vec![Default::default()]) };
+        state.apply(&login(20));
+        state.apply(&reviews(20));
+        state.apply(&Event::ReviewVoted { review: 1, vote: Helpful, result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: Funny(true), result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: NotHelpful, result: Err("no".into()) });
+        assert_eq!(state.review_votes[&1], Funny(true), "a refused vote changes nothing");
+        // Somebody else signs in, then the last answer for the first account comes.
+        state.apply(&login(30));
+        state.apply(&reviews(20));
+        assert!(state.review_votes.is_empty() && state.friend_reviews.is_empty());
     }
 
     #[test]

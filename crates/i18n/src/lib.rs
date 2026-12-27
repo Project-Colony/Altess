@@ -168,9 +168,9 @@ pub fn tr_dyn(english: &str) -> String {
     }
 }
 
-/// Errors of a download, a move or an upload that have a value in them. They come as whole
-/// sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 16] = [
+/// Errors that have a value in them, mostly of a download, a move or an upload. They come
+/// as whole sentences, so [`tr_dyn`] has to find the values in them again.
+const WITH_VALUES: [&str; 19] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -187,6 +187,9 @@ const WITH_VALUES: [&str; 16] = [
     "Steam Chat couldn't start the upload ({why}).",
     "Steam Chat rejected the upload session ({why}).",
     "Steam Chat couldn't deliver the attachment ({why}).",
+    "Couldn't start Steam: {why}",
+    "Couldn't start Steam Link: {why}",
+    "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again.",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
@@ -277,6 +280,17 @@ mod tests {
     }
 
     #[test]
+    fn dates_of_the_store_have_their_words() {
+        // The short name of this month is "may" and "мая".
+        let may = |lang| table(lang).unwrap()["May|month"];
+        assert_eq!([Lang::Spanish, Lang::Russian, Lang::French].map(may), ["Mayo", "Май", "Mai"]);
+        // They come from the store crate, whose strings are not collected below.
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
+            assert!(["Coming soon", "To be announced"].iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
+        }
+    }
+
+    #[test]
     fn errors_with_a_value_are_found_again() {
         let of = |text: &str| WITH_VALUES.iter().find_map(|t| values(text, t));
         assert_eq!(of("Not enough disk space: needs 12 MB more"), Some(vec![("n", "12".into())]));
@@ -287,6 +301,7 @@ mod tests {
         assert_eq!(of(link), Some(vec![("path", "pfx/dosdevices/c:".into()), ("why", "Operation not permitted (os error 1)".into())]));
         assert_eq!(of("Steam Chat rejected the upload session (403 Forbidden)."), Some(vec![("why", "403 Forbidden".into())]));
         assert_eq!(of("no content servers available"), None);
+        assert_eq!(of("Couldn't start Steam Link: No such file or directory"), Some(vec![("why", "No such file or directory".into())]));
         for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
             assert!(WITH_VALUES.iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
         }

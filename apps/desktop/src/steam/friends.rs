@@ -987,7 +987,7 @@ fn person(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona, group: &str, 
 }
 
 /// Scrolls to a row that the keyboard has come to.
-fn follow_keyboard(ui: &Ui, resp: &Response) {
+pub(crate) fn follow_keyboard(ui: &Ui, resp: &Response) {
     if resp.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         resp.scroll_to_me(None);
     }

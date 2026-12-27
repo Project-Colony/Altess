@@ -5,10 +5,10 @@
 
 use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
 use super::picker::{self, Completion, Picked, Whose};
-use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
+use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, game_invite, glyphs, settings_window};
 use crate::app::SteamApp;
 use crate::builtin::{chat_outgoing as outgoing, chat_render};
-use crate::builtin::community::{Attach, Sender, attach, game_invite_card};
+use crate::builtin::community::{Attach, Sender, attach};
 use crate::builtin::group_chat::{self, ChatTarget, GroupModal, GroupUiState};
 use client::{ChatRecipient, Command, State as Client};
 use egui::{Align, Align2, Color32, CornerRadius, Id, Key, Margin, Modifiers, PointerButton, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
@@ -26,7 +26,7 @@ use ui::widgets::{self as w, EditMenu};
 pub const FIRST_SIZE: [f32; 2] = [740.0, 650.0];
 const LEAST_SIZE: [f32; 2] = [400.0, 400.0];
 
-const SQUARE: CornerRadius = CornerRadius::ZERO;
+pub(super) const SQUARE: CornerRadius = CornerRadius::ZERO;
 /// The tab in front and the line under the tabs.
 const FRONT: Color32 = hex(0x3a3e46);
 const TAB: Vec2 = vec2(189.0, 36.0);
@@ -681,7 +681,7 @@ fn local(unix: u64) -> i64 {
     unix as i64
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -728,6 +728,11 @@ fn written(unix: u64, now: u64, clock: impl Fn(u64) -> i64) -> String {
         2..=5 => format!("{} {time}", weekday(at)),
         _ => format!("{}, {time}", ui::date(at.max(0) as u64)),
     }
+}
+
+/// The time of day when somebody wrote.
+pub(super) fn time_of_day(unix: u64) -> String {
+    written(unix, unix, local)
 }
 
 fn day_line(ui: &mut Ui, clock: i64) {
@@ -1021,7 +1026,11 @@ impl<'a, C: Sender> Shown<'a, C> {
         chat_render::render_media(ui, &self.links, m.media);
         ui.spacing_mut().item_spacing = CARD_SPACING;
         if let Some(invite) = m.invite {
-            game_invite_card(ui, self.t, self.state, invite, m.from, join);
+            let to = match self.room {
+                Room::Friend(friend) => self.state.persona(friend).display_name(),
+                Room::Group { group, .. } => self.state.group_display_name(group),
+            };
+            game_invite::show(ui, self.t, self.state, &game_invite::Invited { invite, from: m.from, to, time: m.name.0, link: linked }, join);
         }
         if let Some(invite) = m.group_invite {
             group_chat::invite_card(ui, self.t, self.state, self.client, invite, mine, join);
@@ -1151,6 +1160,20 @@ fn deed(ui: &mut Ui, p: &Persona, time: u64, add: impl FnOnce(&mut Ui)) -> egui:
     resp
 }
 
+/// Columns of a mesh over a box, narrow enough for the arcs of its corners.
+pub(super) fn fine(rect: Rect) -> u32 {
+    (rect.width() / 2.0).ceil().max(1.0) as u32
+}
+
+/// The ground of a box in the history, with Steam's light in its corner.
+pub(super) fn box_light(rect: Rect, strength: f32) -> egui::Mesh {
+    let light = rect.lerp_inside(vec2(0.2, 0.2));
+    s::shaded(rect, fine(rect), 6, 8.0, |at| {
+        let d = (at - light).length() / 256.0;
+        if d < 0.5 { w::mix(hex(0x3d444e), hex(0x292c33), d * 2.0) } else { w::mix(hex(0x292c33), hex(0x24272e), d * 2.0 - 1.0) }.gamma_multiply(strength)
+    })
+}
+
 /// The box that tells of a room effect, with the button that lets it fly again.
 /// Steam draws nothing for one that it does not know, and so does this.
 fn effect(ui: &mut Ui, state: &Client, m: &Said, name: &str) -> Option<egui::Response> {
@@ -1165,12 +1188,7 @@ fn effect(ui: &mut Ui, state: &Client, m: &Said, name: &str) -> Option<egui::Res
     let size = vec2((words.size().x + 32.0 + 38.0 + 24.0 + wide).clamp(300.0_f32.min(room), room), words.size().y.max(30.0) + 32.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, words.text()));
-    let light = rect.lerp_inside(vec2(0.2, 0.2));
-    let shine = |at: egui::Pos2| {
-        let d = (at - light).length() / 256.0;
-        if d < 0.5 { w::mix(hex(0x3d444e), hex(0x292c33), d * 2.0) } else { w::mix(hex(0x292c33), hex(0x24272e), d * 2.0 - 1.0) }.gamma_multiply(0.5)
-    };
-    ui.painter().add(s::shaded(rect, 48, 6, 8.0, shine));
+    ui.painter().add(box_light(rect, 0.5));
     effects::icon(ui, Rect::from_center_size(pos2(rect.left() + 31.0, rect.center().y), Vec2::splat(30.0)), name);
     ui.painter().galley(pos2(rect.left() + 54.0, rect.center().y - words.size().y / 2.0), words, TEXT);
     let place = Rect::from_center_size(pos2(rect.right() - 16.0 - wide / 2.0, rect.center().y), vec2(wide, 28.0));
