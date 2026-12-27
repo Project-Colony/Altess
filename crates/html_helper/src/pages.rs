@@ -1270,6 +1270,22 @@ fn forbid_core_files() {
     unsafe { setrlimit(RLIMIT_CORE, &[0, 0]) };
 }
 
+/// NVIDIA's decoders do not start in WebKit's sandbox, but GStreamer still chooses
+/// them, and with this driver the pictures of the others stay black on their way
+/// through OpenGL (WebKitGTK 2.54.5, driver 620). With both turned off videos play.
+/// Before WebKit loads, and while no other thread could read the environment.
+fn decode_without_nvidia() {
+    if !std::path::Path::new("/dev/nvidiactl").exists() {
+        return;
+    }
+    let ranks = "nvav1dec:NONE,nvh264dec:NONE,nvh265dec:NONE,nvvp8dec:NONE,nvvp9dec:NONE";
+    let own = std::env::var("GST_PLUGIN_FEATURE_RANK").map(|own| format!(",{own}")).unwrap_or_default();
+    unsafe {
+        std::env::set_var("GST_PLUGIN_FEATURE_RANK", format!("{ranks}{own}"));
+        std::env::set_var("WEBKIT_GST_DISABLE_GL_SINK", "1");
+    }
+}
+
 /// End this process at once.
 fn end() -> ! {
     unsafe extern "C" {
@@ -1283,6 +1299,7 @@ fn end() -> ! {
 /// After that only the windows of a payment that is under way stay.
 pub fn run() {
     forbid_core_files();
+    decode_without_nvidia();
     let Some(api) = load() else { return };
     let api = API.get_or_init(|| api);
     unsafe {
