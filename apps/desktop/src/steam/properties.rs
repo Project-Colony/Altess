@@ -946,6 +946,10 @@ impl Library {
         ui.add_space(1.0);
         let table = Rect::from_min_max(table, pos2(table.x + ui.available_width(), ui.cursor().top()));
         p.rect_stroke(table, SQUARE, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+        if self.private_version(ctx, game.id).is_some() {
+            ui.add_space(10.0);
+            s::text(ui, crate::builtin::library::private::why(), 13.0, 18.0, s::TEXT_DIM);
+        }
         if let Some(branch) = picked {
             // Back to what is on the disk there is nothing to fetch, but for a download of the other version.
             let idle = branch == there && !ctx.state.downloads.contains_key(&game.id) && !ctx.state.download_queue.contains(&game.id);
@@ -1854,8 +1858,14 @@ mod tests {
             }
         };
         assert_eq!(tick("beta"), "beta");
-        // Nobody can fetch a version that needs a code, or is gone.
-        assert_eq!([tick("secret"), tick("gone")], ["public", "public"]);
+        assert_eq!(tick("gone"), "public", "Steam took it away");
+
+        // One that needs a code can't be fetched, so the player is asked.
+        let mut bench = Bench::new(PropTab::Dlc).with_file("secret", "appmanifest_7.acf", &manifest("secret"));
+        bench.click(pos2(bench.text("INSTALL").center().x + 6.0, bench.text("Pack").center().y));
+        assert!(bench.sent.is_empty() && bench.library.launch_dialog_pending());
+        bench.open(APP, PropTab::Betas);
+        assert!(bench.has(crate::builtin::library::private::why()));
     }
 
     /// The session puts the new choice in the place of the old one.

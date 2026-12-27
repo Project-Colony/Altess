@@ -152,22 +152,22 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui::{Event, Key, Pos2, Shape};
 
-    struct Bench {
+    pub(in super::super) struct Bench {
         egui: egui::Context,
         theme: Theme,
-        state: client::State,
-        local: local::LocalState,
-        library: Library,
+        pub state: client::State,
+        pub local: local::LocalState,
+        pub library: Library,
         size: egui::Vec2,
         toasts: Vec<String>,
     }
 
     impl Bench {
-        fn new(theme: Theme) -> Self {
+        pub fn new(theme: Theme) -> Self {
             let egui = egui::Context::default();
             ui::install_fonts(&egui);
             theme.apply(&egui);
@@ -181,7 +181,7 @@ mod tests {
             Self { library: Library { egui: Some(egui.clone()), ..Default::default() }, egui, theme, state, local, size: vec2(1268.0, 1384.0), toasts: Vec::new() }
         }
 
-        fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<Command> {
+        pub fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<Command> {
             let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
             let client = client::Client::from_sender(sender);
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
@@ -220,7 +220,7 @@ mod tests {
             (texts, sent)
         }
 
-        fn press(&mut self, label: &str) -> Vec<Command> {
+        pub fn press(&mut self, label: &str) -> Vec<Command> {
             self.frame(vec![]);
             let at = self.frame(vec![]).0.into_iter().find(|t| t.0.ends_with(label)).unwrap_or_else(|| panic!("no {label}")).1.center();
             let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -233,7 +233,7 @@ mod tests {
         CloudReport { app_id: 292030, elsewhere: vec![other], ..Default::default() }
     }
 
-    fn steam() -> Theme {
+    pub(in super::super) fn steam() -> Theme {
         Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }
     }
 

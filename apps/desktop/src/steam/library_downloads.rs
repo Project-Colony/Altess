@@ -20,12 +20,15 @@ pub(crate) struct WaitingUpdate {
     pub by_itself: bool,
     /// Not before this time, in seconds since 1970: Steam has planned it so.
     pub at: Option<u64>,
+    /// Only the official client can fetch it.
+    pub private: bool,
 }
 
 impl Library {
     /// The games that wait for an update, by name.
     pub(crate) fn steam_updates(&mut self, ctx: &Ctx) -> Vec<WaitingUpdate> {
-        let newer: BTreeSet<AppId> = self.games_needing_update(ctx).into_iter().map(|g| g.0).collect();
+        let mut newer: BTreeSet<AppId> = self.games_needing_update(ctx).into_iter().map(|g| g.0).collect();
+        newer.extend(ctx.local.games.iter().filter(|g| self.outdated(ctx, g)).map(|g| g.app_id));
         let due = |g: &&InstalledGame| {
             let begun = matches!(g.state, model::InstallState::UpdateRequired | model::InstallState::Downloading);
             (begun || newer.contains(&g.app_id)) && matches!(setup_state(ctx, g.app_id, true), Setup::Installed)
@@ -40,6 +43,7 @@ impl Library {
             size: ctx.state.download_requests.iter().find(|r| r.app_id == g.app_id).map(|r| r.fetched).filter(|f| f.1 > 0).or_else(|| local::manage::pending_update(g)),
             at: self.planned(g),
             by_itself: self.update_rule(g.app_id) != 1 && (waits(g.app_id) || g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id)),
+            private: self.private_version(ctx, g.app_id).is_some(),
         }).collect();
         list.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
         list

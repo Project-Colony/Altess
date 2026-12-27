@@ -6,6 +6,8 @@ use super::{Entry, entries};
 
 #[path = "library_cloud.rs"]
 pub(crate) mod cloud;
+#[path = "library_private.rs"]
+pub(crate) mod private;
 #[path = "library_game_data.rs"]
 mod game_data;
 #[path = "library_news.rs"]
@@ -484,6 +486,7 @@ pub struct Library {
     cloud_hold: Option<CloudHold>,
     /// The other questions about saves, before a game starts.
     cloud_question: Option<cloud::Question>,
+    private_question: Option<private::Question>,
     /// One of these questions was just answered: the game, and whether it starts.
     pub(crate) launch_answer: Option<(AppId, bool)>,
     /// Games whose conflict the player has heard of.
@@ -1644,6 +1647,7 @@ impl Library {
             && !ctx.state.downloads.contains_key(&id)
             && !ctx.state.download_queue.contains(&id)
             && !self.auto_queued.contains(&id)
+            && self.private_version(ctx, id).is_none()
     }
 
     /// The games that are sorted by another name than their own.
@@ -3692,6 +3696,9 @@ impl Library {
             ctx.toast(t!("Added to downloads"));
             return;
         }
+        if self.holds_private(ctx, id, &library, &platform, auto) {
+            return;
+        }
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
@@ -3700,8 +3707,8 @@ impl Library {
         let branch = Some(s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| {
             let installed = local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1;
             let app = ctx.state.apps.as_ref()?.get(&id)?;
-            // One that needs a code can't be fetched, and one that Steam took away isn't there.
-            app.branches.iter().any(|b| b.name == installed && !b.password).then_some(installed)
+            // One that Steam took away isn't there.
+            app.branches.iter().any(|b| b.name == installed).then_some(installed)
         });
         ctx.send(Command::Install(client::download::InstallRequest {
             app_id: id,
@@ -4284,7 +4291,7 @@ impl Library {
 
     /// Hidden from the library by the user.
     pub(crate) fn launch_dialog_pending(&self) -> bool {
-        self.cloud_hold.is_some() || self.cloud_question.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
+        self.cloud_hold.is_some() || self.cloud_question.is_some() || self.private_question.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
     /// "Uninstall?" for a game whose page may not be open.
@@ -4331,6 +4338,7 @@ impl Library {
         self.steam_end_renaming(ui);
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.cloud_question(ui, &t, ctx);
+        self.ask_private(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
         // Steam keeps a game's Properties open whatever page the main window
         // shows, and what they ask for as well; the other themes draw these
@@ -4349,9 +4357,14 @@ impl Library {
         }
     }
 
+    /// Whether Aurora has a newer build for a game.
+    fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
+        self.outdated(ctx, g) && self.private_version(ctx, g.app_id).is_none()
+    }
+
     /// Is a newer build of the installed version out? (Cached: it reads the
     /// game's manifest from disk.)
-    fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
+    fn outdated(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
         if g.state == model::InstallState::UpdateRequired {
             return true;
         }

@@ -94,6 +94,8 @@ struct Item {
     notes: Option<usize>,
     /// When it begins by itself, on the local clock.
     at: u64,
+    /// See [`WaitingUpdate::private`].
+    private: bool,
 }
 
 impl Item {
@@ -425,11 +427,11 @@ impl Downloads {
         let clock = local(now());
         // The order among those that wait.
         waiting.sort_by_key(|u| u.rule != 2);
-        for WaitingUpdate { id, name, rule, size, by_itself, at } in waiting {
+        for WaitingUpdate { id, name, rule, size, by_itself, at, private } in waiting {
             let failed = state.downloads.get(&id).filter(|d| d.phase == DownloadPhase::Failed && !cancelled(d)).cloned();
             let at = self.begins(at.map(local), clock);
             let section = if by_itself && at > clock { SCHEDULED } else { WAITING };
-            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None, at });
+            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None, at, private });
         }
         out.lists[SCHEDULED].sort_by_key(|i| i.at);
         let mut ended: Vec<&DownloadStatus> = state.downloads.values().filter(|d| !next.iter().chain(&out.top).chain(&out.lists[WAITING]).chain(&out.lists[SCHEDULED]).any(|i| i.id == d.app_id)).collect();
@@ -907,7 +909,7 @@ impl Downloads {
             let text = |hover| LayoutJob::single_section(t!("Download all").into(), egui::TextFormat::simple(w::font(12.0), if hover { s::BLUE } else { s::TEXT_DIM }));
             let (left, clicked) = end_line(ui, "download-all", pos2(end, y), t!("Download all"), text);
             if clicked {
-                acts.push(Act::FetchAll(items.iter().filter(|i| i.installed).map(|i| i.id).collect()));
+                acts.push(Act::FetchAll(items.iter().filter(|i| i.installed && !i.private).map(|i| i.id).collect()));
             }
             end = left - 10.0;
         }
@@ -1085,6 +1087,9 @@ impl Downloads {
                 Some(part) => percent(part, t!("Next|downloads")),
                 None => _ = several(t!("Next|downloads"), s::TEXT_DIM),
             }
+        } else if item.private {
+            let place = several(t!("Private version"), s::TEXT_DIM);
+            ui.interact(place, ground.id.with("private"), Sense::hover()).on_hover_text(crate::builtin::library::private::why());
         } else if waits {
             let resp = several(t!("Update on Launch"), s::TEXT_DIM);
             if spot(ui, ("rule", item.id), resp, t!("Update on Launch")).clicked() {
