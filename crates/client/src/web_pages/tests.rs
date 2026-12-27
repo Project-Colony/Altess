@@ -36,6 +36,25 @@ fn reads_the_front_of_a_games_workshop() {
 }
 
 #[test]
+fn a_workshop_says_what_its_lists_can_do() {
+    let about = |config: Value| read_about(&answers(&page(json!([asked(json!(["workshop_config_v8", 10, "english"]), config)]))).unwrap(), 10);
+    let plain = about(json!({ "cansubscribefrombrowseview": true, "showplayeditemsfilter": false }));
+    assert_eq!((plain.from_lists, plain.played), (true, false));
+    assert!(about(json!({ "showplayeditemsfilter": true })).played);
+}
+
+#[tokio::test]
+async fn a_list_of_the_account_needs_the_account() {
+    let of = |mine: &str| Request::WorkshopItems(ItemQuery { app_id: 10, mine: mine.into(), ..Default::default() });
+    assert!(of("mysubscriptions").of_account() && !of("").of_account());
+    assert!(Request::GameForums { list: "recent", text: String::new(), language: String::new() }.of_account());
+    let shops = ShopSort::ALL.map(|sort| Request::Workshops { sort, page: 1, language: String::new() }.of_account());
+    assert_eq!(shops, [false, false, true, true, true]);
+    // Refused before anything is sent.
+    assert!(handle(Web::anonymous().into(), of("myfavorites")).await.result.is_err());
+}
+
+#[test]
 fn reads_a_page_of_workshop_items() {
     let list = json!({ "eresult": 1, "current_page": 1, "total_pages": 1000, "total_count": 375052, "results": [{ "publishedfileid": "5", "title": "Pack", "content_descriptorids": [4] }, { "publishedfileid": "6", "title": "Mod" }] });
     let got = read_items(&answers(&page(json!([asked(json!(["workshop_browse", { "appid": 10 }, 1]), list)]))).unwrap(), 10).unwrap();

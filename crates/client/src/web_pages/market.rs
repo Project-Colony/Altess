@@ -79,6 +79,9 @@ pub struct Facet {
 pub struct Found {
     pub goods: Vec<Good>,
     pub total: u64,
+    /// The currency of the prices: the account's, or what Steam gives somebody
+    /// signed out, whatever was asked for. 0: there are none.
+    pub currency: i32,
     /// Only with the first page of a game: its groups of tags.
     pub facets: Vec<Facet>,
     /// Every game that has something to sell, with the first page.
@@ -264,7 +267,8 @@ fn search_args(q: &Query) -> Value {
 
 pub(super) async fn search(web: &Web, q: &Query) -> Result<Found, String> {
     let list = query_action(&web.http, "Search", &[search_args(q)], &q.language).await?;
-    let mut found = Found { goods: read_goods(&list), total: number(&list, "total_count"), ..Default::default() };
+    let currency = number(&list["results"][0], "eCurrency") as i32;
+    let mut found = Found { goods: read_goods(&list), total: number(&list, "total_count"), currency, ..Default::default() };
     if q.start == 0 {
         // The groups of tags and the games stand in the page itself.
         let app = q.app_id.to_string();

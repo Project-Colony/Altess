@@ -71,6 +71,17 @@ impl Request {
     pub fn key(&self) -> String {
         format!("{self:?}")
     }
+
+    /// A list of the account's own. To somebody signed out Steam sends the
+    /// list of everybody instead, without a word.
+    fn of_account(&self) -> bool {
+        match self {
+            Request::WorkshopItems(q) => !q.mine.is_empty(),
+            Request::Workshops { sort, .. } => matches!(sort, ShopSort::RecentlyPlayed | ShopSort::Owned | ShopSort::RecentlyVisited),
+            Request::GameForums { list, text, .. } => *list != "popular" && text.trim().is_empty(),
+            _ => false,
+        }
+    }
 }
 
 /// The answers so far.
@@ -206,6 +217,10 @@ pub struct About {
     pub text: String,
     pub picture: Option<String>,
     pub more: String,
+    /// Its items can be subscribed to from a list, and sorted by how much they
+    /// are played.
+    pub from_lists: bool,
+    pub played: bool,
     pub tags: Vec<Tags>,
     /// Add-ons that items need, their names and how many items need each. Only
     /// the front page has the names.
@@ -228,9 +243,10 @@ pub struct Home {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct ItemQuery {
     pub app_id: AppId,
-    /// `trend`, `toprated`, `mostrecent`, `lastupdated`, `totaluniquesubscribers`.
+    /// `trend`, `toprated`, `mostrecent`, `lastupdated`, `totaluniquesubscribers`,
+    /// `playtime_trend`, and `textsearch` for how well an item fits the words.
     pub sort: String,
-    /// For `trend`: how many days back.
+    /// For the orders with `trend` in their name: how many days back.
     pub days: u32,
     pub search: String,
     /// `readytouseitems` or `collections`.
@@ -289,6 +305,9 @@ pub async fn handle(web: std::sync::Arc<Web>, req: Request) -> Response {
 }
 
 async fn load(web: &Web, req: Request) -> Result<Page, String> {
+    if web.me == 0 && req.of_account() {
+        return Err("Couldn't sign in to Steam Community to read this list".into());
+    }
     let url = |path: &str, args: &[(&str, &str)]| -> Result<String, String> { reqwest::Url::parse_with_params(&format!("{COMMUNITY}/{path}"), args).map(String::from).map_err(|e| e.to_string()) };
     let get = async |path: &str, args: &[(&str, &str)]| crate::market::page(web, &url(path, args)?).await;
     match req {
@@ -326,7 +345,7 @@ async fn load(web: &Web, req: Request) -> Result<Page, String> {
         Request::WorkshopItems(q) => {
             let (app, page, days) = (q.app_id.to_string(), q.page.max(1).to_string(), q.days.to_string());
             let mut args = vec![("appid", app.as_str()), ("browsesort", &q.sort), ("section", &q.section), ("p", &page), ("l", &q.language)];
-            if q.sort == "trend" && q.days > 0 {
+            if q.sort.ends_with("trend") && q.days > 0 {
                 args.push(("days", &days));
             }
             if !q.search.is_empty() {
@@ -534,6 +553,8 @@ fn read_about(all: &Answers, app: AppId) -> About {
         text: text(config, "workshop_desc"),
         picture: Some(text(config, "workshop_header")).filter(|h| h.chars().all(|c| c.is_ascii_hexdigit()) && !h.is_empty()).map(|h| format!("https://shared.fastly.steamstatic.com/community_assets/images/apps/{app}/{h}.jpg")),
         more: crate::hub::valid_http_url(&text(config, "instructionsURL")).unwrap_or_default(),
+        from_lists: config["cansubscribefrombrowseview"] == true,
+        played: config["showplayeditemsfilter"] == true,
         tags: groups
             .iter()
             .map(|g| Tags {
