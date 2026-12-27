@@ -299,7 +299,6 @@
 "Show your system's title bar and window borders instead of Aurora's own." = "Показывать заголовок и рамку окна вашей системы вместо собственных Aurora."
 "Open Steam's web pages in Aurora" = "Открывать веб-страницы Steam в Aurora"
 "The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes." = "Торговая площадка, предложения обмена, поддержка, корзина, ваш аккаунт и другие страницы, которые есть только на сайте Steam, открываются в окне, где вход уже выполнен. Оплата продолжается на сайте PayPal или вашего банка в том же окне, и окно показывает имя этого сайта. Если настройка выключена или на компьютере нет WebKitGTK, все они открываются в браузере. Ответы на этих страницах, например о файлах cookie или возрасте, забываются при закрытии окна."
-"The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes." = "Торговая площадка, предложения обмена, поддержка, ваш аккаунт и другие страницы, которые есть только на сайте Steam, открываются в окне, где вход уже выполнен. Если настройка выключена или на компьютере нет WebKitGTK, они открываются в браузере. Оплата корзины и пополнение счёта всегда открываются в браузере. Ответы на этих страницах, например о файлах cookie или возрасте, забываются при закрытии окна."
 "Start with the friends list open" = "Открывать список друзей при запуске"
 
 # --- Store ---
@@ -334,7 +333,6 @@
 "Downloading games is the next milestone." = "Загрузка игр — следующий этап разработки."
 "Coming soon" = "Скоро"
 "Purchase" = "Купить"
-"Steam only takes payment on its website, so checkout opens in your browser." = "Steam принимает оплату только на своём сайте, поэтому оформление откроется в браузере."
 "About this game" = "Об игре"
 "System requirements" = "Системные требования"
 "Minimum" = "Минимальные"
