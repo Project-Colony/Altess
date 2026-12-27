@@ -257,8 +257,13 @@ fn markup(src: &str, id: AppId) -> String {
         rest = after.strip_prefix("[/img]").unwrap_or(after);
     }
     out.push_str(rest);
+    while let Some(at) = out.find("[p]").or_else(|| out.find("[p ")) {
+        let Some(end) = out[at..].find(']') else { break };
+        out.replace_range(at..=at + end, "<p>");
+    }
+    out = out.replace("[/p]", "</p>");
     // The end of a line behind a block is no line of its own.
-    for end in ["[/h1]", "[/h2]", "[/h3]", "[/p]", "[/list]", "[/olist]", "[/quote]"] {
+    for end in ["[/h1]", "[/h2]", "[/h3]", "</p>", "[/list]", "[/olist]", "[/quote]"] {
         out = out.replace(&format!("{end}\n"), end);
     }
     out.replace("\n[*]", "[*]").replace('\n', "<br>")
@@ -414,7 +419,7 @@ mod tests {
             "extra_details":{"eula":[{"name":"EULA","url":"https://store.steampowered.com//eula/1"}],
                 "early_access":{"why_bbcode":"[b]Why[/b]"},"anticheat":{"kernel_mode":true,"name":"BattlEye"},"interactive_elements":[1,3],
                 "press_review":[{"quote":"Good. ","score":"10/10","site":"IGN","url":"https://ign.com/"}],"user_account_third_party":"Account",
-                "section":[{"label":"Deluxe","content_bbcode":"[p][img src=\"{STEAM_APP_IMAGE}/extras/a.webp\" poster=\"{STEAM_APP_IMAGE}/extras/a.avif\" width=\"600\" height=\"300\" webm=\"{STEAM_APP_IMAGE}/extras/a.webm\"][/img][/p]\nText\r\nmore"}],
+                "section":[{"label":"Deluxe","content_bbcode":"[p align=\"start\"][img src=\"{STEAM_APP_IMAGE}/extras/a.webp\" poster=\"{STEAM_APP_IMAGE}/extras/a.avif\" width=\"600\" height=\"300\" webm=\"{STEAM_APP_IMAGE}/extras/a.webm\"][/img][/p]\nText\r\nmore"}],
                 "hardware_compatibility":{"steam_deck_tests":[{"display_type":3,"loc_token":"#SteamDeckVerified_TestResult_InterfaceTextIsNotLegible"},{"display_type":4,"loc_token":"#Other"}]},
                 "dlc_for_purchase":{"dlc":[{"appid":2,"packageid":20,"highlight_reason":1},{"appid":3},{"appid":2,"packageid":20}],"formatted_total_price":"5,85€"},
                 "links_and_info":{"stats_url":"https://a.example/stats"}}}"##;
@@ -428,7 +433,7 @@ mod tests {
         assert_eq!((page.deck_tests, page.addons_first), (vec![(3, "InterfaceTextIsNotLegible".to_owned())], vec![(2, 1)]));
         assert_eq!((page.addons, page.addons_price.as_deref(), page.stats.as_deref(), page.manual, page.unlocks), (vec![20], Some("5,85€"), Some("https://a.example/stats"), None, None));
         let files = format!("{APP_IMAGES}/1/extras/a");
-        assert_eq!(page.sections[0].1, format!("[p]<video poster=\"{files}.avif\" width=\"600\" height=\"300\"><source src=\"{files}.webm\"><source src=\"\"></video>[/p]Text<br>more"));
+        assert_eq!(page.sections[0].1, format!("<p><video poster=\"{files}.avif\" width=\"600\" height=\"300\"><source src=\"{files}.webm\"><source src=\"\"></video></p>Text<br>more"));
 
         // One in early access that is not out yet.
         let json = r#"{"is_early_access":true,"release":{"steam_release_date":1799989200,"is_coming_soon":true,"coming_soon_display":"date_full"},"extra_details":{"early_access":{"why_bbcode":"Why","pricing_bbcode":""}}}"#;
