@@ -4,8 +4,9 @@
 //! Data comes from Steam's unified services where they exist
 //! (`PublishedFile.*`, `Player.*`) and from steamcommunity.com pages where
 //! they don't (discussion forums, guide sections, comments). Everything here
-//! only reads, except [`Request::Vote`] and [`Request::Favorite`], which the
-//! user starts with a button.
+//! only reads, except [`Request::Vote`], [`Request::Favorite`],
+//! [`Request::PostStatus`] and what `community_actions` does, which the user
+//! starts with a button.
 
 use crate::market::Web;
 use crate::{Event, Sink};
@@ -70,6 +71,8 @@ pub enum Request {
     /// Post a status for your friends (public to them, under your name),
     /// tagged with a game (`app_id` 0: none). The user starts it (madonchik123 PR #107).
     PostStatus { text: String, app_id: AppId },
+    /// Accept or ignore an invitation to a group.
+    AnswerGroupInvite { group: SteamId, accept: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +92,8 @@ pub enum Response {
     Activity { start: u64, result: Result<crate::feed::Feed, String> },
     Explore { key: String, result: Result<crate::feed::Feed, String> },
     StatusPosted { result: Result<(), String> },
+    /// What Steam said about a change of the account's place in a group.
+    GroupChanged { group: SteamId, result: Result<(), String> },
 }
 
 /// What you have to do with a shared file, as far as it is known.
@@ -431,6 +436,8 @@ pub struct Cache {
     pub activity: crate::read_cache::ReadCache<u64, Result<crate::feed::Feed, String>, 64>,
     /// Pages of the community-wide feed by [`crate::feed::ExploreQuery::key`].
     pub explore: crate::read_cache::ReadCache<String, Result<crate::feed::Feed, String>, 64>,
+    /// Per group: how many answers about the account's place in it have come, and the last one.
+    pub group_changed: HashMap<SteamId, (u32, Result<(), String>)>,
 }
 
 impl Cache {
@@ -502,6 +509,10 @@ impl Cache {
                 if result.is_ok() {
                     self.activity.clear();
                 }
+            }
+            Response::GroupChanged { group, result } => {
+                let e = self.group_changed.entry(*group).or_insert((0, Ok(())));
+                *e = (e.0 + 1, result.clone());
             }
             Response::Voted { .. } | Response::Favorited { .. } => {}
         }
@@ -704,6 +715,7 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
             };
             out(Response::StatusPosted { result });
         }
+        Request::AnswerGroupInvite { group, accept } => out(Response::GroupChanged { group, result: crate::community_actions::answer_invite(&conn, group, accept).await }),
         // Answered by `read_page`.
         _ => {}
     }

@@ -24,6 +24,7 @@ pub mod web_pages;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
+pub mod community_actions;
 pub mod showcases;
 pub mod profile_page;
 pub mod cloud;
@@ -731,6 +732,10 @@ pub enum Event {
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
+    /// Every group the account has to do with, and how (replaces any earlier list).
+    Clans(Vec<(SteamId, community_actions::ClanRelationship)>),
+    /// How many are in a group that invites the account.
+    ClanCounts { clan: SteamId, members: u32, online: u32, in_game: u32 },
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
     /// All your categories of friends.

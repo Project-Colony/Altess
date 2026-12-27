@@ -1,5 +1,6 @@
 //! The engine loop: idle -> connect -> authenticate -> logon -> online -> idle.
 
+use crate::community_actions::{ClanRelationship, is_clan};
 use crate::{Command, Error, Event, Link, Sink, launch, offline, pics, store};
 use auth::{Device, Guard, PendingAuth};
 use model::{AppId, OwnedApp, Persona, PersonaState, Relationship, SteamId};
@@ -16,6 +17,8 @@ pub(crate) const OS_TYPE_WIN11: u32 = 20;
 /// only to those who ask for the game's details too. An answer replaces what
 /// is known of a friend's game, so every request asks for the same.
 pub(crate) const PERSONA_FLAGS: u32 = 1 | 2 | 4 | 8 | 16 | 64 | 256 | 512 | 4096;
+/// PlayerName | Presence | ClanData, what Steam's client asks about a group.
+const CLAN_FLAGS: u32 = 2 | 16 | 1024;
 
 type Cmds = mpsc::UnboundedReceiver<Command>;
 
@@ -561,6 +564,8 @@ struct Online {
     me: SteamId,
     account: String,
     friends: HashMap<SteamId, Relationship>,
+    /// Groups the account is in, is invited to or has asked to join.
+    clans: HashMap<SteamId, ClanRelationship>,
     personas: HashMap<SteamId, Persona>,
     family: std::sync::Arc<FamilyGate>,
     /// Who in the family plays what, as Steam last said.
@@ -794,6 +799,7 @@ async fn online(
         me,
         account: account.account_name.clone(),
         friends: HashMap::new(),
+        clans: HashMap::new(),
         personas: HashMap::new(),
         family: family_gate.clone(),
         family_running: HashMap::new(),
@@ -2567,10 +2573,26 @@ impl Online {
                 let list: CMsgClientFriendsList = p.body()?;
                 if !list.bincremental() {
                     self.friends.clear();
+                    self.clans.clear();
                 }
                 let mut new_ids = Vec::new();
+                let (mut clans_changed, mut invited) = (!list.bincremental(), Vec::new());
                 for f in &list.friends {
                     let id = f.ulfriendid();
+                    // Steam puts the groups into the same list.
+                    if is_clan(id) {
+                        clans_changed = true;
+                        match ClanRelationship::from_u32(f.efriendrelationship()) {
+                            ClanRelationship::None => _ = self.clans.remove(&id),
+                            rel => {
+                                if rel == ClanRelationship::Invited {
+                                    invited.push(id);
+                                }
+                                self.clans.insert(id, rel);
+                            }
+                        }
+                        continue;
+                    }
                     if !is_individual(id) {
                         continue;
                     }
@@ -2585,6 +2607,14 @@ impl Online {
                     }
                 }
                 sink(Event::Friends(self.friends.iter().map(|(k, v)| (*k, *v)).collect()));
+                if clans_changed {
+                    sink(Event::Clans(self.clans.iter().map(|(k, v)| (*k, *v)).collect()));
+                }
+                if !invited.is_empty() {
+                    // Name and picture come as for a person, the numbers as CLIENT_CLAN_STATE.
+                    self.conn.send(emsg::CLIENT_REQUEST_FRIEND_DATA, &CMsgClientRequestFriendData { persona_state_requested: Some(CLAN_FLAGS), friends: invited.clone() })?;
+                    self.conn.send(emsg::CLIENT_GET_CLAN_ACTIVITY_COUNTS, &CMsgClientGetClanActivityCounts { steamid_clans: invited })?;
+                }
                 self.cache_dirty = true;
                 if !new_ids.is_empty() {
                     self.conn.send(
@@ -2594,6 +2624,12 @@ impl Online {
                             friends: new_ids,
                         },
                     )?;
+                }
+            }
+            emsg::CLIENT_CLAN_STATE => {
+                let state: CMsgClientClanState = p.body()?;
+                if let Some(n) = state.user_counts.as_ref().filter(|n| n.members() > 0) {
+                    sink(Event::ClanCounts { clan: state.steamid_clan(), members: n.members(), online: n.online(), in_game: n.in_game() });
                 }
             }
             emsg::CLIENT_FRIENDS_GROUPS_LIST => crate::friend_categories::received(p.body()?).into_iter().for_each(|e| sink(e)),
@@ -6151,6 +6187,7 @@ mod reorder_tests {
             me,
             account: "tester".into(),
             friends: HashMap::from([(friend, model::Relationship::Friend)]),
+            clans: HashMap::new(),
             personas: HashMap::from([(friend, model::Persona { steam_id: friend, state: model::PersonaState::Online, ..Default::default() })]),
             friend_games: HashMap::new(),
             family: Default::default(),
@@ -6912,6 +6949,45 @@ mod reorder_tests {
         let friend = proto::c_msg_client_persona_state::Friend { friendid: Some(new), persona_state: Some(1), game_played_app_id: Some(526870), game_lobby_id: Some(109775242473528898), ..Default::default() };
         receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends: vec![friend], ..Default::default() }, &sink);
         assert_eq!(st.personas[&new].join_args().as_deref(), Some("+connect_lobby 109775242473528898"));
+    }
+
+    #[tokio::test]
+    async fn groups_stay_out_of_the_friends_and_those_that_invite_are_asked_about() {
+        use crate::community_actions::ClanRelationship as Clan;
+        let (me, person, member, inviting) = (76561198000000123, 76561198000000777, 103582791429521412, 103582791429521413);
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, me, 76561198000000999);
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::State::default()));
+        let sink: crate::Sink = std::sync::Arc::new({
+            let state = state.clone();
+            move |e| state.lock().unwrap().apply(&e)
+        });
+        let list = |full: bool, all: &[(u64, u32)]| proto::CMsgClientFriendsList {
+            bincremental: Some(!full),
+            friends: all.iter().map(|(id, rel)| proto::c_msg_client_friends_list::Friend { ulfriendid: Some(*id), efriendrelationship: Some(*rel) }).collect(),
+            ..Default::default()
+        };
+        receive(&mut st, net::emsg::CLIENT_FRIENDS_LIST, &list(true, &[(person, 3), (member, 3), (inviting, 2)]), &sink);
+        assert_eq!(st.friends.keys().collect::<Vec<_>>(), [&person]);
+        assert_eq!(state.lock().unwrap().friend_list().len(), 1);
+        assert_eq!(state.lock().unwrap().clans, [(member, Clan::Member), (inviting, Clan::Invited)].into());
+        // Only the group that invites is asked about: its name and picture, its numbers.
+        let mut next = || net::Packet::decode(&sent.try_recv().unwrap()).unwrap().unwrap();
+        let ask: proto::CMsgClientRequestFriendData = next().body().unwrap();
+        assert_eq!((ask.friends, ask.persona_state_requested), (vec![inviting], Some(super::CLAN_FLAGS)));
+        assert_eq!(next().body::<proto::CMsgClientGetClanActivityCounts>().unwrap().steamid_clans, [inviting]);
+        assert_eq!(next().body::<proto::CMsgClientRequestFriendData>().unwrap().friends, [person]);
+
+        let named = proto::c_msg_client_persona_state::Friend { friendid: Some(inviting), player_name: Some("Night Owls".into()), avatar_hash: Some(vec![0xab; 20]), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends: vec![named], ..Default::default() }, &sink);
+        let counts = proto::c_msg_client_clan_state::UserCounts { members: Some(40), online: Some(7), in_game: Some(2), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_CLAN_STATE, &proto::CMsgClientClanState { steamid_clan: Some(inviting), user_counts: Some(counts), ..Default::default() }, &sink);
+        let got = state.lock().unwrap().clone();
+        assert_eq!((got.persona(inviting).name.as_str(), got.clan_counts[&inviting]), ("Night Owls", (40, 7, 2)));
+        // A change names only what changed: the invitation was taken, the other group left.
+        receive(&mut st, net::emsg::CLIENT_FRIENDS_LIST, &list(false, &[(inviting, 3), (member, 0)]), &sink);
+        assert_eq!(state.lock().unwrap().clans, [(inviting, Clan::Member)].into());
+        assert_eq!(st.friends.len(), 1);
     }
 
     #[tokio::test]

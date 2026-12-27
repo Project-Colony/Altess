@@ -159,6 +159,11 @@ pub struct State {
     pub friends: HashMap<SteamId, Relationship>,
     /// Steam has sent the list of friends, which may be empty.
     pub friends_loaded: bool,
+    /// Groups the account is in, is invited to or has asked to join. Their names
+    /// and pictures are in `personas`, for those that invite it.
+    pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
+    /// Members, online and in a game, of the groups that invite the account.
+    pub clan_counts: HashMap<SteamId, (u32, u32, u32)>,
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
@@ -290,6 +295,7 @@ impl State {
                     self.friend_categories.clear();
                     self.emoticons = None;
                     self.friends_loaded = false;
+                    self.clans.clear();
                     self.friend_apps.clear();
                     self.wallet_country.clear();
                     self.limited = false;
@@ -585,6 +591,8 @@ impl State {
                 self.friends = list.iter().copied().collect();
                 self.friends_loaded = true;
             }
+            Event::Clans(list) => self.clans = list.iter().copied().collect(),
+            Event::ClanCounts { clan, members, online, in_game } => _ = self.clan_counts.insert(*clan, (*members, *online, *in_game)),
             Event::FriendCategories(list) => {
                 self.friend_categories = list.clone();
                 self.friend_categories.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
