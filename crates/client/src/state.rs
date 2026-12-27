@@ -860,6 +860,8 @@ impl State {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
             Event::ChatAttachmentFailed(_) => {}
+            // The page of the screenshots keeps them.
+            Event::Screenshots(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;

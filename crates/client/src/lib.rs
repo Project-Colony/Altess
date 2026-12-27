@@ -54,6 +54,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod screenshots;
 mod friend_categories;
 pub mod support;
 mod pics;
@@ -435,6 +436,8 @@ pub enum Command {
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Your screenshots on Steam: list, upload, delete.
+    Screenshots(screenshots::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
     LogOut,
@@ -627,6 +630,7 @@ impl std::fmt::Debug for Command {
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::Screenshots(_) => f.write_str("Screenshots"),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::LogOut => f.write_str("LogOut"),
         }
@@ -893,6 +897,8 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    /// Answer to a [`Command::Screenshots`] request.
+    Screenshots(screenshots::Response),
 }
 
 /// How the client is connected to Steam right now.

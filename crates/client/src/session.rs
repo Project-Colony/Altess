@@ -2043,6 +2043,10 @@ async fn online(
                     let (conn, me) = (conn.clone(), st.me);
                     st.with_web(sink, move |web, sink| crate::hub::handle(conn, me, web, req, sink));
                 }
+                Some(Command::Screenshots(req)) => {
+                    let sink = sink.clone();
+                    tokio::spawn(crate::screenshots::run(st.conn.clone(), st.me, st.cell_id, req, move |r| sink(Event::Screenshots(r))));
+                }
                 Some(Command::Typing { to }) => {
                     let conn = conn.clone();
                     tokio::spawn(async move {
