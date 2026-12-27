@@ -63,10 +63,40 @@ pub struct Note {
     pub handle: Option<u64>,
 }
 
-/// A change for Steam's list.
+impl Note {
+    /// This note, made when the list said `was`, over what the list says `now`.
+    /// What changed there since then is newer and stays. An upload that Steam
+    /// made itself stays whole.
+    pub fn over(&self, was: &Note, now: &Note) -> Note {
+        if (now.published, now.handle) != (was.published, was.handle) {
+            return now.clone();
+        }
+        Note {
+            caption: if now.caption == was.caption { &self.caption } else { &now.caption }.clone(),
+            spoiler: if now.spoiler == was.spoiler { self.spoiler } else { now.spoiler },
+            visibility: if now.visibility == was.visibility { self.visibility } else { now.visibility },
+            ..self.clone()
+        }
+    }
+
+    fn of(e: &Obj) -> Note {
+        Note {
+            caption: e.str("caption").unwrap_or_default().to_string(),
+            spoiler: e.u64("spoiler").is_some_and(|v| v != 0),
+            visibility: e.u64("Permissions").map(Visibility::from_ucm).unwrap_or_default(),
+            published: e.u64("publishedfileid").filter(|v| *v != 0),
+            handle: e.u64("hscreenshot").filter(|v| *v != 0 && *v != NO_HANDLE),
+        }
+    }
+}
+
+/// A change for Steam's list. It may have to wait, and Steam goes on writing meanwhile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
-    Note { note: Note, created: u64, width: u32, height: u32 },
+    /// A picture that was just taken. It gets an entry if it has none by then.
+    New { created: u64, width: u32, height: u32 },
+    /// What is new about a picture, and what the list said before (see [`Note::over`]).
+    Note { was: Note, note: Note, created: u64, width: u32, height: u32 },
     /// The picture is gone, and its entry goes too.
     Deleted,
 }
@@ -90,9 +120,10 @@ pub struct Shot {
 
 impl Shot {
     /// Its game when that is one of Steam's. The numbers that Steam and Aurora
-    /// make up for other games have the highest bit set, or are longer.
+    /// make up for other games have the highest bit set, or are longer. The
+    /// overlay takes 0 when it doesn't know the game.
     pub fn app(&self) -> Option<AppId> {
-        AppId::try_from(self.game).ok().filter(|id| id >> 31 == 0)
+        AppId::try_from(self.game).ok().filter(|id| *id != 0 && id >> 31 == 0)
     }
 
     pub fn uploaded(&self) -> bool {
@@ -151,17 +182,15 @@ fn known(doc: &Obj) -> Known {
         let (Ok(game), Some(entries)) = (game.parse::<u64>(), entries.as_obj()) else { continue };
         for e in entries.iter().filter_map(|(_, e)| e.as_obj()) {
             let Some(file) = e.str("filename") else { continue };
-            let note = Note {
-                caption: e.str("caption").unwrap_or_default().to_string(),
-                spoiler: e.u64("spoiler").is_some_and(|v| v != 0),
-                visibility: e.u64("Permissions").map(Visibility::from_ucm).unwrap_or_default(),
-                published: e.u64("publishedfileid").filter(|v| *v != 0),
-                handle: e.u64("hscreenshot").filter(|v| *v != 0 && *v != NO_HANDLE),
-            };
-            out.insert((game, last_part(file).to_string()), (note, e.u64("creation").unwrap_or(0)));
+            out.insert((game, last_part(file).to_string()), (Note::of(e), e.u64("creation").unwrap_or(0)));
         }
     }
     out
+}
+
+/// What Steam's list says about one picture, by [`place`].
+pub fn note(root: &Path, account: u32, place: &(u64, String)) -> Note {
+    read(&list_file(root, account)).ok().and_then(|doc| known(&doc).remove(place)).map(|k| k.0).unwrap_or_default()
 }
 
 /// The pictures in one folder. Links are left out, and what isn't a picture.
@@ -237,15 +266,16 @@ fn change(doc: &mut Obj, game: u64, name: &str, change: &Change) -> Result<(), S
     let game = game.to_string();
     let same = |v: &Value| v.as_obj().and_then(|e| e.str("filename")).is_some_and(|f| last_part(f) == name);
     let entries = match change {
-        Change::Note { .. } => child(child(doc, "screenshots")?, &game)?,
+        Change::New { .. } | Change::Note { .. } => child(child(doc, "screenshots")?, &game)?,
         Change::Deleted if doc.path(&["screenshots", &game]).is_none() => return Ok(()),
         Change::Deleted => {
             child(child(doc, "screenshots")?, &game)?.0.retain(|(_, v)| !same(v));
             return Ok(());
         }
     };
-    let Change::Note { note, created, width, height } = change else { return Ok(()) };
-    let at = entries.0.iter().position(|(_, v)| same(v)).unwrap_or_else(|| {
+    let (Change::New { created, width, height } | Change::Note { created, width, height, .. }) = change else { return Ok(()) };
+    let there = entries.0.iter().position(|(_, v)| same(v));
+    let at = there.unwrap_or_else(|| {
         // Entries are counted: 0, 1, 2.
         let next = entries.0.iter().filter_map(|(k, _)| k.parse::<u64>().ok()).max().map_or(0, |n| n + 1);
         let e = Obj::default()
@@ -262,6 +292,12 @@ fn change(doc: &mut Obj, game: u64, name: &str, change: &Change) -> Result<(), S
         entries.0.len() - 1
     });
     let Value::Obj(e) = &mut entries.0[at].1 else { return Ok(()) };
+    let note = match (change, there) {
+        (Change::Note { was, note, .. }, Some(_)) => note.over(was, &Note::of(e)),
+        (Change::Note { note, .. }, None) => note.clone(),
+        (_, Some(_)) => return Ok(()),
+        (_, None) => Note::default(),
+    };
     // A caption is one line in Steam's list.
     set(e, "caption", note.caption.replace(['\r', '\n'], " "));
     set(e, "spoiler", u8::from(note.spoiler).to_string());
@@ -340,7 +376,8 @@ mod tests {
 
     fn note(caption: &str) -> Change {
         let note = Note { caption: caption.into(), spoiler: true, visibility: Visibility::Private, published: Some(5), handle: Some(6) };
-        Change::Note { note, created: 1_735_732_800, width: 800, height: 600 }
+        let was = Note { caption: "Old caption".into(), visibility: Visibility::Friends, published: Some(888), handle: Some(777), ..Default::default() };
+        Change::Note { was, note, created: 1_735_732_800, width: 800, height: 600 }
     }
 
     fn changes<const N: usize>(list: [(u64, &str, Change); N]) -> BTreeMap<(u64, String), Change> {
@@ -365,7 +402,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("a.png"), b"x").unwrap();
         assert_eq!(shot(&f, "a.png").shortcut.as_deref(), Some("My \"Game\""));
-        assert_eq!((shot(&f, "a.png").app(), k.app(), Shot { game: 0x8000_0007, ..k }.app()), (None, Some(440), None));
+        let app = |game| Shot { game, ..Default::default() }.app();
+        assert_eq!((shot(&f, "a.png").app(), k.app(), app(0x8000_0007), app(0)), (None, Some(440), None, None));
     }
 
     #[cfg(unix)]
@@ -430,6 +468,25 @@ mod tests {
             }
             assert_eq!(shot(&f, NEW).note, Note::default());
         }
+    }
+
+    #[test]
+    fn what_steam_wrote_while_a_change_waited_stays() {
+        // A picture was entered while Steam ran, and Steam entered it as well.
+        let f = fake(Some(LIST));
+        let new = Change::New { created: 5, width: 800, height: 600 };
+        write(&f.0, ME, &changes([(440, KNOWN, new.clone())])).unwrap();
+        assert_eq!(fs::read_to_string(list_file(&f.0, ME)).unwrap(), LIST);
+        write(&f.0, ME, &changes([(440, NEW, new)])).unwrap();
+        assert_eq!((shot(&f, NEW).created, shot(&f, NEW).note), (5, Note::default()), "one that Steam doesn't know gets its entry");
+        // An upload from here. Steam's list has the caption that was given there meanwhile.
+        let was = Note { caption: "a".into(), visibility: Visibility::Friends, ..Default::default() };
+        let ours = Note { caption: "b".into(), spoiler: true, visibility: Visibility::Public, published: Some(5), handle: Some(6) };
+        assert_eq!(ours.over(&was, &was), ours);
+        assert_eq!(ours.over(&was, &Note { caption: "c".into(), ..was.clone() }), Note { caption: "c".into(), ..ours.clone() });
+        // The same picture was uploaded by Steam: its numbers and all that goes with them.
+        let theirs = Note { caption: "a".into(), visibility: Visibility::Unlisted, published: Some(7), handle: Some(8), ..Default::default() };
+        assert_eq!(ours.over(&was, &theirs), theirs);
     }
 
     #[test]

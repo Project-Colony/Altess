@@ -74,6 +74,8 @@ struct DeleteScreenshot {
 #[derive(Debug, Clone, Default)]
 pub struct Online {
     pub file: FileEntry,
+    /// Its name in the cloud for screenshots, see [`cloud_name`].
+    pub name: String,
     /// Steam's handle of the picture, which [`Note::handle`] has too.
     pub handle: u64,
     /// The name of a game that isn't from Steam.
@@ -81,6 +83,19 @@ pub struct Online {
     pub visibility: Visibility,
     /// Reactions by their number, and how many of each.
     pub reactions: Vec<(u32, u32)>,
+}
+
+impl Online {
+    /// Whether it is this picture of this computer: by the numbers that were
+    /// written down, or by its name, when the answer to the upload got lost.
+    pub fn is(&self, shot: &Shot) -> bool {
+        shot.note.published == Some(self.file.id) || shot.note.handle == Some(self.handle) || self.name == cloud_name(shot)
+    }
+}
+
+/// A picture in the cloud for screenshots: "440/screenshots/20261108142500_1.jpg".
+fn cloud_name(shot: &Shot) -> String {
+    format!("{}/screenshots/{}", shot.game, shot.name)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -180,6 +195,12 @@ fn keep(root: &Path, account: u32, path: &Path, change: Change, closed: bool) ->
     save_kept(&kept)
 }
 
+/// The change that makes `note` what is known about a picture.
+fn noted(root: &Path, account: u32, shot: &Shot, note: Note, (width, height): (u32, u32)) -> Change {
+    let was = disk::place(root, account, &shot.path).map(|place| disk::note(root, account, &place)).unwrap_or_default();
+    Change::Note { was, note, created: shot.created, width, height }
+}
+
 /// Every screenshot of an account on this computer, the newest first.
 fn shots(root: &Path, account: u32, closed: bool) -> Vec<Shot> {
     let _one = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -196,8 +217,8 @@ fn shots(root: &Path, account: u32, closed: bool) -> Vec<Shot> {
     let mut out = if root.as_os_str().is_empty() || account == 0 { Vec::new() } else { disk::list(root, account) };
     out.extend(disk::list_in(&own_folder()));
     for shot in &mut out {
-        if let Some(Change::Note { note, .. }) = shot.path.to_str().and_then(|p| kept.get(p)) {
-            shot.note = note.clone();
+        if let Some(Change::Note { was, note, .. }) = shot.path.to_str().and_then(|p| kept.get(p)) {
+            shot.note = note.over(was, &shot.note);
         }
     }
     out.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.name.cmp(&a.name)));
@@ -211,26 +232,35 @@ fn is_ours(root: &Path, account: u32, shot: &Shot) -> bool {
 }
 
 /// A picture that was just taken gets its entry in Steam's list, so that Steam
-/// shows it too. Without a Steam folder there is no list.
+/// shows it too. Without a Steam folder there is no list. Nor is there a place
+/// in it for a game that isn't from Steam: the number that Steam gives such a
+/// game isn't known here.
 pub(crate) fn added(root: &Path, account: u32, path: &Path, size: (u32, u32)) {
     enter(root, account, path, size, steam_closed());
 }
 
 fn enter(root: &Path, account: u32, path: &Path, (width, height): (u32, u32), closed: bool) {
-    if disk::place(root, account, path).is_none() {
+    let game = disk::place(root, account, path).and_then(|(game, _)| Shot { game, ..Default::default() }.app());
+    if game.is_none() {
         return;
     }
     let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Err(e) = keep(root, account, path, Change::Note { note: Note::default(), created, width, height }, closed) {
+    if let Err(e) = keep(root, account, path, Change::New { created, width, height }, closed) {
         tracing::warn!("a new screenshot has no entry in Steam's list: {e}");
     }
 }
 
 /// Delete a picture from this computer, and its entry in Steam's list. What is
-/// on the profile stays there.
-pub fn delete_picture(steam_root: &Path, me: SteamId, path: &Path) -> Result<(), String> {
+/// on the profile stays there; true when there is a copy.
+pub fn delete_picture(steam_root: &Path, me: SteamId, path: &Path) -> Result<bool, String> {
+    delete_here(steam_root, model::account_id(me), path, steam_closed)
+}
+
+fn delete_here(root: &Path, account: u32, path: &Path, closed: Closed) -> Result<bool, String> {
+    let uploaded = shots(root, account, false).iter().any(|s| s.path == path && s.uploaded());
     crate::ingame::delete_screenshot(path)?;
-    keep(steam_root, model::account_id(me), path, Change::Deleted, steam_closed())
+    keep(root, account, path, Change::Deleted, closed())?;
+    Ok(uploaded)
 }
 
 /// Whether nothing of Steam runs, asked at the moment of writing.
@@ -253,6 +283,7 @@ fn delete_file(root: &Path, account: u32, shot: &Shot, closed: Closed) -> Result
 fn online(d: &PublishedFileDetails) -> Online {
     Online {
         file: crate::hub::entry(d),
+        name: d.filename().to_string(),
         handle: d.hcontent_file(),
         shortcut: d.shortcutname.clone().filter(|n| !n.is_empty()),
         visibility: Visibility::from_published(d.visibility()),
@@ -297,7 +328,7 @@ fn prepare(shot: &Shot) -> Result<Ready, String> {
         Some(path) => path.clone(),
         None => crate::ingame::save_thumbnail(&shot.path)?,
     };
-    let (picture, thumbnail) = (format!("{}/screenshots/{}", shot.game, shot.name), format!("{}/screenshots/thumbnails/{}", shot.game, shot.name));
+    let (picture, thumbnail) = (cloud_name(shot), format!("{}/screenshots/thumbnails/{}", shot.game, shot.name));
     let file = |name: String, path: &Path| Ok::<_, String>((name, path.to_path_buf(), crate::cloud::checksum(path)?));
     Ok(Ready { files: vec![file(picture, &shot.path)?, file(thumbnail, &small)?], size })
 }
@@ -322,7 +353,20 @@ fn refused(eresult: i32) -> String {
     net::Error::EResult(eresult, String::new()).to_string()
 }
 
-async fn upload(conn: &Connection, cell: u32, root: PathBuf, account: u32, shot: Shot, mut note: Note, closed: Closed) -> Result<(), String> {
+/// The copy of a picture on the profile, if it is one of the newest there.
+async fn find(conn: &Connection, me: SteamId, shot: &Shot) -> Result<Option<Note>, String> {
+    let page = online_list(conn, me, shot.app(), 1).await?;
+    let there = page.items.into_iter().find(|o| o.is(shot));
+    Ok(there.map(|o| Note { caption: o.file.description, spoiler: o.file.spoiler, visibility: o.visibility, published: Some(o.file.id), handle: Some(o.handle).filter(|h| *h != 0) }))
+}
+
+/// One upload at a time. Each looks on the profile first and once more when
+/// Steam's answer doesn't arrive, so that no picture is published twice.
+static UPLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn upload(conn: &Connection, cell: u32, root: PathBuf, me: SteamId, shot: Shot, mut note: Note, closed: Closed) -> Result<(), String> {
+    let _one = UPLOAD.lock().await;
+    let account = model::account_id(me);
     if !is_ours(&root, account, &shot) {
         return Err("The picture isn't in the folder for screenshots any more.".into());
     }
@@ -330,20 +374,27 @@ async fn upload(conn: &Connection, cell: u32, root: PathBuf, account: u32, shot:
     let picture = shot.clone();
     let ready = tokio::task::spawn_blocking(move || prepare(&picture)).await.map_err(|e| e.to_string())??;
     let message = add_message(&shot, &note, &ready)?;
-    crate::cloud::upload(conn, APP, cell, &ready.files).await?;
-    let answer = conn.request(net::emsg::CLIENT_UCM_ADD_SCREENSHOT, &message).await.map_err(|e| e.to_string())?;
-    let answer: Answer = answer.body().map_err(|e| e.to_string())?;
-    if answer.eresult() != 1 {
-        return Err(refused(answer.eresult()));
+    let mut result = Ok(());
+    if let Some(there) = find(conn, me, &shot).await? {
+        if (&there.caption, there.spoiler, there.visibility) != (&note.caption, note.spoiler, note.visibility) {
+            result = Err("This screenshot is already on your profile. Its caption and visibility can be changed on its page.".into());
+        }
+        note = there;
+    } else {
+        crate::cloud::upload(conn, APP, cell, &ready.files).await?;
+        let answer = conn.request(net::emsg::CLIENT_UCM_ADD_SCREENSHOT, &message).await.and_then(|p| p.body::<Answer>());
+        match answer {
+            Ok(a) if a.eresult() != 1 => return Err(refused(a.eresult())),
+            Ok(a) => (note.published, note.handle) = (a.publishedfileid.filter(|id| *id != 0), a.screenshotid.filter(|id| *id != 0 && *id != u64::MAX)),
+            Err(e) => note = find(conn, me, &shot).await.ok().flatten().ok_or_else(|| e.to_string())?,
+        }
     }
-    (note.published, note.handle) = (answer.publishedfileid.filter(|id| *id != 0), answer.screenshotid.filter(|id| *id != 0 && *id != u64::MAX));
-    let change = Change::Note { note, created: shot.created, width: ready.size.0, height: ready.size.1 };
     // It is on the profile now, also when that can't be written down here.
-    let kept = tokio::task::spawn_blocking(move || keep(&root, account, &shot.path, change, closed())).await;
+    let kept = tokio::task::spawn_blocking(move || keep(&root, account, &shot.path, noted(&root, account, &shot, note, ready.size), closed())).await;
     if let Err(e) = kept.map_err(|e| e.to_string()).and_then(|r| r) {
         tracing::warn!("an uploaded screenshot wasn't written down: {e}");
     }
-    Ok(())
+    result
 }
 
 async fn delete_online(conn: &Connection, published: Option<u64>, handle: Option<u64>) -> Result<(), String> {
@@ -369,7 +420,7 @@ async fn delete(conn: &Connection, root: PathBuf, account: u32, ids: (Option<u64
     let gone = move || {
         delete_file(&root, account, &shot, closed).inspect_err(|_| {
             let note = Note { published: None, handle: None, ..shot.note.clone() };
-            let _ = keep(&root, account, &shot.path, Change::Note { note, created: shot.created, width: 0, height: 0 }, closed());
+            let _ = keep(&root, account, &shot.path, noted(&root, account, &shot, note, (0, 0)), closed());
         })
     };
     tokio::task::spawn_blocking(gone).await.map_err(|e| e.to_string())?
@@ -392,7 +443,7 @@ pub(crate) async fn run(conn: Connection, me: SteamId, cell: u32, request: Reque
         }
         Request::Upload { steam_root, shot, note } => {
             let path = shot.path.clone();
-            let result = upload(&conn, cell, steam_root, account, *shot, note, steam_closed).await;
+            let result = upload(&conn, cell, steam_root, me, *shot, note, steam_closed).await;
             out(Response::Uploaded { path, result: result.inspect_err(|e| tracing::warn!("upload of a screenshot: {e}")) });
         }
         Request::Delete { steam_root, published, handle, shot } => {
@@ -512,16 +563,16 @@ mod tests {
     async fn an_upload_sends_both_pictures_and_then_the_message() {
         let fake = Fake::new().await;
         let (conn, calls) = steam(willing);
-        upload(&conn, 7, fake.0.clone(), ACCOUNT, fake.shot("new.jpg"), note(Visibility::Friends), CLOSED).await.unwrap();
+        upload(&conn, 7, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Friends), CLOSED).await.unwrap();
         let once = ["Cloud.ClientBeginFileUpload", "Cloud.ClientCommitFileUpload"];
-        let expected = [&["Cloud.BeginAppUploadBatch"][..], &once, &once, &["Cloud.CompleteAppUploadBatchBlocking", "ClientUCMAddScreenshot"]].concat();
+        let expected = [&["PublishedFile.GetUserFiles", "Cloud.BeginAppUploadBatch"][..], &once, &once, &["Cloud.CompleteAppUploadBatchBlocking", "ClientUCMAddScreenshot"]].concat();
         assert_eq!(names(&calls), expected);
         let calls = calls.lock().unwrap();
-        let begin = CCloudClientBeginFileUploadRequest::decode(&calls[1].1[..]).unwrap();
+        let begin = CCloudClientBeginFileUploadRequest::decode(&calls[2].1[..]).unwrap();
         assert_eq!((begin.appid(), begin.filename(), begin.cell_id()), (760, "440/screenshots/new.jpg", 7));
         assert!(begin.file_size() > 0);
-        assert_eq!(CCloudClientBeginFileUploadRequest::decode(&calls[3].1[..]).unwrap().filename(), "440/screenshots/thumbnails/new.jpg");
-        let add = AddScreenshot::decode(&calls[6].1[..]).unwrap();
+        assert_eq!(CCloudClientBeginFileUploadRequest::decode(&calls[4].1[..]).unwrap().filename(), "440/screenshots/thumbnails/new.jpg");
+        let add = AddScreenshot::decode(&calls[7].1[..]).unwrap();
         assert_eq!((add.appid(), add.width(), add.height(), add.permissions()), (440, 640, 360, 4), "friends in the numbers of this message");
         assert_eq!((add.caption(), add.spoiler_tag(), add.filename(), add.thumbname()), ("Hi there", true, "440/screenshots/new.jpg", "440/screenshots/thumbnails/new.jpg"));
         let shot = fake.shot("new.jpg");
@@ -534,11 +585,11 @@ mod tests {
     async fn a_refused_upload_changes_nothing() {
         let fake = Fake::new().await;
         let refuse = |name: &str| if name == "ClientUCMAddScreenshot" { (1, Vec::new()) } else { willing(name) };
-        let error = upload(&steam(refuse).0, 0, fake.0.clone(), ACCOUNT, fake.shot("new.jpg"), note(Visibility::Private), CLOSED).await;
+        let error = upload(&steam(refuse).0, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Private), CLOSED).await;
         assert!(error.is_err(), "an empty answer is no success");
         let cloud = |name: &str| if name == "Cloud.ClientCommitFileUpload" { (1, Vec::new()) } else { willing(name) };
         let (conn, calls) = steam(cloud);
-        assert!(upload(&conn, 0, fake.0.clone(), ACCOUNT, fake.shot("new.jpg"), note(Visibility::Private), CLOSED).await.is_err());
+        assert!(upload(&conn, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Private), CLOSED).await.is_err());
         assert!(!names(&calls).contains(&"ClientUCMAddScreenshot".to_string()), "nothing is published without its files");
         assert!(!fake.shot("new.jpg").uploaded() && fake.list() == LIST);
         let own = Shot { game: 0x8000_0007, ..fake.shot("new.jpg") };
@@ -548,15 +599,68 @@ mod tests {
         other.path = fake.0.join("secret.jpg");
         std::fs::write(&other.path, b"x").unwrap();
         let (conn, calls) = steam(willing);
-        assert!(upload(&conn, 0, fake.0.clone(), ACCOUNT, other.clone(), note(Visibility::Private), CLOSED).await.is_err());
+        assert!(upload(&conn, 0, fake.0.clone(), ME, other.clone(), note(Visibility::Private), CLOSED).await.is_err());
         assert!(names(&calls).is_empty());
         assert!(delete_file(&fake.0, ACCOUNT, &other, CLOSED).is_err() && other.path.is_file());
+    }
+
+    /// The profile with one picture, as Steam tells it.
+    fn profile(name: &str, visibility: u32) -> Vec<u8> {
+        let d = PublishedFileDetails {
+            result: Some(1),
+            publishedfileid: Some(55),
+            hcontent_file: Some(66),
+            consumer_appid: Some(440),
+            filename: Some(name.into()),
+            short_description: Some("Hi there".into()),
+            spoiler_tag: Some(true),
+            visibility: Some(visibility),
+            ..Default::default()
+        };
+        CPublishedFileGetUserFilesResponse { total: Some(1), publishedfiledetails: vec![d], ..Default::default() }.encode_to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_publishes_nothing_twice() {
+        let fake = Fake::new().await;
+        let sent = |calls: &Calls| names(calls).iter().filter(|n| *n == "ClientUCMAddScreenshot").count();
+        // Steam takes the picture, but its answer can't be read. The profile knows better.
+        let taken = std::sync::atomic::AtomicBool::new(false);
+        let (conn, calls) = steam(move |name| match name {
+            "ClientUCMAddScreenshot" => {
+                taken.store(true, std::sync::atomic::Ordering::Relaxed);
+                (1, vec![0xff])
+            }
+            "PublishedFile.GetUserFiles" if taken.load(std::sync::atomic::Ordering::Relaxed) => (1, profile("440/screenshots/new.jpg", 1)),
+            _ => willing(name),
+        });
+        upload(&conn, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Friends), CLOSED).await.unwrap();
+        assert_eq!((sent(&calls), fake.shot("new.jpg").note.published), (1, Some(55)));
+
+        // The profile doesn't have it yet: an error. The next try finds the picture there.
+        std::fs::write(disk::list_file(&fake.0, ACCOUNT), LIST).unwrap();
+        let (conn, calls) = steam(|name| if name == "ClientUCMAddScreenshot" { (1, vec![0xff]) } else { willing(name) });
+        assert!(upload(&conn, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Friends), CLOSED).await.is_err());
+        assert_eq!((sent(&calls), fake.shot("new.jpg").uploaded()), (1, false));
+        let there = |visibility| steam(move |name| if name == "PublishedFile.GetUserFiles" { (1, profile("440/screenshots/new.jpg", visibility)) } else { willing(name) });
+        let (conn, calls) = there(1);
+        upload(&conn, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Friends), CLOSED).await.unwrap();
+        assert_eq!((names(&calls).len(), fake.shot("new.jpg").note.handle), (1, Some(66)));
+
+        // It is there for everybody, and was asked for oneself: that is no success.
+        std::fs::write(disk::list_file(&fake.0, ACCOUNT), LIST).unwrap();
+        let (conn, calls) = there(0);
+        assert!(upload(&conn, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Private), CLOSED).await.is_err());
+        assert_eq!((sent(&calls), fake.shot("new.jpg").note.visibility), (0, Visibility::Public), "and it is said as it is");
+        // Another picture of the same game doesn't count.
+        let (conn, _) = steam(|_| (1, profile("440/screenshots/other.jpg", 1)));
+        assert_eq!(find(&conn, ME, &fake.shot("old.jpg")).await, Ok(None));
     }
 
     #[tokio::test]
     async fn steams_list_waits_until_its_client_is_closed() {
         let fake = Fake::new().await;
-        upload(&steam(willing).0, 0, fake.0.clone(), ACCOUNT, fake.shot("new.jpg"), note(Visibility::Public), RUNNING).await.unwrap();
+        upload(&steam(willing).0, 0, fake.0.clone(), ME, fake.shot("new.jpg"), note(Visibility::Public), RUNNING).await.unwrap();
         delete_file(&fake.0, ACCOUNT, &fake.shot("old.jpg"), RUNNING).unwrap();
         assert_eq!(fake.list(), LIST, "not touched while Steam runs");
         assert_eq!(fake.shot("new.jpg").note.published, Some(55), "Aurora knows it all the same");
@@ -580,6 +684,19 @@ mod tests {
         shots(&fake.0, ACCOUNT, true);
         assert!(fake.list().contains("440/screenshots/new.jpg") && fake.list().contains("\"width\"\t\t\"640\"") && fake.waiting() == 0);
         assert!(!fake.shot("new.jpg").uploaded());
+        // Steam entered it by itself while Aurora waited, and the player went on in Steam.
+        let theirs = fake.list().replace("\"caption\"\t\t\"\"", "\"caption\"\t\t\"From Steam\"").replace("\"publishedfileid\"\t\t\"0\"", "\"publishedfileid\"\t\t\"990\"");
+        enter(&fake.0, ACCOUNT, &new, (640, 360), false);
+        std::fs::write(disk::list_file(&fake.0, ACCOUNT), &theirs).unwrap();
+        assert_eq!(fake.shot("new.jpg").note.published, Some(990), "while Steam runs");
+        shots(&fake.0, ACCOUNT, true);
+        assert_eq!((fake.list(), fake.waiting()), (theirs, 0), "and after it was closed");
+        // Steam has another number for a game that isn't its own.
+        for game in ["0", "2147483655"] {
+            let path = disk::folder(&fake.0, ACCOUNT).join(game).join("screenshots/a.jpg");
+            enter(&fake.0, ACCOUNT, &path, (1, 1), true);
+            assert!(fake.waiting() == 0 && !fake.list().contains(&format!("{game}/screenshots/a")));
+        }
         // In Aurora's folder there is no list to be in.
         enter(&fake.0, ACCOUNT, &own_folder().join("440/a.jpg"), (1, 1), true);
         assert_eq!(fake.waiting(), 0);
@@ -603,6 +720,11 @@ mod tests {
         let (conn, calls) = steam(willing);
         delete_online(&conn, None, Some(77)).await.unwrap();
         assert_eq!(calls.lock().unwrap()[0], ("ClientUCMDeleteScreenshot".into(), [&[1 << 3 | 1][..], &77u64.to_le_bytes()].concat()));
+        // The overlay deletes only the picture here, and has to say that a copy stays.
+        std::fs::write(disk::list_file(&fake.0, ACCOUNT), LIST).unwrap();
+        std::fs::write(&old.path, b"again").unwrap();
+        assert_eq!(delete_here(&fake.0, ACCOUNT, &old.path, CLOSED), Ok(true));
+        assert!(!old.path.exists() && !fake.list().contains("old.jpg"));
         // One that was never uploaded is nobody's business but this computer's.
         let (conn, calls) = steam(willing);
         let new = fake.shot("new.jpg");
@@ -617,7 +739,7 @@ mod tests {
         let all = shots(Path::new(""), 0, true);
         assert_eq!((all.len(), all[0].game, &all[0].path), (1, 620, &saved));
         assert!(all[0].thumbnail.is_some());
-        upload(&steam(willing).0, 0, PathBuf::new(), ACCOUNT, all[0].clone(), note(Visibility::Unlisted), CLOSED).await.unwrap();
+        upload(&steam(willing).0, 0, PathBuf::new(), ME, all[0].clone(), note(Visibility::Unlisted), CLOSED).await.unwrap();
         assert_eq!(shots(Path::new(""), 0, true)[0].note.published, Some(55), "written down in Aurora's file");
         delete_file(Path::new(""), 0, &all[0], CLOSED).unwrap();
         assert!(!saved.exists() && fake.waiting() == 0);
@@ -633,6 +755,7 @@ mod tests {
             image_url: Some("https://images.example/p.jpg".into()),
             preview_url: Some("javascript:alert(1)".into()),
             hcontent_file: Some(77),
+            filename: Some("440/screenshots/20250101120000_1.jpg".into()),
             visibility: Some(2),
             spoiler_tag: Some(true),
             time_created: Some(100),
@@ -649,6 +772,10 @@ mod tests {
         assert_eq!((one.file.id, one.file.app_id, one.file.description.as_str(), one.handle, one.visibility), (9, 440, "Caption", 77, Visibility::Private));
         assert_eq!((one.file.image.as_deref(), one.file.preview.as_deref(), one.file.spoiler), (Some("https://images.example/p.jpg"), None, true), "only web addresses");
         assert_eq!((one.reactions.as_slice(), &one.shortcut), (&[(4, 2)][..], &None));
+        // The same picture on this computer, also when nobody wrote its numbers down.
+        let here = |name: &str| Shot { game: 440, name: name.into(), ..Default::default() };
+        assert!(one.is(&here("20250101120000_1.jpg")) && !one.is(&here("20250101120000_2.jpg")));
+        assert!(one.is(&Shot { note: Note { published: Some(9), ..Default::default() }, ..Default::default() }));
         let asked = CPublishedFileGetUserFilesRequest::decode(&calls.lock().unwrap()[0].1[..]).unwrap();
         assert_eq!((asked.steamid(), asked.appid(), asked.page(), asked.filetype(), asked.privacy()), (ME, 440, 2, 4, 30));
         let answer = Mutex::new(None);
