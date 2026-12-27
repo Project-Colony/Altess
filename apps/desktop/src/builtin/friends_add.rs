@@ -20,6 +20,8 @@ const ON_PAGE: u32 = 20;
 
 #[derive(Default)]
 pub struct AddFriend {
+    /// The account all this belongs to.
+    me: SteamId,
     /// What is in the field for codes and addresses, and when it last changed.
     text: String,
     since: f64,
@@ -49,11 +51,13 @@ enum Copied {
 impl AddFriend {
     /// Shows whom a code, an address or a link leads to. Nothing is sent to them.
     pub fn look_at(&mut self, text: &str) {
-        *self = Self { text: text.to_owned(), link: self.link.take(), waits_for_link: self.waits_for_link, ..Default::default() };
+        *self = Self { me: self.me, text: text.to_owned(), link: self.link.take(), waits_for_link: self.waits_for_link, ..Default::default() };
     }
 
     pub fn on_event(&mut self, event: &Event) {
         match event {
+            Event::LoggedOut { .. } => *self = Self::default(),
+            Event::LoggedIn { steam_id, .. } if self.me != *steam_id => *self = Self { me: *steam_id, ..Default::default() },
             Event::ProfileFound { who, result } if self.asked.as_ref() == Some(who) => self.found = Some((who.clone(), result.clone())),
             Event::PeopleFound { text, page, result } if self.searching.as_ref() == Some(&(text.clone(), *page)) => {
                 self.searching = None;
@@ -634,6 +638,9 @@ mod tests {
         // A failure later does not hide it.
         b.page.on_event(&Event::FriendInvite(Err("busy".into())));
         assert!(b.sees("https://s.team/p/f/new"));
+        // Another account must not hand it out.
+        b.page.on_event(&Event::LoggedIn { steam_id: ADA, account: "ada".into() });
+        assert!(!b.sees("https://s.team/p/f/new"));
     }
 
     #[test]
