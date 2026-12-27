@@ -5,7 +5,7 @@ use super::game::Primary;
 use super::*;
 use crate::music::{self, Player, Track, player};
 use crate::steam::{glyphs, music as controls};
-use egui::{Mesh, Pos2, Role, Vec2, WidgetInfo, vec2};
+use egui::{Mesh, Role, Vec2, WidgetInfo, vec2};
 use ui::steam_style::{self as s, Look, hex};
 
 const EDGE: f32 = 24.0;
@@ -299,12 +299,6 @@ fn floating(ui: &mut Ui, place: Rect, id: AppId, player: &mut Player) -> bool {
     false
 }
 
-/// Where a click lands is measured from the top left of the tracks.
-#[cfg(test)]
-fn row_at(area: Rect, place: usize) -> Pos2 {
-    area.min + vec2(100.0, 1.0 + DISC + (place as f32 + 0.5) * ROW)
-}
-
 #[cfg(test)]
 mod tests {
     use super::bench::Bench;
@@ -349,11 +343,11 @@ mod tests {
         let tracks = vec![Track { number: 1, name: "Overture".into(), ..Default::default() }, Track { number: 2, name: "Salt".into(), ..Default::default() }];
         let shown = Shown { id: 5, app: &app, installed: bench.local.games.first(), parent: None, tracks };
         let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(500.0, 400.0));
-        let at = row_at(area, 1);
+        let at = area.min + vec2(100.0, 1.0 + DISC + 1.5 * ROW);
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         let mut clicked = None;
         for events in [vec![], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)]] {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, bench.size)), events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), bench.size)), events, ..Default::default() };
             let mut out = bench.egui.run_ui(input, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 clicked = clicked.or(track_list(ui, area, &shown, &Player::default()));
