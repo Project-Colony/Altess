@@ -114,12 +114,27 @@ fn address(state: &Client, op: &VoiceOp) -> String {
 }
 
 /// Begins a call or joins a channel, in Aurora or in the browser.
-pub fn begin(state: &Client, client: &impl Sender, op: VoiceOp) {
-    match way(state) {
+pub fn begin(ctx: &egui::Context, state: &Client, client: &impl Sender, op: VoiceOp) {
+    let way = way(state);
+    let lasts = matches!(way, Way::Web(_)) || matches!(op, VoiceOp::NewRoom { .. });
+    if lasts && again(ctx, &op) {
+        return;
+    }
+    match way {
         Way::Call => client.send(Command::Voice(op)),
         Way::Web(browser) => open(browser, &address(state, &op)),
         Way::None => {}
     }
+}
+
+/// Whether the same was asked for less than two seconds ago. A browser needs
+/// that long to show its window and Steam to make a channel, so a second click
+/// comes easily, and would open or make another one.
+fn again(ctx: &egui::Context, op: &VoiceOp) -> bool {
+    let (id, now) = (egui::Id::unique("steam-voice-begun"), ctx.input(|i| i.time));
+    let last = ctx.data_mut(|d| d.get_temp::<(VoiceOp, f64)>(id).filter(|(last, _)| last == op));
+    ctx.data_mut(|d| d.insert_temp(id, (op.clone(), now)));
+    last.is_some_and(|(_, time)| now - time < 2.0)
 }
 
 /// Opens a page in a window without the bars of the browser.
@@ -180,5 +195,21 @@ mod tests {
         ] {
             assert_eq!(address(&state, &op), format!("https://steamcommunity.com/login/home/?goto=%2Fchat%2F{page}"));
         }
+    }
+
+    #[test]
+    fn a_second_click_opens_no_second_window() {
+        let ctx = egui::Context::default();
+        let asks = |time: f64, op: VoiceOp| {
+            ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |_| {}).textures_delta.clear();
+            again(&ctx, &op)
+        };
+        let (wren, nova) = (VoiceOp::CallFriend(2), VoiceOp::CallFriend(3));
+        assert!(!asks(1.0, wren.clone()));
+        // A key that is held asks many times a second.
+        assert!(asks(1.3, wren.clone()) && asks(3.2, wren.clone()));
+        assert!(!asks(3.4, nova), "somebody else");
+        assert!(!asks(3.5, wren.clone()));
+        assert!(!asks(5.6, wren), "it was closed, or never came");
     }
 }

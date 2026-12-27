@@ -414,11 +414,11 @@ fn channel_bar(
                     let there = (n > 0).then(|| t!("{n} in voice", n = n));
                     let help = voice_web::help(&voice_web::way(state));
                     let tip: Vec<String> = [Some(what.to_owned()), there, help].into_iter().flatten().collect();
-                    if resp.on_hover_text(tip.join("\n")).clicked() {
+                    if voice::chosen(ui, &resp.on_hover_text(tip.join("\n"))) {
                         if joined {
                             client.send(Command::Voice(VoiceOp::Leave));
                         } else {
-                            voice_web::begin(state, client, VoiceOp::JoinRoom { group: g.id, room: ch.id });
+                            voice_web::begin(ui.ctx(), state, client, VoiceOp::JoinRoom { group: g.id, room: ch.id });
                         }
                     }
                 }
@@ -430,6 +430,7 @@ fn channel_bar(
             }
         });
     });
+    voice::settle(ui, state, r.inner_rect);
     r.inner_rect.height()
 }
 
@@ -760,7 +761,7 @@ pub fn invite_card(
                                 ui.label(w::text(t!("You are banned from this group"), 12.0, t.danger));
                             } else if let Some(room) = room {
                                 if w::button(ui, t, Some(icons::SPEAKER_HIGH), t!("Start Talking"), w::Kind::Primary, w::Size::Sm).clicked() {
-                                    voice_web::begin(state, client, VoiceOp::JoinRoom { group: info.group_id, room: room.id });
+                                    voice_web::begin(ui.ctx(), state, client, VoiceOp::JoinRoom { group: info.group_id, room: room.id });
                                 }
                             } else if in_group.is_some() {
                                 if w::button(ui, t, Some(icons::CHAT), t!("Open group"), w::Kind::Secondary, w::Size::Sm).clicked() {

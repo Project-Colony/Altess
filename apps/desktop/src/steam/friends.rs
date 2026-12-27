@@ -299,6 +299,7 @@ fn contents(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
         group_chats(ui, view, cx, Rect::from_min_max(pos2(all.left(), split), foot.right_top()), needed.min(most));
         menu::show(ui, &mut view.menu, cx);
         card::show(ui, &mut view.card, cx);
+        voice::settle(ui, cx.state, all);
     }
     ui.painter().rect_filled(foot, SQUARE, hex(0x22252b));
     ui.painter().rect_filled(foot.with_max_y(foot.top() + 1.0), SQUARE, hex(0x2a2f36));

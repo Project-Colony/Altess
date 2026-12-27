@@ -12,7 +12,7 @@ use crate::builtin::group_chat::{ChatTarget, GroupModal, GroupUiState};
 use crate::voice_keys::key_name;
 use client::voice::ptt;
 use client::{ChatRecipient, Command, State as Client};
-use egui::{Align, Color32, CornerRadius, Id, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, Event, Id, Key, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportId, WidgetInfo, pos2, vec2};
 use extensions::Action;
 use i18n::t;
 use model::voice::{Call, CallLine, CallPhase, CallTarget, Participant, TalkMode, VoiceOp};
@@ -35,6 +35,9 @@ const HELP: &str = "https://help.steampowered.com/faqs/view/1E45-57ED-9153-7EF4"
 pub(super) const OVER_CHAT: f32 = 40.0;
 /// Seconds after which a call says that it is still connecting.
 const PATIENCE: f64 = 2.0;
+/// Seconds without clicks after a call has begun or ended. Two clicks within half
+/// a second are a double click on most desktops.
+const SETTLES: f64 = 0.6;
 
 /// What this view remembers between frames.
 #[derive(Default)]
@@ -124,6 +127,35 @@ fn progress(ui: &Ui, call: &Call) -> Option<&'static str> {
 
 // ---------- the buttons of a call ----------
 
+/// Keeps the second click of a double click from what has come under the pointer
+/// since the first: buttons move and change when a call begins or ends. To be
+/// called on every frame after all that is in `rect`.
+pub fn settle(ui: &Ui, state: &Client, rect: Rect) {
+    let now = ui.input(|i| i.time);
+    let on = (state.voice.call.as_ref().map(|c| c.target), state.voice.incoming.clone());
+    let since = ui.data_mut(|d| {
+        let last = d.get_temp_mut_or(Id::unique("steam-voice-settles"), (on.clone(), f64::NEG_INFINITY));
+        if last.0 != on {
+            *last = (on, now);
+        }
+        last.1
+    });
+    let left = since + SETTLES - now;
+    if left > 0.0 {
+        ui.interact(rect, ui.scope_id().with("voice-settles"), Sense::CLICK);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+}
+
+/// A click, but not one that a held key repeats.
+pub fn chosen(ui: &Ui, resp: &Response) -> bool {
+    resp.clicked() && !held(ui)
+}
+
+fn held(ui: &Ui) -> bool {
+    ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat: true, .. })))
+}
+
 /// A glyph to press, lit under the pointer.
 fn button(ui: &Ui, id: &str, rect: Rect, glyph: Glyph, color: Color32, tip: &str) -> Response {
     let resp = spot(ui, id, rect, tip);
@@ -179,7 +211,7 @@ fn mutes(ui: &Ui, state: &Client, client: &impl Sender, call: &Call, places: [Re
         (None, true) => (glyphs::MICROPHONE_OFF, color, t!("Unmute Microphone").to_owned()),
         (None, false) => (glyphs::MICROPHONE, color, t!("Mute Microphone").to_owned()),
     };
-    if button(ui, "voice-microphone", places[0], glyph, color.gamma_multiply(alpha), &tip).clicked() {
+    if chosen(ui, &button(ui, "voice-microphone", places[0], glyph, color.gamma_multiply(alpha), &tip)) {
         if call.muted && call.deaf {
             send(VoiceOp::SetDeaf(false));
         }
@@ -187,7 +219,7 @@ fn mutes(ui: &Ui, state: &Client, client: &impl Sender, call: &Call, places: [Re
     }
     let (glyph, tip) = if call.deaf { (glyphs::HEADPHONES_OFF, t!("Enable Incoming Audio")) } else { (glyphs::HEADPHONES, t!("Disable Incoming Audio")) };
     let tip = call.speaker_problem.as_ref().map_or_else(|| tip.to_owned(), |why| i18n::tr_dyn(why));
-    if button(ui, "voice-sound", places[1], glyph, PALE.gamma_multiply(alpha), &tip).clicked() {
+    if chosen(ui, &button(ui, "voice-sound", places[1], glyph, PALE.gamma_multiply(alpha), &tip)) {
         if call.deaf == call.muted {
             send(VoiceOp::SetMuted(!call.muted));
         }
@@ -233,7 +265,7 @@ pub(super) fn toggle(ui: &mut Ui, id: Id, rect: Rect, state: &Client, client: &i
         ground(ui, &resp, place);
         door(ui, &resp, glyph, PALE);
         s::focus(ui, &resp, place, SQUARE);
-        if s::tip_under(hand(resp), t!("Leave voice channel")).clicked() {
+        if chosen(ui, &s::tip_under(hand(resp), t!("Leave voice channel"))) {
             client.send(Command::Voice(VoiceOp::Leave));
         }
         let key = key(state);
@@ -303,8 +335,8 @@ pub(super) fn toggle(ui: &mut Ui, id: Id, rect: Rect, state: &Client, client: &i
             None => VoiceOp::NewRoom { group: *group_id },
         },
     };
-    if resp.clicked() {
-        web::begin(state, client, op);
+    if chosen(ui, &resp) {
+        web::begin(ui.ctx(), state, client, op);
     }
 }
 
@@ -397,13 +429,13 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
     let label = if both { t!("Stop Talking") } else if call.is_some() { t!("End Voice Chat") } else { t!("Start Talking") };
     let main = wide_button(ui, "voice-main", label, pos2(x, y), GREEN[0], GREEN[1]);
     x = main.rect.right() + 8.0;
-    if main.clicked() {
+    if chosen(ui, &main) {
         send(if call.is_some() { VoiceOp::Leave } else { VoiceOp::Accept(friend) });
     }
     if call.is_none() {
         let no = wide_button(ui, "voice-decline", t!("Decline"), pos2(x, y), RED[0], RED[1]);
         x = no.rect.right() + 8.0;
-        if no.clicked() {
+        if chosen(ui, &no) {
             send(VoiceOp::Decline(friend));
         }
     }
@@ -436,7 +468,7 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
         if own && empty {
             let resp = hand(ui.interact(at, ui.scope_id().with("voice-place"), Sense::click()));
             ui.painter().rect_filled(at, 2, hex(0x88ffaa).gamma_multiply(0.13 * over(ui, &resp)));
-            if resp.clicked() {
+            if chosen(ui, &resp) {
                 send(VoiceOp::Accept(friend));
             }
         } else if !own && !empty {
@@ -474,7 +506,7 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
         ui.painter().circle_filled(round.center(), 16.0, hex(0x222222));
         glyphs::paint(ui, round.shrink(9.0), glyphs::CLOSE, w::mix(hex(0xcccccc), Color32::WHITE, over(ui, &resp)));
         s::focus(ui, &resp, round, 16);
-        if s::tip_under(hand(resp), tip).clicked() {
+        if chosen(ui, &s::tip_under(hand(resp), tip)) {
             send(if call.is_some() { VoiceOp::Leave } else { VoiceOp::Decline(friend) });
         }
     }
@@ -535,8 +567,8 @@ pub(super) fn on_tab(ui: &Ui, tab: Rect, call: &Call, front: bool) {
 pub(super) fn add_channel(ui: &mut Ui, state: &Client, client: &impl Sender, group: u64) {
     let way = web::way(state);
     let tip = [Some(t!("Create new voice channel").to_owned()), web::help(&way)].into_iter().flatten().collect::<Vec<_>>().join("\n");
-    if chat::channel_title(ui, t!("Add Voice Channel"), &tip, way != web::Way::None) {
-        web::begin(state, client, VoiceOp::NewRoom { group });
+    if chat::channel_title(ui, t!("Add Voice Channel"), &tip, way != web::Way::None) && !held(ui) {
+        web::begin(ui.ctx(), state, client, VoiceOp::NewRoom { group });
     }
 }
 
@@ -620,8 +652,8 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
         let one = call.and_then(|c| c.people.iter().find(|p| p.steam_id == *who));
         let p = state.persona(*who);
         let resp = member(ui, row, &p, one, call, *who == state.steam_id, in_list);
-        if resp.clicked() && !on {
-            web::begin(state, client, VoiceOp::JoinRoom { group: g.id, room: room.id });
+        if chosen(ui, &resp) && !on {
+            web::begin(ui.ctx(), state, client, VoiceOp::JoinRoom { group: g.id, room: room.id });
         }
         people.push((p, resp));
     }
@@ -642,7 +674,7 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
         ground(ui, &leave, out);
         door(ui, &leave, Rect::from_center_size(out.center(), Vec2::splat(18.0)), hex(0x9198a1));
         s::focus(ui, &leave, out, SQUARE);
-        if s::tip_under(hand(leave), t!("Leave Voice Chat")).clicked() {
+        if chosen(ui, &s::tip_under(hand(leave), t!("Leave Voice Chat"))) {
             client.send(Command::Voice(VoiceOp::Leave));
         }
     }
@@ -673,8 +705,8 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
     let way = web::way(state);
     let resp = if way == web::Way::None { resp } else { hand(resp) };
     let resp = if let Some(help) = web::help(&way) { resp.on_hover_text(help) } else { resp };
-    if resp.clicked() {
-        web::begin(state, client, VoiceOp::JoinRoom { group: g.id, room: room.id });
+    if chosen(ui, &resp) {
+        web::begin(ui.ctx(), state, client, VoiceOp::JoinRoom { group: g.id, room: room.id });
     }
     people
 }
@@ -753,7 +785,7 @@ fn bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl Sender, call: &Cal
     ground(ui, &out, out.rect);
     door(ui, &out, Rect::from_center_size(out.rect.center(), Vec2::splat(26.0)), PALE);
     s::focus(ui, &out, out.rect.shrink(1.0), SQUARE);
-    if s::tip_under(hand(out), t!("Leave Voice Chat")).clicked() {
+    if chosen(ui, &s::tip_under(hand(out), t!("Leave Voice Chat"))) {
         client.send(Command::Voice(VoiceOp::Leave));
     }
 
@@ -930,7 +962,7 @@ pub(super) fn entries(rows: &mut menu::Rows, cx: &mut Cx, p: &Persona, here: boo
         if way == web::Way::Call {
             cx.asked.push(Ask::Chat(ChatTarget::Friend(id)));
         }
-        web::begin(cx.state, cx.client, VoiceOp::CallFriend(id));
+        web::begin(&rows.place(|ui| ui.ctx().clone()), cx.state, cx.client, VoiceOp::CallFriend(id));
     }
 }
 
@@ -1030,7 +1062,7 @@ mod tests {
     use super::*;
     use super::super::friends::bench::{Bench, friend, place};
     use egui::PointerButton::{Primary, Secondary};
-    use egui::{Event, Pos2};
+    use egui::Pos2;
     use model::voice::{TalkKey, VoiceState};
     use std::cell::RefCell;
 
@@ -1158,6 +1190,34 @@ mod tests {
         assert!((place(&b.texts(wren()), "F9").center().x - (100.0 + 49.0 + 43.5)).abs() < 1.0);
     }
 
+    fn press(at: Pos2, pressed: bool) -> Vec<Event> {
+        vec![Event::PointerButton { pos: at, button: Primary, pressed, modifiers: Default::default() }]
+    }
+
+    fn enter(pressed: bool) -> Vec<Event> {
+        vec![Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]
+    }
+
+    #[test]
+    fn a_held_key_counts_once() {
+        let mut b = Stage::new();
+        let wren = || beside(ChatRecipient::Friend(WREN));
+        b.frame(vec![Event::PointerMoved(PLACES[0])], wren());
+        b.frame(vec![], wren());
+        let button = b.egui.interaction_snapshot(|s| s.hovered.iter().copied().next()).unwrap();
+        b.egui.memory_mut(|m| m.request_focus(button));
+        let sent = |b: &Stage| b.sent.take().iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
+        b.frame(enter(true), wren());
+        assert_eq!(sent(&b), [format!("Voice(CallFriend({WREN}))")]);
+        b.call(CallTarget::Friend(WREN), CallPhase::Connecting, &[]);
+        // The desktop goes on with it, for seconds.
+        (0..12).for_each(|_| _ = b.frame(enter(true), wren()));
+        assert_eq!(sent(&b), Vec::<String>::new());
+        b.frame(enter(false), wren());
+        b.frame(enter(true), wren());
+        assert_eq!(sent(&b), ["Voice(Leave)"]);
+    }
+
     fn group(rooms: &[(u64, &str, &[SteamId])]) -> ChatGroup {
         let room = |(id, name, there): &(u64, &str, &[SteamId])| ChatRoomChannel { id: *id, name: (*name).into(), voice_allowed: true, members_in_voice: there.iter().map(|p| steam_id_to_account(*p)).collect(), ..Default::default() };
         ChatGroup { id: 7, name: "Squad".into(), rooms: rooms.iter().map(room).collect(), my_rank: 50, ..Default::default() }
@@ -1169,6 +1229,10 @@ mod tests {
         let to = || beside(ChatRecipient::Group { group_id: 7, chat_id: 1 });
         b.state.chat_groups.insert(7, group(&[]));
         assert_eq!(b.click(PLACES[0], to()), [VoiceOp::NewRoom { group: 7 }]);
+        for events in [press(PLACES[0], true), press(PLACES[0], false)] {
+            b.frame(events, to());
+        }
+        assert!(b.sent.borrow().is_empty(), "a double click makes one channel");
         b.state.chat_groups.insert(7, group(&[(3, "Lobby", &[])]));
         assert_eq!(b.click(PLACES[0], to()), [VoiceOp::JoinRoom { group: 7, room: 3 }]);
         // With several there is a list to choose from.
@@ -1293,6 +1357,31 @@ mod tests {
     }
 
     #[test]
+    fn a_double_click_on_the_door_joins_no_other_channel() {
+        let mut b = Stage::new();
+        let modal = RefCell::new(GroupUiState::default());
+        let mut settled = |ui: &mut Ui, state: &Client, client: &Into| {
+            column(&modal)(ui, state, client);
+            settle(ui, state, ui.max_rect());
+        };
+        let rooms: [(u64, &str, &[SteamId]); 5] = [(3, "", &[]), (4, "Raid", &[]), (5, "Lobby", &[]), (6, "Talk", &[]), (8, "Quiet", &[])];
+        b.state.chat_groups.insert(7, group(&rooms));
+        b.call(CallTarget::Room { group: 7, room: 3 }, CallPhase::InCall, &[ME]);
+        // I am alone: a line for me and one that says so.
+        let door = pos2(200.0 - 15.0, 10.0 + 26.0 + 32.0 + 6.0 + 24.0 + 18.0);
+        assert_eq!(b.click(door, &mut settled), [VoiceOp::Leave]);
+        // Without a name it goes with the last one, and the others move up.
+        b.state.voice = VoiceState::default();
+        b.state.chat_groups.insert(7, group(&rooms[1..]));
+        b.frame(vec![Event::PointerMoved(door)], &mut settled);
+        for events in [press(door, true), press(door, false)] {
+            b.frame(events, &mut settled);
+        }
+        assert!(b.sent.borrow().is_empty());
+        assert_eq!(b.click(door, &mut settled), [VoiceOp::JoinRoom { group: 7, room: 8 }], "another channel is there");
+    }
+
+    #[test]
     fn the_channels_show_who_is_off_and_ask_before_one_is_deleted() {
         let mut b = Stage::new();
         let modal = RefCell::new(GroupUiState::default());
@@ -1317,7 +1406,7 @@ mod tests {
     #[test]
     fn the_friends_list_has_a_bar_while_a_call_is_on() {
         let mut b = Bench::new(&[friend(WREN, "Wren", PersonaState::Online, None)]);
-        let still = |b: &mut Bench| (0..12).map(|_| b.frame(vec![]).0).last().unwrap();
+        let still = |b: &mut Bench| (0..14).map(|_| b.frame(vec![]).0).last().unwrap();
         let friends = place(&still(&mut b), "FRIENDS").top();
         let mut stage = Stage::new();
         stage.call(CallTarget::Friend(WREN), CallPhase::InCall, &[ME, WREN]);

@@ -1230,11 +1230,11 @@ pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend
 /// It is set to true by a click.
 #[allow(clippy::too_many_arguments)]
 fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool, more: Option<&mut bool>) -> Seen {
-    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
+    let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let id = ui.scope_id().with(("steam-body", friend));
     let k = voice::over_chat(ui, id, state, friend);
-    let (talks, mut join) = if k > 0.0 { voice::friend_bar(ui, all.with_max_y(all.top() + voice::OVER_CHAT), state, client, friend, k) } else { (None, None) };
-    let all = all.with_min_y((all.top() + voice::OVER_CHAT * k).round());
+    let (talks, mut join) = if k > 0.0 { voice::friend_bar(ui, whole.with_max_y(whole.top() + voice::OVER_CHAT), state, client, friend, k) } else { (None, None) };
+    let all = whole.with_min_y((whole.top() + voice::OVER_CHAT * k).round());
     let loaded = state.chats.get(&friend);
     let msgs: Vec<Said> = loaded.into_iter().flatten().map(Said::by_friend).filter(|m| !m.is_empty()).collect();
     let field = entry(ui, id, all, input, true, ChatRecipient::Friend(friend), t, state, client, in_overlay, |_, _| {});
@@ -1285,6 +1285,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
         *more = add_another(ui, round);
     }
     shown.buttons(ui, messages, &msgs);
+    voice::settle(ui, state, whole);
     Seen { messages, end, people, voices: talks.into_iter().collect(), sent, join }
 }
 
@@ -1593,6 +1594,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     if let Some(((time, ordinal), from)) = shown.delete.take() {
         ui_state.modal = Some(GroupModal::ConfirmDelete { group_id: g.id, chat_id: channel, message: (time as u32, ordinal), name: state.persona(from).display_name() });
     }
+    voice::settle(ui, state, all);
     Seen { messages, end, people, voices, sent, join: None }
 }
 
@@ -2042,6 +2044,45 @@ mod tests {
         // The tab tells of it too, also in front.
         let state = State { read: true, ..Default::default() };
         assert!(state.unread(&b.state, Friend(2), true));
+    }
+
+    fn call(friend: SteamId) -> model::voice::VoiceState {
+        use model::voice::{Call, CallPhase, CallTarget, VoiceState};
+        let call = Call { target: CallTarget::Friend(friend), phase: CallPhase::Connecting, people: vec![], muted: false, deaf: false, mic_problem: None, speaker_problem: None, mine: true, agreed: false, again: false, left: false };
+        VoiceState { call: Some(call), ..Default::default() }
+    }
+
+    #[test]
+    fn a_double_click_on_the_button_for_a_call_only_calls() {
+        let size = vec2(740.0, 650.0);
+        // The buttons of a call grow to the left, so another one comes under the pointer.
+        let (toggle, door) = (pos2(716.0 - 25.0, 650.0 - 33.0), pos2(716.0 - 115.0, 650.0 - 33.0));
+        for later in 0..4 {
+            let mut b = Bench::new();
+            b.state.friends.insert(2, Relationship::Friend);
+            b.state.voice_ready = true;
+            let click = |b: &mut Bench, at| {
+                b.chat(size, pressed(at, PointerButton::Primary, true));
+                b.chat(size, pressed(at, PointerButton::Primary, false));
+                b.sent.take()
+            };
+            let wait = |b: &mut Bench, frames| (0..frames).for_each(|_| _ = b.chat(size, vec![]));
+            b.chat(size, vec![egui::Event::PointerMoved(toggle)]);
+            assert_eq!(click(&mut b, toggle), ["Voice(CallFriend(2))"]);
+            b.state.voice = call(2);
+            wait(&mut b, later + 1);
+            assert_eq!(click(&mut b, toggle), Vec::<String>::new(), "{later}");
+            wait(&mut b, 5);
+            assert_eq!(click(&mut b, toggle), ["Voice(SetMuted(true))", "Voice(SetDeaf(true))"], "later it is what is there");
+            // On the way out the button for the emoticons comes under the pointer.
+            b.chat(size, vec![egui::Event::PointerMoved(door)]);
+            assert_eq!(click(&mut b, door), ["Voice(Leave)"]);
+            b.state.voice = Default::default();
+            wait(&mut b, later + 1);
+            assert_eq!(click(&mut b, door), Vec::<String>::new());
+            wait(&mut b, 1);
+            assert!(!egui::Popup::is_any_open(&b.egui));
+        }
     }
 
     #[test]
