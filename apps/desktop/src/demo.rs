@@ -12,6 +12,7 @@ mod cloud;
 mod friends;
 mod game_page;
 mod profile_page;
+mod recordings;
 mod screenshots;
 mod tools;
 mod voice;
@@ -864,6 +865,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     }
                 }
                 Command::Screenshots(request) => sink(shots.answer(request)),
+                Command::Recordings(request) => {
+                    let sink = sink.clone();
+                    let now = now();
+                    tokio::task::spawn_blocking(move || sink(recordings::reply(request, now)));
+                }
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));
