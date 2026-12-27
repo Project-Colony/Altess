@@ -905,6 +905,12 @@ impl SteamApp {
             if matches!(e, Event::Apps(_) | Event::SteamTools(_) | Event::DownloadFinished { .. } | Event::ToolRemoved { .. }) {
                 crate::builtin::tools::changed(ctx);
             }
+            // Which of the installed apps are soundtracks is known only now, and
+            // with it where the files of those are.
+            let elsewhere = |id| self.local.installed(id).is_some_and(|g| local::installed_in(&g.library, id).is_some_and(|now| now.install_dir != g.install_dir));
+            if let Event::Apps(apps) = &e && apps.iter().any(|a| a.kind == "music" && elsewhere(a.app_id)) {
+                self.reload_local_async(ctx);
+            }
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))

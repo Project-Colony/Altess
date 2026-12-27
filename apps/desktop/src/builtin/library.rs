@@ -4612,7 +4612,7 @@ impl Library {
                         ctx.toast(t!("{name} was uninstalled", name = name));
                     }
                 }
-                Some(Err(e)) => ctx.toast(e),
+                Some(Err(e)) => ctx.toast(i18n::tr_dyn(&e)),
                 None => {}
             }
             ctx.act(extensions::Action::ReloadLocal);

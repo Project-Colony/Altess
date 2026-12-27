@@ -892,6 +892,7 @@
 "Would you like to uninstall these selected titles from your device? These titles will remain in your Games Library, but to play them in the future, you will need to first redownload their content." = "您希望从此设备中卸载选中的游戏吗？该游戏仍然在您的游戏库中，但未来进行游戏前，首先需要重新下载其所有内容。"
 "Install from another PC (Steam)" = "从另一台电脑安装（Steam）"
 "Opens the official client, where the folder and version chosen here don't count. The other PC must run Steam on the same network." = "将打开官方客户端，此处选择的文件夹和版本在其中不起作用。另一台电脑必须在同一网络中运行 Steam。"
+"Another installed game is in the same folder, so Aurora can't uninstall or move this one alone. Use the official Steam client." = "同一文件夹中还装有另一款游戏，因此 Aurora 无法单独卸载或移动这一款。请使用官方 Steam 客户端。"
 
 # --- Settings ---
 "Connected Controllers" = "已连接的控制器"

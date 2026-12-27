@@ -989,7 +989,7 @@ async fn online(
         // the fresh one from Steam replaces it in a few seconds.
         if let Some(cache) = offline::load_account(me).filter(|c| !c.apps.is_empty()) {
             tracing::info!("showing the saved library ({} apps) while Steam sends the current one", cache.apps.len());
-            st.apps = cache.apps.iter().map(|a| (a.app_id, a.clone())).collect();
+            st.keep_apps(&cache.apps);
             sink(Event::Apps(cache.apps));
         }
         // Play time and stats from an earlier offline run go to Steam now.
@@ -2361,7 +2361,7 @@ async fn online(
                 }
             },
             Some(apps) = apps_rx.recv() => {
-                st.apps = apps.iter().map(|a| (a.app_id, a.clone())).collect();
+                st.keep_apps(&apps);
                 sink(Event::Apps(apps));
                 // Installs queued while the saved library was showing go now.
                 if !st.apps_fresh {
@@ -5499,10 +5499,16 @@ impl Online {
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
 
+    /// The library, from Steam or as it was saved.
+    fn keep_apps(&mut self, apps: &[OwnedApp]) {
+        self.apps = apps.iter().map(|a| (a.app_id, a.clone())).collect();
+        local::know_apps(apps.iter().map(|a| (a.app_id, a.kind == "music")));
+    }
+
     /// Offline mode: the library and friends as they were at the last sign-in.
     fn start_offline(&mut self, cache: offline::AccountCache, sink: &Sink) {
         tracing::info!("starting {} in offline mode ({} apps from {})", self.account, cache.apps.len(), cache.saved);
-        self.apps = cache.apps.iter().map(|a| (a.app_id, a.clone())).collect();
+        self.keep_apps(&cache.apps);
         self.friends = cache.friends.iter().copied().collect();
         self.country = cache.country.clone();
         for mut p in cache.personas {

@@ -301,12 +301,9 @@ pub(crate) fn game_folder(req: &InstallRequest, app: &OwnedApp) -> Result<PathBu
     Ok(content_dir(&req.library, app, &folder).join(folder))
 }
 
-/// The folder of a library that gets the folder of `app`: soundtracks have one
-/// of their own, unless an earlier version of Aurora put this one with the games.
+/// The folder of a library that gets the folder of `app`.
 fn content_dir(library: &Path, app: &OwnedApp, folder: &str) -> PathBuf {
-    let steamapps = library.join("steamapps");
-    let games = steamapps.join("common");
-    if app.kind == "music" && !games.join(folder).is_dir() { steamapps.join(local::MUSIC) } else { games }
+    local::content_dir(library, app.app_id, folder, Some(app.kind == "music"))
 }
 
 /// Bytes that a new install puts on the disk.
@@ -793,9 +790,15 @@ mod tests {
         assert_eq!((picked(&[]), picked(&[2, 3])), (vec![2], vec![2, 3]));
         assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
         assert_eq!(game_folder(&req, &OwnedApp { kind: "game".into(), ..app.clone() }).unwrap(), library.join("steamapps/common/Songs"));
-        // One that was put with the games stays there.
+        // The folder of a game with the same name is not for it.
         std::fs::create_dir_all(library.join("steamapps/common/Songs")).unwrap();
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        // One that an earlier version put with the games stays there.
+        let record = |id: u32| std::fs::write(library.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "installdir" "Songs" }}"#)).unwrap();
+        record(1);
         assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/common/Songs"));
+        record(2);
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
         let _ = std::fs::remove_dir_all(&library);
     }
 

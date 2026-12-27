@@ -892,6 +892,7 @@
 "Would you like to uninstall these selected titles from your device? These titles will remain in your Games Library, but to play them in the future, you will need to first redownload their content." = "Voulez-vous vraiment désinstaller les produits sélectionnés de cet appareil ? Ils s'afficheront toujours dans votre bibliothèque, mais vous devrez les télécharger à nouveau pour les utiliser."
 "Install from another PC (Steam)" = "Installer depuis un autre PC (Steam)"
 "Opens the official client, where the folder and version chosen here don't count. The other PC must run Steam on the same network." = "Ouvre le client officiel, qui ne tient pas compte du dossier et de la version choisis ici. Steam doit être ouvert sur l'autre PC, sur le même réseau."
+"Another installed game is in the same folder, so Aurora can't uninstall or move this one alone. Use the official Steam client." = "Un autre jeu installé se trouve dans le même dossier : Aurora ne peut pas désinstaller ou déplacer celui-ci seul. Utilisez le client Steam officiel."
 
 # --- Settings ---
 "Connected Controllers" = "Contrôleurs connectés"

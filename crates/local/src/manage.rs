@@ -227,8 +227,19 @@ pub fn verify(steam_root: &Path, game: &InstalledGame, progress: &Progress) -> V
     report
 }
 
+/// Several games can share a folder: Half-Life and Counter-Strike do.
+/// shortcut: the depot manifests say which files belong to which game; with
+/// them one game could go and leave the others.
+pub const SAME_FOLDER: &str = "Another installed game is in the same folder, so Aurora can't uninstall or move this one alone. Use the official Steam client.";
+
+fn alone_in_folder(game: &InstalledGame) -> Result<(), String> {
+    let shares = |g: InstalledGame| g.app_id != game.app_id && crate::same_path(&g.install_dir, &game.install_dir);
+    if crate::scan_apps(&game.library).into_iter().any(shares) { Err(SAME_FOLDER.into()) } else { Ok(()) }
+}
+
 /// Delete a game's files and its app manifest. Refuses anything that isn't
-/// a folder inside `<library>/steamapps/common`, or `music` for a soundtrack.
+/// a folder inside `<library>/steamapps/common`, or `music` for a soundtrack,
+/// and a folder that another game is in as well.
 pub fn uninstall(game: &InstalledGame) -> Result<(), String> {
     uninstall_with(game, &Progress::default())
 }
@@ -239,6 +250,7 @@ pub fn uninstall_with(game: &InstalledGame, progress: &Progress) -> Result<(), S
     let common = game.library.join("steamapps").join(crate::content_folder(&game.install_dir));
     let dir = &game.install_dir;
     crate::validate_common_child(&common, dir)?;
+    alone_in_folder(game)?;
 
     match fs::symlink_metadata(&common) {
         Ok(cm) => {
@@ -1152,16 +1164,18 @@ struct DstTargets {
     dst_ws_content: Option<PathBuf>,
 }
 
+/// `content`: the folder of `steamapps` for it, `common` or `music`.
 fn prepare_dst_targets(
     dst_library: &Path,
     canon_dst_lib: &Path,
     app_id: AppId,
+    content: &str,
     folder_name: &str,
     has_ws_acf: bool,
     has_ws_content: bool,
 ) -> Result<DstTargets, String> {
     let (dst_steamapps, canon_dst_steamapps) = ensure_real_subdir(dst_library, canon_dst_lib, "steamapps", "destination steamapps")?;
-    let (dst_common, canon_dst_common) = ensure_real_subdir(&dst_steamapps, &canon_dst_steamapps, "common", "destination common")?;
+    let (dst_common, canon_dst_common) = ensure_real_subdir(&dst_steamapps, &canon_dst_steamapps, content, "destination common")?;
     let dst_dir = dst_common.join(folder_name);
     crate::validate_common_child(&dst_common, &dst_dir)?;
     ensure_not_exists_or_symlink(&dst_dir, "destination game folder")?;
@@ -1477,6 +1491,7 @@ pub fn move_game(game: &InstalledGame, dst_library: &Path, progress: &Progress, 
 /// [`move_game`]. `may_rename`: whether a folder may be renamed if it can be.
 fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, may_rename: &dyn Fn(&Path) -> bool) -> Result<MoveReport, String> {
     let src = validate_game_source(game)?;
+    alone_in_folder(game)?;
     ensure_safe_input_path(dst_library, "destination library")?;
     let canon_dst_lib = ensure_real_dir(dst_library, "destination library")?;
     if canon_dst_lib == src.canon_lib {
@@ -1493,13 +1508,14 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
     let [old_prefix, prefix] = [&src_steamapps, &dst_steamapps].map(|apps| apps.join("compatdata").join(game.app_id.to_string()));
     let other_prefix = has_content(&prefix) && !same_folder(&old_prefix, &prefix);
     let (has_ws_acf, has_ws_content) = (src.ws_acf.is_some(), src.ws_content.is_some());
-    parts.push(Part::new(game.install_dir.clone(), dst_steamapps.join(crate::content_folder(&game.install_dir)).join(&src.folder_name), src.game_tree));
+    let content = crate::content_folder(&game.install_dir);
+    parts.push(Part::new(game.install_dir.clone(), dst_steamapps.join(content).join(&src.folder_name), src.game_tree));
     if let Some((dir, tree)) = src.ws_content {
         parts.push(Part::new(dir, dst_steamapps.join("workshop/content").join(game.app_id.to_string()), tree));
     }
     check_links(&parts)?;
 
-    let targets = prepare_dst_targets(dst_library, &canon_dst_lib, game.app_id, &src.folder_name, has_ws_acf, has_ws_content)?;
+    let targets = prepare_dst_targets(dst_library, &canon_dst_lib, game.app_id, content, &src.folder_name, has_ws_acf, has_ws_content)?;
     // The old manifest goes last.
     can_rename(&src_steamapps, &dst_steamapps)?;
     // Opened before anything is written: then they know of every failed write.
@@ -2200,6 +2216,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 dst_library,
                 &canon_dst_lib,
                 manifest.app_id,
+                if crate::is_soundtrack(manifest.app_id) == Some(true) { crate::MUSIC } else { "common" },
                 &manifest.install_dir,
                 ws_acf_path.is_some(),
                 ws_content_dir.is_some(),
@@ -2333,6 +2350,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 dst_library,
                 &canon_dst_lib,
                 app_id,
+                if crate::is_soundtrack(app_id) == Some(true) { crate::MUSIC } else { "common" },
                 &install_dir,
                 ws_acf.is_some(),
                 ws_tree.is_some(),
