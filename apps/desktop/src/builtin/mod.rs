@@ -10,6 +10,7 @@ mod chat_image_picker;
 pub(crate) mod chat_outgoing;
 pub mod chat_render;
 pub mod emoticons;
+mod friends_add;
 pub mod group_chat;
 pub(crate) mod downloads;
 pub mod hub;

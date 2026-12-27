@@ -59,6 +59,7 @@ pub mod offline;
 pub mod game_page;
 mod private_apps;
 mod friend_categories;
+pub mod friends_add;
 pub mod support;
 pub mod voice;
 mod pics;
@@ -182,6 +183,15 @@ pub enum Command {
     /// Tells Steam's moderators of a message that `from` wrote. `id` tells it from
     /// other reports in [`Event::MessageReported`].
     ReportMessage { id: u64, to: ChatRecipient, from: SteamId, timestamp: u32, ordinal: u32, reason: i32, text: String, language: String },
+    /// Looks for the profile of somebody to add.
+    FindProfile { who: friends_add::Who },
+    /// People by their name, 20 on each page. The first page is 1.
+    SearchPeople { text: String, page: u32 },
+    /// The link that invites a friend. `create`: makes a new one, otherwise only
+    /// one that is there already is shown.
+    LoadFriendInvite { create: bool },
+    /// Uses such a link of somebody else.
+    RedeemFriendInvite { steam_id: SteamId, token: String },
     /// Asks for the address where others can offer this account a trade.
     LoadTradeOfferUrl,
     /// Invite a friend into the running game's lobby: lets them in (private
@@ -522,6 +532,10 @@ impl std::fmt::Debug for Command {
             Command::ReportMessage { id, to, from, timestamp, ordinal, reason, .. } => {
                 f.debug_struct("ReportMessage").field("id", id).field("to", to).field("from", from).field("timestamp", timestamp).field("ordinal", ordinal).field("reason", reason).finish_non_exhaustive()
             }
+            Command::FindProfile { .. } => f.write_str("FindProfile"),
+            Command::SearchPeople { page, .. } => f.debug_struct("SearchPeople").field("page", page).finish_non_exhaustive(),
+            Command::LoadFriendInvite { create } => f.debug_struct("LoadFriendInvite").field("create", create).finish(),
+            Command::RedeemFriendInvite { steam_id, .. } => f.debug_struct("RedeemFriendInvite").field("steam_id", steam_id).finish_non_exhaustive(),
             Command::LoadTradeOfferUrl => f.write_str("LoadTradeOfferUrl"),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
@@ -716,6 +730,10 @@ pub enum Event {
     ChatUpload { id: u64, state: ChatUpload },
     /// With Steam's number for the error if it did not take the report, 0 without one.
     MessageReported { id: u64, result: Result<(), i32> },
+    ProfileFound { who: friends_add::Who, result: Result<Option<model::FoundUser>, String> },
+    PeopleFound { text: String, page: u32, result: Result<model::PeopleSearch, String> },
+    FriendInvite(Result<Option<model::FriendInvite>, String>),
+    FriendInviteRedeemed { steam_id: SteamId, result: Result<(), String> },
     TradeOfferUrl(Result<String, String>),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).

@@ -1413,6 +1413,22 @@ async fn online(
                         sink(Event::MessageReported { id, result: result.map_err(|e| if let net::Error::EResult(code, _) = e { code } else { 0 }) });
                     });
                 }
+                Some(Command::FindProfile { who }) => st.with_web(sink, move |web, sink| async move {
+                    let result = crate::friends_add::find(web.as_deref().ok(), &who).await;
+                    sink(Event::ProfileFound { who, result });
+                }),
+                Some(Command::SearchPeople { text, page }) => st.with_web(sink, move |web, sink| async move {
+                    let result = async { crate::friends_add::search(&*web?, &text, page).await }.await;
+                    sink(Event::PeopleFound { text, page, result });
+                }),
+                Some(Command::LoadFriendInvite { create }) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move { sink(Event::FriendInvite(crate::friends_add::invite(&conn, me, create).await)) });
+                }
+                Some(Command::RedeemFriendInvite { steam_id, token }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::FriendInviteRedeemed { steam_id, result: crate::friends_add::redeem(&conn, steam_id, &token).await }) });
+                }
                 Some(Command::LoadTradeOfferUrl) => {
                     let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
                     tokio::spawn(async move { sink(Event::TradeOfferUrl(crate::chat_attachments::trade_offer_url(&conn, me).await)) });

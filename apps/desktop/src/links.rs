@@ -149,6 +149,14 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
             let who = if kind.eq_ignore_ascii_case("id") { format!("id:{who}") } else { who.parse::<u64>().ok()?.to_string() };
             return Some(("profile".into(), Some(format!("{who}{section}"))));
         }
+        // A link that invites a friend, or the short address of a profile.
+        ("s.team", ["p", ..]) => {
+            return match client::friends_add::who(url)? {
+                client::friends_add::Who::Invite(..) => Some(("community".into(), Some(format!("add:{url}")))),
+                client::friends_add::Who::Player(id) => Some(("profile".into(), Some(id.to_string()))),
+                client::friends_add::Who::Named(_) => None,
+            };
+        }
         ("store.steampowered.com", [app, id, ..]) if app.eq_ignore_ascii_case("app") => {
             return Some(("store".into(), Some(format!("app:{}", id.parse::<u64>().ok()?))));
         }
@@ -1106,6 +1114,9 @@ mod tests {
         assert_eq!(page("https://www.steamcommunity.com/id/x/games/?tab=all"), p("profile", "id:x/games"));
         assert_eq!(page("https://store.steampowered.com/app/570/Dota_2/"), p("store", "app:570"));
         assert_eq!(page("https://steamcommunity.com/sharedfiles/filedetails/?id=123"), p("workshop_item", "123"));
+        assert_eq!(page("https://s.team/p/fcvd-whbd/kjqgknfr"), p("community", "add:https://s.team/p/fcvd-whbd/kjqgknfr"));
+        assert_eq!(page("https://s.team/p/fcvd-whbd"), p("profile", "76561198797223170"));
+        assert_eq!((page("https://s.team/p/hello"), page("https://s.team/chat/AbCd")), (None, None));
         assert_eq!(page("https://example.com/id/x"), None);
         assert_eq!(page("https://steamcommunity.com/profiles/notanumber"), None);
     }

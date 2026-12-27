@@ -2477,6 +2477,38 @@ impl ChatMessage {
     }
 }
 
+/// Somebody whom one can add as a friend.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundUser {
+    pub steam_id: SteamId,
+    pub name: String,
+    /// Where their picture is.
+    pub avatar: String,
+    /// The real name and the place, on lines of their own, if they show them.
+    pub details: String,
+    /// Why a search found them, if not by the name: an older one, or their address.
+    pub matched: String,
+}
+
+/// A page of the people whose name fits `text`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeopleSearch {
+    pub text: String,
+    /// The first page is 1.
+    pub page: u32,
+    /// How many there are on all pages.
+    pub total: u32,
+    pub people: Vec<FoundUser>,
+}
+
+/// A link that makes a friend of whoever uses it. It works once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FriendInvite {
+    pub link: String,
+    /// When it stops working, in seconds since 1970.
+    pub expires: u64,
+}
+
 /// Reference to a group chat invitation embedded in a message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupInviteRef {

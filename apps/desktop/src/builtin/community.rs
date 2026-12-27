@@ -2,6 +2,7 @@
 
 use super::chat_image_picker::ImagePicker;
 use super::chat_outgoing as outgoing;
+use super::friends_add::AddFriend;
 use super::group_chat::{self, ChatTarget, GroupUiState};
 use crate::steam::effects;
 use crate::steam::picker::{self, Completion, Picked};
@@ -24,7 +25,7 @@ pub struct Community {
     /// Friends page: which section, its search, the "add a friend" box.
     tab: FriendsTab,
     search: String,
-    add: String,
+    add: AddFriend,
     remove_confirm: Option<SteamId>,
     players_loaded: bool,
 }
@@ -68,6 +69,13 @@ impl Extension for Community {
                 self.tab = if arg == "add" { FriendsTab::Add } else { FriendsTab::Friends };
                 return;
             }
+            // Somebody's link: whose it is shows first, and it is used by a click.
+            if let Some(link) = arg.strip_prefix("add:") {
+                self.selected = None;
+                self.tab = FriendsTab::Add;
+                self.add.look_at(link);
+                return;
+            }
             if arg == "players" {
                 self.selected = None;
                 self.tab = FriendsTab::Players;
@@ -89,6 +97,7 @@ impl Extension for Community {
     }
 
     fn on_event(&mut self, event: &Event, _ctx: &mut Ctx) {
+        self.add.on_event(event);
         match event {
             Event::GroupJoined(gid) => {
                 self.selected = Some(ChatTarget::Group(*gid));
@@ -688,7 +697,7 @@ impl Community {
                         FriendsTab::Friends => self.friends_grid(ui, t, ctx, friends_n),
                         FriendsTab::Groups => self.groups_grid(ui, t, ctx),
                         FriendsTab::Players => self.recent_players_view(ui, t, ctx),
-                        FriendsTab::Add => self.add_friend(ui, t, ctx),
+                        FriendsTab::Add => self.add.page(ui, t, ctx),
                         FriendsTab::Invites => self.invites(ui, t, ctx),
                         FriendsTab::Blocked => self.blocked(ui, t, ctx),
                     });
@@ -874,46 +883,6 @@ impl Community {
         }
     }
 
-    fn add_friend(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
-        ui.label(w::text_bold(t!("Add a friend"), 20.0, t.text));
-        ui.add_space(10.0);
-        let code = (ctx.state.steam_id & 0xFFFF_FFFF).to_string();
-        w::panel(t).show(ui, |ui| {
-            ui.set_width(ui.available_width().min(620.0));
-            ui.label(w::caption_text(&t, t!("YOUR FRIEND CODE")));
-            ui.horizontal(|ui| {
-                ui.label(w::text_bold(&code, 24.0, t.text));
-                if w::button(ui, t, Some(icons::COPY), t!("Copy"), w::Kind::Secondary, w::Size::Sm).clicked() {
-                    ui.ctx().copy_text(code.clone());
-                    ctx.toast(t!("Friend code copied"));
-                }
-            });
-            ui.label(w::text(t!("Share it with a friend so they can add you."), 12.5, t.text_dim));
-        });
-        ui.add_space(12.0);
-        w::panel(t).show(ui, |ui| {
-            ui.set_width(ui.available_width().min(620.0));
-            ui.label(w::caption_text(&t, t!("ADD BY FRIEND CODE OR PROFILE LINK")));
-            ui.add_space(4.0);
-            let target = parse_friend(&self.add);
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.add).hint_text(t!("e.g. 836957442 or steamcommunity.com/profiles/…")).desired_width(380.0).margin(vec2(10.0, 8.0))).with_edit_menu();
-                ui.add_enabled_ui(target.is_some(), |ui| {
-                    if w::button(ui, t, Some(icons::USER_PLUS), t!("Send invite"), w::Kind::Primary, w::Size::Md).clicked() {
-                        if let Some(id) = target {
-                            ctx.send(client::Command::AddFriend { steam_id: id });
-                            ctx.toast(t!("Friend invite sent"));
-                            self.add.clear();
-                        }
-                    }
-                });
-            });
-            if !self.add.trim().is_empty() && target.is_none() {
-                ui.label(w::text(t!("Enter a friend code (numbers) or a link like steamcommunity.com/profiles/7656…"), 12.0, t.away));
-            }
-        });
-    }
-
     fn invites(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let pick = |rel: model::Relationship| -> Vec<model::Persona> { ctx.state.friends.iter().filter(|(_, r)| **r == rel).map(|(id, _)| ctx.state.persona(*id)).collect() };
         let received = pick(model::Relationship::RequestRecipient);
@@ -1080,18 +1049,6 @@ impl Community {
                 });
             ui.add_space(6.0);
         }
-    }
-}
-
-/// A friend code (account id), SteamID64, or profile link -> SteamID64.
-fn parse_friend(input: &str) -> Option<SteamId> {
-    let s = input.trim().trim_end_matches('/');
-    let s = s.rsplit_once("/profiles/").map(|x| x.1).unwrap_or(s);
-    let n: u64 = s.trim_end_matches('/').parse().ok()?;
-    match n {
-        1..=0xFFFF_FFFF => Some(n + 76561197960265728),
-        76561197960265729..=76561202255233023 => Some(n),
-        _ => None,
     }
 }
 

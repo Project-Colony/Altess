@@ -3,8 +3,9 @@
 //! The names are invented.
 
 use super::{BASE, ME};
+use client::friends_add::Who;
 use client::{Command, Event};
-use model::{Alias, FriendCategory, PageBadge, Persona, PersonaState, ProfileInfo, ProfilePage, Relationship, SteamId};
+use model::{Alias, FoundUser, FriendCategory, FriendInvite, PeopleSearch, PageBadge, Persona, PersonaState, ProfileInfo, ProfilePage, Relationship, SteamId};
 use std::collections::BTreeMap;
 
 const FIRST: SteamId = BASE + 120;
@@ -101,6 +102,33 @@ impl People {
             }
             Command::EditFriendCategory { id, name, add, remove } => {
                 vec![Event::FriendCategoryChanged { id: *id, name: Some(name.clone()), add: add.clone(), remove: remove.clone() }]
+            }
+            Command::FindProfile { who } => {
+                let id = match who {
+                    Who::Player(id) | Who::Invite(id, _) => Some(*id),
+                    Who::Named(name) => (name != "nobody").then_some(FIRST + 40),
+                };
+                let user = id.map(|id| FoundUser { steam_id: id, name: Some(name(&id)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Isolde".into()), details: "Lisbon, Portugal".into(), ..Default::default() });
+                vec![Event::ProfileFound { who: who.clone(), result: Ok(user) }]
+            }
+            Command::SearchPeople { text, page } => {
+                let person = |n: u64| FoundUser {
+                    steam_id: FIRST + 200 + 20 * u64::from(*page) + n,
+                    name: format!("{text} {}", ["the Bold", "of Ithaca", "Junior", "77", "again"][n as usize % 5]),
+                    details: ["Lisbon, Portugal", "", "Oslo, Norway"][n as usize % 3].into(),
+                    matched: if n % 4 == 1 { format!("Also known as: {text}ina") } else { String::new() },
+                    ..Default::default()
+                };
+                let people = (0..if *page == 3 { 7 } else { 20 }).map(person).collect();
+                vec![Event::PeopleFound { text: text.clone(), page: *page, result: Ok(PeopleSearch { text: text.clone(), page: *page, total: 47, people }) }]
+            }
+            Command::LoadFriendInvite { create } => {
+                let link = format!("https://s.team/p/{}/demolink", client::friends_add::short_code(model::steam_id_to_account(ME)));
+                vec![Event::FriendInvite(Ok(create.then_some(FriendInvite { link, expires: u64::MAX })))]
+            }
+            Command::RedeemFriendInvite { steam_id, .. } => {
+                self.friends.insert(*steam_id, Relationship::Friend);
+                vec![self.list(), Event::FriendInviteRedeemed { steam_id: *steam_id, result: Ok(()) }]
             }
             Command::DeleteFriendCategory { id } => vec![Event::FriendCategoryDeleted(*id)],
             Command::LoadAliases { steam_id } => {
