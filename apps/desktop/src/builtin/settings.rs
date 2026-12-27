@@ -274,7 +274,7 @@ impl Extension for Settings {
                     Section::Overlay => overlay(ui, &t, ctx, &self.flags, &mut self.ask_keys),
                     Section::Controller => self.controller.show(ui, &t, ctx),
                     Section::Folders => folders(ui, &t, ctx, &mut self.restore),
-                    Section::About => about(ui, &t),
+                    Section::About => about(ui, &t, ctx),
                 });
                 ui.add_space(40.0);
             });
@@ -1333,7 +1333,7 @@ fn folders(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, restore: &mut Option<super::st
     }
 }
 
-fn about(ui: &mut Ui, t: &Theme) {
+fn about(ui: &mut Ui, t: &Theme, ctx: &Ctx) {
     w::page_title(ui, t, t!("About"), None);
     crate::updater::settings_ui(ui, t);
     ui.add_space(12.0);
@@ -1356,6 +1356,17 @@ fn about(ui: &mut Ui, t: &Theme) {
             if w::button(ui, t, Some(icons::FOLDER), t!("Open"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 let _ = std::fs::create_dir_all(&dir);
                 local::open_folder(&dir);
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let copy = |ui: &mut Ui, label: &str| w::button(ui, t, Some(icons::COPY), label, w::Kind::Secondary, w::Size::Sm).clicked();
+            let system = || crate::diagnostics::system_info(None, &ctx.local.libraries);
+            if copy(ui, t!("Copy the system information")) {
+                ui.ctx().copy_text(system());
+            }
+            if copy(ui, t!("Copy the system report")) {
+                ui.ctx().copy_text(crate::diagnostics::report(&system()));
             }
         });
     });

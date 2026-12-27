@@ -195,6 +195,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | Settings: account, friends, security, notifications, interface, appearance, store, library, downloads, storage, cloud, in game, accessibility, plugins | Done |
+| System information, and a report with the last crash and the end of the log, to read and to copy | Done. Nothing is sent |
 | Themes, accent color, UI scale | Done |
 | English and Russian, picked from the system language | Done. Other languages aren't translated yet |
 | Installer, uninstaller, background updates checked with SHA-256 | Done |

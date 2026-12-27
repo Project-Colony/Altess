@@ -330,6 +330,8 @@ pub struct SteamApp {
     pub registry: Registry,
     pub prefs: Prefs,
     pub saved: Vec<SavedAccount>,
+    /// Aurora crashed the last time, and nobody was told yet.
+    crashed: bool,
     /// First launch: the language picker is showing, with this one picked.
     pub ask_language: Option<i18n::Lang>,
     pub login: crate::login::LoginForm,
@@ -554,6 +556,10 @@ impl SteamApp {
         }
 
         let saved = client::store::load();
+        crate::diagnostics::hide(saved.iter().flat_map(|a| [a.account_name.clone(), a.persona_name.clone()]));
+        if let Some(gl) = &cc.gl {
+            crate::diagnostics::note_graphics(gl);
+        }
         // Someone who already signed in here has used the app before.
         let ask_language = ask_language.filter(|_| saved.is_empty());
         let mut auto_account = None;
@@ -636,6 +642,7 @@ impl SteamApp {
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
+            crashed: !demo && crate::diagnostics::crashed_before(),
             tray_start: start_in_tray.then(|| std::time::Instant::now() + TRAY_HOST_WAIT),
             pending_memory_trim: 0,
             applied_theme: None,
@@ -842,6 +849,11 @@ impl SteamApp {
             }
             match &e {
                 Event::LoggedIn { account, .. } => {
+                    crate::diagnostics::hide([account.clone()]);
+                    if std::mem::take(&mut self.crashed) {
+                        let body = if ui::steam(&self.prefs.theme) { i18n::t!("Help > System Report shows what is known about it.") } else { i18n::t!("Settings > About has a report about it.") };
+                        self.toast(now, i18n::t!("Aurora crashed the last time"), body);
+                    }
                     // Also after a lost connection, when some messages were missed.
                     self.steam.chat.load_again(&self.client);
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
@@ -885,7 +897,10 @@ impl SteamApp {
                         crate::steam::login::saved_failed(self, account, msg);
                     }
                 }
-                Event::AccountInfo { .. } => self.saved = client::store::load(),
+                Event::AccountInfo { persona_name, .. } => {
+                    crate::diagnostics::hide([persona_name.clone()]);
+                    self.saved = client::store::load();
+                }
                 Event::GroupJoined(gid) => {
                     if !crate::steam::chat::open(self, ctx, ChatTarget::Group(*gid)) && self.friends_window.open {
                         self.friends_window.chat = Some(crate::builtin::group_chat::ChatTarget::Group(*gid));

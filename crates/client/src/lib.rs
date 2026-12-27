@@ -65,6 +65,7 @@ pub mod state;
 pub mod store;
 
 pub use auth::Guard;
+pub use cloud_game::machine_name;
 pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
