@@ -662,6 +662,8 @@ struct Online {
     /// their hours now.
     update_rules: crate::download::UpdateRules,
     updates_open: bool,
+    /// The games that are being moved, backed up or restored.
+    storage: SharedStorageJobs,
     /// The offline cache needs writing; when it was last written.
     cache_dirty: bool,
     cache_saved: std::time::Instant,
@@ -828,6 +830,7 @@ async fn online(
         auto_downloads: true,
         update_rules: Default::default(),
         updates_open: true,
+        storage: storage.clone(),
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
@@ -2093,12 +2096,14 @@ async fn online(
                     });
                 }
                 Some(other) => {
+                    // A copy of a half updated game would be of no use.
+                    let backup = matches!(other, Command::BackupGame { .. });
                     if let Some(unhandled) = handle_storage_command(
                         other,
                         storage,
                         // A start that has done its work may still wait in the channel.
                         |id| st.busy(id) || !launch_rx.is_empty() || st.left_running(id),
-                        |id| st.active.as_ref().is_some_and(|(a, _)| *a == id) || st.queue.iter().any(|q| q.app_id == id),
+                        |id| st.holds_files(id) || backup && st.half_updated(id),
                         |id| st.verifying.contains_key(&id),
                         sink,
                     ) {
@@ -2880,6 +2885,7 @@ impl Online {
 
     /// The player wants this one: no longer an update that waits for its hours.
     fn asked_for(&mut self, app_id: AppId) {
+        self.follow_games();
         self.active_req.iter_mut().chain(&mut self.queue).filter(|r| r.app_id == app_id).for_each(|r| r.auto = false);
     }
 
@@ -2904,15 +2910,36 @@ impl Online {
     /// from games that run, too: from its own always, from the others unless
     /// they allow it.
     fn may_go(&self, r: &crate::download::InstallRequest) -> bool {
+        if storage_busy(&self.storage, r.app_id) {
+            return false;
+        }
         let rules = &self.update_rules;
         let alone = |game: &AppId| !rules.beside_game.get(game).copied().unwrap_or(rules.beside);
         let free = || !self.busy(r.app_id) && !self.running.keys().any(alone) && !self.left_running(r.app_id);
-        !r.auto || !self.waits(r) && free()
+        !r.auto || !self.waits(r) && free() && crate::download::recorded(r)
+    }
+
+    /// Whether a download of this game works on its files or comes next. One
+    /// that only waits leaves them alone.
+    fn holds_files(&self, app_id: AppId) -> bool {
+        self.active.as_ref().is_some_and(|a| a.0 == app_id) || self.queue.iter().any(|q| q.app_id == app_id && !self.waits(q))
     }
 
     /// The files are of two builds: an update has made room before its end.
     fn half_updated(&self, app_id: AppId) -> bool {
         self.queue.iter().any(|q| q.app_id == app_id && q.fetched.0 > 0)
+    }
+
+    /// Automatic updates go with their games to another library, and are
+    /// dropped when the game has gone. True if anything has changed.
+    fn follow_games(&mut self) -> bool {
+        let mut changed = false;
+        self.queue.retain_mut(|r| {
+            let there = if r.auto { crate::download::follow(r) } else { Some(false) };
+            changed |= there.unwrap_or(true);
+            there.is_some()
+        });
+        changed
     }
 
     /// Outside their hours an update that runs by itself goes back into the
@@ -2922,12 +2949,16 @@ impl Online {
     fn keep_update_hours(&mut self, hour: u8, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
         let open = crate::download::in_hours(self.update_rules.hours, hour);
         let changed = std::mem::replace(&mut self.updates_open, open) != open;
+        let moved = self.follow_games();
+        if moved {
+            self.save_downloads();
+        }
         let runs = self.active.as_ref().is_some_and(|(_, p)| !p.paused.load(std::sync::atomic::Ordering::Relaxed));
         if !open && runs && self.active_req.as_ref().is_some_and(|r| r.auto) {
             self.make_room(0);
             self.tell_queue(sink);
             self.save_downloads();
-        } else if changed || self.can_start() && self.queue.iter().any(|r| self.may_go(r)) {
+        } else if changed || moved || self.can_start() && self.queue.iter().any(|r| self.may_go(r)) {
             self.pump(sink, done);
         }
     }
@@ -3031,13 +3062,11 @@ impl Online {
             self.tell_queue(sink);
             return;
         }
+        self.follow_games();
         let (mut req, app) = loop {
             let next = self.queue.iter().position(|r| self.may_go(r)).and_then(|at| self.queue.remove(at));
             self.tell_queue(sink);
             let Some(req) = next else { return };
-            if req.auto && !crate::download::recorded(&req) {
-                continue; // The game has gone while its update waited.
-            }
             if let Some(app) = self.apps.get(&req.app_id).cloned() {
                 break (req, app);
             }
@@ -3147,7 +3176,7 @@ impl Online {
 
     fn remove_tool(&self, tool: model::InstalledGame, sink: &Sink) {
         let app_id = tool.app_id;
-        if self.is_downloading(app_id) {
+        if self.holds_files(app_id) {
             sink(Event::ToolRemoved { app_id, result: Err("This tool is being downloaded.".into()) });
         } else if crate::tools::changing(app_id).is_none() {
             let changing = crate::tools::Changing::start(app_id, crate::tools::UNINSTALLING);
@@ -5850,6 +5879,7 @@ mod reorder_tests {
             auto_downloads: true,
             update_rules: Default::default(),
             updates_open: true,
+            storage: Default::default(),
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
@@ -6033,7 +6063,7 @@ mod reorder_tests {
         st.running.insert(1, 4242);
         st.keep_update_hours(22, &sink, &tx);
         assert_eq!(active(&st), None);
-        assert!(!st.waits(&st.queue[0]), "it comes next");
+        assert!(!st.waits(&st.queue[0]) && st.holds_files(1), "it comes next");
         // It allows the others beside it, never its own.
         st.update_rules.beside_game.insert(1, true);
         st.keep_update_hours(22, &sink, &tx);
@@ -6085,6 +6115,48 @@ mod reorder_tests {
         st.pump(&sink, &tx);
         assert_eq!(active(&st), Some(1), "asked for by the player");
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The game goes to another library, or gets another job, while its update waits.
+    #[tokio::test]
+    async fn an_update_that_waits_follows_its_game() {
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (old, new) = (library("follow-old", &[1, 2]), library("follow-new", &[]));
+        std::fs::write(old.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} }}"#, old.display(), new.display())).unwrap();
+        let move_record = |id: u32| std::fs::rename(old.join(format!("steamapps/appmanifest_{id}.acf")), new.join(format!("steamapps/appmanifest_{id}.acf"))).unwrap();
+        let (mut st, auto) = waiting(&old);
+        st.update_rules.hours = Some((22, 6));
+        st.queue = [crate::download::InstallRequest { fetched: (40, 100), ..auto(1) }, auto(2)].into();
+        st.keep_update_hours(12, &sink, &tx);
+        // Nothing works on the files, so they can go. A start or a copy would have those of two builds.
+        assert!(!st.holds_files(1) && st.half_updated(1) && !st.half_updated(2));
+        st.storage.lock().unwrap().moving.insert(1, Default::default());
+        st.storage.lock().unwrap().backing_up.insert(2, Default::default());
+        st.keep_update_hours(22, &sink, &tx);
+        assert!(st.active.is_none(), "not while they are copied");
+        move_record(1);
+        *st.storage.lock().unwrap() = Default::default();
+        st.keep_update_hours(12, &sink, &tx);
+        assert_eq!((&st.queue[0].library, st.queue[0].fetched), (&new, (40, 100)));
+        // Moved, and then asked for by hand.
+        move_record(2);
+        st.add_download(crate::download::InstallRequest { auto: false, library: new.clone(), ..auto(2) });
+        st.pump(&sink, &tx);
+        let req = st.active_req.clone().unwrap();
+        assert_eq!((req.app_id, &req.library), (2, &new));
+        // Its drive isn't there.
+        st.update_rules.hours = None;
+        (st.active, st.active_req) = (None, None);
+        std::fs::rename(&new, new.with_extension("away")).unwrap();
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!((st.active.is_none(), st.queue.len(), st.queue[0].fetched), (true, 1, (40, 100)));
+        std::fs::rename(new.with_extension("away"), &new).unwrap();
+        // Uninstalled, and then installed again elsewhere.
+        std::fs::remove_file(new.join("steamapps/appmanifest_1.acf")).unwrap();
+        st.add_download(crate::download::InstallRequest { auto: false, ..auto(1) });
+        assert_eq!((st.queue.len(), &st.queue[0].library, st.queue[0].fetched), (1, &old, (0, 0)));
+        let _ = (std::fs::remove_dir_all(&old), std::fs::remove_dir_all(&new));
     }
 
     /// The player chooses another version, or one more DLC, while the game

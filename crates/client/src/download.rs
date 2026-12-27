@@ -259,7 +259,26 @@ fn installed_manifests(req: &InstallRequest) -> Vec<(u32, u64)> {
 
 /// Whether an app manifest says that the game is in this library.
 pub(crate) fn recorded(req: &InstallRequest) -> bool {
-    req.library.join("steamapps").join(format!("appmanifest_{}.acf", req.app_id)).exists()
+    recorded_in(&req.library, req.app_id)
+}
+
+fn recorded_in(library: &Path, app_id: AppId) -> bool {
+    library.join("steamapps").join(format!("appmanifest_{app_id}.acf")).exists()
+}
+
+/// For an update that has waited: go on in the library that has the game now, as
+/// it may have been moved. True if it was, `None` when the game has gone. While
+/// the drive of its library isn't there nothing is known about it.
+pub(crate) fn follow(req: &mut InstallRequest) -> Option<bool> {
+    if recorded(req) {
+        return Some(false);
+    }
+    let mut libraries = local::library_folders(&req.steam_root).unwrap_or_default().into_iter().chain(local::extra_libraries());
+    if let Some(library) = libraries.find(|l| recorded_in(l, req.app_id)) {
+        req.library = library;
+        return Some(true);
+    }
+    (!req.library.join("steamapps").is_dir()).then_some(false)
 }
 
 /// The folder of the game that `req` installs or updates.

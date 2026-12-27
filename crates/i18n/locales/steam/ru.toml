@@ -769,6 +769,7 @@
 "Wait for the download to finish or cancel it before moving this game." = "Дождитесь окончания загрузки или отмените её, прежде чем перемещать эту игру."
 "Close the game before backing it up." = "Закройте игру, прежде чем создавать её резервную копию."
 "Wait for the download to finish before backing up this game." = "Дождитесь окончания загрузки, прежде чем создавать резервную копию этой игры."
+"Its update is partly installed. Let it finish first." = "Обновление уже частично установлено. Сначала дождитесь его завершения."
 "This game is being updated, verified, or moved. You can play when that finishes." = "Эта игра обновляется, проверяется или перемещается. Вы сможете играть, когда это закончится."
 "Another backup restore is already in progress." = "Уже выполняется другое восстановление."
 "Close the game before restoring a backup for it." = "Закройте игру, прежде чем восстанавливать её из резервной копии."
