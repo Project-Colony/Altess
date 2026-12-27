@@ -80,9 +80,9 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
                 }
             });
             if !data.forums.is_empty() {
-                parts::panel(ui, Margin { left: 14, right: 14, top: 16, bottom: 14 }, |ui| {
+                parts::panel(ui, Margin { left: 14, right: 14, top: 16, bottom: 16 }, |ui| {
                     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::hover());
-                    for (x, align, text) in [(head.left(), Align::Min, t!("Sub forums")), (head.right(), Align::Max, t!("Topics|forum"))] {
+                    for (x, align, text) in [(head.left(), Align::Min, t!("Sub forums")), (head.right() - 6.0, Align::Max, t!("Topics|forum"))] {
                         s::line(ui.painter(), pos2(x, head.top() + 8.5), align, &text.to_uppercase(), w::font(12.0), FAINT);
                     }
                     for f in &data.forums {
@@ -120,7 +120,7 @@ fn start_button(ui: &mut Ui) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 30.0).round(), 32.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let k = web::over(ui, &resp);
-    w::gradient_rounded(ui.painter(), rect, w::mix(hex(0x2f89bc), web::LINK, 0.5 * k), w::mix(hex(0x17435c), web::LINK, 0.4 * k), false, CornerRadius::same(2));
+    w::gradient_rounded(ui.painter(), rect, w::mix(hex(0x216489), web::LINK, 0.5 * k), w::mix(hex(0x17435c), web::LINK, 0.4 * k), false, CornerRadius::same(2));
     s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(hex(0xa4d7f5), Color32::WHITE, k));
     s::focus(ui, &resp, rect, CornerRadius::same(2));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::links::where_it_opens())

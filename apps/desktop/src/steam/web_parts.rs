@@ -112,7 +112,7 @@ pub fn option(ui: &mut Ui, label: &str, count: Option<&str>, on: bool, out: f32)
     let color = w::mix(hex(0xebebeb), web::LINK, if on { 0.0 } else { web::over(ui, &resp) });
     let mut room = rect.width();
     if let Some(count) = count {
-        room = s::line(p, pos2(rect.right(), rect.center().y), Align::Max, count, w::font(14.0), if on { Color32::WHITE } else { hex(0x969696) }).left() - rect.left() - 10.0;
+        room = s::line(p, pos2(rect.right() - 6.0, rect.center().y), Align::Max, count, w::font(14.0), if on { Color32::WHITE } else { hex(0xc6c6c6) }).left() - rect.left() - 10.0;
     }
     s::galley(p, rect.left_center(), Align::Min, web::cut(p, label, w::font(14.0), color, room), color);
     s::focus(ui, &resp, rect, CornerRadius::ZERO);

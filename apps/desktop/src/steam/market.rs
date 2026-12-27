@@ -1231,6 +1231,16 @@ fn good_card(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect
     resp.clicked()
 }
 
+/// A long fraction with nine places, as Steam writes it; anything else as it is.
+fn fraction(value: &str) -> String {
+    let Some(v) = value.parse::<f64>().ok().filter(|_| value.contains('.')) else { return value.to_owned() };
+    let text = format!("{v:.9}");
+    match i18n::language() {
+        i18n::Lang::French | i18n::Lang::Spanish | i18n::Lang::Russian => text.replace('.', ","),
+        _ => text,
+    }
+}
+
 /// One offer with its price and the button to buy, which leads to Steam's page.
 /// `worn`: with a bar that shows how worn it is.
 fn offer_card(ui: &mut Ui, id: (usize, usize), rect: Rect, offer: &Offer, worn: bool) -> bool {
@@ -1262,7 +1272,7 @@ fn offer_card(ui: &mut Ui, id: (usize, usize), rect: Rect, offer: &Offer, worn: 
         y = bar.top() - 23.0;
     }
     for (label, value) in offer.notes.iter().take(2).rev() {
-        s::galley(&p, pos2(x, y), Align::Min, web::cut(&p, &format!("{}: {value}", label.trim()), w::font(12.0), GREY, room), GREY);
+        s::galley(&p, pos2(x, y), Align::Min, web::cut(&p, &format!("{}: {}", label.trim(), fraction(value)), w::font(12.0), GREY, room), GREY);
         y -= 24.0;
     }
     let picture = Rect::from_min_max(pos2(x + 13.0, rect.top() + 72.0), pos2(rect.right() - 25.0, (y + 6.0).clamp(rect.top() + 160.0, rect.top() + 226.0)));
@@ -1714,6 +1724,11 @@ mod tests {
         for max in [0.03, 1.0, 7.0, 99.0, 456_124.0] {
             assert!((max..max * 1.51).contains(&(scale(max) * 4.0 + 1e-9)), "{max}");
         }
+    }
+
+    #[test]
+    fn a_long_fraction_has_nine_places() {
+        assert_eq!((fraction("0.36446958780288696").replace(',', "."), fraction("541")), ("0.364469588".to_owned(), "541".to_owned()));
     }
 
     #[test]
