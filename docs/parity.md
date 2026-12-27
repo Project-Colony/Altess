@@ -179,7 +179,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | Inventory (`ISteamInventory`): items, drops, promos, crafting, properties, item definitions | Done (item definitions load via CM / Web API with local digest cache; no purchases) |
 | Server browser (`ISteamMatchmakingServers`): internet and LAN lists, ping, players, rules | Done |
 | Screenshots (`ISteamScreenshots`) into the Steam screenshot folder | Done. They enter Steam's own list once they are shared |
-| Steam Input on Xbox-style pads with the game's bindings, plus SDL3 gyro/accel (`GetMotionData`) | Done. No trackpads or binding panel |
+| Steam Input on Xbox-style pads with the game's bindings, plus SDL3 gyro/accel (`GetMotionData`) | Done. Trackpads on Windows only. No binding panel inside a game |
 | Hosting game servers (`ISteamGameServer`, `ISteamGameServerStats`) | Partly: local/listen server lifecycle, metadata, A2S_INFO/PLAYER/RULES responder, fail-closed Steam auth ticket validation and server stats; public master-server registration needs a separate Steam GS connection |
 
 ## Shift+Tab overlay
