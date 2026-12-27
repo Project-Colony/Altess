@@ -25,6 +25,11 @@ impl Obj {
         }
     }
 
+    fn take(&mut self, key: &str) -> Option<Value> {
+        let at = self.0.iter().position(|(k, _)| k.eq_ignore_ascii_case(key))?;
+        Some(self.0.remove(at).1)
+    }
+
     pub(super) fn child(&mut self, key: &str) -> &mut Obj {
         if self.obj(key).is_none() {
             self.put(key, Some(Value::Obj(Obj::default())));
@@ -83,7 +88,7 @@ impl LayoutDocument {
                     let right = to.map_or(source.right() || group.mode != Mode::JoystickMove, |n| n == 1);
                     Some(Output::Pad(if right { RightStick } else { LeftStick }))
                 }
-                Mode::Disabled if !source.pad() => Some(Output::Unassigned),
+                Mode::Disabled | Mode::SingleButton if !source.pad() => Some(Output::Unassigned),
                 _ => None,
             };
             if let Some((control, output)) = Control::from_steam(source.name(), "").zip(whole) {
@@ -131,7 +136,10 @@ impl LayoutDocument {
     fn bind(&mut self, control: Control, output: &Output) {
         let (source, input) = control.steam();
         let source = Source::parse(source).expect("a control names a source");
-        let mode = self.active_group(0, source).map(|(_, mode)| mode).unwrap_or(Mode::Disabled);
+        let now = self.active_group(0, source);
+        // The click of a stick is a button of its own: it stays as it is when the stick gets another group.
+        let click = now.as_ref().filter(|(_, mode)| source.stick() && *mode != Mode::Disabled).and_then(|(id, _)| self.input_of(id, "click"));
+        let mode = now.map_or(Mode::Disabled, |(_, mode)| mode);
         if input.is_empty() {
             let (mode, to) = match output {
                 Output::MouseMove if control == Control::Gyro => (Mode::GyroToMouse, None),
@@ -140,10 +148,14 @@ impl LayoutDocument {
                     let mode = if control == Control::Gyro { Mode::GyroToJoystick } else { Mode::JoystickMove };
                     (mode, Some(if *stick == Control::RightStick { "1" } else { "0" }))
                 }
+                _ if click.is_some() => (Mode::SingleButton, None),
                 _ => (Mode::Disabled, None),
             };
             let group = self.set_mode(0, source, &mode);
             self.set_setting(&group, "output_joystick", to);
+            if source.stick() {
+                self.put_input(&group, "click", click);
+            }
             return;
         }
         let direction = input.starts_with("dpad_") && source.stick();
@@ -157,6 +169,9 @@ impl LayoutDocument {
         let group = group.unwrap_or_else(|| {
             let moved = (mode == Mode::JoystickMove).then(|| self.simple());
             let group = self.set_mode(0, source, &wanted);
+            if source.stick() {
+                self.put_input(&group, "click", click);
+            }
             // One direction gets a command. The others go on moving the stick, as far as the finger pushes.
             if let Some(Output::Pad(stick)) = moved.and_then(|m| m.get(&if source == Source::LeftStick { Control::LeftStick } else { Control::RightStick })?.first().cloned()) {
                 let first = if stick == Control::RightStick { 6 } else { 2 };
@@ -182,18 +197,69 @@ impl LayoutDocument {
         self.set_activators(&group, input, &plain(output.clone()));
     }
 
-    /// Write the single bindings of an older Aurora as groups, and give an empty layout what a gamepad does.
-    /// The groups of such a layout can be changed only after this.
+    fn input_of(&self, group: &str, input: &str) -> Option<Obj> {
+        let (_, group) = objects(self.mappings(), "group").filter(|(_, g)| g.str("id") == Some(group)).last()?;
+        group.obj("inputs")?.obj(input).cloned()
+    }
+
+    fn put_input(&mut self, group: &str, input: &str, what: Option<Obj>) {
+        if let Some(group) = self.group_mut(group) {
+            group.child("inputs").put(input, what.map(Value::Obj));
+        }
+    }
+
+    /// Write Steam's first format in its present one: commands without activators, the buttons beside the
+    /// groups of a set, and a single set that stands at the top of the file.
+    fn first_format(&mut self) {
+        let root = self.mappings_mut();
+        if objects(root, "preset").next().is_none() && root.obj("group_source_bindings").is_some() {
+            let of_set = |(key, _): &(String, Value)| ["group_source_bindings", "switch_bindings"].iter().any(|k| key.eq_ignore_ascii_case(k));
+            let (set, rest) = std::mem::take(&mut root.0).into_iter().partition(of_set);
+            root.0 = rest;
+            let mut preset = Obj::default().with("id", "0").with("name", "Default");
+            preset.0.extend::<Vec<_>>(set);
+            root.0.push(("preset".into(), Value::Obj(preset)));
+        }
+        for set in 0..objects(self.mappings(), "preset").count() {
+            let Some(Value::Obj(switches)) = self.preset_mut(set).and_then(|p| p.take("switch_bindings")) else { continue };
+            let id = self.new_group(&Mode::Switches);
+            let group = self.group_mut(&id).expect("just made");
+            switches.0.into_iter().for_each(|(key, value)| group.put(&key, Some(value)));
+            let list = self.preset_mut(set).expect("a set has a preset").child("group_source_bindings");
+            list.put(&id, Some(Value::Str(format!("{} active", Source::Switches.name()))));
+        }
+        let mut changed = false;
+        for (key, value) in &mut self.mappings_mut().0 {
+            let Value::Obj(group) = value else { continue };
+            if !key.eq_ignore_ascii_case("group") {
+                continue;
+            }
+            let Some(Value::Obj(commands)) = group.take("bindings") else { continue };
+            changed = true;
+            for (input, command) in commands.0 {
+                let press = Obj::default().with_obj("bindings", Obj(vec![("binding".into(), command)]));
+                group.child("inputs").child(&input).child("activators").0.push((ActivatorKind::Full.name().into(), Value::Obj(press)));
+            }
+        }
+        if changed {
+            self.mappings_mut().put("version", Some(Value::Str("3".into())));
+        }
+    }
+
+    /// Write the single bindings of an older Aurora and Steam's first format as the groups of today, and give an
+    /// empty layout what a gamepad does. The groups of such a layout can be changed only after this.
     pub fn modernize(&mut self) {
         let older: Vec<_> = self.overrides().collect();
         self.mappings_mut().put("aurora_bindings", None);
+        self.first_format();
         if objects(self.mappings(), "preset").next().is_none() {
             self.add_set("Default", None);
-            for control in Control::ALL.iter().copied().filter(|c| c.pad_output() && !(c.vector() || c.steam().1.starts_with("dpad_") && c.steam().0 != "dpad")) {
-                self.bind(control, &Output::Pad(control));
-            }
+            // The sticks come first: their clicks go into the groups that they have then.
             for stick in [Control::LeftStick, Control::RightStick] {
                 self.bind(stick, &Output::Pad(stick));
+            }
+            for control in Control::ALL.iter().copied().filter(|c| c.pad_output() && !(c.vector() || c.steam().1.starts_with("dpad_") && c.steam().0 != "dpad")) {
+                self.bind(control, &Output::Pad(control));
             }
         }
         for (control, output) in older {
@@ -474,6 +540,56 @@ mod tests {
         let layout = Layout::read(&doc);
         let left = &layout.groups[layout.sets[0].active.iter().rfind(|(s, _)| *s == Source::LeftStick).unwrap().1];
         assert_eq!(left.inputs.iter().filter(|i| i.activators[0].kind == ActivatorKind::Analog).count(), 3, "the other ways still move the stick");
+    }
+
+    #[test]
+    fn the_click_of_a_stick_stays_when_the_stick_changes() {
+        use Control::{L3, LeftStick, LeftStickUp, R3, RightStick};
+        let mut doc = LayoutDocument::automatic();
+        doc.set_binding(Control::A, &Output::Pad(Control::A));
+        assert_eq!((&doc.simple()[&L3][..], &doc.simple()[&R3][..]), (&[Output::Pad(L3)][..], &[Output::Pad(R3)][..]));
+        doc.set_binding(L3, &Output::Key(0x43));
+        for output in [Output::MouseMove, Output::Unassigned, Output::Pad(RightStick)] {
+            doc.set_binding(LeftStick, &output);
+            let simple = read(&doc).simple();
+            assert_eq!((&simple[&LeftStick], &simple[&L3]), (&vec![output], &vec![Output::Key(0x43)]));
+        }
+        doc.set_binding(LeftStickUp, &Output::Key(0x57));
+        assert_eq!(doc.simple()[&L3], [Output::Key(0x43)], "one way of the stick is a key");
+        // The group of the mouse is taken again, but not the click that it had then.
+        doc.set_binding(L3, &Output::Key(0x58));
+        doc.set_binding(LeftStick, &Output::MouseMove);
+        assert_eq!(doc.simple()[&L3], [Output::Key(0x58)]);
+    }
+
+    /// Steam's first format, as its own templates have it: made up, with one set at the top or in a preset.
+    #[test]
+    fn a_file_of_steams_first_format_is_written_in_the_present_one() {
+        let groups = r#""group" { "id" "0" "mode" "four_buttons" "bindings" { "button_a" "key_press ENTER, Use" "button_b" "key_press ESCAPE" } "settings" { "button_size" "17994" } }
+            "group" { "id" "1" "mode" "joystick_mouse" "bindings" { "click" "mouse_button LEFT" } }"#;
+        let set = r#""group_source_bindings" { "0" "button_diamond" "1" "right_joystick active" } "switch_bindings" { "bindings" { "left_bumper" "key_press LEFT_CONTROL" "button_menu" "key_press TAB" } }"#;
+        for set in [set.to_string(), format!(r#""preset" {{ "id" "0" "name" "Default" {set} }}"#)] {
+            let mut doc = LayoutDocument::parse(&format!(r#""controller_mappings" {{ "version" "2" {groups} {set} }}"#)).unwrap();
+            let before = doc.simple();
+            assert_eq!(before.len(), 6, "{before:?}");
+            doc.modernize();
+            let mut doc = read(&doc);
+            assert_eq!(doc.simple(), before);
+            let layout = Layout::read(&doc);
+            assert_eq!((layout.sets.len(), layout.sets[0].title.as_str(), doc.mappings().str("version")), (1, "Default", Some("3")));
+            assert_eq!(layout.groups[0].inputs[0].activators[0].bindings[0].label, "Use");
+            doc.modernize();
+            assert_eq!(Layout::read(&doc), layout, "once is enough");
+            // What an editor changes takes the place of the old command.
+            let tab = plain(Output::Key(0x09));
+            for (source, input) in [(Source::Diamond, "button_a"), (Source::Switches, "left_bumper")] {
+                let (group, _) = doc.active_group(0, source).unwrap();
+                doc.set_activators(&group, input, &tab);
+            }
+            let after = read(&doc);
+            assert_eq!((&after.simple()[&Control::A][..], &after.simple()[&Control::LB][..]), (&[Output::Key(0x09)][..], &[Output::Key(0x09)][..]));
+            assert!(!after.write().contains("ENTER") && !after.write().contains("LEFT_CONTROL"), "{}", after.write());
+        }
     }
 
     #[test]

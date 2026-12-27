@@ -952,6 +952,36 @@ mod tests {
         assert!(!labels.iter().any(|l| l.contains("#Title")), "raw #Title leaked: {labels:?}");
         assert!(!labels.iter().any(|l| *l == "Android Pad"), "mobile template leaked: {labels:?}");
         assert_eq!(labels.iter().filter(|l| **l == "Gamepad").count(), 1, "duplicate Gamepad: {labels:?}");
+    #[test]
+    fn a_first_change_of_a_template_changes_no_other_part() {
+        use std::{sync::Arc, time::Duration};
+        use vdf::controller::{engine::{Engine, Pad, Rest}, layout::Layout};
+        let answer = |doc: &LayoutDocument, pad: &Pad| {
+            let mut engine = Engine::new(Arc::new(Layout::read(doc)), Rest::default());
+            engine.step(Duration::ZERO, &Pad::default());
+            engine.step(Duration::from_millis(4), pad);
+            let frame = engine.step(Duration::from_millis(8), pad);
+            (frame.pad, frame.held, frame.mouse, frame.wheel)
+        };
+        let mut pads: Vec<Pad> = (0..24).map(|bit| Pad { buttons: 1 << bit, ..Pad::default() }).collect();
+        for way in [[0.1, 0.0], [0.5, 0.2], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+            pads.extend([Pad { left: way, ..Pad::default() }, Pad { right: way, ..Pad::default() }]);
+        }
+        for pull in [0.05, 0.15, 0.5, 1.0] {
+            pads.extend([Pad { triggers: [pull, 0.0], ..Pad::default() }, Pad { triggers: [0.0, pull], ..Pad::default() }]);
+        }
+        pads.push(Pad { gyro: Some([10.0, -90.0, 5.0]), accel: Some([0.0, 9.8, 0.0]), ..Pad::default() });
+        for template in BuiltInTemplate::ALL {
+            let before = LayoutDocument::parse(template.text()).unwrap();
+            let mut after = before.clone();
+            after.modernize();
+            let after = LayoutDocument::parse(&after.write()).unwrap();
+            for pad in &pads {
+                assert_eq!(answer(&before, pad), answer(&after, pad), "{template:?} {pad:?}");
+            }
+        }
+    }
+
         assert_eq!(
             labels.iter().filter(|l| **l == "Gamepad with Flick Stick").count(),
             1,
