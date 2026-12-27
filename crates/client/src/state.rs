@@ -978,7 +978,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::LaunchChoice { app_id, .. } | Event::CdKeyFirst { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::LaunchChoice { app_id, .. } | Event::CdKeyFirst { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::SavesElsewhere { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -996,7 +996,7 @@ impl State {
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
             Event::HandOverFailed { .. } => {}
             // The page of the screenshots keeps them.
-            Event::Screenshots(_) => {}
+            Event::Screenshots(_) | Event::Recordings(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;
@@ -1033,7 +1033,7 @@ impl State {
             Event::MoveProgress { app_id, to, done_bytes, total_bytes } => {
                 self.moving.insert(*app_id, TransferProgress { done_bytes: *done_bytes, total_bytes: *total_bytes, to: Some(to.clone()) });
             }
-            Event::MoveFinished { app_id, .. } => {
+            Event::MoveFinished { app_id, .. } | Event::SavesBrought { app_id, .. } => {
                 self.moving.remove(app_id);
             }
             Event::BackupProgress { app_id, done_bytes, total_bytes } => {

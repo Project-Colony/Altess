@@ -326,18 +326,28 @@ fn title(ui: &mut Ui, text: &str) {
 }
 
 /// A link of 13 points with a fill under the pointer. `right`: its right edge
-/// is at `at`, otherwise its left one; `at.y` is its middle.
+/// is at `at`, otherwise its left one; `at.y` is its middle. It wraps where it
+/// is wider than `ui`.
 fn link(ui: &Ui, id: impl AsIdSalt, at: Pos2, right: bool, label: &str, rest: Color32) -> Response {
-    let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), Color32::PLACEHOLDER);
-    let size = vec2(text.size().x.ceil() + 24.0, 24.0);
+    let (text, more) = link_text(ui, label);
+    let size = vec2(text.size().x.ceil() + 24.0, 24.0 + more);
     let left = if right { at.x - size.x } else { at.x };
-    let rect = Rect::from_min_size(pos2(left, at.y - 12.0), size);
+    let rect = Rect::from_min_size(pos2(left, at.y - size.y / 2.0), size);
     let resp = spot(ui, id, rect, label);
     let k = over(ui, &resp, 0.2);
     ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x65, 0x71, 0x80, (0x5b as f32 * k) as u8));
-    s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(rest, Color32::WHITE, k));
+    // Placed by the middle of its first line.
+    s::galley(ui.painter(), rect.center() - vec2(0.0, more / 2.0), Align::Center, text, w::mix(rest, Color32::WHITE, k));
     s::focus(ui, &resp, rect, 2);
     resp
+}
+
+/// The text of a [`link`], and what it is higher than one line.
+fn link_text(ui: &Ui, label: &str) -> (Arc<egui::Galley>, f32) {
+    let text = ui.painter().layout(label.to_owned(), w::font(13.0), Color32::PLACEHOLDER, (ui.max_rect().width() - 24.0).max(60.0));
+    let rows = text.rows.len().max(1) as f32;
+    let more = text.size().y * (rows - 1.0) / rows;
+    (text, more)
 }
 
 /// One line of text that ends in three dots where `width` does.
@@ -1049,6 +1059,7 @@ impl Library {
             // Only a look, as the Properties do.
             ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
+        let full;
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
         } else {
@@ -1061,6 +1072,11 @@ impl Library {
                 Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
                 _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
                 Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
+                Some(r) if !r.left_out.is_empty() => {
+                    full = t!("Steam Cloud is full for this game. Saves that are only on this PC: {n}. Click to see what is in the cloud.", n = r.left_out.len());
+                    (glyphs::CLOUD_WRONG, t!("Cloud full"), full.as_str(), Some(FieldClick::Properties(props::PropTab::General)))
+                }
+                Some(r) if r.waiting > 0 => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Some saves on this PC are not in Steam Cloud yet. Click to upload them."), Some(FieldClick::SyncCloud)),
                 None => return None,
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
@@ -1701,6 +1717,7 @@ pub(super) mod tests {
         pub local: local::LocalState,
         pub library: Library,
         pub egui: egui::Context,
+        pub registry: extensions::Registry,
         pub size: Vec2,
         time: f64,
     }
@@ -1712,7 +1729,7 @@ pub(super) mod tests {
             ui::install_fonts(&egui);
             steam().apply(&egui);
             let local = with_ctx(&steam(), if installed { &[620] } else { &[] }, |cx| cx.local.clone());
-            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, size: vec2(1008.0, 1254.0), time: 0.0 };
+            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, registry: Default::default(), size: vec2(1008.0, 1254.0), time: 0.0 };
             bench.sign_in(20);
             bench
         }
@@ -1733,8 +1750,8 @@ pub(super) mod tests {
         pub fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<String> {
             let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
             let client = client::Client::from_sender(tx);
-            let (theme, mut registry, mut actions) = (steam(), extensions::Registry::default(), Vec::new());
-            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut registry, &mut actions));
+            let (theme, mut actions) = (steam(), Vec::new());
+            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut self.registry, &mut actions));
             let sent = std::iter::from_fn(|| commands.try_recv().ok()).map(|c| format!("{c:?}"));
             sent.chain(actions.iter().filter_map(|a| if let extensions::Action::Navigate { page, .. } = a { Some(format!("open {page}")) } else { None })).collect()
         }
@@ -1862,6 +1879,25 @@ pub(super) mod tests {
             bench.frame(vec![event]);
         }
         assert!(bench.library.props.is_some(), "the choice is there");
+    }
+
+    #[test]
+    fn saves_that_are_only_here_are_not_up_to_date() {
+        let mut bench = Bench::new(true);
+        let (left_out, elsewhere) = (vec!["%GameInstall%saves/a.sav".to_owned()], vec![model::CloudElsewhere::default()]);
+        let here = || model::CloudReport { app_id: 620, finished: now(), ..Default::default() };
+        for (report, says) in [
+            (here(), "Up to date"),
+            (model::CloudReport { waiting: 1, ..here() }, "Out of sync"),
+            (model::CloudReport { waiting: 1, left_out: left_out.clone(), ..here() }, "Cloud full"),
+            // The other computer has something newer, which comes first.
+            (model::CloudReport { left_out, elsewhere, asked: true, ..here() }, "Out of sync"),
+        ] {
+            bench.apply(client::Event::CloudReport { report, held_launch: None });
+            bench.frame(vec![]);
+            let words = texts(&bench.frame(vec![]).1);
+            assert_eq!(words[words.iter().position(|w| w.0 == "CLOUD STATUS").unwrap() + 1].0, says);
+        }
     }
 
     #[test]

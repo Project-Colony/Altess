@@ -10,6 +10,7 @@ pub mod programs;
 pub mod servers;
 
 pub mod compat;
+pub mod recordings;
 pub mod screenshots;
 pub mod steam_settings;
 
@@ -124,8 +125,8 @@ pub fn load(steam_root: Option<PathBuf>) -> Result<LocalState> {
         .map(|a| playtime(&root, model::account_id(a.steam_id)))
         .unwrap_or_default();
 
-    let (tools, mut games): (Vec<_>, Vec<_>) = libraries.iter().flat_map(|lib| scan_apps(lib)).partition(|g| is_tool(g.app_id, &g.name));
-    for g in &mut games {
+    let (mut tools, mut games): (Vec<_>, Vec<_>) = libraries.iter().flat_map(|lib| scan_apps(lib)).partition(|g| is_tool(g.app_id, &g.name));
+    for g in games.iter_mut().chain(&mut tools) {
         if let Some(u) = usage.get(&g.app_id) {
             g.playtime_minutes = u.playtime_minutes;
             g.last_played = u.last_played.or(g.last_played);

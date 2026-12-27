@@ -282,6 +282,8 @@ pub enum Link {
     /// The broadcast of somebody.
     Watch(u64),
     Page(&'static str),
+    /// What Steam recorded of a game.
+    Recording(u32),
     /// The friends list: a window in the Steam interface, a page elsewhere.
     Friends,
     Show,
@@ -359,7 +361,8 @@ fn parse_command(command: &str) -> Option<Link> {
             "settings" => Link::Page("settings"),
             "games" | "library" => Link::Page("library"),
             "servers" => Link::Page("servers"),
-            "screenshots" => Link::Page("screenshots"),
+            "screenshots" | "media" => Link::Page("screenshots"),
+            "recording" => Link::Recording(parts.next()?.parse().ok()?),
             "" | "main" => Link::Show,
             _ => return None,
         },
@@ -1152,6 +1155,8 @@ mod tests {
         assert_eq!(parse("steam://install/440"), Some(Link::Install(440)));
         assert_eq!(parse("steam://store/620"), Some(Link::Store(620)));
         assert_eq!(parse("steam://open/downloads"), Some(Link::Page("downloads")));
+        assert_eq!(parse("steam://open/media"), Some(Link::Page("screenshots")));
+        assert_eq!((parse("steam://open/recording/620"), parse("steam://open/recording/x")), (Some(Link::Recording(620)), Some(Link::Unsupported)));
         assert_eq!((parse("steam://open/friends"), parse("steam://friends")), (Some(Link::Friends), Some(Link::Friends)));
         assert_eq!(
             parse("steam://connect/198.51.100.1:27015"),

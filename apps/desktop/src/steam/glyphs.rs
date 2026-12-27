@@ -160,6 +160,28 @@ glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
 glyph!(MICROPHONE, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
+// The player of recordings. Those with a direction point to the left; the other one is the mirror image.
+glyph!(PLAY, r##"<path d="M4.1 1.9c.6-.4 1.2-.3 1.7 0l8.2 5.1c.7.5.7 1.5 0 2l-8.2 5.1c-.9.5-1.9 0-1.9-1V2.9c0-.4.1-.8.2-1z"/>"##);
+glyph!(PAUSE, r##"<path d="M3.4 2h3.2v12H3.4zM9.4 2h3.2v12H9.4z"/>"##);
+glyph!(BACK_10, r##"<path d="M4.2 3H8a5.9 5.9 0 1 1-5.9 5.9" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M5.2 0v5.8L.9 2.9z"/><path d="M5.9 6.7h1.2v4.5H5.9V8.1l-.9.3V7.3zM9.5 6.6c1 0 1.6.7 1.6 1.9v.9c0 1.2-.6 1.9-1.6 1.9s-1.6-.7-1.6-1.9v-.9c0-1.2.6-1.9 1.6-1.9zm0 .9c-.3 0-.5.3-.5.8v1.3c0 .5.2.8.5.8s.5-.3.5-.8V8.3c0-.5-.2-.8-.5-.8z"/>"##);
+glyph!(ON_10, r##"<path d="M11.8 3H8a5.9 5.9 0 1 0 5.9 5.9" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M10.8 0v5.8l4.3-2.9z"/><path d="M5.9 6.7h1.2v4.5H5.9V8.1l-.9.3V7.3zM9.5 6.6c1 0 1.6.7 1.6 1.9v.9c0 1.2-.6 1.9-1.6 1.9s-1.6-.7-1.6-1.9v-.9c0-1.2.6-1.9 1.6-1.9zm0 .9c-.3 0-.5.3-.5.8v1.3c0 .5.2.8.5.8s.5-.3.5-.8V8.3c0-.5-.2-.8-.5-.8z"/>"##);
+glyph!(TO_MARK_BACK, r##"<path d="M13.6 1.9v12.2L5.7 8zM2.4 1.9h2.1v12.2H2.4z"/>"##);
+glyph!(TO_MARK_ON, r##"<path d="M2.4 1.9v12.2L10.3 8zM11.5 1.9h2.1v12.2h-2.1z"/>"##);
+glyph!(FULL, r##"<path d="M1.7 1.7h4.7v1.9H3.6v2.8H1.7zM9.6 1.7h4.7v4.7h-1.9V3.6H9.6zM1.7 9.6h1.9v2.8h2.8v1.9H1.7zM12.4 9.6h1.9v4.7H9.6v-1.9h2.8z"/>"##);
+glyph!(FULL_OFF, r##"<path d="M4.5 1.7h1.9v4.7H1.7V4.5h2.8zM9.6 1.7h1.9v2.8h2.8v1.9H9.6zM1.7 9.6h4.7v4.7H4.5v-2.8H1.7zM9.6 9.6h4.7v1.9h-2.8v2.8H9.6z"/>"##);
+glyph!(QUIET, r##"<path d="M1 5.6h2.8L8 2v12l-4.2-3.6H1z"/><path d="M10.4 5.2c1.6 1.4 1.6 4.2 0 5.6" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(MUTED, r##"<path d="M1 5.6h2.8L8 2v12l-4.2-3.6H1z"/><path d="m10.3 5.9 4.2 4.2m0-4.2-4.2 4.2" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(SCISSORS, r##"<path d="m5 5.1 10.2 7.3M5 10.9l10.2-7.3" fill="none" stroke="#fff" stroke-width="1.9"/><circle cx="3.3" cy="4.2" r="1.9" fill="none" stroke="#fff" stroke-width="1.4"/><circle cx="3.3" cy="11.8" r="1.9" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(CUT_START, r##"<path d="M1.7.9H3v1.9H1.7zM1.7 4H3v1.9H1.7zM1.7 7.1H3V9H1.7zM1.7 10.2H3v1.9H1.7zM1.7 13.3H3v1.9H1.7z"/><path d="M4.5 8.7 11.4 6M8.7 8l.1-3M11.5 8.8l1-2.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="8.5" cy="3" r="1.6" fill="none" stroke="#fff" stroke-width="1.3"/><circle cx="13.1" cy="4.6" r="1.6" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M6.4 11.4h4.4v-1.7l3.7 2.7-3.7 2.7v-1.7H6.4z"/>"##);
+glyph!(CUT_END, r##"<path d="M14.3.9H13v1.9h1.3zM14.3 4H13v1.9h1.3zM14.3 7.1H13V9h1.3zM14.3 10.2H13v1.9h1.3zM14.3 13.3H13v1.9h1.3z"/><path d="M11.5 8.7 4.6 6M7.3 8l-.1-3M4.5 8.8l-1-2.6" fill="none" stroke="#fff" stroke-width="1.5"/><circle cx="7.5" cy="3" r="1.6" fill="none" stroke="#fff" stroke-width="1.3"/><circle cx="2.9" cy="4.6" r="1.6" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M9.6 11.4H5.2v-1.7l-3.7 2.7 3.7 2.7v-1.7h4.4z"/>"##);
+glyph!(FROM_CUT, r##"<path d="M.8.9h1.3v1.9H.8zM.8 4h1.3v1.9H.8zM.8 7.1h1.3V9H.8zM.8 10.2h1.3v1.9H.8zM.8 13.3h1.3v1.9H.8z"/><path d="M6.9 4.5h2.7a4.7 4.7 0 1 1-4.7 4.7" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M7.5 1.9v5.2L3.8 4.5z"/>"##);
+glyph!(ZOOM_IN, r##"<circle cx="6.9" cy="6.9" r="5" fill="none" stroke="#fff" stroke-width="1.3"/><path d="m10.6 10.6 3.6 3.6" stroke="#fff" stroke-width="2.1"/><path d="M6.3 4.5h1.2v1.8h1.8v1.2H7.5v1.8H6.3V7.5H4.5V6.3h1.8z"/>"##);
+glyph!(ZOOM_OUT, r##"<circle cx="6.9" cy="6.9" r="5" fill="none" stroke="#fff" stroke-width="1.3"/><path d="m10.6 10.6 3.6 3.6" stroke="#fff" stroke-width="2.1"/><path d="M4.5 6.3h4.8v1.2H4.5z"/>"##);
+glyph!(FILM, r##"<path d="M.5 1.8h12.3V11H.5zM1.6 3v1.5h1.2V3zM1.6 5.7v1.5h1.2V5.7zM1.6 8.4v1.5h1.2V8.4zM10.5 3v1.5h1.2V3zM10.5 5.7v1.5h1.2V5.7zM10.5 8.4v1.5h1.2V8.4zM5 4.2v4.4l3.8-2.2z"/><path d="M14.2 4.3h1.3v9.6H2.5v-1.4h11.7z"/>"##);
+glyph!(REC, r##"<path d="M.4 1.9h15.2v12.2H.4zM2 5v6h1.2V8.9h.6L4.7 11H6L5 8.7c.5-.3.8-.8.8-1.6C5.8 5.7 5 5 3.7 5zm1.2 1h.5c.6 0 .9.3.9.9s-.3 1-.9 1h-.5zM6.7 5v6h3v-1.1H7.9V8.5h1.5V7.4H7.9V6.1h1.8V5zM12.2 4.9c-1.3 0-1.9.9-1.9 3.1s.6 3.1 1.9 3.1c1.2 0 1.8-.7 1.8-2.1h-1.2c0 .7-.2 1-.6 1-.5 0-.7-.4-.7-2s.2-2 .7-2c.4 0 .6.3.6.9H14c0-1.3-.6-2-1.8-2z"/>"##);
+glyph!(PICTURE, r##"<path d="M.9 2.7h14.2v10.7H.9zM11.1 4.5a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6zM2.7 11.6h10l-2.8-3.6-1.2 1.5L6.4 6.7z"/>"##);
+glyph!(MARK, r##"<path d="M8 15.4C4.6 11.5 2.9 8.7 2.9 6.3a5.1 5.1 0 0 1 10.2 0c0 2.4-1.7 5.2-5.1 9.1zM8 3.7a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2z"/>"##);
+glyph!(FOLDER, r##"<path d="M1 3h5l1.4 1.7H15V13H1z"/>"##);
 glyph!(HOUSE, r##"<path d="M8 2 1 8.4h2V14h3.8V9.8h2.4V14H13V8.4h2z"/>"##);
 glyph!(CURVE, r##"<path d="M1.4 1v13.6H15M4 11.2l3.2-3.4 2 1.8L14 4.6M10.8 4.2h3.5v3.5" fill="none" stroke="#fff" stroke-width="1.1"/>"##);
 glyph!(PLAY_ROUND, r##"<path d="M1 8a7 7 0 1 0 14 0A7 7 0 1 0 1 8z" fill="none" stroke="#fff" stroke-width="1.1"/><path d="M6.2 5v6L11 8z"/>"##);
@@ -212,6 +234,7 @@ mod tests {
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
             HOUSE, CURVE, PLAY_ROUND, SONG_PLAY, SONG_PAUSE, SONG_BACK, SONG_NEXT, SONG_SHUFFLE, SONG_REPEAT, SONG_REPEAT_ONE, DISC, SPEAKER_MUTE,
             VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
+            PLAY, PAUSE, BACK_10, ON_10, TO_MARK_BACK, TO_MARK_ON, FULL, FULL_OFF, QUIET, MUTED, SCISSORS, CUT_START, CUT_END, FROM_CUT, ZOOM_IN, ZOOM_OUT, FILM, REC, PICTURE, MARK, FOLDER,
             SMILE, FACE, RECENT, STICKER, COPY_LINK, CHAIN, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());

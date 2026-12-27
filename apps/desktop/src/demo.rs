@@ -15,6 +15,7 @@ mod friends;
 mod game_page;
 pub mod groups;
 mod profile_page;
+mod recordings;
 mod remote;
 mod screenshots;
 mod tools;
@@ -853,6 +854,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::Launch { app_id, install_dir, args } if app_id == extras::PORTAL_2 && !args.entry_chosen => sink(extras::launch_choice(install_dir, args)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
+                Command::BringSaves { app_id, install_dir, args, .. } => sink(Event::SavesBrought { app_id, install_dir, args: client::LaunchArgs { without_saves: true, ..args } }),
                 Command::HandOver(errand) => sink(Event::HandOverFailed { errand, error: "The demo starts no other programs.".into() }),
                 Command::Voice(op) => {
                     let refuses = matches!(op, model::voice::VoiceOp::CallFriend(f) if people.is_away(f));
@@ -884,6 +886,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     }
                 }
                 Command::Screenshots(request) => sink(shots.answer(request)),
+                Command::Recordings(request) => {
+                    let sink = sink.clone();
+                    let now = now();
+                    tokio::task::spawn_blocking(move || sink(recordings::reply(request, now)));
+                }
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatPicture { id, .. } => {
                     sink(Event::ChatUpload { id, state: client::ChatUpload::Failed("Attachments require a Steam connection.".into()) });
