@@ -96,6 +96,13 @@ impl Item {
         self.online.as_ref().map(|o| o.file.id).or_else(|| self.shot.as_ref()?.note.published)
     }
 
+    /// Whether it takes part in a choice, and can be deleted. What can't be read
+    /// is left alone. So is a single evening out of a background recording: its
+    /// entry would stay in the list that Steam keeps.
+    fn can_choose(&self) -> bool {
+        self.tape.as_ref().is_none_or(|t| t.session.is_none() && !t.r.sessions.is_empty())
+    }
+
     /// Whether it can go to the profile: Steam's games only.
     fn can_share(&self) -> bool {
         self.shot.as_ref().is_some_and(|s| s.app().is_some()) && !self.uploaded()

@@ -172,10 +172,9 @@ impl View {
         self.tapes.rest();
     }
 
-    /// Another game: from the beginning, with nothing chosen.
+    /// Another game: from the beginning, with nothing chosen and every kind of media.
     pub(super) fn show_game(&mut self, wanted: Option<&str>) {
-        let by_day = self.by_day;
-        *self = View { wanted: wanted.map(String::from), by_day, media: self.media, ..Default::default() };
+        *self = View { wanted: wanted.map(String::from), by_day: self.by_day, tapes: self.tapes.kept(), ..Default::default() };
     }
 }
 
@@ -227,7 +226,7 @@ impl Screenshots {
     }
 
     fn load_profile(&mut self, ctx: &Ctx, more: bool) {
-        if matches!(self.view.media, Media::Clip | Media::Recording) {
+        if !self.view.media.is_on_profile() {
             return;
         }
         let Some(game) = self.asked_of_profile().filter(|_| ctx.state.online()) else { return };
@@ -246,10 +245,11 @@ impl Screenshots {
         let list = self.asked_of_profile().and_then(|game| self.profile.get(&game));
         let mut items = merge(self.shots.as_deref().unwrap_or_default(), list.map_or(&[], |l| &l.items), self.filter_app);
         let tapes = self.tapes.iter().flatten().filter(|t| self.filter_app.is_none_or(|g| g == t.r.game));
-        // The list by session has one entry for each time that a game was played.
+        // The list by session, and one day of it, have an entry for each time that a game was played.
         let by_day = self.view.by_day;
+        let split = by_day || self.view.session.is_some();
         let before = items.len();
-        items.extend(tapes.flat_map(|t| if by_day { t.by_session() } else { vec![t.clone()] }).map(|tape| Item { tape: Some(tape), ..Default::default() }));
+        items.extend(tapes.flat_map(|t| if split { t.by_session() } else { vec![t.clone()] }).map(|tape| Item { tape: Some(tape), ..Default::default() }));
         if items.len() > before {
             items.sort_by_key(|i| std::cmp::Reverse(i.created()));
         }
@@ -267,7 +267,7 @@ impl Screenshots {
         }
         if let Some(session) = &self.view.session {
             items.retain(|i| (i.game(), day(i.created())) == (session.game, session.day));
-        } else if let Some(l) = list.filter(|l| !l.failed && l.page > 0 && l.more())
+        } else if let Some(l) = list.filter(|l| self.view.media.is_on_profile() && !l.failed && l.page > 0 && l.more())
             && let Some(oldest) = l.items.iter().map(|o| o.file.created).min()
         {
             // The rest of the profile comes when the player gets there. Until then
@@ -312,10 +312,7 @@ impl Screenshots {
                 self.view.stale();
             }
         } else {
-            self.view.opened = None;
-            if self.view.tapes.film.take().is_some_and(|f| f.is_full()) {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-            }
+            (self.view.opened, self.view.tapes.film) = (None, None);
             let all = ui.max_rect();
             s::dialog_ground(ui.painter(), all);
             let waiting = self.shots.is_none() || self.asked_of_profile().and_then(|g| self.profile.get(&g)).is_some_and(|l| l.waiting);
@@ -336,6 +333,7 @@ impl Screenshots {
             self.copy(ui, item, at);
         }
         self.word(ui);
+        self.view.tapes.cover(ui.ctx());
     }
 
     fn choose(&mut self, on: bool) {
@@ -421,7 +419,7 @@ impl Screenshots {
         if let Some(rect) = all_of_them
             && text_button(ui, rect, every, 12.0, true).clicked()
         {
-            self.view.chosen = if some { HashSet::new() } else { items.iter().map(Item::key).collect() };
+            self.view.chosen = if some { HashSet::new() } else { items.iter().filter(|i| i.can_choose()).map(Item::key).collect() };
         }
         let chosen = || items.iter().filter(|i| self.view.chosen.contains(&i.key()));
         // What was recorded in the background is only a clip once somebody cuts it.
@@ -501,7 +499,10 @@ impl Screenshots {
         self.view.search = search;
         if let Some(game) = picked.filter(|g| *g != self.filter_app || self.view.session.is_some()) {
             self.filter_app = game;
+            // The other list of the bar stays as it is.
+            let media = self.view.media;
             self.view.show_game(None);
+            self.view.media = media;
         }
         field.rect.right()
     }
@@ -535,8 +536,7 @@ impl Screenshots {
             next
         };
         let y = part(ground.top() + 40.0, t!("Here's where you'll find the screenshots, clips, and game recordings you've taken in game."), w::font_bold(22.0), s::TEXT);
-        // shortcut: F12 is the usual key. Name the chosen one once it can be changed.
-        let y = part(y, &t!("Take a screenshot by pressing {keys} while in game.", keys = "F12"), w::font(14.0), SOFT);
+        let y = part(y, &t!("Take a screenshot by pressing {keys} while in game.", keys = crate::overlay_keys::current().screenshot.label()), w::font(14.0), SOFT);
         p.hline(ground.shrink2(vec2(ground.width() * 0.025, 0.0)).x_range(), y, Stroke::new(1.0, hex(0x353842)));
         let y = part(y + 25.0, t!("Game Recordings"), w::font_bold(16.0), s::TEXT);
         let y = part(y, t!("An easy way to record, rewind, review, clip, save & share your gameplay."), w::font(14.0), SOFT);
@@ -621,9 +621,12 @@ impl Screenshots {
             return;
         }
         self.view.choosing = true;
+        if !items[at].can_choose() {
+            return;
+        }
         let from = self.view.last.replace(at);
         if let Some(from) = from.filter(|from| shift && *from < items.len()) {
-            self.view.chosen.extend(items[from.min(at)..=from.max(at)].iter().map(Item::key));
+            self.view.chosen.extend(items[from.min(at)..=from.max(at)].iter().filter(|i| i.can_choose()).map(Item::key));
         } else if !self.view.chosen.remove(&key) {
             self.view.chosen.insert(key);
         }
@@ -654,7 +657,7 @@ impl Screenshots {
             glyphs::paint(ui, cloud.translate(vec2(1.0, 1.0)), glyphs::CLOUD_DONE, s::DIALOG);
             glyphs::paint(ui, cloud, glyphs::CLOUD_DONE, Color32::WHITE);
         }
-        if self.view.choosing {
+        if self.view.choosing && item.can_choose() {
             let mark = Rect::from_min_size(picture.min + vec2(6.0, 6.0), egui::Vec2::splat(24.0));
             p.rect_filled(mark, ROUND, if lifted { hex(0x2f343e) } else { s::CARD });
             if on {
@@ -716,9 +719,7 @@ impl Screenshots {
                 show_folder(shot);
                 ui.close();
             }
-            // One session alone isn't deleted: its entry would stay in the list that Steam keeps.
-            let session = item.tape.as_ref().is_some_and(|t| t.session.is_some());
-            if !session && s::menu_item(ui, t!("Delete")).clicked() {
+            if item.can_choose() && s::menu_item(ui, t!("Delete")).clicked() {
                 (self.delete, self.view.bin) = (Some(vec![item.clone()]), None);
                 ui.close();
             }
@@ -825,7 +826,8 @@ impl Screenshots {
             Some(Ok(key)) => self.view.opened = Some(key),
             Some(Err(session)) => {
                 self.filter_app = Some(session.game);
-                (self.view.session, self.view.by_day) = (Some(session), false);
+                // All that the row counted.
+                (self.view.session, self.view.by_day, self.view.media) = (Some(session), false, Media::All);
                 self.view.stale();
             }
             None => {}
@@ -896,10 +898,12 @@ impl Screenshots {
         s::focus(ui, &resp, back, ROUND);
         self.round_sign(ui, pos2(back.right() + 27.0, back.center().y));
         let mut leave = resp.clicked();
+        let busy = self.view.tapes.film.as_ref().is_some_and(recordings::Film::is_busy);
         if quiet && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|i| {
                 leave |= i.key_pressed(Key::Escape) || i.pointer.button_clicked(egui::PointerButton::Extra1);
-                if i.key_pressed(Key::ArrowLeft) && at > 0 {
+                if busy {
+                } else if i.key_pressed(Key::ArrowLeft) && at > 0 {
                     turn = -1;
                 } else if i.key_pressed(Key::ArrowRight) && at + 1 < items.len() {
                     turn = 1;
@@ -1862,6 +1866,9 @@ pub(crate) mod tests {
         /// What was asked about recordings.
         pub(super) asked: Vec<client::recordings::Request>,
         said: Vec<String>,
+        /// The last orders to the window to cover the screen, or not.
+        pub(super) covers: Vec<bool>,
+        pub(super) local: local::LocalState,
         time: f64,
         pub(super) size: egui::Vec2,
     }
@@ -1878,16 +1885,16 @@ pub(crate) mod tests {
             theme.apply(&egui);
             let mut state = client::State::default();
             state.apply(&Event::LoggedIn { steam_id: 76561197960265729, account: "a".into() });
-            let mut bench = Self { page: Screenshots::default(), egui, state, theme, sent: Vec::new(), asked: Vec::new(), said: Vec::new(), time: 0.0, size: PAGE };
+            let mut bench = Self { page: Screenshots::default(), egui, state, theme, sent: Vec::new(), asked: Vec::new(), said: Vec::new(), covers: Vec::new(), local: Default::default(), time: 0.0, size: PAGE };
             bench.answer(Response::Local(shots));
             bench
         }
 
         pub(super) fn with<R>(&mut self, f: impl FnOnce(&mut Screenshots, &mut Ctx) -> R) -> R {
             let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
-            let (client, local) = (client::Client::from_sender(tx), local::LocalState::default());
+            let client = client::Client::from_sender(tx);
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
-            let out = f(&mut self.page, &mut Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions));
+            let out = f(&mut self.page, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions));
             for command in std::iter::from_fn(|| sent.try_recv().ok()) {
                 match command {
                     Command::Screenshots(r) => self.sent.push(r),
@@ -1899,7 +1906,7 @@ pub(crate) mod tests {
             out
         }
 
-        fn answer(&mut self, response: Response) {
+        pub(super) fn answer(&mut self, response: Response) {
             self.with(|page, ctx| page.on_event(&Event::Screenshots(response), ctx));
         }
 
@@ -1909,6 +1916,8 @@ pub(crate) mod tests {
             let egui = self.egui.clone();
             let mut out = self.with(|page, ctx| egui.run_ui(input, |ui| if ui::steam(ctx.theme) { page.steam_page(ui, ctx) } else { page.page("screenshots", ui, ctx) }));
             self.with(|page, ctx| page.tick(ctx));
+            let orders = out.viewport_output.values().flat_map(|v| &v.commands);
+            self.covers.extend(orders.filter_map(|c| if let egui::ViewportCommand::Fullscreen(full) = c { Some(*full) } else { None }));
             out.textures_delta.clear();
             out.shapes
         }

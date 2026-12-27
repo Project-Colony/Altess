@@ -585,5 +585,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(file_name("A/B: \"C\" 12:30?"), "A-B- -C- 12-30");
         assert_eq!((file_name(" ? "), file_name("../../x"), file_name("Portal 2")), ("clip".into(), "------x".into(), "Portal 2".into()));
+        // 255 bytes are what most disks take, with the ending and a number.
+        assert_eq!((file_name(&"n".repeat(500)).len(), file_name(&"\u{7ae0}".repeat(500))), (120, "\u{7ae0}".repeat(80)));
     }
 }

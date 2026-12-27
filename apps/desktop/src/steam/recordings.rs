@@ -37,6 +37,8 @@ const LEAST_CUT: u64 = 500;
 /// The controls and the line with the time under the time line.
 const CONTROLS: f32 = 38.0;
 const CLOCK: f32 = 18.0;
+/// How far an arrow key moves the hand of the time line.
+const KEY_STEP: i64 = 5000;
 /// The time line with its scroll bar and what is under that.
 const LINE: f32 = HEIGHT + 6.0 + 7.0 + 4.0;
 
@@ -60,6 +62,11 @@ impl Media {
             Media::Screenshot => t!("Screenshots|steam"),
             Media::Recording => t!("Background Recordings"),
         }
+    }
+
+    /// Whether the profile can have more of it. Recordings are only on this computer.
+    pub(super) fn is_on_profile(self) -> bool {
+        matches!(self, Media::All | Media::Screenshot)
     }
 
     pub(super) fn has(self, item: &Item) -> bool {
@@ -161,6 +168,16 @@ pub fn codec_name(codec: &str) -> &str {
     }
 }
 
+/// How loud recordings are, and whether they are muted. The trailers of the store,
+/// which begin without sound, have their own values.
+fn sound(egui: &Context) -> (f32, bool) {
+    egui.data_mut(|d| d.get_persisted(sound_id())).unwrap_or((1.0, false))
+}
+
+fn sound_id() -> Id {
+    Id::unique("recording-player-sound")
+}
+
 /// Why a folder can't be read.
 fn fault_words(fault: Fault) -> &'static str {
     match fault {
@@ -238,6 +255,8 @@ pub struct State {
     replace: Option<(Tape, (u64, u64))>,
     /// The clip of Aurora that goes when the new one is there.
     replaced: Option<Tape>,
+    /// Whether the window was told to cover the screen.
+    full: bool,
     /// The folder of a new clip, which opens as soon as it is read.
     pub awaited: Option<PathBuf>,
     saving: bool,
@@ -254,6 +273,22 @@ impl State {
     pub fn rest(&mut self) {
         if (self.film.is_some() || self.peek.is_some()) && self.seen.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             (self.film, self.peek) = (None, None);
+        }
+    }
+
+    /// What goes on when something else is shown: a file that is made, a clip that
+    /// is kept, and what went wrong with them.
+    pub fn kept(&mut self) -> Self {
+        let old = std::mem::take(self);
+        State { export: old.export, saving: old.saving, replaced: old.replaced, awaited: old.awaited, trouble: old.trouble, full: old.full, ..Default::default() }
+    }
+
+    /// The window covers the screen as long as a recording asks for it. Whatever
+    /// takes the place of that recording, the window goes back here.
+    pub(super) fn cover(&mut self, egui: &Context) {
+        let full = self.film.as_ref().is_some_and(|f| f.full);
+        if std::mem::replace(&mut self.full, full) != full {
+            egui.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
         }
     }
 }
@@ -299,8 +334,14 @@ impl Film {
         self.cut = self.cut.filter(|c| c.1 <= end);
     }
 
-    pub fn is_full(&self) -> bool {
-        self.full
+    /// An arrow key would throw a cut away, or lead out of the whole screen.
+    pub fn is_busy(&self) -> bool {
+        self.full || self.cut.is_some()
+    }
+
+    /// There is a player for the time that is shown, or one can be had.
+    fn can_play(&self) -> bool {
+        video::supported() && self.video().is_some_and(playable) && self.player.as_ref().is_none_or(|p| p.2.status() != Status::Failed)
     }
 
     /// The round at a time of the whole line, with its evening.
@@ -331,7 +372,7 @@ impl Film {
         match &mut self.player {
             Some((session, place, p)) if (*session, *place) == (n, v) => p.seek(second),
             _ => {
-                let (volume, muted) = video::widget::prefs(egui);
+                let (volume, muted) = sound(egui);
                 let mut p = Player::new(rt, egui, Source::Recording(Box::new(video.clone())), video::Options { volume, muted, autoplay: self.playing, ..Default::default() });
                 p.seek(second);
                 self.player = Some((n, v, p));
@@ -509,7 +550,9 @@ pub fn file_name(name: &str) -> String {
     // The same signs as in Steam.
     let safe: String = name.chars().filter(|c| *c != '?').map(|c| if c.is_control() || r#"<>"/.,\:|*"#.contains(c) { '-' } else { c }).collect();
     let safe = safe.trim();
-    if safe.is_empty() { t!("clip").to_owned() } else { safe.chars().take(120).collect() }
+    // Most disks take 255 bytes. " (999).mp4" still has to fit.
+    let end = safe.char_indices().nth(120).map_or(safe.len(), |c| c.0).min(safe.floor_char_boundary(240));
+    if safe.is_empty() { t!("clip").to_owned() } else { safe[..end].trim_end().to_owned() }
 }
 
 // ---------- the grid ----------
@@ -742,12 +785,12 @@ impl Screenshots {
         }
         if quiet && self.view.tapes.sheet.is_none() && self.view.tapes.export.is_none() && !egui.egui_wants_keyboard_input() {
             // A button that has the keyboard takes the bar for itself.
-            if egui.memory(|m| m.focused().is_none()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space)) {
+            if film.can_play() && egui.memory(|m| m.focused().is_none()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Space)) {
                 film.toggle(&rt, &egui);
             }
             // Escape undoes one thing after the other before it leads back.
             if (film.cut.is_some() || film.full) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-                if film.cut.is_some() { film.uncut() } else { set_full(&egui, &mut film, false) }
+                if film.cut.is_some() { film.uncut() } else { film.full = false }
             }
         }
         self.view.tapes.film = Some(film);
@@ -758,7 +801,8 @@ impl Screenshots {
         let egui = ui.ctx().clone();
         let resp = ui.interact(rect, ui.scope_id().with("screen"), Sense::click());
         let r = film.tape.r.clone();
-        let (video, status) = (film.video().cloned(), film.player.as_ref().map(|p| p.2.status()));
+        let video = r.video_at(film.at).map(|(n, v)| &r.sessions[n].videos[v]);
+        let status = film.player.as_ref().map(|p| p.2.status());
         if let Some((id, size)) = film.player.as_ref().and_then(|p| p.2.texture()) {
             let within = film.cut.is_some_and(|(a, b)| (a..=b).contains(&film.at));
             let shown = inside(if within { rect.shrink(2.0) } else { rect }, size);
@@ -767,11 +811,11 @@ impl Screenshots {
                 let c = [shown.left_top(), shown.right_top(), shown.right_bottom(), shown.left_bottom(), shown.left_top()];
                 ui.painter().extend(egui::Shape::dashed_line(&c, Stroke::new(2.0, GOLD), 6.0, 4.0));
             }
-        } else if let Some(at) = video.as_ref().map(|_| film.at) {
+        } else if video.is_some() {
             // The first piece is on its way, or it can't be played.
-            self.paint_still(ui, rect, &r, at);
+            self.paint_still(ui, rect, &r, film.at);
         }
-        match (&video, status) {
+        match (video, status) {
             (None, _) => {
                 let y = words(ui, rect, t!("No Recording Available"), t!("Video frames may have been unavailable, recording may have been turned off, or content may have been removed from the buffer. Please see the <1>FAQ</1> for more details."));
                 self.jumps(ui, film, pos2(rect.center().x, y), rt);
@@ -807,8 +851,7 @@ impl Screenshots {
         }
         if video.is_some() {
             if resp.double_clicked() {
-                let full = !film.full;
-                set_full(&egui, film, full);
+                set_full(ui, film, !film.full);
             }
             // The second click of two undoes what the first one did.
             if resp.clicked() {
@@ -920,7 +963,8 @@ impl Screenshots {
         if first {
             film.line.center(&r, film.at);
         }
-        let ground = ui.interact(rect, ui.scope_id().with("line"), Sense::click());
+        // For the mouse alone. The keyboard has the hand and the marks.
+        let ground = ui.interact(rect, ui.scope_id().with("line"), Sense::CLICK);
         let pointer = ui.input(|i| i.pointer.latest_pos());
         let over = ground.contains_pointer();
         if over {
@@ -989,6 +1033,16 @@ impl Screenshots {
             resp.widget_info(|| WidgetInfo::labeled(Role::Slider, true, timeline::time(film.at)));
             if resp.hovered() || resp.dragged() {
                 about.set(Some((x, film.at, None)));
+            }
+            s::focus(ui, &resp, grip, ROUND);
+            if resp.has_focus() {
+                // The arrows move the hand and not the keyboard to another control.
+                let filter = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
+                ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
+                let by = ui.input(|i| i.num_presses(Key::ArrowRight) as i64 - i.num_presses(Key::ArrowLeft) as i64);
+                if by != 0 {
+                    film.skip(rt, &egui, by * KEY_STEP);
+                }
             }
             if let Some(pointer) = resp.interact_pointer_pos().filter(|_| resp.dragged()) {
                 film.at = time_at(pointer.x).min(r.length().saturating_sub(1));
@@ -1074,8 +1128,8 @@ impl Screenshots {
         let r = film.tape.r.clone();
         let Some((n, _, time)) = r.session_at(tip.at) else { return };
         let session = &r.sessions[n];
-        let video = r.video_at(tip.at).map(|(n, v)| r.sessions[n].videos[v].clone());
-        let size = video.as_ref().map(|v| v.size).filter(|s| s.0 > 0).unwrap_or((16, 9));
+        let video = r.video_at(tip.at).map(|(n, v)| &r.sessions[n].videos[v]);
+        let size = video.map(|v| v.size).filter(|s| s.0 > 0).unwrap_or((16, 9));
         let high = (WIDE * size.1 as f32 / size.0 as f32).min(240.0).round();
         // Three things that last are enough.
         let mut lasting: Vec<&Happened> = session.timeline.events.iter().filter(|e| e.length > 0 && (e.at..=e.at + e.length).contains(&time)).collect();
@@ -1321,13 +1375,15 @@ impl Screenshots {
 
         // In the middle: a picture back, ten seconds back, play, and the same on.
         let last = r.length().saturating_sub(1000);
-        let paused = !film.playing;
+        let can_play = film.can_play();
+        let runs = film.playing && can_play;
+        let paused = !runs;
         let (dim, lit) = (Color32::from_white_alpha(0xb3), Color32::from_white_alpha(0xe6));
-        let play = if film.playing { (glyphs::PAUSE, t!("Pause|playback")) } else { (glyphs::PLAY, t!("Play|playback")) };
+        let play = if runs { (glyphs::PAUSE, t!("Pause|playback")) } else { (glyphs::PLAY, t!("Play|playback")) };
         let mut all = vec![
             (glyphs::LEFT, t!("Nudge Back"), 20.0, -100, paused && film.at > 0),
             (glyphs::BACK_10, t!("Jump Back"), 24.0, -10_000, film.at > 0),
-            (play.0, play.1, 32.0, 0, true),
+            (play.0, play.1, 32.0, 0, can_play),
             (glyphs::ON_10, t!("Jump Forward"), 24.0, 10_000, film.at < last),
             (glyphs::RIGHT, t!("Nudge Forward"), 20.0, 100, paused && film.at < last),
         ];
@@ -1388,8 +1444,7 @@ impl Screenshots {
         let at = Rect::from_center_size(pos2(x + 10.0, y), egui::Vec2::splat(20.0));
         x += 28.0;
         if knob(ui, at, if film.full { glyphs::FULL_OFF } else { glyphs::FULL }, t!("Full Screen|playback"), true, (dim, lit)) {
-            let full = !film.full;
-            set_full(&egui, film, full);
+            set_full(ui, film, !film.full);
         }
         volume(ui, film, pos2(x + 2.0, y), middle);
     }
@@ -1464,9 +1519,9 @@ fn banner(ui: &Ui, rect: Rect, e: &Happened, k: f32) {
     }
 }
 
-fn set_full(egui: &Context, film: &mut Film, full: bool) {
-    (film.full, film.moved) = (full, egui.input(|i| i.time));
-    egui.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+/// See [`State::cover`].
+fn set_full(ui: &Ui, film: &mut Film, full: bool) {
+    (film.full, film.moved) = (full, ui.input(|i| i.time));
 }
 
 /// When a round was, and what the game says about it: its values, the signs of its
@@ -1577,7 +1632,7 @@ fn labeled(ui: &Ui, rect: Rect, glyph: Option<Glyph>, label: &str, alone: bool, 
 /// The loudspeaker. Its slider comes when the pointer is there.
 fn volume(ui: &mut Ui, film: &mut Film, at: Pos2, end: f32) {
     let egui = ui.ctx().clone();
-    let (mut volume, mut muted) = video::widget::prefs(&egui);
+    let (mut volume, mut muted) = sound(&egui);
     let place = Rect::from_center_size(at + vec2(10.0, 0.0), egui::Vec2::splat(20.0));
     let glyph = if muted || volume == 0.0 { glyphs::MUTED } else if volume < 0.6 { glyphs::QUIET } else { glyphs::SPEAKER };
     let mut changed = false;
@@ -1605,7 +1660,7 @@ fn volume(ui: &mut Ui, film: &mut Film, at: Pos2, end: f32) {
         s::focus(ui, &resp, bar, ROUND);
     }
     if changed {
-        video::widget::save_prefs(&egui, volume, muted);
+        egui.data_mut(|d| d.insert_persisted(sound_id(), (volume, muted)));
         if let Some((_, _, p)) = &mut film.player {
             p.set_volume(volume);
             p.set_muted(muted);
@@ -2149,6 +2204,195 @@ mod tests {
         f.set_cut(Some(100_000), None);
         assert_eq!(f.cut, Some((100_000, 112_000)));
         assert_eq!((f.other(true), f.other(false)), (Some(80_000), Some(29_500)), "the next video, and the end of the last one");
+    }
+
+    fn press(bench: &mut Bench, key: Key) {
+        bench.frame(vec![Input::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        bench.frame(vec![]);
+    }
+
+    /// The first evening three days ago, the second one today, and six pictures of each day.
+    fn two_days() -> (Bench, tokio::runtime::Runtime) {
+        let mut r = game();
+        let ends = |r: &Recording, n: usize| r.sessions[n].started + r.sessions[n].length / 1000;
+        r.sessions[0].started = now() - 3 * 86_400;
+        // Three pictures after the end of the evening and three before it.
+        let shots = (0..12).map(|n| super::super::super::tests::shot(620, &format!("{n}.jpg"), ends(&r, n / 6) + 3 - (n % 6 + n % 6 / 3) as u64)).collect();
+        let (mut b, rt) = bench(vec![r], vec![]);
+        b.answer(client::screenshots::Response::Local(shots));
+        b.size = vec2(1268.0, 1384.0);
+        (b, rt)
+    }
+
+    #[test]
+    fn a_day_has_what_was_recorded_then_and_only_that() {
+        for n in 0..2 {
+            let (mut b, _rt) = two_days();
+            b.page.view.media = Media::Clip;
+            let at = button(&mut b, "Session View");
+            b.click(at);
+            b.frame(vec![]);
+            // The newest day is the first row.
+            let all: Vec<_> = crate::steam::settings_window::texts(&b.frame(vec![])).into_iter().filter(|t| t.0 == "View All 7").map(|t| t.1.center()).collect();
+            assert_eq!(all.len(), 2);
+            b.click(all[1 - n]);
+            b.frame(vec![]);
+            let tapes: Vec<_> = b.page.view.items.iter().filter_map(|i| i.tape.as_ref()?.session).collect();
+            assert_eq!((b.page.view.items.len(), tapes, b.page.view.media), (7, vec![n], Media::All));
+
+            // The evening takes no part in a choice: it can't be deleted alone, and the others must stay.
+            let at = b.text("Select…");
+            b.click(at);
+            let items = b.page.view.items.clone();
+            assert!(items[3].tape.is_some());
+            b.page.click(&items, 3, false, true);
+            b.page.click(&items, 0, false, true);
+            b.page.click(&items, 6, true, true);
+            assert_eq!(b.page.view.chosen.len(), 6);
+            let at = b.text("Deselect All");
+            b.click(at);
+            let at = b.text("Select All");
+            b.click(at);
+            b.asked.clear();
+            let at = button(&mut b, "Delete");
+            b.click(at);
+            assert!(b.has("Are you sure you want to delete these 6 items?"));
+            let at = b.text("Delete");
+            b.click(at);
+            assert!(b.page.deleting.len() == 6 && !b.asked.iter().any(|a| matches!(a, Ask::Delete { .. })), "{:?}", b.asked);
+        }
+    }
+
+    #[test]
+    fn older_clips_show_before_all_of_the_profile_is_read() {
+        let mut old = clip("old", "two", 20_000, 22_000, "avc1.640032");
+        old.created = now() - 90_000;
+        let (mut b, _rt) = bench(vec![Recording { created: now() - 180_000, ..game() }, old], vec![]);
+        b.state.apply(&Event::Link(client::Link::Online));
+        b.frame(vec![]);
+        // Sixty pictures on the profile, all of the last hour. Fifty come with the first page.
+        let online = |id: u64| client::screenshots::Online { file: client::hub::FileEntry { id, app_id: 620, created: now() - 60 * id, ..Default::default() }, handle: id, ..Default::default() };
+        let page = client::screenshots::Page { total: 60, items: (0..50).map(online).collect(), games: vec![] };
+        b.answer(client::screenshots::Response::List { game: None, page: 1, result: Ok(page) });
+        b.frame(vec![]);
+        for (media, shown) in [(Media::All, 0), (Media::Clip, 1), (Media::Recording, 1)] {
+            b.page.view.media = media;
+            b.page.view.stale();
+            b.frame(vec![]);
+            assert_eq!(b.page.view.items.iter().filter(|i| i.tape.is_some()).count(), shown, "{media:?}");
+        }
+    }
+
+    #[test]
+    fn the_arrows_leave_a_cut_and_the_whole_screen_alone() {
+        let (mut b, _rt) = bench(vec![game(), clip("c1", "two", 20_000, 22_000, "avc1.640032")], vec![]);
+        b.page.view.opened = Some("recording:620".into());
+        b.frame(vec![]);
+        for (full, cut) in [(true, None), (false, Some((50_000, 60_000))), (true, Some((50_000, 60_000)))] {
+            let f = b.page.view.tapes.film.as_mut().unwrap();
+            (f.full, f.cut) = (full, cut);
+            for key in [Key::ArrowLeft, Key::ArrowRight] {
+                press(&mut b, key);
+                assert_eq!((film(&b).key.as_str(), film(&b).full, film(&b).cut), ("recording:620", full, cut));
+            }
+        }
+        assert_eq!(std::mem::take(&mut b.covers), [true, false, true]);
+        // Another way into the window gives the screen back, whatever is shown then.
+        b.page.on_navigate("screenshots", Some("620/c1"));
+        b.frame(vec![]);
+        b.frame(vec![]);
+        assert_eq!((film(&b).key.as_str(), film(&b).full, &b.covers[..]), ("/clips/c1", false, &[false][..]));
+        press(&mut b, Key::ArrowRight);
+        assert_eq!(film(&b).key, "recording:620", "they turn the pages else");
+    }
+
+    #[test]
+    fn what_goes_on_isn_t_lost_on_another_way_into_the_window() {
+        let (mut b, _rt) = bench(vec![], vec![clip("c1", "two", 20_000, 22_000, "avc1.640032")]);
+        b.page.view.opened = Some("/clips/c1".into());
+        b.frame(vec![]);
+        let tape = film(&b).tape.clone();
+        b.page.view.tapes.export = export::Window::new(&tape, (0, 5000), "a", &Default::default());
+        b.with(|page, ctx| page.save_clip(ctx, &tape, (1000, 5000)));
+        b.page.view.tapes.replaced = Some(tape);
+        b.page.view.media = Media::Clip;
+        b.asked.clear();
+        b.page.on_navigate("screenshots", Some("620"));
+        b.frame(vec![]);
+        assert!(b.has("Export Clip") && b.page.view.tapes.saving);
+        assert_eq!((b.page.view.media, b.page.view.items.len()), (Media::All, 2), "every kind, however it was before");
+        tell(&mut b, Told::Saved(Ok("/clips/new".into())));
+        assert!(b.asked.iter().any(|a| matches!(a, Ask::Delete { .. })), "the old one goes: {:?}", b.asked);
+        // The list of the games in the bar leaves the one of the kinds alone.
+        b.page.view.tapes.export = None;
+        b.page.view.media = Media::Clip;
+        let at = b.text("Unknown App #620");
+        b.click(at);
+        let at = b.text("Unknown App #620");
+        b.click(at);
+        b.page.filter_app = None;
+        b.page.view.stale();
+        let at = b.text("All Games - Most Recent");
+        b.click(at);
+        let at = b.text("Unknown App #620");
+        b.click(at);
+        assert_eq!((b.page.filter_app, b.page.view.media), (Some(620), Media::Clip));
+    }
+
+    #[test]
+    fn recordings_have_a_sound_of_their_own() {
+        let (mut b, _rt) = bench(vec![game()], vec![]);
+        assert_eq!((sound(&b.egui), video::widget::prefs(&b.egui)), ((1.0, false), (0.7, true)));
+        b.page.view.opened = Some("recording:620".into());
+        let at = button(&mut b, "Toggle Mute");
+        b.click(at);
+        assert_eq!((sound(&b.egui), video::widget::prefs(&b.egui)), ((1.0, true), (0.7, true)));
+    }
+
+    #[test]
+    fn play_shows_where_nothing_plays() {
+        for codec in ["avc1.640032", "hvc1.1.6"] {
+            let mut r = game();
+            r.sessions[1].videos.iter_mut().for_each(|v| v.codec = codec.into());
+            let (mut b, _rt) = bench(vec![r], vec![]);
+            b.page.view.opened = Some("recording:620".into());
+            b.frame(vec![]);
+            if codec.starts_with("avc") {
+                let hole = on_line(&b, 75_000);
+                b.click(hole);
+            }
+            let all = b.buttons();
+            assert!(all.iter().any(|x| x.0 == "Play") && !all.iter().any(|x| x.0 == "Pause"), "{codec}");
+            // It is dead, and so is the bar.
+            let playing = film(&b).playing;
+            let at = button(&mut b, "Play");
+            b.click(at);
+            press(&mut b, Key::Space);
+            assert_eq!(film(&b).playing, playing);
+        }
+    }
+
+    #[test]
+    fn the_keyboard_moves_the_hand() {
+        let (mut b, _rt) = bench(vec![game(), clip("c1", "two", 20_000, 22_000, "avc1.640032")], vec![]);
+        b.page.view.opened = Some("recording:620".into());
+        b.frame(vec![Input::PointerMoved(pos2(500.0, 300.0))]);
+        let mut hand = false;
+        for _ in 0..40 {
+            press(&mut b, Key::Tab);
+            let Some(rect) = b.egui.memory(|m| m.focused()).and_then(|id| b.egui.read_response(id)).map(|r| r.rect) else { continue };
+            assert_ne!(rect.height(), HEIGHT, "the line itself is for the mouse");
+            if rect.width() == 12.0 {
+                hand = true;
+                break;
+            }
+        }
+        assert!(hand);
+        let at = film(&b).at;
+        press(&mut b, Key::ArrowRight);
+        assert_eq!((film(&b).at, film(&b).key.as_str()), (at + 5000, "recording:620"));
+        press(&mut b, Key::ArrowLeft);
+        assert_eq!(film(&b).at, at);
     }
 
     #[test]
