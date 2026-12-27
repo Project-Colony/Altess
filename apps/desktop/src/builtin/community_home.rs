@@ -681,7 +681,7 @@ fn game_matches<'a>(state: &'a State, query: &str, max: usize) -> Vec<(AppId, &'
         .collect();
     if out.len() < max && let Some(apps) = &state.apps {
         let mut rest: Vec<_> = apps.values()
-            .filter(|a| !a.is_dlc() && model::contains_ignore_case(&a.name, &q))
+            .filter(|a| a.listed() && model::contains_ignore_case(&a.name, &q))
             .map(|a| (a.app_id, a.name.as_str()))
             .collect();
         rest.sort_by_key(|(_, name)| *name);
@@ -699,7 +699,7 @@ fn my_games(state: &State) -> Vec<(AppId, &str)> {
         list.sort_by_key(|g| (std::cmp::Reverse(g.playtime_2weeks), std::cmp::Reverse(g.last_played.unwrap_or(0)), std::cmp::Reverse(g.playtime_minutes)));
         return list.into_iter().map(|g| (g.app_id, g.name.as_str())).collect();
     }
-    let mut apps: Vec<_> = state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc() && a.kind == "game")
+    let mut apps: Vec<_> = state.apps.as_ref().map(|a| a.values().filter(|a| a.listed() && a.kind == "game")
         .map(|a| (a.app_id, a.name.as_str())).collect()).unwrap_or_default();
     apps.sort_by_key(|(_, name)| *name);
     apps

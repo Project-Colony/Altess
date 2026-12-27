@@ -68,8 +68,13 @@ pub fn entries<'a>(state: &'a client::State, local: &'a local::LocalState) -> Ve
     let mut installed: std::collections::HashMap<_, _> = local.games.iter().map(|g| (g.app_id, g)).collect();
     let mut out = Vec::with_capacity(state.apps.as_ref().map_or(0, |apps| apps.len()) + installed.len());
     if let Some(apps) = &state.apps {
+        // A free game that every account has shows once it is installed. Its
+        // page can be opened from the store before that.
         for a in apps.values().filter(|a| !a.is_dlc()) {
-            out.push(Entry { app_id: a.app_id, name: &a.name, installed: installed.remove(&a.app_id), owned: Some(a) });
+            let here = installed.remove(&a.app_id);
+            if here.is_some() || a.listed() {
+                out.push(Entry { app_id: a.app_id, name: &a.name, installed: here, owned: Some(a) });
+            }
         }
     }
     for g in &local.games {
@@ -78,6 +83,16 @@ pub fn entries<'a>(state: &'a client::State, local: &'a local::LocalState) -> Ve
         }
     }
     out
+}
+
+/// What Steam knows about the owned apps among the [`entries`].
+pub fn listed<'a>(state: &'a client::State, local: &'a local::LocalState) -> impl Iterator<Item = &'a model::OwnedApp> {
+    entries(state, local).into_iter().filter_map(|e| e.owned)
+}
+
+/// An app of the account that the library leaves out: see [`entries`].
+pub fn unlisted(state: &client::State, local: &local::LocalState, id: model::AppId) -> bool {
+    state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| !a.listed()) && !local.games.iter().any(|g| g.app_id == id)
 }
 
 /// The games whose page data (store details, news…) is kept in memory: the
@@ -112,5 +127,34 @@ impl RecentApps {
 
     pub fn clear(&mut self) {
         self.order.clear();
+    }
+}
+
+#[cfg(test)]
+mod listed_tests {
+    use super::*;
+
+    #[test]
+    fn what_every_account_has_shows_once_it_is_installed() {
+        let app = |id, name: &str, kind: &str, everyone| (id, model::OwnedApp { app_id: id, name: name.into(), kind: kind.into(), everyone, ..Default::default() });
+        let apps = [app(480, "Spacewar", "game", true), app(219, "A Demo", "demo", true), app(90, "A Server", "tool", true), app(730, "Counter-Strike 2", "game", false), app(5, "Pack", "dlc", false)];
+        let state = client::State { apps: Some(apps.into_iter().collect()), ..Default::default() };
+        let mut local = local::LocalState::default();
+        let ids = |local: &local::LocalState| entries(&state, local).iter().map(|e| e.app_id).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(ids(&local), [90, 730].into(), "tools stay");
+        assert_eq!(listed(&state, &local).count(), 2);
+        assert!(unlisted(&state, &local, 480) && !unlisted(&state, &local, 730) && !unlisted(&state, &local, 12345));
+        // The store can still open its page.
+        let (theme, client) = (ui::Theme::nevko(), client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0));
+        let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+        assert!(library::Library::default().has_place(Some("480"), &extensions::Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions)));
+
+        let game = |app_id| model::InstalledGame {
+            app_id, name: "Spacewar".into(), install_dir: Default::default(), library: Default::default(), size_on_disk: 0, last_updated: None,
+            last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        };
+        local.games.push(game(480));
+        assert_eq!(ids(&local), [90, 480, 730].into());
+        assert!(entries(&state, &local).iter().any(|e| e.app_id == 480 && e.owned.is_some() && e.installed.is_some()) && !unlisted(&state, &local, 480));
     }
 }

@@ -602,7 +602,7 @@ impl Library {
 
     /// The types of which the library has something. Games are always there.
     fn kinds_there(&self, ctx: &Ctx) -> Vec<Kind> {
-        let have: HashSet<u8> = ctx.state.apps.iter().flat_map(|a| a.values()).filter(|a| !a.is_dlc()).map(|a| Kind::of(Some(a)) as u8).collect();
+        let have: HashSet<u8> = crate::builtin::listed(ctx.state, ctx.local).map(|a| Kind::of(Some(a)) as u8).collect();
         Kind::ALL.into_iter().filter(|k| *k == Kind::Games || have.contains(&(*k as u8))).collect()
     }
 

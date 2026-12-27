@@ -548,8 +548,8 @@ fn library_fingerprint(bp: &BigPicture, f: &mut Frame) -> u64 {
     if let Some(apps) = &f.app.state.apps {
         apps.len().hash(&mut h);
         let mut id_sum = 0u64;
-        for id in apps.keys() {
-            id_sum = id_sum.wrapping_add(u64::from(*id));
+        for app in apps.values().filter(|a| a.listed()) {
+            id_sum = id_sum.wrapping_add(u64::from(app.app_id));
         }
         id_sum.hash(&mut h);
     } else {
@@ -625,11 +625,12 @@ fn ensure_library_cache(bp: &mut BigPicture, f: &mut Frame) {
     if bp.library_cache.as_ref().is_some_and(|c| c.fingerprint == fingerprint) {
         return;
     }
-    let (favorites, hidden, collections, non_steam, sort_names) = with_library(f.app, f.actions, |lib, _| {
+    let (favorites, hidden, mut collections, non_steam, sort_names) = with_library(f.app, f.actions, |lib, _| {
         let sort_names: std::collections::HashMap<AppId, String> = lib.sort_names().into_iter().map(|(id, name)| (id, name.to_owned())).collect();
         (lib.favorites_set(), lib.hidden_set(), lib.collections_summary(), lib.custom_names().enumerate().map(non_steam_entry).collect::<Vec<_>>(), sort_names)
     })
     .unwrap_or_default();
+    collections.iter_mut().for_each(|(_, games)| games.retain(|id| !crate::builtin::unlisted(&f.app.state, &f.app.local, *id)));
     let entries = crate::builtin::entries(&f.app.state, &f.app.local);
     let playtime_map: std::collections::HashMap<AppId, (u64, u64)> = match f.app.state.player_games.get(&f.app.state.steam_id) {
         Some(Ok(list)) => list.iter().map(|g| (g.app_id, (g.playtime_minutes, g.last_played.unwrap_or(0)))).collect(),

@@ -1701,7 +1701,7 @@ impl Library {
             return;
         }
         // Only offer what this library has.
-        let apps: Vec<&model::OwnedApp> = ctx.state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc()).collect()).unwrap_or_default();
+        let apps: Vec<&model::OwnedApp> = super::listed(ctx.state, ctx.local).collect();
         let has_genre = |g: u32| apps.iter().any(|a| a.genres.contains(&g));
         let has_feature = |c: u32| apps.iter().any(|a| a.categories.contains(&c));
         let mut kinds: Vec<String> = apps.iter().map(|a| a.kind.clone()).filter(|k| !k.is_empty()).collect();
@@ -2562,8 +2562,8 @@ impl Library {
         let cards: Vec<Option<(usize, String, Vec<AppId>, usize)>> = std::iter::once(None)
             .chain(order.into_iter().map(|i| {
                 let c = &self.collections[i];
-                let preview: Vec<AppId> = c.games.iter().copied().take(4).collect();
-                Some((i, c.name.clone(), preview, c.games.len()))
+                let games: Vec<AppId> = c.games.iter().copied().filter(|id| !super::unlisted(ctx.state, ctx.local, *id)).collect();
+                Some((i, c.name.clone(), games.iter().copied().take(4).collect(), games.len()))
             }))
             .collect();
 
