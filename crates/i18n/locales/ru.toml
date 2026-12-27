@@ -1616,6 +1616,7 @@
 "YOU SENT A GAME INVITE" = "ВЫ ПРИГЛАСИЛИ В ИГРУ"
 "INVITED YOU TO PLAY" = "ПРИГЛАШАЕТ ПОИГРАТЬ"
 "The game is already running" = "Игра уже запущена"
+"{game} is already running" = "{game}: игра уже запущена"
 "Join from the game's own menu." = "Присоединитесь через меню самой игры."
 "Invite to lobby" = "Пригласить в лобби"
 "Invite to game" = "Пригласить в матч"

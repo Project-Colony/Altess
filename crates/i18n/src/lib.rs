@@ -168,9 +168,9 @@ pub fn tr_dyn(english: &str) -> String {
     }
 }
 
-/// Errors of a download or a move that have a value in them. They come as whole
+/// Errors of a start, a download or a move that have a value in them. They come as whole
 /// sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 12] = [
+const WITH_VALUES: [&str; 20] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -183,6 +183,14 @@ const WITH_VALUES: [&str; 12] = [
     "{path} changed after it was copied and was kept. It may hold a newer save.",
     "Can't write to {path} ({why}). Nothing was moved.",
     "Could not make the link {path} ({why}). Drives with exFAT or FAT can't hold links.",
+    "{game} is already running",
+    "could not move {path}: {why}",
+    "could not open {path}: {why}",
+    "could not read {path}: {why}",
+    "could not write {path}: {why}",
+    "could not create {path}: {why}",
+    "could not remove {path}: {why}",
+    "destination game folder already exists at {path}",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
@@ -292,6 +300,8 @@ mod tests {
         assert_eq!(of("/games/a: b/pfx changed while it was copied. Nothing was moved."), Some(vec![("path", "/games/a: b/pfx".into())]));
         let link = "Could not make the link pfx/dosdevices/c: (Operation not permitted (os error 1)). Drives with exFAT or FAT can't hold links.";
         assert_eq!(of(link), Some(vec![("path", "pfx/dosdevices/c:".into()), ("why", "Operation not permitted (os error 1)".into())]));
+        assert_eq!(of("Portal 2 is already running"), Some(vec![("game", "Portal 2".into())]));
+        assert_eq!(of("could not move /games/a b: Permission denied (os error 13)"), Some(vec![("path", "/games/a b".into()), ("why", "Permission denied (os error 13)".into())]));
         assert_eq!(of("no content servers available"), None);
         for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
             assert!(WITH_VALUES.iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");

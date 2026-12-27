@@ -1504,6 +1504,7 @@
 "YOU SENT A GAME INVITE" = "VOUS AVEZ ENVOYÉ UNE INVITATION"
 "INVITED YOU TO PLAY" = "VOUS INVITE À JOUER"
 "The game is already running" = "Le jeu est déjà lancé"
+"{game} is already running" = "{game} est déjà en cours d'exécution"
 "Join from the game's own menu." = "Rejoignez depuis le menu du jeu."
 "Invite to lobby" = "Inviter dans le salon"
 "Invite to game" = "Inviter dans la partie"

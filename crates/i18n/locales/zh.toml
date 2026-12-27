@@ -1496,6 +1496,7 @@
 "YOU SENT A GAME INVITE" = "您发送了游戏邀请"
 "INVITED YOU TO PLAY" = "邀请您一起玩"
 "The game is already running" = "游戏已在运行"
+"{game} is already running" = "{game} 已在运行"
 "Join from the game's own menu." = "请从游戏自己的菜单中加入。"
 "Invite to lobby" = "邀请至大厅"
 "Invite to game" = "邀请至游戏"
