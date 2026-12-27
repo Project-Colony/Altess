@@ -531,6 +531,9 @@ impl Machine {
             Reply::Requested(Ok(voice_chat)) => {
                 if let Some(a) = &mut self.active {
                     a.voice_chat = a.voice_chat.or(Some(voice_chat));
+                    if let CallTarget::Friend(friend) = a.target {
+                        self.news.push(News::Line(friend, CallLine::Called));
+                    }
                 }
             }
             Reply::Reported(Ok(())) => {
@@ -1267,7 +1270,7 @@ mod tests {
 
     #[test]
     fn a_call_leaves_lines_and_sounds_as_in_steam() {
-        use CallLine::{Calls, Ended, EndedBy};
+        use CallLine::{Called, Calls, Ended, EndedBy};
         let line = |l| News::Line(FRIEND, l);
         let (join, leave) = (News::Sound(Chime::Join), News::Sound(Chime::Leave));
         // They call, and give up, or I do not want to.
@@ -1283,8 +1286,9 @@ mod tests {
         for accepted in [false, true] {
             op(&mut m, VoiceOp::CallFriend(FRIEND));
             link_up(&mut m);
+            assert_eq!(m.take_news(), [], "Steam has not rung them yet");
             reply(&mut m, Reply::Requested(Ok(7)));
-            assert_eq!(m.take_news(), []);
+            assert_eq!(m.take_news(), [line(Called)]);
             notice(&mut m, Notice::CallResponse { voice_chat: 7, from: FRIEND, accepted });
             assert_eq!(m.take_news(), if accepted { vec![join.clone()] } else { vec![line(EndedBy(FRIEND)), leave.clone()] });
         }

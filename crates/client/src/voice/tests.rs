@@ -682,9 +682,9 @@ async fn a_call_tells_the_chats_of_both() {
     let steam = Steam::new();
     let (a, b) = call(&steam);
     let lines = |u: &User| -> Vec<(SteamId, CallLine)> { u.events.lock().unwrap().iter().filter_map(|e| if let VoiceEvent::Line { friend, line, time } = e { assert!(*time > 1_700_000_000); Some((*friend, *line)) } else { None }).collect() };
-    assert_eq!((lines(&a), lines(&b)), (vec![], vec![(a.me, CallLine::Calls)]));
+    assert_eq!((lines(&a), lines(&b)), (vec![(b.me, CallLine::Called)], vec![(a.me, CallLine::Calls)]));
     b.voice.op(VoiceOp::Leave);
     wait(|| a.state() == VoiceState::default() && b.state() == VoiceState::default(), "the end");
-    assert_eq!((lines(&a), lines(&b)), (vec![(b.me, CallLine::Ended)], vec![(a.me, CallLine::Calls), (a.me, CallLine::EndedBy(b.me))]));
+    assert_eq!((lines(&a), lines(&b)), (vec![(b.me, CallLine::Called), (b.me, CallLine::Ended)], vec![(a.me, CallLine::Calls), (a.me, CallLine::EndedBy(b.me))]));
     assert_eq!(a.events.lock().unwrap()[0], VoiceEvent::Ready(true));
 }

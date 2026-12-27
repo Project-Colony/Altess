@@ -200,7 +200,12 @@ impl Voice {
         let person = |steam_id| Participant { steam_id, ..Default::default() };
         let mut out = Vec::new();
         match step {
-            Step::Rings => call.phase = CallPhase::Ringing,
+            Step::Rings => {
+                call.phase = CallPhase::Ringing;
+                if let CallTarget::Friend(f) = call.target {
+                    out.push(Self::line(f, CallLine::Called));
+                }
+            }
             Step::Answers(..) => {
                 (call.phase, call.agreed) = (CallPhase::Connecting, true);
                 self.later(at + seconds(0.5), Step::Connected);
@@ -288,7 +293,7 @@ mod tests {
         assert!(d.voice.state.call.as_ref().unwrap().people[1].loud > 0);
         d.say(VoiceOp::SetMuted(true), false);
         d.say(VoiceOp::Leave, false);
-        assert_eq!((d.wait(0.0), d.lines.as_slice()), (None, &[CallLine::EndedBy(ME)][..]));
+        assert_eq!((d.wait(0.0), d.lines.as_slice()), (None, &[CallLine::Called, CallLine::EndedBy(ME)][..]));
 
         d.say(VoiceOp::CallFriend(FRIEND), true);
         assert!(d.voice.state.call.as_ref().unwrap().muted, "it stays so in the next call");

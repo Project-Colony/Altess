@@ -64,6 +64,8 @@ pub struct Call {
 pub enum CallLine {
     /// The friend calls and waits.
     Calls,
+    /// I have called them and wait.
+    Called,
     /// This person hung up or did not want it.
     EndedBy(SteamId),
     Ended,

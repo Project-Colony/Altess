@@ -504,6 +504,7 @@ pub(super) fn told(state: &Client, friend: SteamId, line: CallLine) -> String {
     let name = |id: SteamId| state.persona(id).display_name();
     match line {
         CallLine::Calls => t!("{name} has opened voice chat. Waiting on {me} to join.", name = name(friend), me = name(state.steam_id)),
+        CallLine::Called => t!("{name} has opened voice chat. Waiting on {me} to join.", name = name(state.steam_id), me = name(friend)),
         CallLine::EndedBy(who) => t!("{name} has ended voice chat.", name = name(who)),
         CallLine::Ended => t!("The voice chat has ended.").into(),
     }
@@ -1424,6 +1425,7 @@ mod tests {
         let b = Stage::new();
         let said = |line| told(&b.state, WREN, line);
         assert_eq!(said(CallLine::Calls), "Wren has opened voice chat. Waiting on Me to join.");
+        assert_eq!(said(CallLine::Called), "Me has opened voice chat. Waiting on Wren to join.");
         assert_eq!((said(CallLine::EndedBy(WREN)), said(CallLine::EndedBy(ME))), ("Wren has ended voice chat.".into(), "Me has ended voice chat.".into()));
         assert_eq!(said(CallLine::Ended), "The voice chat has ended.");
     }
