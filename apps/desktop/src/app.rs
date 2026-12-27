@@ -413,6 +413,9 @@ pub struct SteamApp {
     events: mpsc::Receiver<Event>,
     pub state: State,
     pub local: LocalState,
+    /// The installed games with those that the limits of the account keep out of `local`.
+    installed: Vec<model::InstalledGame>,
+    pub(crate) parental: crate::parental::State,
     local_tx: mpsc::Sender<LocalState>,
     local_rx: mpsc::Receiver<LocalState>,
     pub registry: Registry,
@@ -702,7 +705,9 @@ impl SteamApp {
             client,
             events,
             state: State::default(),
+            installed: local.games.clone(),
             local,
+            parental: Default::default(),
             local_tx,
             local_rx,
             registry,
@@ -808,7 +813,7 @@ impl SteamApp {
 
     /// A pop-up in the window, or one of the desktop while the window is hidden.
     /// In a game with Aurora's overlay, the overlay shows the pop-up.
-    fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd, news: News) {
+    pub(crate) fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd, news: News) {
         let about = match open {
             TrayCmd::Chat(ChatTarget::Friend(id)) => Some(crate::notify::About::Chat(id)),
             TrayCmd::Chat(ChatTarget::Group(id)) => Some(crate::notify::About::GroupChat(id)),
@@ -828,7 +833,7 @@ impl SteamApp {
         let ingame = self.overlay.ingame.is_some();
         let mut notices = Vec::new();
         match e {
-            Event::Personas(list) if !self.do_not_disturb() && self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
+            Event::Personas(list) if !self.quiet() && self.friends_settle.is_none_or(|at| std::time::Instant::now() >= at) => {
                 for p in list.iter().filter(|p| self.state.friends.get(&p.steam_id) == Some(&model::Relationship::Friend)) {
                     let name = p.display_name();
                     let news = friend_news(self.state.personas.get(&p.steam_id), p, self.prefs.notify_friend_online, self.prefs.notify_friend_game);
@@ -863,6 +868,30 @@ impl SteamApp {
         }
     }
 
+    fn set_local(&mut self, local: LocalState) {
+        self.installed = local.games.clone();
+        self.local = local;
+        self.show_installed();
+    }
+
+    /// Games that the limits of the account close are nowhere to be seen, as in Steam.
+    pub(crate) fn show_installed(&mut self) {
+        self.local.games = self.installed.iter().filter(|g| !self.state.hides(g.app_id)).cloned().collect();
+    }
+
+    /// The page on screen is closed: back to the library, as in Steam.
+    pub(crate) fn leave_page(&mut self) {
+        self.go("library".into(), None);
+    }
+
+    /// Friends and chats are closed.
+    pub(crate) fn close_friends(&mut self) {
+        self.friends_window.open = false;
+        self.friends_window.chat = None;
+        self.steam.chat.forget_account();
+        self.friend_dialog = None;
+    }
+
     fn reload_local_async(&self, ctx: &egui::Context) {
         let root = self.local.steam_root.clone();
         let tx = self.local_tx.clone();
@@ -890,9 +919,14 @@ impl SteamApp {
         self.prefs.steam_friends.do_not_disturb && ui::steam(&self.prefs.theme)
     }
 
+    /// No pop-ups of friends: they are not wanted, or not allowed.
+    fn quiet(&self) -> bool {
+        self.do_not_disturb() || self.state.closed(model::parental::Feature::Friends)
+    }
+
     pub(crate) fn drain_events(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         while let Ok(l) = self.local_rx.try_recv() {
-            self.local = l;
+            self.set_local(l);
             crate::builtin::tools::changed(ctx);
         }
         let now = ctx.input(|i| i.time);
@@ -913,7 +947,7 @@ impl SteamApp {
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
-                if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
+                if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.quiet() {
                     let name = self.state.persona(m.from).name;
                     let body = match &m.invite {
                         Some(invite) if m.text.is_empty() => crate::steam::game_invite::notice(&self.state, invite, m.from, &name),
@@ -932,7 +966,7 @@ impl SteamApp {
                         .and_then(|s| s.strip_prefix("group:"))
                         .is_some_and(|rest| rest.split(':').next().and_then(|g| g.parse::<u64>().ok()) == Some(m.group_id));
                 let open_fw = self.chat_window_shows(ctx, ChatTarget::Group(m.group_id));
-                if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.do_not_disturb() {
+                if m.from != self.state.steam_id && m.server_msg.is_none() && !open_main && !open_fw && self.prefs.toast_messages && !self.quiet() {
                     if let Some(g) = self.state.chat_groups.get(&m.group_id) {
                         let ch_muted = g.channel(m.chat_id).is_some_and(|c| c.unread_muted);
                         let should = !g.unread_muted && !ch_muted && (m.mentioned_me || !g.is_saved() || g.desktop_notification_level == 4);
@@ -968,6 +1002,7 @@ impl SteamApp {
             }
             crate::offline_ui::on_event(self, &e, now);
             crate::agreement::on_event(self, &e);
+            crate::parental::on_event(self, &e, now, hidden);
             crate::steam::launch_choice::on_event(self, &e);
             if other_account(&self.state, &e) {
                 self.steam.friends.forget_account();
@@ -978,6 +1013,9 @@ impl SteamApp {
                 crate::music::player().forget_account();
             }
             self.state.apply(&e);
+            if matches!(e, Event::Apps(_)) && self.state.parental.enabled() {
+                self.show_installed();
+            }
             let nameless = crate::steam::game_invite::nameless(&self.state, &e);
             if !nameless.is_empty() {
                 self.client.send(Command::NameApps(nameless));
@@ -1130,7 +1168,7 @@ impl SteamApp {
                 }
                 Event::MoveFinished { result: Ok(_), .. } | Event::RestoreFinished { result: Ok(_), .. } => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
-                        self.local = l;
+                        self.set_local(l);
                     }
                 }
                 Event::Error(msg) => {
@@ -1235,6 +1273,9 @@ impl SteamApp {
     }
 
     pub fn navigate(&mut self, page: String, arg: Option<String>) {
+        if !crate::parental::may_go(self, &page, arg.as_deref()) {
+            return;
+        }
         if self.own_window(&page, arg.as_deref()) {
             return;
         }
@@ -1272,6 +1313,9 @@ impl SteamApp {
 
     /// Show a page again, without what its link did: ask a friend to be watched, say.
     fn return_to(&mut self, page: String, arg: Option<String>) {
+        if !crate::parental::may_go(self, &page, arg.as_deref()) {
+            return;
+        }
         let arg = crate::links::retained_page_arg(&page, arg.as_deref()).map(String::from);
         self.go(page, arg);
     }
@@ -1280,6 +1324,9 @@ impl SteamApp {
         let now = ctx.input(|i| i.time);
         for a in actions {
             match a {
+                Action::Navigate { page, arg } if !crate::parental::may_go(self, &page, arg.as_deref()) => {}
+                Action::OpenChat(_) | Action::OpenGroupChat { .. } | Action::JoinGroupInvite { .. }
+                    if !crate::parental::may(self, Some(model::parental::Feature::Friends), Some(crate::parental::Then::Go(a.clone()))) => {}
                 Action::Navigate { page, arg } => {
                     if !self.bigpicture.active && self.own_window(&page, arg.as_deref()) {
                         continue;
@@ -1323,7 +1370,7 @@ impl SteamApp {
                 }
                 Action::ReloadLocal => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
-                        self.local = l;
+                        self.set_local(l);
                         crate::builtin::tools::changed(ctx);
                     }
                 }
@@ -1353,6 +1400,8 @@ impl SteamApp {
                     } else if let Some(g) = self.local.games.iter().find(|g| g.app_id == app_id) {
                         self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(app_id, g.name.clone(), now));
                         self.client.send(Command::Launch { app_id, install_dir: g.install_dir.clone(), args: client::LaunchArgs::join(friend, connect) });
+                    } else if self.state.hides(app_id) {
+                        crate::parental::game_closed(self);
                     } else {
                         self.navigate("library".into(), Some(format!("install:{app_id}")));
                     }
@@ -1841,6 +1890,7 @@ impl SteamApp {
                     let args = self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_args_for(id)).unwrap_or_default();
                     self.client.send(Command::Launch { app_id: id, install_dir: g.install_dir.clone(), args });
                 }
+                None if self.state.hides(id) => crate::parental::game_closed(self),
                 None => actions.push(nav("library", Some(format!("install:{id}")))),
             },
             Some(Link::Install(id)) => actions.push(nav("library", Some(format!("install:{id}")))),
@@ -1892,6 +1942,7 @@ impl SteamApp {
                 }
                 TrayCmd::Friends => crate::steam::friends::open(self),
                 TrayCmd::Chat(target) if crate::steam::chat::open(self, ctx, target) => {}
+                TrayCmd::Chat(_) if !crate::parental::may(self, Some(model::parental::Feature::Friends), None) => {}
                 TrayCmd::Chat(target) => {
                     self.friends_window.open = true;
                     self.friends_window.chat = Some(target);
@@ -2400,6 +2451,7 @@ impl eframe::App for SteamApp {
         }
         self.sync_client_preferences(false);
         self.drain_events(&ctx, &mut actions);
+        crate::parental::begin(self, &ctx);
         self.taskbar.update(&self.state.downloads);
         self.handle_tray(&ctx, frame, &mut actions);
         if self.exiting && self.hidden {
@@ -2456,7 +2508,7 @@ impl eframe::App for SteamApp {
 
         let launch_dialog = self.launch_question(&mut actions);
         // `exit_asked`: the key that has just closed one of these is not for the page behind it too.
-        self.bigpicture.launch_dialog = launch_dialog || exit_asked || self.confirm_exit || self.exit_wait.is_some();
+        self.bigpicture.launch_dialog = launch_dialog || self.parental.asks() || exit_asked || self.confirm_exit || self.exit_wait.is_some();
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
 
@@ -2735,6 +2787,7 @@ impl eframe::App for SteamApp {
             crate::builtin::tools::notice(self, &ctx);
             self.shared_copy_question(&ctx);
             crate::agreement::question(self, &ctx);
+            crate::parental::show(self, &ctx, crate::parental::Place::Main, &mut actions);
             if let Some((app_id, key)) = crate::steam::launch_choice::question(self, &ctx) {
                 let env = Env {
                     state: &self.state, local: &self.local, theme: &self.prefs.theme,

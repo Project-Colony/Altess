@@ -39,6 +39,21 @@ enum Section {
     About,
 }
 
+impl Section {
+    /// The part of Steam that has to be open for the controls of this page.
+    /// `inner`: a page behind "Account".
+    fn part(self, inner: bool) -> Option<model::parental::Feature> {
+        use model::parental::Feature;
+        match self {
+            Section::Account if inner => Some(Feature::Always),
+            Section::Friends => Some(Feature::Friends),
+            // Where Family View itself is managed, and what is only Aurora's.
+            Section::Family | Section::Music | Section::Appearance | Section::About => None,
+            _ => Some(Feature::Settings),
+        }
+    }
+}
+
 /// Steam's settings list, in Steam's order; `None` draws a divider.
 const SECTIONS: [Option<(Section, &str, &str)>; 20] = [
     Some((Section::Account, icons::USER_CIRCLE, "Account")),
@@ -261,7 +276,8 @@ impl Extension for Settings {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.bg).corner_radius(round)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(28.0);
-                w::centered(ui, 820.0, 32.0, |ui| match self.section {
+                let part = self.section.part(self.acct.view != Default::default());
+                w::centered(ui, 820.0, 32.0, |ui| crate::parental::settings(ui, part, |ui| match self.section {
                     Section::Account if self.acct.view != Default::default() => self.acct.show(ui, &t, ctx),
                     Section::Account => account(ui, &t, ctx, &mut self.acct),
                     Section::Friends | Section::Voice | Section::RemotePlay => friends_chat(ui, &t, ctx, &self.flags),
@@ -289,7 +305,7 @@ impl Extension for Settings {
                     Section::Controller => self.controller.show(ui, &t, ctx),
                     Section::Folders => folders(ui, &t, ctx, &mut self.restore),
                     Section::About => about(ui, &t, ctx),
-                });
+                }));
                 ui.add_space(40.0);
             });
         });

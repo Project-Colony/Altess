@@ -250,6 +250,10 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
             bp.open(page, now);
             menu.closing = Some(now);
         }
+        Some(MenuAction::FamilyView) => {
+            crate::parental::button_clicked(f.app);
+            menu.closing = Some(now);
+        }
         Some(MenuAction::QuickAccess) => {
             bp.open_quick_access(ui.ctx(), quick_access::Section::System, now);
             return;
@@ -301,6 +305,8 @@ enum MenuAction {
     Tab(Tab),
     Page(Page),
     QuickAccess,
+    /// Out of Family View, or back into it.
+    FamilyView,
     Fullscreen,
     Leave,
     Stop(AppId),
@@ -337,7 +343,7 @@ fn main_rows(rows: &mut DrawerRows<'_>, f: &Frame<'_>) -> Option<MenuAction> {
         })
         .count();
     let downloads = (downloads > 0).then(|| downloads.to_string()).unwrap_or_default();
-    let online = t!("{n} online", n = online);
+    let online = if state.closed(model::parental::Feature::Friends) { String::new() } else { t!("{n} online", n = online) };
     for (key, icon, tab, value) in [
         ("home", icons::HOUSE, Tab::Home, ""),
         ("library", icons::BOOKS, Tab::Library, ""),
@@ -359,6 +365,9 @@ fn main_rows(rows: &mut DrawerRows<'_>, f: &Frame<'_>) -> Option<MenuAction> {
     }
     if rows.button(menu_id("settings"), icons::GEAR, t!("Settings"), "", false) {
         action = Some(MenuAction::Page(Page::Settings));
+    }
+    if f.app.state.parental.enabled() && rows.button(menu_id("family-view"), icons::USERS_THREE, crate::parental::button_label(&f.app.state.parental), "", false) {
+        action = Some(MenuAction::FamilyView);
     }
     rows.separator();
     if rows.button(menu_id("power"), icons::POWER, t!("Power"), icons::CARET_RIGHT, false) {

@@ -11,6 +11,8 @@ use client::{Command, Link};
 use egui::{Align, Color32, Ui};
 use extensions::{Action, Env};
 use i18n::t;
+use crate::parental::{self, Then};
+use model::parental::Feature;
 use model::{Persona, PersonaState, SteamId};
 use ui::Theme;
 use ui::steam_style as s;
@@ -22,7 +24,12 @@ pub struct State {}
 
 /// An entry of a menu. True when it was picked, which also closes the menu.
 fn item(ui: &mut Ui, label: &str) -> bool {
-    let picked = s::menu_item(ui, label).clicked();
+    item_of(ui, None, None, label)
+}
+
+/// An entry that needs a part of Steam, which Family View may have closed.
+fn item_of(ui: &mut Ui, part: Option<Feature>, then: Option<Then>, label: &str) -> bool {
+    let picked = parental::menu_item(ui, part, then, |ui| s::menu_item(ui, label));
     if picked {
         ui.close();
     }
@@ -31,16 +38,33 @@ fn item(ui: &mut Ui, label: &str) -> bool {
 
 /// An entry that opens a page.
 fn page(ui: &mut Ui, actions: &mut Vec<Action>, label: &str, page: &str, arg: Option<&str>) {
-    if item(ui, label) {
-        actions.push(Action::Navigate { page: page.into(), arg: arg.map(String::from) });
+    let action = Action::Navigate { page: page.into(), arg: arg.map(String::from) };
+    if item_of(ui, parental::part_of_page(ui.ctx(), page, arg), Some(Then::Go(action.clone())), label) {
+        actions.push(action);
     }
 }
 
 /// An entry that opens a page of the web.
 fn web(ui: &mut Ui, label: &str, url: &str) {
-    if item(ui, label) {
+    if item_of(ui, parental::part_of_url(ui.ctx(), url), Some(Then::Url(url.into())), label) {
         crate::links::open_http(url);
     }
+}
+
+/// A title of the title row whose menu Family View has closed.
+pub fn closed_title(app: &mut SteamApp, ui: &mut Ui, title: &str, height: f32) {
+    if dim_title(ui, title, height).clicked() {
+        parental::may(app, Some(Feature::Friends), None);
+    }
+}
+
+fn dim_title(ui: &mut Ui, title: &str, height: f32) -> egui::Response {
+    let word = ui.painter().layout_no_wrap(title.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(word.size().x + 8.0, height), egui::Sense::click());
+    s::galley(ui.painter(), egui::pos2(rect.left() + 4.0, rect.center().y + 0.5), Align::Min, word, super::shell::DIM);
+    s::focus(ui, &resp, rect.shrink2(egui::vec2(0.0, 6.0)), 2.0);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    resp
 }
 
 /// The two entries that end the session, each after a question.
@@ -239,7 +263,7 @@ pub fn view(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         }
     }
     s::menu_line(ui);
-    if item(ui, t!("Friends & Chat|steam")) {
+    if item_of(ui, Some(Feature::Friends), None, t!("Friends & Chat|steam")) {
         super::friends::open(app);
     }
     page(ui, actions, t!("Players|steam"), "community", Some("players"));
@@ -392,14 +416,20 @@ pub fn account(app: &mut SteamApp, button: &egui::Response, _t: &Theme, _me: &Pe
 
 fn account_entries(ui: &mut Ui, state: &client::State, actions: &mut Vec<Action>) {
     page(ui, actions, t!("View My Profile"), "profile", None);
-    if s::menu_value(ui, t!("Account Details:"), &state.account).clicked() {
-        actions.push(Action::Navigate { page: "settings".into(), arg: Some("account-details".into()) });
+    let details = Action::Navigate { page: "settings".into(), arg: Some("account-details".into()) };
+    // Steam keeps these two closed as long as any limit applies.
+    if parental::menu_item(ui, Some(Feature::Always), Some(Then::Go(details.clone())), |ui| s::menu_value(ui, t!("Account Details:"), &state.account)) {
+        actions.push(details);
         ui.close();
     }
-    web(ui, t!("Store Preferences"), "https://store.steampowered.com/account/preferences/");
+    const PREFERENCES: &str = "https://store.steampowered.com/account/preferences/";
+    if item_of(ui, Some(Feature::Always), Some(Then::Url(PREFERENCES.into())), t!("Store Preferences")) {
+        crate::links::open_http(PREFERENCES);
+    }
     // Steam opens the page that adds funds to it.
-    if s::menu_value(ui, t!("View My Wallet"), &money(state)).clicked() {
-        crate::links::open_http("https://store.steampowered.com/steamaccount/addfunds");
+    const FUNDS: &str = "https://store.steampowered.com/steamaccount/addfunds";
+    if parental::menu_item(ui, Some(Feature::Store), Some(Then::Url(FUNDS.into())), |ui| s::menu_value(ui, t!("View My Wallet"), &money(state))) {
+        crate::links::open_http(FUNDS);
         ui.close();
     }
     s::menu_line(ui);
@@ -440,6 +470,24 @@ mod tests {
         assert_eq!(list(community_home::PAGE), "Home, Discussions, Workshop, Market, Broadcasts");
         assert_eq!(list("profile"), "Activity, Profile, Friends, Groups, Content, Badges, Inventory, Steam Replay");
         assert!(["store", "library", community_home::PAGE, "profile"].into_iter().all(has_tab_list) && !has_tab_list("plugins"));
+    }
+
+    #[test]
+    fn a_closed_title_stands_where_the_open_one_does() {
+        let mut places = Vec::new();
+        for closed in [false, true] {
+            texts(|ui| {
+                ui.horizontal(|ui| {
+                    if closed {
+                        dim_title(ui, "Friends", 30.0);
+                    } else {
+                        s::title_menu(ui, "Friends", None, 30.0, |_| ());
+                    }
+                    places.push(ui.min_rect());
+                });
+            });
+        }
+        assert_eq!(places.first(), places.last());
     }
 
     #[test]

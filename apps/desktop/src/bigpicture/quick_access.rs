@@ -355,7 +355,7 @@ fn draw_header(
         .state
         .unread
         .iter()
-        .filter(|(id, _)| f.app.state.friends.get(id) == Some(&model::Relationship::Friend))
+        .filter(|(id, _)| f.app.state.friends.get(id) == Some(&model::Relationship::Friend) && !f.app.state.closed(model::parental::Feature::Friends))
         .map(|(_, n)| n)
         .sum::<usize>();
     let badge_scale = (s * 0.8).min(tabs.width() / 220.0);

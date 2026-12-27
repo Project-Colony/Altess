@@ -1,5 +1,6 @@
 //! Main window chrome: top navigation, friends drawer, status bar, toasts.
 
+use model::parental::Feature;
 use ui::widgets::EditMenu;
 use i18n::t;
 use crate::app::SteamApp;
@@ -61,7 +62,7 @@ pub fn show_with_theme(
         .frame(egui::Frame::new().fill(t.chrome).corner_radius(bot_round).inner_margin(Margin::symmetric(16, 0)))
         .show(ui, |ui| status_bar(app, ui, &t));
 
-    if app.prefs.friends_open && app.prefs.page != "community" {
+    if app.prefs.friends_open && app.prefs.page != "community" && !app.state.closed(Feature::Friends) {
         egui::Panel::right("friends")
             .exact_size(290.0)
             .resizable(false)
@@ -211,7 +212,7 @@ fn top_bar(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
             notifications_button(app, ui, t, actions);
             let fr = w::icon_button_sized(ui, t, icons::USERS, t!("Friends"), app.prefs.friends_open, unread, CTRL);
             if fr.clicked() {
-                app.prefs.friends_open = !app.prefs.friends_open;
+                app.prefs.friends_open = crate::parental::may(app, Some(Feature::Friends), None) && !app.prefs.friends_open;
             }
             friends_hover(app, ui, t, &fr, actions);
         });
@@ -352,6 +353,9 @@ pub(crate) fn hover_menu(ui: &mut Ui, t: &Theme, id: egui::Id, anchor: &egui::Re
 /// Hovering the friends button shows a quick friends list, like Steam's,
 /// with a way into the undocked Friends & Chat window.
 pub(crate) fn friends_hover(app: &mut SteamApp, ui: &mut Ui, t: &Theme, button: &egui::Response, actions: &mut Vec<Action>) {
+    if app.state.closed(Feature::Friends) {
+        return;
+    }
     let id = egui::Id::unique("friends-hover");
     let now = ui.input(|i| i.time);
     let mut since: Option<f64> = ui.data(|d| d.get_temp(id));
@@ -1045,6 +1049,9 @@ pub(crate) fn account_menu_popup(app: &mut SteamApp, resp: &egui::Response, t: &
             }
         }
         ui.separator();
+        if app.state.parental.enabled() && w::menu_item(ui, t, icons::USERS_THREE, crate::parental::button_label(&app.state.parental)).clicked() {
+            crate::parental::button_clicked(app);
+        }
         if w::menu_item(ui, t, icons::USER_CIRCLE, t!("View profile")).clicked() {
             actions.push(Action::Navigate { page: "profile".into(), arg: None });
         }

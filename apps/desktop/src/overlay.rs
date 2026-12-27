@@ -45,6 +45,17 @@ enum Win {
 }
 
 impl Win {
+    /// The part of Steam that has to be open for it.
+    fn part(self) -> Option<model::parental::Feature> {
+        use model::parental::Feature;
+        match self {
+            Win::Friends | Win::Chat => Some(Feature::Friends),
+            Win::Achievements | Win::Screenshots => Some(Feature::Profile),
+            Win::Community => Some(Feature::Community),
+            Win::Overview | Win::Notes | Win::Controller | Win::Pages => None,
+        }
+    }
+
     const ALL: [Win; 9] = [
         Win::Overview,
         Win::Achievements,
@@ -516,6 +527,25 @@ impl Overlay {
 
     fn show_panel(&mut self, win: Win) {
         self.win_mut(win).open = true;
+    }
+
+    /// Closes what the limits of the account don't allow, and tells of the first
+    /// part that somebody had just opened.
+    pub(crate) fn enforce(&mut self, state: &client::State) -> Option<model::parental::Feature> {
+        let mut told = None;
+        for win in Win::ALL {
+            if self.win(win).open && let Some(part) = win.part().filter(|part| state.closed(*part)) {
+                self.close_panel(win);
+                told = told.or(Some(part));
+            }
+        }
+        let shut = |tab: &PageTab| crate::parental::part_of(&tab.page, tab.arg.as_deref(), state.steam_id).filter(|part| state.closed(*part));
+        told = told.or(self.pages.iter().find_map(shut));
+        self.pages.retain(|tab| shut(tab).is_none());
+        if self.pages.is_empty() && self.win(Win::Pages).open {
+            self.close_panel(Win::Pages);
+        }
+        told
     }
 
     fn close_panel(&mut self, win: Win) {
@@ -1362,6 +1392,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
 /// by the window overlay and the in-game one. Returns true to close.
 fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>, active: bool) -> bool {
     let first_action = actions.len();
+    crate::parental::share(&app.state, ui.ctx());
     // Dim the game, like Steam does (nothing but pinned windows when closed).
     let fill = if active { Color32::from_black_alpha(150) } else { Color32::TRANSPARENT };
     egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(ui, |ui| {
@@ -1386,6 +1417,9 @@ fn content(app: &mut SteamApp, ui: &mut Ui, t: &Theme, actions: &mut Vec<Action>
     steam_pages_window(app, &ctx, t, actions);
     crate::builtin::group_chat::modals(&ctx, t, &app.state, &app.client, &mut app.overlay.group_ui);
     crate::builtin::chat_render::show_lightbox(&ctx, t);
+    if active {
+        crate::parental::show(app, &ctx, crate::parental::Place::Overlay, actions);
+    }
     if active && ctx.embed_viewports() {
         software_cursor(&ctx);
     }
@@ -1458,7 +1492,11 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
                 ui.add_space(16.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(w::text_bold(&name, 18.0, t.text));
-                ui.label(w::text(format!("{}  {}", icons::CLOCK, session_text(since)), 12.5, t.text_dim));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.label(w::text(format!("{}  {}", icons::CLOCK, session_text(since)), 12.5, t.text_dim));
+                    crate::parental::time_left(app, ui, 12.5, t.text_dim);
+                });
             });
         }
         None => {
@@ -1474,7 +1512,14 @@ fn top_strip(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
     let unread = app.state.total_unread();
     let mut toggle = |m: &mut Ui, win: Win, icon: &str, label: &str, badge: usize| {
         let on = app.overlay.win(win).open;
-        if strip_button(m, t, icon, label, on, badge).clicked() {
+        // A closed one is dim, and a click says why.
+        let shut = win.part().is_some_and(|part| app.state.closed(part));
+        let badge = if shut { 0 } else { badge };
+        let button = m.scope(|m| {
+            m.multiply_opacity(if shut { 0.5 } else { 1.0 });
+            strip_button(m, t, icon, label, on, badge)
+        }).inner;
+        if button.clicked() && crate::parental::opens(m.ctx(), win.part(), None) {
             let s = app.overlay.win_mut(win);
             s.open = !s.open;
         }

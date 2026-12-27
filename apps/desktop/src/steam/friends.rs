@@ -164,6 +164,9 @@ pub fn window_id() -> ViewportId {
 
 /// Opens the window, or brings it to the front.
 pub fn open(app: &mut SteamApp) {
+    if !crate::parental::may(app, Some(model::parental::Feature::Friends), None) {
+        return;
+    }
     app.friends_window.open = true;
     app.steam.friends.asked = true;
 }

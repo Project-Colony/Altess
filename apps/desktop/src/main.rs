@@ -25,6 +25,7 @@ mod notes;
 mod notify;
 mod offline_ui;
 mod overlay;
+mod parental;
 mod overlay_keys;
 mod power;
 mod shell;

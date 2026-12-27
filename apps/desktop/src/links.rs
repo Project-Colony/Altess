@@ -70,10 +70,40 @@ pub fn steam_pages() -> bool {
     STEAM_PAGES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The limits of the signed-in account, if it has any, and the account.
+static LIMITS: std::sync::Mutex<Option<(model::parental::Parental, model::SteamId)>> = std::sync::Mutex::new(None);
+/// The last address that they kept closed.
+static REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn limit(limits: Option<(model::parental::Parental, model::SteamId)>) {
+    *LIMITS.lock().unwrap() = limits;
+}
+
+/// An address that was to open and is closed: the player is told.
+pub fn take_refused() -> Option<String> {
+    REFUSED.lock().unwrap().take()
+}
+
+fn closes((limits, me): &(model::parental::Parental, model::SteamId), url: &str) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    model::parental::feature_of_url(url, *me).is_some_and(|part| limits.blocks(part, now).is_some())
+}
+
+fn refused(url: &str) -> bool {
+    let closed = LIMITS.lock().unwrap().as_ref().is_some_and(|limits| closes(limits, url));
+    if closed {
+        *REFUSED.lock().unwrap() = Some(url.into());
+    }
+    closed
+}
+
 /// Open an `https://` or `http://` URL: a page of Steam in Aurora's signed-in
 /// window, anything else in the user's browser.
 pub fn open_http(url: &str) -> bool {
     let Some(mut parsed) = validate_http_url(url) else { return false };
+    if refused(url) {
+        return true;
+    }
     if client::web_window::is_steam_page(&parsed)
         && let Some(client) = &*WEB_WINDOW.lock().unwrap()
     {
@@ -94,6 +124,9 @@ pub fn open_http(url: &str) -> bool {
 /// Open an external `https://` or `http://` URL in the user's browser.
 pub fn open_in_browser(url: &str) -> bool {
     let Some(parsed) = validate_http_url(url) else { return false };
+    if refused(url) {
+        return true;
+    }
     open::that_detached(parsed.as_str()).is_ok()
 }
 
@@ -1236,6 +1269,16 @@ mod tests {
         assert_eq!(page.words.split('\t').count(), 13);
         assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://store.steampowered.com/cart"));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn family_view_keeps_addresses_closed_too() {
+        let settings = model::parental::Settings { features: model::parental::Feature::Store.bit(), ..Default::default() };
+        let limits = (model::parental::Parental { settings: Some(settings.into()), ..Default::default() }, 5);
+        for (url, closed) in [("https://store.steampowered.com/cart", false), ("https://steamcommunity.com/market/", true), ("https://example.com/", true), ("https://help.steampowered.com/", false)] {
+            assert_eq!(closes(&limits, url), closed, "{url}");
+        }
+        assert!(!closes(&(Default::default(), 5), "https://example.com/"));
     }
 
     #[test]

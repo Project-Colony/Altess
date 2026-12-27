@@ -295,7 +295,7 @@ fn dispatch_shell_action(app: &mut SteamApp, ui: &Ui, actions: &mut Vec<Action>,
             "add_game" => actions.push(Action::Navigate { page: "library".into(), arg: Some("add".into()) }),
             "activate_product" => app.activate = Some(Default::default()),
             "open_friends" => app.friends_window.open = !app.friends_window.open,
-            "toggle_friends_drawer" => app.prefs.friends_open = !app.prefs.friends_open,
+            "toggle_friends_drawer" => app.prefs.friends_open = crate::parental::may(app, Some(model::parental::Feature::Friends), None) && !app.prefs.friends_open,
             "toggle_small_mode" => actions.push(Action::ToggleSmallMode),
             "big_picture" => actions.push(Action::EnterBigPicture),
             "back" => app.go_back(),
@@ -684,7 +684,7 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
             }
             let fr = resp.on_hover_text(t!("Friends")).on_hover_cursor(egui::CursorIcon::PointingHand);
             if fr.clicked() {
-                rctx.app.prefs.friends_open = !rctx.app.prefs.friends_open;
+                rctx.app.prefs.friends_open = crate::parental::may(rctx.app, Some(model::parental::Feature::Friends), None) && !rctx.app.prefs.friends_open;
             }
             crate::shell::friends_hover(rctx.app, ui, &t, &fr, rctx.actions);
         }
@@ -702,7 +702,7 @@ fn render_shell_node(rctx: &mut ShellRenderCtx<'_, '_, '_>, ui: &mut Ui, node: &
         }
 
         Node::FriendsDrawer { width, style } => {
-            if rctx.app.prefs.friends_open && rctx.app.prefs.page != "community" {
+            if rctx.app.prefs.friends_open && rctx.app.prefs.page != "community" && !rctx.app.state.closed(model::parental::Feature::Friends) {
                 let fill = style.bg.map(|c| c.resolve(&t)).unwrap_or(t.chrome);
                 let round = crate::chrome::panel_rounding(ui, PanelSide::Right);
                 egui::Panel::right("friends")

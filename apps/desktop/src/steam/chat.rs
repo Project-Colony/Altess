@@ -153,6 +153,9 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
     if !ui::steam(&app.prefs.theme) || app.bigpicture.active {
         return false;
     }
+    if !crate::parental::may(app, Some(model::parental::Feature::Friends), None) {
+        return true;
+    }
     let state = &mut app.steam.chat;
     if !state.tabs.contains(&target) {
         state.tabs.push(target);
@@ -173,7 +176,7 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
 /// for it leaves the keyboard alone: what somebody types in another program must
 /// not get into the chat.
 pub fn ring(app: &mut SteamApp, ctx: &egui::Context, friend: SteamId) {
-    if !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() || app.state.playing.is_some() {
+    if app.state.closed(model::parental::Feature::Friends) || !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() || app.state.playing.is_some() {
         return;
     }
     if app.friends_window.chat.is_none() {

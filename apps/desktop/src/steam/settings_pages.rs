@@ -109,11 +109,22 @@ impl Settings {
             AccountView::Purchases => (t!("Purchase history"), Some(t!("Account"))),
             AccountView::Licenses => (t!("Licenses and product key activations"), Some(t!("Account"))),
         };
+        let part = self.section.part(self.acct.view != AccountView::Home);
         if self.section == Section::Folders {
+            // As in Steam this page is empty while it is closed, and says so at once.
+            let told = egui::Id::unique("settings-storage-closed");
+            if crate::parental::closed(ui.ctx(), part).is_some() {
+                window::fixed_page(ui, title, |_| {});
+                if !ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(told), true)) {
+                    crate::parental::opens(ui.ctx(), part, None);
+                }
+                return true;
+            }
             window::fixed_page(ui, title, |ui| self.steam.storage.show(ui, t, ctx, &mut self.restore));
             return true;
         }
-        let clicked = window::page(ui, title, back, |ui| match self.section {
+        ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("settings-storage-closed")));
+        let clicked = window::page(ui, title, back, |ui| crate::parental::settings(ui, part, |ui| match self.section {
             Section::Account if self.acct.view != AccountView::Home => self.acct.show(ui, t, ctx),
             Section::Account => account(ui, t, ctx, &mut self.acct),
             Section::Friends => friends(ui, ctx, &self.flags),
@@ -143,7 +154,7 @@ impl Settings {
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
             Section::Plugins => _ = ctx.settings_for("plugins", ui),
             Section::About => about(ui),
-        });
+        }));
         if clicked {
             self.acct.open(AccountView::Home);
         }

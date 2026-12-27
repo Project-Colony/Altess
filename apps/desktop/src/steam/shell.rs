@@ -21,6 +21,8 @@ pub const LEAST_SIZE: [f32; 2] = [1010.0, 600.0];
 
 /// Glyphs at rest, among them the arrows that lead somewhere.
 const IDLE: Color32 = hex(0x67707b);
+/// What Family View has closed: #a9a9a9, half of it, on the bar.
+pub(super) const DIM: Color32 = hex(0x606367);
 /// Text and glyphs one step brighter than at rest.
 const SOFT: Color32 = hex(0xb8bcbf);
 const SQUARE: CornerRadius = CornerRadius::ZERO;
@@ -258,7 +260,11 @@ pub(super) fn titles(app: &mut SteamApp, ui: &mut Ui, head: Rect, actions: &mut 
     let h = row.height();
     s::title_menu(ui, i18n::BRAND, Some(mark), h, |ui| menus::client(app, ui, actions));
     s::title_menu(ui, t!("View|steam"), None, h, |ui| menus::view(app, ui, actions));
-    s::title_menu(ui, t!("Friends|steam"), None, h, |ui| menus::friends(app, ui, actions));
+    if crate::parental::closed(ui.ctx(), Some(model::parental::Feature::Friends)).is_some() {
+        menus::closed_title(app, ui, t!("Friends|steam"), h);
+    } else {
+        s::title_menu(ui, t!("Friends|steam"), None, h, |ui| menus::friends(app, ui, actions));
+    }
     s::title_menu(ui, t!("Games|steam"), None, h, |ui| menus::games(app, ui, actions));
     s::title_menu(ui, t!("Help"), None, h, |ui| menus::help(ui, actions));
     ui.min_rect().right()
@@ -340,7 +346,8 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     let fixed = 32.0 + 4.0 + 10.0 + 8.0 + money.as_ref().map_or(0.0, |m| 4.0 + m.1);
     let name = if app.state.persona_name.is_empty() { &app.state.account } else { &app.state.persona_name };
     // The name gets what the bell and the news leave, with 16 points to the menus.
-    let name = text(ui, name, w::font(12.0), (right - fixed - 2.0 * 56.0 - 16.0 - start).max(40.0));
+    let family = if app.state.parental.enabled() { 58.0 } else { 0.0 };
+    let name = text(ui, name, w::font(12.0), (right - fixed - 2.0 * 56.0 - family - 16.0 - start).max(40.0));
     let rect = ending(right, fixed + name.1);
     account(app, ui, t, rect, ground, &me, name, money, actions);
 
@@ -374,8 +381,35 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
         crate::links::open_http("https://store.steampowered.com/news/collection/steam/");
     }
 
+    let mut left = rect.left();
+    if app.state.parental.enabled() {
+        let rect = ending(left - 8.0, 50.0);
+        family_view(app, ui, rect, ground);
+        left = rect.left();
+    }
     if crate::music::player().app.is_some() {
-        super::music::title_button(ui, &app.state, ending(rect.left() - 8.0, 40.0), actions);
+        super::music::title_button(ui, &app.state, ending(left - 8.0, 40.0), actions);
+    }
+}
+
+/// The button of Family View: green while the limits apply.
+fn family_view(app: &mut SteamApp, ui: &Ui, rect: Rect, ground: Color32) {
+    let locked = app.state.parental.locked();
+    let name = crate::parental::button_label(&app.state.parental);
+    let tint = if locked {
+        Tint { fill: [hex(0x5c7e10), hex(0x97bb69)], glyph: [Color32::WHITE; 2] }
+    } else {
+        Tint { fill: [ground, s::MENU], glyph: [s::TEXT_DIM, SOFT] }
+    };
+    let resp = spot(ui, "family-view", rect, name);
+    let k = over(ui, &resp, 0.15);
+    ui.painter().rect_filled(rect, ROUND, w::mix(tint.fill[0], tint.fill[1], k));
+    glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(17.0)), if locked { glyphs::FAMILY } else { glyphs::ADULT }, w::mix(tint.glyph[0], tint.glyph[1], k));
+    s::focus(ui, &resp, rect, ROUND);
+    let more = crate::parental::granted(&app.state.parental);
+    let tip = more.map_or_else(|| name.to_owned(), |more| format!("{name}\n{more}"));
+    if s::tip_under(hand(resp), &tip).clicked() {
+        crate::parental::button_clicked(app);
     }
 }
 
@@ -493,7 +527,9 @@ fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>)
         let resp = ui.interact(rect, ui.scope_id().with(("steam-tab", id)), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, title));
         let lit = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || app.steam.shell.list.as_ref().is_some_and(|l| l.tab == id), 0.15);
-        let color = if on { s::BLUE } else { w::mix(s::TEXT, Color32::WHITE, lit) };
+        let shut = crate::parental::page_closed(ui.ctx(), id, None).is_some();
+        let color = if shut { s::MENU } else if on { s::BLUE } else { w::mix(s::TEXT, Color32::WHITE, lit) };
+        let on = on && !shut;
         let at = pos2(rect.left() + 10.0, top + 47.5);
         if on {
             // Steam's glow: the word once more under itself, blurred by 1 point.
@@ -603,7 +639,7 @@ fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugi
 /// The page on the web that a place in Aurora stands for. The store and the
 /// profiles tell theirs while they are drawn (`links::page_url_menu`), which
 /// is more exact. `None`: not a page of the web, so without an address bar.
-fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
+pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
     let arg = arg.unwrap_or_default();
     let (first, rest) = arg.split_once('/').unwrap_or((arg, ""));
     let owner = first.parse::<SteamId>().unwrap_or(me);
@@ -734,11 +770,14 @@ fn button(ui: &Ui, name: &str, y: f32, item: Item, left: impl Fn(f32) -> f32, mo
     let full = sides[0] + 16.0 + gap + width + sides[1];
     let rect = Rect::from_min_size(pos2(left(full), y - 13.0), vec2(full, 26.0));
     let resp = spot(ui, id, rect, name);
-    let k = over(ui, &resp, 0.1);
+    // A closed part stays dim under the pointer.
+    let shut = id == "friends" && crate::parental::closed(ui.ctx(), Some(model::parental::Feature::Friends)).is_some();
+    let k = if shut { 0.0 } else { over(ui, &resp, 0.1) };
+    let (rest, words) = if shut { (DIM, DIM) } else { (IDLE, s::TEXT_DIM) };
     let (glyph_x, text_x) = if glyph_first { (0.0, 16.0 + gap) } else { (width + gap, 0.0) };
     let start = rect.left() + sides[0];
-    glyphs::paint(ui, Rect::from_min_size(pos2(start + glyph_x, y - 8.0), Vec2::splat(16.0)), glyph, w::mix(IDLE, Color32::WHITE, k));
-    s::galley(ui.painter(), pos2(start + text_x, y + 0.5), Align::Min, word, w::mix(s::TEXT_DIM, Color32::WHITE, k));
+    glyphs::paint(ui, Rect::from_min_size(pos2(start + glyph_x, y - 8.0), Vec2::splat(16.0)), glyph, w::mix(rest, Color32::WHITE, k));
+    s::galley(ui.painter(), pos2(start + text_x, y + 0.5), Align::Min, word, w::mix(words, Color32::WHITE, k));
     s::focus(ui, &resp, rect, ROUND);
     hand(resp)
 }
