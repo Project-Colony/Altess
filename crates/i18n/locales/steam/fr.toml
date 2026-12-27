@@ -1907,6 +1907,27 @@
 "Enter VR Mode" = "Activer le mode VR"
 "Exit VR" = "Quitter la VR"
 
+# --- Launch options, before a game ---
+"Select Launch Option ({n})" = "Sélectionnez une option de lancement ({n})"
+"Always use this option" = "Toujours utiliser cette option"
+"You can view launch options and edit your selection from the gear icon on this app's Library page." = "Cliquez sur l'icône en forme d'engrenage sur la page de cette application pour voir ses options de lancement et modifier votre sélection."
+"Ask when starting game" = "Demander au démarrage du jeu"
+"Play|steam" = "Jouer"
+"Play {name}|launch" = "Jouer à {name}"
+"Launch {name}" = "Lancer {name}"
+"Launch Controller Layout Tool" = "Lancer l'outil de configuration du contrôleur"
+"Launch Dedicated Server" = "Lancer le serveur dédié"
+"Launch Game Editor" = "Lancer l'éditeur de jeu"
+"Show Manual" = "Afficher le manuel"
+"Launch Benchmark Tool" = "Lancer l'outil de test des performances"
+"Launch {name} in Safe Mode" = "Lancer {name} en mode sans échec"
+"Launch {name} in Multiplayer Mode" = "Lancer {name} en mode multijoueur"
+"Launch {name} in Steam VR Mode" = "Lancer {name} en mode SteamVR"
+"Launch {name} in Oculus VR Mode" = "Lancer {name} en mode Oculus VR"
+"Launch {name} in OSVR Mode" = "Lancer {name} en mode OSVR"
+"Launch {name} in OpenXR Mode" = "Lancer {name} en mode OpenXR"
+"Launch {name} as Steam VR Overlay" = "Lancer {name} en tant qu'overlay SteamVR"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Cloud obsolète"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Vous avez joué à {name} sur « {machine} » ({when}). Cette sauvegarde n'est pas encore sur le cloud ({state})."

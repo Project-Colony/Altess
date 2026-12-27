@@ -571,6 +571,18 @@ pub struct LaunchOption {
     /// Beta branch this launch option applies to (`config.betakey`). Empty means default/any branch.
     #[serde(default)]
     pub beta_key: String,
+    /// What it is ("default", "option1", "server"…). Empty or "none": what `description` says.
+    #[serde(default)]
+    pub kind: String,
+    /// "32" or "64": only for a system of that kind. Empty means any.
+    #[serde(default)]
+    pub arch: String,
+    /// Only for who owns this DLC.
+    #[serde(default)]
+    pub dlc: Option<AppId>,
+    /// `description` in other languages, by Steam's name of the language.
+    #[serde(default)]
+    pub localized: Vec<(String, String)>,
 }
 
 impl LaunchOption {

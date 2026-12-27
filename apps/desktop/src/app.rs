@@ -917,6 +917,7 @@ impl SteamApp {
             }
             crate::offline_ui::on_event(self, &e, now);
             crate::agreement::on_event(self, &e);
+            crate::steam::launch_choice::on_event(self, &e);
             if other_account(&self.state, &e) {
                 self.steam.friends.forget_account();
                 self.steam.chat.forget_account();
@@ -952,6 +953,7 @@ impl SteamApp {
                     self.tools_notices.clear();
                     self.shared_copy_notices.clear();
                     self.agreements.clear();
+                    self.steam.launch_choices.clear();
                     // Questions of the session that is over.
                     crate::steam::menus::stay(ctx);
                     self.activate = None;
@@ -1470,7 +1472,7 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty() || !self.agreements.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty() || !self.agreements.is_empty() || !self.steam.launch_choices.is_empty()
     }
 
     /// Ask before a link of the web window starts a game.
@@ -2570,6 +2572,13 @@ impl eframe::App for SteamApp {
             crate::builtin::tools::notice(self, &ctx);
             self.shared_copy_question(&ctx);
             crate::agreement::question(self, &ctx);
+            if let Some((app_id, key)) = crate::steam::launch_choice::question(self, &ctx) {
+                let env = Env {
+                    state: &self.state, local: &self.local, theme: &self.prefs.theme,
+                    zoom: self.prefs.zoom, client: &self.client, actions: &mut actions,
+                };
+                self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.keep_launch_entry(app_id, key));
+            }
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

@@ -512,6 +512,10 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
                             .and_then(|c| c.str("betakey"))
                             .unwrap_or_default()
                             .into(),
+                        kind: o.str("type").unwrap_or_default().to_lowercase(),
+                        arch: o.obj("config").and_then(|c| c.str("osarch")).unwrap_or_default().into(),
+                        dlc: o.obj("config").and_then(|c| c.u64("ownsdlc")).map(|id| id as AppId).filter(|id| *id != 0),
+                        localized: o.obj("description_loc").map(|l| l.iter().filter_map(|(k, v)| Some((k.to_owned(), v.as_str()?.to_owned()))).collect()).unwrap_or_default(),
                     })
                 })
                 .collect()

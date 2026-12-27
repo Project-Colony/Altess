@@ -1907,6 +1907,27 @@
 "Enter VR Mode" = "进入 VR 模式"
 "Exit VR" = "退出 VR"
 
+# --- Launch options, before a game ---
+"Select Launch Option ({n})" = "选择启动选项（{n}）"
+"Always use this option" = "始终使用此选项"
+"You can view launch options and edit your selection from the gear icon on this app's Library page." = "您可以在应用的库页面的齿轮图标下查看启动选项并编辑自己的选择。"
+"Ask when starting game" = "在开始游戏时询问"
+"Play|steam" = "开始游戏"
+"Play {name}|launch" = "玩 {name}"
+"Launch {name}" = "启动 {name}"
+"Launch Controller Layout Tool" = "启动控制器布局工具"
+"Launch Dedicated Server" = "启动专用服务器"
+"Launch Game Editor" = "启动游戏编辑器"
+"Show Manual" = "显示手册"
+"Launch Benchmark Tool" = "启动基准测试工具"
+"Launch {name} in Safe Mode" = "在安全模式下启动 {name}"
+"Launch {name} in Multiplayer Mode" = "在多人模式下启动 {name}"
+"Launch {name} in Steam VR Mode" = "在 Steam 虚拟现实模式下启动 {name}"
+"Launch {name} in Oculus VR Mode" = "在 Oculus VR 模式下启动 {name}"
+"Launch {name} in OSVR Mode" = "在 OSVR 模式下启动 {name}"
+"Launch {name} in OpenXR Mode" = "在 OpenXR 模式下启动 {name}"
+"Launch {name} as Steam VR Overlay" = "以 Steam VR 叠加界面启动 {name}"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "云过期"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "您上次在“{machine}”上玩 {name}（{when}），那份存档还没有上传到云端。（{state}）"

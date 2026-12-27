@@ -606,12 +606,9 @@ impl Library {
         if entries.len() < 2 {
             return;
         }
-        let named: Vec<(String, String)> = entries.iter().map(|o| {
-            let command = client::launch_entry_key(o);
-            let name = if o.description.is_empty() { command.clone() } else { o.description.clone() };
-            (command, name)
-        }).collect();
-        let mut options = vec![("", t!("Automatic"))];
+        let program = game.owned.as_ref().is_some_and(|o| o.kind == "application");
+        let named: Vec<(String, String)> = entries.iter().enumerate().map(|(i, o)| (client::launch_entry_key(o), crate::steam::launch_choice::label(o, i, &game.name, program))).collect();
+        let mut options = vec![("", t!("Ask when starting game"))];
         options.extend(named.iter().map(|(key, name)| (key.as_str(), name.as_str())));
         let mut pick = now.launch_entry.as_str();
         if s::setting(ui, t!("Selected Launch Option"), "", |ui| s::choose(ui, &mut pick, &options)) {

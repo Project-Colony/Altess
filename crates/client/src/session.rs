@@ -1200,6 +1200,13 @@ async fn online(
                                 sink(Event::AgreementsWait { app_id, agreements, then: Box::new(Command::Launch { app_id, install_dir, args }) });
                                 continue;
                             }
+                            if !args.entry_chosen && !matches!(mode, crate::LaunchMode::OfficialSteam { .. }) && !st.running.contains_key(&app_id) {
+                                let entries = launch::entries_to_choose(app, &install_dir, |dlc| st.apps.contains_key(&dlc));
+                                if !entries.is_empty() {
+                                    sink(Event::LaunchChoice { app_id, install_dir, args, entries });
+                                    continue;
+                                }
+                            }
                             if !st.running.contains_key(&app_id) && launch::needs_anti_cheat_warning(app, &install_dir, &mode) {
                                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: false });
                                 continue;

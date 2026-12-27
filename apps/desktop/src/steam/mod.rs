@@ -26,6 +26,7 @@ mod friends_menu;
 pub mod glyphs;
 pub mod group_dialogs;
 pub mod launch;
+pub mod launch_choice;
 pub mod login;
 pub mod market;
 pub mod menus;
@@ -51,6 +52,8 @@ pub struct State {
     pub chat: chat::State,
     pub login: login::State,
     pub launch: launch::State,
+    /// Games that start once one of their launch entries is chosen.
+    pub launch_choices: std::collections::VecDeque<launch_choice::Waiting>,
     pub small_mode: small_mode::State,
     pub screenshots: crate::builtin::screenshots::steam::Window,
 }

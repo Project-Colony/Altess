@@ -1,13 +1,23 @@
-//! Demo data for what only some games have: a product key, a license agreement.
+//! Demo data for what only some games have: a product key, a license agreement, several
+//! launch entries.
 
 use client::{Command, Event};
 use model::{Agreement, CdKey, OwnedApp};
+
+pub const HADES: model::AppId = 1145360;
 
 /// Portal 2 comes with a product key, and one of its DLC has another one.
 pub fn traits(apps: &mut [OwnedApp]) {
     for app in apps.iter_mut().filter(|a| a.app_id == 620 || a.parent == Some(620)).take(2) {
         app.cd_key = Some(CdKey { menu: app.app_id == 620, copy: true, ..Default::default() });
     }
+}
+
+/// Hades can start in more than one way.
+pub fn launch_choice(install_dir: std::path::PathBuf, args: client::LaunchArgs) -> Event {
+    let entry = |kind: &str, description: &str, arguments: &str| model::LaunchOption { executable: "Hades.exe".into(), arguments: arguments.into(), kind: kind.into(), description: description.into(), ..Default::default() };
+    let entries = vec![entry("default", "", ""), entry("option1", "Hades (Vulkan)", "-vulkan"), entry("safemode", "", "-safe")];
+    Event::LaunchChoice { app_id: HADES, install_dir, args, entries }
 }
 
 /// An invented product key.

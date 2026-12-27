@@ -4367,6 +4367,11 @@ impl Library {
         *build != 0 && latest != 0 && latest != *build
     }
 
+    /// The game starts with this one of its launch entries from now on.
+    pub(crate) fn keep_launch_entry(&mut self, id: AppId, key: String) {
+        self.games.entry(id).or_default().launch_entry = key;
+    }
+
     pub(crate) fn launch_args_for(&self, id: AppId) -> client::LaunchArgs {
         let s = self.games.get(&id);
         client::LaunchArgs::user(s.map(|x| x.args.clone()).unwrap_or_default())

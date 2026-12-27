@@ -1907,6 +1907,27 @@
 "Enter VR Mode" = "Ir al modo de RV"
 "Exit VR" = "Salir del modo de RV"
 
+# --- Launch options, before a game ---
+"Select Launch Option ({n})" = "Seleccionar opción de inicio ({n})"
+"Always use this option" = "Utilizar siempre esta opción"
+"You can view launch options and edit your selection from the gear icon on this app's Library page." = "Puedes ver las opciones de inicio y cambiar tu selección desde el icono del engranaje en la página de la biblioteca de esta aplicación."
+"Ask when starting game" = "Preguntar al iniciar un juego"
+"Play|steam" = "Jugar"
+"Play {name}|launch" = "Jugar a «{name}»"
+"Launch {name}" = "Iniciar {name}"
+"Launch Controller Layout Tool" = "Iniciar herramienta de disposición de mandos"
+"Launch Dedicated Server" = "Iniciar servidor dedicado"
+"Launch Game Editor" = "Iniciar editor del juego"
+"Show Manual" = "Mostrar manual"
+"Launch Benchmark Tool" = "Iniciar herramienta de benchmarking"
+"Launch {name} in Safe Mode" = "Iniciar {name} en modo seguro"
+"Launch {name} in Multiplayer Mode" = "Iniciar {name} en modo multijugador"
+"Launch {name} in Steam VR Mode" = "Iniciar {name} en modo SteamVR"
+"Launch {name} in Oculus VR Mode" = "Iniciar {name} en modo Oculus VR"
+"Launch {name} in OSVR Mode" = "Iniciar {name} en modo OSVR"
+"Launch {name} in OpenXR Mode" = "Iniciar {name} en modo OpenXR"
+"Launch {name} as Steam VR Overlay" = "Iniciar {name} como superposición de SteamVR"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "La versión en la nube no está al día"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "La última partida de {name} se jugó en «{machine}» ({when}) y todavía no ha llegado a la nube ({state})."

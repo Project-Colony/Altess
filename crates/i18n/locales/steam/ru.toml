@@ -1907,6 +1907,27 @@
 "Enter VR Mode" = "Запустить VR-режим"
 "Exit VR" = "Выйти из VR"
 
+# --- Launch options, before a game ---
+"Select Launch Option ({n})" = "Выберите вариант запуска ({n})"
+"Always use this option" = "Всегда использовать этот вариант"
+"You can view launch options and edit your selection from the gear icon on this app's Library page." = "Просмотреть все варианты запуска и изменить свой выбор можно, нажав на кнопку с шестерёнкой на странице игры в библиотеке."
+"Ask when starting game" = "Спрашивать при запуске игры"
+"Play|steam" = "Играть"
+"Play {name}|launch" = "Играть в {name}"
+"Launch {name}" = "Запустить {name}"
+"Launch Controller Layout Tool" = "Запуск инструмента раскладок для контроллера"
+"Launch Dedicated Server" = "Запустить выделенный сервер"
+"Launch Game Editor" = "Запустить редактор игры"
+"Show Manual" = "Показать руководство"
+"Launch Benchmark Tool" = "Запустить тест производительности"
+"Launch {name} in Safe Mode" = "Запустить {name} в безопасном режиме"
+"Launch {name} in Multiplayer Mode" = "Запустить {name} в многопользовательском режиме"
+"Launch {name} in Steam VR Mode" = "Запустить {name} в режиме SteamVR"
+"Launch {name} in Oculus VR Mode" = "Запустить {name} в режиме Oculus VR"
+"Launch {name} in OSVR Mode" = "Запустить {name} в режиме OSVR"
+"Launch {name} in OpenXR Mode" = "Запустить {name} в режиме OpenXR"
+"Launch {name} as Steam VR Overlay" = "Запустить {name} с оверлеем SteamVR"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Облачные файлы устарели"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Последний раз {name} запускали на устройстве «{machine}» ({when}), и этого сохранения в облаке пока нет ({state})."
