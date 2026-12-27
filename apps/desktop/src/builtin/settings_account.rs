@@ -54,6 +54,10 @@ pub struct AccountPages {
     /// Loads already asked for this visit: security, purchases, licenses, family.
     asked: [bool; 4],
     loading_more: bool,
+    /// The family whose requests and playtime were asked for on this visit.
+    activity_of: Option<u64>,
+    /// The names of games that nobody here has were asked for.
+    activity_named: bool,
     family_create_name: String,
     family_renaming: bool,
     family_rename_text: String,
@@ -77,6 +81,8 @@ impl Default for AccountPages {
             shared_filter: String::new(),
             asked: [false; 4],
             loading_more: false,
+            activity_of: None,
+            activity_named: false,
             family_create_name: String::new(),
             family_renaming: false,
             family_rename_text: String::new(),
@@ -184,6 +190,7 @@ impl AccountPages {
         // A question that was left open doesn't come back with its tick set.
         self.family_join.take_if(|(_, step)| matches!(step, JoinStep::Ask { .. }));
         self.family_confirm = None;
+        self.activity_of = None;
     }
 
     /// What was asked, typed or answered belongs to one account. A new

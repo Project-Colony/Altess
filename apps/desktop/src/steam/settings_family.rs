@@ -5,6 +5,7 @@
 use super::*;
 use crate::steam::glyphs;
 use egui::{Align, Layout, UiBuilder, pos2};
+use model::parental::{Answer, FamilyPlaytime, FamilyRequest, Feature, Wanted};
 use model::{Family, Persona};
 use ui::steam_style::{self as s, Look};
 
@@ -56,7 +57,10 @@ impl AccountPages {
         };
         match &status.family {
             Some(family) => self.steam_members(ui, t, ctx, family, status.role == FamilyRole::Adult),
-            None => self.steam_no_family(ui, t, ctx, &status),
+            None => {
+                self.steam_no_family(ui, t, ctx, &status);
+                family_view(ui, ctx.state);
+            }
         }
         self.family_confirm_modal(ui, t, ctx);
     }
@@ -158,10 +162,57 @@ impl AccountPages {
             }
         }
 
+        if adult {
+            family_view(ui, ctx.state);
+        }
+        self.steam_activity(ui, ctx, family, adult);
         ui.add_space(24.0);
         self.steam_manage(ui, ctx, family, adult);
         self.steam_shared(ui, ctx, family);
         self.family_invite_modal(ui, t, ctx, family);
+    }
+
+    /// What the family asks for and plays. It is only shown here: an answer to a
+    /// request is given on Steam's own page.
+    fn steam_activity(&mut self, ui: &mut Ui, ctx: &mut Ctx, family: &Family, adult: bool) {
+        if self.activity_of != Some(family.id) {
+            self.activity_of = Some(family.id);
+            ctx.send(Command::LoadFamilyActivity { family_id: family.id, language: language() });
+        }
+        let activity = &ctx.state.family_activity;
+        let who = |id: SteamId| name_of(&ctx.state.persona(id), id);
+        s::group_title(ui, t!("Requests|family"));
+        match &activity.requests {
+            None => s::note(ui, t!("Loading…")),
+            Some(Err(e)) => s::note(ui, &t!("Steam didn't tell: {error}", error = i18n::tr_dyn(e))),
+            Some(Ok(list)) if list.is_empty() => s::note(ui, t!("No requests in the last 30 days.")),
+            Some(Ok(list)) => {
+                for r in list {
+                    let (label, help) = request_lines(r, &who);
+                    // An open request of a child, for an adult who can answer it.
+                    let open = r.answer.is_none() && adult;
+                    if s::setting(ui, &label, &help, |ui| open && s::card_button(ui, t!("Answer on Steam")).clicked()) {
+                        web(&answer_page(family.id, r));
+                    }
+                }
+            }
+        }
+        s::group_title(ui, t!("Family playtime"));
+        match &activity.playtime {
+            None => s::note(ui, t!("Loading…")),
+            Some(Err(e)) => s::note(ui, &t!("Steam didn't tell: {error}", error = i18n::tr_dyn(e))),
+            Some(Ok(list)) if list.is_empty() => s::note(ui, t!("Nobody in the family has played yet.")),
+            Some(Ok(list)) => {
+                for (id, minutes, games) in played(list) {
+                    let names: Vec<_> = games.iter().map(|g| t!("{game}: {time}", game = app_label(ctx.state, family, g.app_id), time = playtime(g.seconds / 60))).collect();
+                    s::setting_row(ui, &who(id), &playtime(minutes), &names.join(" · "), |_| {});
+                }
+                let unnamed: Vec<_> = list.iter().map(|p| p.app_id).filter(|id| ctx.state.app_name(*id).is_none() && !family.shared.iter().any(|a| a.app_id == *id)).collect();
+                if !unnamed.is_empty() && !std::mem::replace(&mut self.activity_named, true) {
+                    ctx.send(Command::NameApps(unnamed));
+                }
+            }
+        }
     }
 
     /// What Aurora can change in the family.
@@ -253,6 +304,86 @@ impl AccountPages {
     }
 }
 
+/// The way to Steam's page of the PIN. As in Steam, only an account has it that
+/// had Family View before, and not one whose limits have no PIN.
+fn family_view(ui: &mut Ui, state: &client::State) {
+    let limits = &state.parental;
+    let shown = limits.ever && !limits.unreadable && limits.settings.as_ref().is_none_or(|s| s.pin);
+    if !shown || state.link != client::Link::Online {
+        return;
+    }
+    s::gap(ui, 24.0);
+    let help = t!("Family View can be used to restrict access to content and features while in a PIN-protected Family View");
+    if s::setting(ui, t!("Family View"), help, |ui| s::card_button(ui, t!("Manage")).clicked()) {
+        web("https://store.steampowered.com/parental/set");
+    }
+}
+
+/// Steam's page for the answer to a request.
+fn answer_page(family: u64, r: &FamilyRequest) -> String {
+    match r.what {
+        Wanted::Purchase { .. } => format!("https://store.steampowered.com/cart/purchaserequest/{family}/{}", r.id),
+        _ => format!("{MANAGE}?tab=requests"),
+    }
+}
+
+/// Who asks for what, and since when or with which answer.
+fn request_lines(r: &FamilyRequest, who: &dyn Fn(SteamId) -> String) -> (String, String) {
+    let name = who(r.from);
+    let label = match &r.what {
+        Wanted::Purchase { .. } => t!("{name} is requesting a purchase", name = name),
+        Wanted::Features(_) => t!("{name} is requesting access to Steam features", name = name),
+        Wanted::Playtime => t!("{name} is requesting additional playtime", name = name),
+    };
+    let about = match &r.what {
+        Wanted::Purchase { names, articles } if names.is_empty() => t!("{n} items of the store", n = articles.len()),
+        Wanted::Purchase { names, .. } => names.join(", "),
+        Wanted::Features(bits) => Feature::ALL.iter().filter(|f| bits & f.bit() != 0).map(|f| crate::parental::part_name(*f)).collect::<Vec<_>>().join(", "),
+        Wanted::Playtime => String::new(),
+    };
+    let day = |time| date(Some(time).filter(|t| *t > 0));
+    let state = match &r.answer {
+        None => t!("asked on {date}", date = day(r.asked)),
+        Some(Answer { by, when, approved: Some(true) }) => t!("approved by {name} on {date}", name = who(*by), date = day(*when)),
+        Some(Answer { by, when, approved: Some(false) }) => t!("declined by {name} on {date}", name = who(*by), date = day(*when)),
+        Some(Answer { when, .. }) => t!("taken back on {date}", date = day(*when)),
+    };
+    (label, [about, state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "))
+}
+
+/// How many games are named for each member.
+const NAMED: usize = 5;
+
+/// For each member all minutes, and the games with the most of them. Who has
+/// played most comes first.
+fn played(list: &[FamilyPlaytime]) -> Vec<(SteamId, u64, Vec<&FamilyPlaytime>)> {
+    let mut members: Vec<(SteamId, u64, Vec<&FamilyPlaytime>)> = Vec::new();
+    for p in list {
+        match members.iter_mut().find(|m| m.0 == p.steam_id) {
+            Some(m) => {
+                m.1 += p.seconds;
+                m.2.push(p);
+            }
+            None => members.push((p.steam_id, p.seconds, vec![p])),
+        }
+    }
+    members.sort_by_key(|m| std::cmp::Reverse(m.1));
+    members.into_iter().map(|(id, seconds, mut games)| {
+        games.sort_by_key(|g| std::cmp::Reverse(g.seconds));
+        games.truncate(NAMED);
+        (id, seconds / 60, games)
+    }).collect()
+}
+
+fn playtime(minutes: u64) -> String {
+    if minutes < 60 { t!("{n} min", n = minutes) } else { t!("{h} h {m} min", h = minutes / 60, m = minutes % 60) }
+}
+
+fn app_label(state: &client::State, family: &Family, id: model::AppId) -> String {
+    let shared = || family.shared.iter().find(|a| a.app_id == id).map(|a| a.name.as_str());
+    state.app_name(id).or_else(shared).map_or_else(|| id.to_string(), String::from)
+}
+
 /// The line under the name of a person: the game, or the state in one word.
 pub(crate) fn doing(state: &client::State, p: &Persona) -> String {
     if p.in_game() { crate::shell::status_text(state, p) } else { i18n::tr_dyn(p.state.label()) }
@@ -310,6 +441,51 @@ fn person(ui: &mut Ui, t: &Theme, state: &client::State, p: &Persona, name: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_says_who_asks_for_what_and_leads_to_steam() {
+        let who = |id: SteamId| if id == 1 { "Kim".to_owned() } else { "Ada".to_owned() };
+        let mut r = FamilyRequest { id: 9, from: 1, asked: 1_700_000_000, what: Wanted::Purchase { articles: vec![model::Article::Package(7)], names: vec!["Portal 2".into()] }, answer: None };
+        let (label, help) = request_lines(&r, &who);
+        assert_eq!(label, "Kim is requesting a purchase");
+        assert!(help.starts_with("Portal 2 · asked on "), "{help}");
+        assert_eq!(answer_page(5, &r), "https://store.steampowered.com/cart/purchaserequest/5/9");
+        r.what = Wanted::Features(Feature::Store.bit() | Feature::Friends.bit());
+        r.answer = Some(Answer { by: 2, when: 1_700_000_000, approved: Some(false) });
+        let (label, help) = request_lines(&r, &who);
+        assert_eq!(label, "Kim is requesting access to Steam features");
+        assert!(help.starts_with("Store, Friends & Chat · declined by Ada on "), "{help}");
+        assert_eq!(answer_page(5, &r), "https://store.steampowered.com/account/familymanagement?tab=requests");
+    }
+
+    #[test]
+    fn the_row_of_family_view_is_there_for_whoever_had_it_before() {
+        use model::parental::{Parental, Settings};
+        let with = |pin| Some(std::sync::Arc::new(Settings { pin, ..Default::default() }));
+        let ever = Parental { ever: true, ..Default::default() };
+        for (parental, shown) in [
+            (Parental::default(), false),
+            (ever.clone(), true),
+            (Parental { settings: with(true), ..ever.clone() }, true),
+            // The limits of a child.
+            (Parental { settings: with(false), ..ever.clone() }, false),
+            (Parental { unreadable: true, ..ever }, false),
+        ] {
+            let mut state = client::State { parental, link: client::Link::Online, ..Default::default() };
+            assert_eq!(crate::steam::settings_window::painted(|ui| family_view(ui, &state)).0.iter().any(|t| t == "Manage"), shown, "{:?}", state.parental);
+            state.link = client::Link::Offline;
+            assert!(!crate::steam::settings_window::painted(|ui| family_view(ui, &state)).0.iter().any(|t| t == "Manage"));
+        }
+    }
+
+    #[test]
+    fn playtime_is_added_up_for_each_member() {
+        let p = |steam_id, app_id, minutes: u64| FamilyPlaytime { steam_id, app_id, last: 0, seconds: minutes * 60 };
+        let list = [p(1, 10, 30), p(2, 10, 100), p(1, 20, 50), p(1, 30, 1), p(1, 40, 2), p(1, 50, 3), p(1, 60, 4)];
+        let got: Vec<_> = played(&list).into_iter().map(|(id, minutes, games)| (id, minutes, games.iter().map(|g| g.app_id).collect::<Vec<_>>())).collect();
+        assert_eq!(got, [(2, 100, vec![10]), (1, 90, vec![20, 10, 60, 50, 40])]);
+        assert_eq!((playtime(59), playtime(125)), ("59 min".into(), "2 h 5 min".into()));
+    }
 
     #[test]
     fn a_member_has_the_card_of_steam_with_the_role_and_the_badge() {
