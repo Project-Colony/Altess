@@ -1721,6 +1721,19 @@ mod tests {
     }
 
     #[test]
+    fn another_account_has_other_pictures() {
+        let mut bench = Bench::new(vec![]);
+        let sign_in = |bench: &mut Bench, steam_id| bench.with(|page, ctx| page.on_event(&Event::LoggedIn { steam_id, account: "a".into() }, ctx));
+        sign_in(&mut bench, 1);
+        bench.answer(Response::Local(vec![shot(620, "a.jpg", 900_000)]));
+        bench.page.share = Some(Share::default());
+        sign_in(&mut bench, 1);
+        assert!(bench.page.shots.is_some() && bench.page.share.is_some(), "the connection was lost for a moment");
+        sign_in(&mut bench, 2);
+        assert!(bench.page.shots.is_none() && bench.page.share.is_none());
+    }
+
+    #[test]
     fn the_arrows_turn_the_pictures_and_escape_leads_back() {
         let mut bench = Bench::new((0..3).map(|n| shot(620, &format!("{n}.jpg"), 900_000 - n)).collect());
         let press = |key| vec![Input::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];

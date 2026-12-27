@@ -176,6 +176,8 @@ pub struct Screenshots {
     ctx: egui::Context,
     tx: mpsc::UnboundedSender<DecodeResult>,
     rx: mpsc::UnboundedReceiver<DecodeResult>,
+    /// Whose screenshots these are.
+    account: model::SteamId,
     /// Those of the account on this computer; `None` until they are read.
     shots: Option<Vec<Shot>>,
     /// Those of the other accounts of this computer. They are only shown.
@@ -210,6 +212,7 @@ impl Screenshots {
             ctx,
             tx,
             rx,
+            account: 0,
             shots: None,
             others: Vec::new(),
             loaded_once: false,
@@ -536,8 +539,12 @@ impl Extension for Screenshots {
         match event {
             Event::Screenshots(response) => self.answer(response, ctx),
             // Reading them brings what had to wait into Steam's list.
-            Event::LoggedIn { .. } => {
-                self.forget();
+            Event::LoggedIn { steam_id, .. } => {
+                // It comes after a lost connection too: what is open stays, and the profile is asked again.
+                if std::mem::replace(&mut self.account, *steam_id) != *steam_id {
+                    self.forget();
+                }
+                self.profile.values_mut().for_each(|list| (list.page, list.waiting, list.failed) = (0, false, false));
                 self.read(ctx);
             }
             Event::LoggedOut { .. } => self.forget(),
