@@ -598,7 +598,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
         cursor: None,
         items: vec![
             model::AppReview {
-                id: "demo-1".into(),
+                id: "1".into(),
                 author: 76561197960265729 + 100,
                 minutes_played: 5_400,
                 minutes_at_review: 1_800,
@@ -611,7 +611,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
                 free: false,
             },
             model::AppReview {
-                id: "demo-2".into(),
+                id: "2".into(),
                 author: 76561197960265729 + 101,
                 minutes_played: 12_200,
                 minutes_at_review: 9_000,
@@ -624,7 +624,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
                 free: false,
             },
             model::AppReview {
-                id: "demo-3".into(),
+                id: "3".into(),
                 author: 76561197960265729 + 102,
                 minutes_played: 420,
                 minutes_at_review: 360,
@@ -638,6 +638,9 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
             },
         ],
     };
+    let friend = model::AppReview { id: "4".into(), author: BASE + 100, minutes_played: 3_000, minutes_at_review: 3_000, recommended: true, text: "Play it with a pad.".into(), created: now - 86_400 * 40, ..Default::default() };
+    out.push(Event::FriendReviews { steam_id: ME, app_id: 1145360, result: Ok(vec![friend]) });
+    out.push(Event::ReviewVoted { review: 2, vote: model::ReviewVote::Helpful, result: Ok(()) });
     for id in [1145360, 413150, 367520, 646570, 268910, 477160, 1245620, 570] {
         out.push(Event::AppReviews { app_id: id, filter: model::ReviewFilter::default(), more: false, result: Ok(sample_reviews.clone()) });
     }
