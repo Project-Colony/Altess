@@ -63,6 +63,9 @@ pub struct Doc {
 /// drawn: it tells this line from one that somebody typed.
 const GAP: &str = "\u{2029}\n";
 
+/// Between the paragraphs in a list, where Steam leaves half of that.
+const HALF: &str = "\u{2028}\n";
+
 /// What an opened tag changed, so its closing tag can undo it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -142,10 +145,19 @@ impl Parser {
 
     /// Room after a paragraph. An empty one leaves it too.
     fn gap(&mut self) {
+        self.gap_of(GAP);
+    }
+
+    fn gap_of(&mut self, mark: &str) {
         self.line();
         if let Some(last) = self.para.last_mut() {
-            last.text.push_str(GAP);
+            last.text.push_str(mark);
         }
+    }
+
+    /// The end of a BBCode paragraph.
+    fn paragraph(&mut self) {
+        self.gap_of(if self.open.iter().any(|o| matches!(o.kind, Kind::List { .. })) { HALF } else { GAP });
     }
 
     fn flush(&mut self) {
@@ -387,7 +399,12 @@ fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &s
                 } else {
                     p.close(name);
                 }
+                // The room after the last paragraph of a list is that of the list.
+                if name.ends_with("list") && p.para.last().is_some_and(|s| s.text.ends_with(HALF)) {
+                    p.gap();
+                }
             }
+            "p" => p.paragraph(),
             "tr" => p.line(),
             "td" | "table" | "previewimg" | "previewyoutube" | "img" | "code" | "noparse" | "hr" | "*" => {
                 if name == "table" {
@@ -429,9 +446,16 @@ fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &s
                 p.style.link = Some(i);
             }
         },
+        // An empty paragraph is an empty line.
+        "p" if after.starts_with("[/p]") => {
+            p.newline();
+            return Some("[/p]".len());
+        }
+        "p" => p.line(),
         "img" => {
             let (url, used) = raw("[/img]");
-            let url = url.trim().to_string();
+            // Newer posts have the address in the tag: `[img src="…"][/img]`.
+            let url = attr(tag, "src").unwrap_or_else(|| url.trim().to_string());
             if crate::links::validate_http_url(&url).is_some() {
                 p.push_block(Block::Image(url));
             }
@@ -479,7 +503,11 @@ fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &s
             p.line();
             p.opened(name, Kind::List { ordered: name == "olist", n: 0 });
         }
-        "*" => p.list_item(),
+        "*" => {
+            p.list_item();
+            // The paragraph of an entry begins beside its mark.
+            return Some(if after.starts_with("[p]") { "[p]".len() } else { 0 });
+        }
         "hr" => p.push_block(Block::Hr),
         "table" => p.line(),
         "tr" => p.line(),
@@ -582,7 +610,13 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
             p.line();
             p.opened(name, Kind::List { ordered: name == "ol", n: 0 });
         }
-        "li" => p.list_item(),
+        "li" => {
+            p.list_item();
+            // The paragraph of an entry begins beside its mark.
+            if after.starts_with("<p>") || after.starts_with("<p ") {
+                return after.find('>').map_or(0, |end| end + 1);
+            }
+        }
         "tr" => p.line(),
         "td" => {
             if p.para.last().is_some_and(|s| !s.text.ends_with('\n')) {
@@ -752,10 +786,10 @@ fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, colo
                 continue;
             }
         }
-        for (i, text) in s.text.split(GAP).enumerate() {
-            if i > 0 {
+        for (room, text) in paragraphs(&s.text) {
+            if room == 1.0 || web && room > 0.0 {
                 // Steam leaves half a line free, not a whole one.
-                let room = if web { empty(gap) } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
+                let room = if web { empty(gap * room) } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
                 job.append("\n", 0.0, room);
             }
             for line in lines(text, web) {
@@ -777,6 +811,19 @@ fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, colo
         links.extend(st.link.map(|link| (from..job.text.len(), link)));
     }
     (job, links, pictures)
+}
+
+/// The text between the marks for room, each with how much of a whole gap comes before it.
+fn paragraphs(text: &str) -> Vec<(f32, &str)> {
+    let (mut out, mut room, mut rest) = (Vec::new(), 0.0, text);
+    while let Some(at) = rest.find(['\u{2028}', '\u{2029}']) {
+        out.push((room, &rest[..at]));
+        room = if rest[at..].starts_with('\u{2028}') { 0.5 } else { 1.0 };
+        rest = &rest[at + '\u{2028}'.len_utf8()..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+    }
+    out.push((room, rest));
+    out
 }
 
 /// The text itself, or on Steam's pages line by line.
@@ -971,9 +1018,26 @@ mod tests {
     fn every_paragraph_leaves_a_gap() {
         let d = parse(r#"<p class="bb_paragraph">One</p><p class="bb_paragraph"></p><p class="bb_paragraph"></p><p class="bb_paragraph">Two</p><p></p>"#);
         assert_eq!(text(&d), format!("One\n{GAP}{GAP}{GAP}Two"));
+        let list = parse(r#"<ul class="bb_ul"><li><p class="bb_paragraph">One</p></li><li>Two</li></ul>"#);
+        assert_eq!(text(&list), format!("•  One\n{GAP}•  Two"));
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
         let (job, ..) = job(None, &Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
         assert_eq!(job.text, "One\n\n\n\nTwo");
+    }
+
+    #[test]
+    fn paragraphs_of_an_announcement_stand_as_on_steams_page() {
+        let d = parse(r#"[p]Changed:[/p][p][/p][p][b]General[/b][/p][list][*][p]One[/p][/*][*][p]Two[/p][/*][/list][p][/p][p]End[/p][img src="https://i/2.png"][/img]"#);
+        assert_eq!(text(&d), format!("Changed:\n{GAP}\nGeneral\n{GAP}•  One\n{HALF}•  Two\n{HALF}{GAP}\nEnd | [img https://i/2.png]"));
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        let steam = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        let tall = |theme: &Theme| {
+            let (job, ..) = job(None, theme, spans, (14.0, 21.0, 14.0), Color32::WHITE, 600.0, false);
+            (job.text.lines().count(), job.sections.iter().filter_map(|s| s.format.line_height).filter(|h| [7.0, 14.0].contains(h)).sum::<f32>())
+        };
+        // Seven lines of 21 and gaps of 14, 14, 7, 7 and 14, as measured there.
+        assert_eq!(tall(&steam), (12, 56.0));
+        assert_eq!(tall(&Theme::nevko()).0, 10, "the other themes have no half lines");
     }
 
     #[test]

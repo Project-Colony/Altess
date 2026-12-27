@@ -24,6 +24,7 @@ pub mod web_pages;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
+pub mod community_actions;
 pub mod showcases;
 pub mod profile_page;
 pub mod cloud;
@@ -252,6 +253,8 @@ pub enum Command {
     CreateChatGroup { name: Option<String>, invitees: Vec<SteamId> },
     InviteToChatGroup { group_id: GroupChatId, chat_id: Option<ChatRoomId>, friend: SteamId },
     JoinChatGroup { group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String> },
+    /// Go into the chat of a Steam group.
+    JoinClanChat { clan: SteamId },
     LeaveChatGroup { group_id: GroupChatId },
     SaveChatGroup { group_id: GroupChatId, name: String },
     RenameChatGroup { group_id: GroupChatId, name: String },
@@ -604,6 +607,7 @@ impl std::fmt::Debug for Command {
             Command::AckGroupMessage { group_id, chat_id, timestamp } => f.debug_struct("AckGroupMessage").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).finish(),
             Command::CreateChatGroup { name, invitees } => f.debug_struct("CreateChatGroup").field("name", name).field("invitees", invitees).finish(),
             Command::InviteToChatGroup { group_id, chat_id, friend } => f.debug_struct("InviteToChatGroup").field("group_id", group_id).field("chat_id", chat_id).field("friend", friend).finish(),
+            Command::JoinClanChat { clan } => f.debug_struct("JoinClanChat").field("clan", clan).finish(),
             Command::JoinChatGroup { group_id, chat_id, invite_code } => f.debug_struct("JoinChatGroup").field("group_id", group_id).field("chat_id", chat_id).field("invite_code", invite_code).finish(),
             Command::LeaveChatGroup { group_id } => f.debug_struct("LeaveChatGroup").field("group_id", group_id).finish(),
             Command::SaveChatGroup { group_id, name } => f.debug_struct("SaveChatGroup").field("group_id", group_id).field("name", name).finish(),
@@ -759,6 +763,9 @@ impl std::fmt::Debug for Command {
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
+            Command::Hub(hub::Request::Reply { thread_url, .. }) => f.debug_struct("HubReply").field("thread_url", thread_url).finish_non_exhaustive(),
+            Command::Hub(hub::Request::NewTopic { key, .. }) => f.debug_struct("HubNewTopic").field("key", key).finish_non_exhaustive(),
+            Command::Hub(hub::Request::GroupComment { group, .. }) => f.debug_struct("HubGroupComment").field("group", group).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::Screenshots(_) => f.write_str("Screenshots"),
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
@@ -820,6 +827,10 @@ pub enum Event {
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
+    /// Every group the account has to do with, and how (replaces any earlier list).
+    Clans(Vec<(SteamId, community_actions::ClanRelationship)>),
+    /// How many are in a group that invites the account.
+    ClanCounts { clan: SteamId, members: u32, online: u32, in_game: u32 },
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
     /// All your categories of friends.

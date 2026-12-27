@@ -563,7 +563,7 @@ fn page(ui: &mut Ui, t: &Theme, card: &Card) -> Response {
     if look.steam {
         // Darker at the left, where the picture stands behind it.
         let fades = |p: Pos2| Color32::from_black_alpha((51.0 - 25.0 * ((p.x - place.left()) / place.width() / 0.3).min(1.0)) as u8);
-        ui.painter().add(egui::Shape::mesh(s::shaded(place, 40, 1, 4.0, fades)));
+        ui.painter().add(egui::Shape::mesh(s::shaded(place, columns(place), 1, 4.0, fades)));
     } else {
         ui.painter().rect_filled(place, 4, Color32::from_black_alpha(20));
     }

@@ -973,6 +973,7 @@ impl SteamApp {
                 self.steam.friends.forget_account();
                 self.steam.chat.forget_account();
                 self.friends_window.forget_account();
+                self.overlay.forget_account();
                 self.friend_dialog = None;
                 crate::music::player().forget_account();
             }

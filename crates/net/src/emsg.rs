@@ -19,6 +19,9 @@ pub const CLIENT_PERSONA_STATE: u32 = 766;
 pub const CLIENT_FRIENDS_LIST: u32 = 767;
 pub const CLIENT_ACCOUNT_INFO: u32 = 768;
 pub const CLIENT_LICENSE_LIST: u32 = 780;
+/// How many are in a group, online and in a game (asked for with 5554).
+pub const CLIENT_CLAN_STATE: u32 = 822;
+pub const CLIENT_GET_CLAN_ACTIVITY_COUNTS: u32 = 5554;
 pub const CLIENT_REQUEST_FRIEND_DATA: u32 = 815;
 pub const CLIENT_LOGON: u32 = 5514;
 pub const CLIENT_WALLET_INFO_UPDATE: u32 = 5528;
