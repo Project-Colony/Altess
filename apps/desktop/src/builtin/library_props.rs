@@ -26,6 +26,8 @@ pub enum PropTab {
     Dlc,
     Controller,
     Workshop,
+    /// Only the Steam interface has it.
+    Recording,
     Privacy,
     Customization,
 }
@@ -347,6 +349,7 @@ impl Library {
                         PropTab::Controller => self.tab_controller(ui, t, ctx, app_id),
                         PropTab::Dlc => self.tab_dlc(ui, t, ctx, app_id, installed.as_ref(), owned.as_ref()),
                         PropTab::Workshop => self.tab_workshop(ui, t, ctx, app_id, installed.as_ref()),
+                        PropTab::Recording => {}
                         PropTab::Privacy => self.tab_privacy(ui, t, ctx, app_id),
                         PropTab::Customization => self.tab_custom(ui, t, app_id, custom.is_some()),
                     }

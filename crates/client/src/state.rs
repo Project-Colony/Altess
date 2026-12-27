@@ -976,7 +976,7 @@ impl State {
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
             Event::HandOverFailed { .. } => {}
             // The page of the screenshots keeps them.
-            Event::Screenshots(_) => {}
+            Event::Screenshots(_) | Event::Recordings(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;

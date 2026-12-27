@@ -1935,6 +1935,7 @@ impl SteamApp {
             Some(Link::Validate(id)) => actions.push(nav("library", Some(format!("ask-verify:{id}")))),
             Some(Link::CdKeys(id)) if ui::steam(&self.prefs.theme) => actions.push(nav("library", Some(format!("cdkeys:{id}")))),
             Some(Link::Store(id)) => actions.push(nav("store", Some(format!("app:{id}")))),
+            Some(Link::Recording(id)) => actions.push(nav("screenshots", Some(format!("{id}/recording")))),
             Some(Link::Connect { addr, password }) => {
                 let target = match password {
                     Some(pw) => format!("connect:{addr}|{pw}"),

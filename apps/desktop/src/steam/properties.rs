@@ -423,6 +423,7 @@ impl Library {
         if game.owned.as_ref().is_some_and(|o| o.categories.contains(&30)) || game.installed.as_ref().is_some_and(|g| !local::manage::workshop_items(g).is_empty()) {
             pages.push((PropTab::Workshop, t!("Workshop|steam")));
         }
+        pages.push((PropTab::Recording, t!("Game Recording")));
         pages.push((PropTab::Privacy, t!("Privacy")));
         pages.push((PropTab::Customization, t!("Customization")));
         pages
@@ -457,6 +458,7 @@ impl Library {
                     PropTab::Files => self.steam_files(ui, ctx, game),
                     PropTab::Betas => self.steam_versions(ui, ctx, game),
                     PropTab::Controller => self.steam_input(ui, ctx, game),
+                    PropTab::Recording => self.steam_recording(ui, ctx, game),
                     PropTab::Privacy => self.steam_privacy(ui, ctx, game),
                     PropTab::Customization => self.steam_customization(ui, ctx, game),
                     PropTab::Dlc | PropTab::Workshop => {}
@@ -1262,6 +1264,30 @@ impl Library {
 
     // ---------- privacy ----------
 
+    /// Steam records a game that it starts itself, so the choice here is the
+    /// launch route. What it records is set in Steam: that can't be read or
+    /// changed from here.
+    fn steam_recording(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
+        let help = t!("Recording itself is switched on in Steam's settings, under Game Recording. What was recorded is shown here, also while Steam is closed.");
+        if s::setting(ui, t!("Game Recording"), help, |ui| s::card_button(ui, t!("View Recordings")).clicked()) {
+            ctx.navigate("screenshots", Some(format!("{}/recording", game.id)));
+        }
+        let now = self.steam_choices(game.id);
+        let chosen = now.launch_route == client::LaunchRoute::OfficialSteam;
+        // Without that choice it goes to Steam too when it has anti-cheat, or when the settings say so for all games.
+        // shortcut: only known of a game that is installed.
+        let mode = || client::launch_mode_peek(game.owned.as_ref()?, &game.installed.as_ref()?.install_dir);
+        let anyway = !chosen && matches!(mode(), Some(client::LaunchMode::OfficialSteam { .. }));
+        let help = if anyway { t!("This game starts through the official Steam client in any case, so Steam can record it.") } else { t!("The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded.") };
+        let mut on = chosen || anyway;
+        if ui.add_enabled_ui(!anyway, |ui| s::setting_switch(ui, t!("Record with Steam"), help, &mut on)).inner {
+            if on {
+                self.settings_mut(game.id).route_before = now.launch_route;
+            }
+            self.set_game_launch_route(game.id, if on { client::LaunchRoute::OfficialSteam } else { now.route_before });
+        }
+    }
+
     fn steam_privacy(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
         let app = game.id;
         let mut hidden = self.hidden.contains(&app);
@@ -1770,7 +1796,7 @@ mod tests {
     #[test]
     fn the_list_has_the_pages_that_the_game_needs() {
         let bench = Bench::new(PropTab::General);
-        let names = ["General", "Updates", "Installed Files", "Game Versions & Betas", "Controller", "DLC", "Privacy", "Customization"];
+        let names = ["General", "Updates", "Installed Files", "Game Versions & Betas", "Controller", "DLC", "Game Recording", "Privacy", "Customization"];
         let ys: Vec<f32> = names.iter().map(|n| window::texts(&bench.shapes).iter().find(|t| t.0 == *n).unwrap_or_else(|| panic!("no {n}")).1.center().y).collect();
         assert!(ys.is_sorted(), "in the order of Steam: {ys:?}");
         assert!(!bench.has("Workshop"));
@@ -2000,6 +2026,40 @@ mod tests {
         bench.click(bench.text("Extra").center());
         assert_eq!(bench.went, [format!("store app:{EXTRA}")]);
         assert!(bench.library.wants_main_window());
+    }
+
+    #[test]
+    fn recording_with_steam_is_a_launch_through_steam() {
+        let mut bench = Bench::new(PropTab::Recording);
+        bench.click(bench.text("View Recordings").center());
+        assert_eq!(bench.went, [format!("screenshots {APP}/recording")]);
+        let switch = pos2(bench.size.x - 24.0 - 12.0 - 19.0, bench.text("Record with Steam").center().y + 8.0);
+        use client::LaunchRoute::{Auto, OfficialSteam, WindowlessHost};
+        let anyway = "This game starts through the official Steam client in any case, so Steam can record it.";
+        // The folder of this game can't be looked through for anti-cheat, so it goes to Steam by itself.
+        // The switch is on then, and nothing can be changed.
+        for _ in 0..500 {
+            bench.settle();
+            if bench.has(anyway) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(bench.has(anyway));
+        bench.click(switch);
+        assert_eq!(bench.now().launch_route, Auto);
+        // Off again, a game starts as it did before.
+        bench.local.games.clear();
+        bench.settle();
+        assert!(!bench.has(anyway));
+        for before in [Auto, WindowlessHost] {
+            bench.library.set_game_launch_route(APP, before);
+            for route in [OfficialSteam, before] {
+                bench.click(switch);
+                assert_eq!(bench.now().launch_route, route);
+            }
+        }
+        client::set_app_launch_route(APP, Auto);
     }
 
     #[test]
