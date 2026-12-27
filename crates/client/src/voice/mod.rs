@@ -15,21 +15,28 @@ use futures_util::FutureExt;
 use ::voice::audio::{Backend, System};
 use ::voice::ring::Ringer;
 use ::voice::{Description, Engine, EngineConfig, MicTester, TestEvent, Transport};
-use machine::{Action, Input, Machine, Notice, Refusal, Reply, Session};
+use machine::{Action, Input, Machine, News, Notice, Refusal, Reply, Session};
 use model::SteamId;
-use model::voice::{MicTest, MicTestOp, TalkMode, VoiceEvent, VoiceOp, VoiceSettings, VoiceState};
+use model::voice::{CallPhase, MicTest, MicTestOp, TalkMode, VoiceEvent, VoiceOp, VoiceSettings, VoiceState};
 use net::{Connection, Packet};
 use proto::webui::*;
-use proto::{CChatRoomJoinVoiceChatRequest, CChatRoomJoinVoiceChatResponse, CChatRoomLeaveVoiceChatRequest, CChatRoomLeaveVoiceChatResponse, CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification};
+use proto::{CChatRoomCreateChatRoomRequest, CChatRoomCreateChatRoomResponse, CChatRoomJoinVoiceChatRequest, CChatRoomJoinVoiceChatResponse, CChatRoomLeaveVoiceChatRequest, CChatRoomLeaveVoiceChatResponse, CChatRoomNotifyShouldRejoinChatRoomVoiceChatNotification};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 /// How long Steam gets to confirm the audio connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a call rings before giving up (Steam's five minutes).
 const RING_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long somebody may be alone in a call without a word. Steam's client looks
+/// at the keyboard and the mouse instead of the others, for the same hour.
+/// shortcut: Aurora does not know when the player last did something in another
+/// program. When it does, go by that, also with others in the call.
+const ALONE_TIMEOUT: Duration = Duration::from_secs(3600);
+/// Right after joining, Steam names everybody who was there before.
+const SETTLE: Duration = Duration::from_secs(1);
 const SETTINGS_FILE: &str = "voice.json";
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -41,6 +48,8 @@ struct Parts {
     codec: fn() -> Result<(), String>,
     sound: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
     settings: PathBuf,
+    /// See [`ALONE_TIMEOUT`].
+    alone: Duration,
 }
 
 enum Msg {
@@ -53,6 +62,9 @@ enum Msg {
     ForCall(u64, Input),
     /// The key was pressed that mutes and unmutes.
     Key,
+    /// The time to be alone in a call is over, if it is still the time with this
+    /// number.
+    Alone(u64),
     /// Write the settings (dragging a slider changes them many times a second).
     SaveSettings,
     /// From the microphone test with this number.
@@ -69,12 +81,13 @@ pub struct Voice {
 
 impl Voice {
     pub fn spawn(sink: Sink) -> Self {
-        Self::with(Parts { transport: None, codec: ::voice::codec::check, sound: Arc::new(|| Box::new(System)), settings: crate::store::config_dir().join(SETTINGS_FILE) }, sink)
+        Self::with(Parts { transport: None, codec: ::voice::codec::check, sound: Arc::new(|| Box::new(System)), settings: crate::store::config_dir().join(SETTINGS_FILE), alone: ALONE_TIMEOUT }, sink)
     }
 
     fn with(parts: Parts, sink: Sink) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let can_call = parts.transport.is_some() && (parts.codec)().is_ok();
+        sink(Event::Voice(VoiceEvent::Ready(can_call)));
         tokio::spawn(run(parts, rx, tx.clone(), sink));
         Self { tx, can_call }
     }
@@ -236,6 +249,12 @@ struct Runner {
     /// How many tests there have been, so that a late word of an old one is ignored.
     tests: u64,
     save_pending: bool,
+    /// Since when the call is on.
+    since: Option<Instant>,
+    /// Nobody else is in the call and nothing is said.
+    alone: bool,
+    /// How many such times there have been.
+    times_alone: u64,
 }
 
 impl Runner {
@@ -317,6 +336,51 @@ impl Runner {
         tokio::spawn(async move {
             tokio::time::sleep(after).await;
             let _ = tx.send(Msg::ForCall(generation, input));
+        });
+    }
+
+    /// Follows a call that is on: since when, and whether anybody is there.
+    fn watch(&mut self, m: &Machine, state: &VoiceState) {
+        let call = state.call.as_ref().filter(|c| c.phase == CallPhase::InCall);
+        self.since = call.and(self.since.or_else(|| Some(Instant::now())));
+        let alone = call.is_some_and(|c| c.people.iter().all(|p| p.steam_id == m.me() && !p.talking));
+        if alone != std::mem::replace(&mut self.alone, alone) && alone {
+            self.times_alone += 1;
+            let (tx, n, time) = (self.tx.clone(), self.times_alone, self.parts.alone);
+            tokio::spawn(async move {
+                tokio::time::sleep(time).await;
+                let _ = tx.send(Msg::Alone(n));
+            });
+        }
+    }
+
+    fn news(&self, news: Vec<News>, m: &Machine) {
+        for n in news {
+            match n {
+                News::Line(friend, line) => {
+                    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    (self.sink)(Event::Voice(VoiceEvent::Line { friend, line, time }));
+                }
+                News::Sound(_) if self.since.is_some_and(|t| t.elapsed() < SETTLE) => {}
+                News::Sound(chime) => {
+                    let stream = chime.play((self.parts.sound)().as_ref(), m.settings.output.as_deref());
+                    tokio::spawn(async move {
+                        // Opening the speakers can take a while.
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        drop(stream);
+                    });
+                }
+            }
+        }
+    }
+
+    /// As in Steam's client, a new channel is joined at once.
+    fn new_room(&self, group: u64) {
+        let (tx, sink) = (self.tx.clone(), self.sink.clone());
+        let req = CChatRoomCreateChatRoomRequest { chat_group_id: Some(group), name: Some(String::new()), allow_voice: Some(true) };
+        self.request("ChatRoom.CreateChatRoom#1", req, move |r: Result<CChatRoomCreateChatRoomResponse, _>| match r {
+            Ok(r) => _ = tx.send(Msg::Op(VoiceOp::JoinRoom { group, room: r.chat_room.unwrap_or_default().chat_id() })),
+            Err(e) => sink(Event::Voice(VoiceEvent::Problem(e.to_string()))),
         });
     }
 
@@ -494,7 +558,7 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
     sink(Event::Voice(VoiceEvent::Settings(settings.clone())));
     let mut machine = Machine::new(0, settings);
     machine.muted_elsewhere(muted);
-    let mut runner = Runner { parts, conn: None, tx, sink: sink.clone(), link: None, engine: None, key: None, ring: None, test: None, tests: 0, save_pending: false };
+    let mut runner = Runner { parts, conn: None, tx, sink: sink.clone(), link: None, engine: None, key: None, ring: None, test: None, tests: 0, save_pending: false, since: None, alone: false, times_alone: 0 };
     let mut shown = VoiceState::default();
     while let Some(msg) = rx.recv().await {
         let input = match msg {
@@ -515,6 +579,10 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
                 runner.mic_test(op, &machine);
                 continue;
             }
+            Msg::Op(VoiceOp::NewRoom { group }) => {
+                runner.new_room(group);
+                continue;
+            }
             Msg::Test(n, e) => {
                 runner.test_event(n, e, &mut machine);
                 continue;
@@ -523,6 +591,8 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
             // While there is an engine, it does that itself.
             Msg::Key if runner.engine.is_none() && machine.has_call() && machine.settings.mode == TalkMode::Open => Input::Op(VoiceOp::SetMuted(!machine.muted())),
             Msg::Key => continue,
+            Msg::Alone(n) if runner.alone && n == runner.times_alone => Input::Idle,
+            Msg::Alone(_) => continue,
             Msg::Notice(n) => Input::Notice(n),
             Msg::ForCall(generation, input) => {
                 if generation != machine.generation() {
@@ -558,6 +628,8 @@ async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::Unbou
             t.tester.tune(config(&machine));
         }
         let state = machine.state();
+        runner.news(machine.take_news(), &machine);
+        runner.watch(&machine, &state);
         if state != shown {
             shown = state.clone();
             sink(Event::Voice(VoiceEvent::State(state)));

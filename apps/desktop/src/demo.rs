@@ -211,7 +211,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                 id: 3,
                 name: "Lobby Voice".into(),
                 voice_allowed: true,
-                members_in_voice: vec![steam_id_to_account(ferris), steam_id_to_account(quartz)],
+                members_in_voice: vec![steam_id_to_account(ferris), steam_id_to_account(quartz), steam_id_to_account(nova)],
                 sort_order: 3,
                 ..Default::default()
             },
@@ -219,7 +219,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
         members,
         top_members: vec![me, ferris, nova, pixel, quartz],
         active_member_count: 6,
-        active_voice_member_count: 2,
+        active_voice_member_count: 3,
         my_rank: 50,
         my_role_ids: vec![1],
         roles: vec![
@@ -819,29 +819,50 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         .unwrap_or_default();
     let mut demo_edit = demo_profile_edit();
     let mut people = friends::People::new(&initial);
+    // The group that has voice channels.
+    let rooms = initial.iter().find_map(|e| if let Event::ChatGroups(groups) = e { groups.iter().find(|g| g.voice_channels().next().is_some()).map(|g| (g.id, g.rooms.clone())) } else { None });
     for e in initial {
         sink(e);
     }
+    // Calls are acted out, so that none opens a browser.
+    sink(Event::Voice(model::voice::VoiceEvent::Ready(true)));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     rt.spawn(async move {
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
         let mut opened = std::collections::HashSet::new();
-        let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
+        let (group, rooms) = rooms.unwrap_or_default();
+        let mut voice = voice::Voice::new(me, group, rooms);
+        let start = tokio::time::Instant::now();
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-        while let Some(cmd) = rx.recv().await {
+        loop {
+            let next = voice.next();
+            let cmd = tokio::select! {
+                cmd = rx.recv() => cmd,
+                () = async { tokio::time::sleep_until(start + next.unwrap_or_default()).await }, if next.is_some() => {
+                    voice.tick(start.elapsed()).into_iter().for_each(|e| sink(e));
+                    continue;
+                }
+            };
+            let Some(cmd) = cmd else { break };
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     ordinal += 1;
+                    if text.eq_ignore_ascii_case("call me") {
+                        voice.asked(to, start.elapsed());
+                    }
                     sink(Event::Message(ChatMessage::new(to, me, &chat::answer(&model::chat::escape(&text), now()), (now(), ordinal))));
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
-                Command::Voice(op) => voice.answer(op).into_iter().for_each(|e| sink(e)),
+                Command::Voice(op) => {
+                    let refuses = matches!(op, model::voice::VoiceOp::CallFriend(f) if people.is_away(f));
+                    voice.answer(op, start.elapsed(), refuses).into_iter().for_each(|e| sink(e));
+                }
                 // The real page, signed out.
                 Command::OpenWebPage(page) => {
                     if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {

@@ -93,8 +93,13 @@ pub struct State {
     /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
     pub notify_prefs: Option<model::NotifyPrefs>,
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
+    /// Aurora can make and take voice calls.
+    pub voice_ready: bool,
     /// The voice call you're in and who's ringing you.
     pub voice: model::voice::VoiceState,
+    /// What the chats with friends tell of calls, with the times. Steam does not
+    /// keep these lines.
+    pub call_lines: HashMap<SteamId, Vec<(u64, model::voice::CallLine)>>,
     pub voice_settings: model::voice::VoiceSettings,
     /// Microphones and speakers, once asked for.
     pub voice_devices: (Vec<AudioDevice>, Vec<AudioDevice>),
@@ -272,6 +277,7 @@ impl State {
             }
             Event::LoggedIn { steam_id, account } => {
                 if self.steam_id != *steam_id {
+                    self.call_lines.clear();
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
@@ -963,7 +969,9 @@ impl State {
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
             Event::Voice(e) => match e {
+                VoiceEvent::Ready(ready) => self.voice_ready = *ready,
                 VoiceEvent::State(v) => self.voice = v.clone(),
+                VoiceEvent::Line { friend, line, time } => self.call_lines.entry(*friend).or_default().push((*time, *line)),
                 VoiceEvent::Settings(s) => self.voice_settings = s.clone(),
                 VoiceEvent::Devices { inputs, outputs } => self.voice_devices = (inputs.clone(), outputs.clone()),
                 VoiceEvent::MicTest { state, level } => self.mic_test = (*state, *level),
