@@ -45,6 +45,31 @@ fn reads_a_page_of_workshop_items() {
 }
 
 #[test]
+fn reads_the_head_of_a_hub() {
+    let html = r#"<div class="apphub_AppName ellipsis">City</div><span class="apphub_NumInApp">5,797 en jeu</span><span class="apphub_Chat x"> 7,666 dans le <a href="x">chat</a></span>
+<img class="apphub_StoreAppLogo" src="https://shared.example/header.jpg"><div class="apphub_StoreAppText">Build &amp; run</div>
+<div class="discount_pct">-70&#37;</div><div class="discount_original_price">27,99€</div><div class="discount_final_price">8,39€</div>"#;
+    let head = parse_hub_head(html);
+    assert_eq!((head.name.as_str(), head.playing.as_str(), head.chatting.as_str(), head.text.as_str()), ("City", "5,797", "7,666", "Build & run"));
+    assert_eq!((head.discount.as_str(), head.before.as_str(), head.price.as_str()), ("-70%", "27,99€", "8,39€"));
+    assert!(head.posts.is_empty() && parse_hub_head("<html></html>").price.is_empty());
+}
+
+#[test]
+fn reads_the_guides_of_a_game() {
+    let guide = r#"<a class="workshopItemCollection ugc" href="x" data-appid="10" data-publishedfileid="28"><img class="workshopItemPreviewImage" src="https://images.example/a?imw=200&amp;x=1"><img class="fileRating" src="https://c.example/sharedfiles/4-star.png?v=2" /><div class="workshopItemTitle"> Roads </div><div class="workshopItemAuthorLine">par <span class="workshopItemAuthorName">vsvg</span></div><div class="workshopItemShortDesc">All about them</div></a>"#;
+    let front = format!(r#"<div class="guides_home_view_all_link" id="ViewAllGuideCategoriesLink"><a href="x">Tout voir (17)</a></div><a class="guide_home_category_selection" href="https://x/?browsefilter=trend&requiredtags[]=Gameplay Basics&requiredtags[]=french"><div class="guide_home_category_name">Bases</div><div class="guide_home_category_count">1,326 guides</div></a><div class="guides_home_view_all_link"><a href="x">Tout voir (748)</a></div>{guide}"#);
+    let got = parse_guides(&front, 10);
+    assert_eq!(got.categories, [("Gameplay Basics".into(), "Bases".into(), 1326)]);
+    assert_eq!((got.total, got.guides.len()), (748, 1));
+    let g = &got.guides[0];
+    assert_eq!((g.entry.id, g.entry.title.as_str(), g.author.as_str(), g.stars, g.entry.description.as_str()), (28, "Roads", "vsvg", Some(4), "All about them"));
+    assert_eq!(g.entry.preview.as_deref(), Some("https://images.example/a?imw=200&x=1"));
+    let list = format!(r#"<div class="workshopBrowsePagingInfo">Affichage des entrées 1-30 sur 1,748</div>{}"#, guide.replace("4-star", "not-yet"));
+    assert_eq!((parse_guides(&list, 10).total, parse_guides(&list, 10).guides[0].stars), (1748, None));
+}
+
+#[test]
 fn reads_the_list_of_workshops() {
     let html = r#"<div class="workshopAppsRow"><div class="app" onClick="top.location.href='https://steamcommunity.com/app/5522710/workshop/'">
 <div class="appItem"><div class="itemPreviewHolder" style="background: url('https://images.example/x/?imw=200&&ima=fit') center"></div></div>
@@ -156,6 +181,11 @@ fn saved_web_pages() {
     println!("{} | {} | {:?} tags {:?} needs {} | {} {} {} {} {} {}", home.about.name, home.about.title, home.about.picture, home.about.tags.iter().map(|t| (&t.name, t.tags.len(), &t.tags[0])).collect::<Vec<_>>(), home.about.needs.len(), home.week.len(), home.popular.len(), home.subscribed.len(), home.updated.len(), home.newest.len(), home.required.len());
     println!("  {:?}", home.week.iter().take(3).map(|s| (&s.entry.title, &s.author, s.stars, s.votes)).collect::<Vec<_>>());
     let items = read_items(&answers(&read("wsbrowse")).unwrap(), 255710).unwrap();
+    for f in ["guides", "guides2"] {
+        let g = parse_guides(&read(f), 255710);
+        println!("{f}: {} of {} categories {:?} {:?}", g.guides.len(), g.total, g.categories.len(), g.guides.first().map(|g| (&g.entry.title, &g.author, g.stars)));
+    }
+    println!("{:?}", parse_hub_head(&read("hubpage")));
     println!("browse {} of {} pages {} tags {}", items.items.len(), items.total, items.pages, items.about.tags.len());
     println!("shops {:?}", parse_shops(&read("workshop")).iter().map(|s| (&s.name, s.items, s.new, s.item.is_some())).collect::<Vec<_>>());
     println!("news {:?}", parse_announcements(&read("workshop")).iter().map(|n| (&n.title, &n.when, &n.author, n.comments, n.html.len())).collect::<Vec<_>>());

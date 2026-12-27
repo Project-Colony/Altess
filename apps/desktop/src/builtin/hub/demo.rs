@@ -145,7 +145,7 @@ pub fn events() -> Vec<Event> {
         awards: if i == 4 { 3 } else { 0 },
     })
     .collect();
-    out.push(Event::Hub(Response::Topics { key: client::hub::topics_key(HADES, "", 1), result: Ok(TopicPage { forum: "General Discussions".into(), total: 247, page_size: 15, topics, forums }) }));
+    out.push(Event::Hub(Response::Topics { key: client::hub::topics_key(HADES, "", 1), result: Ok(TopicPage { game: "Hades".into(), forum: "General Discussions".into(), total: 247, page_size: 15, topics, forums }) }));
     let post = |who: u64, name: &str, ago: u64, html: &str| Post { id: ago, author: friend(who), name: name.into(), avatar: None, time: now - ago, html: html.into(), owns: true, ..Default::default() };
     out.push(Event::Hub(Response::Thread {
         key: client::hub::thread_key(THREAD, 1),

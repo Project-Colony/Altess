@@ -20,6 +20,10 @@ const COMMUNITY: &str = "https://steamcommunity.com";
 /// back as [`crate::Event::WebPage`] and lands in [`Cache`] under [`Request::key`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Request {
+    /// A page of a game's guides. `sort`: `home`, `trend`, `toprated` or `mostrecent`.
+    Guides { app_id: AppId, sort: String, tags: Vec<String>, search: String, page: u32, language: String },
+    /// What stands over a game's hub: who plays, and the game itself.
+    HubHead { app_id: AppId, language: String },
     /// The Workshops of all games, eight at a time, and Steam's news about them.
     Workshops { sort: ShopSort, page: u32, language: String },
     /// Workshops whose game has these words in its name.
@@ -42,6 +46,8 @@ pub enum Request {
 
 #[derive(Debug, Clone)]
 pub enum Page {
+    Guides(Guides),
+    HubHead(HubHead),
     Workshops(Shops),
     FoundWorkshops(Vec<Shop>),
     WorkshopHome(Box<Home>),
@@ -79,6 +85,34 @@ impl Cache {
         self.0.get(&request.key()).map(|r| r.as_ref())
     }
 }
+
+/// The head of a game's hub.
+#[derive(Debug, Clone, Default)]
+pub struct HubHead {
+    /// The first posts, in the order the page has them.
+    pub posts: Vec<crate::feed::Post>,
+    pub name: String,
+    /// Playing now and in the group chat, as Steam writes the numbers.
+    pub playing: String,
+    pub chatting: String,
+    pub picture: Option<String>,
+    pub text: String,
+    /// "-70%", the price before and now. Empty where there is none.
+    pub discount: String,
+    pub before: String,
+    pub price: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Guides {
+    /// The categories with guides: the tag, its name, how many.
+    pub categories: Vec<(String, String, u64)>,
+    pub guides: Vec<Shared>,
+    pub total: u64,
+}
+
+/// Guides on a page of the list, except on its front.
+pub const GUIDES: u32 = 30;
 
 /// The orders of the list of Workshops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -254,6 +288,16 @@ async fn load(web: &Web, req: Request) -> Result<Page, String> {
     let url = |path: &str, args: &[(&str, &str)]| -> Result<String, String> { reqwest::Url::parse_with_params(&format!("{COMMUNITY}/{path}"), args).map(String::from).map_err(|e| e.to_string()) };
     let get = async |path: &str, args: &[(&str, &str)]| crate::market::page(web, &url(path, args)?).await;
     match req {
+        Request::Guides { app_id, sort, tags, search, page, language } => {
+            let page = page.max(1).to_string();
+            let mut args = vec![("l", language.as_str()), ("browsesort", &sort), ("browsefilter", &sort), ("p", &page)];
+            if !search.is_empty() {
+                args.push(("searchText", &search));
+            }
+            args.extend(tags.iter().map(|t| ("requiredtags[]", t.as_str())));
+            Ok(Page::Guides(parse_guides(&get(&format!("app/{app_id}/guides/"), &args).await?, app_id)))
+        }
+        Request::HubHead { app_id, language } => Ok(Page::HubHead(parse_hub_head(&get(&format!("app/{app_id}/"), &[("l", &language)]).await?))),
         Request::Workshops { sort, page, language } => {
             let start = ((page.max(1) - 1) * SHOPS).to_string();
             let body = get("sharedfiles/ajaxgetworkshops/render/", &[("query", sort.name()), ("start", &start), ("count", &SHOPS.to_string()), ("l", &language)]).await?;
@@ -365,6 +409,64 @@ fn number(v: &Value, key: &str) -> u64 {
 /// An address of one of Steam's picture servers.
 fn web_picture(url: &str) -> Option<String> {
     crate::hub::valid_http_url(url)
+}
+
+// ---------- hub ----------
+
+fn parse_hub_head(html: &str) -> HubHead {
+    let words = |open: &str| element(html, open).map(strip_tags).unwrap_or_default();
+    // "7,666 in group chat": the first number of the line.
+    let count = |s: String| s.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).unwrap_or_default().to_owned();
+    HubHead {
+        posts: crate::feed::parse_explore(html.split_once("id=\"apphub_InitialContent\"").map_or("", |h| h.1)),
+        name: words("<div class=\"apphub_AppName"),
+        playing: count(words("<span class=\"apphub_NumInApp\"")),
+        chatting: count(words("<span class=\"apphub_Chat")),
+        picture: html.find("class=\"apphub_StoreAppLogo\"").and_then(|at| between(&html[at..], "src=\"", "\"")).and_then(web_picture),
+        text: words("<div class=\"apphub_StoreAppText\""),
+        discount: words("<div class=\"discount_pct\""),
+        before: words("<div class=\"discount_original_price\""),
+        price: Some(words("<div class=\"discount_final_price\"")).filter(|p| !p.is_empty()).unwrap_or_else(|| words("<div class=\"price\"")),
+    }
+}
+
+fn parse_guides(html: &str, app: AppId) -> Guides {
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>().parse::<u64>().unwrap_or(0);
+    let categories = html
+        .split("class=\"guide_home_category_selection\"")
+        .skip(1)
+        .filter_map(|block| {
+            let tag = decode(between(block, "requiredtags[]=", "&").or_else(|| between(block, "requiredtags[]=", "\""))?);
+            Some((tag, strip_tags(element(block, "<div class=\"guide_home_category_name\"")?), digits(element(block, "<div class=\"guide_home_category_count\"")?)))
+        })
+        .collect();
+    let guides: Vec<Shared> = html
+        .split("class=\"workshopItemCollection ")
+        .skip(1)
+        .filter_map(|block| {
+            let words = |open: &str| element(block, open).map(strip_tags).unwrap_or_default();
+            // The picture of the stars is named after their number: "4-star.png".
+            let stars = between(block, "class=\"fileRating\" src=\"", "-star").and_then(|s| s.chars().last()?.to_digit(10)).map(|n| n as u8);
+            Some(Shared {
+                author: words("<span class=\"workshopItemAuthorName\""),
+                stars: stars.filter(|n| (1..=5).contains(n)),
+                votes: 0,
+                entry: FileEntry {
+                    id: between(block, "data-publishedfileid=\"", "\"")?.parse().ok()?,
+                    app_id: app,
+                    title: words("<div class=\"workshopItemTitle\""),
+                    description: words("<div class=\"workshopItemShortDesc\""),
+                    preview: block.find("class=\"workshopItemPreviewImage").and_then(|at| between(&block[at..], "src=\"", "\"")).map(decode).and_then(|u| web_picture(&u)),
+                    ..Default::default()
+                },
+            })
+        })
+        .collect();
+    // "Showing 1-30 of 748 entries": the last number. The front names it with its button.
+    let paging = element(html, "<div class=\"workshopBrowsePagingInfo\"").map(strip_tags).unwrap_or_default();
+    let numbers = |s: &str| s.split(|c: char| c.is_whitespace() || c == '-').map(digits).filter(|n| *n > 0).next_back();
+    let front = html.rsplit_once("class=\"guides_home_view_all_link\"").and_then(|(_, rest)| between(rest, "(", ")")).map(digits);
+    Guides { categories, total: numbers(&paging).or(front).unwrap_or(guides.len() as u64), guides }
 }
 
 // ---------- Workshop ----------

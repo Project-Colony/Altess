@@ -60,6 +60,8 @@ pub struct Post {
     pub title: String,
     /// Caption, review text or description.
     pub text: String,
+    /// The text of an announcement or a topic in Steam's HTML.
+    pub html: String,
     /// Pictures (a screenshot, artwork, achievement icons…).
     pub images: Vec<String>,
     /// Steam link to the post.
@@ -73,6 +75,9 @@ pub struct Post {
     /// Hours on record, for reviews.
     pub hours: String,
     pub votes_up: u32,
+    pub awards: u32,
+    /// Stars of a guide, 1 to 5 (0: too few have voted).
+    pub stars: u8,
     pub funny: u32,
     pub comments: u32,
     pub views: u32,
@@ -96,6 +101,10 @@ pub enum Section {
     Workshop,
     Guides,
     Reviews,
+    /// The announcements of a game, and its reviews of one kind: on a game's hub only.
+    News,
+    Praise,
+    Blame,
 }
 
 impl Section {
@@ -113,6 +122,9 @@ impl Section {
             Section::Workshop => 6,
             Section::Guides => 9,
             Section::Reviews => 10,
+            Section::News => 14,
+            Section::Praise => 16,
+            Section::Blame => 17,
         }
     }
 }
@@ -128,6 +140,10 @@ pub struct ExploreQuery {
     pub app: model::AppId,
     /// Search words (a game's hub only).
     pub search: String,
+    /// Steam's name for another order ("toprated", "trendyear"), over `recent`.
+    pub order: String,
+    /// Also what is written in other languages (a game's hub only).
+    pub all_languages: bool,
 }
 
 impl ExploreQuery {
@@ -158,13 +174,13 @@ pub async fn explore(web: &Web, q: &ExploreQuery) -> Result<Feed, String> {
     };
     url.query_pairs_mut()
         .append_pair("l", &q.language)
-        .append_pair("browsefilter", if q.recent { "mostrecent" } else { "trend" })
+        .append_pair("browsefilter", if !q.order.is_empty() { &q.order } else if q.recent { "mostrecent" } else { "trend" })
         .append_pair("appHubSubSection", &q.section.number(q.app != 0).to_string())
         .append_pair("forceanon", "1")
         .append_pair("p", &page);
     if q.app != 0 {
         // A game's hub pages each kind of content on its own counter.
-        url.query_pairs_mut().append_pair("numperpage", "10").append_pair("filterLanguage", "default").append_pair("searchText", q.search.trim());
+        url.query_pairs_mut().append_pair("numperpage", "10").append_pair("filterLanguage", if q.all_languages { "all" } else { "default" }).append_pair("searchText", q.search.trim());
         for counter in ["screenshotspage", "videospage", "artpage", "allguidepage", "webguidepage", "integratedguidepage", "discussionspage", "workshopitemspage", "readytouseitemspage", "mtxitemspage", "itemspage"] {
             url.query_pairs_mut().append_pair(counter, &page);
         }

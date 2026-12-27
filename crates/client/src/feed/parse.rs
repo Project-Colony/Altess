@@ -313,6 +313,7 @@ fn explore_card(card: &str) -> Option<Post> {
             if let Some(body) = div_inner(card, "apphub_CardTextContent") {
                 p.images = img_srcs(body).into_iter().take(1).collect();
                 p.text = shorten(&text_lines(body), 600);
+                p.html = body.trim().to_string();
             }
         }
         PostKind::Discussion => {
@@ -357,6 +358,10 @@ fn explore_card(card: &str) -> Option<Post> {
             }
         }
     }
+    // The number over all awards comes last.
+    p.awards = div_inner(card, "review_award_aggregated").map(|a| first_number(&text(a))).unwrap_or(0);
+    let rated = classes_of(card, "apphub_CardRating");
+    p.stars = ["oneStar", "twoStar", "threeStar", "fourStar", "fiveStar"].iter().position(|n| rated.iter().any(|c| c == n)).map_or(0, |i| i as u8 + 1);
     p.comments = div_inner(card, "apphub_CardCommentCount").map(|c| first_number(&text(c))).unwrap_or(0);
     // Never a card with nothing in it.
     let something = !p.title.is_empty() || !p.text.is_empty() || !p.images.is_empty();

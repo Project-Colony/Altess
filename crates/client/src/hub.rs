@@ -22,6 +22,9 @@ const BASE_ID: u64 = 76561197960265728;
 /// (sexual content; violence alone is shown, like Steam's default).
 pub const MATURE: [i32; 3] = [1, 3, 4];
 
+/// Steam's EWorkshopFileType of a collection of items.
+pub const COLLECTION: u32 = 2;
+
 /// What to ask Steam for. Send it as [`crate::Command::Hub`]; the answer
 /// comes back as [`crate::Event::Hub`] and lands in [`Cache`].
 #[derive(Debug, Clone)]
@@ -237,7 +240,7 @@ pub struct Item {
     /// Description in Steam's BBCode.
     pub description: String,
     pub previews: Vec<Preview>,
-    /// Items this one needs (title, preview), in Steam's order.
+    /// Items this one needs, or those of a collection, in Steam's order.
     pub required: Vec<FileEntry>,
     pub change_notes: Vec<ChangeNote>,
     pub change_total: u32,
@@ -289,6 +292,8 @@ pub struct Topic {
 
 #[derive(Debug, Clone, Default)]
 pub struct TopicPage {
+    /// The name of the game, as the page has it.
+    pub game: String,
     pub forum: String,
     pub total: u64,
     pub page_size: u32,
@@ -314,6 +319,8 @@ pub struct Post {
 
 #[derive(Debug, Clone, Default)]
 pub struct Thread {
+    /// The name of the game, as the page has it.
+    pub game: String,
     pub title: String,
     pub forum: String,
     pub forum_url: String,
@@ -824,7 +831,7 @@ async fn item(conn: &Connection, me: SteamId, file_id: u64, language: &str) -> R
         }
     }
     // Required items: one more lookup for their names.
-    let mut children: Vec<_> = d.children.iter().filter(|c| c.file_type() == 0).collect();
+    let mut children: Vec<_> = d.children.iter().filter(|c| c.file_type() == 0 || d.file_type() == COLLECTION).collect();
     children.sort_by_key(|c| c.sortorder());
     let ids: Vec<u64> = children.iter().map(|c| c.publishedfileid()).collect();
     if !ids.is_empty() {
@@ -1110,7 +1117,12 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
     });
     let topics = topics_in(body);
     let total = paging_total(body).unwrap_or(topics.len() as u64);
-    Ok(TopicPage { forum, total, page_size: 15, topics, forums })
+    Ok(TopicPage { game: game_name(body), forum, total, page_size: 15, topics, forums })
+}
+
+/// The name of the game over its community pages.
+fn game_name(body: &str) -> String {
+    element(body, "<div class=\"apphub_AppName").map(strip_tags).unwrap_or_default()
 }
 
 /// The number after the award sign, or the one beside the replies.
@@ -1223,7 +1235,7 @@ pub fn parse_thread(body: &str) -> Result<Thread, String> {
         })
         .collect();
     let pinned = body.contains("forum_topic_pinned_notice");
-    Ok(Thread { title, forum, forum_url, op, posts, total, page_size, locked: !can_reply || op_block.contains("forum_icon_Locked"), pinned, more })
+    Ok(Thread { game: game_name(body), title, forum, forum_url, op, posts, total, page_size, locked: !can_reply || op_block.contains("forum_icon_Locked"), pinned, more })
 }
 
 #[cfg(test)]
