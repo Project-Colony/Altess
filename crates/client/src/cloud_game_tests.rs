@@ -57,6 +57,8 @@ struct Steam {
     /// The game isn't the player's: this member of the family has the only
     /// copy, and plays it.
     lender: Option<SteamId>,
+    /// How many files it takes for the game, if there is a limit.
+    most: Option<usize>,
 }
 
 impl Steam {
@@ -138,14 +140,23 @@ impl Steam {
             "BeginAppUploadBatch" => {
                 let m = CCloudBeginAppUploadBatchRequest::decode(body).unwrap();
                 assert_eq!(m.client_id(), client_id(), "the computer that told of the start");
-                assert!(m.files_to_delete.is_empty());
                 note(name.into());
                 ok(CCloudBeginAppUploadBatchResponse { batch_id: Some(1), ..Default::default() }.encode_to_vec())
             }
             // The file itself has nowhere to go: Steam asks for no part of it.
-            "ClientBeginFileUpload" => ok(CCloudClientBeginFileUploadResponse::default().encode_to_vec()),
+            "ClientBeginFileUpload" => {
+                let m = CCloudClientBeginFileUploadRequest::decode(body).unwrap();
+                if self.most.is_some_and(|most| self.files.len() >= most) && !self.files.contains_key(m.filename()) {
+                    note(format!("{name} refused"));
+                    return (net::eresult::LIMIT_EXCEEDED, Vec::new());
+                }
+                ok(CCloudClientBeginFileUploadResponse::default().encode_to_vec())
+            }
             "ClientCommitFileUpload" => {
                 let m = CCloudClientCommitFileUploadRequest::decode(body).unwrap();
+                if !m.transfer_succeeded() {
+                    return ok(CCloudClientCommitFileUploadResponse { file_committed: Some(false) }.encode_to_vec());
+                }
                 note(name.into());
                 self.files.insert(m.filename().into(), m.file_sha().to_vec());
                 self.change += 1;
@@ -165,7 +176,14 @@ impl Steam {
                 self.sizes += 1;
                 (net::eresult::FAIL, Vec::new())
             }
-            "ClientDeleteFile" => panic!("no save is ever deleted here"),
+            "ClientDeleteFile" => {
+                let m = CCloudClientDeleteFileRequest::decode(body).unwrap();
+                assert!(m.filename().contains('{') && !m.is_explicit_delete(), "no save is ever deleted here");
+                note(format!("{name} {}", m.filename()));
+                self.files.remove(m.filename()).expect("a file that is there");
+                self.change += 1;
+                ok(Vec::new())
+            }
             _ => (net::eresult::FAIL, Vec::new()),
         }
     }
@@ -1032,4 +1050,100 @@ fn this_computer_keeps_its_id() {
     assert_ne!(id, 0);
     let kept = std::fs::read_to_string(store::config_dir().join("cloud/client-id")).unwrap();
     assert_eq!(kept.parse(), Ok(id));
+}
+
+/// A game whose saves are in a folder named after the account, with room for
+/// `most` files in the cloud. Returns the folder and the names of the two saves,
+/// each as Steam has it and as Aurora up to 1.0.0-rc8 sent it.
+fn with_a_folder_per_account(pc: &Pc, most: u32) -> (cloud::Target, PathBuf, [String; 2], [String; 2]) {
+    let rule = SaveRule { root: "GameInstall".into(), path: "saves/{64BitSteamID}".into(), pattern: "*.sav".into(), recursive: false };
+    let config = CloudConfig { max_files: most, save_files: vec![rule], ..Default::default() };
+    let t = cloud::Target { app_id: pc.app, steam_id: pc.me, install_dir: pc.game.clone(), steam_root: None, config: Some(config), cell_id: 0, prefix_user: None };
+    let dir = pc.game.join(format!("saves/{}", pc.me));
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = |of: &str| ["a", "b"].map(|n| format!("%GameInstall%saves/{of}/{n}.sav"));
+    pc.steam.lock().unwrap().most = Some(most as usize);
+    (t, dir, names(&pc.me.to_string()), names("{64BitSteamID}"))
+}
+
+#[tokio::test]
+async fn a_second_copy_makes_room_for_a_new_save() {
+    let pc = Pc::new(40, false).await;
+    let (t, dir, [a, b], [double, _]) = with_a_folder_per_account(&pc, 2);
+    for (name, data) in [("a", "one"), ("b", "two")] {
+        std::fs::write(dir.join(format!("{name}.sav")), data).unwrap();
+    }
+    for name in [&a, &double] {
+        pc.steam.lock().unwrap().put_as(name, b"one");
+    }
+    let (conn, _events) = connect(&pc.steam);
+    let look = after(&conn, &t, Mode::Check, None).await;
+    assert_eq!((look.cloud_files, look.files.len(), look.waiting), (2, 2, 1));
+    assert!(look.conflicts.is_empty() && look.left_out.is_empty(), "there will be room: {look:?}");
+    assert!(pc.cloud_has_as(&double, "one"), "a look changes nothing");
+    pc.calls();
+
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert!(settled(&report) && report.left_out.is_empty(), "{report:?}");
+    assert_eq!((report.uploaded, report.waiting), (1, 0));
+    assert!(pc.cloud_has_as(&a, "one") && pc.cloud_has_as(&b, "two") && !pc.cloud_has_as(&double, "one"));
+    let delete = format!("ClientDeleteFile {double}");
+    assert_eq!(pc.calls(), [UPLOADED[0], UPLOADED[1], UPLOADED[2], &delete, UPLOADED[3], UPLOADED[4], UPLOADED[5]]);
+    assert_eq!(pc.backups(), Vec::<String>::new(), "the same bytes are still there");
+}
+
+#[tokio::test]
+async fn an_older_second_copy_never_comes_down_over_the_save() {
+    let pc = Pc::new(41, false).await;
+    let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    std::fs::write(dir.join("a.sav"), "new").unwrap();
+    pc.steam.lock().unwrap().put_as(&double, b"old");
+    pc.steam.lock().unwrap().put_as(&a, b"new");
+    let (conn, _events) = connect(&pc.steam);
+    // The answer to a question that would have fetched the old one.
+    let report = after(&conn, &t, Mode::Sync, Some(Keep::Cloud)).await;
+    assert!(settled(&report) && report.downloaded == 0, "{report:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("a.sav")).unwrap(), "new");
+    assert!(pc.cloud_has_as(&a, "new") && !pc.cloud_has_as(&double, "old"));
+    assert_eq!(pc.backups(), ["old"]);
+}
+
+#[tokio::test]
+async fn a_save_that_only_has_the_wrong_name_gets_the_right_one_first() {
+    let pc = Pc::new(42, false).await;
+    let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    pc.steam.lock().unwrap().put_as(&double, b"one");
+    let (conn, _events) = connect(&pc.steam);
+    let report = after(&conn, &t, Mode::Sync, None).await;
+    assert_eq!((report.downloaded, settled(&report)), (1, true), "{report:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("a.sav")).unwrap(), "one");
+    let report = after(&conn, &t, Mode::Sync, None).await;
+    assert_eq!((report.uploaded, report.waiting, settled(&report)), (0, 0, true), "{report:?}");
+    assert!(pc.cloud_has_as(&a, "one") && pc.cloud_has_as(&double, "one"), "both until the new one is there");
+    after(&conn, &t, Mode::Sync, None).await;
+    assert!(pc.cloud_has_as(&a, "one") && !pc.cloud_has_as(&double, "one"));
+}
+
+#[tokio::test]
+async fn a_full_cloud_is_no_error_and_is_not_asked_again_and_again() {
+    let pc = Pc::new(43, false).await;
+    let (t, dir, [a, b], _) = with_a_folder_per_account(&pc, 1);
+    pc.steam.lock().unwrap().put_as(&a, b"one");
+    std::fs::write(dir.join("a.sav"), "one").unwrap();
+    std::fs::write(dir.join("b.sav"), "two").unwrap();
+    let (conn, _events) = connect(&pc.steam);
+    pc.calls();
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert!(settled(&report), "{report:?}");
+    assert_eq!((&report.left_out, report.waiting), (&vec![b.clone()], 0));
+    assert_eq!(pc.calls(), [UPLOADED[0], "SignalAppExitSyncDone required=false completed=true"], "no batch for nothing");
+    assert_eq!(after(&conn, &t, Mode::Check, None).await.left_out, [b.clone()], "a look says it too");
+
+    // The library doesn't know the limit, or the bytes are used up: Steam refuses the file, and the other one still goes up.
+    let t = cloud::Target { config: t.config.map(|c| CloudConfig { max_files: 0, ..c }), ..t };
+    std::fs::write(dir.join("a.sav"), "more").unwrap();
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert!(settled(&report) && report.left_out == [b], "{report:?}");
+    assert_eq!((report.uploaded, report.waiting), (1, 0));
+    assert!(pc.cloud_has_as(&a, "more"));
 }

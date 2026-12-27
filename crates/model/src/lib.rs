@@ -245,6 +245,9 @@ pub struct CloudReport {
     pub conflicts: Vec<CloudConflict>,
     /// Files that couldn't be synced, with the reason.
     pub errors: Vec<(String, String)>,
+    /// Files that only this PC has, because Steam takes no more for this game.
+    #[serde(default)]
+    pub left_out: Vec<String>,
     /// Files here that Steam Cloud still has to get, those with a conflict included.
     #[serde(default)]
     pub waiting: u32,
