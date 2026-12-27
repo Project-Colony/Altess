@@ -7033,10 +7033,13 @@ mod reorder_tests {
     async fn a_download_taken_out_of_the_queue_leaves_nothing_behind() {
         use std::sync::atomic::Ordering::Relaxed;
         let sink: crate::Sink = std::sync::Arc::new(|_| {});
-        // Whether the folder was the download's own, whether the official
-        // client has installed the game since, and what is left.
-        for (id, fresh, installed, left) in [(990_001, true, false, 0), (990_002, false, false, 1), (990_003, true, true, 1)] {
+        // Whether the folder was the download's own, whether the official client has
+        // installed the game since, and whether a save is in it, which always stays.
+        for (id, fresh, installed, saved) in [(990_001, true, false, false), (990_002, false, false, true), (990_003, true, true, true), (990_004, true, false, true)] {
             let (top, game) = begun(&format!("left-{id}"), "Nine");
+            if !saved {
+                std::fs::remove_file(game.join("save.dat")).unwrap();
+            }
             let mut st = session(&net::Connection::loopback().0, 76561198000000125, 76561198000000999);
             st.apps.insert(id, app(id, "Nine"));
             // It makes room, and is removed before it has stopped.
@@ -7092,12 +7095,15 @@ mod reorder_tests {
         assert!(st.failed.is_empty() && game.join("save.dat").exists(), "tried again");
         let _ = std::fs::remove_dir_all(&top);
 
-        // The folder of a new install goes, one with other files in it stays.
-        for (id, fresh) in [(990_012, true), (990_013, false)] {
+        // The folder of a new install goes, one that was there or has other files in it stays.
+        for (id, fresh, saved) in [(990_012, true, false), (990_013, false, false), (990_014, true, true)] {
             let (mut st, _, top, game) = failed(id, &format!("failed-{id}"), fresh);
+            if !saved {
+                std::fs::remove_file(game.join("save.dat")).unwrap();
+            }
             st.take_off(&[5, id]);
             settled(id).await;
-            assert_eq!((game.exists(), game.join("big.pak.sirpart").exists(), st.failed.len()), (!fresh, false, 0));
+            assert_eq!((game.exists(), game.join("big.pak.sirpart").exists(), st.failed.len()), (!fresh || saved, false, 0));
             let _ = std::fs::remove_dir_all(&top);
         }
 

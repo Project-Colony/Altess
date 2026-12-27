@@ -333,11 +333,21 @@ pub fn remove_entry(dir: &Path, f: &FileEntry) -> bool {
     if f.link.is_some() { remove_link(dir, &f.name) } else { resolve_inside(dir, &f.name).is_ok_and(|p| fs::remove_file(p).is_ok()) }
 }
 
-/// Delete `dir` if it holds nothing but empty folders.
-#[cfg(unix)]
-fn remove_empty(dir: &Path) -> std::io::Result<()> {
+/// Whether the file or the link that `f` stands for is there, with the content
+/// that it has in its version.
+pub fn has_entry(dir: &Path, f: &FileEntry) -> bool {
+    if let Some(target) = &f.link {
+        return link_path(dir, &f.name).is_ok_and(|p| fs::read_link(p).is_ok_and(|t| t == Path::new(target)));
+    }
+    let Ok(path) = resolve_inside(dir, &f.name) else { return false };
+    let same_size = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == f.size);
+    same_size && f.sha.len() == 20 && sha1_file_with_buf(&path, &mut vec![0; 64 * 1024]).is_some_and(|sha| sha == f.sha)
+}
+
+/// Delete the empty folders in `dir`, and `dir` if nothing else was in it.
+pub fn remove_empty(dir: &Path) -> std::io::Result<()> {
     for e in fs::read_dir(dir)?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
-        remove_empty(&e.path())?;
+        let _ = remove_empty(&e.path());
     }
     fs::remove_dir(dir)
 }
