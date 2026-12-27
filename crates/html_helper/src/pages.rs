@@ -249,7 +249,8 @@ fn parse(line: &str) -> Option<Line> {
 /// - A window that a page opens goes on with the payment of its opener.
 /// - It ends with any other page of Steam, or with the window.
 ///
-/// Files, plain http and other programs are refused, see [`refuse`].
+/// Files, plain http and other programs are refused, see [`refuse`]. A link that
+/// only leaves Steam's page, such as its legal terms, goes to the browser as ever.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Payment {
     None,
@@ -980,7 +981,7 @@ fn leave(page: &Page, url: &str) {
 /// the whole page or a frame in it, such as a video or the check of a payment
 /// card. So the other site gets such a request, without anything of Steam's,
 /// and the browser opens its address a second time, without the data of a form.
-/// In a payment nothing goes to the browser, so its forms arrive once and whole.
+/// In a payment no such request goes to the browser, so its forms arrive once and whole.
 unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) -> c_int {
     let (navigation, new_window) = (0, 1);
     let api = api();
@@ -1009,6 +1010,12 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     let way = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) };
     let (link, history, form_again) = (0, 2, 4);
     let in_payment = page.payment.get() == Payment::On;
+    // Steam opens the ways to pay by script or with a form, so this link is none of them.
+    // shortcut: a link in a frame of PayPal goes the same way. WebKit does not say where a click was.
+    if in_payment && !abroad(page) && of_payment(page, &url) && clicked && way == link && kind == new_window {
+        give(page, &url);
+        return ignore();
+    }
     match place_of(page, &url) {
         // Reload and the arrows would send the form of a payment a second time.
         Place::Here | Place::ForPayment if way == form_again && in_payment => ignore(),
