@@ -27,8 +27,7 @@ pub(crate) struct Waiting {
 }
 
 struct Page {
-    /// Paragraphs, so that only those in sight are painted.
-    parts: Vec<Vec<Piece>>,
+    text: Vec<Piece>,
     languages: Vec<String>,
 }
 
@@ -39,23 +38,8 @@ enum Answer {
     Retry,
 }
 
-/// Lines of the text that are laid out together.
-const PART: usize = 12;
-
 fn page(text: &Text) -> Page {
-    let mut parts = vec![Vec::new()];
-    let mut lines = 0;
-    for piece in steam_text::parse(&text.content.replace("\r\n", "\n"), Mode::Markup) {
-        lines += usize::from(piece == Piece::Break);
-        parts.last_mut().unwrap().push(piece);
-        if lines == PART {
-            // The break that ends a part would leave a line of its own.
-            parts.last_mut().unwrap().pop();
-            parts.push(Vec::new());
-            lines = 0;
-        }
-    }
-    Page { parts, languages: text.rg_languages.clone() }
+    Page { text: steam_text::parse(&text.content.replace("\r\n", "\n"), Mode::Markup), languages: text.rg_languages.clone() }
 }
 
 pub(crate) fn on_event(app: &mut SteamApp, event: &Event) {
@@ -169,11 +153,10 @@ fn dialog(ctx: &egui::Context, t: &Theme, id: &str, name: &str, language: &mut S
                 Some(Ok(page)) => {
                     // Another language begins at the top again.
                     egui::ScrollArea::vertical().id_salt((id, &*language)).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for part in &page.parts {
-                            if let Some(url) = steam_text::show_pieces(ui, t, part, 14.0, if steam { hex(0xb8bcbf) } else { t.text }) {
-                                crate::links::open_http(&url);
-                            }
+                        // Or the first line would be as high as a button.
+                        ui.spacing_mut().interact_size.y = 0.0;
+                        if let Some(url) = steam_text::show_pieces(ui, t, &page.text, 14.0, if steam { hex(0xb8bcbf) } else { t.text }) {
+                            crate::links::open_http(&url);
                         }
                     });
                 }
@@ -232,12 +215,23 @@ mod tests {
     }
 
     #[test]
-    fn a_long_agreement_keeps_all_its_lines() {
-        let long = (0..40).map(|i| format!("[b]Line {i}[/b]")).collect::<Vec<_>>().join("\r\n");
-        let page = page(&text(&long, &[]));
-        assert_eq!(page.parts.len(), 40_usize.div_ceil(PART));
-        let lines: Vec<_> = page.parts.iter().flatten().filter_map(|p| if let Piece::Text(s, _) = p { Some(s.as_str()) } else { None }).collect();
-        assert_eq!((lines.len(), lines[0], lines[12], lines[39]), (40, "Line 0", "Line 12", "Line 39"));
+    fn the_paragraphs_of_a_long_agreement_stand_at_even_distances() {
+        let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::default() };
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        theme.apply(&egui);
+        let long = (0..20).map(|i| format!("[b]{i}. Terms[/b]\r\n\r\nBe kind.")).collect::<Vec<_>>().join("\r\n\r\n");
+        let page = Ok(page(&text(&long, &[])));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts.clear();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), vec2(1268.0, 1384.0))), ..Default::default() };
+            let mut out = egui.run_ui(input, |ui| _ = dialog(ui.ctx(), &theme, "1_eula_0", "Hades", &mut "french".to_owned(), Some(&page)));
+            out.textures_delta.clear();
+            out.shapes.iter().for_each(|shape| collect(&shape.shape, &mut texts));
+        }
+        let tops: Vec<f32> = texts.iter().filter(|t| t.1.ends_with("Terms")).map(|t| t.0.top()).collect();
+        assert!(tops.len() > 5 && tops.windows(2).all(|w| ((w[1] - w[0]) - (tops[1] - tops[0])).abs() < 1.1), "{tops:?}");
     }
 
     #[test]
