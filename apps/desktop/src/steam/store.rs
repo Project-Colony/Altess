@@ -52,9 +52,10 @@ pub(super) struct Hide {
 }
 
 impl State {
-    /// Another page of the store opens: the panel of the bar goes.
+    /// Another page of the store opens: the panel of the bar goes, and the films of a game end.
     pub(super) fn close_menu(&mut self) {
         self.bar = Default::default();
+        self.quiet();
     }
 
     /// The country or the language has changed: all that Steam has said is of no

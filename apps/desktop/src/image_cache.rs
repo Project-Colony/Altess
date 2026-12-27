@@ -10,7 +10,8 @@
 //! a game without library art) are remembered too, so the fallback art
 //! shows at once on later starts instead of after another failed request.
 //!
-//! AVIF pictures are saved as PNG: nothing else here can read them.
+//! AVIF pictures are saved as PNG: nothing else here can read them. Without the
+//! program that turns them into PNG they are not downloaded.
 //!
 //! In memory, a picture is kept only as its GPU texture (no decoded or
 //! downloaded copy), and only while it's on screen: a texture unused for
@@ -259,8 +260,10 @@ impl BytesLoader for ImageCache {
                 Fresh(Vec<u8>, Option<String>),
                 Stale(Vec<u8>, Meta),
                 KnownMissing(String),
+                Unreadable,
                 Miss,
             }
+            let avif = uri.split(['?', '#']).next().is_some_and(|path| path.ends_with(".avif"));
             let disk = tokio::task::spawn_blocking(move || {
                 // One that was saved as AVIF is of no use.
                 if let Some(bytes) = std::fs::read(&probe_path).ok().filter(|b| !video::avif::is_avif(b)) {
@@ -275,6 +278,8 @@ impl BytesLoader for ImageCache {
                     if age(&missing).is_some_and(|a| a < FRESH_FOR) {
                         let status = std::fs::read_to_string(&missing).unwrap_or_default();
                         DiskHit::KnownMissing(status)
+                    } else if avif && !video::avif::supported() {
+                        DiskHit::Unreadable
                     } else {
                         DiskHit::Miss
                     }
@@ -290,6 +295,10 @@ impl BytesLoader for ImageCache {
                 }
                 DiskHit::KnownMissing(status) => {
                     done(Entry::Failed { err: format!("HTTP {}", status.trim()), at: std::time::Instant::now(), disk_cached: true });
+                    return;
+                }
+                DiskHit::Unreadable => {
+                    done(Entry::Failed { err: ui::widgets::UNREADABLE_IMAGE.into(), at: std::time::Instant::now(), disk_cached: true });
                     return;
                 }
                 DiskHit::Stale(bytes, meta) => {
@@ -802,7 +811,7 @@ fn validate_image_url(uri: &str) -> Result<reqwest::Url, String> {
 
 async fn from_avif(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let _turn = CONVERTING.acquire().await;
-    tokio::task::spawn_blocking(move || video::avif::to_png(&bytes)).await.map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || video::avif::to_png(&bytes)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{}: {e}", ui::widgets::UNREADABLE_IMAGE))
 }
 
 async fn read_image_bytes(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
@@ -847,6 +856,12 @@ mod tests {
             assert!(validate_image_url(bad).is_err(), "must reject SSRF url {bad}");
         }
         assert!(validate_image_url("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/440/header.jpg").is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_avif_that_cannot_be_read_is_final() {
+        let error = from_avif(b"\0\0\0\x14ftypavif and nothing more".to_vec()).await.unwrap_err();
+        assert!(error.starts_with(ui::widgets::UNREADABLE_IMAGE), "{error}");
     }
 
     #[tokio::test]

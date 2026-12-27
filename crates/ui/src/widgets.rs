@@ -195,6 +195,8 @@ pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
 
 /// The parts of a [`sized_url`]: (plain URL, cover, width, height).
 pub const USE_ORIGINAL_IMAGE: &str = "load the original image for animation";
+/// How the error of a picture begins that is there but can't be shown on this computer.
+pub const UNREADABLE_IMAGE: &str = "unreadable picture";
 
 pub fn parse_sized(uri: &str) -> Option<(&str, bool, u32, u32)> {
     let (url, spec) = uri.split_once(SIZED)?;
@@ -260,9 +262,9 @@ fn load_uri(ui: &Ui, url: &str, uri: &str, size: Vec2) -> (ImageState, Option<eg
             note_pending(ui.ctx());
             (ImageState::Loading, None)
         }
-        // The picture doesn't exist (404 and friends): no point retrying,
-        // and a fallback image can load right away.
-        Err(egui::load::LoadError::Loading(e)) if e.starts_with("HTTP 4") => (ImageState::Missing, None),
+        // The picture doesn't exist (404 and friends) or can't be read: no
+        // point retrying, and a fallback image can load right away.
+        Err(egui::load::LoadError::Loading(e)) if e.starts_with("HTTP 4") || e.starts_with(UNREADABLE_IMAGE) => (ImageState::Missing, None),
         Err(_) => {
             let now = ui.input(|i| i.time);
             let mut guard = FAILED.lock().unwrap();

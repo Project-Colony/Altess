@@ -59,6 +59,8 @@ pub struct Style {
     pub color: Option<Color32>,
     /// The text is the name of a Steam emoticon, between colons.
     pub emoticon: bool,
+    /// The dot or the number before an entry of a list.
+    pub mark: bool,
     /// Index into [`Doc::links`].
     pub link: Option<usize>,
 }
@@ -125,7 +127,7 @@ impl Parser {
             while s.contains("  ") {
                 s = s.replace("  ", " ");
             }
-            let at_line_start = self.para.last().map(|p| p.text.ends_with('\n')).unwrap_or(true);
+            let at_line_start = self.para.last().map(|p| p.style.mark || p.text.ends_with('\n')).unwrap_or(true);
             if at_line_start {
                 s = s.trim_start().to_string();
             }
@@ -250,7 +252,7 @@ impl Parser {
             _ => "•  ".to_string(),
         };
         let style = self.style;
-        self.style = Style { link: None, ..style };
+        self.style = Style { link: None, mark: true, ..style };
         self.text_raw(&bullet);
         self.style = style;
     }
@@ -397,6 +399,13 @@ pub fn parse(src: &str) -> Doc {
     Doc { blocks: p.frames.pop().unwrap_or_default(), links: p.links, sizes: p.sizes }
 }
 
+/// The paragraph of an entry begins beside its mark: how long the tag is that
+/// opens it. The texts of the store have the two languages mixed.
+fn beside_mark(after: &str) -> usize {
+    let opens = ["[p]", "<p>", "<p "].iter().any(|tag| after.starts_with(tag));
+    if opens { after.find([']', '>']).map_or(0, |end| end + 1) } else { 0 }
+}
+
 /// Handles one BBCode tag; returns how much of `after` it used, or `None`
 /// if it isn't a tag.
 fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str) -> Option<usize> {
@@ -524,8 +533,7 @@ fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &s
         }
         "*" => {
             p.list_item();
-            // The paragraph of an entry begins beside its mark.
-            return Some(if after.starts_with("[p]") { "[p]".len() } else { 0 });
+            return Some(beside_mark(after));
         }
         "hr" => p.push_block(Block::Hr),
         "table" => p.line(),
@@ -641,10 +649,7 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
         }
         "li" => {
             p.list_item();
-            // The paragraph of an entry begins beside its mark.
-            if after.starts_with("<p>") || after.starts_with("<p ") {
-                return after.find('>').map_or(0, |end| end + 1);
-            }
+            return beside_mark(after);
         }
         "tr" => p.line(),
         "td" => {
