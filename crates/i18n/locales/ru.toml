@@ -298,6 +298,7 @@
 "Use the system title bar" = "Использовать системный заголовок окна"
 "Show your system's title bar and window borders instead of Aurora's own." = "Показывать заголовок и рамку окна вашей системы вместо собственных Aurora."
 "Open Steam's web pages in Aurora" = "Открывать веб-страницы Steam в Aurora"
+"The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes." = "Торговая площадка, предложения обмена, поддержка, корзина, ваш аккаунт и другие страницы, которые есть только на сайте Steam, открываются в окне, где вход уже выполнен. Оплата продолжается на сайте PayPal или вашего банка в том же окне, и окно показывает имя этого сайта. Если настройка выключена или на компьютере нет WebKitGTK, все они открываются в браузере. Ответы на этих страницах, например о файлах cookie или возрасте, забываются при закрытии окна."
 "The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes." = "Торговая площадка, предложения обмена, поддержка, ваш аккаунт и другие страницы, которые есть только на сайте Steam, открываются в окне, где вход уже выполнен. Если настройка выключена или на компьютере нет WebKitGTK, они открываются в браузере. Оплата корзины и пополнение счёта всегда открываются в браузере. Ответы на этих страницах, например о файлах cookie или возрасте, забываются при закрытии окна."
 "Start with the friends list open" = "Открывать список друзей при запуске"
 
@@ -669,6 +670,7 @@
 "Remove" = "Убрать"
 "Continue to checkout" = "Перейти к оформлению"
 "Payment happens on Steam's checkout page. Your cart is already there." = "Оплата проходит на странице оформления Steam. Ваша корзина уже там."
+"Pay in the browser instead" = "Оплатить в браузере"
 "On wishlist" = "В желаемом"
 "Add to wishlist" = "В желаемое"
 "In cart" = "В корзине"
@@ -724,6 +726,7 @@
 "This site did not show a valid certificate, so the page was not loaded." = "Сайт не предъявил действительный сертификат, поэтому страница не загружена."
 "This page stopped working" = "Страница перестала работать"
 "Reload it to try again." = "Обновите её, чтобы попробовать снова."
+"Another site:" = "Другой сайт:"
 "Opened in your browser" = "Открыто в браузере"
 "Aurora could not show this page in its own window." = "Aurora не удалось показать эту страницу в своём окне."
 "Opening Steam's website…" = "Открывается сайт Steam…"
