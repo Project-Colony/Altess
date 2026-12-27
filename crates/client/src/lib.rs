@@ -86,7 +86,7 @@ pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
     TemplateFileName, app_binding, app_bindings, binding_document, controller_key_name,
-    inspect_local as inspect_input_config_local,
+    delete_layout, inspect_local as inspect_input_config_local, layout_address, layout_at, update_custom_layout,
     managed_bindings_dir, managed_options, parse_vdf_summary, player_config_dir, read_layout, save_custom_layout,
     set_app_binding, set_app_bindings,
 };

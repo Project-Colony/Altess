@@ -78,7 +78,14 @@ fn resolve_config_dir(primary: Option<PathBuf>) -> PathBuf {
     dir
 }
 
+/// Another folder for [`config_dir`], which the tests of other crates set before they save something.
+#[doc(hidden)]
+pub static TEST_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = TEST_DIR.get() {
+        return resolve_config_dir(Some(dir.clone()));
+    }
     // What a test saves never gets into the folder of an installed Aurora.
     #[cfg(test)]
     let dir = Some(std::env::temp_dir().join(format!("aurora-client-tests-{}", std::process::id())));

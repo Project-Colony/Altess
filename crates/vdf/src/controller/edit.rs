@@ -304,14 +304,16 @@ impl LayoutDocument {
         }
     }
 
-    /// Replace what an input does. Activators that the player switched off stay in the file.
+    /// Replace what an input does. Activators that the player switched off or that Aurora does not know stay in the file.
     pub fn set_activators(&mut self, group: &str, input: &str, activators: &[Activator]) {
         let Some(group) = self.group_mut(group) else { return };
         let inputs = group.child("inputs");
-        if activators.is_empty() {
+        let one = inputs.child(input);
+        let mut list = input_obj(activators);
+        list.0.extend(one.obj("activators").into_iter().flat_map(|old| &old.0).filter(|(name, _)| ActivatorKind::parse(name).is_none()).cloned());
+        one.put("activators", (!list.0.is_empty()).then_some(Value::Obj(list)));
+        if one.0.is_empty() {
             inputs.put(input, None);
-        } else {
-            inputs.child(input).put("activators", Some(Value::Obj(input_obj(activators))));
         }
     }
 
@@ -499,7 +501,7 @@ mod tests {
     #[test]
     fn a_change_leaves_the_rest_of_the_file_alone() {
         let text = r#""controller_mappings" { "version" "3" "progenitor" "x" "group" { "id" "4" "mode" "four_buttons" "inputs" {
-            "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "controller_action set_led 1 2 3, Red, icon.png #fff" } } } "disabled_activators" { "Long_Press" { "bindings" { } } } } }
+            "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "controller_action set_led 1 2 3, Red, icon.png #fff" } } "Triple_Press" { "bindings" { "binding" "key_press W" } } } "disabled_activators" { "Long_Press" { "bindings" { } } } } }
             "settings" { "sparkle" "1" } } "preset" { "id" "0" "name" "Default" "group_source_bindings" { "4" "button_diamond active" } } }"#;
         let mut doc = LayoutDocument::parse(text).unwrap();
         let mut acts = Layout::read(&doc).groups[0].inputs[0].activators.clone();
@@ -507,9 +509,12 @@ mod tests {
         doc.set_activators("4", "button_a", &acts);
         doc.set_setting("4", "requires_click", Some("0"));
         let written = read(&doc).write();
-        for kept in ["\"progenitor\"", "set_led 1 2 3, Red, icon.png #fff", "\"disabled_activators\"", "\"sparkle\"", "\"long_press_time\"\t\t\"300\"", "mouse_wheel SCROLL_UP, Zoom  in, , "] {
+        for kept in ["\"progenitor\"", "set_led 1 2 3, Red, icon.png #fff", "\"disabled_activators\"", "\"sparkle\"", "\"long_press_time\"\t\t\"300\"", "mouse_wheel SCROLL_UP, Zoom  in, , ", "\"Triple_Press\""] {
             assert!(written.contains(kept), "{kept} is missing in {written}");
         }
+        doc.set_activators("4", "button_a", &[]);
+        let written = read(&doc).write();
+        assert!(written.contains("\"disabled_activators\"") && !written.contains("Full_Press"), "{written}");
     }
 
     #[test]

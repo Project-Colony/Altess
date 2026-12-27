@@ -215,6 +215,48 @@ pub fn save_custom_layout(account: u32, app_id: AppId, doc: &LayoutDocument) -> 
     Ok(BindingChoice::Custom(id))
 }
 
+/// Write a layout of the player again, after a change.
+pub fn update_custom_layout(account: u32, app_id: AppId, id: &LayoutId, doc: &LayoutDocument) -> Result<(), String> {
+    store_layout(account, app_id, "custom", &format!("{}.vdf", id.0), doc)
+}
+
+/// Delete a layout from Aurora's own folder: one of the player, or a copy from the community.
+/// Files of Steam and of games are never touched.
+pub fn delete_layout(account: u32, app_id: AppId, choice: &BindingChoice) -> Result<(), String> {
+    let (kind, name) = match choice {
+        BindingChoice::Custom(id) => ("custom", format!("{}.vdf", id.0)),
+        BindingChoice::Community(id) => ("community", format!("{id}.vdf")),
+        _ => return Err("this layout is not Aurora's to delete".into()),
+    };
+    managed(account, app_id, kind, false).and_then(|dir| dir.remove(&name)).map_err(|err| err.to_string())
+}
+
+/// Where a layout came from, as Steam writes it in `progenitor`.
+pub fn layout_address(choice: &BindingChoice) -> String {
+    match choice {
+        BindingChoice::Auto | BindingChoice::Custom(_) => String::new(),
+        BindingChoice::LocalFile(path) => path.display().to_string(),
+        BindingChoice::Workshop(id) | BindingChoice::Community(id) => format!("workshop://{id}"),
+        BindingChoice::Template(TemplateChoice::Installed(name)) => format!("template://{}", name.0),
+        BindingChoice::Template(TemplateChoice::BuiltIn(template)) => format!("template://aurora/{template:?}"),
+    }
+}
+
+/// The layout behind [`layout_address`]. An address that Aurora did not write leads nowhere.
+pub fn layout_at(account: u32, app_id: AppId, address: &str) -> Option<BindingChoice> {
+    if let Some(name) = address.strip_prefix("template://aurora/") {
+        return BuiltInTemplate::ALL.into_iter().find(|t| format!("{t:?}") == name).map(|t| BindingChoice::Template(TemplateChoice::BuiltIn(t)));
+    }
+    if let Some(name) = address.strip_prefix("template://") {
+        return TemplateFileName::try_from(name.to_string()).ok().map(|name| BindingChoice::Template(TemplateChoice::Installed(name)));
+    }
+    if let Some(id) = address.strip_prefix("workshop://").and_then(|id| id.parse().ok()) {
+        let here = managed(account, app_id, "community", false).is_ok_and(|dir| dir.read(&format!("{id}.vdf")).is_ok());
+        return Some(if here { BindingChoice::Community(id) } else { BindingChoice::Workshop(id) });
+    }
+    Some(PathBuf::from(address)).filter(|path| path.is_absolute() && path.is_file()).map(BindingChoice::LocalFile)
+}
+
 pub fn managed_bindings_dir(account: u32, app_id: AppId) -> PathBuf {
     crate::store::config_dir()
         .join("controller-bindings")
@@ -916,6 +958,22 @@ mod tests {
             "duplicate Flick Stick: {labels:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_edited_layout_finds_its_way_back_and_can_be_deleted() {
+        use TemplateChoice::{BuiltIn, Installed};
+        for choice in [
+            BindingChoice::Template(BuiltIn(BuiltInTemplate::Keyboard)),
+            BindingChoice::Template(Installed(TemplateFileName("controller_xboxone_wasd.vdf".into()))),
+            BindingChoice::Workshop(1744110334),
+        ] {
+            assert_eq!(layout_at(1, 4_000_000_001, &layout_address(&choice)), Some(choice));
+        }
+        for lost in ["", "autosave://C:\\layout.vdf", "/no/such/layout.vdf", "template://../../secret"] {
+            assert_eq!(layout_at(1, 4_000_000_001, lost), None, "{lost}");
+        }
+        assert!(delete_layout(1, 4_000_000_001, &BindingChoice::LocalFile("/etc/hosts".into())).is_err());
     }
 
     #[test]
