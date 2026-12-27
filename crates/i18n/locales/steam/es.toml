@@ -1505,10 +1505,11 @@
 "Steam didn't start. Open Steam yourself, then try again." = "Steam no se ha iniciado. Abre Steam e inténtalo de nuevo."
 "Steam is running but not signed in. Sign in to the Steam window, then try again." = "Steam está abierto, pero sin sesión iniciada. Inicia sesión en la ventana de Steam e inténtalo de nuevo."
 "Aurora is downloading this game. Let it finish, or remove it from the downloads first." = "Aurora está descargando este juego. Deja que termine o quítalo antes de las descargas."
-"The official Steam client is installing this game. Let it finish there first." = "El cliente oficial de Steam está instalando este juego. Deja primero que termine."
+"The official Steam client was asked to install this game. Let it finish there first." = "Se ha pedido al cliente oficial de Steam que instale este juego. Deja primero que termine."
 "Couldn't start Steam: {why}" = "No se pudo iniciar Steam: {why}"
 "Couldn't start Steam Link: {why}" = "No se pudo iniciar Steam Link: {why}"
 "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again." = "El cliente oficial de Steam usa la cuenta {name}, y Aurora otra. Inicia sesión en Steam con la cuenta de Aurora e inténtalo de nuevo."
+"The official Steam client is installing this game too, so Aurora has paused its own download." = "El cliente oficial de Steam también está instalando este juego, así que Aurora ha pausado su propia descarga."
 "The demo starts no other programs." = "La demo no inicia otros programas."
 
 # --- Sign-in and small windows ---
