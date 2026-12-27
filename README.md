@@ -210,7 +210,7 @@ and package.
 | Offline mode and reconnecting | 0.75 | Cached library, offline launches for supported games, and automatic reconnect. Steam's handling of reported offline playtime is unconfirmed. |
 | Library and collections | 0.75 | Search, filters, non-Steam shortcuts, synced collections, and optional hiding of the What's new shelf. Steam's dynamic collections are filled by their filters; the Steam Desktop theme can make them and change their filters. |
 | Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Aurora's scope. |
-| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. Payment is handled on Steam's website, on Linux in Aurora's own window. |
+| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. The Steam Desktop theme has Steam's charts. Payment is handled on Steam's website, on Linux in Aurora's own window. |
 | Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Aurora has no connection to Steam's voice servers yet: its buttons for voice chat open Steam's web chat in Chrome, Chromium or Edge. |
 | Community | 0.75 | Activity feed, profile editing, game hubs, guides, discussions, and Steam groups. Posting and joining have not been tried with a real account. Some community actions still open Steam's website. |
 | Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
@@ -222,7 +222,8 @@ and package.
 | Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Aurora's scope. |
 | Desktop integration | 0.75 | Tray menus and a `steam://` link handler on Windows and Linux. On Linux also notifications through the desktop while the window is hidden, and starting with the session, in the tray if you like. The Flatpak has no link handler or autostart switch. |
 | Settings, languages, and updates | 0.75 | English, French, Spanish, Russian, and Simplified Chinese UI. Windows installer updates automatically; Linux AppImage supports Gear Lever / `.zsync` updates. |
-| Steam Broadcast | 0.25 | Aurora can watch live broadcasts on Linux. Hosting broadcasts is unavailable. |
+| Soundtracks | 0.75 | The Steam Desktop theme shows the tracks of an album and plays them, on Linux and with FFmpeg installed. The other themes only install albums. |
+| Steam Broadcast | 0.25 | Aurora can watch live broadcasts and the games of friends on Linux. Hosting broadcasts is unavailable. |
 | Big Picture | 0.75 | Fullscreen Library, Store, Downloads, Friends, text chat, and settings with controller and keyboard navigation. |
 | Remote Play | 0.25 | Invitations to Remote Play Together and Steam Link open in Valve's own programs. Aurora streams no games. |
 | Game Recording | 0 | No gameplay clip recording. |

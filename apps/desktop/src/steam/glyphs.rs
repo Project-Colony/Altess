@@ -158,6 +158,19 @@ glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
 glyph!(MICROPHONE, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
+glyph!(HOUSE, r##"<path d="M8 2 1 8.4h2V14h3.8V9.8h2.4V14H13V8.4h2z"/>"##);
+glyph!(CURVE, r##"<path d="M1.4 1v13.6H15M4 11.2l3.2-3.4 2 1.8L14 4.6M10.8 4.2h3.5v3.5" fill="none" stroke="#fff" stroke-width="1.1"/>"##);
+glyph!(PLAY_ROUND, r##"<path d="M1 8a7 7 0 1 0 14 0A7 7 0 1 0 1 8z" fill="none" stroke="#fff" stroke-width="1.1"/><path d="M6.2 5v6L11 8z"/>"##);
+// The soundtrack player.
+glyph!(SONG_PLAY, r##"<path d="M3 1.2v13.6L14.4 8z"/>"##);
+glyph!(SONG_PAUSE, r##"<path d="M3.2 1.6h3.5v12.8H3.2zM9.3 1.6h3.5v12.8H9.3z"/>"##);
+glyph!(SONG_BACK, r##"<path d="M2 2.6h2v10.8H2zM14 2.6v10.8L5 8z"/>"##);
+glyph!(SONG_NEXT, r##"<path d="M12 2.6h2v10.8h-2zM2 2.6v10.8L11 8z"/>"##);
+glyph!(SONG_SHUFFLE, r##"<path d="M.8 4.4h3l6.4 7.2h2.6M.8 11.6h3l1.9-2.1M8.3 6.5l1.9-2.1h2.6" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M12 1.9 15.6 4.4 12 6.9zM12 9.1l3.6 2.5L12 14.1z"/>"##);
+glyph!(SONG_REPEAT, r##"<path d="M1.8 8V5.8c0-1 .6-1.6 1.6-1.6h8.4M14.2 8v2.2c0 1-.6 1.6-1.6 1.6H4.2" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M10.8 1.7l3.6 2.5-3.6 2.5zM5.2 9.3 1.6 11.8l3.6 2.5z"/>"##);
+glyph!(SONG_REPEAT_ONE, r##"<path d="M1.8 8V5.8c0-1 .6-1.6 1.6-1.6h8.4M14.2 8v2.2c0 1-.6 1.6-1.6 1.6H4.2" fill="none" stroke="#fff" stroke-width="1.6"/><path d="M10.8 1.7l3.6 2.5-3.6 2.5zM5.2 9.3 1.6 11.8l3.6 2.5zM7.3 6h1.5v4.1H7.5V7.3l-.8.2V6.4z"/>"##);
+glyph!(DISC, r##"<path d="M8 .8a7.2 7.2 0 1 0 0 14.4A7.2 7.2 0 1 0 8 .8zM6 4.6l5.4-1.2v6.5a1.7 1.5 0 1 1-1.2-1.4V5.5L7.2 6.2v4.9a1.7 1.5 0 1 1-1.2-1.4z"/>"##);
+glyph!(SPEAKER_MUTE, r##"<path d="M1 5.6h2.8L8 2v12l-4.2-3.6H1z"/><path d="m10.2 5.8 4.4 4.4M14.6 5.8l-4.4 4.4" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
 // Voice chat. The bubble stands for a voice chat to begin, the door with the arrow for one to leave.
 glyph!(VOICE, r##"<path d="M3 1.7h10c1 0 1.6.6 1.6 1.6v6c0 1-.6 1.6-1.6 1.6H8.3L4.6 14.4v-3.5H3c-1 0-1.6-.6-1.6-1.6v-6c0-1 .6-1.6 1.6-1.6z" fill="none" stroke="#fff" stroke-width="1.2"/><path d="M4.3 5.3h1.2v2H4.3zM6.3 3.7h1.2v5.2H6.3zM8.3 4.8h1.2v3H8.3zM10.4 5.5h1.2v1.6h-1.2z"/>"##);
 glyph!(DOOR, r##"<path d="M9.2 1.7h5v12.6h-5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
@@ -195,6 +208,7 @@ mod tests {
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
+            HOUSE, CURVE, PLAY_ROUND, SONG_PLAY, SONG_PAUSE, SONG_BACK, SONG_NEXT, SONG_SHUFFLE, SONG_REPEAT, SONG_REPEAT_ONE, DISC, SPEAKER_MUTE,
             VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
             SMILE, FACE, RECENT, STICKER, COPY_LINK, TRASH, SPARKLES,
         ] {

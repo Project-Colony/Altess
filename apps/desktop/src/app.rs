@@ -486,6 +486,8 @@ pub struct SteamApp {
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
     anti_cheat_notices: VecDeque<AntiCheatNotice>,
+    /// Games that wait until their license agreements are accepted.
+    pub(crate) agreements: VecDeque<crate::agreement::Waiting>,
     /// Games that wait for Proton, a runtime or redistributables.
     pub(crate) tools_notices: VecDeque<crate::builtin::tools::Notice>,
     shared_copy_notices: VecDeque<SharedCopyNotice>,
@@ -645,6 +647,9 @@ impl SteamApp {
         client::set_app_bindings(prefs.controller_bindings.clone());
         #[cfg(not(windows))]
         client::shaders::set_precompile(prefs.precompile_shaders);
+        if !demo {
+            crate::music::player().load(client::store::config_dir().join("music.json"));
+        }
         let notes = if demo { Default::default() } else { crate::notes::Notes::in_folder(client::store::config_dir().join("notes")) };
         let notes = Arc::new(Mutex::new(notes));
         let mut registry = crate::builtin::registry(rt.handle().clone(), cc.egui_ctx.clone(), flags.clone(), themes.clone(), library_layout.clone(), notes.clone());
@@ -746,6 +751,7 @@ impl SteamApp {
             anti_cheat_notices: VecDeque::new(),
             tools_notices: VecDeque::new(),
             shared_copy_notices: VecDeque::new(),
+            agreements: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
@@ -897,6 +903,12 @@ impl SteamApp {
             if matches!(e, Event::Apps(_) | Event::SteamTools(_) | Event::DownloadFinished { .. } | Event::ToolRemoved { .. }) {
                 crate::builtin::tools::changed(ctx);
             }
+            // Which of the installed apps are soundtracks is known only now, and
+            // with it where the files of those are.
+            let elsewhere = |id| self.local.installed(id).is_some_and(|g| local::installed_in(&g.library, id).is_some_and(|now| now.install_dir != g.install_dir));
+            if let Event::Apps(apps) = &e && apps.iter().any(|a| a.kind == "music" && elsewhere(a.app_id)) {
+                self.reload_local_async(ctx);
+            }
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
                 let open = (!hidden && self.prefs.page == "community" && self.current_arg.as_deref() == Some(&m.friend.to_string()))
@@ -955,12 +967,15 @@ impl SteamApp {
                 self.notify(now, hidden, &e);
             }
             crate::offline_ui::on_event(self, &e, now);
+            crate::agreement::on_event(self, &e);
+            crate::steam::launch_choice::on_event(self, &e);
             if other_account(&self.state, &e) {
                 self.steam.friends.forget_account();
                 self.steam.chat.forget_account();
                 self.friends_window.forget_account();
                 self.overlay.forget_account();
                 self.friend_dialog = None;
+                crate::music::player().forget_account();
             }
             self.state.apply(&e);
             let nameless = crate::steam::game_invite::nameless(&self.state, &e);
@@ -983,6 +998,8 @@ impl SteamApp {
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
+                    } else if std::env::args().any(|a| a == "--music") {
+                        crate::demo::play_music();
                     }
                     if self.login.not_kept() {
                         self.prefs.auto_login = None;
@@ -994,6 +1011,8 @@ impl SteamApp {
                     self.anti_cheat_notices.clear();
                     self.tools_notices.clear();
                     self.shared_copy_notices.clear();
+                    self.agreements.clear();
+                    self.steam.launch_choices.clear();
                     // Questions of the session that is over.
                     crate::steam::menus::stay(ctx);
                     self.activate = None;
@@ -1080,6 +1099,7 @@ impl SteamApp {
                     }
                 }
                 Event::GameStarted { app_id } => {
+                    crate::music::player().game_started();
                     self.tray_game = false;
                     self.overlay.game_started(*app_id, client::app_overlay_enabled(*app_id));
                     if let Some(p) = self.launch_popup.as_mut().filter(|p| p.app_id == *app_id) {
@@ -1239,15 +1259,21 @@ impl SteamApp {
     pub fn go_back(&mut self) {
         if let Some((p, a)) = self.back.pop() {
             self.forward.push((self.prefs.page.clone(), self.current_arg.clone()));
-            self.go(p, a);
+            self.return_to(p, a);
         }
     }
 
     pub fn go_forward(&mut self) {
         if let Some((p, a)) = self.forward.pop() {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
-            self.go(p, a);
+            self.return_to(p, a);
         }
+    }
+
+    /// Show a page again, without what its link did: ask a friend to be watched, say.
+    fn return_to(&mut self, page: String, arg: Option<String>) {
+        let arg = crate::links::retained_page_arg(&page, arg.as_deref()).map(String::from);
+        self.go(page, arg);
     }
 
     pub fn apply_actions(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
@@ -1529,6 +1555,14 @@ impl SteamApp {
         sync_texture(ctx, &mut self.logo_tex, logo_path.as_deref(), egui::TextureWrapMode::ClampToEdge, "theme-logo");
     }
 
+    /// The next track, and what pauses the music. Also while the window gets no frames.
+    fn tick_music(&mut self, ctx: &egui::Context) {
+        let error = crate::music::player().tick(ctx, self.state.voice.call.is_some());
+        if let Some(e) = error {
+            self.toast(ctx.input(|i| i.time), i18n::t!("Couldn't play the music"), i18n::tr_dyn(&e));
+        }
+    }
+
     /// A game waits for an answer before it starts.
     fn launch_question(&mut self, actions: &mut Vec<Action>) -> bool {
         let env = Env {
@@ -1537,7 +1571,7 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty() || !self.agreements.is_empty() || !self.steam.launch_choices.is_empty()
     }
 
     /// Ask before a link of the web window starts a game.
@@ -1788,6 +1822,14 @@ impl SteamApp {
         }
         match crate::links::parse(raw) {
             Some(Link::Run(id)) => match self.local.games.iter().find(|g| g.app_id == id) {
+                // A soundtrack: the library plays it, and nothing starts.
+                Some(_) if self.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| a.kind == "music") => {
+                    let env = Env {
+                        state: &self.state, local: &self.local, theme: &self.prefs.theme,
+                        zoom: self.prefs.zoom, client: &self.client, actions,
+                    };
+                    self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.run_main_action(cx, id));
+                }
                 Some(g) => {
                     let now = ctx.input(|i| i.time);
                     self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(id, g.name.clone(), now));
@@ -1804,6 +1846,7 @@ impl SteamApp {
             Some(Link::Install(id)) => actions.push(nav("library", Some(format!("install:{id}")))),
             Some(Link::Uninstall(id)) => actions.push(nav("library", Some(format!("uninstall:{id}")))),
             Some(Link::Validate(id)) => actions.push(nav("library", Some(format!("ask-verify:{id}")))),
+            Some(Link::CdKeys(id)) if ui::steam(&self.prefs.theme) => actions.push(nav("library", Some(format!("cdkeys:{id}")))),
             Some(Link::Store(id)) => actions.push(nav("store", Some(format!("app:{id}")))),
             Some(Link::Connect { addr, password }) => {
                 let target = match password {
@@ -1812,12 +1855,13 @@ impl SteamApp {
                 };
                 actions.push(nav("servers", Some(target)));
             }
+            Some(Link::Watch(id)) => actions.push(nav(crate::builtin::community_home::PAGE, Some(format!("watch:{id}")))),
             Some(Link::Page(p)) => actions.push(nav(p, None)),
             // Over a game the page opens in the overlay.
             Some(Link::Friends) if ui::steam(&self.prefs.theme) && !self.bigpicture.active && !self.overlay.is_visible() => crate::steam::friends::open(self),
             Some(Link::Friends) => actions.push(nav("community", None)),
             Some(Link::Show) => {}
-            Some(Link::Unsupported) => {
+            Some(Link::Unsupported | Link::CdKeys(_)) => {
                 let link: String = raw.chars().take(100).collect();
                 self.toast(ctx.input(|i| i.time), i18n::t!("This Steam link isn't supported."), link);
             }
@@ -2193,6 +2237,7 @@ impl eframe::App for SteamApp {
         crate::voice_keys::look_at_focus(ctx);
         let mut actions = Vec::new();
         self.drain_events(ctx, &mut actions);
+        self.tick_music(ctx);
         self.handle_tray(ctx, frame, &mut actions);
         if self.exiting {
             return;
@@ -2689,6 +2734,14 @@ impl eframe::App for SteamApp {
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
             self.shared_copy_question(&ctx);
+            crate::agreement::question(self, &ctx);
+            if let Some((app_id, key)) = crate::steam::launch_choice::question(self, &ctx) {
+                let env = Env {
+                    state: &self.state, local: &self.local, theme: &self.prefs.theme,
+                    zoom: self.prefs.zoom, client: &self.client, actions: &mut actions,
+                };
+                self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.keep_launch_entry(app_id, key));
+            }
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

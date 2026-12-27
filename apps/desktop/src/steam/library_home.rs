@@ -784,6 +784,12 @@ impl Library {
     fn steam_picture(&self, ctx: &Ctx, game: &Game) -> String {
         match self.custom_index(game.id) {
             Some(i) => self.custom_capsule(i).unwrap_or_default(),
+            // A soundtrack has the picture on the front of the album.
+            None if let Some(cover) = ctx.state.apps.as_ref().and_then(|a| a.get(&game.id)?.album.as_ref()?.cover.as_deref())
+                && props::custom_art(game.id, "capsule").is_none() =>
+            {
+                art::icon(game.id, cover)
+            }
             None => props::capsule_for(game.id, &ctx.local.steam_root, ctx.state.steam_id, &ctx.local.accounts),
         }
     }
