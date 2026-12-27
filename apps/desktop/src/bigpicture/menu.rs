@@ -176,6 +176,9 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
     if header_clicked && action.is_none() && f.app.state.steam_id != 0 {
         action = Some(MenuAction::Page(Page::Profile(f.app.state.steam_id)));
     }
+    if active && action.is_none() && menu.view == View::ConfirmQuit && !f.app.exit_still_asks() {
+        action = Some(MenuAction::Quit);
+    }
     let height = rows.y - top + 10.0 * s;
     if menu.view == View::Main && footer.is_positive() {
         let clip = footer.intersect(screen);

@@ -312,6 +312,11 @@ impl ExitWait {
     }
 }
 
+/// The game that the question before exiting is about, as long as it runs.
+fn still_runs(game: Option<model::AppId>, state: &client::State) -> Option<model::AppId> {
+    game.filter(|id| state.playing == Some(*id))
+}
+
 /// Whether a later start of Aurora brings up the window. An exit that waits is
 /// called off then.
 fn wants_window(request: &crate::links::LinkRequest, exit: &mut Option<ExitWait>) -> bool {
@@ -1771,10 +1776,16 @@ impl SteamApp {
         Some((id, !client::in_use(&dir)))
     }
 
+    /// Whether the question before exiting still has a reason. The download can
+    /// end and the game can close while it is open.
+    pub(crate) fn exit_still_asks(&self) -> bool {
+        self.downloading() || still_runs(self.exit_game, &self.state).is_some()
+    }
+
     /// What the question before exiting says, one text for each reason to ask.
     pub(crate) fn exit_reasons(&self) -> Vec<String> {
         let download = self.downloading().then(|| i18n::t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = self.downloading_name()));
-        let game = self.exit_game.filter(|_| self.state.playing == self.exit_game).and_then(|id| self.state.app_name(id));
+        let game = still_runs(self.exit_game, &self.state).and_then(|id| self.state.app_name(id));
         let game = game.map(|name| i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora.", game = name));
         download.into_iter().chain(game).collect()
     }
@@ -1817,6 +1828,9 @@ impl SteamApp {
     }
 
     fn exit_dialog(&mut self, ctx: &egui::Context) {
+        if self.confirm_exit && !self.exit_still_asks() {
+            self.answer_exit(ctx, ExitAnswer::Exit);
+        }
         if ui::steam(&self.prefs.theme) && crate::steam::launch::exit_dialog(self, ctx) {
             return;
         }
@@ -2678,7 +2692,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, Event, ExitWait, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, wants_window, way};
+    use super::{ChatTarget, Event, ExitWait, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_runs, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2740,6 +2754,18 @@ mod tests {
         }
         state.apply(&sent);
         assert!(wait.over(&state, t0 + s(3)));
+    }
+
+    #[test]
+    fn the_question_before_exiting_ends_with_its_game() {
+        let mut state = State::default();
+        state.apply(&Event::GameStarted { app_id: 620 });
+        assert_eq!(still_runs(Some(620), &state), Some(620));
+        assert_eq!(still_runs(None, &state), None, "a game whose saves the official client sends");
+        state.apply(&Event::GameStopped { app_id: 620 });
+        assert_eq!(still_runs(Some(620), &state), None);
+        state.apply(&Event::GameStarted { app_id: 440 });
+        assert_eq!(still_runs(Some(620), &state), None, "another one");
     }
 
     #[test]
