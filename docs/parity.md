@@ -191,7 +191,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | All Steam notification types with game art or avatars, toasts | Done |
-| Tray icon with Steam's menu, close to tray | Done |
+| Tray icon with Steam's menu, close to tray, and on Linux the five games played last | Done |
 
 ## Settings, languages, updates
 

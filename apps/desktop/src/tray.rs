@@ -28,6 +28,7 @@ pub enum TrayCmd {
     /// A chat in the Friends window (a click on a notification).
     Chat(crate::builtin::group_chat::ChatTarget),
     Status(PersonaState),
+    Play(model::AppId),
     Exit,
 }
 
@@ -45,6 +46,10 @@ impl From<TrayCmd> for TrayEvent {
 /// `aurora --tray` starts without a window (Settings > Interface > start with
 /// the computer).
 pub const START_ARG: &str = "--tray";
+
+/// How many of the games played last the menu offers (like Steam's).
+#[cfg(target_os = "linux")]
+const RECENT: usize = 5;
 
 const MENU_W: f32 = 270.0;
 const MENU_ID: &str = "tray-menu";
@@ -216,7 +221,10 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
     #[cfg(target_os = "linux")]
     {
         let d = snapshot(app);
-        let info = crate::tray_linux::MenuInfo { signed_in: d.signed_in, name: d.name, state: d.me.state, online: d.online, download: d.download, language: format!("{:?}", i18n::language()) };
+        let mut actions = Vec::new();
+        let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut actions };
+        let recent = app.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.recent_installed(cx, RECENT)).filter(|_| d.signed_in).unwrap_or_default();
+        let info = crate::tray_linux::MenuInfo { signed_in: d.signed_in, name: d.name, state: d.me.state, online: d.online, download: d.download, language: format!("{:?}", i18n::language()), recent };
         if let Some(l) = &mut app.tray.linux {
             l.set_info(info);
         }

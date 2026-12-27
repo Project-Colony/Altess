@@ -407,6 +407,9 @@ pub struct SteamApp {
     /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while Aurora's OSK is active.
     last_ime_allowed: Option<bool>,
     pub tray: crate::tray::Tray,
+    /// A game was started from the tray's menu: a question about it brings up
+    /// the window, which may be open behind others.
+    tray_game: bool,
     notifier: crate::notify::Notifier,
     /// Friends' states that arrive before this belong to the sign-in, not to
     /// something they just did.
@@ -645,6 +648,7 @@ impl SteamApp {
             exiting: false,
             cart_count: None,
             confirm_exit: false,
+            tray_game: false,
             exit_game: None,
             exit_wait: None,
             web_game: None,
@@ -965,6 +969,7 @@ impl SteamApp {
                     }
                 }
                 Event::GameStarted { app_id } => {
+                    self.tray_game = false;
                     self.overlay.game_started(*app_id, client::app_overlay_enabled(*app_id));
                     if let Some(p) = self.launch_popup.as_mut().filter(|p| p.app_id == *app_id) {
                         p.stage = crate::launch_popup::Stage::Running(now);
@@ -1681,6 +1686,30 @@ impl SteamApp {
                     self.friends_window.group_ui.chat_id = None;
                 }
                 TrayCmd::Status(s) => self.client.send(Command::SetPersonaState(s)),
+                TrayCmd::Play(id) => {
+                    use crate::builtin::library::{Library, MainAction};
+                    self.exit_wait = None;
+                    let env = Env {
+                        state: &self.state, local: &self.local, theme: &self.prefs.theme,
+                        zoom: self.prefs.zoom, client: &self.client, actions,
+                    };
+                    let ready = self.registry.with_ext::<Library, _>("library", env, |lib, cx| {
+                        let ready = lib.main_action(cx, id) == MainAction::Play;
+                        if ready {
+                            lib.run_main_action(cx, id);
+                        }
+                        ready
+                    });
+                    if ready == Some(true) {
+                        self.tray_game = true;
+                        let name = self.local.games.iter().find(|g| g.app_id == id).map(|g| g.name.clone()).unwrap_or_default();
+                        self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(id, name, ctx.input(|i| i.time)));
+                    } else {
+                        // Running, updating…: its page says so, and what to do.
+                        self.show_window(ctx, frame, event.activation_token);
+                        actions.push(Action::Navigate { page: "library".into(), arg: Some(id.to_string()) });
+                    }
+                }
                 TrayCmd::Exit => {
                     self.request_exit(ctx);
                     // There is a question, or something to wait for.
@@ -1939,8 +1968,9 @@ impl eframe::App for SteamApp {
         if self.exiting {
             return;
         }
-        if (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.launch_question(&mut actions) {
+        if (self.hidden || self.tray_game || ctx.input(|i| i.viewport().minimized == Some(true))) && self.launch_question(&mut actions) {
             self.show_window(ctx, frame, None);
+            self.steam.settings.to_main |= std::mem::take(&mut self.tray_game);
         }
         self.settle_in_tray(ctx, frame);
         if std::mem::take(&mut self.steam.settings.to_main) {

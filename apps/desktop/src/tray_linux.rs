@@ -22,6 +22,8 @@ pub struct MenuInfo {
     pub online: usize,
     pub download: Option<String>,
     pub language: String,
+    /// The games played last, newest first.
+    pub recent: Vec<(model::AppId, String)>,
 }
 
 pub struct LinuxTray {
@@ -158,6 +160,10 @@ impl ksni::Tray for Sni {
             );
         }
         menu.push(MenuItem::Separator);
+        if !d.recent.is_empty() {
+            menu.extend(d.recent.iter().map(|(id, name)| item(name, TrayCmd::Play(*id), true)));
+            menu.push(MenuItem::Separator);
+        }
         let with = |text: &str, extra: Option<String>| match extra {
             Some(e) => format!("{text}  ({e})"),
             None => text.to_string(),
@@ -185,4 +191,28 @@ fn icon(size: u32) -> ksni::Icon {
         px.rotate_right(1); // RGBA → ARGB
     }
     ksni::Icon { width: size as i32, height: size as i32, data }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ksni::Tray;
+
+    #[test]
+    fn the_games_played_last_stand_above_the_pages() {
+        let (tx, rx) = mpsc::channel();
+        let mut sni = Sni { tx, ctx: Default::default(), info: MenuInfo::default(), icons: Vec::new(), wayland: false, online: Default::default() };
+        let labels = |sni: &Sni| sni.menu().into_iter().map(|entry| match entry {
+            MenuItem::Standard(entry) => entry.label,
+            MenuItem::Separator => "-".into(),
+            _ => "?".into(),
+        }).collect::<Vec<_>>();
+        assert_eq!(labels(&sni)[..3], ["Open Aurora", "-", "Store"]);
+
+        sni.info.recent = vec![(620, "Portal 2".into()), (4000, "Half_Life".into())];
+        assert_eq!(labels(&sni)[..6], ["Open Aurora", "-", "Portal 2", "Half__Life", "-", "Store"]);
+        let Some(MenuItem::Standard(game)) = sni.menu().into_iter().nth(2) else { panic!("no entry") };
+        (game.activate)(&mut sni);
+        assert!(matches!(rx.try_recv().unwrap().command, TrayCmd::Play(620)));
+    }
 }
