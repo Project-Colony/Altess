@@ -457,8 +457,8 @@ impl Library {
                     PropTab::Updates => self.steam_rules(ui, ctx, game),
                     PropTab::Files => self.steam_files(ui, ctx, game),
                     PropTab::Betas => self.steam_versions(ui, ctx, game),
-                    PropTab::Controller => self.steam_input(ui, ctx, game),
                     PropTab::Recording => self.steam_recording(ui, ctx, game),
+                    PropTab::Controller => self.steam_input(ui, game),
                     PropTab::Privacy => self.steam_privacy(ui, ctx, game),
                     PropTab::Customization => self.steam_customization(ui, ctx, game),
                     PropTab::Dlc | PropTab::Workshop => {}
@@ -971,7 +971,7 @@ impl Library {
 
     // ---------- controller ----------
 
-    fn steam_input(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
+    fn steam_input(&mut self, ui: &mut Ui, game: &Game) {
         s::text(ui, t!("Steam Input allows any controller to be used with any Steam game and enables controller reconfiguration."), 14.0, 20.0, s::TEXT_DIM);
         ui.add_space(10.0);
         let sentence = t!("Use the {link} to see more details or remap your controller.");
@@ -992,7 +992,7 @@ impl Library {
             }).inner
         });
         if open.inner {
-            self.steam_go(ctx, "settings", format!("controller:{}", game.id));
+            self.steam_layout_of(game.id);
         }
         ui.add_space(5.0);
 

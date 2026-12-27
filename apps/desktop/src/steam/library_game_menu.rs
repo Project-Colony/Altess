@@ -312,6 +312,9 @@ impl Library {
         if super::cd_keys::offered(ctx, id) {
             entry(ui, t!("CD keys|menu"), Pick::CdKeys, pick);
         }
+        if super::controller_layout::offered(ctx, id) {
+            line(ui, t!("Controller layout"), MenuAct::Layout);
+        }
         if self.steam.game_menu.suggested {
             entry(ui, t!("Dismiss from Play Next suggestions"), Pick::Dismiss, pick);
         }

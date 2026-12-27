@@ -843,6 +843,10 @@ impl Library {
         let heart = game.custom.is_none();
         let round = |back: f32| Rect::from_min_size(pos2(row.right() - 32.0 - 42.0 * back, row.center().y - 16.0), Vec2::splat(32.0));
         let last = if heart { 1.0 } else { 0.0 };
+        let pad = game.custom.is_none() && super::controller_layout::offered(ctx, game.id);
+        if pad && round_button(ui, "pad", round(last + 2.0), glyphs::PAD, t!("Configure Controller"), false, None).clicked() {
+            self.menu_request = Some((game.id, MenuAct::Layout));
+        }
         let private = ctx.state.app_private(game.id) == Some(true);
         let place = round(last + 1.0);
         let badge = Rect::from_min_size(place.min - Vec2::splat(8.0), Vec2::splat(17.0));
@@ -879,7 +883,7 @@ impl Library {
                 self.menu_request = Some((game.id, MenuAct::Favorite));
             }
         }
-        let mut right = place.left() - 10.0;
+        let mut right = place.left() - 10.0 - if pad { 42.0 } else { 0.0 };
         // What plugins add to a game.
         let extras = Rect::from_min_max(pos2(end + 26.0, row.top()), pos2(right, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("extras").max_rect(extras).layout(Layout::right_to_left(Align::Center)));
@@ -1807,6 +1811,25 @@ pub(super) mod tests {
         // Its start ends at once, as in Steam.
         bench.apply(client::Event::GameLaunching { app_id: 620 });
         assert_eq!(press(&mut bench), ["StopGame { app_id: 620 }"]);
+    }
+
+    #[test]
+    fn a_game_for_controllers_has_the_way_to_its_layout() {
+        let mut bench = Bench::new(true);
+        bench.state.apps.as_mut().unwrap().get_mut(&620).unwrap().categories = vec![28];
+        bench.frame(vec![]);
+        // Left of the cog, and before it for the keyboard too.
+        let at = pos2(834.0, 353.0);
+        let mut reached = Vec::new();
+        for _ in 0..3 {
+            bench.frame(vec![key(egui::Key::Tab)]);
+            reached.push(bench.focused().expect("a focus").center());
+        }
+        assert_eq!(reached[1..], [at, pos2(876.0, 353.0)]);
+        for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(at, true)], vec![button(at, false)]] {
+            bench.frame(events);
+        }
+        assert!(matches!(bench.library.menu_request, Some((620, MenuAct::Layout))));
     }
 
     #[test]

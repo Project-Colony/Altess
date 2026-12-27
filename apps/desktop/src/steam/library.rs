@@ -10,6 +10,8 @@ mod album;
 mod cd_keys;
 #[path = "library_collections.rs"]
 mod collections;
+#[path = "controller_layout.rs"]
+mod controller_layout;
 #[path = "library_dialogs.rs"]
 mod dialogs;
 #[path = "library_downloads.rs"]
@@ -55,6 +57,8 @@ pub(super) struct State {
     recent: recent::State,
     cd_keys: Option<cd_keys::Keys>,
     album: album::State,
+    /// The window for the controller layout of a game.
+    layout: controller_layout::State,
     /// The game whose properties are on screen.
     pub(super) properties: Option<AppId>,
     /// A window of its own opened something in the main window, which has to come to the front.
@@ -78,6 +82,7 @@ impl State {
         if let client::Event::DownloadFinished { app_id, .. } | client::Event::MoveFinished { app_id, .. } | client::Event::VerifyFinished { app_id, .. } = event {
             crate::music::player().forget(*app_id);
         }
+        self.layout.on_event(event);
         match event {
             client::Event::CdKey { app_id, result } => {
                 if let Some(open) = &mut self.cd_keys {
