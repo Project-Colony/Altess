@@ -414,7 +414,12 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
     // Whoever began the call stands first.
     let mine = call.is_some_and(|c| c.mine);
     let mut theirs = None;
+    let end = rect.right() - if both { 8.0 } else { 56.0 };
     for own in [mine, !mine] {
+        // In a narrow window the round button would lie on them.
+        if x + 36.0 > end {
+            break;
+        }
         let at = Rect::from_min_size(pos2(x, rect.top() + 1.0), Vec2::splat(36.0));
         x += 44.0;
         if own {
@@ -455,8 +460,8 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
     } else {
         (t!("Voice chatting with {name}", name = name), hex(0x87dfa3), false)
     };
-    let end = rect.right() - if both { 8.0 } else { 56.0 };
-    let words = cut(ui, &words, w::font(12.0), end - x);
+    // Three dots alone tell nothing.
+    let words = cut(ui, if end - x < 24.0 { "" } else { &words }, w::font(12.0), (end - x).max(0.0));
     let at = s::galley(ui.painter(), pos2(x, rect.center().y), Align::Min, words, color);
     if link && at.width() > 0.0 {
         help_link(ui, at);
@@ -1199,6 +1204,12 @@ mod tests {
         let first = place(&texts, "Decline").right() + 16.0 + 8.0;
         assert_eq!(b.click(pos2(first + 18.0, 20.0), over_the_chat), []);
         assert_eq!(b.click(pos2(first + 44.0 + 18.0, 20.0), over_the_chat), [VoiceOp::Accept(WREN)]);
+        // Without room for the pictures the cross stands alone.
+        let within = |wide: f32| move |ui: &mut Ui, state: &Client, client: &Into| friend_bar(ui, Rect::from_min_size(Pos2::ZERO, vec2(wide, OVER_CHAT)), state, client, WREN, 1.0).0.is_some();
+        let needed = first + 36.0 + 56.0;
+        assert_eq!([needed + 1.0, needed - 1.0].map(|wide| b.frame(vec![], within(wide)).1), [true, false]);
+        assert!(!b.texts(within(needed - 1.0)).iter().any(|t| t.0.contains('…')));
+        assert_eq!(b.click(pos2(needed - 1.0 - 32.0, 20.0), within(needed - 1.0)), [VoiceOp::Decline(WREN)]);
         // Who calls waits like a message, in the tab too.
         assert!(calls(&b.state, WREN) && !calls(&b.state, NOVA));
     }
