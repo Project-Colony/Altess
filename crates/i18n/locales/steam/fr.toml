@@ -17,6 +17,16 @@
 "Downloads - {done} of {all} Items Complete" = "Téléchargements terminés : {done} sur {all}"
 "Downloads Paused - {n} Item Queued" = "Téléchargements en pause : {n} téléchargement en attente"
 "Downloads Paused - {n} Items Queued" = "Téléchargements en pause : {n} téléchargements en attente"
+"Copy|steam" = "Copier"
+"Back|page" = "Précédent"
+"Forward|page" = "Suivant"
+"Reload|steam" = "Recharger"
+"Open link in new tab" = "Ouvrir le lien dans un nouvel onglet"
+"Copy link address" = "Copier l'adresse du lien"
+"Copy page URL|steam" = "Copier l'adresse de la page"
+"{site} says" = "{site} dit"
+"We are unable to reach the server. Please check your internet connection." = "Impossible de joindre le serveur. Veuillez vérifier votre connexion Internet."
+"Close find bar" = "Fermer la barre de recherche"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Afficher"

@@ -17,6 +17,16 @@
 "Downloads - {done} of {all} Items Complete" = "Загрузки — завершено {done} из {all}"
 "Downloads Paused - {n} Item Queued" = "Загрузка приостановлена — {n} в очереди"
 "Downloads Paused - {n} Items Queued" = "Загрузка приостановлена — {n} в очереди"
+"Copy|steam" = "Скопировать"
+"Back|page" = "Назад"
+"Forward|page" = "Вперёд"
+"Reload|steam" = "Обновить"
+"Open link in new tab" = "Открыть ссылку в новой вкладке"
+"Copy link address" = "Скопировать адрес ссылки"
+"Copy page URL|steam" = "Скопировать адрес страницы"
+"{site} says" = "Уведомление от {site}"
+"We are unable to reach the server. Please check your internet connection." = "Не удалось связаться с сервером. Проверьте подключение к интернету."
+"Close find bar" = "Закрыть строку поиска"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Вид"

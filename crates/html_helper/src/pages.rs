@@ -9,6 +9,9 @@
 //! [`Payment`]: the app never learns where that leads, and it goes on when the
 //! app ends, because it would be lost halfway.
 //!
+//! With `--pages --hidden <file>` the first page has no window: the app draws it
+//! inside its own. `hidden.rs` has that part and the lines for it.
+//!
 //! One line each, UTF-8:
 //!   stdin  <- `HOST <host>`: its https pages are shown here
 //!             `PAYING <host/path>`: a payment begins on this page and those below it
@@ -24,37 +27,41 @@
 //!             a payment came back to Steam, lost the keyboard or was closed
 //!             `LINK <url>` | `CLOSED`
 
-use super::emit;
+use super::{emit, hidden};
 use super::linux::{open_webkit, sym, uri_to_string};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
+use std::fs::File;
 use std::io::BufRead;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-type Ptr = *mut c_void;
-type Str = *const c_char;
-type Later = unsafe extern "C" fn(Ptr) -> c_int;
+pub(super) type Ptr = *mut c_void;
+pub(super) type Str = *const c_char;
+pub(super) type Later = unsafe extern "C" fn(Ptr) -> c_int;
 
 /// The functions of the installed libraries, found by their own names through
 /// WebKitGTK, which brings GTK, GLib, Cairo and its own libsoup with it.
 macro_rules! library {
-    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        struct Api { $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
+    ($api:ident: $($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        pub(super) struct $api { $(pub(super) $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
 
-        fn load() -> Option<Api> {
-            unsafe {
-                let webkit = open_webkit();
-                if webkit.is_null() {
-                    return None;
+        impl $api {
+            pub(super) fn load() -> Option<Self> {
+                unsafe {
+                    let webkit = open_webkit();
+                    if webkit.is_null() {
+                        return None;
+                    }
+                    Some(Self { $($name: sym(webkit, CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()).ok()?)?,)* })
                 }
-                Some(Api { $($name: sym(webkit, CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()).ok()?)?,)* })
             }
         }
     };
 }
+pub(super) use library;
 
-library! {
+library! { Api:
     g_idle_add(Later, Ptr) -> c_uint;
     g_timeout_add(c_uint, Later, Ptr) -> c_uint;
     g_set_prgname(Str);
@@ -147,6 +154,8 @@ library! {
     webkit_settings_set_javascript_can_open_windows_automatically(Ptr, c_int);
     webkit_web_view_get_user_content_manager(Ptr) -> Ptr;
     webkit_user_content_manager_add_style_sheet(Ptr, Ptr);
+    webkit_user_content_manager_add_script(Ptr, Ptr);
+    webkit_user_script_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
     webkit_user_style_sheet_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
     webkit_web_view_load_uri(Ptr, Str);
     webkit_web_view_load_alternate_html(Ptr, Str, Str, Str);
@@ -170,6 +179,8 @@ library! {
     webkit_navigation_action_get_navigation_type(Ptr) -> c_int;
     webkit_navigation_action_is_user_gesture(Ptr) -> c_int;
     webkit_navigation_action_is_redirect(Ptr) -> c_int;
+    webkit_navigation_action_get_mouse_button(Ptr) -> c_uint;
+    webkit_navigation_action_get_modifiers(Ptr) -> c_uint;
     webkit_response_policy_decision_get_request(Ptr) -> Ptr;
     webkit_response_policy_decision_is_mime_type_supported(Ptr) -> c_int;
     webkit_response_policy_decision_is_main_frame_main_resource(Ptr) -> c_int;
@@ -182,13 +193,13 @@ library! {
 
 static API: OnceLock<Api> = OnceLock::new();
 
-fn api() -> &'static Api {
+pub(super) fn api() -> &'static Api {
     API.get().expect("loaded before the first window")
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Rgba {
+pub(super) struct Rgba {
     red: f64,
     green: f64,
     blue: f64,
@@ -221,6 +232,7 @@ enum Line {
     Words(Vec<CString>),
     Load(CString),
     Close,
+    Hidden(hidden::Line),
 }
 
 fn parse(line: &str) -> Option<Line> {
@@ -238,7 +250,7 @@ fn parse(line: &str) -> Option<Line> {
         "WORDS" => Line::Words(rest.split('\t').filter_map(c).collect()),
         "LOAD" if !rest.is_empty() => Line::Load(c(rest)?),
         "CLOSE" => Line::Close,
-        _ => return None,
+        _ => return hidden::parse(line).map(Line::Hidden),
     })
 }
 
@@ -358,6 +370,11 @@ fn word(word: Word) -> CString {
     APP.with(|app| app.words.borrow().get(word as usize).cloned().unwrap_or_default())
 }
 
+/// The hosts whose pages show here, and what holds their cookies.
+pub(super) fn hosts_and_cookies() -> (Vec<String>, Ptr) {
+    APP.with(|app| (app.hosts.borrow().clone(), unsafe { (api().webkit_web_context_get_cookie_manager)(app.context.get()) }))
+}
+
 /// The place of an address that WebKit gave.
 fn place_of(page: &Page, url: &str) -> Place {
     APP.with(|app| place(url, &app.hosts.borrow(), page.payment.get()))
@@ -370,10 +387,10 @@ fn abroad(page: &Page) -> bool {
     page.payment.get() == Payment::On && !steams(&page.at.borrow())
 }
 
-/// One window. It is never freed, so that a late callback finds `closed`.
-struct Page {
-    window: Ptr,
-    view: Ptr,
+/// One page with its window. It is never freed, so that a late callback finds `closed`.
+pub(super) struct Page {
+    pub(super) window: Ptr,
+    pub(super) view: Ptr,
     title: Ptr,
     back: Ptr,
     forward: Ptr,
@@ -388,22 +405,22 @@ struct Page {
     /// Shown for a second in place of the address.
     says: Cell<Option<Word>>,
     /// The address of the page that is shown. One that still loads does not count: it may never come.
-    at: RefCell<String>,
+    pub(super) at: RefCell<String>,
     /// That page came with a valid certificate.
     locked: Cell<bool>,
     payment: Cell<Payment>,
     /// The window whose page opened this one.
     opener: Option<&'static Page>,
     /// The page of the last `LOAD`, until the app knows what became of it.
-    asked: RefCell<Option<CString>>,
+    pub(super) asked: RefCell<Option<CString>>,
     /// The player did something since an address was last given to the app.
-    acted: Cell<bool>,
+    pub(super) acted: Cell<bool>,
     /// The address that loads was given away already.
     left: Cell<bool>,
     /// What loads next is a [`notice`] of ours, and what is shown now is one.
     next_notice: Cell<Option<Notice>>,
     notice: Cell<Option<Notice>>,
-    closed: Cell<bool>,
+    pub(super) closed: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -412,7 +429,7 @@ enum Notice {
     Crashed,
 }
 
-fn connect(object: Ptr, signal: &CStr, handler: *const c_void, data: Ptr) {
+pub(super) fn connect(object: Ptr, signal: &CStr, handler: *const c_void, data: Ptr) {
     unsafe { (api().g_signal_connect_data)(object, signal.as_ptr(), handler, data, std::ptr::null(), 0) };
 }
 
@@ -453,11 +470,25 @@ menu separator { background: #67707b; min-height: 1px; margin: 0; }
 
 /// Steam's client shows its pages without the header of the website, which has
 /// the logo, the sign-out and a link to install Steam. The second line is for
-/// the pages in the newer style, such as the Market. Only the named hosts get it.
+/// the pages in the newer style, such as the Market. On a narrow page the header
+/// for phones leaves its place empty, which Steam's client is not sent at all.
+/// Nor does the store send it the blue bar that offers to open a game in Steam.
+/// Only the named hosts get it.
 const PAGE_CSS: &CStr = c"
-#global_header, .responsive_header, #responsive_page_menu { display: none !important; }
+#global_header, .responsive_header, #responsive_page_menu, .banner_open_in_steam { display: none !important; }
 header:has(> div > a[href='https://store.steampowered.com/']) { display: none !important; }
+.responsive_page_frame { --responsive-menu-floating-height: 0px !important; }
 ";
+
+/// Steam's player asks for its trailers as `video/mp4; codecs="avc1.640029, mp4a.40.2`,
+/// without the closing quote. WebKit refuses that and the trailer never starts.
+const CLOSE_QUOTE: &CStr = cr#"(() => {
+    if (!window.MediaSource) return;
+    const whole = type => /codecs="[^"]*$/.test(type) ? type + '"' : type;
+    const supported = MediaSource.isTypeSupported, add = MediaSource.prototype.addSourceBuffer;
+    MediaSource.isTypeSupported = function (type) { return supported.call(this, whole(type)); };
+    MediaSource.prototype.addSourceBuffer = function (type) { return add.call(this, whole(type)); };
+})()"#;
 
 /// Aurora's glyphs on a square of 16, in the CSS color of their button.
 #[derive(Clone, Copy)]
@@ -626,17 +657,21 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
         (api.gtk_box_pack_start)(bar, address, 1, 1, 0);
 
         let view = if let Some(opener) = opener {
-            // It takes over the settings and the style sheet as well.
+            // It takes over the settings, the style sheet and the script as well.
             (api.webkit_web_view_new_with_related_view)(opener.view)
         } else {
-            let view = (api.webkit_web_view_new_with_context)(app.context.get());
+            let view = hidden::new_view(app.context.get()).unwrap_or_else(|| (api.webkit_web_view_new_with_context)(app.context.get()));
             // Whether a script may do so without a click is up to `on_create`.
             (api.webkit_settings_set_javascript_can_open_windows_automatically)((api.webkit_web_view_get_settings)(view), 1);
             let (top_frame, user) = (1, 0);
             let steams: Vec<CString> = app.hosts.borrow().iter().filter_map(|host| CString::new(format!("https://{host}/*")).ok()).collect();
             let steams: Vec<Str> = steams.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect();
+            let content = (api.webkit_web_view_get_user_content_manager)(view);
             let sheet = (api.webkit_user_style_sheet_new)(PAGE_CSS.as_ptr(), top_frame, user, steams.as_ptr(), std::ptr::null());
-            (api.webkit_user_content_manager_add_style_sheet)((api.webkit_web_view_get_user_content_manager)(view), sheet);
+            (api.webkit_user_content_manager_add_style_sheet)(content, sheet);
+            let (all_frames, before_the_page) = (0, 0);
+            let script = (api.webkit_user_script_new)(CLOSE_QUOTE.as_ptr(), all_frames, before_the_page, steams.as_ptr(), std::ptr::null());
+            (api.webkit_user_content_manager_add_script)(content, script);
             view
         };
         let refusal = (api.gtk_label_new)(c"".as_ptr());
@@ -715,16 +750,19 @@ fn refresh(page: &Page) {
         let refused = page.notice.get() == Some(Notice::BadCertificate);
         set_unsafe(page, refused);
         (api.gtk_widget_set_sensitive)(page.back, can_go_back(page) as c_int);
-        (api.gtk_widget_set_sensitive)(page.forward, (api.webkit_web_view_can_go_forward)(page.view));
+        let forward = (api.webkit_web_view_can_go_forward)(page.view);
+        (api.gtk_widget_set_sensitive)(page.forward, forward);
         let loading = (api.webkit_web_view_is_loading)(page.view);
         if loading != 0 { (api.gtk_spinner_start)(page.spinner) } else { (api.gtk_spinner_stop)(page.spinner) }
         (api.gtk_widget_set_visible)(page.spinner, loading);
         (api.gtk_widget_set_visible)(page.lock, (loading == 0 && page.locked.get() && !refused) as c_int);
+        drop(at);
+        hidden::tell(page, loading != 0, forward != 0, page.locked.get() && !refused);
     }
 }
 
 /// The arrow does not lead back to a bank once the payment is over, see [`on_decide`].
-fn can_go_back(page: &Page) -> bool {
+pub(super) fn can_go_back(page: &Page) -> bool {
     let api = api();
     let before = unsafe { (api.webkit_back_forward_list_get_back_item)((api.webkit_web_view_get_back_forward_list)(page.view)) };
     let url = if before.is_null() { None } else { uri_to_string(unsafe { (api.webkit_back_forward_list_item_get_uri)(before) }) };
@@ -761,7 +799,7 @@ unsafe extern "C" fn on_maximize(_: Ptr, page: &Page) {
 }
 
 /// Later: WebKit may still be at work with the page that asks for this.
-unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
+pub(super) unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
     unsafe extern "C" fn close(page: Ptr) -> c_int {
         let page = unsafe { &*page.cast::<Page>() };
         if !page.closed.get() {
@@ -784,7 +822,7 @@ unsafe extern "C" fn on_forward(_: Ptr, page: &Page) {
     unsafe { (api().webkit_web_view_go_forward)(page.view) };
 }
 
-unsafe extern "C" fn on_reload(_: Ptr, page: &Page) {
+pub(super) unsafe extern "C" fn on_reload(_: Ptr, page: &Page) {
     page.acted.set(true);
     unsafe { (api().webkit_web_view_reload)(page.view) };
 }
@@ -816,7 +854,7 @@ unsafe extern "C" fn on_copy(_: Ptr, page: &Page) {
 }
 
 /// The keys of a browser: F5 or Ctrl+R, Alt with the arrows, Ctrl+W.
-unsafe extern "C" fn on_key(from: Ptr, event: Ptr, page: &Page) -> c_int {
+pub(super) unsafe extern "C" fn on_key(from: Ptr, event: Ptr, page: &Page) -> c_int {
     page.acted.set(true);
     let (mut key, mut held) = (0, 0);
     unsafe {
@@ -829,7 +867,7 @@ unsafe extern "C" fn on_key(from: Ptr, event: Ptr, page: &Page) -> c_int {
         0x52 | 0x72 if ctrl => unsafe { on_reload(from, page) },
         0xff51 if alt => unsafe { on_back(from, page) },
         0xff53 if alt => unsafe { on_forward(from, page) },
-        0x57 | 0x77 if ctrl => unsafe { on_close(from, page) },
+        0x57 | 0x77 if ctrl && !hidden::is(page) => unsafe { on_close(from, page) },
         _ => return 0,
     }
     1
@@ -921,7 +959,7 @@ unsafe extern "C" fn on_ready(view: Ptr, page: &Page) {
 // ---------- where pages may go ----------
 
 /// Tell the app, once, what became of the page that it asked for.
-fn settle(page: &Page, how: &str) {
+pub(super) fn settle(page: &Page, how: &str) {
     if let Some(url) = page.asked.take() {
         emit(&format!("{how} {}", url.to_string_lossy()));
     }
@@ -1026,6 +1064,15 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
         give(page, &url);
         return ignore();
     }
+    // A link that is to open beside this page: the app does so.
+    let (middle, ctrl) = (2, 4);
+    let beside = || unsafe { (api.webkit_navigation_action_get_mouse_button)(action) == middle || (api.webkit_navigation_action_get_modifiers)(action) & ctrl != 0 };
+    if way == link && hidden::is(page) && matches!(place_of(page, &url), Place::Here | Place::Secure(_)) && beside() {
+        if page.acted.take() {
+            emit(&format!("TAB {url}"));
+        }
+        return ignore();
+    }
     match place_of(page, &url) {
         // Reload and the arrows would send the form of a payment a second time.
         Place::Here | Place::ForPayment if way == form_again && in_payment => ignore(),
@@ -1081,6 +1128,9 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
         arrive(page);
     }
     refresh(page);
+    if event == committed {
+        hidden::arrived(page);
+    }
 }
 
 /// Another page is shown now: whose it is, and what that means for a payment.
@@ -1116,6 +1166,11 @@ fn show_notice(page: &Page, notice: Notice, url: Str) {
     }
 }
 
+/// What shows is a [`notice`] of ours.
+pub(super) fn is_notice(page: &Page) -> bool {
+    page.notice.get().is_some()
+}
+
 /// WebKit has refused the page, and there is no way around it.
 unsafe extern "C" fn on_bad_certificate(_: Ptr, url: Str, _: Ptr, _: c_int, page: &Page) -> c_int {
     show_notice(page, Notice::BadCertificate, url);
@@ -1125,6 +1180,9 @@ unsafe extern "C" fn on_bad_certificate(_: Ptr, url: Str, _: Ptr, _: c_int, page
 /// The process that draws the page has ended. Where it cannot even show that,
 /// or never showed the page the app asked for, the window is of no use.
 unsafe extern "C" fn on_crash(view: Ptr, _why: c_int, page: &Page) {
+    if hidden::crashed(page) {
+        return;
+    }
     let last = shown(page);
     if page.asked.borrow().is_some() || page.notice.get() == Some(Notice::Crashed) || last.is_null() {
         settle(page, "FAILED");
@@ -1183,14 +1241,20 @@ fn show_waiting(app: &App) {
     let api = api();
     unsafe {
         // The desktop puts a new window in front, but not every desktop an old one.
-        if let Some(title) = open.and_then(|_| uri_to_string((api.gtk_window_get_title)(page.window))) {
+        if let Some(title) = open.filter(|_| !hidden::is(page)).and_then(|_| uri_to_string((api.gtk_window_get_title)(page.window))) {
             emit(&format!("FRONT {title}"));
         }
         if open.is_none() {
             page.at.replace(url.to_string_lossy().into_owned());
         }
         page.asked.replace(Some(url.clone()));
+        if open.is_none() {
+            hidden::take(page);
+        }
         (api.webkit_web_view_load_uri)(page.view, url.as_ptr());
+        if hidden::is(page) {
+            return;
+        }
         (api.gtk_widget_show_all)(page.window);
         (api.gtk_widget_grab_focus)(page.view);
         (api.gtk_window_present)(page.window);
@@ -1233,6 +1297,7 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
             *app.waiting.borrow_mut() = Some(url);
             show_waiting(app);
         }
+        Line::Hidden(line) => hidden::on_line(line),
         Line::Close => {
             let (stay, close): (Vec<_>, Vec<_>) = app.pages.borrow().iter().copied().partition(|page| under_way(app, page));
             if stay.is_empty() {
@@ -1254,6 +1319,22 @@ fn forbid_core_files() {
     unsafe { setrlimit(RLIMIT_CORE, &[0, 0]) };
 }
 
+/// NVIDIA's decoders do not start in WebKit's sandbox, but GStreamer still chooses
+/// them, and with this driver the pictures of the others stay black on their way
+/// through OpenGL (WebKitGTK 2.54.5, driver 620). With both turned off videos play.
+/// Before WebKit loads, and while no other thread could read the environment.
+fn decode_without_nvidia() {
+    if !std::path::Path::new("/dev/nvidiactl").exists() {
+        return;
+    }
+    let ranks = "nvav1dec:NONE,nvh264dec:NONE,nvh265dec:NONE,nvvp8dec:NONE,nvvp9dec:NONE";
+    let own = std::env::var("GST_PLUGIN_FEATURE_RANK").map(|own| format!(",{own}")).unwrap_or_default();
+    unsafe {
+        std::env::set_var("GST_PLUGIN_FEATURE_RANK", format!("{ranks}{own}"));
+        std::env::set_var("WEBKIT_GST_DISABLE_GL_SINK", "1");
+    }
+}
+
 /// End this process at once.
 fn end() -> ! {
     unsafe extern "C" {
@@ -1264,10 +1345,17 @@ fn end() -> ! {
 }
 
 /// Runs until the last window is closed or the app closes its end of the pipe.
-/// After that only the windows of a payment that is under way stay.
-pub fn run() {
+/// After that only the windows of a payment that is under way stay. With
+/// `pixels` the first page is drawn into that file, see `hidden.rs`.
+pub fn run(pixels: Option<File>) {
     forbid_core_files();
-    let Some(api) = load() else { return };
+    decode_without_nvidia();
+    if pixels.is_some() {
+        // Without it WebKit asks the offscreen window for OpenGL, and ends this process.
+        // Nothing else runs yet that could read the environment.
+        unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
+    }
+    let Some(api) = Api::load() else { return };
     let api = API.get_or_init(|| api);
     unsafe {
         // The name of Aurora's own windows: the desktop gives this one the same icon.
@@ -1275,12 +1363,15 @@ pub fn run() {
         if (api.gtk_init_check)(&mut 0, &mut std::ptr::null_mut()) == 0 {
             return;
         }
+        if pixels.is_some_and(|pixels| !hidden::begin(pixels)) {
+            return emit("UNSEEN this WebKitGTK does not have all that is needed");
+        }
         let css = (api.gtk_css_provider_new)();
         (api.gtk_css_provider_load_from_data)(css, CSS.as_ptr(), -1, std::ptr::null_mut());
         let above_the_theme = 600;
         (api.gtk_style_context_add_provider_for_screen)((api.gdk_screen_get_default)(), css, above_the_theme);
 
-        let context = (api.webkit_web_context_new_ephemeral)();
+        let context = hidden::new_context().unwrap_or_else(|| (api.webkit_web_context_new_ephemeral)());
         // The process that draws the pages, with frames of other sites in them, cannot
         // read the player's files. Where that is impossible WebKit ends this process,
         // and the app goes on with the browser.

@@ -794,6 +794,7 @@ struct Online {
     /// Aurora's window for Steam's web pages. It closes with the session, unless
     /// a payment runs in it.
     web_window: crate::web_window::Window,
+    web_views: crate::web_view::Views,
     /// When to ask for what a payment changes, see [`Command::MaybePaid`].
     maybe_paid: Option<tokio::time::Instant>,
     inventory_reads: InventoryReads,
@@ -1001,6 +1002,7 @@ async fn online(
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
         web_window: Default::default(),
+        web_views: Default::default(),
         maybe_paid: None,
         inventory_reads: Default::default(),
         ipc: ipc_server,
@@ -1998,6 +2000,15 @@ async fn online(
                         if let Err(e) = web.and_then(|web| window.open(&web, &page, &sink)) {
                             tracing::info!("web window: {e}");
                             sink(Event::WebPageFailed(page.url));
+                        }
+                    });
+                }
+                Some(Command::OpenWebView { door, page }) => {
+                    let views = st.web_views.clone();
+                    st.with_web(sink, move |web, sink| async move {
+                        match web {
+                            Ok(web) => views.open(&web, &door, &page, &sink),
+                            Err(e) => door.fail(e),
                         }
                     });
                 }
@@ -6681,6 +6692,7 @@ mod reorder_tests {
             refresh_token: String::new(),
             web: Default::default(),
             web_window: Default::default(),
+            web_views: Default::default(),
             maybe_paid: None,
             inventory_reads: Default::default(),
             ipc,

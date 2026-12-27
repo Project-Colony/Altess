@@ -38,6 +38,7 @@ pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod web_page;
 pub mod web_parts;
 pub mod system_info;
 pub mod voice;

@@ -468,6 +468,11 @@ pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password: 
     entry(ui, vec2(width, 42.0), value, hint, [10.0, 10.0], password).0
 }
 
+/// An [`input`] of this size, for a small bar.
+pub fn field_sized(ui: &mut Ui, value: &mut String, size: Vec2) -> Response {
+    entry(ui, size, value, "", [8.0, 8.0], false).0
+}
+
 /// A field of `size` with its text `sides` points from the left and right edge, and where it is.
 fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2], password: bool) -> (Response, Rect) {
     let (rect, spot) = ui.allocate_exact_size(size, Sense::hover());
