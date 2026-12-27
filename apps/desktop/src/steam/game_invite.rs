@@ -69,6 +69,17 @@ impl Seen {
     }
 }
 
+/// Where the reason is why Valve's programs did not take this invitation.
+fn refusal(path: &str) -> Id {
+    Id::unique(("steam-game-invite-refused", path))
+}
+
+/// Valve's programs did not take the invitation behind `path`, see
+/// [`GameInvite::remote_play_path`]: its card comes back, with the reason on it.
+pub fn refused(ctx: &egui::Context, path: &str, why: String) {
+    ctx.data_mut(|d| d.insert_temp(refusal(path), why));
+}
+
 /// Draws the invitation and gives what a click asks for.
 pub(super) fn show(ui: &mut Ui, t: &Theme, state: &Client, m: &Invited, asked: &mut Option<Action>) {
     let app = m.invite.app_id;
@@ -79,17 +90,21 @@ pub(super) fn show(ui: &mut Ui, t: &Theme, state: &Client, m: &Invited, asked: &
     let friend = state.persona(m.from);
     let plays = m.link || friend.in_game() && friend.game_app_id == Some(app);
     let look = if m.from == state.steam_id { Look::Mine } else { seen.look(m.time, now(), plays) };
-    if look == Look::Card {
-        match card(ui, t, m, &friend.display_name(), &name) {
-            Some(true) => {
-                (seen.answered, seen.accepted) = (m.time, m.time);
-                *asked = Some(accept_invite(m.invite, m.from));
-            }
-            Some(false) => seen.answered = m.time,
-            None => {}
+    let refusal = m.invite.remote_play_path(m.from).map(|path| refusal(&path));
+    let why = refusal.and_then(|id| ui.data(|d| d.get_temp::<String>(id))).filter(|_| look == Look::Accepted);
+    if look == Look::Card || why.is_some() {
+        let answer = card(ui, t, m, &friend.display_name(), &name, why.as_deref());
+        if let Some(taken) = answer {
+            (seen.answered, seen.accepted) = (m.time, if taken { m.time } else { 0 });
+            refusal.inspect(|id| ui.data_mut(|d| d.remove::<String>(*id)));
+        }
+        if answer == Some(true) {
+            *asked = Some(accept_invite(m.invite, m.from));
         }
     } else {
-        sentence(ui, state, app, &name, &told(m.invite, look, &m.to, &friend.display_name(), SLOT), look == Look::Accepted, asked);
+        // Steam may have lost it all the same, so an accepted one can go out again.
+        let again = m.invite.remoteplay.as_ref().filter(|_| look == Look::Accepted).map(|_| accept_invite(m.invite, m.from));
+        sentence(ui, state, app, &name, &told(m.invite, look, &m.to, &friend.display_name(), SLOT), look == Look::Accepted, again, asked);
     }
     if seen != was {
         ui.data_mut(|d| d.insert_temp(id, seen));
@@ -127,7 +142,8 @@ fn told(invite: &GameInvite, look: Look, to: &str, from: &str, game: &str) -> St
 const SLOT: &str = "\u{2003}";
 
 /// A sentence with the icon of the game in it. A click opens the menu of the game.
-fn sentence(ui: &mut Ui, state: &Client, app: AppId, name: &str, told: &str, bright: bool, asked: &mut Option<Action>) {
+#[allow(clippy::too_many_arguments)]
+fn sentence(ui: &mut Ui, state: &Client, app: AppId, name: &str, told: &str, bright: bool, again: Option<Action>, asked: &mut Option<Action>) {
     let plain = TextFormat { italics: true, line_height: Some(18.0), ..TextFormat::simple(w::font(14.0), Color32::PLACEHOLDER) };
     // 16 for the icon and 4 on both sides of it.
     let wide = ui.fonts_mut(|f| w::font(24.0 * 24.0 / f.glyph_width(&w::font(24.0), '\u{2003}').max(1.0)));
@@ -148,12 +164,13 @@ fn sentence(ui: &mut Ui, state: &Client, app: AppId, name: &str, told: &str, bri
     }
     ui.painter().galley(rect.min, words, color);
     s::focus(ui, &resp, rect, 2);
-    menu::under(&hand(resp), egui::RectAlign::BOTTOM_START, |rows| menu::game(rows, state, app, name, asked));
+    menu::under(&hand(resp), egui::RectAlign::BOTTOM_START, |rows| menu::game(rows, state, app, name, again, asked));
 }
 
 /// Steam's card: the picture of the game at the left, and at the right who
-/// invites to what. `Some`: whether the invitation was taken or closed.
-fn card(ui: &mut Ui, t: &Theme, m: &Invited, from: &str, name: &str) -> Option<bool> {
+/// invites to what. `why`: what kept it from Valve's programs the last time.
+/// `Some`: whether the invitation was taken or closed.
+fn card(ui: &mut Ui, t: &Theme, m: &Invited, from: &str, name: &str, why: Option<&str>) -> Option<bool> {
     let wide = ui.available_width().min(656.0);
     // Both halves have 16 points inside, and the right one gets two thirds.
     let third = ((wide - 64.0) / 3.0).max(1.0);
@@ -167,12 +184,14 @@ fn card(ui: &mut Ui, t: &Theme, m: &Invited, from: &str, name: &str) -> Option<b
     let invites = if m.invite.remoteplay.is_some() { t!("{name} invited you using Remote Play Together", name = from) } else { t!("{name} invited you to play", name = from) };
     let label = layout(&invites, w::font(14.0), WORDS, 17.0, 0.0);
     let title = layout(name, s::font_light(28.0), Color32::WHITE, 28.0, 2.0);
+    let why = why.map(|why| layout(why, w::font(13.0), t.danger, 17.0, 0.0));
     let button = 32.0 + label.size().y + title.size().y;
-    let high = (button + 36.0 + 16.0).max(picture.y + 32.0).round();
+    let high = (button + 36.0 + 16.0 + why.as_ref().map_or(0.0, |why| why.size().y + 8.0)).max(picture.y + 32.0).round();
 
     ui.add_space(16.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(wide, high), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{invites}: {name}")));
+    let reason = why.as_ref().map_or(String::new(), |why| format!(". {}", why.text()));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{invites}: {name}{reason}")));
     let p = ui.painter();
     // The place of a message cuts the shadow off at the sides.
     let row = p.with_clip_rect(p.clip_rect().intersect(rect.expand2(vec2(0.0, 16.0))));
@@ -210,6 +229,10 @@ fn card(ui: &mut Ui, t: &Theme, m: &Invited, from: &str, name: &str) -> Option<b
     s::sliding(p, green, hex(0x8ac329), hex(0x4a7a16), if play.is_pointer_button_down_on() { 0.4 } else { 0.25 * (1.0 - k) }, CornerRadius::same(2));
     s::galley(p, green.center(), Align::Center, words, w::mix(hex(0xdfe3e6), Color32::WHITE, k));
     s::focus(ui, &play, green, 2);
+
+    if let Some(why) = why {
+        p.galley(pos2(at.x, green.bottom() + 10.0), why, t.danger);
+    }
 
     let cross = Rect::from_min_size(pos2(rect.right() - 20.0, rect.top() + 8.0), Vec2::splat(12.0));
     let close = spot(ui, "dismiss", cross, t!("Dismiss|steam"));
@@ -308,6 +331,41 @@ mod tests {
         assert!(texts.contains(&"Wren invited you to play".to_string()), "a link needs nobody in the game: {texts:?}");
         assert_eq!(notice(&stage.bench.state, &remote(), 1, 2), "You invited Wren to play Portal 2 via Steam Remote Play");
         assert_eq!(notice(&stage.bench.state, &remote(), 2, 2), "Wren invited you to play Portal 2 via Steam Remote Play");
+    }
+
+    #[test]
+    fn an_invitation_that_steam_did_not_get_can_be_taken_again() {
+        let mut stage = Stage::new(vec![(remote(), 2, now() - 60, false)]);
+        stage.frame(vec![]);
+        let at = place(&stage.frame(vec![]), "Play Game").center();
+        stage.click(at);
+        let accepted = ["You accepted an invitation to play *Portal 2 via Steam Remote Play"];
+        assert_eq!(stage.texts(), accepted);
+
+        let Some(Action::HandOver(Errand::RemotePlay(path))) = stage.asked.take() else { panic!("not handed over") };
+        refused(&stage.bench.egui, &path, "Close your game first.".into());
+        let texts = stage.texts();
+        assert!(["Close your game first.", "Play Game", "Wren invited you using Remote Play Together"].iter().all(|t| texts.contains(&t.to_string())), "{texts:?}");
+        // The words have a place of their own below the button.
+        let texts = stage.frame(vec![]);
+        assert!(place(&texts, "Close your game first.").top() > place(&texts, "Play Game").bottom() + 5.0, "{texts:?}");
+
+        // The next try takes the reason away.
+        stage.click(at);
+        assert!(matches!(&stage.asked, Some(Action::HandOver(Errand::RemotePlay(p))) if *p == path));
+        assert_eq!(stage.texts(), accepted);
+        // An accepted one goes out again from the menu of its game.
+        stage.asked = None;
+        stage.click(pos2(20.0, 9.0));
+        let connect = place(&stage.frame(vec![]), "Connect").center();
+        stage.click(connect);
+        assert!(matches!(&stage.asked, Some(Action::HandOver(Errand::RemotePlay(p))) if *p == path), "{:?}", stage.asked);
+
+        // One that is closed after a refusal is over.
+        refused(&stage.bench.egui, &path, "Close your game first.".into());
+        stage.texts();
+        stage.click(pos2(656.0 - 14.0, 16.0 + 14.0));
+        assert_eq!(stage.texts(), ["Wren invited you to play *Portal 2 via Steam Remote Play"]);
     }
 
     #[test]

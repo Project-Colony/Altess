@@ -922,7 +922,7 @@ impl State {
             Event::LoggedOut { reason } => {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
-            Event::ChatAttachmentFailed(_) => {}
+            Event::ChatAttachmentFailed(_) | Event::HandOverFailed { .. } => {}
             // The page of the screenshots keeps them.
             Event::Screenshots(_) => {}
             Event::Error(msg) => {

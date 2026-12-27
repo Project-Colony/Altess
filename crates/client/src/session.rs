@@ -4280,13 +4280,14 @@ impl Online {
         let install = if let crate::Errand::Install(app_id) = errand { Some(app_id) } else { None };
         // Steam and Aurora would write into the same folder.
         if install.is_some_and(|id| self.active.as_ref().is_some_and(|a| a.0 == id) || self.queue.iter().any(|q| q.app_id == id) || busy(id)) {
-            sink(Event::Error("Aurora is downloading this game. Let it finish, or remove it from the downloads first.".into()));
+            sink(Event::HandOverFailed { errand, error: "Aurora is downloading this game. Let it finish, or remove it from the downloads first.".into() });
             return;
         }
         self.with_steam.lock().unwrap().extend(install);
         let (sink, me, root, with_steam) = (sink.clone(), self.me, self.steam_root.clone(), self.with_steam.clone());
         tokio::spawn(async move {
-            let done = tokio::task::spawn_blocking(move || launch::run_errand(&errand, me)).await;
+            let run = errand.clone();
+            let done = tokio::task::spawn_blocking(move || launch::run_errand(&run, me)).await;
             match done {
                 Ok(Ok(None)) => {
                     if let Some(app_id) = install
@@ -4296,7 +4297,7 @@ impl Online {
                     }
                 }
                 Ok(Ok(Some(url))) => sink(Event::WebLink(url)),
-                Ok(Err(e)) => sink(Event::Error(e)),
+                Ok(Err(error)) => sink(Event::HandOverFailed { errand, error }),
                 Err(e) => tracing::error!("handing over to Steam: {e}"),
             }
             with_steam.lock().unwrap().retain(|id| Some(*id) != install);
@@ -6307,7 +6308,7 @@ mod reorder_tests {
         use crate::{Errand, Event};
         let told: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
         let seen = told.clone();
-        let sink: crate::Sink = std::sync::Arc::new(move |e| if let Event::Error(e) = e { told.lock().unwrap().push(e) });
+        let sink: crate::Sink = std::sync::Arc::new(move |e| if let Event::HandOverFailed { error, .. } = e { told.lock().unwrap().push(error) });
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut st = rt.block_on(async { session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999) });
         st.active = Some((1, Default::default()));

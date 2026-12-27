@@ -152,7 +152,7 @@ pub enum Command {
     /// Close a running game (and the processes it started).
     StopGame { app_id: AppId },
     /// Hand something to Valve's own programs. [`Event::WebLink`] or
-    /// [`Event::Error`] tells when that isn't possible.
+    /// [`Event::HandOverFailed`] tells when that isn't possible.
     HandOver(Errand),
     /// For developers: let a game started by hand (a debugger, a test probe)
     /// use this session's Steam features. Answered with
@@ -707,6 +707,8 @@ pub enum Event {
     /// An address in the web window that isn't Steam's, a file or `steam://`; or
     /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
+    /// Valve's programs did not get this, and why.
+    HandOverFailed { errand: Errand, error: String },
     /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.

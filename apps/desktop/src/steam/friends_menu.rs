@@ -513,9 +513,13 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
     }
 }
 
-/// The menu of a game that a message is about.
-pub(super) fn game(rows: &mut Rows, state: &client::State, app: AppId, name: &str, asked: &mut Option<Action>) {
+/// The menu of a game that a message is about. `again` connects once more to the
+/// friend who runs it.
+pub(super) fn game(rows: &mut Rows, state: &client::State, app: AppId, name: &str, again: Option<Action>, asked: &mut Option<Action>) {
     rows.game(state, Some(app), name);
+    if again.is_some() && rows.play(t!("Connect"), true) {
+        *asked = again;
+    }
     let owned = state.apps.as_ref().is_some_and(|a| a.contains_key(&app));
     if owned && state.playing != Some(app) && rows.play(t!("Launch Game"), true) {
         *asked = Some(accept_invite(&model::GameInvite { app_id: app, ..Default::default() }, 0));

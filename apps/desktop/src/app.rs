@@ -1102,6 +1102,13 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
+                Event::HandOverFailed { errand, error } => {
+                    let why = i18n::tr_dyn(error);
+                    if let client::Errand::RemotePlay(path) = errand {
+                        crate::steam::game_invite::refused(ctx, path, why.clone());
+                    }
+                    self.toast(now, i18n::t!("Something went wrong"), why);
+                }
                 Event::Voice(model::voice::VoiceEvent::Problem(why)) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
