@@ -17,6 +17,7 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod no_answer;
 mod notes;
 mod notify;
 mod offline_ui;
@@ -64,6 +65,7 @@ fn main() -> eframe::Result {
         match links::claim_instance(request, activation_token.as_deref()) {
             links::Instance::Primary(lock) => lock,
             links::Instance::Exit => return Ok(()),
+            links::Instance::NoAnswer => return no_answer::show(),
         }
     };
     // An update downloaded last time installs now, before the app opens.

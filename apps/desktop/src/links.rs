@@ -573,14 +573,16 @@ pub enum Instance {
     /// No other copy runs. The lock (if it could be made) must be kept
     /// until the app quits.
     Primary(Option<std::fs::File>),
-    /// Another copy runs: it got the link, or keeps running without it.
+    /// Another copy runs and got the link.
     Exit,
+    /// Another copy runs, but takes no link.
+    NoAnswer,
 }
 
 /// How long a later launch keeps trying to reach a copy that is still
 /// starting (its link listener opens a moment after its process starts) or
 /// that is closing.
-const CLAIM_PATIENCE: Duration = Duration::from_secs(20);
+pub(crate) const CLAIM_PATIENCE: Duration = Duration::from_secs(20);
 
 /// Hand `arg` to a running copy, or become the one running copy.
 pub fn claim_instance(arg: &str, activation_token: Option<&str>) -> Instance {
@@ -602,7 +604,7 @@ fn claim(lock: &Path, patience: Duration, mut forward: impl FnMut() -> bool) -> 
             Err(LockError::Unavailable) => return Instance::Primary(None),
             Err(LockError::Held) if started.elapsed() >= patience => {
                 eprintln!("Aurora is already running, but it did not answer for {} seconds. End that copy to start a new one.", patience.as_secs());
-                return Instance::Exit;
+                return Instance::NoAnswer;
             }
             Err(LockError::Held) => std::thread::sleep(Duration::from_millis(250)),
         }
@@ -965,7 +967,7 @@ mod ipc_auth_tests {
         assert!(matches!(claim(&path, Duration::from_secs(20), || answers(1)), Instance::Exit));
         assert_eq!(tries, 2);
         // It never answers: the later one gives up, and starts nothing.
-        assert!(matches!(claim(&path, Duration::ZERO, || false), Instance::Exit));
+        assert!(matches!(claim(&path, Duration::ZERO, || false), Instance::NoAnswer));
 
         // It closes while the later one waits.
         let closing = std::thread::spawn(move || {

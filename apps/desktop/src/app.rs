@@ -23,9 +23,21 @@ pub struct ThemeState {
 pub type SharedThemeManager = Arc<Mutex<ThemeState>>;
 pub type SharedLibraryLayout = Arc<Mutex<Vec<themes::Node>>>;
 
-fn lcd_subpixel_enabled(theme: &Theme) -> bool {
+pub(crate) fn lcd_subpixel_enabled(theme: &Theme) -> bool {
     // The text of the Steam client is plain grey, also on Linux.
     cfg!(target_os = "linux") && !ui::steam(theme) && std::env::var("STEAMRS_LCD").as_deref() != Ok("0")
+}
+
+/// Speak the language of the player. Returns false when none was chosen
+/// anywhere yet: then it is the one of the system.
+pub(crate) fn use_language(prefs: &Prefs) -> bool {
+    // `--lang=en` / `--lang=ru` overrides the saved choice (screenshots, testing).
+    let flag = std::env::args().find_map(|a| a.strip_prefix("--lang=").map(String::from));
+    // The language picked in setup counts until one is chosen in the app.
+    let from_setup = || std::fs::read_to_string(client::store::config_dir().join("language")).ok().map(|s| s.trim().to_string());
+    let chosen = flag.or_else(|| prefs.language.clone()).or_else(from_setup);
+    i18n::set_language(chosen.as_deref().and_then(i18n::Lang::from_code).unwrap_or_else(i18n::Lang::detect));
+    chosen.is_some()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -497,13 +509,8 @@ impl SteamApp {
             revision: 1,
         }));
         let library_layout = Arc::new(Mutex::new(initial_lib_nodes));
-        // `--lang=en` / `--lang=ru` overrides the saved choice (screenshots, testing).
-        let lang_flag = std::env::args().find_map(|a| a.strip_prefix("--lang=").map(String::from));
-        // The language picked in setup counts until one is chosen in the app.
-        let from_setup = || std::fs::read_to_string(client::store::config_dir().join("language")).ok().map(|s| s.trim().to_string());
         // First launch (nothing chosen anywhere yet): ask before sign-in.
-        let first_launch = lang_flag.is_none() && prefs.language.is_none() && !prefs.language_asked && from_setup().is_none();
-        i18n::set_language(lang_flag.or_else(|| prefs.language.clone()).or_else(from_setup).as_deref().and_then(i18n::Lang::from_code).unwrap_or_else(i18n::Lang::detect));
+        let first_launch = !use_language(&prefs) && !prefs.language_asked;
         let ask_language = first_launch.then(i18n::language);
 
         let rt = tokio::runtime::Builder::new_multi_thread()
