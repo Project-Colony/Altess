@@ -980,7 +980,8 @@ pub enum Event {
     LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
-    MarketPricesDone { app_id: AppId },
+    /// `busy`: Steam refused a page of the search, and refuses more for a while.
+    MarketPricesDone { app_id: AppId, busy: bool },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),

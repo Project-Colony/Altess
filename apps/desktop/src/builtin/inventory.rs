@@ -3,12 +3,13 @@
 //! Open with `ctx.navigate("inventory", Some("<steamid>"))` or
 //! `"<steamid>/<appid>"` to jump to one game.
 
-use client::{Command, Event, market::{INVENTORY_BUSY, INVENTORY_SIGN_IN}};
+use client::{Command, Event, market::{INVENTORY_BUSY, INVENTORY_SIGN_IN, PRICES_BUSY}};
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
 use i18n::t;
 use model::{AppId, InventoryItem, Relationship, SteamId, art};
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 use ui::{Theme, icons, widgets as w};
 
 #[path = "inventory_market.rs"]
@@ -17,6 +18,9 @@ mod market;
 mod trade;
 #[path = "../steam/inventory.rs"]
 mod steam;
+
+/// How long to ask for no price after Steam has refused one: the message says a minute.
+const PRICE_PAUSE: Duration = Duration::from_secs(60);
 
 /// Games with community inventories: (app, context, name). 753/6 is Steam's
 /// own inventory (trading cards, backgrounds, emoticons, boosters).
@@ -73,6 +77,8 @@ pub struct Inventory {
     show_prices: bool,
     /// What the prices asked for below are in.
     price_currency: i32,
+    /// When Steam last refused to tell a price.
+    price_refused: Option<Instant>,
     /// The items that a search of the Market is looking for now.
     price_search: Vec<String>,
     price_queue: VecDeque<(AppId, String)>,
@@ -462,7 +468,15 @@ impl Extension for Inventory {
             Event::LoggedOut { .. } => *self = Self { owner: self.owner, view: self.view, ..Self::default() },
             Event::Inventory(inv) => _ = self.requested.remove(&(inv.steam_id, inv.app_id, inv.context_id)),
             Event::MyListings(_) => self.listings_loading = false,
-            Event::MarketPricesDone { app_id } => {
+            // It is no answer: asked for again when Steam takes questions again.
+            Event::MarketPrice { app_id, hash_name, result: Err(e) } if e == PRICES_BUSY => {
+                self.price_refused = Some(Instant::now());
+                self.price_asked.remove(&(*app_id, hash_name.clone()));
+            }
+            Event::MarketPricesDone { app_id, busy } => {
+                if *busy {
+                    self.price_refused = Some(Instant::now());
+                }
                 let missed = std::mem::take(&mut self.price_search).into_iter().map(|name| (*app_id, name));
                 self.price_queue.extend(missed.filter(|key| !ctx.state.market_prices.contains_key(key)));
             }
@@ -502,13 +516,17 @@ impl Inventory {
     /// Asks for the prices of `items` that are not known: together, and one by one
     /// for what the search did not find. Steam blocks fast repeated requests.
     fn ask_prices<'a>(&mut self, ui: &Ui, ctx: &Ctx, app: AppId, items: impl Iterator<Item = &'a InventoryItem>) {
-        let known = &ctx.state.market_prices;
+        if let Some(left) = self.price_refused.and_then(|at| PRICE_PAUSE.checked_sub(at.elapsed())) {
+            ui.ctx().request_repaint_after(left);
+            return;
+        }
+        let known = |key: &(AppId, String)| ctx.state.market_prices.get(key).is_some_and(|p| !matches!(p, Err(e) if e == PRICES_BUSY));
         // One search after the other. What is new meanwhile waits for its end.
         if self.price_search.is_empty() {
             let mut new = Vec::new();
             for i in items.filter(|i| i.marketable && !i.market_hash_name.is_empty()) {
                 let key = (app, i.market_hash_name.clone());
-                if !known.contains_key(&key) && self.price_asked.insert(key) {
+                if !known(&key) && self.price_asked.insert(key) {
                     new.push(i.market_hash_name.clone());
                 }
             }
@@ -524,7 +542,7 @@ impl Inventory {
         let now = ui.input(|i| i.time);
         if now >= self.next_price_at {
             while let Some(key) = self.price_queue.pop_front() {
-                if known.contains_key(&key) {
+                if known(&key) {
                     continue;
                 }
                 ctx.send(Command::MarketPrice { app_id: key.0, hash_name: key.1, currency: self.price_currency, country: ctx.state.country.clone(), full: false });
@@ -533,7 +551,7 @@ impl Inventory {
             }
         }
         if !self.price_queue.is_empty() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
     }
 
@@ -872,13 +890,39 @@ mod tests {
         }
         assert!(bench.prices_asked().is_empty(), "nothing else while the search runs");
         assert!(bench.has("priced 4 of 6"));
-        bench.event(Event::MarketPricesDone { app_id: 730 });
+        bench.event(Event::MarketPricesDone { app_id: 730, busy: false });
         assert_eq!(bench.prices_asked(), ["Pen 3"]);
         assert!(bench.prices_asked().is_empty(), "the next one after 3.2 s");
         bench.page.next_price_at = 0.0;
         assert_eq!(bench.prices_asked(), ["Pen 5"]);
         bench.page.next_price_at = 0.0;
         assert!(bench.prices_asked().is_empty(), "each once");
+    }
+
+    #[test]
+    fn a_market_that_is_busy_is_asked_again_a_minute_later() {
+        let mut bench = Bench::new(Theme::default(), pens(7));
+        bench.for_sale(7);
+        bench.press("Show prices");
+        assert_eq!(bench.prices_asked().len(), 1);
+        bench.price(1, 100, 1);
+        let minute = |bench: &mut Bench| {
+            assert!(bench.prices_asked().is_empty());
+            bench.page.price_refused = Some(Instant::now().checked_sub(PRICE_PAUSE).unwrap());
+            bench.page.next_price_at = 0.0;
+        };
+        bench.event(Event::MarketPricesDone { app_id: 730, busy: true });
+        minute(&mut bench);
+        assert_eq!(bench.prices_asked(), ["Pen 2"]);
+        // Refused as well: it is asked for again after the others.
+        bench.event(Event::MarketPrice { app_id: 730, hash_name: "Pen 2".into(), result: Err(PRICES_BUSY.into()) });
+        minute(&mut bench);
+        for n in [3, 4, 5, 6, 2] {
+            assert_eq!(bench.prices_asked(), [format!("Pen {n}")]);
+            bench.price(n, 100, 1);
+            bench.page.next_price_at = 0.0;
+        }
+        assert!(bench.prices_asked().is_empty() && bench.has("$6.00 (priced 6 of 6)"));
     }
 
     #[test]

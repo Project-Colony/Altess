@@ -33,6 +33,8 @@ pub type WebCache = Arc<tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>>;
 const COMMUNITY: &str = "https://steamcommunity.com";
 pub(crate) const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
 pub(crate) const MARKET_BUSY: &str = "The Market is busy. Try again in a minute.";
+/// The same for a question about one price.
+pub const PRICES_BUSY: &str = "Steam is limiting price requests. Try again in a minute.";
 /// Two reasons that hold for every game of an inventory, as "private" does.
 pub const INVENTORY_BUSY: &str = "Steam is limiting inventory requests. Try again in a minute.";
 pub const INVENTORY_SIGN_IN: &str = "Couldn't sign in to Steam Community to read this inventory";
@@ -460,7 +462,7 @@ pub async fn price(web: Option<&Web>, app: AppId, hash_name: &str, currency: i32
         .await
         .map_err(|e| e.to_string())?;
     if r.status().as_u16() == 429 {
-        return Err("Steam is limiting price requests. Try again in a minute.".into());
+        return Err(PRICES_BUSY.into());
     }
     let v: Value = r.json().await.unwrap_or(Value::Null);
     if v.get("success").and_then(|s| s.as_bool()) == Some(true) {
