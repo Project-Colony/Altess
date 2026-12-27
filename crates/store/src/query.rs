@@ -142,6 +142,21 @@ pub struct QueryItem {
     pub discount_ends: u64,
 }
 
+/// As many tags as Steam gives a game.
+pub(crate) const ALL_TAGS: u32 = 20;
+/// The tag "Early Access".
+const EARLY_ACCESS: u32 = 493;
+
+/// The first twelve of all tags of a game. One in early access that has not
+/// got the tag for it from its players begins with it, as on Steam's pages.
+pub(crate) fn tags(early: bool, mut tags: Vec<u32>) -> Vec<u32> {
+    if early && !tags.contains(&EARLY_ACCESS) {
+        tags.insert(0, EARLY_ACCESS);
+    }
+    tags.truncate(12);
+    tags
+}
+
 /// Unix seconds moved to the time of the Pacific coast, where Steam's store
 /// takes the day of a release from. Many games come out in the first hour of a
 /// day there, so summer time counts: from the second Sunday of March to the
@@ -206,7 +221,7 @@ impl StoreClient {
             "query_name": "Aurora",
             "query": { "start": start, "count": count, "sort": f.sort.id(), "filters": filters },
             "context": { "language": self.language, "country_code": self.country.to_uppercase() },
-            "data_request": { "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 }
+            "data_request": { "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": ALL_TAGS }
         });
         let resp: Envelope = self
             .http
@@ -290,7 +305,7 @@ impl StoreClient {
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
             let ids = chunk.iter().map(|id| serde_json::json!({ "appid": id })).collect();
-            let data = serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 });
+            let data = serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": ALL_TAGS });
             let found: Vec<RawItem> = self.get_items(ids, data).await?;
             out.extend(found.into_iter().filter(|i| i.appid != 0).map(QueryItem::from));
         }
@@ -402,7 +417,7 @@ impl From<RawItem> for QueryItem {
             review_count: reviews.as_ref().map(|r| r.review_count).unwrap_or(0),
             platforms: i.platforms.map(|p| (p.windows, p.mac, p.steamos_linux)).unwrap_or((true, false, false)),
             released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).map_or(0, pacific),
-            tags: i.tagids,
+            tags: tags(i.is_early_access, i.tagids),
             coming_soon: i.release.as_ref().and_then(|r| r.is_coming_soon).unwrap_or(false),
             release_text: i.release.as_ref().filter(|r| r.is_coming_soon == Some(true)).map(release_text).unwrap_or_default(),
             due: i.release.as_ref().map(due).unwrap_or_default(),
@@ -443,6 +458,8 @@ struct RawItem {
     release: Option<RawRelease>,
     #[serde(default)]
     tagids: Vec<u32>,
+    #[serde(default)]
+    is_early_access: bool,
     is_free: Option<bool>,
     related_items: Option<RawRelated>,
 }
@@ -632,6 +649,17 @@ mod package_tests {
         let r: GetItems<RawItem> = serde_json::from_str(json).unwrap();
         let labels: Vec<String> = r.response.store_items.into_iter().map(|i| QueryItem::from(i).price.label()).collect();
         assert_eq!(labels, ["", "Free"]);
+    }
+
+    #[test]
+    fn early_access_comes_first_unless_players_gave_the_tag() {
+        let tags = |early: bool, ids: Vec<u32>| QueryItem::from(serde_json::from_value::<RawItem>(serde_json::json!({ "appid": 1, "is_early_access": early, "tagids": ids })).unwrap()).tags;
+        // Bodycam, and ARK: Survival Ascended, which has it among the last of its tags.
+        assert_eq!(tags(true, vec![1663, 4175]), [493, 1663, 4175]);
+        let mut all: Vec<u32> = (1..20).collect();
+        all.push(493);
+        assert_eq!(tags(true, all), (1..13).collect::<Vec<_>>());
+        assert_eq!(tags(false, vec![19]), [19]);
     }
 
     #[test]

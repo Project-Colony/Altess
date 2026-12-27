@@ -102,7 +102,7 @@ impl StoreClient {
         let input = serde_json::json!({
             "ids": ids.iter().map(|id| serde_json::json!({ "appid": id })).collect::<Vec<_>>(),
             "context": { "language": self.language, "country_code": self.country.to_uppercase() },
-            "data_request": { "include_reviews": true, "include_tag_count": 12, "include_trailers": true, "include_extra_details": ai_notes }
+            "data_request": { "include_reviews": true, "include_tag_count": crate::query::ALL_TAGS, "include_trailers": true, "include_extra_details": ai_notes }
         });
         let req = self.http.get(format!("{API}/IStoreBrowseService/GetItems/v1/")).query(&[("input_json", input.to_string())]);
         let resp: Envelope<RawItems> = self.cached_json(req, crate::DETAILS_FOR).await?;
@@ -294,6 +294,8 @@ struct RawItem {
     reviews: Option<RawReviews>,
     #[serde(default)]
     tagids: Vec<u32>,
+    #[serde(default)]
+    is_early_access: bool,
     trailers: Option<RawTrailers>,
     #[serde(default)]
     content_descriptorids: Vec<u32>,
@@ -378,7 +380,7 @@ impl From<RawItem> for BrowseInfo {
                 count: s.review_count,
                 score: s.review_score,
             }),
-            tags: r.tagids,
+            tags: crate::query::tags(r.is_early_access, r.tagids),
             trailers,
             content_descriptors: r.content_descriptorids,
             ai_notes,
