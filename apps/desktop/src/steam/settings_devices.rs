@@ -10,27 +10,44 @@ const WEBSITE: &str = "https://store.steampowered.com/account/authorizeddevices"
 /// What this group remembers between frames.
 #[derive(Default)]
 pub(super) struct State {
-    /// The account whose devices were asked for.
-    asked: Option<SteamId>,
+    /// The account that all of this is about.
+    account: SteamId,
+    /// Its devices were asked for.
+    asked: bool,
     /// The device that the open question is about.
     question: Option<SignedInDevice>,
-    /// Steam has not answered yet about this one.
-    leaving: Option<SignedInDevice>,
-    /// The name of the last one that Steam did not sign out, and why.
-    refused: Option<(String, String)>,
+    /// The list was asked for and has not come yet.
+    loading: bool,
+    /// Steam has not answered yet about these.
+    leaving: Vec<SignedInDevice>,
+    /// Those that Steam did not sign out, and why.
+    refused: Vec<(SignedInDevice, String)>,
 }
 
 impl State {
+    /// Nothing that was asked for one account counts for the next one.
+    fn belongs_to(&mut self, account: SteamId) {
+        if self.account != account {
+            *self = Self { account, ..Default::default() };
+        }
+    }
+
     /// Another page is open: the next visit asks for the list again.
     pub(super) fn left(&mut self) {
-        (self.asked, self.question, self.refused) = (None, None, None);
+        (self.asked, self.question) = (false, None);
+        self.refused.clear();
     }
 
     pub(super) fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.belongs_to(ctx.state.steam_id);
+        if let client::Event::Devices(_) = event {
+            self.loading = false;
+        }
         let client::Event::DeviceSignedOut { id, result } = event else { return };
-        let Some(device) = self.leaving.take_if(|d| d.id == *id) else { return };
+        let Some(at) = self.leaving.iter().position(|d| d.id == *id) else { return };
+        let device = self.leaving.remove(at);
         match result {
-            Err(e) => self.refused = Some((name(&device).to_owned(), e.clone())),
+            Err(e) => self.refused.push((device, e.clone())),
             // Steam does not take the saved sign-in of this computer any more.
             Ok(()) if device.this => {
                 ctx.send(Command::ForgetAccount { account: ctx.state.account.clone() });
@@ -60,20 +77,21 @@ fn about(device: &SignedInDevice) -> String {
 }
 
 pub(super) fn show(ui: &mut Ui, ctx: &mut Ctx, page: &mut State) {
+    page.belongs_to(ctx.state.steam_id);
     let online = ctx.state.link == client::Link::Online;
-    if online && page.asked != Some(ctx.state.steam_id) {
-        page.asked = Some(ctx.state.steam_id);
+    if online && !page.asked {
+        (page.asked, page.loading) = (true, true);
         ctx.send(Command::LoadDevices);
     }
     s::group_title(ui, t!("Authorized devices"));
-    if let Some((name, error)) = &page.refused {
-        s::note(ui, &t!("Steam did not sign out {name}: {error}. You can do it on Steam's website.", name = name, error = i18n::tr_dyn(error)));
+    for (device, error) in &page.refused {
+        s::note(ui, &t!("Steam did not sign out {name}: {error}. You can do it on Steam's website.", name = name(device), error = i18n::tr_dyn(error)));
     }
     match &ctx.state.devices {
         Some(Ok(devices)) => {
             for device in devices {
                 let mark = if device.this { t!("This computer") } else { "" };
-                let busy = page.leaving.as_ref().is_some_and(|d| d.id == device.id);
+                let busy = page.leaving.iter().any(|d| d.id == device.id);
                 let clicked = s::setting_row(ui, name(device), mark, &about(device), |ui| {
                     ui.add_enabled_ui(online && !busy, |ui| ui.push_id(device.id, |ui| s::card_button(ui, t!("Sign Out")).clicked()).inner).inner
                 });
@@ -82,13 +100,13 @@ pub(super) fn show(ui: &mut Ui, ctx: &mut Ctx, page: &mut State) {
                 }
             }
         }
-        Some(Err(e)) => {
+        Some(Err(e)) if !page.loading => {
             if button(ui, t!("Steam did not send the list of your devices"), &i18n::tr_dyn(e), t!("Retry")) {
-                page.asked = None;
+                page.asked = false;
             }
         }
-        None if online => s::note(ui, t!("Loading…")),
-        None => {}
+        _ if online => s::note(ui, t!("Loading…")),
+        _ => {}
     }
     if button(ui, t!("On Steam's website"), t!("See and remove devices signed in to your account"), t!("Manage devices")) {
         web(WEBSITE);
@@ -99,9 +117,11 @@ pub(super) fn show(ui: &mut Ui, ctx: &mut Ctx, page: &mut State) {
     let modal = w::modal(ui.ctx(), egui::Id::unique("steam-device-question")).show(ui.ctx(), |ui| question(ui, device, known));
     match modal.inner {
         Some(true) => {
-            page.refused = None;
-            page.leaving = page.question.take();
-            page.leaving.iter().for_each(|d| ctx.send(Command::SignOutDevice { id: d.id }));
+            if let Some(device) = page.question.take() {
+                page.refused.retain(|r| r.0.id != device.id);
+                ctx.send(Command::SignOutDevice { id: device.id });
+                page.leaving.push(device);
+            }
         }
         Some(false) => page.question = None,
         None if modal.should_close() => page.question = None,
@@ -159,13 +179,130 @@ mod tests {
         assert!(asked(&device(1, false), false).contains("did not say which"));
     }
 
+    /// The group with a mouse, and the commands that it sends.
+    struct Stage {
+        egui: egui::Context,
+        page: State,
+        state: client::State,
+        client: client::Client,
+        sent: tokio::sync::mpsc::UnboundedReceiver<Command>,
+        time: f64,
+    }
+
+    impl Stage {
+        fn new(devices: Result<Vec<SignedInDevice>, String>) -> Self {
+            let (sender, sent) = tokio::sync::mpsc::unbounded_channel();
+            let egui = egui::Context::default();
+            ui::install_fonts(&egui);
+            let state = client::State { link: client::Link::Online, steam_id: 1, account: "demo".into(), devices: Some(devices), ..Default::default() };
+            let mut stage = Self { egui, page: State::default(), state, client: client::Client::from_sender(sender), sent, time: 0.0 };
+            stage.frame(vec![]);
+            stage.event(client::Event::Devices(stage.state.devices.clone().unwrap()));
+            stage.sent();
+            stage
+        }
+
+        fn with<R>(&mut self, add: impl FnOnce(&mut Ctx, &mut State) -> R) -> R {
+            let (local, theme) = (local::LocalState::default(), Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() });
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            add(&mut Ctx::new(&self.state, &local, &theme, 1.0, &self.client, &mut registry, &mut actions), &mut self.page)
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+            self.time += 0.2;
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(650.0, 700.0)));
+            let input = egui::RawInput { screen_rect, time: Some(self.time), events, ..Default::default() };
+            let egui = self.egui.clone();
+            let mut out = self.with(|ctx, page| egui.run_ui(input, |ui| show(ui, ctx, page)));
+            out.textures_delta.clear();
+            crate::steam::settings_window::texts(&out.shapes)
+        }
+
+        fn shows(&mut self, text: &str) -> bool {
+            self.frame(vec![]).iter().any(|t| t.0.contains(text))
+        }
+
+        /// Clicks on the `nth` place that says `text`, or on the last one.
+        fn click(&mut self, text: &str, nth: Option<usize>) {
+            let places: Vec<_> = self.frame(vec![]).into_iter().filter(|t| t.0 == text).map(|t| t.1.center()).collect();
+            let pos = places[nth.unwrap_or(places.len() - 1)];
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![button(true)], vec![button(false)], vec![]] {
+                self.frame(events);
+            }
+        }
+
+        fn sign_out(&mut self, nth: usize) {
+            self.click("Sign Out", Some(nth));
+            self.click("Sign Out", None);
+        }
+
+        fn event(&mut self, event: client::Event) {
+            self.state.apply(&event);
+            self.with(|ctx, page| page.on_event(&event, ctx));
+        }
+
+        fn answer(&mut self, id: u64, result: Result<(), &str>) {
+            self.event(client::Event::DeviceSignedOut { id, result: result.map_err(String::from) });
+        }
+
+        fn sent(&mut self) -> Vec<String> {
+            std::iter::from_fn(|| self.sent.try_recv().ok()).map(|command| format!("{command:?}")).collect()
+        }
+    }
+
+    fn three() -> Stage {
+        let named = |id, name: &str, this| SignedInDevice { name: name.into(), ..device(id, this) };
+        Stage::new(Ok(vec![named(1, "Desk", true), named(2, "Phone", false), named(3, "Tablet", false)]))
+    }
+
     #[test]
-    fn a_refusal_is_named_and_another_answer_ignored() {
-        let mut page = State { leaving: Some(device(7, false)), ..Default::default() };
-        let answer = |id, result: Result<(), &str>| client::Event::DeviceSignedOut { id, result: result.map_err(String::from) };
-        with_ctx(|ctx| page.on_event(&answer(8, Ok(())), ctx));
-        assert!(page.leaving.is_some());
-        with_ctx(|ctx| page.on_event(&answer(7, Err("Access denied")), ctx));
-        assert_eq!((page.leaving.is_none(), page.refused), (true, Some(("Office".into(), "Access denied".into()))));
+    fn each_of_two_answers_counts() {
+        let mut stage = three();
+        stage.sign_out(1);
+        stage.sign_out(2);
+        assert_eq!(stage.sent().len(), 2);
+        // A click on the button of the first one does nothing while it waits.
+        stage.click("Sign Out", Some(1));
+        assert!(!stage.shows("Sign out Phone?"));
+        stage.answer(8, Ok(()));
+        stage.answer(2, Err("Access denied"));
+        stage.answer(3, Err("Timeout"));
+        assert!(stage.shows("did not sign out Phone: Access denied") && stage.shows("did not sign out Tablet: Timeout"));
+        // Another try takes only its own line away.
+        stage.sign_out(1);
+        assert!(!stage.shows("did not sign out Phone") && stage.shows("did not sign out Tablet"));
+    }
+
+    #[test]
+    fn this_computer_is_forgotten_also_when_another_was_signed_out_after_it() {
+        let mut stage = three();
+        stage.sign_out(0);
+        stage.sign_out(1);
+        stage.sent();
+        stage.answer(1, Ok(()));
+        stage.answer(2, Ok(()));
+        let sent = stage.sent().join(" ");
+        assert!(sent.contains("ForgetAccount") && sent.contains("LogOut"), "{sent}");
+    }
+
+    #[test]
+    fn an_answer_for_the_account_before_does_not_sign_out_the_next_one() {
+        let mut stage = three();
+        stage.sign_out(0);
+        stage.sent();
+        stage.event(client::Event::LoggedIn { steam_id: 2, account: "other".into() });
+        stage.answer(1, Ok(()));
+        assert!(stage.sent().is_empty());
+    }
+
+    #[test]
+    fn a_retry_shows_that_it_waits() {
+        let mut stage = Stage::new(Err("Timeout".into()));
+        stage.click("Retry", None);
+        assert!(stage.shows("Loading…") && !stage.shows("Retry"));
+        assert_eq!(stage.sent().len(), 1);
+        stage.event(client::Event::Devices(Err("Timeout".into())));
+        assert!(stage.shows("Retry") && !stage.shows("Loading…"));
     }
 }
