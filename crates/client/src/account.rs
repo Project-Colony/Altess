@@ -82,12 +82,13 @@ pub async fn family(conn: &Connection, me: SteamId, language: &str) -> Result<Fa
         return Ok(status);
     }
     let id = r.family_groupid();
+    // Steam sends the running games on their own (NotifyRunningApps), and only
+    // this request can ask for that. No answer has a field for them.
+    let asked: Result<CFamilyGroupsGetFamilyGroupResponse, _> =
+        conn.call("FamilyGroups.GetFamilyGroup#1", &CFamilyGroupsGetFamilyGroupRequest { family_groupid: Some(id), send_running_apps: Some(true) }).await;
     let g = match r.family_group {
         Some(g) => g,
-        None => conn
-            .call::<_, CFamilyGroupsGetFamilyGroupResponse>("FamilyGroups.GetFamilyGroup#1", &CFamilyGroupsGetFamilyGroupRequest { family_groupid: Some(id), send_running_apps: Some(false) })
-            .await
-            .map_err(|e| e.to_string())?,
+        None => asked.map_err(|e| e.to_string())?,
     };
     let shared = conn
         .call::<_, CFamilyGroupsGetSharedLibraryAppsResponse>(

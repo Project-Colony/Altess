@@ -582,6 +582,9 @@ pub struct LaunchArgs {
     /// Start although another computer isn't done with its saves of the game.
     #[serde(default)]
     pub cloud_anyway: bool,
+    /// Start although the family plays every copy of the game.
+    #[serde(default)]
+    pub copies_anyway: bool,
 }
 
 impl LaunchArgs {

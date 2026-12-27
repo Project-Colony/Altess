@@ -562,6 +562,9 @@ struct Online {
     account: String,
     friends: HashMap<SteamId, Relationship>,
     personas: HashMap<SteamId, Persona>,
+    family: std::sync::Arc<FamilyGate>,
+    /// Who in the family plays what, as Steam last said.
+    family_running: HashMap<AppId, Vec<SteamId>>,
     /// What only games ask about somebody's game: the query port of the server
     /// and the rich presence, as Steam last sent them.
     friend_games: HashMap<SteamId, (u16, Vec<(String, String)>)>,
@@ -780,7 +783,7 @@ async fn online(
         }
     };
     // Publish family snapshots and accepted preferences in order.
-    let family_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let family_gate = std::sync::Arc::new(FamilyGate::default());
     let me = info.steam_id;
     let mut st = Online {
         conn: conn.clone(),
@@ -788,6 +791,8 @@ async fn online(
         account: account.account_name.clone(),
         friends: HashMap::new(),
         personas: HashMap::new(),
+        family: family_gate.clone(),
+        family_running: HashMap::new(),
         friend_games: HashMap::new(),
         apps: HashMap::new(),
         playing: Vec::new(),
@@ -1189,6 +1194,15 @@ async fn online(
                             }
                             if let Some(why) = st.waits_for_tools(app_id, &install_dir, &args, false) {
                                 sink(why);
+                                continue;
+                            }
+                            // The official client sees to this itself.
+                            if !args.copies_anyway
+                                && !matches!(mode, crate::LaunchMode::OfficialSteam { .. })
+                                && !st.running.contains_key(&app_id)
+                                && let Some(playing) = st.no_copy_left(app_id)
+                            {
+                                sink(Event::SharedCopyInUse { app_id, install_dir, args, playing });
                                 continue;
                             }
                             mode.uses_aurora_workshop()
@@ -1929,7 +1943,7 @@ async fn online(
                 Some(Command::SetPreferredLender { request_id, family_id, app_id, lender }) => {
                     let (conn, sink, steam_id, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move {
-                        let _guard = family_gate.lock().await;
+                        let _guard = family_gate.loading.lock().await;
                         let result = crate::account::set_preferred_lender(&conn, family_id, app_id, lender).await;
                         sink(Event::PreferredCopyChanged { request_id, steam_id, family_id, app_id, lender, result });
                     });
@@ -2713,6 +2727,9 @@ impl Online {
                 } else if name.starts_with("SteamNotificationClient.PreferencesUpdated") {
                     let n: proto::webui::CSteamNotificationPreferencesUpdatedNotification = p.body()?;
                     sink(Event::NotifyPrefs(Some(crate::notify_prefs::read(&n.preferences))));
+                } else if name.starts_with("FamilyGroupsClient.NotifyRunningApps") {
+                    let n: proto::webui::CFamilyGroupsClientNotifyRunningAppsNotification = p.body()?;
+                    self.family_running = n.running_apps.iter().map(|a| (a.appid(), a.playing_members.iter().map(|m| m.member_steamid()).collect())).collect();
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));
@@ -4978,6 +4995,11 @@ impl Online {
         self.personas.get(&self.me).map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.account.clone())
     }
 
+    /// Who in the family plays the game, when that leaves no copy for you.
+    fn no_copy_left(&self, app_id: AppId) -> Option<Vec<SteamId>> {
+        shared_copy_in_use(self.family.known.lock().unwrap().as_ref()?, &self.family_running, app_id, self.me)
+    }
+
     /// Hand a join to a game that runs, like Steam does. `false` when there is
     /// nothing to join or the game doesn't use our steamclient.
     fn join_running(&self, app_id: AppId, friend: SteamId, connect: &str) -> bool {
@@ -5066,6 +5088,7 @@ impl Online {
             self.save_cache();
         }
         self.conn = Connection::closed();
+        self.family_running.clear();
         // The next connection brings the licenses again.
         self.library_load.abort_all();
         self.generation += 1;
@@ -5671,12 +5694,31 @@ fn invite_link(app_id: AppId, connect: &str) -> String {
     format!("steam://run/{app_id}//{args}")
 }
 
+/// Your Steam Family as it was last loaded.
+#[derive(Default)]
+struct FamilyGate {
+    /// Held by whatever loads or changes it: one at a time.
+    loading: tokio::sync::Mutex<()>,
+    known: std::sync::Mutex<Option<model::Family>>,
+}
+
+/// Who plays a shared game, when no copy in the family is left for you.
+fn shared_copy_in_use(family: &model::Family, running: &HashMap<AppId, Vec<SteamId>>, app_id: AppId, me: SteamId) -> Option<Vec<SteamId>> {
+    let copies = family.copies(app_id, me);
+    if copies.first().is_none_or(|yours| *yours == me) {
+        return None;
+    }
+    let others: Vec<SteamId> = running.get(&app_id)?.iter().copied().filter(|id| *id != me).collect();
+    (others.len() >= copies.len()).then_some(others)
+}
+
 /// Fetch the user's Steam Family status, request personas for non-friend
 /// members/inviters, and emit `Event::Family`.
-async fn reload_family(gate: &tokio::sync::Mutex<()>, conn: &Connection, sink: &Sink, me: SteamId, language: &str) {
-    let _guard = gate.lock().await;
+async fn reload_family(gate: &FamilyGate, conn: &Connection, sink: &Sink, me: SteamId, language: &str) {
+    let _guard = gate.loading.lock().await;
     let r = crate::account::family(conn, me, language).await;
     if let Ok(f) = &r {
+        *gate.known.lock().unwrap() = f.family.clone();
         let mut ids: Vec<SteamId> = f.invites.iter().map(|i| i.inviter).collect();
         if let Some(g) = &f.family {
             ids.extend(g.members.iter().map(|m| m.steam_id).chain(g.invites.iter().map(|i| i.0)));
@@ -5977,6 +6019,8 @@ mod reorder_tests {
             friends: HashMap::from([(friend, model::Relationship::Friend)]),
             personas: HashMap::from([(friend, model::Persona { steam_id: friend, state: model::PersonaState::Online, ..Default::default() })]),
             friend_games: HashMap::new(),
+            family: Default::default(),
+            family_running: HashMap::new(),
             apps: HashMap::new(),
             playing: vec![(730, 1234)],
             rich_presence: HashMap::from([(730, vec![("steam_display".into(), "#Status_Playing".into())])]),
@@ -6797,6 +6841,26 @@ mod reorder_tests {
         let events = st.ipc.waiting(&game);
         let [GameEvent::JoinRequested { lobby: 42, friend: f, .. }, GameEvent::JoinRequested { lobby: 0, friend: 7, connect }] = &events[..] else { panic!("{events:?}") };
         assert_eq!((*f, connect.as_str()), (friend, "+connect 10.0.0.1:27015"));
+    }
+
+    #[test]
+    fn a_shared_copy_is_free_until_the_family_plays_them_all() {
+        use std::collections::HashMap;
+        let (me, one, two, app) = (100, 200, 300, 420);
+        let family = |owners: &[model::SteamId]| model::Family {
+            shared: vec![model::SharedApp { app_id: app, name: "Game".into(), owners: owners.to_vec(), excluded: false }],
+            ..Default::default()
+        };
+        let running = |players: &[model::SteamId]| HashMap::from([(app, players.to_vec())]);
+        let in_use = |owners: &[_], players: &[_]| super::shared_copy_in_use(&family(owners), &running(players), app, me);
+        assert_eq!(super::shared_copy_in_use(&model::Family::default(), &running(&[one]), app, me), None, "not a shared game");
+        assert_eq!(super::shared_copy_in_use(&family(&[one]), &HashMap::new(), app, me), None, "nobody plays");
+        assert_eq!(in_use(&[one], &[one]), Some(vec![one]));
+        assert_eq!(in_use(&[one], &[two]), Some(vec![two]), "a borrowed copy is in use too");
+        assert_eq!(in_use(&[one, two], &[one]), None, "the second copy is free");
+        assert_eq!(in_use(&[one, two], &[me, one]), None, "one of them is what I play");
+        assert_eq!(in_use(&[one, two], &[one, two]), Some(vec![one, two]));
+        assert_eq!(in_use(&[one, me], &[one, two]), None, "I have a copy of my own");
     }
 
     #[tokio::test]

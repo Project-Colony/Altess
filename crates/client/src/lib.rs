@@ -722,6 +722,10 @@ pub enum Event {
     /// redistributables aren't installed. Send the launch again with
     /// [`LaunchArgs::without_tools`] to start on what there is.
     ToolsMissing { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool, missing: tools::Missing },
+    /// Launch paused because members of the family (`playing`) play every copy
+    /// of a game that isn't yours. Steam tells late, so this is a question: send
+    /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
+    SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
