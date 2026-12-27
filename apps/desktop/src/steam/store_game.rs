@@ -39,6 +39,8 @@ const PLUS: f32 = 21.0;
 const TABLE: f32 = 41.0;
 /// A list of what is in a box ends after this many letters, until its "Show more" is clicked.
 const NAMES: usize = 150;
+/// As many add-ons are asked for with the page, the others once their list is opened.
+const ADDONS: usize = 30;
 /// The library can take a while to list a demo after Steam gave the license.
 const DEMO_WAIT: Duration = Duration::from_secs(60);
 
@@ -478,7 +480,7 @@ impl Store {
     pub(in super::super) fn steam_game(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &Details) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         if self.steam.game.items.as_ref().is_none_or(|i| i.0 != id) {
-            let (api, ids) = (self.api.clone(), std::iter::once(id).chain(d.demo).chain(d.dlc.iter().copied().take(30)).collect::<Vec<_>>());
+            let (api, ids) = (self.api.clone(), std::iter::once(id).chain(d.demo).chain(d.dlc.iter().copied().take(ADDONS)).collect::<Vec<_>>());
             self.steam.game.items = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
             let (api, main, editions) = (self.api.clone(), d.package_id.filter(|_| !d.is_free), d.editions.clone());
             self.steam.game.offers = Some((id, self.fetch(async move { api.offers(id, main, &editions).await.map(Arc::new) })));
@@ -520,7 +522,7 @@ impl Store {
             let build = |rect: Rect| egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
             let mut left = ui.new_child(build(Rect::from_min_size(all.min + vec2(5.0, 0.0), vec2(LEFT * k, all.height()))));
             left.spacing_mut().item_spacing = Vec2::ZERO;
-            self.game_main(&mut left, t, ctx, id, d, &page);
+            self.game_main(&mut left, t, ctx, id, d, &page, &around);
             let mut right = ui.new_child(build(all.with_min_x(all.right() - RIGHT * k)));
             right.spacing_mut().item_spacing = Vec2::ZERO;
             self.game_side(&mut right, t, ctx, id, d, &page, &around);
@@ -822,7 +824,8 @@ impl Store {
 
     // ---------- left column ----------
 
-    fn game_main(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &Details, page: &Page) {
+    #[allow(clippy::too_many_arguments)]
+    fn game_main(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &Details, page: &Page, around: &Around) {
         let items = ready(&self.steam.game.items, id);
         let item = |id| items.as_ref().and_then(|i| i.iter().find(|i| i.app_id == id));
         let offers = ready(&self.steam.game.offers, id).unwrap_or_default();
@@ -837,7 +840,7 @@ impl Store {
             self.offers(ui, ctx, id, &editions, offers.bundles);
         }
         if let Some(items) = &items {
-            self.addons(ui, ctx, id, d.demo, items, d.dlc.len(), page);
+            self.addons(ui, ctx, id, d.demo, items, d.dlc.len(), page, around.addon);
         }
         if !upgrades.is_empty() {
             self.offers(ui, ctx, id, &upgrades, 0);
@@ -1272,40 +1275,39 @@ impl Store {
         }
     }
 
-    /// The add-ons of the game with their prices: eight, or all once they were asked for.
+    /// The add-ons of the game with their prices: five, or all once they were asked for.
     #[allow(clippy::too_many_arguments)]
-    fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page) {
+    fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page, highlight: Option<AppId>) {
+        const FOLDED: usize = 5;
         let all = ready(&self.steam.game.addons, id);
         let mut list: Vec<&QueryItem> = all.as_deref().unwrap_or(items).iter().filter(|i| i.app_id != id && Some(i.app_id) != demo && self.shown_now(i.app_id)).collect();
         if list.is_empty() {
             return;
         }
-        // What Steam recommends or calls new stands first and has a picture.
-        let first = |app: AppId| page.addons_first.iter().find(|a| a.0 == app).map(|a| if a.1 == 1 { t!("New|addon") } else { t!("Recommended|addon") });
-        list.sort_by_key(|i| first(i.app_id).is_none());
-        if all.is_none() {
-            list.truncate(8);
+        // The one that Steam puts first has a picture, and mostly a word that says why.
+        let why = |app: AppId| page.addons_first.iter().find(|a| a.0 == app).map(|a| a.1);
+        let first = highlight.or(page.addons_first.first().map(|a| a.0));
+        list.sort_by_key(|i| Some(i.app_id) != first);
+        let folded = all.is_none() && total > FOLDED;
+        if folded {
+            list.truncate(FOLDED);
         }
         let more = t!("Browse all ({n})", n = web::count(total as u64));
-        let asking = matches!(&self.steam.game.addons, Some((of, slot)) if *of == id && matches!(*slot.lock().unwrap(), Load::Loading));
-        let rest = all.is_none() && total > list.len();
-        let clicked = web::section(ui, t!("Content for this game"), Some(more.as_str()));
-        if clicked && !rest {
+        if web::section(ui, t!("Content for this game"), Some(more.as_str())) {
             crate::links::open_http(&format!("https://store.steampowered.com/dlc/{id}/"));
-        } else if clicked && !asking {
-            let (api, ids) = (self.api.clone(), self.details(id).map(|d| d.dlc.clone()).unwrap_or_default());
-            self.steam.game.addons = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
         }
         // Its rows begin right under the line.
         ui.add_space(-9.0);
-        for item in list {
-            let reason = first(item.app_id);
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if reason.is_some() { 78.0 } else { 26.0 }), Sense::hover());
+        let shown = list.len();
+        // Steam can name an add-on twice, so its place is a part of the id.
+        for (place, item) in list.into_iter().enumerate() {
+            let big = place == 0 && Some(item.app_id) == first;
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if big { 78.0 } else { 26.0 }), Sense::hover());
             if !ui.is_rect_visible(row) {
                 continue;
             }
-            let row = row.with_max_y(row.bottom() - if reason.is_some() { 1.0 } else { 3.0 });
-            let resp = web::spot(ui, ("addon", item.app_id), row, &item.name);
+            let row = row.with_max_y(row.bottom() - if big { 1.0 } else { 3.0 });
+            let resp = web::spot(ui, ("addon", place, item.app_id), row, &item.name);
             let k = web::over(ui, &resp);
             let p = ui.painter();
             w::gradient(p, row, w::mix(hex(0x3e4a57), web::LINK, 0.4 * k), w::mix(hex(0x576573), web::LINK, 0.4 * k), true);
@@ -1313,7 +1315,10 @@ impl Store {
             let mut edge = row.right() - 8.0;
             if self.owned.contains(&item.app_id) {
                 edge = s::line(p, pos2(edge, row.center().y), Align::Max, t!("In library"), w::font(12.0), web::LINK).left();
-            } else if !label.is_empty() {
+            } else if label.is_empty() || (item.package_id.is_none() && !item.is_free) {
+                // What is sold in a bundle only has no price of its own.
+                edge = s::line(p, pos2(edge, row.center().y), Align::Max, t!("N/A"), w::font(12.0), Color32::WHITE).left();
+            } else {
                 let old = web::before(&item.price);
                 let size = |text: &str| p.layout_no_wrap(text.to_owned(), w::font(12.0), Color32::WHITE).size().x;
                 let wide = size(&label) + old.as_deref().map_or(0.0, |old| size(old) + 4.0) + 12.0;
@@ -1337,14 +1342,24 @@ impl Store {
                 }
             }
             let mut at = row.left_center() + vec2(12.0, 0.0);
-            if let Some(reason) = reason {
+            if big {
                 let picture = Rect::from_min_size(row.min + Vec2::splat(4.0), vec2(184.0, 69.0));
                 w::paint_cover_first(ui, picture, &[item.small.as_deref().unwrap_or(&item.header), &item.header], web::SQUARE);
-                let words = s::capitals(p, reason, w::font(11.0), 1.0, Color32::WHITE);
-                let flag = Rect::from_min_size(pos2(picture.right() + 8.0, row.top() + 22.0), vec2(words.size().x + 8.0, 16.0));
-                p.rect_filled(flag, CornerRadius::same(3), hex(0x417a9b));
-                s::galley(p, flag.left_center() + vec2(4.0, 0.0), Align::Min, words, Color32::WHITE);
-                at = pos2(picture.right() + 8.0, row.top() + 49.0);
+                at.x = picture.right() + 8.0;
+                let word = match why(item.app_id) {
+                    Some(1) => Some(t!("New|addon")),
+                    Some(2) => Some(t!("Coming Soon|addon")),
+                    Some(3) => Some(t!("Player Favorite|addon")),
+                    Some(4) => Some(t!("Recommended|addon")),
+                    _ => None,
+                };
+                if let Some(word) = word {
+                    let words = s::capitals(p, word, w::font(11.0), 1.0, Color32::WHITE);
+                    let flag = Rect::from_min_size(pos2(at.x, row.top() + 22.0), vec2(words.size().x + 8.0, 16.0));
+                    p.rect_filled(flag, CornerRadius::same(3), hex(0x417a9b));
+                    s::galley(p, flag.left_center() + vec2(4.0, 0.0), Align::Min, words, Color32::WHITE);
+                    at.y = row.top() + 49.0;
+                }
             }
             let name = web::cut(p, &item.name, w::font(12.0), hex(0xc7ccd1), edge - at.x - 12.0);
             s::galley(p, at, Align::Min, name, hex(0xc7ccd1));
@@ -1352,8 +1367,37 @@ impl Store {
                 self.open(View::App(item.app_id));
             }
         }
-        self.all_addons(ui, ctx, page);
+        let asking = matches!(&self.steam.game.addons, Some((of, slot)) if *of == id && matches!(*slot.lock().unwrap(), Load::Loading));
+        if !folded {
+            self.all_addons(ui, ctx, page);
+        } else if self.unfold_addons(ui, shown, total) && !asking {
+            self.steam.game.addons = if total <= ADDONS {
+                self.steam.game.items.clone()
+            } else {
+                let (api, ids) = (self.api.clone(), self.details(id).map(|d| d.dlc.clone()).unwrap_or_default());
+                Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })))
+            };
+        }
         ui.add_space(28.0);
+    }
+
+    /// The line under the first add-ons: how many there are, and a button for the rest.
+    fn unfold_addons(&mut self, ui: &mut Ui, shown: usize, total: usize) -> bool {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let words = s::capitals(ui.painter(), t!("See All|addons"), w::font(10.0), 0.0, Color32::PLACEHOLDER);
+        let button = row.with_min_x(row.right() - words.size().x - 44.0);
+        let resp = web::spot(ui, "all add-ons", button, t!("See All|addons"));
+        let k = web::over(ui, &resp);
+        let p = ui.painter();
+        let ground = |to: u32| w::mix(web::LINK.gamma_multiply(0.1), hex(to), k);
+        w::gradient(p, button, ground(0x67c1f5), ground(0x417a9b), true);
+        let color = w::mix(hex(0xc5c3c2), Color32::WHITE, k);
+        s::galley(p, button.left_center() + vec2(13.0, 0.0), Align::Min, words, color);
+        let tip = pos2(button.right() - 20.0, button.center().y + 2.0);
+        p.add(egui::Shape::convex_polygon(vec![tip - vec2(4.0, 4.0), tip + vec2(4.0, -4.0), tip], color, Stroke::NONE));
+        let count = s::capitals(p, &t!("showing 1 - {shown} of {all}", shown = shown, all = web::count(total as u64)), w::font(10.0), 0.0, hex(0x3c6180));
+        s::galley(p, pos2(button.left() - 9.0, row.center().y), Align::Max, count, hex(0x3c6180));
+        resp.clicked()
     }
 
     /// The button that puts every add-on in the cart that the account does not have.
@@ -2297,7 +2341,7 @@ mod tests {
         bench.store.owned.insert(1);
         bench.store.steam.game.offers = Some((1, shared(Arc::new(offers.clone()))));
         bench.store.steam.game.items = Some((1, shared(Arc::from([QueryItem { app_id: 2, name: "Map".into(), ..Default::default() }]))));
-        let draw = |store: &mut Store, ui: &mut Ui, t: &Theme, ctx: &mut Ctx| store.game_main(ui, t, ctx, 1, &game, &Page::default());
+        let draw = |store: &mut Store, ui: &mut Ui, t: &Theme, ctx: &mut Ctx| store.game_main(ui, t, ctx, 1, &game, &Page::default(), &Around::default());
         let texts = bench.frame(draw).1;
         let y = |text: &str| texts.iter().find(|t| t.1 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).0.top();
         let order = ["Buy Game: Starter Edition", "Buy Deluxe", "Content for this game", "Buy Upgrade"].map(y);
@@ -2313,6 +2357,28 @@ mod tests {
         let texts = bench.frame(draw).1;
         bench.click(texts.iter().find(|t| t.1 == "Add to cart").unwrap().0.center(), draw);
         assert!(bench.sent.iter().any(|c| matches!(c, Command::CartAdd { article: Article::Package(6), gift: true, .. })), "{:?}", bench.sent);
+    }
+
+    #[test]
+    fn five_add_ons_stand_there_before_the_rest_is_asked_for() {
+        let addon = |app_id| QueryItem { app_id, name: format!("Map {app_id}"), price: price(500, 500, 0), package_id: Some(app_id), ..Default::default() };
+        let mut items: Vec<QueryItem> = (2..=8).map(addon).collect();
+        // One is in a bundle only, and Steam names one twice.
+        items[1].package_id = None;
+        items[6] = addon(7);
+        let mut bench = Bench::new();
+        bench.state.steam_id = 1;
+        bench.store.steam.game.items = Some((1, Arc::new(std::sync::Mutex::new(Load::Ready(Arc::from(items.clone()))))));
+        let page = Page { addons: vec![2, 4], addons_price: Some("$10.00".into()), addons_first: vec![(7, 2)], ..Default::default() };
+        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.addons(ui, ctx, 1, None, &items, 7, &page, None);
+        let texts = bench.frame(draw).1;
+        let count = |texts: &[(Rect, String)], text: &str| texts.iter().filter(|t| t.1 == text).count();
+        let first = texts.iter().find(|t| t.1.starts_with("Map")).unwrap();
+        assert_eq!((first.1.as_str(), count(&texts, "COMING SOON"), count(&texts, "N/A"), count(&texts, "SHOWING 1 - 5 OF 7")), ("Map 7", 1, 1, 1), "{texts:?}");
+        assert_eq!((count(&texts, "Map 7"), count(&texts, "Map 5"), count(&texts, "Map 6"), count(&texts, "Add all DLC to Cart")), (2, 0, 0, 0));
+        bench.click(texts.iter().find(|t| t.1 == "SEE ALL").unwrap().0.center(), draw);
+        let texts = bench.frame(draw).1;
+        assert_eq!((count(&texts, "Map 6"), count(&texts, "SEE ALL"), count(&texts, "Add all DLC to Cart")), (1, 0, 1), "{texts:?}");
     }
 
     #[test]

@@ -155,6 +155,8 @@ pub struct Around {
     pub awards: Vec<Award>,
     /// The anti-cheat stays on the computer when the game goes.
     pub anticheat_stays: bool,
+    /// The add-on that stands first, with a picture.
+    pub addon: Option<AppId>,
 }
 
 impl StoreClient {
@@ -234,6 +236,7 @@ fn around(page: &str) -> Around {
         curators: digits.parse().unwrap_or(0),
         awards: awards.filter(|a| !a.titles.is_empty()).collect(),
         anticheat_stays: page.contains("class=\"anticheat_uninstalls\""),
+        addon: page.split_once("game_area_dlc_row dlc_highlight").and_then(|(_, rest)| rest.split_once("id=\"dlc_row_")?.1.split_once('"')?.0.parse().ok()),
     }
 }
 
@@ -458,7 +461,9 @@ mod tests {
                 <div class="steamawards2022_app_banner_header award_title small">Jeu de l'année <span> </span></div><div class="steamawards2022_app_banner_header award_title small">Nullité</div>
                 <img src="https://cdn.akamai.steamstatic.com/trophy_2022.png?v=3" alt=""></a>
             <div class="no_curators_followed">
-                1,852 groupes de curation ont évalué ce produit. Cliquez <a href="https://store.steampowered.com/curators/">ici</a> pour les voir. </div>"##;
+                1,852 groupes de curation ont évalué ce produit. Cliquez <a href="https://store.steampowered.com/curators/">ici</a> pour les voir. </div>
+            <a class="game_area_dlc_row dlc_highlight odd ds_collapse_flag" id="dlc_row_4898900"
+                href="https://store.steampowered.com/app/4898900/"></a><a class="game_area_dlc_row  even" id="dlc_row_4091290"></a>"##;
         let found = around(page);
         assert_eq!(found.opinions.len(), 2);
         assert_eq!((found.opinions[0].label.as_str(), found.opinions[0].class.as_str(), found.opinions[0].count.as_str(), found.opinions[0].good), ("Évaluations récentes :", "très positives", "1 081", 1));
@@ -467,7 +472,7 @@ mod tests {
         let similar = found.similar.unwrap();
         assert_eq!((similar.more.as_str(), similar.apps, found.curators, found.anticheat_stays), ("https://store.steampowered.com/recommended/morelike/app/1145350/", vec![2322010], 1852, false));
         let award = Award { year: 2022, titles: vec!["Jeu de l'année".into(), "Nullité".into()], trophy: Some("https://cdn.akamai.steamstatic.com/trophy_2022.png?v=3".into()) };
-        assert_eq!(found.awards, [award]);
+        assert_eq!((found.awards.as_slice(), found.addon), (&[award][..], Some(4898900)));
         assert_eq!(around("another page"), Around::default());
     }
 }
