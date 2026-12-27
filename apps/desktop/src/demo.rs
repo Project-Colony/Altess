@@ -13,6 +13,7 @@ mod friends;
 mod game_page;
 mod profile_page;
 mod tools;
+mod voice;
 
 const BASE: u64 = 76561197960265728;
 const ME: u64 = BASE + 1;
@@ -826,6 +827,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
         let mut opened = std::collections::HashSet::new();
+        let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         while let Some(cmd) = rx.recv().await {
@@ -839,6 +841,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
+                Command::Voice(op) => voice.answer(op).into_iter().for_each(|e| sink(e)),
                 // The real page, signed out.
                 Command::OpenWebPage(page) => {
                     if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {

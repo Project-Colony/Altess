@@ -746,7 +746,18 @@ pub fn drop_row(ui: &mut Ui, list: List, label: &str, current: bool) -> Response
 
 /// A drop list for one of `options`, as settings have it. True when the choice changed.
 pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+    match pick(ui, *value, options) {
+        Some(option) if option != *value => {
+            *value = option;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// [`choose`] that gives the row that was clicked, also when it is the one shown.
+pub fn pick<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -> Option<T> {
+    let shown = options.iter().find(|o| o.0 == value).map_or("", |o| o.1);
     let field = drop_field(ui, shown);
     // A long list scrolls, ten rows at a time, or as many as fit over or under the field.
     let window = ui.ctx().content_rect();
@@ -756,7 +767,7 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
     drop_list(&field, List::SETTINGS, |ui| {
         let mut rows = |ui: &mut Ui| {
             for &(option, label) in options {
-                let on = option == *value;
+                let on = option == value;
                 let row = drop_row(ui, List::SETTINGS, label, on);
                 if on && field.clicked() {
                     row.scroll_to_me(Some(Align::Center));
@@ -773,13 +784,7 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
             rows(ui);
         }
     });
-    match picked {
-        Some(option) if option != *value => {
-            *value = option;
-            true
-        }
-        _ => false,
-    }
+    picked
 }
 
 /// A box of [`choose_many`].
@@ -1171,6 +1176,74 @@ pub fn setting_slider(ui: &mut Ui, label: &str, help: &str, shown: &str, value: 
             p.galley(pos2(row.left(), row.top() + top_of(&help, 9.0)), help, dim);
         }
         resp
+    })
+}
+
+/// A setting with a few choices side by side, all of one width, on a tray that
+/// takes the whole card. Each has a name and maybe a second line. True when the
+/// choice changed.
+pub fn setting_segments<T: PartialEq + Copy>(ui: &mut Ui, label: &str, help: &str, value: &mut T, options: &[(T, &str, &str)]) -> bool {
+    card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        text(ui, label, 14.0, 18.0, TEXT);
+        if !help.is_empty() {
+            ui.add_space(10.0);
+            text(ui, help, 13.0, 18.0, TEXT_DIM);
+        }
+        ui.add_space(6.0);
+        const GAP: f32 = 6.0;
+        const LINE: f32 = 20.0;
+        let count = options.len() as f32;
+        let width = (ui.available_width() - GAP * (count + 1.0)) / count;
+        let lay = |line: &str| {
+            let text = paragraph(ui, line, font(14.0), LINE, Color32::PLACEHOLDER, width - 2.0 * GAP);
+            (text.rows.len(), text)
+        };
+        let texts: Vec<Vec<_>> = options.iter().map(|o| [o.1, o.2].into_iter().filter(|line| !line.is_empty()).map(lay).collect()).collect();
+        let lines = |texts: &[(usize, Arc<Galley>)]| texts.iter().map(|t| t.0).sum::<usize>() as f32;
+        let height = LINE * texts.iter().map(|t| lines(t)).fold(1.0, f32::max) + 2.0 * GAP;
+        let (tray, ground) = ui.allocate_exact_size(vec2(ui.available_width(), height + 2.0 * GAP), Sense::hover());
+        let rest = hex(0x2a2e36);
+        ui.painter().rect_filled(tray, RADIUS, rest);
+        let mut picked = None;
+        for (i, ((option, name, second), texts)) in options.iter().zip(texts).enumerate() {
+            let rect = Rect::from_min_size(tray.min + vec2(GAP + (width + GAP) * i as f32, GAP), vec2(width, height));
+            let resp = ui.interact(rect, ground.id.with(i), Sense::click());
+            let on = *value == *option;
+            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), on, format!("{name} {second}").trim_end()));
+            let p = ui.painter();
+            let color = if on {
+                // Lighter to the corners.
+                let light = |at: Pos2| ((at - rect.center()) / rect.size() * 2.0).length() / std::f32::consts::SQRT_2;
+                p.add(shaded(rect, (width / 2.0) as u32, 6, 2.0, |at| mix(mix(rest, BLUE, 0.733), BLUE, light(at))));
+                Color32::WHITE
+            } else {
+                p.rect_filled(rect, RADIUS, mix(rest, HOVER, ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), 0.18)));
+                if i > 0 && *value != options[i - 1].0 {
+                    let line = Rect::from_center_size(pos2(rect.left() - 2.5, rect.center().y), vec2(1.0, (height * 0.8).round()));
+                    p.rect_filled(line, CornerRadius::ZERO, MENU);
+                }
+                hex(0xb8bcbf)
+            };
+            let mut top = rect.center().y - LINE * lines(&texts) / 2.0;
+            for (rows, text) in texts {
+                let at = pos2(rect.center().x - text.size().x / 2.0, top + top_of(&text, LINE / 2.0));
+                // The letters have a dark blue shine, blurred by 4 points.
+                let shine = Color32::from_rgba_unmultiplied(0x0d, 0x4f, 0x7e, 14);
+                p.add(Shape::Vec((0..16).map(|turn| {
+                    let far = if turn % 2 == 0 { 1.5 } else { 3.0 };
+                    Shape::galley(at + egui::Vec2::angled(turn as f32 * std::f32::consts::TAU / 16.0) * far, text.clone(), shine)
+                }).collect()));
+                p.galley(at, text, color);
+                top += LINE * rows as f32;
+            }
+            focus(ui, &resp, rect, RADIUS);
+            if hand(resp).clicked() && !on {
+                picked = Some(*option);
+            }
+        }
+        *value = picked.unwrap_or(*value);
+        picked.is_some()
     })
 }
 

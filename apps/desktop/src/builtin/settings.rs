@@ -28,6 +28,8 @@ enum Section {
     /// In the Steam interface only; the others have it under Library.
     Compatibility,
     Controller,
+    /// In the Steam interface only.
+    Voice,
     Accessibility,
     Plugins,
     About,
@@ -188,6 +190,7 @@ impl Extension for Settings {
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
+            Some("voice") => self.section = Section::Voice,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;
                 self.controller.open_arg(a);
@@ -254,7 +257,7 @@ impl Extension for Settings {
                 w::centered(ui, 820.0, 32.0, |ui| match self.section {
                     Section::Account if self.acct.view != Default::default() => self.acct.show(ui, &t, ctx),
                     Section::Account => account(ui, &t, ctx, &mut self.acct),
-                    Section::Friends => friends_chat(ui, &t, ctx, &self.flags),
+                    Section::Friends | Section::Voice => friends_chat(ui, &t, ctx, &self.flags),
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),

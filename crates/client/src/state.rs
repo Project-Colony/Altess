@@ -1,6 +1,7 @@
 //! A snapshot of the session built purely from [`Event`]s.
 
 use crate::{Event, Guard};
+use model::voice::{AudioDevice, VoiceEvent};
 use model::{
     AppId, ChatGroup, ChatMessage, ChatRoomId, GroupBanInfo, GroupChatId, GroupInviteInfo, GroupInviteLink, GroupMessage, OwnedApp, Persona,
     PersonaState, ProfileInfo, Relationship, SteamId, steam_id_to_account,
@@ -92,6 +93,13 @@ pub struct State {
     /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
     pub notify_prefs: Option<model::NotifyPrefs>,
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
+    /// The voice call you're in and who's ringing you.
+    pub voice: model::voice::VoiceState,
+    pub voice_settings: model::voice::VoiceSettings,
+    /// Microphones and speakers, once asked for.
+    pub voice_devices: (Vec<AudioDevice>, Vec<AudioDevice>),
+    /// The microphone test, and how loud the microphone is while it records.
+    pub mic_test: (model::voice::MicTest, f32),
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
@@ -954,6 +962,13 @@ impl State {
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
+            Event::Voice(e) => match e {
+                VoiceEvent::State(v) => self.voice = v.clone(),
+                VoiceEvent::Settings(s) => self.voice_settings = s.clone(),
+                VoiceEvent::Devices { inputs, outputs } => self.voice_devices = (inputs.clone(), outputs.clone()),
+                VoiceEvent::MicTest { state, level } => self.mic_test = (*state, *level),
+                VoiceEvent::Ended(_) | VoiceEvent::Problem(_) => {}
+            },
             Event::LaunchMode { app_id, mode } => {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
