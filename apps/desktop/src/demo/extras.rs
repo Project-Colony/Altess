@@ -9,7 +9,8 @@ const SOUNDTRACK: model::AppId = 440820;
 
 /// Portal 2 comes with a product key, and one of its DLC has another one.
 pub fn traits(apps: &mut [OwnedApp]) {
-    if let Some(app) = apps.iter_mut().find(|a| a.app_id == SOUNDTRACK) {
+    // It is there twice when the lab has it installed, and the last one counts.
+    for app in apps.iter_mut().filter(|a| a.app_id == SOUNDTRACK) {
         app.parent = Some(413150);
         app.album = Some(album());
     }
