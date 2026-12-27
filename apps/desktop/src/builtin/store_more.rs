@@ -203,7 +203,7 @@ impl Store {
         let page = self.section_page.get(id).copied().unwrap_or(0);
         if self.query.as_ref().is_none_or(|(key, p, _)| *key != f || *p != page) {
             let (api, ff) = (self.api.clone(), f.clone());
-            let new = new.then(|| Search { popular_new: true, order: Order::Released, adult: self.adult(), ..Default::default() });
+            let new = new.then(|| Search { list: "popularnew", order: Order::Released, adult: self.adult(), ..Default::default() });
             let slot = self.fetch(async move {
                 let (items, total) = match new {
                     Some(search) => {
@@ -265,9 +265,6 @@ impl Store {
                 Ok(std::sync::Arc::new((items, rest)))
             });
             self.query = Some((f.clone(), self.browse_page, slot));
-        }
-        if ui::steam(t) {
-            return self.steam_browse(ui);
         }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 24.0;

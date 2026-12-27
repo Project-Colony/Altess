@@ -547,6 +547,7 @@ impl Store {
     }
 
     pub(super) fn start_search(&mut self, q: String) {
+        self.steam_fresh_search();
         self.search = Some((q.clone(), None));
         self.open(View::Search(q));
     }
@@ -555,6 +556,9 @@ impl Store {
     fn page_url(&self, me: model::SteamId) -> String {
         const STORE: &str = "https://store.steampowered.com";
         let app = |id: AppId| format!("{STORE}/app/{id}/");
+        if let (View::Search(_) | View::Creator(..) | View::Browse, Some(url)) = (&self.view, self.steam_results_url()) {
+            return url;
+        }
         match &self.view {
             View::Home => format!("{STORE}/"),
             View::Section(id) => match id.as_str() {
@@ -565,7 +569,7 @@ impl Store {
                 _ => format!("{STORE}/"),
             },
             View::Search(q) => crate::links::with_query(&format!("{STORE}/search/"), &[("term", q)]),
-            View::Creator(kind, name) => crate::links::with_query(&format!("{STORE}/search/"), &[(if kind == "publisher" { "publisher" } else { "developer" }, name)]),
+            View::Creator(kind, name) => crate::links::with_query(&format!("{STORE}/search/"), &[(kind, name)]),
             View::App(id) => app(*id),
             View::Browse => format!("{STORE}/search/"),
             View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()).map(app).unwrap_or_else(|| format!("{STORE}/explore/")),
@@ -612,6 +616,7 @@ impl Store {
 
     /// A developer's or publisher's games, like their store page.
     fn open_creator(&mut self, kind: &str, name: &str) {
+        self.steam_fresh_search();
         self.search = Some((format!("{kind}:{name}"), None));
         self.open(View::Creator(kind.to_string(), name.to_string()));
     }
@@ -763,7 +768,8 @@ impl Extension for Store {
         match arg {
             Some(a) if a.starts_with("section:") => self.open(View::Section(a.trim_start_matches("section:").to_string())),
             Some(a) if a.starts_with("search:") => self.start_search(a.trim_start_matches("search:").to_string()),
-            Some(a) if a.starts_with("developer:") || a.starts_with("publisher:") => {
+            Some(a) if a.starts_with("results:") => self.steam_results_at(a.trim_start_matches("results:")),
+            Some(a) if ["developer:", "publisher:", "franchise:"].iter().any(|kind| a.starts_with(kind)) => {
                 let (kind, name) = a.split_once(':').unwrap_or_default();
                 self.open_creator(kind, name);
             }
@@ -772,7 +778,10 @@ impl Extension for Store {
                     self.open_tag(tag);
                 }
             }
-            Some("browse") => self.open(View::Browse),
+            Some("browse") => {
+                self.steam_fresh_search();
+                self.open(View::Browse);
+            }
             Some("discovery") => self.open(View::Discovery(0)),
             Some(a) if a.starts_with("discovery/") => {
                 let pos = a.trim_start_matches("discovery/").parse().unwrap_or(0);
@@ -809,6 +818,7 @@ impl Extension for Store {
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         self.drawn_frame = self.frames;
+        self.steam_is_on(ui::steam(ctx.theme));
         if let Some(arg) = self.nav_out.take() {
             ctx.navigate("store", arg);
         }
@@ -881,7 +891,7 @@ impl Extension for Store {
                             View::Section(id) => self.section(ui, &t, &id),
                             View::Search(q) => self.search_results(ui, &t, &t!("Results for “{q}”", q = q)),
                             View::Creator(kind, name) => {
-                                let title = if kind == "publisher" { t!("Published by {name}", name = name) } else { t!("Developed by {name}", name = name) };
+                                let title = if kind == "publisher" { t!("Published by {name}", name = name) } else if kind == "franchise" { name.clone() } else { t!("Developed by {name}", name = name) };
                                 self.search_results(ui, &t, &title)
                             }
                             View::Browse => self.browse_page(ui, &t, ctx),

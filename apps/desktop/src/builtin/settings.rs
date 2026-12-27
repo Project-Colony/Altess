@@ -191,6 +191,7 @@ impl Extension for Settings {
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
+            Some("store") => self.section = Section::Store,
             Some("voice") => self.section = Section::Voice,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;

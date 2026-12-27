@@ -19,6 +19,8 @@ mod game;
 mod home;
 #[path = "store_lists.rs"]
 mod lists;
+#[path = "store_search.rs"]
+mod search;
 
 pub(super) use bar::field;
 
@@ -26,11 +28,13 @@ pub(super) use bar::field;
 #[derive(Default)]
 pub(super) struct State {
     bar: bar::State,
-    lists: lists::State,
+    search: search::State,
     game: game::State,
     home: home::State,
     /// The games on the wishlist, read once per frame.
     wished: HashSet<AppId>,
+    /// The languages that the account wants, by Steam's names. The first is its main one.
+    languages: Vec<String>,
 }
 
 impl State {
@@ -51,6 +55,7 @@ impl Store {
             return false;
         }
         self.steam.wished = self.wishlist_entries(ctx).unwrap_or_default().into_iter().map(|w| w.0).collect();
+        self.steam.languages = ctx.state.store_recs.as_ref().map(|r| r.languages.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| vec![i18n::language().steam_name().to_owned()]);
         let top = ui.cursor().top();
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing);
         if self.view == View::Home {
@@ -82,8 +87,7 @@ impl Store {
             }
             View::Points => self.steam_points(ui, t, ctx),
             View::Section(id) => self.steam_section(ui, t, &id),
-            View::Search(_) | View::Creator(..) => self.steam_results(ui),
-            View::Browse => self.browse_page(ui, t, ctx),
+            View::Search(_) | View::Creator(..) | View::Browse => self.steam_results(ui, ctx),
             View::Wishlist => self.steam_wishlist(ui, t, ctx),
             View::Cart => self.steam_cart(ui, t, ctx),
         }
