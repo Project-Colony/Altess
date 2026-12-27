@@ -177,6 +177,7 @@ impl Extension for Settings {
             }
             Some("friends") => self.section = Section::Friends,
             Some("cloud") => self.section = Section::Cloud,
+            Some("overlay") => self.section = Section::Overlay,
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
