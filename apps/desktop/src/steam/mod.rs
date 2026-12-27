@@ -30,6 +30,7 @@ pub mod launch_choice;
 pub mod login;
 pub mod market;
 pub mod menus;
+pub mod music;
 pub mod notifications;
 pub mod picker;
 pub mod settings_window;

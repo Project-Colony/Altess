@@ -1928,6 +1928,26 @@
 "Launch {name} in OpenXR Mode" = "在 OpenXR 模式下启动 {name}"
 "Launch {name} as Steam VR Overlay" = "以 Steam VR 叠加界面启动 {name}"
 
+# --- Soundtracks ---
+"Soundtrack for {name}" = "{name} 的原声音轨"
+"Total Length" = "总长度"
+"{n} Tracks" = "{n} 个曲目"
+"Disc {n}" = "光盘：{n}"
+"Download Album" = "下载专辑"
+"View Additional Artwork" = "查看额外艺术作品"
+"Show soundtrack controls" = "显示原声音轨控制选项"
+"Music playback from the Steam library is currently unsupported on this device." = "此设备当前尚不支持 Steam 库中的音乐播放。"
+"Music" = "音乐"
+"Pause music when starting an application" = "在启动应用程序时暂停音乐"
+"Pause music when voice chatting" = "在语音聊天时暂停音乐"
+"Download high quality audio files" = "下载高品质音频文件"
+"Couldn't play the music" = "无法播放音乐"
+"Shuffle" = "随机播放"
+"Previous track" = "上一首"
+"Next track" = "下一首"
+"Repeat" = "循环播放"
+"Position" = "位置"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "云过期"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "您上次在“{machine}”上玩 {name}（{when}），那份存档还没有上传到云端。（{state}）"

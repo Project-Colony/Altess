@@ -617,6 +617,11 @@ impl SteamApp {
         client::set_app_bindings(prefs.controller_bindings.clone());
         #[cfg(not(windows))]
         client::shaders::set_precompile(prefs.precompile_shaders);
+        if !demo {
+            crate::music::player().load(client::store::config_dir().join("music.json"));
+        } else if std::env::args().any(|a| a == "--music") {
+            crate::demo::play_music();
+        }
         let notes = if demo { Default::default() } else { crate::notes::Notes::in_folder(client::store::config_dir().join("notes")) };
         let notes = Arc::new(Mutex::new(notes));
         let mut registry = crate::builtin::registry(rt.handle().clone(), cc.egui_ctx.clone(), flags.clone(), themes.clone(), library_layout.clone(), notes.clone());
@@ -1040,6 +1045,7 @@ impl SteamApp {
                     }
                 }
                 Event::GameStarted { app_id } => {
+                    crate::music::player().game_started();
                     self.tray_game = false;
                     self.overlay.game_started(*app_id, client::app_overlay_enabled(*app_id));
                     if let Some(p) = self.launch_popup.as_mut().filter(|p| p.app_id == *app_id) {
@@ -1462,6 +1468,14 @@ impl SteamApp {
         }
         sync_texture(ctx, &mut self.bg_tex, bg_path.as_deref(), bg_wrap, "theme-bg");
         sync_texture(ctx, &mut self.logo_tex, logo_path.as_deref(), egui::TextureWrapMode::ClampToEdge, "theme-logo");
+    }
+
+    /// The next track, and what pauses the music. Also while the window is hidden.
+    fn tick_music(&mut self, ctx: &egui::Context) {
+        let error = crate::music::player().tick(ctx, self.state.voice.call.is_some());
+        if let Some(e) = error {
+            self.toast(ctx.input(|i| i.time), i18n::t!("Couldn't play the music"), i18n::tr_dyn(&e));
+        }
     }
 
     /// A game waits for an answer before it starts.
@@ -2289,6 +2303,7 @@ impl eframe::App for SteamApp {
                 actions: &mut actions,
             };
             self.registry.tick(env);
+            self.tick_music(&ctx);
             self.apply_actions(&ctx, actions);
             return;
         }
@@ -2585,6 +2600,7 @@ impl eframe::App for SteamApp {
             zoom: self.prefs.zoom, client: &self.client, actions: &mut actions,
         };
         self.registry.tick(env);
+        self.tick_music(&ctx);
         self.apply_actions(&ctx, actions);
         let keyboard_open = big_picture && if signed_in {
             !launch_dialog && self.bigpicture.osk_open()

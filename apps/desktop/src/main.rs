@@ -19,6 +19,7 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod music;
 mod no_answer;
 mod notes;
 mod notify;

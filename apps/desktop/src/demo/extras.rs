@@ -1,23 +1,41 @@
 //! Demo data for what only some games have: a product key, a license agreement, several
-//! launch entries.
+//! launch entries, the tracks of a soundtrack.
 
 use client::{Command, Event};
 use model::{Agreement, CdKey, OwnedApp};
 
-pub const HADES: model::AppId = 1145360;
+pub const PORTAL_2: model::AppId = 620;
+const SOUNDTRACK: model::AppId = 440820;
 
 /// Portal 2 comes with a product key, and one of its DLC has another one.
 pub fn traits(apps: &mut [OwnedApp]) {
+    if let Some(app) = apps.iter_mut().find(|a| a.app_id == SOUNDTRACK) {
+        app.parent = Some(413150);
+        app.album = Some(album());
+    }
     for app in apps.iter_mut().filter(|a| a.app_id == 620 || a.parent == Some(620)).take(2) {
         app.cd_key = Some(CdKey { menu: app.app_id == 620, copy: true, ..Default::default() });
     }
 }
 
-/// Hades can start in more than one way.
+/// Invented names. The files of the lab have the same numbers.
+fn album() -> model::Album {
+    let names = ["First Light", "The Bus Leaves Town", "Parsnips", "Rain on the Greenhouse", "Someone Is Fishing", "The Mines, Floor 1", "The Mines, Floor 40", "Harvest Moon Market", "A Letter from Home", "Snow Until Noon", "Ice Festival", "The Old Mill at Night"];
+    let track = |(i, name): (usize, &&str)| model::Track { disc: 1 + (i / 9) as u32, number: (i % 9) as u32 + 1, name: (*name).into(), seconds: 95 + (i as u32 * 47) % 180 };
+    model::Album { artist: "Demo Orchestra".into(), tracks: names.iter().enumerate().map(track).collect(), ..Default::default() }
+}
+
+/// The player in the middle of a track, without any sound.
+pub fn play() {
+    let tracks = album().tracks.into_iter().map(|t| crate::music::Track { disc: t.disc, number: t.number, name: t.name, seconds: t.seconds.into(), file: None }).collect();
+    crate::music::player().show(SOUNDTRACK, tracks, 3, 42.0);
+}
+
+/// Portal 2 can start in more than one way.
 pub fn launch_choice(install_dir: std::path::PathBuf, args: client::LaunchArgs) -> Event {
-    let entry = |kind: &str, description: &str, arguments: &str| model::LaunchOption { executable: "Hades.exe".into(), arguments: arguments.into(), kind: kind.into(), description: description.into(), ..Default::default() };
-    let entries = vec![entry("default", "", ""), entry("option1", "Hades (Vulkan)", "-vulkan"), entry("safemode", "", "-safe")];
-    Event::LaunchChoice { app_id: HADES, install_dir, args, entries }
+    let entry = |kind: &str, description: &str, arguments: &str| model::LaunchOption { executable: "portal2.exe".into(), arguments: arguments.into(), kind: kind.into(), description: description.into(), ..Default::default() };
+    let entries = vec![entry("default", "", ""), entry("option1", "Portal 2 (Vulkan)", "-vulkan"), entry("safemode", "", "-safe")];
+    Event::LaunchChoice { app_id: PORTAL_2, install_dir, args, entries }
 }
 
 /// An invented product key.

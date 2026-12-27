@@ -1928,6 +1928,26 @@
 "Launch {name} in OpenXR Mode" = "Запустить {name} в режиме OpenXR"
 "Launch {name} as Steam VR Overlay" = "Запустить {name} с оверлеем SteamVR"
 
+# --- Soundtracks ---
+"Soundtrack for {name}" = "Саундтрек для {name}"
+"Total Length" = "Общая длительность"
+"{n} Tracks" = "Треков: {n}"
+"Disc {n}" = "Диск: {n}"
+"Download Album" = "Скачать альбом"
+"View Additional Artwork" = "Дополнительные иллюстрации"
+"Show soundtrack controls" = "Показать управление саундтреком"
+"Music playback from the Steam library is currently unsupported on this device." = "В данный момент это устройство не поддерживает воспроизведение музыки из библиотеки."
+"Music" = "Музыка"
+"Pause music when starting an application" = "Приостанавливать музыку при запуске приложения"
+"Pause music when voice chatting" = "Приостанавливать музыку в голосовом чате"
+"Download high quality audio files" = "Скачивать аудиофайлы в высоком качестве"
+"Couldn't play the music" = "Не удалось воспроизвести музыку"
+"Shuffle" = "Вперемешку"
+"Previous track" = "Предыдущая композиция"
+"Next track" = "Следующая композиция"
+"Repeat" = "Повтор"
+"Position" = "Позиция"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Облачные файлы устарели"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Последний раз {name} запускали на устройстве «{machine}» ({when}), и этого сохранения в облаке пока нет ({state})."

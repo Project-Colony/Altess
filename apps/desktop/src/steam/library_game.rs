@@ -381,6 +381,14 @@ fn edge(t: f32) -> f32 {
 impl Library {
     /// A game of the account, installed or not.
     pub(crate) fn steam_game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        if self.steam_album_page(id, ui, ctx) {
+            let name = ctx.state.app_name(id).unwrap_or_default().to_owned();
+            if !self.in_background(ui, t) {
+                let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
+                self.dialogs(ui, t, ctx, id, &name, installed.as_ref());
+            }
+            return true;
+        }
         let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).filter(|app| !app.is_dlc());
         let mut installs = ctx.local.games.iter().filter(|game| game.app_id == id);
         // The same copy as `entries()` takes: see `Library::game_page`.

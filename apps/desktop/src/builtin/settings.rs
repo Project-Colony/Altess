@@ -30,6 +30,8 @@ enum Section {
     Controller,
     /// In the Steam interface only.
     Voice,
+    /// In the Steam interface only, as the player is.
+    Music,
     Accessibility,
     Plugins,
     About,
@@ -192,6 +194,7 @@ impl Extension for Settings {
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
             Some("voice") => self.section = Section::Voice,
+            Some("music") => self.section = Section::Music,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;
                 self.controller.open_arg(a);
@@ -262,7 +265,7 @@ impl Extension for Settings {
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),
-                    Section::Library | Section::Compatibility => library(ui, &t, ctx, &self.flags),
+                    Section::Library | Section::Compatibility | Section::Music => library(ui, &t, ctx, &self.flags),
                     Section::Downloads => downloads(ui, &t, ctx, &self.flags),
                     Section::Cloud => cloud(ui, &t, &self.flags),
                     Section::Accessibility => accessibility(ui, &t, ctx, &self.flags),

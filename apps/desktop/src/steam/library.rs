@@ -4,6 +4,8 @@
 
 use super::*;
 
+#[path = "library_album.rs"]
+mod album;
 #[path = "library_cd_keys.rs"]
 mod cd_keys;
 #[path = "library_collections.rs"]
@@ -52,6 +54,7 @@ pub(super) struct State {
     small_mode: small_mode::State,
     recent: recent::State,
     cd_keys: Option<cd_keys::Keys>,
+    album: album::State,
     /// The game whose properties are on screen.
     pub(super) properties: Option<AppId>,
     /// A window of its own opened something in the main window, which has to come to the front.
@@ -67,6 +70,9 @@ impl State {
     pub(super) fn on_event(&mut self, event: &client::Event) {
         use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
         self.recent.on_event(event);
+        if let client::Event::DownloadFinished { app_id, .. } | client::Event::MoveFinished { app_id, .. } | client::Event::VerifyFinished { app_id, .. } = event {
+            crate::music::player().forget(*app_id);
+        }
         match event {
             client::Event::CdKey { app_id, result } => {
                 if let Some(open) = &mut self.cd_keys {

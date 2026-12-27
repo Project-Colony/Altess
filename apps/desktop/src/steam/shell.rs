@@ -361,6 +361,10 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint, 0.0).clicked() {
         crate::links::open_http("https://store.steampowered.com/news/collection/steam/");
     }
+
+    if crate::music::player().app.is_some() {
+        super::music::title_button(ui, &app.state, ending(rect.left() - 8.0, 40.0), actions);
+    }
 }
 
 /// Where the menu of a button of the account area hangs: it covers the last

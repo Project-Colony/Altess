@@ -1928,6 +1928,26 @@
 "Launch {name} in OpenXR Mode" = "Iniciar {name} en modo OpenXR"
 "Launch {name} as Steam VR Overlay" = "Iniciar {name} como superposición de SteamVR"
 
+# --- Soundtracks ---
+"Soundtrack for {name}" = "Banda sonora de {name}"
+"Total Length" = "Longitud total"
+"{n} Tracks" = "{n} pistas"
+"Disc {n}" = "Disco {n}"
+"Download Album" = "Descargar álbum"
+"View Additional Artwork" = "Ver material gráfico adicional"
+"Show soundtrack controls" = "Mostrar controles de la banda sonora"
+"Music playback from the Steam library is currently unsupported on this device." = "La reproducción de música de la biblioteca de Steam no está disponible actualmente en este dispositivo."
+"Music" = "Música"
+"Pause music when starting an application" = "Pausar la música al iniciar una aplicación"
+"Pause music when voice chatting" = "Pausar la música durante los chats de voz"
+"Download high quality audio files" = "Descargar archivos de audio de alta calidad"
+"Couldn't play the music" = "No se ha podido reproducir la música"
+"Shuffle" = "Aleatorio"
+"Previous track" = "Pista anterior"
+"Next track" = "Pista siguiente"
+"Repeat" = "Repetir"
+"Position" = "Posición"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "La versión en la nube no está al día"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "La última partida de {name} se jugó en «{machine}» ({when}) y todavía no ha llegado a la nube ({state})."
