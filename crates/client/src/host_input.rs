@@ -11,13 +11,14 @@ use crate::vpad::{VirtualKeys, VirtualPadState};
 use model::AppId;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use vdf::controller::LayoutDocument;
 use vdf::controller::engine::{Key, Menu, Outbox, Pad, Rest, Seats};
 use vdf::controller::layout::Layout;
 
-/// How long the answer of the app about the window in front counts.
+/// The time between two questions about the window in front.
 const LOOK: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
@@ -101,14 +102,31 @@ impl Hands for VirtualKeys {
     }
 }
 
+/// Whether the game in `dir` has the window in front, as long as somebody keeps the result. The desktop can take its
+/// time for an answer, so the question has a thread of its own and the reader of the controllers sees the last one.
+fn watch_front(dir: PathBuf) -> Arc<AtomicBool> {
+    let front = Arc::new(AtomicBool::new(false));
+    let last = Arc::downgrade(&front);
+    let thread = std::thread::Builder::new().name("layout-front".into()).spawn(move || {
+        while let Some(front) = last.upgrade() {
+            front.store(FRONT.get().is_some_and(|probe| probe(&dir)), Ordering::Relaxed);
+            drop(front);
+            std::thread::sleep(LOOK);
+        }
+    });
+    if let Err(e) = thread {
+        tracing::warn!("controllers: the layout gets no keyboard: {e}");
+    }
+    front
+}
+
 /// What the reader of the controllers keeps for the game.
 pub(crate) struct Host<H: Hands = VirtualKeys> {
     seats: Seats,
     running: Option<(AppId, u64)>,
-    dir: PathBuf,
     hands: Option<H>,
     make: fn() -> Option<H>,
-    asked: Option<(Instant, bool)>,
+    front: Arc<AtomicBool>,
     typist: Typist,
 }
 
@@ -122,7 +140,7 @@ impl Default for Host {
 
 impl<H: Hands> Host<H> {
     fn with(make: fn() -> Option<H>) -> Self {
-        Self { seats: Seats::default(), running: None, dir: PathBuf::new(), hands: None, make, asked: None, typist: Typist::default() }
+        Self { seats: Seats::default(), running: None, hands: None, make, front: Arc::default(), typist: Typist::default() }
     }
 
     /// Before the controllers are read: take a new layout, or let go of everything after the game.
@@ -134,8 +152,7 @@ impl<H: Hands> Host<H> {
         }
         self.running = now;
         self.seats.set_layout(game.as_ref().and_then(|g| g.layout.clone()));
-        self.dir = game.map(|g| g.dir).unwrap_or_default();
-        self.asked = None;
+        self.front = game.filter(|_| self.seats.layout().is_some()).map(|g| watch_front(g.dir)).unwrap_or_default();
         match self.seats.layout() {
             None => {
                 if let Some(hands) = &mut self.hands {
@@ -169,12 +186,7 @@ impl<H: Hands> Host<H> {
         if self.seats.layout().is_none() {
             return;
         }
-        let old = self.asked.filter(|(at, _)| at.elapsed() < LOOK).map(|(_, front)| front);
-        let front = old.unwrap_or_else(|| {
-            let front = FRONT.get().is_some_and(|probe| probe(&self.dir));
-            self.asked = Some((Instant::now(), front));
-            front
-        });
+        let front = self.front.load(Ordering::Relaxed);
         let mut out = self.seats.take();
         let menus = if front { std::mem::take(&mut out.menus) } else { Vec::new() };
         let old = std::mem::replace(&mut *MENUS.lock().unwrap_or_else(|e| e.into_inner()), menus.clone());
@@ -237,8 +249,19 @@ mod tests {
         "group" { "id" "1" "mode" "joystick_move" "settings" { "output_joystick" "1" } }
         "preset" { "id" "0" "name" "Default" "group_source_bindings" { "0" "button_diamond active" "1" "joystick active" } } }"#;
 
+    static DESKTOP: Mutex<bool> = Mutex::new(true);
+
     fn front(dir: &Path) -> bool {
-        dir.ends_with("in front")
+        dir.ends_with("mine") && *DESKTOP.lock().unwrap()
+    }
+
+    /// Wait for the thread that asks.
+    fn until(host: &Host<Paper>, front: bool) {
+        let asked = std::time::Instant::now();
+        while host.front.load(Ordering::Relaxed) != front {
+            assert!(asked.elapsed() < Duration::from_secs(20), "no answer");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// The one test that uses the game of this process.
@@ -252,19 +275,27 @@ mod tests {
         host.sync();
         assert_eq!(host.drive(0, 1, &press, &cal, ms(0)), None, "no game: the pad stays what it is");
 
-        begin(7, Path::new("/games/in front"));
+        begin(7, Path::new("/games/mine"));
         assert!(set_layout(7, KEYS) && !set_layout(8, KEYS.replace("key_press W", "game_action Play jump").as_str()), "a game that asks for its actions gets none here");
         host.sync();
         let pad = host.drive(0, 1, &press, &cal, ms(4)).unwrap();
         assert_eq!((pad.buttons, pad.ly, pad.ry), (0, 0, 32767), "A is a key and the left stick is the right one");
+        until(&host, true);
         host.finish([false; 4]);
         host.drive(0, 1, &Pad::default(), &cal, ms(8));
         host.finish([false; 4]);
         assert_eq!(host.hands.as_ref().unwrap().0, ["Key(87) down"], "a toggle stays");
 
+        // A desktop that does not answer holds nobody up: the last answer counts.
+        let mut slow = DESKTOP.lock().unwrap();
+        std::thread::sleep(LOOK * 2);
+        host.finish([false; 4]);
+        assert_eq!(host.hands.as_ref().unwrap().0.len(), 1);
+
         // Another window comes to the front.
-        host.dir = PathBuf::from("/somewhere else");
-        host.asked = None;
+        *slow = false;
+        drop(slow);
+        until(&host, false);
         host.finish([false; 4]);
         assert_eq!(host.hands.as_ref().unwrap().0.last().unwrap(), "Key(87) up");
 

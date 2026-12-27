@@ -340,7 +340,9 @@ While developing, the launcher also finds
   game. Neither do the modes that send camera angles to a game. The windowless
   host on Windows runs no layouts. Its Linux version cannot put the pointer on
   a fixed place of the screen, and types only while the game's window is in
-  front.
+  front. On Wayland desktops other than Hyprland it can see that only of games
+  that use X11: one that is a Wayland program gets the pad of its layout, but no
+  keys and no mouse.
 - **Server browser**: friends, favorites, history and spectator lists come
   back empty.
 - **The overlay**: Aurora's own Shift+Tab overlay, not Steam's. Global
