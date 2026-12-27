@@ -60,12 +60,13 @@ fn boxed(ui: &mut Ui, name: &str, links: Links, add: impl FnOnce(&mut Ui)) -> Op
             // One over the other when they do not fit side by side.
             let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), w::font(13.0), LINK).size().x + 24.0;
             let stacked = !links.left.is_empty() && !links.right.is_empty() && wide(links.left) + wide(links.right) > ui.available_width();
-            let (mut row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if stacked { 54.0 } else { 27.0 }), Sense::hover());
+            let last = 27.0 + link_text(ui, links.right).1;
+            let (mut row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if stacked { 27.0 + last } else { last }), Sense::hover());
             let upper = row.with_max_y(row.top() + 27.0);
             if !links.left.is_empty() && link(ui, (name, "left"), upper.left_center(), false, links.left, LINK).clicked() {
                 clicked = Some(Clicked::Left);
             }
-            row.min.y = row.bottom() - 27.0;
+            row.min.y = row.bottom() - last;
             if !links.right.is_empty() && link(ui, (name, "right"), row.right_center(), true, links.right, LINK).clicked() {
                 clicked = Some(Clicked::Right);
             }
@@ -109,7 +110,7 @@ impl Library {
             steam_cards(ui, game, ctx);
             self.steam_dlc(ui, game, ctx);
             self.steam_workshop(ui, game, ctx);
-            steam_screenshots(ui, game, ctx);
+            steam_media(ui, game, ctx);
             self.steam_review(ui, game, ctx);
         }
     }
@@ -556,24 +557,33 @@ fn steam_cards(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
     }
 }
 
-/// Your last screenshots of the game on this computer.
-fn steam_screenshots(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
-    let Some(shots) = ctx.state.game_pages.get(&game.id).and_then(|p| p.screenshots.as_ref()).filter(|s| !s.is_empty()) else { return };
-    let manage = match shots.len() {
-        1 => t!("Manage my screenshot").to_owned(),
-        n => t!("Manage my {n} screenshots", n = n),
+/// Your last screenshots and recordings of the game on this computer.
+fn steam_media(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
+    use crate::builtin::screenshots::{Screenshots, steam::recordings::Tape};
+    let shots = ctx.state.game_pages.get(&game.id).and_then(|p| p.screenshots.as_ref()).map_or(&[][..], |s| &s[..]);
+    let tapes: Vec<Tape> = ctx.with_ext("screenshots", |s: &mut Screenshots, ctx| s.tapes_of(ctx, game.id.into())).unwrap_or_default();
+    // The newest first, a picture or a recording.
+    let mut all: Vec<(u64, Result<&client::ingame::LocalScreenshot, &Tape>)> = shots.iter().map(|s| (s.modified, Ok(s))).chain(tapes.iter().map(|t| (t.created(), Err(t)))).collect();
+    all.sort_by_key(|m| std::cmp::Reverse(m.0));
+    let manage = match all.len() {
+        0 => return,
+        1 => t!("Manage my recordings and screenshots").to_owned(),
+        n => t!("Manage my {n} recordings and screenshots", n = n),
     };
     let mut open = None;
-    let clicked = boxed(ui, t!("Screenshots|steam"), Links { right: &manage, ..Default::default() }, |ui| {
+    let clicked = boxed(ui, t!("Recordings and Screenshots"), Links { right: &manage, ..Default::default() }, |ui| {
         let wide = (ui.available_width() / 2.0).floor();
-        for (rect, shot) in tiles(ui, shots.len().min(4), vec2(wide, (wide * 9.0 / 16.0).round())).into_iter().zip(shots) {
-            let resp = spot(ui, ("shot", &shot.name), rect, &shot.name);
-            if !w::paint_cover(ui, rect, &game_data::shot_uri(shot.thumb.as_ref().unwrap_or(&shot.path)), SQUARE) {
-                ui.painter().rect_filled(rect, SQUARE, hex(0x15181d));
+        for (rect, (_, media)) in tiles(ui, all.len().min(4), vec2(wide, (wide * 9.0 / 16.0).round())).into_iter().zip(&all) {
+            let name = media.map_or_else(|t| t.place(), |s| s.name.clone());
+            let resp = spot(ui, ("shot", &name), rect, &name);
+            match media {
+                Ok(shot) if !w::paint_cover(ui, rect, &game_data::shot_uri(shot.thumb.as_ref().unwrap_or(&shot.path)), SQUARE) => _ = ui.painter().rect_filled(rect, SQUARE, hex(0x15181d)),
+                Ok(_) => {}
+                Err(tape) => _ = ctx.with_ext("screenshots", |s: &mut Screenshots, _| s.paint_tape(ui, rect, tape)),
             }
             s::focus(ui, &resp, rect, 0);
             if resp.clicked() {
-                open = Some(format!("{}/{}", game.id, shot.name));
+                open = Some(format!("{}/{name}", game.id));
             }
         }
     });

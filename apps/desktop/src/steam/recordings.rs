@@ -549,7 +549,8 @@ impl Screenshots {
             s::galley(p, pos2(picture.center().x, mark.bottom() + 18.0), Align::Center, text, Color32::WHITE);
         } else if tape.r.clip.is_some() {
             self.paint_poster(ui, picture, tape);
-        } else if lifted {
+        } else if lifted || picture.width() < 200.0 {
+            // A small one, on the page of a game, has no room for the plate.
             p.rect_filled(picture, SQUARE, Color32::BLACK);
             self.paint_still(ui, picture, &tape.r, tape.highlight().0);
         } else {
@@ -1966,6 +1967,7 @@ mod tests {
     fn a_link_opens_what_was_recorded_of_a_game() {
         let (mut b, _rt) = bench(vec![game(), clip("clip_620_1", "two", 20_000, 22_000, "avc1.640032")], vec![]);
         b.page.view.media = Media::Screenshot;
+        assert!(b.page.as_any().is_some(), "the page of the game finds it");
         b.asked.clear();
         for _ in 0..2 {
             let mut places = Vec::new();

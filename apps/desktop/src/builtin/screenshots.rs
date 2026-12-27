@@ -495,6 +495,11 @@ fn refused(state: &client::State, game: u64) -> Option<&'static str> {
 }
 
 impl Extension for Screenshots {
+    /// The page of a game shows what was recorded of it.
+    fn as_any(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn manifest(&self) -> Manifest {
         Manifest {
             id: "screenshots",
