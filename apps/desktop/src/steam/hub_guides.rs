@@ -68,7 +68,10 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
                 rows(ui, io, choice, guides);
             }
         },
-        |ui, (choice, _, _)| side(ui, choice),
+        |ui, (choice, _, io)| {
+            let game = io.state.app_name(app).map(str::to_owned).or_else(|| super::learned(app)).unwrap_or_default();
+            side(ui, choice, &game);
+        },
     );
     if (choice.sort, &choice.tags, &choice.search) != (before.0, &before.1, &before.2) {
         choice.page = 1;
@@ -228,7 +231,7 @@ fn row(ui: &mut Ui, guide: &Shared) -> Response {
     let name = text(ui, &e.title, 17.0, 18.0, Color32::WHITE, wide - 94.0 - 95.0, 2);
     let about = text(ui, &e.description, 14.0, 20.0, QUIET, wide - 94.0, 4);
     let title_high = name.size().y + 6.0;
-    let height = (7.0 + title_high + 22.0 + about.size().y + 16.0).max(84.0);
+    let height = (7.0 + title_high + 28.0 + about.size().y + 11.0).max(84.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(wide, height), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &e.title));
     if ui.is_rect_visible(rect) {
@@ -241,22 +244,22 @@ fn row(ui: &mut Ui, guide: &Shared) -> Response {
             w::paint_contain(ui, picture, url, Align2::CENTER_CENTER);
         }
         let x = rect.left() + 89.0;
-        parts::stars(ui, pos2(rect.right() - 87.0, rect.top() + 7.0), guide.stars, 13.0, 16.5, STARS);
-        p.galley(pos2(x, rect.top() + 8.0), name, Color32::WHITE);
+        parts::stars(ui, pos2(rect.right() - 89.0, rect.top() + 8.0), guide.stars, 13.0, 16.5, STARS);
+        p.galley(pos2(x, rect.top() + 5.0), name, Color32::WHITE);
         parts::dotted(p, x..=rect.right() - 5.0, rect.top() + 7.0 + title_high, web::GREY);
         let y = rect.top() + 7.0 + title_high + 12.0;
         let end = s::line(p, pos2(x, y), Align::Min, t!("by|guide"), w::font(14.0), QUIET).right();
         s::line(p, pos2(end + 4.0, y), Align::Min, &guide.author, w::font(14.0), NAME);
-        p.galley(pos2(x, rect.top() + 7.0 + title_high + 23.0), about, QUIET);
+        p.galley(pos2(x, rect.top() + 7.0 + title_high + 28.0), about, QUIET);
         s::focus(ui, &resp, rect, CornerRadius::ZERO);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The search, the categories to tick, and the ways to browse.
-fn side(ui: &mut Ui, choice: &mut Choice) {
+fn side(ui: &mut Ui, choice: &mut Choice, game: &str) {
     ui.add_space(5.0);
-    if parts::search_box(ui, "guides", &mut choice.typed, t!("Search guides")) {
+    if parts::search_box(ui, "guides", &mut choice.typed, &t!("Search {game} guides", game = game)) {
         choice.search = choice.typed.trim().to_owned();
         if choice.sort == "home" && !choice.search.is_empty() {
             choice.sort = "trend";
@@ -297,9 +300,9 @@ fn side(ui: &mut Ui, choice: &mut Choice) {
         }
     });
     ui.add_space(14.0);
-    parts::panel(ui, Margin { left: 11, right: 0, top: 10, bottom: 23 }, |ui| {
+    parts::panel(ui, Margin { left: 11, right: 0, top: 14, bottom: 23 }, |ui| {
         parts::panel_title(ui, t!("Browse by:"));
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         for (i, (sort, label)) in sorts().into_iter().enumerate() {
             if i > 0 {
                 ui.add_space(3.0);
@@ -312,18 +315,19 @@ fn side(ui: &mut Ui, choice: &mut Choice) {
             }
         }
     });
-    parts::panel(ui, Margin { left: 9, right: 12, top: 10, bottom: 20 }, |ui| {
+    parts::panel(ui, Margin { left: 11, right: 11, top: 14, bottom: 20 }, |ui| {
         parts::panel_title(ui, t!("More about guides"));
-        ui.add_space(10.0);
-        parts::panel_line(ui, 8.0);
-        ui.add_space(13.0);
+        ui.add_space(6.0);
+        parts::panel_line(ui, 10.0);
+        ui.add_space(18.0);
         let words = t!("Click here to learn more about Steam Guides");
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 112.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 107.0), Sense::hover());
+        let rect = Rect::from_min_max(rect.min + vec2(5.0, 0.0), rect.max - vec2(7.0, 5.0));
         let resp = web::spot(ui, "about-guides", rect, words);
         let k = 0.3 * web::over(ui, &resp);
         w::gradient(ui.painter(), rect, w::mix(hex(0x4a90c8), web::LINK, k), w::mix(hex(0x5f9fd2), web::LINK, k), false);
         ui.painter().text(rect.right_center() - vec2(44.0, 14.0), Align2::CENTER_CENTER, icons::BOOKS, w::font(64.0), hex(0x3f82b8));
-        let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(6.0, 26.0), rect.max - vec2(6.0, 0.0))));
+        let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(5.0, 22.0), rect.max)));
         web::paragraph(&mut text, words, w::font(17.0), 25.0, Color32::WHITE, 3);
         if resp.on_hover_text(crate::links::where_it_opens()).clicked() {
             crate::links::open_http("https://steamcommunity.com/guides");
@@ -343,8 +347,8 @@ mod tests {
             row(ui, &guide);
         });
         let fill = found.iter().find(|f| f.1 == hex(0x2d455f)).expect("the row").0;
-        // Four lines of text and no more: 150 high in Steam.
-        assert!((145.0..=152.0).contains(&fill.height()), "{fill:?}");
+        // Four lines of text and no more.
+        assert_eq!(fill.height(), 150.0);
         assert!(found.iter().any(|f| f.0 == Rect::from_min_size(fill.min + vec2(5.0, 5.0), egui::Vec2::splat(74.0))));
     }
 }

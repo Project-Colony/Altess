@@ -112,10 +112,12 @@ impl Store {
         let wide = ui.available_width();
         let p = ui.painter().clone();
         let x = from.x + (wide * 0.4825).min(604.0);
-        // Steam has drawings of its own at the left. Three items stand there.
-        let items = self.points.front.rows.iter().take(3).filter_map(|r| ready(r)?.ok()).filter_map(|p| p.items.first().cloned());
+        // Steam has drawings of its own at the left. Three items stand there, of
+        // kinds that have a picture Aurora can read.
+        let shown = |i: &&RewardItem| !i.image.is_empty() && !i.image.ends_with(".avif");
+        let items = self.points.front.rows.iter().filter_map(|r| ready(r)?.ok()).filter_map(|p| p.items.iter().find(shown).cloned()).take(3);
         for (i, item) in items.enumerate() {
-            let slot = Rect::from_center_size(pos2(x - 200.0 + 76.0 * i as f32, from.y + 112.0), Vec2::splat(if i == 1 { 128.0 } else { 88.0 }));
+            let slot = Rect::from_center_size(pos2(x - 238.0 + 88.0 * i as f32, from.y + 112.0), Vec2::splat(80.0));
             w::paint_contain(ui, slot, &item.image, egui::Align2::CENTER_CENTER);
         }
         let shade = |text: &str, size: f32, y: f32, color: Color32| s::galley(&p, pos2(x, from.y + y), Align::Min, web::cut(&p, text, w::font_bold(size), color, wide - (x - from.x) - 20.0), color);

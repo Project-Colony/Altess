@@ -152,14 +152,14 @@ fn numbers(ui: &Ui, rect: Rect, topic: &Topic) -> f32 {
     let p = ui.painter();
     let (y, color) = (rect.center().y, web::TEXT);
     let left = s::line(p, pos2(rect.right() - 15.0, y), Align::Max, &parts::count(topic.replies.into()), w::font(14.0), color).left();
-    glyphs::paint(ui, Rect::from_center_size(pos2(left - 13.0, y), egui::Vec2::splat(15.0)), glyphs::BUBBLES, hex(0xb8c4d0));
-    let mut edge = left - 28.0;
+    glyphs::paint(ui, Rect::from_center_size(pos2(left - 15.0, y), egui::Vec2::splat(17.5)), glyphs::BUBBLES, hex(0xb8c4d0));
+    let mut edge = left - 35.0;
     if topic.awards > 0 {
         let left = s::line(p, pos2(edge, y), Align::Max, &parts::count(topic.awards.into()), w::font(14.0), color).left();
         glyphs::paint(ui, Rect::from_center_size(pos2(left - 10.0, y), egui::Vec2::splat(18.0)), glyphs::RIBBON, HEAD);
         edge = left - 28.0;
     } else {
-        edge -= 24.0;
+        edge -= 17.0;
     }
     edge
 }
@@ -171,12 +171,12 @@ pub fn topic_row(ui: &mut Ui, topic: &Topic) -> Response {
     let k = web::over(ui, &resp);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::ZERO, parts::row_fill(k));
-    let (glyph, ink) = match topic {
-        t if t.locked => (glyphs::LOCK, hex(0xb4bec8)),
-        t if t.pinned => (glyphs::PIN, hex(0xb4bec8)),
-        _ => (glyphs::ENVELOPE, HEAD),
+    let (glyph, ink, size) = match topic {
+        t if t.locked => (glyphs::LOCK, hex(0xb4bec8), 17.0),
+        t if t.pinned => (glyphs::PIN, hex(0xb4bec8), 19.0),
+        _ => (glyphs::ENVELOPE, HEAD, 15.0),
     };
-    glyphs::paint(ui, Rect::from_center_size(rect.min + vec2(21.0, 22.0), egui::Vec2::splat(15.0)), glyph, ink);
+    glyphs::paint(ui, Rect::from_center_size(rect.min + vec2(21.0, 22.0), egui::Vec2::splat(size)), glyph, ink);
     let edge = numbers(ui, rect, topic);
     let when = if topic.last_post > 0 { s::line(p, pos2(edge, rect.center().y), Align::Max, &parts::stamp(topic.last_post), w::font(11.0), NAMES).left() } else { edge };
     let mut job = egui::text::LayoutJob::default();
@@ -193,8 +193,8 @@ pub fn topic_row(ui: &mut Ui, topic: &Topic) -> Response {
         web::tick(p, Rect::from_center_size(c, egui::Vec2::splat(5.0)), 1.2, hex(0xa7b9cc));
         from = 55.0;
     }
-    s::galley(p, rect.min + vec2(from, 14.5), Align::Min, s::cut_job(p, job, room + 39.0 - from), Color32::WHITE);
-    s::galley(p, rect.min + vec2(39.0, 37.5), Align::Min, web::cut(p, &topic.author, w::font(11.0), NAMES, room), NAMES);
+    s::galley(p, rect.min + vec2(from, 15.5), Align::Min, s::cut_job(p, job, room + 39.0 - from), Color32::WHITE);
+    s::galley(p, rect.min + vec2(39.0, 38.5), Align::Min, web::cut(p, &topic.author, w::font(11.0), NAMES, room), NAMES);
     s::focus(ui, &resp, rect, CornerRadius::ZERO);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if topic.preview.is_empty() { resp } else { resp.on_hover_text(&topic.preview) }
@@ -294,7 +294,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
                     let p = ui.painter();
                     p.rect_filled(rect, CornerRadius::ZERO, parts::row_fill(web::over(ui, &resp)));
                     let left = s::line(p, pos2(rect.right() - 15.0, rect.center().y), Align::Max, &replies.to_string(), w::font(14.0), web::TEXT).left();
-                    glyphs::paint(ui, Rect::from_center_size(pos2(left - 13.0, rect.center().y), egui::Vec2::splat(15.0)), glyphs::BUBBLES, hex(0xb8c4d0));
+                    glyphs::paint(ui, Rect::from_center_size(pos2(left - 15.0, rect.center().y), egui::Vec2::splat(17.5)), glyphs::BUBBLES, hex(0xb8c4d0));
                     s::galley(p, rect.left_center() + vec2(5.0, 0.0), Align::Min, web::cut(p, title, w::font_bold(14.0), Color32::WHITE, left - rect.left() - 34.0), Color32::WHITE);
                     if resp.clicked() {
                         io.go(View::Thread(url.clone()));
