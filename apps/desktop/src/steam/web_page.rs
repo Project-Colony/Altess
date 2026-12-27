@@ -32,6 +32,8 @@ pub struct Bar {
 pub struct WebPage {
     /// The address to show, until the session was asked for it.
     wanted: Option<String>,
+    /// The last one it was asked for.
+    asked: String,
     view: Option<View>,
     picture: Option<TextureHandle>,
     /// Width, height and zoom that the page was told.
@@ -43,6 +45,7 @@ pub struct WebPage {
     menu: Option<(Menu, bool)>,
     /// The question and the text that is written as an answer.
     question: Option<(Question, String)>,
+    find: Option<Find>,
     /// It was drawn since the last tick.
     drawn: bool,
     /// The page has the keyboard from the start.
@@ -51,6 +54,16 @@ pub struct WebPage {
     over: bool,
     /// Pages cannot be seen here, as was found out before.
     unfit: bool,
+}
+
+/// The bar that looks for a text on the page.
+#[derive(Default)]
+struct Find {
+    text: String,
+    /// Which one of those that were found is shown, from 0.
+    at: usize,
+    /// The keyboard goes to the field: the bar was just called.
+    called: bool,
 }
 
 /// What the mouse and the keyboard do on the page right now.
@@ -86,13 +99,11 @@ impl Extension for WebPage {
         }
         self.hear(ui.ctx());
         let Some(view) = &self.view else { return };
-        let full = view.seen().full;
-        if !full {
-            self.show(ui, area);
-            return;
-        }
+        let seen = view.seen();
+        let title = seen.full.then(|| seen.title.clone());
+        drop(seen);
+        let Some(title) = title else { return self.show(ui, area) };
         ui.painter().rect_filled(area, 0, Color32::BLACK);
-        let title = i18n::BRAND;
         let builder = egui::ViewportBuilder::default().with_title(title).with_decorations(false).with_taskbar(false).with_fullscreen(true);
         ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("web-fullscreen"), builder, |ui, _| {
             let screen = ui.max_rect();
@@ -185,6 +196,7 @@ impl WebPage {
                 Err(e) => return self.give_up(&e.to_string(), url.as_str()),
             }
         }
+        self.asked = url.to_string();
         if let Some(view) = &self.view {
             cx.send(client::Command::OpenWebView { door: view.door(), page: crate::links::web_page(url) });
         }
@@ -203,7 +215,7 @@ impl WebPage {
         let Some(view) = &self.view else { return };
         let mut seen = view.seen();
         let (menu, question, copied) = (seen.menu.take(), seen.question.take(), seen.copied.take());
-        let (end, url) = (seen.end.take(), seen.url.clone());
+        let (end, url) = (seen.end.take(), Some(seen.url.clone()).filter(|url| !url.is_empty()).unwrap_or(self.asked.clone()));
         if self.list.as_ref().map(|(list, _)| list) != seen.list.as_ref() {
             self.list = seen.list.clone().map(|list| (list, None));
         }
@@ -247,6 +259,9 @@ impl WebPage {
         } else {
             s::busy_ring(ui, area.center(), 24.0, 4.0);
         }
+        if resp.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+            self.find.get_or_insert_default().called = true;
+        }
         let to_page = |at: Pos2| ((at - origin) * scale).into();
         self.listen(ui, &resp, to_page);
         let seen = self.view.as_ref().map(|view| Seen::clone(&view.seen())).unwrap_or_default();
@@ -262,6 +277,12 @@ impl WebPage {
             let caret = on_screen(caret);
             ui.output_mut(|o| o.ime = Some(egui::output::IMEOutput { purpose: Default::default(), rect: area, cursor_rect: caret, should_interrupt_composition: false }));
         }
+        if let Some(url) = &seen.lost
+            && server_is_lost(ui, area)
+        {
+            self.wanted = Some(url.clone());
+        }
+        self.find_bar(ui, &resp, area, seen.found);
         self.drop_down(ui, on_screen);
         self.context_menu(ui, &resp, origin, scale, &seen);
         self.ask(ui.ctx(), &seen.url);
@@ -304,6 +325,54 @@ impl WebPage {
             self.hands.at = to_page(at);
         }
         self.hands.pass(&events, held, over, focus && !open, to_page, &mut |what| view.say(what));
+    }
+
+    /// Ctrl+F opens it in the corner of the page, as in Steam's client. Escape closes it.
+    fn find_bar(&mut self, ui: &mut Ui, page: &Response, area: Rect, found: usize) {
+        let Some(find) = &mut self.find else { return };
+        let rect = Rect::from_min_size(area.right_top() - vec2(350.0, 0.0), vec2(330.0, 42.0));
+        let (mut say, mut open) = (None, true);
+        egui::Area::new(page.id.with("find")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(rect.size(), Sense::click());
+            ui.painter().rect_filled(rect, 0, s::hex(0x0e141b));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(5.0)).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            let ui = &mut ui;
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let field = s::field_sized(ui, &mut find.text, vec2(144.0, 32.0));
+            if std::mem::take(&mut find.called) {
+                field.request_focus();
+            }
+            if field.changed() {
+                find.at = 0;
+                say = Some(Input::Find(&find.text));
+            }
+            let shown = if find.text.is_empty() { 0 } else { found };
+            let (count, _) = ui.allocate_exact_size(vec2(60.0, 32.0), Sense::hover());
+            s::line(ui.painter(), count.center(), egui::Align::Center, &format!("{}/{shown}", (find.at + 1).min(shown)), w::font(12.0), Color32::WHITE);
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if s::icon_button(ui, icons::CARET_UP, t!("Previous"), false, 0, 32.0).clicked() && shown > 0 {
+                find.at = (find.at + shown - 1) % shown;
+                say = Some(Input::FindPrevious);
+            }
+            if (s::icon_button(ui, icons::CARET_DOWN, t!("Next"), false, 0, 32.0).clicked() || enter) && shown > 0 {
+                find.at = (find.at + 1) % shown;
+                say = Some(Input::FindNext);
+            }
+            if enter {
+                field.request_focus();
+            }
+            let escape = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            if s::icon_button(ui, icons::X, t!("Close find bar"), false, 0, 32.0).clicked() || escape {
+                (say, open) = (Some(Input::Find("")), false);
+            }
+        });
+        if let (Some(say), Some(view)) = (say, &self.view) {
+            view.say(say);
+        }
+        if !open {
+            self.find = None;
+            page.request_focus();
+        }
     }
 
     /// The list of a field, under it. The page waits until an entry is picked or it is closed.
@@ -436,6 +505,23 @@ impl WebPage {
             self.question = None;
         }
     }
+}
+
+/// Steam's page for an address where no server answers, without its drawings.
+/// True when its button was clicked.
+fn server_is_lost(ui: &mut Ui, area: Rect) -> bool {
+    let reach = area.size().length() / 2.0;
+    let light = |p: Pos2| w::mix(s::hex(0x2a3d52), s::hex(0x1b2838), (p.distance(area.center()) / reach).min(1.0));
+    ui.painter().add(s::shaded(area, 24, 24, 0.0, light));
+    let text = t!("We are unable to reach the server. Please check your internet connection.").to_owned();
+    let mut job = egui::text::LayoutJob::simple(text, w::font_medium(26.0), Color32::WHITE, (area.width() - 48.0).min(472.0));
+    job.halign = egui::Align::Center;
+    let text = ui.painter().layout_job(job);
+    let top = area.center().y - (text.size().y + 28.0 + 32.0) / 2.0;
+    let button = Rect::from_min_size(pos2(area.center().x - 100.0, top + text.size().y + 28.0), vec2(200.0, 32.0));
+    ui.painter().galley(pos2(area.center().x, top), text, Color32::WHITE);
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(button).layout(egui::Layout::top_down(egui::Align::Center)));
+    s::button_sized(ui, t!("Retry"), s::Look::Blue, 32.0, 14.0, 120.0).clicked()
 }
 
 const ESCAPE: u32 = 0xff1b;
@@ -631,5 +717,22 @@ mod tests {
             let url = crate::links::validate_http_url(refused).filter(client::web_window::is_steam_page);
             assert!(url.is_none(), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_drawn_opens_in_the_window() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::links::use_web_window(Some(&client::Client::from_sender(tx)));
+        let ctx = egui::Context::default();
+        let mut page = WebPage { view: Some(View::new(|| ()).unwrap()), asked: "https://steamcommunity.com/market/".into(), ..WebPage::default() };
+        page.hear(&ctx);
+        assert!(page.view.is_some() && !page.over, "it waits");
+        page.view.as_ref().unwrap().door().fail("no WebKitGTK".into());
+        page.hear(&ctx);
+        crate::links::use_web_window(None);
+        assert!(page.view.is_none() && page.over && !page.unfit);
+        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://steamcommunity.com/market/"));
+        assert!(rx.try_recv().is_err());
     }
 }

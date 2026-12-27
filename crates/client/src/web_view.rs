@@ -105,6 +105,10 @@ pub struct Seen {
     pub question: Option<Question>,
     /// Something on the page wants the whole screen, and fills the page.
     pub full: bool,
+    /// The address where no server answered, until something else loads.
+    pub lost: Option<String>,
+    /// How often [`Input::Find`] was found.
+    pub found: usize,
     /// For the clipboard.
     pub copied: Option<String>,
     pub end: Option<End>,
@@ -133,6 +137,10 @@ pub enum Input<'a> {
     Back,
     Forward,
     Reload,
+    /// Mark a text on the page and go to the first one. Nothing: it is over.
+    Find(&'a str),
+    FindNext,
+    FindPrevious,
     /// An entry of the list, by its place.
     Pick(Option<usize>),
     Answer(bool, &'a str),
@@ -157,6 +165,9 @@ impl Display for Input<'_> {
             Input::Back => f.write_str("GO -1"),
             Input::Forward => f.write_str("GO 1"),
             Input::Reload => f.write_str("RELOAD"),
+            Input::Find(text) => write!(f, "FIND {}", escaped(text)),
+            Input::FindNext => f.write_str("SEEK 1"),
+            Input::FindPrevious => f.write_str("SEEK -1"),
             Input::Pick(Some(entry)) => write!(f, "PICK {entry}"),
             Input::Pick(None) => f.write_str("PICK -1"),
             Input::Answer(yes, text) => write!(f, "ANSWER {} {}", u8::from(yes), escaped(text)),
@@ -207,6 +218,9 @@ impl Seen {
                 let mut words = about.splitn(5, ' ');
                 [self.loading, self.back, self.forward, self.secure] = [(); 4].map(|()| words.next() == Some("1"));
                 self.url = words.next().unwrap_or_default().into();
+                if self.loading {
+                    self.lost = None;
+                }
             }
             "TITLE" => self.title = plain(about),
             "CURSOR" => self.cursor = about.into(),
@@ -233,6 +247,8 @@ impl Seen {
             }
             "COPIED" => self.copied = Some(plain(about)),
             "FULL" => self.full = about == "1",
+            "LOST" => self.lost = Some(about.into()),
+            "FOUND" => self.found = about.parse().unwrap_or(0),
             "GONE" => self.end = self.end.take().or(Some(End::Closed)),
             "UNSEEN" => self.end = Some(End::Unseen(about.into())),
             "FAILED" => self.end = Some(End::Failed("the page cannot be shown".into())),
@@ -455,6 +471,9 @@ mod tests {
             (Input::Focus(false), "FOCUS 0"),
             (Input::Paste("one\r\ntwo\\n\0"), r"PASTE one\ntwo\\n"),
             (Input::Back, "GO -1"),
+            (Input::Find("two words"), "FIND two words"),
+            (Input::Find(""), "FIND "),
+            (Input::FindPrevious, "SEEK -1"),
             (Input::Pick(None), "PICK -1"),
             (Input::Pick(Some(4)), "PICK 4"),
             (Input::Answer(true, "a b"), "ANSWER 1 a b"),
@@ -490,6 +509,9 @@ mod tests {
         assert_eq!(hear("ASK 2\tYour\\nname?\tme").question, Some(Question { asks: Asks::Text, text: "Your\nname?".into(), there: "me".into() }));
         assert_eq!(hear("COPIED one\\ntwo").copied, Some("one\ntwo".into()));
         assert!(hear("FULL 1").full && !hear("FULL 0").full);
+        assert_eq!(hear("FOUND 12").found, 12);
+        assert_eq!(hear("LOST https://help.steampowered.com/").lost.as_deref(), Some("https://help.steampowered.com/"));
+        assert!(hear("AT 0 0 0 0 https://store.steampowered.com/").lost.is_some() && hear("AT 1 0 0 0 https://store.steampowered.com/").lost.is_none());
         assert_eq!(hear("UNSEEN why not").end, Some(End::Unseen("why not".into())));
         assert_eq!(hear("GONE").end, Some(End::Unseen("why not".into())), "the first reason stays");
         assert!(!seen.hear("SHOWN https://store.steampowered.com/"));

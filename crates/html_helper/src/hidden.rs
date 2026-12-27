@@ -25,6 +25,7 @@
 //!             `PREEDIT <cursor> <text>` | `COMMIT <text>`: from an input method
 //!             `FOCUS <0|1>` | `COPY` | `CUT` | `PASTE <text>`
 //!             `GO <-1|1>` | `RELOAD`
+//!             `FIND <text>`, without one it is over | `SEEK <-1|1>`: the next find
 //!             `PICK <entry>`: of `LIST`, -1 for none
 //!             `ANSWER <0|1> <text>`: to `ASK`
 //!             `TAKEN` | `LEAVE`: windows that the page has opened stay
@@ -40,7 +41,8 @@
 //!             `MENU <x> <y> <1: selection, 2: field>`, a tab and the link
 //!             `ASK <0: tell, 1: yes or no, 2: text, 3: leave>`, a tab, the
 //!             question, a tab and the text that is there already
-//!             `COPIED <text>` | `FULL <0|1>`
+//!             `COPIED <text>` | `FULL <0|1>` | `FOUND <how many>`
+//!             `LOST <url>`: no server answers there
 //!             `UNSEEN <why>` | `GONE`: the page is closed
 
 use super::emit;
@@ -94,6 +96,11 @@ library! { Extra:
     cairo_image_surface_get_stride(Ptr) -> c_int;
 
     jsc_value_to_string(Ptr) -> *mut c_char;
+    webkit_web_view_get_find_controller(Ptr) -> Ptr;
+    webkit_find_controller_search(Ptr, Str, u32, c_uint);
+    webkit_find_controller_search_next(Ptr);
+    webkit_find_controller_search_previous(Ptr);
+    webkit_find_controller_search_finish(Ptr);
     webkit_web_view_get_type() -> usize;
     webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
     webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
@@ -262,6 +269,8 @@ pub(super) enum Line {
     Paste(CString),
     Go(i32),
     Reload,
+    Find(CString),
+    Seek(i32),
     Pick(c_int),
     Answer(bool, CString),
     Taken,
@@ -294,6 +303,8 @@ pub(super) fn parse(line: &str) -> Option<Line> {
         "PASTE" => Line::Paste(CString::new(plain(rest)).ok()?),
         "GO" => Line::Go(next(words)?),
         "RELOAD" => Line::Reload,
+        "FIND" => Line::Find(CString::new(plain(rest)).ok()?),
+        "SEEK" => Line::Seek(next(words)?),
         "PICK" => Line::Pick(next(words)?),
         "ANSWER" => Line::Answer(first == "1", CString::new(plain(more)).ok()?),
         "TAKEN" => Line::Taken,
@@ -517,6 +528,9 @@ pub(super) fn take(page: &'static Page) {
             (view, c"show-option-menu", on_list as *const c_void),
             (view, c"context-menu", on_menu as *const c_void),
             (view, c"script-dialog", on_question as *const c_void),
+            (view, c"load-failed", on_lost as *const c_void),
+            ((gtk.webkit_web_view_get_find_controller)(view), c"found-text", on_found as *const c_void),
+            ((gtk.webkit_web_view_get_find_controller)(view), c"failed-to-find-text", on_not_found as *const c_void),
             (view, c"enter-fullscreen", on_full as *const c_void),
             (view, c"leave-fullscreen", on_not_full as *const c_void),
         ] {
@@ -769,6 +783,27 @@ unsafe extern "C" fn on_question(_: Ptr, dialog: Ptr, _: Ptr) -> c_int {
     1
 }
 
+/// The app says so in place of WebKit's own page. Not when a load only gave way
+/// to another one, or when the address went to the app.
+unsafe extern "C" fn on_lost(_: Ptr, _event: c_int, url: Str, error: *const [c_int; 2], _: Ptr) -> c_int {
+    let (cancelled, gave_way) = (302, 102);
+    // A `GError` begins with its domain and its code.
+    if ![cancelled, gave_way].contains(&unsafe { (*error)[1] })
+        && let Some(url) = uri_to_string(url)
+    {
+        emit(&format!("LOST {url}"));
+    }
+    1
+}
+
+unsafe extern "C" fn on_found(_: Ptr, count: c_uint, _: Ptr) {
+    emit(&format!("FOUND {count}"));
+}
+
+unsafe extern "C" fn on_not_found(_: Ptr, _: Ptr) {
+    emit("FOUND 0");
+}
+
 /// What wants the whole screen fills the page. The app shows that on the whole screen.
 unsafe extern "C" fn on_full(_: Ptr, _: Ptr) -> c_int {
     emit("FULL 1");
@@ -1015,6 +1050,19 @@ pub(super) fn on_line(line: Line) {
         }
         Line::Go(way) => unsafe { if way < 0 { pages::on_back(view, page) } else { pages::on_forward(view, page) } },
         Line::Reload => unsafe { pages::on_reload(view, page) },
+        Line::Find(text) => unsafe {
+            let find = (gtk.webkit_web_view_get_find_controller)(view);
+            let (any_case, from_the_top_again, most) = (1, 16, 1000);
+            if text.is_empty() {
+                (gtk.webkit_find_controller_search_finish)(find);
+            } else {
+                (gtk.webkit_find_controller_search)(find, text.as_ptr(), any_case | from_the_top_again, most);
+            }
+        },
+        Line::Seek(way) => unsafe {
+            let find = (gtk.webkit_web_view_get_find_controller)(view);
+            if way < 0 { (gtk.webkit_find_controller_search_previous)(find) } else { (gtk.webkit_find_controller_search_next)(find) }
+        },
         Line::Pick(entry) => {
             let list = shown.list.get();
             if !list.is_null() {
@@ -1070,6 +1118,9 @@ mod tests {
             (r"PASTE one\ntwo\\n", Line::Paste(c"one\ntwo\\n".into())),
             ("FOCUS 0", Line::Focus(false)),
             ("GO -1", Line::Go(-1)),
+            ("FIND two words", Line::Find(c"two words".into())),
+            ("FIND ", Line::Find(c"".into())),
+            ("SEEK 1", Line::Seek(1)),
             ("PICK -1", Line::Pick(-1)),
             ("ANSWER 1 a b", Line::Answer(true, c"a b".into())),
             ("ANSWER 0 ", Line::Answer(false, c"".into())),
