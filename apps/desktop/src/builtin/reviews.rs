@@ -25,6 +25,11 @@ pub(crate) fn ask_friends(ctx: &Ctx, app: AppId) {
     }
 }
 
+/// How many people liked a review.
+pub(crate) fn helped(people: u32) -> String {
+    if people == 1 { t!("1 person found this review helpful").to_owned() } else { t!("{n} people found this review helpful", n = people) }
+}
+
 /// The answers to "Was this review helpful?": the words, the vote that a click
 /// sends, and whether it is the one you gave. A second click takes "funny" back.
 pub(crate) fn votes(mine: Option<ReviewVote>) -> [(&'static str, ReviewVote, bool); 3] {
@@ -403,7 +408,7 @@ impl ReviewWindow {
                     }
                 }
                 if r.helpful > 0 {
-                    ui.label(w::text(t!("{n} people found this helpful", n = r.helpful), 11.5, t.text_faint));
+                    ui.label(w::text(helped(r.helpful), 11.5, t.text_faint));
                 }
                 if let Some(review) = votable(r, ctx.state.steam_id) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

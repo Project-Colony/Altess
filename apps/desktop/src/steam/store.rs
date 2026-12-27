@@ -153,7 +153,7 @@ fn release_day(item: &QueryItem) -> String {
         Due::Day => ui::date(item.released),
         Due::Month => {
             let months = [
-                t!("January"), t!("February"), t!("March"), t!("April"), t!("May"), t!("June"),
+                t!("January"), t!("February"), t!("March"), t!("April"), t!("May|month"), t!("June"),
                 t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December"),
             ];
             let name = months[month as usize - 1];

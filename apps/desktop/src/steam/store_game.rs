@@ -3,7 +3,7 @@
 //! reviews at the left and small boxes at the right.
 
 use super::*;
-use crate::builtin::reviews::{ask_friends, votable, votes};
+use crate::builtin::reviews::{ask_friends, helped, votable, votes};
 use client::Command;
 use model::ReviewVote;
 use std::time::{Duration, Instant};
@@ -1705,7 +1705,7 @@ fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview, v
     }
     if !voting || review.helpful > 0 {
         let (line, _) = body.allocate_exact_size(vec2(body.available_width(), 16.0), Sense::hover());
-        s::line(body.painter(), line.left_center(), Align::Min, &t!("{n} people found this review helpful", n = review.helpful), w::font(12.0), FAINT);
+        s::line(body.painter(), line.left_center(), Align::Min, &helped(review.helpful), w::font(12.0), FAINT);
     }
 
     let rect = whole.with_max_y(body.min_rect().bottom() + 8.0);
