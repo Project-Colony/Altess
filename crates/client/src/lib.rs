@@ -443,6 +443,9 @@ pub enum Command {
     /// Move an installed game (and its manifest / workshop content) to another library folder.
     MoveGame { game: model::InstalledGame, dest_library: PathBuf },
     CancelMove { app_id: AppId },
+    /// Finish or undo the moves in these libraries that were cut off when Aurora
+    /// or the computer stopped. Each one ends with [`Event::MoveFinished`].
+    SettleMoves { libraries: Vec<PathBuf> },
     /// Back up an installed game's manifest and files into `dest_dir`.
     BackupGame { game: model::InstalledGame, dest_dir: PathBuf },
     CancelBackup { app_id: AppId },
@@ -668,6 +671,7 @@ impl std::fmt::Debug for Command {
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
             Command::MoveGame { game, dest_library } => f.debug_struct("MoveGame").field("app_id", &game.app_id).field("dest_library", dest_library).finish(),
+            Command::SettleMoves { libraries } => f.debug_struct("SettleMoves").field("libraries", libraries).finish(),
             Command::CancelMove { app_id } => f.debug_struct("CancelMove").field("app_id", app_id).finish(),
             Command::BackupGame { game, dest_dir } => f.debug_struct("BackupGame").field("app_id", &game.app_id).field("dest_dir", dest_dir).finish(),
             Command::CancelBackup { app_id } => f.debug_struct("CancelBackup").field("app_id", app_id).finish(),

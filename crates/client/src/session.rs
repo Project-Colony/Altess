@@ -152,6 +152,25 @@ fn handle_storage_command(
             });
             None
         }
+        Command::SettleMoves { libraries } => {
+            for cut_off in local::manage::cut_off_moves(&libraries) {
+                let app_id = cut_off.app_id;
+                let Ok(saves) = cloud_lock(app_id).try_lock_owned() else { continue };
+                // Until it is clear where the game is, nothing else works on its files.
+                jobs.lock().unwrap().moving.insert(app_id, Default::default());
+                let (jobs, sink) = (jobs.clone(), sink.clone());
+                tokio::task::spawn_blocking(move || {
+                    let result = cut_off.settle(&launch::in_use);
+                    result.iter().for_each(saves_moved);
+                    drop(saves);
+                    jobs.lock().unwrap().moving.remove(&app_id);
+                    if let Some(result) = result {
+                        sink(Event::MoveFinished { app_id, result });
+                    }
+                });
+            }
+            None
+        }
         Command::CancelMove { app_id } => {
             if let Some(p) = jobs.lock().unwrap().moving.get(&app_id) {
                 p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -6972,6 +6991,32 @@ mod reorder_tests {
             let new = to.join("steamapps/common/Steam Linux Runtime 4.0");
             assert!(new.join("run").exists() && new.join("var/.ref").exists() && !new.join("var/tmp-1").exists() && !old.exists());
             assert!(crate::tools::changing(s.runtime).is_none());
+        }
+
+        #[tokio::test]
+        async fn a_move_that_was_cut_off_is_settled_at_the_start() {
+            let s = steam(4_100_000_060);
+            let to = s.root.join("other");
+            std::fs::create_dir_all(to.join("steamapps/common")).unwrap();
+            let app = s.proton;
+            s.file(&format!(".aurora-move-{app}-5.json"), &format!(r#"{{"app_id":{app},"to":{to:?},"folder":"Proton 11.0","tag":"5","pieces":[{{"kind":"common","copied":null}}],"prefix_stayed":false,"other_prefix":false}}"#));
+            // The computer stopped after the folder had gone and before its record followed.
+            std::fs::rename(s.root.join("steamapps/common/Proton 11.0"), to.join("steamapps/common/Proton 11.0")).unwrap();
+            // Before anybody has signed in.
+            let (commands, waiting) = tokio::sync::mpsc::unbounded_channel();
+            let (sink, told) = events();
+            commands.send(crate::Command::SettleMoves { libraries: vec![s.root.clone(), to.clone()] }).unwrap();
+            drop(commands);
+            super::super::run(waiting, sink).await;
+            for _ in 0..200 {
+                if !told.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let still = format!("Moving Proton 11.0 was cut off. The game is still in {}.", s.root.display());
+            assert!(matches!(&told.lock().unwrap()[..], [Event::MoveFinished { result: Err(why), .. }] if *why == still));
+            assert!(s.root.join("steamapps/common/Proton 11.0/proton").exists() && !to.join("steamapps/common/Proton 11.0").exists());
         }
 
         #[tokio::test]

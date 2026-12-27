@@ -798,6 +798,7 @@
 "destination game folder already exists at {path}" = "В месте назначения уже есть папка игры: {path}"
 "Source and destination library folders are the same." = "Исходная папка и папка назначения совпадают."
 "Destination library overlaps with the game folder." = "Папка назначения находится внутри папки игры или содержит её."
+"Moving {name} was cut off. The game is still in {path}." = "Перемещение {name} было прервано. Игра осталась в {path}."
 "This game is already being updated, verified, or moved." = "Эта игра уже обновляется, проверяется или перемещается."
 "{path} changed after it was copied and was kept. It may hold a newer save." = "Содержимое {path} изменилось после копирования, поэтому папка сохранена. В ней может быть более новое сохранение."
 "Wait for the download to finish before modifying this game." = "Дождитесь окончания загрузки, прежде чем изменять эту игру."

@@ -606,6 +606,8 @@ impl SteamApp {
             // Tell the session the setting before it signs in and would otherwise
             // resume saved downloads on its own.
             c.send(Command::SetAutoDownloads(prefs.auto_updates));
+            // Before anything can start a game whose files are in two places.
+            c.send(Command::SettleMoves { libraries: local.libraries.clone() });
             c
         };
 
@@ -1093,7 +1095,7 @@ impl SteamApp {
                 Event::ControllerLayoutApplied { app_id, source } => {
                     self.overlay.set_controller_applied(*app_id, source.clone());
                 }
-                Event::MoveFinished { result: Ok(_), .. } | Event::RestoreFinished { result: Ok(_), .. } => {
+                Event::MoveFinished { .. } | Event::RestoreFinished { result: Ok(_), .. } => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
                         self.local = l;
                     }

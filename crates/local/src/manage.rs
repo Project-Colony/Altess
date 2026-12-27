@@ -16,6 +16,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "move_journal.rs"]
+mod journal;
+use journal::Journal;
+pub use journal::{CutOffMove, cut_off_moves};
+
 /// A depot listed under `InstalledDepots` in an app manifest.
 #[derive(Debug, Clone)]
 pub struct InstalledDepot {
@@ -1350,19 +1355,6 @@ impl Part {
         self.link.is_some() || self.is_shaders() || walk(now, false).is_ok_and(|tree| tree == self.tree)
     }
 
-    /// Delete the old folder after its copy is in place, but not something that
-    /// was written there since then.
-    fn remove_old(&self) -> Result<(), String> {
-        // Under this name nothing writes to it any more, and what can't be
-        // deleted is not taken for a folder of the game.
-        let old = self.from.with_file_name(format!(".aurora-old-{}", next_temp_tag()));
-        fs::rename(&self.from, &old).map_err(|e| format!("{}: {e}", self.from.display()))?;
-        if self.unchanged(&old) {
-            return remove_folder(&old);
-        }
-        let kept = if fs::rename(&old, &self.from).is_ok() { &self.from } else { &old };
-        Err(format!("{} changed after it was copied and was kept. It may hold a newer save.", kept.display()))
-    }
 }
 
 /// Delete a folder, a file, or a link but not where it leads.
@@ -1460,9 +1452,9 @@ fn take_back(placed: &[(&Path, Option<&Path>)]) {
     }
 }
 
-/// Write a new file in one step.
-fn write_record(dst: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = dst.with_file_name(format!(".aurora-move-{}.tmp", next_temp_tag()));
+/// Write a new file in one step. `name`: what it is called until it is complete.
+fn write_record(dst: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let tmp = dst.with_file_name(name);
     let written = write_bytes_new_verified(&tmp, bytes).and_then(|_| fs::rename(&tmp, dst).map_err(|e| format!("could not finalize {}: {e}", dst.display())));
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -1470,13 +1462,29 @@ fn write_record(dst: &Path, bytes: &[u8]) -> Result<(), String> {
     written
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`may_stop_here`] lets a move go on.
+    static STEPS: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+}
+
+/// Where the tests cut a move off, as a crash or a power cut would.
+fn may_stop_here() {
+    #[cfg(test)]
+    STEPS.with(|steps| {
+        let left = steps.get();
+        assert!(left > 0, "cut off");
+        steps.set(left - 1);
+    });
+}
+
 /// Move an installed game to `dst_library`, with its manifest, any workshop
 /// content, its Proton prefix and its shaders. The last two stay when that
 /// library has its own. After an error the game is complete where it was.
 /// `in_use` tells whether a process uses files in a folder.
 ///
-/// shortcut: a crash of the computer halfway leaves staging folders, or folders
-/// in both libraries; that needs a journal which is read at the next start.
+/// When Aurora or the computer stops halfway, [`cut_off_moves`] finds it at the
+/// next start.
 pub fn move_game(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_use: &dyn Fn(&Path) -> bool) -> Result<MoveReport, String> {
     move_with(game, dst_library, progress, in_use, &|_| true)
 }
@@ -1507,8 +1515,54 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
     check_links(&parts)?;
 
     let targets = prepare_dst_targets(dst_library, &canon_dst_lib, game.app_id, &src.folder_name, has_ws_acf, has_ws_content)?;
+    let mut records: Vec<_> = src.ws_acf.zip(targets.dst_ws_acf).map(|((old, bytes), new)| (old, new, bytes)).into_iter().collect();
+    records.push((src.src_manifest, targets.dst_manifest, src.manifest_bytes));
+    let what = Carry { app_id: game.app_id, from: &game.library, to: dst_library, folder: &src.folder_name, parts, records, prefixes: [prefix_stayed, other_prefix] };
+    let done = carry(what, progress, in_use, may_rename)?;
+    Ok(MoveReport {
+        app_id: game.app_id,
+        from_library: game.library.clone(),
+        to_library: dst_library.to_path_buf(),
+        new_install_dir: targets.dst_dir,
+        bytes_moved: done.bytes,
+        files_moved: done.files,
+        workshop_moved: has_ws_acf || has_ws_content,
+        used_rename: done.renamed,
+        prefix_stayed,
+        other_prefix,
+        left_behind: done.left_behind,
+    })
+}
+
+/// What goes to another library, all of it or nothing.
+struct Carry<'a> {
+    app_id: AppId,
+    from: &'a Path,
+    to: &'a Path,
+    /// The folder of the game in `common`.
+    folder: &'a str,
+    parts: Vec<Part>,
+    /// Steam's records: where each is, where it goes and what it says. With the
+    /// last one the game is installed there.
+    records: Vec<(PathBuf, PathBuf, Vec<u8>)>,
+    /// See [`MoveReport::prefix_stayed`] and [`MoveReport::other_prefix`].
+    prefixes: [bool; 2],
+}
+
+struct Carried {
+    bytes: u64,
+    files: usize,
+    renamed: bool,
+    left_behind: Vec<String>,
+}
+
+fn carry(what: Carry<'_>, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, may_rename: &dyn Fn(&Path) -> bool) -> Result<Carried, String> {
+    let Carry { app_id, from, to, folder, mut parts, records, prefixes } = what;
+    let [src_steamapps, dst_steamapps] = [from, to].map(|library| library.join("steamapps"));
     // The old manifest goes last.
     can_rename(&src_steamapps, &dst_steamapps)?;
+    let tag = journal::new_tag();
+    let stage = journal::stage_name(app_id, &tag);
     // Opened before anything is written: then they know of every failed write.
     let mut drives = vec![dst_steamapps.clone()];
     for part in &mut parts {
@@ -1516,16 +1570,15 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
         fs::create_dir_all(&there).map_err(|e| format!("could not create {}: {e}", there.display()))?;
         let renames = can_rename(above(&part.from), &there)? && same_filesystem(&part.from, &there) && may_rename(&part.from);
         if !renames || part.link.is_some() {
-            part.stage = Some(there.join(format!(".aurora-move-{}-{}", game.app_id, next_temp_tag())));
+            part.stage = Some(there.join(&stage));
             drives.push(there);
         }
     }
     let copied = || parts.iter().filter_map(|p| Some((p, p.stage.as_deref()?)));
     let copies: Vec<_> = copied().map(|(p, _)| (above(&p.to).to_path_buf(), p.tree.total_bytes)).collect();
-    let ws_record = src.ws_acf.as_ref().zip(targets.dst_ws_acf.as_ref());
 
-    let records = src.manifest_bytes.len() as u64 + src.ws_acf.as_ref().map_or(0, |(_, b)| b.len() as u64);
-    progress.total_bytes.store(copies.iter().fold(records, |sum, c| sum.saturating_add(c.1)), Ordering::Relaxed);
+    let small: u64 = records.iter().map(|(.., bytes)| bytes.len() as u64).sum();
+    progress.total_bytes.store(copies.iter().fold(small, |sum, c| sum.saturating_add(c.1)), Ordering::Relaxed);
     progress.done_bytes.store(0, Ordering::Relaxed);
     if progress.cancel.load(Ordering::Relaxed) {
         return Err("Operation cancelled.".into());
@@ -1545,9 +1598,12 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
         drives.iter().map(|dir| fs::File::open(dir).map_err(|e| format!("could not open {}: {e}", dir.display()))).collect::<Result<_, _>>()?
     });
 
+    closed()?;
+    let mut journal = Journal::begin(app_id, [from, to], folder, &tag, &parts, prefixes)?;
+    may_stop_here();
+
     // First everything that is copied, each file compared by its SHA-256.
     let ready = (|| -> Result<(), String> {
-        closed()?;
         if copies.is_empty() {
             return Ok(());
         }
@@ -1558,14 +1614,15 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
             }
             fs::create_dir(stage).map_err(|e| format!("could not create staging dir {}: {e}", stage.display()))?;
             copy_walked_tree(&part.from, stage, &part.tree, progress)?;
+            may_stop_here();
         }
         write_through_or_cancel(&drives, &progress.cancel)?;
         // A save or an update written since then isn't in the copy.
         if let Some((part, _)) = copied().find(|(part, _)| !part.unchanged(&part.from)) {
             return Err(format!("{} changed while it was copied. Nothing was moved.", part.from.display()));
         }
-        if fs::read(&src.src_manifest).ok().as_ref() != Some(&src.manifest_bytes) {
-            return Err(format!("{} changed while it was copied. Nothing was moved.", src.src_manifest.display()));
+        if let Some((record, ..)) = records.last().filter(|(record, _, bytes)| fs::read(record).ok().as_ref() != Some(bytes)) {
+            return Err(format!("{} changed while it was copied. Nothing was moved.", record.display()));
         }
         if progress.cancel.load(Ordering::Relaxed) {
             return Err("Operation cancelled.".into());
@@ -1574,6 +1631,7 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
     })();
     if let Err(e) = ready {
         cleanup();
+        journal.end();
         return Err(e);
     }
 
@@ -1585,45 +1643,42 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
             let _ = fs::remove_dir(&part.to); // an empty one
             fs::rename(source, &part.to).map_err(|e| format!("could not move {}: {e}", source.display()))?;
             placed.push((&part.to, part.stage.is_none().then_some(&*part.from)));
+            may_stop_here();
         }
-        if let Some(((_, bytes), dst)) = ws_record {
-            write_record(dst, bytes)?;
-            placed.push((dst, None));
+        let tmp = format!("{stage}.tmp");
+        for (_, new, bytes) in &records {
+            write_record(new, &tmp, bytes)?;
+            placed.push((new, None));
+            may_stop_here();
         }
-        // With it the game is installed there.
-        write_record(&targets.dst_manifest, &src.manifest_bytes)?;
-        placed.push((&targets.dst_manifest, None));
-        parse_and_validate_acf(&targets.dst_manifest, Some(game.app_id)).map_err(|e| format!("destination verification failed: {e}"))?;
+        if let Some((_, new, _)) = records.last() {
+            parse_and_validate_acf(new, Some(app_id)).map_err(|e| format!("destination verification failed: {e}"))?;
+        }
         // The new names have to be on their drive before the old files go from
         // another one, or a power cut could leave the saves without a name.
         write_through(&drives).map_err(|e| format!("disk error: {e}"))?;
-        fs::remove_file(&src.src_manifest).map_err(|e| not_writable(&src_steamapps, e))
+        journal.moved().map_err(|e| not_writable(&src_steamapps, e))?;
+        may_stop_here();
+        records.last().map_or(Ok(()), |(old, ..)| fs::remove_file(old)).map_err(|e| not_writable(&src_steamapps, e))
     })();
     if let Err(e) = moved {
         take_back(&placed);
         cleanup();
+        journal.end();
         return Err(e);
     }
+    may_stop_here();
 
     // The game is in the new library now, whatever can't be removed here.
-    let mut left_behind = Vec::new();
-    if let Some((path, _)) = &src.ws_acf {
-        left_behind.extend(remove_folder(path).err());
-    }
-    left_behind.extend(copied().filter_map(|(part, _)| part.remove_old().err()));
+    let mut left_behind: Vec<String> = records.iter().rev().skip(1).filter_map(|(old, ..)| remove_folder(old).err()).collect();
+    left_behind.extend(copied().filter_map(|(part, _)| journal::remove_old(&part.from, app_id, &tag, |now| part.unchanged(now)).err()));
+    journal.end();
     progress.done_bytes.store(progress.total_bytes.load(Ordering::Relaxed), Ordering::Relaxed);
 
-    Ok(MoveReport {
-        app_id: game.app_id,
-        from_library: game.library.clone(),
-        to_library: dst_library.to_path_buf(),
-        new_install_dir: targets.dst_dir.clone(),
-        bytes_moved: parts.iter().fold(records, |sum, p| sum.saturating_add(p.tree.total_bytes)),
-        files_moved: parts.iter().map(|p| p.tree.files.len()).sum(),
-        workshop_moved: has_ws_acf || has_ws_content,
-        used_rename: copies.is_empty(),
-        prefix_stayed,
-        other_prefix,
+    Ok(Carried {
+        bytes: parts.iter().fold(small, |sum, p| sum.saturating_add(p.tree.total_bytes)),
+        files: parts.iter().map(|p| p.tree.files.len()).sum(),
+        renamed: copies.is_empty(),
         left_behind,
     })
 }
@@ -3006,20 +3061,183 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Runs `act` up to the step with this number. `None`: it was cut off there.
+    #[cfg(unix)]
+    fn cut_after<R>(steps: u32, act: impl FnOnce() -> R) -> Option<R> {
+        STEPS.set(steps);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act)).ok();
+        STEPS.set(u32::MAX);
+        result
+    }
+
+    #[cfg(unix)]
+    fn settle(libraries: &[PathBuf]) -> Vec<Result<MoveReport, String>> {
+        cut_off_moves(libraries).iter().filter_map(|m| m.settle(&|_| false)).collect()
+    }
+
+    /// The names in `root` that a move leaves only when it is cut off.
+    #[cfg(unix)]
+    fn leftovers(root: &Path) -> Vec<PathBuf> {
+        let tree = walk(root, false).unwrap();
+        tree.dirs.into_iter().chain(tree.files.into_iter().map(|f| f.0)).chain(tree.links.into_iter().map(|l| l.0)).filter(|p| p.to_string_lossy().contains(".aurora")).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_was_cut_off_is_finished_or_undone() {
+        for rename in [false, true] {
+            let (mut finished, mut undone) = (0, 0);
+            for steps in 0.. {
+                let root = temp_root("cut");
+                let libraries = [root.join("lib1"), root.join("lib2")];
+                fs::create_dir_all(&libraries[1]).unwrap();
+                let (game, prefix) = make_proton_game(&libraries[0], &root);
+                if let Some(whole) = cut_after(steps, || move_game_impl(&game, &libraries[1], &Progress::default(), rename)) {
+                    assert_eq!((whole.unwrap().left_behind, leftovers(&root)), (vec![], vec![]));
+                    fs::remove_dir_all(&root).unwrap();
+                    break;
+                }
+                assert!(!leftovers(&root).is_empty());
+                // The next starts are cut off as well, each a step later than the one before.
+                let told = (0..).find_map(|again| cut_after(again, || settle(&libraries))).unwrap();
+                let there = usize::from(crate::scan_library(&libraries[0]).is_empty());
+                let case = format!("rename {rename}, cut after {steps}: now in library {}", there + 1);
+                assert_eq!(told.len(), 1, "{case}");
+                match &told[0] {
+                    Ok(report) => {
+                        assert_eq!((there, &report.new_install_dir, &report.left_behind), (1, &libraries[1].join("steamapps/common/Portal 2"), &vec![]), "{case}");
+                        finished += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!((there, e.as_str()), (0, format!("Moving Portal 2 was cut off. The game is still in {}.", libraries[0].display()).as_str()), "{case}");
+                        undone += 1;
+                    }
+                }
+                let apps = libraries[there].join("steamapps");
+                assert_eq!(crate::scan_library(&libraries[there]).len(), 1, "{case}");
+                assert_eq!(walk_dir(&apps.join("compatdata/620")).unwrap(), prefix, "{case}");
+                for file in ["compatdata/620/pfx/drive_c/users/steamuser/save.dat", "shadercache/620/cache.foz", "common/Portal 2/readme.txt", "workshop/content/620/9001/mod.pak", "workshop/appworkshop_620.acf"] {
+                    assert!(apps.join(file).is_file(), "{case}: {file}");
+                }
+                let other = walk_dir(&libraries[1 - there]).unwrap();
+                assert!(other.files.is_empty() && other.links.is_empty() && other.dirs.iter().all(|d| !d.ends_with("620") && !d.ends_with("Portal 2")), "{case}: {other:?}");
+                assert_eq!(leftovers(&root), Vec::<PathBuf>::new(), "{case}");
+                assert!(settle(&libraries).is_empty(), "{case}");
+                fs::remove_dir_all(&root).unwrap();
+            }
+            assert!(finished > 1 && undone > 1, "{finished} {undone}");
+        }
+    }
+
+    /// Cuts a move of the game in `lib1` off at the first step after which `is` holds.
+    #[cfg(unix)]
+    fn cut_when(tag: &str, is: impl Fn(&Path, &Path) -> bool) -> (PathBuf, [PathBuf; 2]) {
+        for steps in 0..99 {
+            let root = temp_root(tag);
+            let libraries = [root.join("lib1"), root.join("lib2")];
+            fs::create_dir_all(&libraries[1]).unwrap();
+            let (game, _) = make_proton_game(&libraries[0], &root);
+            assert!(cut_after(steps, || move_game_impl(&game, &libraries[1], &Progress::default(), false)).is_none());
+            if is(&libraries[0].join("steamapps"), &libraries[1].join("steamapps")) {
+                return (root, libraries);
+            }
+            fs::remove_dir_all(&root).unwrap();
+        }
+        panic!("no such step");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_move_keeps_what_was_played_since() {
+        let journal = |apps: &Path| fs::read_dir(apps).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| e.path());
+        let marked = |apps: &Path| fs::read_to_string(journal(apps).unwrap()).unwrap().ends_with("moved\n");
+        let save = |lib: &Path| lib.join("steamapps/compatdata/620").join(SAVE);
+
+        // Both libraries have a record, and Steam started the game in the old one.
+        let (root, libs) = cut_when("cut-played", |old, new| marked(old) && old.join("appmanifest_620.acf").exists() && new.join("appmanifest_620.acf").exists());
+        fs::write(save(&libs[0]), b"level 8").unwrap();
+        assert!(settle(&libs)[0].is_err());
+        assert_eq!((fs::read(save(&libs[0])).unwrap(), save(&libs[1]).exists(), leftovers(&root)), (b"level 8".to_vec(), false, vec![]));
+        assert!(crate::scan_library(&libs[1]).is_empty() && crate::scan_library(&libs[0]).len() == 1);
+        fs::remove_dir_all(&root).unwrap();
+
+        // It was started in the new one: the move is finished, and that save counts.
+        let (root, libs) = cut_when("cut-played-there", |old, _| marked(old));
+        fs::write(save(&libs[1]), b"level 9").unwrap();
+        assert!(settle(&libs)[0].is_ok());
+        assert_eq!((fs::read(save(&libs[1])).unwrap(), save(&libs[0]).exists()), (b"level 9".to_vec(), false));
+        fs::remove_dir_all(&root).unwrap();
+
+        // Something still wrote to the old prefix: it stays, and the player is told.
+        let (root, libs) = cut_when("cut-late", |old, _| !old.join("appmanifest_620.acf").exists());
+        fs::write(save(&libs[0]), b"level 8").unwrap();
+        let report = settle(&libs).remove(0).unwrap();
+        assert!(report.left_behind.len() == 1 && report.left_behind[0].contains("may hold a newer save"), "{:?}", report.left_behind);
+        assert_eq!((fs::read(save(&libs[0])).unwrap(), fs::read(save(&libs[1])).unwrap(), leftovers(&root)), (b"level 8".to_vec(), b"level 7".to_vec(), vec![]));
+        fs::remove_dir_all(&root).unwrap();
+
+        // The player gave up on it: uninstalled the game here and installed it there.
+        let (root, libs) = cut_when("cut-reinstalled", |_, new| new.join("compatdata").read_dir().is_ok_and(|mut d| d.next().is_some()));
+        fs::remove_file(libs[0].join("steamapps/appmanifest_620.acf")).unwrap();
+        fs::remove_dir_all(libs[0].join("steamapps/common/Portal 2")).unwrap();
+        make_test_game(&libs[1], 620, "Portal 2", "Portal 2", false);
+        assert!(settle(&libs).is_empty(), "there is nothing to tell");
+        assert!(save(&libs[0]).exists() && libs[1].join("steamapps/common/Portal 2/readme.txt").exists());
+        assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_move_waits_for_its_drive_and_its_game() {
+        let (root, libs) = cut_when("cut-waits", |_, _| true);
+        let game = crate::scan_library(&libs[0]).remove(0);
+        let found = cut_off_moves(&libs);
+        assert_eq!((found.len(), found[0].app_id, &found[0].to), (1, 620, &libs[1]));
+        assert!(found[0].settle(&|_| true).is_none(), "the game runs");
+        assert!(cut_off_moves(&libs[..1]).is_empty(), "the other drive isn't there");
+        fs::rename(&libs[1], root.join("away")).unwrap();
+        assert!(found[0].settle(&|_| false).is_none());
+        fs::rename(root.join("away"), &libs[1]).unwrap();
+        assert_eq!(leftovers(&root).len(), 1);
+        assert_eq!(settle(&libs).len(), 1);
+
+        // Another Aurora is at it.
+        let part = Part::new(game.install_dir.clone(), libs[1].join("steamapps/common/Portal 2"), WalkedTree::default());
+        let running = Journal::begin(620, [&libs[0], &libs[1]], "Portal 2", &journal::new_tag(), &[part], [false; 2]).unwrap();
+        assert!(cut_off_moves(&libs).is_empty());
+        running.end();
+        assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
+
+        // Folders of an older Aurora, and a journal that nobody here wrote.
+        let apps = libs[0].join("steamapps");
+        fs::create_dir_all(apps.join("common/.aurora-move-620-1-0")).unwrap();
+        let plan = |folder: &str, tag: &str, kind: &str| format!(r#"{{"app_id":620,"to":{:?},"folder":"{folder}","tag":"{tag}","pieces":[{{"kind":"{kind}","copied":"x"}}],"prefix_stayed":false,"other_prefix":false}}"#, libs[1]);
+        for (folder, tag, kind) in [("../..", "5", "common"), ("Portal 2", "5/../..", "common"), ("Portal 2", "5", "../common"), ("Portal 2", "6", "common")] {
+            let path = apps.join(".aurora-move-620-5.json");
+            fs::write(&path, plan(folder, tag, kind)).unwrap();
+            assert!(cut_off_moves(&libs).is_empty(), "{folder} {tag} {kind}");
+            fs::remove_file(path).unwrap();
+        }
+        assert!(apps.join("common/.aurora-move-620-1-0").exists() && crate::scan_library(&libs[0]).len() == 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_save_written_after_the_copy_is_kept() {
         let root = temp_root("prefix-late");
         let (_, prefix) = make_proton_game(&root.join("lib1"), &root);
         let old = root.join("lib1/steamapps/compatdata/620");
-        let part = || Part::new(old.clone(), root.join("lib2/steamapps/compatdata/620"), prefix.clone());
+        let part = Part::new(old.clone(), root.join("lib2/steamapps/compatdata/620"), prefix.clone());
+        let remove_old = || journal::remove_old(&old, 620, "1", |now| part.unchanged(now));
         fs::write(old.join(SAVE), b"level 8").unwrap();
-        let e = part().remove_old().unwrap_err();
+        let e = remove_old().unwrap_err();
         assert!(e.starts_with(&format!("{} changed after it was copied", old.display())), "{e}");
         assert_eq!(fs::read(old.join(SAVE)).unwrap(), b"level 8");
         fs::write(old.join(SAVE), b"level 7").unwrap();
         make_old(&old.join(SAVE));
-        part().remove_old().unwrap();
+        remove_old().unwrap();
         assert_eq!(fs::read_dir(old.parent().unwrap()).unwrap().count(), 0);
         fs::remove_dir_all(&root).unwrap();
     }

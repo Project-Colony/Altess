@@ -798,6 +798,7 @@
 "destination game folder already exists at {path}" = "Le dossier du jeu existe déjà dans la destination : {path}"
 "Source and destination library folders are the same." = "Le dossier de départ et le dossier de destination sont les mêmes."
 "Destination library overlaps with the game folder." = "Le dossier de destination est dans le dossier du jeu, ou le contient."
+"Moving {name} was cut off. The game is still in {path}." = "Le déplacement de {name} a été interrompu. Le jeu est toujours dans {path}."
 "This game is already being updated, verified, or moved." = "Ce jeu est déjà en cours de mise à jour, de vérification ou de déplacement."
 "{path} changed after it was copied and was kept. It may hold a newer save." = "{path} a changé après la copie et a été conservé. Il contient peut-être une sauvegarde plus récente."
 "Wait for the download to finish before modifying this game." = "Attendez la fin du téléchargement avant de modifier ce jeu."

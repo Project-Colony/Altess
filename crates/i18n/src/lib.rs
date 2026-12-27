@@ -170,7 +170,7 @@ pub fn tr_dyn(english: &str) -> String {
 
 /// Errors of a start, a download or a move that have a value in them. They come as whole
 /// sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 20] = [
+const WITH_VALUES: [&str; 21] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -191,6 +191,7 @@ const WITH_VALUES: [&str; 20] = [
     "could not create {path}: {why}",
     "could not remove {path}: {why}",
     "destination game folder already exists at {path}",
+    "Moving {name} was cut off. The game is still in {path}.",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
