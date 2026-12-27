@@ -10,6 +10,9 @@ use i18n::t;
 use model::{AppId, art};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/support.rs"]
+mod steam;
+
 const HELP: &str = "https://help.steampowered.com/en/wizard/";
 
 #[derive(Default)]
@@ -43,6 +46,9 @@ impl Extension for Support {
         if !self.requested && ctx.state.steam_id != 0 {
             self.requested = true;
             ctx.send(Command::LoadSupportTickets);
+        }
+        if self.steam_page(ui, &t, ctx) {
+            return;
         }
         w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             w::centered(ui, 1100.0, 28.0, |ui| {

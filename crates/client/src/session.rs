@@ -11,8 +11,11 @@ use tokio::sync::mpsc;
 
 const PROTOCOL_VERSION: u32 = 65580;
 pub(crate) const OS_TYPE_WIN11: u32 = 20;
-/// Status | PlayerName | Presence | LastSeen | GameExtraInfo | RichPresence
-const PERSONA_FLAGS: u32 = 1 | 2 | 16 | 64 | 256 | 4096;
+/// Status | PlayerName | QueryPort | SourceID | Presence | LastSeen |
+/// GameExtraInfo | GameDataBlob | RichPresence. Steam names a friend's lobby
+/// only to those who ask for the game's details too. An answer replaces what
+/// is known of a friend's game, so every request asks for the same.
+pub(crate) const PERSONA_FLAGS: u32 = 1 | 2 | 4 | 8 | 16 | 64 | 256 | 512 | 4096;
 
 type Cmds = mpsc::UnboundedReceiver<Command>;
 
@@ -559,6 +562,12 @@ struct Online {
     account: String,
     friends: HashMap<SteamId, Relationship>,
     personas: HashMap<SteamId, Persona>,
+    family: std::sync::Arc<FamilyGate>,
+    /// Who in the family plays what, as Steam last said.
+    family_running: HashMap<AppId, Vec<SteamId>>,
+    /// What only games ask about somebody's game: the query port of the server
+    /// and the rich presence, as Steam last sent them.
+    friend_games: HashMap<SteamId, (u16, Vec<(String, String)>)>,
     apps: HashMap<AppId, OwnedApp>,
     /// Games Aurora reports as playing on its own CM session (`(app_id, pid)`),
     /// in launch order. Excludes `HeadlessHost` and `OfficialSteam` launches.
@@ -778,7 +787,7 @@ async fn online(
         }
     };
     // Publish family snapshots and accepted preferences in order.
-    let family_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let family_gate = std::sync::Arc::new(FamilyGate::default());
     let me = info.steam_id;
     let mut st = Online {
         conn: conn.clone(),
@@ -786,6 +795,9 @@ async fn online(
         account: account.account_name.clone(),
         friends: HashMap::new(),
         personas: HashMap::new(),
+        family: family_gate.clone(),
+        family_running: HashMap::new(),
+        friend_games: HashMap::new(),
         apps: HashMap::new(),
         playing: Vec::new(),
         rich_presence: HashMap::new(),
@@ -1104,8 +1116,11 @@ async fn online(
                     let _ = set_persona(&conn, s);
                 }
                 Some(Command::JoinRunningGame { app_id, friend, connect }) => {
-                    let lobby = lobby_of(&connect);
-                    st.ipc.push(app_id, crate::ipc::protocol::GameEvent::JoinRequested { lobby, friend, connect });
+                    if let Err(e) = launch::safe_connect_args(&connect) {
+                        sink(Event::Error(e));
+                    } else {
+                        st.join_running(app_id, friend, &connect);
+                    }
                 }
                 Some(Command::AttachGame { app_id, install_dir }) => {
                     st.launched_dirs.insert(app_id, install_dir);
@@ -1185,6 +1200,15 @@ async fn online(
                             }
                             if let Some(why) = st.waits_for_tools(app_id, &install_dir, &args, false) {
                                 sink(why);
+                                continue;
+                            }
+                            // The official client sees to this itself.
+                            if !args.copies_anyway
+                                && !matches!(mode, crate::LaunchMode::OfficialSteam { .. })
+                                && !st.running.contains_key(&app_id)
+                                && let Some(playing) = st.no_copy_left(app_id)
+                            {
+                                sink(Event::SharedCopyInUse { app_id, install_dir, args, playing });
                                 continue;
                             }
                             mode.uses_aurora_workshop()
@@ -1963,7 +1987,7 @@ async fn online(
                 Some(Command::SetPreferredLender { request_id, family_id, app_id, lender }) => {
                     let (conn, sink, steam_id, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move {
-                        let _guard = family_gate.lock().await;
+                        let _guard = family_gate.loading.lock().await;
                         let result = crate::account::set_preferred_lender(&conn, family_id, app_id, lender).await;
                         sink(Event::PreferredCopyChanged { request_id, steam_id, family_id, app_id, lender, result });
                     });
@@ -2072,6 +2096,7 @@ async fn online(
                     st.workshop_query(request_id, app_id, query_type, page, search, days, tags, sink)
                 }
                 Some(Command::WorkshopSubscribe { app_id, file_id }) => st.workshop_subscribe(app_id, file_id, sink),
+                Some(Command::WorkshopChange { app_id, add, remove, only }) => st.workshop_change(app_id, add, remove, only, sink),
                 Some(Command::LoadWorkshopTags { app_id, language }) => {
                     let sink = sink.clone();
                     tokio::spawn(async move {
@@ -2150,6 +2175,18 @@ async fn online(
                     let (conn, me) = (conn.clone(), st.me);
                     st.with_web(sink, move |web, sink| crate::hub::handle(conn, me, web, req, sink));
                 }
+                Some(Command::WebPage(req)) => st.with_web(sink, { let (conn, me) = (conn.clone(), st.me); move |web, sink| async move {
+                    let web = web.unwrap_or_else(|_| std::sync::Arc::new(crate::market::Web::anonymous()));
+                    let language = match &req {
+                        crate::web_pages::Request::HubHead { language, .. } => language.clone(),
+                        _ => String::new(),
+                    };
+                    let mut answer = crate::web_pages::handle(web, req).await;
+                    if let Ok(crate::web_pages::Page::HubHead(head)) = &mut answer.result {
+                        crate::hub::complete(&conn, me, &mut head.posts, &language).await;
+                    }
+                    sink(Event::WebPage(answer));
+                } }),
                 Some(Command::Typing { to }) => {
                     let conn = conn.clone();
                     tokio::spawn(async move {
@@ -2644,6 +2681,8 @@ impl Online {
                         };
                         entry.lobby = f.game_lobby_id.filter(|l| *l != 0);
                         entry.broadcasting = f.broadcast_id.is_some_and(|b| b != 0);
+                        let rich = f.rich_presence.iter().map(|kv| (kv.key().to_string(), kv.value().to_string())).collect();
+                        self.friend_games.insert(id, (f.query_port.and_then(|p| p.try_into().ok()).unwrap_or(0), rich));
                     }
                     if let Some(nick) = self.nicknames.get(&id) {
                         entry.nickname = Some(nick.clone());
@@ -2672,6 +2711,16 @@ impl Online {
                         });
                     }
                     changed.push(entry.clone());
+                }
+                // Games we run see their friends' games and lobbies change, like with Steam.
+                let running = self.ipc.running_apps();
+                if !running.is_empty() {
+                    for p in changed.iter().filter(|p| p.steam_id != self.me) {
+                        let Some(rel) = self.friends.get(&p.steam_id) else { continue };
+                        for app in &running {
+                            self.ipc.push(*app, crate::ipc::protocol::GameEvent::FriendChanged(self.game_friend(*app, p.steam_id, *rel)));
+                        }
+                    }
                 }
                 sink(Event::Personas(changed));
                 self.cache_dirty = true;
@@ -2740,6 +2789,10 @@ impl Online {
                 } else if name.starts_with("SteamNotificationClient.PreferencesUpdated") {
                     let n: proto::webui::CSteamNotificationPreferencesUpdatedNotification = p.body()?;
                     sink(Event::NotifyPrefs(Some(crate::notify_prefs::read(&n.preferences))));
+                } else if name.starts_with("FamilyGroupsClient.NotifyRunningApps") {
+                    let n: proto::webui::CFamilyGroupsClientNotifyRunningAppsNotification = p.body()?;
+                    self.family_running = n.running_apps.iter().map(|a| (a.appid(), a.playing_members.iter().map(|m| m.member_steamid()).collect())).collect();
+                    sink(Event::FamilyRunning(self.family_running.clone()));
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));
@@ -3304,13 +3357,8 @@ impl Online {
     fn unsubscribe(&self, app_id: AppId, file_id: u64, sink: &Sink) {
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let r: Result<CPublishedFileUnsubscribeResponse, _> = conn
-                .call(
-                    "PublishedFile.Unsubscribe#1",
-                    &CPublishedFileUnsubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true) },
-                )
-                .await;
-            sink(Event::WorkshopUnsubscribed { file_id, result: r.map(|_| ()).map_err(|e| e.to_string()) });
+            let result = unsubscribe_from(&conn, app_id, file_id).await;
+            sink(Event::WorkshopUnsubscribed { file_id, result });
         });
     }
 
@@ -3379,17 +3427,56 @@ impl Online {
             self.workshop_options(),
         );
         tokio::spawn(async move {
-            let r: Result<CPublishedFileSubscribeResponse, _> = conn
-                .call(
-                    "PublishedFile.Subscribe#1",
-                    &CPublishedFileSubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true), include_dependencies: Some(true) },
-                )
-                .await;
-            let ok = r.is_ok();
-            sink(Event::WorkshopSubscribed { file_id, result: r.map(|_| ()).map_err(|e| e.to_string()) });
+            let result = subscribe_to(&conn, app_id, file_id).await;
+            let ok = result.is_ok();
+            sink(Event::WorkshopSubscribed { file_id, result });
             // Like Steam: an installed game gets the item right away.
             if ok {
                 sync_installed(conn, me, cell, root, app_id, vec![file_id], opts, sink).await;
+            }
+        });
+    }
+
+    /// Change many subscriptions at once: [`Command::WorkshopChange`].
+    fn workshop_change(&self, app_id: AppId, add: Vec<u64>, mut remove: Vec<u64>, only: bool, sink: &Sink) {
+        let (conn, sink, me, cell, root, opts) = (
+            self.conn.clone(),
+            sink.clone(),
+            self.me,
+            self.download_cell.unwrap_or(self.cell_id),
+            self.steam_root.clone(),
+            self.workshop_options(),
+        );
+        tokio::spawn(async move {
+            if only {
+                match crate::workshop::subscribed(&conn, me, app_id).await {
+                    Ok(now) => remove.extend(now),
+                    Err(why) => return sink(Event::WorkshopChangeDone { on: 0, off: 0, failed: add.len(), why }),
+                }
+                remove.retain(|id| !add.contains(id));
+            }
+            let (mut on, mut off, mut failed, mut last) = (Vec::new(), Vec::new(), 0, String::new());
+            // One after the other: Steam gets no burst of a thousand questions.
+            for (i, (file_id, wanted)) in remove.iter().map(|id| (*id, false)).chain(add.iter().map(|id| (*id, true))).enumerate() {
+                let result = if wanted { subscribe_to(&conn, app_id, file_id).await } else { unsubscribe_from(&conn, app_id, file_id).await };
+                match result {
+                    Ok(()) if wanted => on.push(file_id),
+                    Ok(()) => off.push(file_id),
+                    Err(e) => (failed, last) = (failed + 1, e),
+                }
+                if i % 10 == 9 {
+                    sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
+                }
+            }
+            sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
+            sink(Event::WorkshopChangeDone { on: on.len(), off: off.len(), failed, why: last });
+            if !off.is_empty()
+                && let Some(library) = library_with(root.clone(), app_id).await
+            {
+                crate::workshop::remove(app_id, &library, off).await;
+            }
+            if !on.is_empty() {
+                sync_installed(conn, me, cell, root, app_id, on, opts, sink).await;
             }
         });
     }
@@ -4200,7 +4287,12 @@ impl Online {
             return Ok(());
         };
         if self.running.contains_key(&app_id) {
-            sink(Event::Error(format!("{} is already running", app.name)));
+            if self.join_running(app_id, args.friend, &args.connect) {
+                // Nothing starts: a window that waits for the game closes.
+                sink(Event::LaunchCancelled { app_id });
+            } else {
+                sink(Event::Error(format!("{} is already running", app.name)));
+            }
             return Ok(());
         }
         let mode = self.game_launch_mode(app, dir, args.controller);
@@ -4262,7 +4354,7 @@ impl Online {
                 #[cfg(not(windows))]
                 let overlay = if launch::app_overlay_enabled(app_id) {
                     self.ipc.overlay_port().map(|port| {
-                        let tok = self.ipc.register(app_id);
+                        let tok = self.ipc.register_overlay(app_id);
                         self.launch_tokens.insert(app_id, tok.clone());
                         (port, tok)
                     })
@@ -4398,7 +4490,7 @@ impl Online {
                 #[cfg(target_os = "linux")]
                 let overlay = if launch::app_overlay_enabled(app_id) {
                     self.ipc.overlay_port().map(|port| {
-                        let tok = self.ipc.register(app_id);
+                        let tok = self.ipc.register_overlay(app_id);
                         (port, tok)
                     })
                 } else {
@@ -4965,9 +5057,61 @@ impl Online {
         self.personas.get(&self.me).map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.account.clone())
     }
 
+    /// Who in the family plays the game, when that leaves no copy for you.
+    fn no_copy_left(&self, app_id: AppId) -> Option<Vec<SteamId>> {
+        shared_copy_in_use(self.family.known.lock().unwrap().as_ref()?, &self.family_running, app_id, self.me)
+    }
+
+    /// Hand a join to a game that runs, like Steam does. `false` when there is
+    /// nothing to join or the game doesn't use our steamclient.
+    fn join_running(&self, app_id: AppId, friend: SteamId, connect: &str) -> bool {
+        use crate::ipc::protocol::GameEvent;
+        if connect.trim().is_empty() || !self.ipc.running_apps().contains(&app_id) {
+            return false;
+        }
+        let words: Vec<&str> = connect.split_whitespace().collect();
+        let server = match words[..] {
+            ["+connect", server] => Some((server, "")),
+            ["+connect", server, "+password", password] => Some((server, password)),
+            _ => None,
+        };
+        // The callback for a server has room for 63 bytes of each.
+        let event = match server.filter(|(server, password)| friend == 0 && server.len() < 64 && password.len() < 64) {
+            Some((server, password)) => GameEvent::ServerRequested { server: server.into(), password: password.into() },
+            None => {
+                // In a group chat anybody can invite. Steam names friends only.
+                let friend = if self.friends.get(&friend) == Some(&Relationship::Friend) { friend } else { 0 };
+                GameEvent::JoinRequested { lobby: lobby_of(connect), friend, connect: connect.into() }
+            }
+        };
+        self.ipc.push(app_id, event);
+        true
+    }
+
+    /// A friend as the game `app_id` sees them. Rich presence is shared between
+    /// friends in the same game only, as Steam does it.
+    fn game_friend(&self, app_id: AppId, id: SteamId, rel: Relationship) -> crate::ipc::protocol::Friend {
+        let p = self.personas.get(&id);
+        let game = p.and_then(|p| p.game_app_id).unwrap_or(0);
+        let server: Option<std::net::SocketAddrV4> = p.and_then(|p| p.server.as_deref()?.parse().ok());
+        let (query_port, rich) = self.friend_games.get(&id).cloned().unwrap_or_default();
+        crate::ipc::protocol::Friend {
+            steam_id: id,
+            name: p.map(|p| p.name.clone()).unwrap_or_default(),
+            state: p.map(|p| p.state.as_u32()).unwrap_or(0),
+            relationship: relationship_code(rel),
+            game,
+            lobby: p.and_then(|p| p.lobby).unwrap_or(0),
+            server_ip: server.map_or(0, |a| (*a.ip()).into()),
+            server_port: server.map_or(0, |a| a.port()),
+            query_port,
+            rich: if game == app_id { rich } else { Vec::new() },
+        }
+    }
+
     /// What a game learns about the player at start-up.
     fn ipc_session(&self, app_id: AppId) -> crate::ipc::protocol::Session {
-        use crate::ipc::protocol::{Friend, Session};
+        use crate::ipc::protocol::Session;
         let install_dir = self.launched_dirs.get(&app_id).cloned().unwrap_or_default();
         let (language, beta, build_id) = crate::ipc::manifest_info(app_id, &install_dir);
         let ui_language = crate::ipc::steam_ui_language().unwrap_or_else(|| "english".into());
@@ -4987,20 +5131,7 @@ impl Online {
             level: 0,
             owned: self.apps.keys().copied().collect(),
             dlc: self.apps.values().filter(|a| a.parent == Some(app_id)).map(|a| (a.app_id, a.name.clone())).collect(),
-            friends: self
-                .friends
-                .iter()
-                .map(|(id, rel)| {
-                    let p = self.personas.get(id);
-                    Friend {
-                        steam_id: *id,
-                        name: p.map(|p| p.name.clone()).unwrap_or_default(),
-                        state: p.map(|p| p.state.as_u32()).unwrap_or(0),
-                        relationship: relationship_code(*rel),
-                        game: p.and_then(|p| p.game_app_id).unwrap_or(0),
-                    }
-                })
-                .collect(),
+            friends: self.friends.iter().map(|(id, rel)| self.game_friend(app_id, *id, *rel)).collect(),
             install_dir: install_dir.to_string_lossy().into_owned(),
             steam_root: self.steam_root.clone().unwrap_or_else(|| store::config_dir().join("steam")).to_string_lossy().into_owned(),
             build_id,
@@ -5027,6 +5158,7 @@ impl Online {
             self.save_cache();
         }
         self.conn = Connection::closed();
+        self.family_running.clear();
         self.voice.disconnected();
         // The next connection brings the licenses again.
         self.library_load.abort_all();
@@ -5626,6 +5758,23 @@ fn logon_id() -> u32 {
     })
 }
 
+/// The Steam library that has a game, if it's installed.
+async fn library_with(root: Option<std::path::PathBuf>, app_id: AppId) -> Option<std::path::PathBuf> {
+    tokio::task::spawn_blocking(move || local::load(root).ok().and_then(|l| l.games.into_iter().find(|g| g.app_id == app_id)).map(|g| g.library)).await.ok().flatten()
+}
+
+async fn subscribe_to(conn: &Connection, app_id: AppId, file_id: u64) -> Result<(), String> {
+    let ask = CPublishedFileSubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true), include_dependencies: Some(true) };
+    let r: Result<CPublishedFileSubscribeResponse, _> = conn.call("PublishedFile.Subscribe#1", &ask).await;
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+async fn unsubscribe_from(conn: &Connection, app_id: AppId, file_id: u64) -> Result<(), String> {
+    let ask = CPublishedFileUnsubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true) };
+    let r: Result<CPublishedFileUnsubscribeResponse, _> = conn.call("PublishedFile.Unsubscribe#1", &ask).await;
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Workshop downloads for a game, if it's installed (found in the Steam libraries).
 async fn sync_installed(
     conn: Connection,
@@ -5637,8 +5786,7 @@ async fn sync_installed(
     options: crate::workshop::SyncOptions,
     sink: Sink,
 ) {
-    let library = tokio::task::spawn_blocking(move || local::load(root).ok().and_then(|l| l.games.into_iter().find(|g| g.app_id == app_id)).map(|g| g.library)).await.ok().flatten();
-    let Some(library) = library else { return };
+    let Some(library) = library_with(root, app_id).await else { return };
     let result = crate::workshop::sync(&conn, me, app_id, &library, cell, items, options).await;
     sink(Event::WorkshopSync { app_id, result });
 }
@@ -5663,12 +5811,31 @@ fn invite_link(app_id: AppId, connect: &str) -> String {
     format!("steam://run/{app_id}//{args}")
 }
 
+/// Your Steam Family as it was last loaded.
+#[derive(Default)]
+struct FamilyGate {
+    /// Held by whatever loads or changes it: one at a time.
+    loading: tokio::sync::Mutex<()>,
+    known: std::sync::Mutex<Option<model::Family>>,
+}
+
+/// Who plays a shared game, when no copy in the family is left for you.
+fn shared_copy_in_use(family: &model::Family, running: &HashMap<AppId, Vec<SteamId>>, app_id: AppId, me: SteamId) -> Option<Vec<SteamId>> {
+    let copies = family.copies(app_id, me);
+    if copies.first().is_none_or(|yours| *yours == me) {
+        return None;
+    }
+    let others: Vec<SteamId> = running.get(&app_id)?.iter().copied().filter(|id| *id != me).collect();
+    (others.len() >= copies.len()).then_some(others)
+}
+
 /// Fetch the user's Steam Family status, request personas for non-friend
 /// members/inviters, and emit `Event::Family`.
-async fn reload_family(gate: &tokio::sync::Mutex<()>, conn: &Connection, sink: &Sink, me: SteamId, language: &str) {
-    let _guard = gate.lock().await;
+async fn reload_family(gate: &FamilyGate, conn: &Connection, sink: &Sink, me: SteamId, language: &str) {
+    let _guard = gate.loading.lock().await;
     let r = crate::account::family(conn, me, language).await;
     if let Ok(f) = &r {
+        *gate.known.lock().unwrap() = f.family.clone();
         let mut ids: Vec<SteamId> = f.invites.iter().map(|i| i.inviter).collect();
         if let Some(g) = &f.family {
             ids.extend(g.members.iter().map(|m| m.steam_id).chain(g.invites.iter().map(|i| i.0)));
@@ -5989,6 +6156,9 @@ mod reorder_tests {
             account: "tester".into(),
             friends: HashMap::from([(friend, model::Relationship::Friend)]),
             personas: HashMap::from([(friend, model::Persona { steam_id: friend, state: model::PersonaState::Online, ..Default::default() })]),
+            friend_games: HashMap::new(),
+            family: Default::default(),
+            family_running: HashMap::new(),
             apps: HashMap::new(),
             playing: vec![(730, 1234)],
             rich_presence: HashMap::from([(730, vec![("steam_display".into(), "#Status_Playing".into())])]),
@@ -6729,6 +6899,129 @@ mod reorder_tests {
     fn receive(st: &mut super::Online, kind: u32, body: &impl proto::Message, sink: &crate::Sink) {
         let raw = net::Packet::encode(kind, &proto::CMsgProtoBufHeader::default(), body);
         st.handle(net::Packet::decode(&raw).unwrap().unwrap(), sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_friend_in_a_lobby_can_be_joined() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let new = 76561198000000777;
+        let friend = proto::c_msg_client_friends_list::Friend { ulfriendid: Some(new), efriendrelationship: Some(3) };
+        receive(&mut st, net::emsg::CLIENT_FRIENDS_LIST, &proto::CMsgClientFriendsList { friends: vec![friend], ..Default::default() }, &sink);
+        let asked: proto::CMsgClientRequestFriendData = net::Packet::decode(&sent.try_recv().unwrap()).unwrap().unwrap().body().unwrap();
+        // The query port, the source and the game data: without them there is no lobby.
+        assert_eq!((asked.friends.contains(&new), asked.persona_state_requested() & (4 | 8 | 512)), (true, 4 | 8 | 512));
+
+        let friend = proto::c_msg_client_persona_state::Friend { friendid: Some(new), persona_state: Some(1), game_played_app_id: Some(526870), game_lobby_id: Some(109775242473528898), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends: vec![friend], ..Default::default() }, &sink);
+        assert_eq!(st.personas[&new].join_args().as_deref(), Some("+connect_lobby 109775242473528898"));
+    }
+
+    #[tokio::test]
+    async fn games_see_what_their_friends_play() {
+        use crate::ipc::protocol::GameEvent;
+        let (me, friend) = (76561198000000123, 76561198000000999);
+        let mut st = session(&net::Connection::loopback().0, me, friend);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let game = st.ipc.register(526870);
+        let state = |id| proto::c_msg_client_persona_state::Friend {
+            friendid: Some(id),
+            persona_state: Some(1),
+            player_name: Some("Nova".into()),
+            game_played_app_id: Some(526870),
+            game_server_ip: Some(0x0A00_0001),
+            game_server_port: Some(7777),
+            query_port: Some(15777),
+            game_lobby_id: Some(42),
+            rich_presence: vec![proto::c_msg_client_persona_state::friend::Kv { key: Some("connect".into()), value: Some("+connect_lobby 42".into()) }],
+            ..Default::default()
+        };
+        // Our own state and that of somebody who is no friend stay here.
+        let friends = [friend, me, 76561198000000555].map(state).to_vec();
+        receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends, ..Default::default() }, &sink);
+        let events = st.ipc.waiting(&game);
+        let [GameEvent::FriendChanged(f)] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((f.steam_id, f.relationship, f.game, f.lobby), (friend, 3, 526870, 42));
+        assert_eq!((f.server_ip, f.server_port, f.query_port), (0x0A00_0001, 7777, 15777));
+        assert_eq!(f.rich, [("connect".to_string(), "+connect_lobby 42".to_string())]);
+        // A game that starts now hears the same at once; another one no rich presence.
+        assert_eq!(serde_json::to_string(&st.ipc_session(526870).friends).unwrap(), serde_json::to_string(&[f]).unwrap());
+        assert!(st.ipc_session(480).friends[0].rich.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_running_game_gets_the_join() {
+        use crate::ipc::protocol::GameEvent;
+        let (me, friend) = (76561198000000123, 76561198000000999);
+        let mut st = session(&net::Connection::loopback().0, me, friend);
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: crate::Sink = std::sync::Arc::new({
+            let told = told.clone();
+            move |e| told.lock().unwrap().push(format!("{e:?}"))
+        });
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::unbounded_channel();
+        let p = st.personas.get_mut(&friend).unwrap();
+        (p.game_app_id, p.lobby) = (Some(730), Some(42));
+        st.apps.insert(730, model::OwnedApp { app_id: 730, name: "Game".into(), ..Default::default() });
+        let play = |st: &mut super::Online, connect: &str| {
+            st.launch(730, "/nowhere".as_ref(), &crate::LaunchArgs::join(friend, connect), &sink, &exit_tx).unwrap();
+            std::mem::take(&mut *told.lock().unwrap())
+        };
+        // On the windowless host only the overlay has a token: nobody would hear it.
+        let host = st.ipc.register_overlay(730);
+        assert!(!st.join_running(730, friend, "+connect_lobby 42"));
+        assert!(play(&mut st, "+connect_lobby 42")[0].contains("already running"));
+        st.ipc.forget(&host);
+
+        let game = st.ipc.register(730);
+        assert!(play(&mut st, "")[0].contains("already running"), "a second Play is no join");
+        assert_eq!(play(&mut st, "+connect_lobby 42"), ["LaunchCancelled { app_id: 730 }"], "nothing starts, so no window waits for it");
+        // What a friend's game says of itself, also about a server.
+        assert!(st.join_running(730, friend, "+connect 10.0.0.1:27015"));
+        // The same place through somebody in a group chat: nobody is named.
+        assert!(st.join_running(730, 7, "+connect 10.0.0.1:27015"));
+        let events = st.ipc.waiting(&game);
+        let joins: Vec<_> = events.iter().map(|e| if let GameEvent::JoinRequested { lobby, friend, connect } = e { (*lobby, *friend, connect.as_str()) } else { panic!("{e:?}") }).collect();
+        assert_eq!(joins, [(42, friend, "+connect_lobby 42"), (0, friend, "+connect 10.0.0.1:27015"), (0, 0, "+connect 10.0.0.1:27015")]);
+    }
+
+    #[tokio::test]
+    async fn a_running_game_gets_a_server_as_an_address() {
+        use crate::ipc::protocol::GameEvent;
+        let (me, friend) = (76561198000000123, 76561198000000999);
+        let mut st = session(&net::Connection::loopback().0, me, friend);
+        // They play there too, and are not named.
+        st.personas.get_mut(&friend).unwrap().server = Some("10.0.0.1:27015".into());
+        let game = st.ipc.register(730);
+        let long = format!("+connect {}.example.com", "a".repeat(60));
+        for connect in ["+connect 10.0.0.1:27015", "+connect 10.0.0.1:27015 +password pw", &long, "+connect_lobby 42"] {
+            assert!(st.join_running(730, 0, connect));
+        }
+        let events = st.ipc.waiting(&game);
+        let [GameEvent::ServerRequested { server: a, password: none }, GameEvent::ServerRequested { server: b, password }, GameEvent::JoinRequested { lobby: 0, friend: 0, connect }, GameEvent::JoinRequested { lobby: 42, friend: 0, .. }] = &events[..] else { panic!("{events:?}") };
+        assert_eq!([a, none, b, password], ["10.0.0.1:27015", "", "10.0.0.1:27015", "pw"]);
+        assert_eq!(*connect, long, "too long for the callback of a server");
+    }
+
+    #[test]
+    fn a_shared_copy_is_free_until_the_family_plays_them_all() {
+        use std::collections::HashMap;
+        let (me, one, two, app) = (100, 200, 300, 420);
+        let family = |owners: &[model::SteamId]| model::Family {
+            shared: vec![model::SharedApp { app_id: app, name: "Game".into(), owners: owners.to_vec(), excluded: false }],
+            ..Default::default()
+        };
+        let running = |players: &[model::SteamId]| HashMap::from([(app, players.to_vec())]);
+        let in_use = |owners: &[_], players: &[_]| super::shared_copy_in_use(&family(owners), &running(players), app, me);
+        assert_eq!(super::shared_copy_in_use(&model::Family::default(), &running(&[one]), app, me), None, "not a shared game");
+        assert_eq!(super::shared_copy_in_use(&family(&[one]), &HashMap::new(), app, me), None, "nobody plays");
+        assert_eq!(in_use(&[one], &[one]), Some(vec![one]));
+        assert_eq!(in_use(&[one], &[two]), Some(vec![two]), "a borrowed copy is in use too");
+        assert_eq!(in_use(&[one, two], &[one]), None, "the second copy is free");
+        assert_eq!(in_use(&[one, two], &[me, one]), None, "one of them is what I play");
+        assert_eq!(in_use(&[one, two], &[one, two]), Some(vec![one, two]));
+        assert_eq!(in_use(&[one, me], &[one, two]), None, "I have a copy of my own");
     }
 
     #[tokio::test]

@@ -528,7 +528,7 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
         said.context_menu(menu);
     }
     if let Some(inv) = &m.invite {
-        game_invite_card(ui, t, state, inv, m.from == state.steam_id, join);
+        game_invite_card(ui, t, state, inv, m.from, join);
     }
     if let Some(ginv) = &m.group_invite {
         group_chat::invite_card(ui, t, state, client, ginv, m.from == state.steam_id, join);
@@ -536,7 +536,8 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
     react(picker::reactions(ui, t, state, client, &m.reactions, &picker::Whose::Friend(m.friend)));
 }
 
-pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &model::GameInvite, mine: bool, join: &mut Option<Action>) {
+pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &model::GameInvite, from: model::SteamId, join: &mut Option<Action>) {
+    let mine = from == state.steam_id;
     let name = state.app_name(inv.app_id).map(String::from).unwrap_or_else(|| t!("App {id}", id = inv.app_id).to_string());
     let width = ui.available_width().min(380.0);
     egui::Frame::new()
@@ -558,7 +559,7 @@ pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &mode
                     if !mine {
                         let label = if inv.connect.is_empty() { t!("Play") } else { t!("Join game") };
                         if w::button(ui, t, Some(icons::PLAY), label, w::Kind::Primary, w::Size::Sm).clicked() {
-                            *join = Some(Action::JoinGame { app_id: inv.app_id, connect: inv.connect.clone() });
+                            *join = Some(Action::JoinGame { app_id: inv.app_id, friend: from, connect: inv.connect.clone() });
                         }
                     }
                 });

@@ -59,6 +59,17 @@ pub fn use_web_window(client: Option<&client::Client>) {
     *WEB_WINDOW.lock().unwrap() = client.cloned();
 }
 
+/// Whether the Steam interface is on, which has more pages of its own.
+static STEAM_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn use_steam_pages(on: bool) {
+    STEAM_PAGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn steam_pages() -> bool {
+    STEAM_PAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Open an `https://` or `http://` URL: a page of Steam in Aurora's signed-in
 /// window, anything else in the user's browser.
 pub fn open_http(url: &str) -> bool {
@@ -164,6 +175,12 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
     }
     let view = crate::builtin::hub::route(url)?;
     Some(view.to_page())
+}
+
+/// A button that leads to a page of Steam, with a hint when Aurora has no such
+/// page of its own.
+pub fn hint(button: egui::Response, url: &str) -> egui::Response {
+    if in_app(url).is_some() { button } else { button.on_hover_text(where_it_opens()) }
 }
 
 /// Where a link clicked in Steam text goes: a page in Aurora when it has one

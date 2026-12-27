@@ -40,7 +40,7 @@ adding funds included.
 | Account details: email, phone, Steam Guard and authenticator with dates, password and email change dates, store country, wallet, VAC | Done, native (Credentials service) |
 | Purchase history with "load more", refunds marked | Done, native (read from Steam's history page, like Steam's client) |
 | Licenses and product key activations, searchable | Done, native |
-| Steam Families: members, roles, cooldowns, invites, shared library with owners | Done, native (FamilyGroups service). Inviting, removing and limits open Steam's website |
+| Steam Families: members, roles, cooldowns, invites, shared library with owners, a question before a shared game whose copies are all in use | Done, native (FamilyGroups service). Inviting, removing and limits open Steam's website |
 | Changing email, password, phone, Steam Guard | Open Steam's website (they need Steam's own confirmation) |
 
 ## Offline mode and reconnecting

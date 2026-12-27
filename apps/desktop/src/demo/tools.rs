@@ -41,10 +41,14 @@ pub fn list() -> Event {
     )
 }
 
-/// The answer to Play.
-pub fn play(app_id: AppId, install_dir: std::path::PathBuf, args: client::LaunchArgs) -> Option<Event> {
-    if app_id != PORTAL_2 || args.without_tools {
+/// The answer to Play. Without the tools there is a second question: the only
+/// copy in the family is `lender`'s, who plays.
+pub fn play(app_id: AppId, install_dir: std::path::PathBuf, args: client::LaunchArgs, lender: model::SteamId) -> Option<Event> {
+    if app_id != PORTAL_2 || args.copies_anyway {
         return None;
+    }
+    if args.without_tools {
+        return Some(Event::SharedCopyInUse { app_id, install_dir, args, playing: vec![lender] });
     }
     let items = [TOOLS[1], TOOLS[4]].map(|(app_id, name, size, _)| Item { app_id, name: name.into(), size, depots: Vec::new() }).to_vec();
     Some(Event::ToolsMissing { app_id, install_dir, args, skip_cloud: false, missing: Missing { items, optional: true, coming: false } })
