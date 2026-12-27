@@ -5,11 +5,14 @@
 
 pub mod community;
 pub mod community_home;
+pub(crate) mod chat_cards;
 mod chat_image_picker;
+pub(crate) mod chat_outgoing;
 pub mod chat_render;
 #[cfg(test)]
 mod community_tests;
 pub mod emoticons;
+mod friends_add;
 pub mod group_chat;
 pub(crate) mod downloads;
 pub mod hub;
@@ -43,7 +46,7 @@ pub fn registry(
     let mut r = Registry::default();
     r.register(store::Store::new(rt.clone(), ctx.clone()));
     r.register(library::Library::new(rt.clone(), ctx.clone(), flags.clone(), library_layout, notes));
-    r.register(community_home::CommunityHome::new(rt.clone(), ctx.clone()));
+    r.register(community_home::CommunityHome::default());
     r.register(community::Community::default());
     r.register(profile::Profile::new(flags.clone()));
     r.register(downloads::Downloads::new(flags.clone()));
@@ -51,7 +54,8 @@ pub fn registry(
     r.register(hub::Hub::default());
     r.register(inventory::Inventory::default());
     r.register(crate::steam::market::Market::default());
-    r.register(screenshots::Screenshots::default());
+    r.register(crate::steam::web_page::WebPage::default());
+    r.register(screenshots::Screenshots::new(rt.clone()));
     r.register(servers::Servers::default());
     r.register(support::Support::default());
     r.register(plugins::Plugins::new());

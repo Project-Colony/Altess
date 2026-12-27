@@ -1828,13 +1828,13 @@ pub(super) fn groups_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: 
             let p = ui.painter();
             paint::line(p, pos2(tx, rect.top() + 17.0 * s), Align2::LEFT_TOP, &g.name, w::font_semibold(20.0 * s), f.t.text, rect.right() - tx - 48.0 * s);
             paint::line(p, pos2(tx, rect.bottom() - 17.0 * s), Align2::LEFT_BOTTOM, &sub, w::font(16.0 * s), f.t.text_dim, rect.right() - tx - 48.0 * s);
-            p.text(pos2(rect.right() - 18.0 * s, rect.center().y), Align2::RIGHT_CENTER, icons::EXTERNAL, w::font(16.0 * s), f.t.text_faint);
+            p.text(pos2(rect.right() - 18.0 * s, rect.center().y), Align2::RIGHT_CENTER, icons::CARET_RIGHT, w::font(16.0 * s), f.t.text_faint);
         }
         if hit.focused {
             bp.focus.ring_around(rect, 12.0 * s);
         }
         if hit.activated && !g.url.is_empty() {
-            crate::links::open_http(&g.url);
+            f.actions.extend(crate::links::web_action(&g.url));
         }
         y += 96.0 * s;
     }

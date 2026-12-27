@@ -343,6 +343,7 @@ mod tests {
             install_dir: None,
             disk_speed: 0,
             ended: None,
+            from_cache: false,
         }
     }
 

@@ -1,6 +1,7 @@
 // Hide the console window in release builds on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agreement;
 mod app;
 mod autoscroll;
 mod bigpicture;
@@ -18,6 +19,7 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod music;
 mod no_answer;
 mod notes;
 mod notify;
@@ -104,8 +106,12 @@ fn main() -> eframe::Result {
 /// (Hyprland) does not follow, so the window has to open with the right one.
 fn first_size() -> [f32; 2] {
     let saved = eframe::storage_dir("SteamInRust").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
-    let theme = saved.as_deref().and_then(saved_theme).map(String::from).or_else(|| app::Prefs::default().active_theme_id);
-    if theme.as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
+    if first_theme(saved.as_deref()).as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
+}
+
+/// The theme of the settings file, or the one that new people start with.
+fn first_theme(settings: Option<&str>) -> Option<String> {
+    settings.map_or_else(|| app::Prefs::default().active_theme_id, |saved| saved_theme(saved).map(String::from))
 }
 
 /// The id of the chosen theme in the settings file.
@@ -127,6 +133,8 @@ mod size_tests {
         assert_eq!(super::saved_theme(file), Some("steam-desktop"));
         assert_eq!(super::saved_theme(r#"{"prefs":"(active_theme_id:None)"}"#), None);
         assert_eq!(super::saved_theme(""), None);
+        assert_eq!(super::first_theme(None).as_deref(), Some("steam-desktop"));
+        assert_eq!(super::first_theme(Some(r#"{"prefs":"(active_theme_id:None)"}"#)), None, "Aurora's own look was kept");
     }
 }
 

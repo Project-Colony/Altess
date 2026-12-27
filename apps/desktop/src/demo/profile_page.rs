@@ -10,7 +10,7 @@ pub(super) fn events(now: u64) -> Vec<Event> {
     let badge = |name: &str, detail: &str, app| PageBadge { name: name.into(), detail: detail.into(), icon: art::header(app), url: format!("https://steamcommunity.com/profiles/{ME}/gamecards/{app}/") };
     let count = |key: &str, label: &str, count| PageCount { key: key.into(), label: label.into(), count, url: format!("https://steamcommunity.com/profiles/{ME}/{key}/") };
     let friend = |i: u64, name: &str, status: &str, line: &str, level| PageFriend { steam_id: BASE + 100 + i, name: name.into(), avatar: Some(art::avatar(None)), status: status.into(), lines: line.split('\n').map(String::from).collect(), level };
-    let group = |name: &str, members: &str, app| PageGroup { name: name.into(), url: "https://steamcommunity.com/groups/".into(), avatar: Some(art::header(app)), members: members.into() };
+    let group = |name: &str, members: &str, app| PageGroup { name: name.into(), url: super::groups::NIGHT_OWLS.into(), avatar: Some(art::header(app)), members: members.into() };
     let game = |app_id, name: &str, hours: &str, last: &str, done: u32, all: u32| RecentGame {
         app_id,
         name: name.into(),
@@ -37,7 +37,7 @@ pub(super) fn events(now: u64) -> Vec<Event> {
             count("groups", t!("Groups"), Some(2)),
             count("friends", t!("Friends|steam"), Some(6)),
         ],
-        groups: vec![group("Aurora Testers", "1,204 members", 620), group("Cozy Farmers", "52,310 members", 413150)],
+        groups: vec![group("Night Owls", "1,204 members", 1145360), group("Cozy Farmers", "52,310 members", 413150)],
         friends: vec![friend(0, "Ferris", "in-game", "In-Game\nPortal 2", 73), friend(1, "Nova", "in-game", "In-Game\nDota 2", 58), friend(3, "Quartz", "online", "Online", 41), friend(2, "Pixel", "offline", "Last online 2 days ago", 12)],
         recent_playtime: "10.1 h".into(),
         recent: vec![game(1145360, "Hades", "45.2 h", "26 Dec", 31, 49), game(413150, "Stardew Valley", "156.7 h", "25 Dec", 22, 49), game(570, "Dota 2", "1,204.5 h", "24 Dec", 1, 1)],

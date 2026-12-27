@@ -162,7 +162,7 @@ pub async fn sync(
                 if let Some(host) = &options.preferred_host {
                     c = c.prefer(host);
                 }
-                let c = Arc::new(c);
+                let c = Arc::new(c.find_cache().await);
                 if c.server_count() == 0 {
                     report.failed.push((id, title, "Steam returned no HTTPS content servers".into()));
                     continue;

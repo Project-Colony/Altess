@@ -26,7 +26,8 @@ pub enum CallPhase {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Participant {
     pub steam_id: SteamId,
-    pub talking: bool,
+    /// How loud they talk at this moment, up to 100. 0: they do not.
+    pub loud: u8,
     /// They muted their microphone.
     pub muted: bool,
     /// They turned their sound off.
@@ -48,6 +49,26 @@ pub struct Call {
     pub mic_problem: Option<String>,
     /// Why you can't hear, if the speakers didn't open.
     pub speaker_problem: Option<String>,
+    /// You began it. Otherwise you picked up.
+    pub mine: bool,
+    /// Somebody has picked up, or you were in the call or the channel.
+    pub agreed: bool,
+    /// The audio connection failed and is being made again.
+    pub again: bool,
+    /// The friend was in it and has left. They can come back.
+    pub left: bool,
+}
+
+/// What the chat with a friend tells of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallLine {
+    /// The friend calls and waits.
+    Calls,
+    /// I have called them and wait.
+    Called,
+    /// This person hung up or did not want it.
+    EndedBy(SteamId),
+    Ended,
 }
 
 /// Calls and who's ringing you.
@@ -72,6 +93,8 @@ pub enum CallEnd {
     Finished,
     Declined,
     NoAnswer,
+    /// You were alone in it for an hour and said nothing.
+    Idle,
     Failed(String),
 }
 
@@ -190,6 +213,9 @@ pub enum MicTestOp {
 pub enum VoiceOp {
     CallFriend(SteamId),
     JoinRoom { group: u64, room: u64 },
+    /// Make a voice channel without a name and join it. Steam removes it when
+    /// it is empty.
+    NewRoom { group: u64 },
     /// Pick up a friend's call.
     Accept(SteamId),
     Decline(SteamId),
@@ -198,6 +224,8 @@ pub enum VoiceOp {
     SetMuted(bool),
     SetDeaf(bool),
     SetPersonVolume(SteamId, f32),
+    /// Calls of friends don't reach you.
+    DoNotDisturb(bool),
     SetSettings(VoiceSettings),
     /// List microphones and speakers (answers with [`VoiceEvent::Devices`]).
     ListDevices,
@@ -207,8 +235,12 @@ pub enum VoiceOp {
 /// What voice chat tells the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VoiceEvent {
+    /// Whether calls can be made and taken. Comes once, before all others.
+    Ready(bool),
     State(VoiceState),
     Ended(CallEnd),
+    /// For the chat with `friend`, at this Unix time.
+    Line { friend: SteamId, line: CallLine, time: u64 },
     Settings(VoiceSettings),
     Devices { inputs: Vec<AudioDevice>, outputs: Vec<AudioDevice> },
     /// `level` is how loud the microphone is while it records, from 0. Speech

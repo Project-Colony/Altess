@@ -32,6 +32,19 @@ fn track_of(data: &[u8], video: bool) -> Option<Track> {
     if video { m.video().cloned() } else { m.audio().cloned() }
 }
 
+/// The size that pictures are decoded at. ffmpeg makes them smaller on the way:
+/// 60 pictures a second of a 4K screen are 750 MB, too much for the pipe from it.
+#[cfg(not(windows))]
+fn decoded(w: u32, h: u32) -> (u32, u32) {
+    let k = (1920.0 / f64::from(w)).min(1200.0 / f64::from(h)).min(1.0);
+    ((f64::from(w) * k).round() as u32, (f64::from(h) * k).round() as u32)
+}
+
+#[cfg(windows)]
+fn decoded(w: u32, h: u32) -> (u32, u32) {
+    (w, h)
+}
+
 pub fn video_thread(sh: Arc<Shared>) {
     if let Err(e) = mf::init_thread() {
         return sh.fail(if cfg!(windows) { format!("Media Foundation: {e}") } else { e.to_string() });
@@ -105,7 +118,8 @@ pub fn video_thread(sh: Arc<Shared>) {
             if t.width == 0 || t.height == 0 || t.width > mp4::MAX_DIM || t.height > mp4::MAX_DIM {
                 return sh.fail("invalid video dimensions");
             }
-            match mf::H264::new(t.width, t.height) {
+            let (w, h) = decoded(t.width, t.height);
+            match mf::H264::new(w, h) {
                 Ok(d) => dec = Some((d, init_url.clone())),
                 Err(e) => return sh.fail(format!("H.264 decoder: {e}")),
             }
@@ -150,6 +164,16 @@ pub fn video_thread(sh: Arc<Shared>) {
         }
         if sh.epoch() == epoch {
             seg += 1;
+            // The next piece begins with a picture that stands for itself.
+            #[cfg(not(windows))]
+            if d.lost() {
+                tracing::debug!("video: segment {} is damaged", seg - 1);
+                pics.clear();
+                let _ = d.drain(&mut pics);
+                for pic in pics.drain(..) {
+                    emit(&sh, epoch, target, (t.width, t.height), pic, &mut px);
+                }
+            }
         }
     }
 }
@@ -470,6 +494,13 @@ mod tests {
         assert_eq!(effective_gain(-0.5, false), 0.0);
         assert_eq!(effective_gain(f32::NAN, false), 0.0);
         assert_eq!(effective_gain(f32::INFINITY, false), 0.0);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn large_pictures_are_decoded_smaller() {
+        let all = [(1920, 1080), (1280, 720), (2560, 1440), (3440, 1440), (3840, 2160), (1080, 2400)];
+        assert_eq!(all.map(|(w, h)| decoded(w, h)), [(1920, 1080), (1280, 720), (1920, 1080), (1920, 804), (1920, 1080), (540, 1200)]);
     }
 
     #[test]

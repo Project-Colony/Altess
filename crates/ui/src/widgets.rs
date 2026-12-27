@@ -168,6 +168,10 @@ const SIZED: &str = "#sir-fit=";
 pub const BLUR_BOTTOM_SUFFIX: &str = ",blur-bottom";
 /// A sized picture blurred all over (a "frosted glass" backdrop).
 pub const BLUR_SUFFIX: &str = ",blur";
+/// The same, but only a little and dull: what it shows can still be made out.
+pub const SOFT_SUFFIX: &str = ",soft";
+/// A sized picture with 40 % of its colour, CSS `saturate(0.4)`.
+pub const PALE_SUFFIX: &str = ",pale";
 
 fn step(px: f32) -> Option<u32> {
     STEPS.iter().copied().find(|s| *s as f32 >= px.ceil())
@@ -184,7 +188,7 @@ pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
         path.len() >= extension.len() && path[path.len() - extension.len()..].eq_ignore_ascii_case(extension)
     });
     match (still, step(px.x), step(px.y)) {
-        (true, Some(w), Some(h)) if (url.starts_with("http") || url.starts_with("file://")) && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
+        (true, Some(w), Some(h)) if ["http", "file://", crate::emoji::FROM_FONT].iter().any(|from| url.starts_with(from)) && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
         _ => url.to_string(),
     }
 }
@@ -334,15 +338,17 @@ pub fn first_texture(ui: &Ui, urls: &[&str], size: Vec2) -> (ImageState, Option<
 
 /// [`first_texture`] of one picture, blurred all over. `None` until it is made.
 pub fn blurred_texture(ui: &Ui, url: &str, size: Vec2) -> Option<egui::load::SizedTexture> {
+    changed_texture(ui, url, size, BLUR_SUFFIX)
+}
+
+/// The copy of one picture that `suffix` stands for. `None` until it is made.
+pub fn changed_texture(ui: &Ui, url: &str, size: Vec2, suffix: &str) -> Option<egui::load::SizedTexture> {
     let mut uri = sized_url(url, (size * ui.ctx().pixels_per_point()).max(vec2(16.0, 16.0)), true);
     if uri == url {
         return None;
     }
-    uri.push_str(BLUR_SUFFIX);
-    match ui.ctx().try_load_texture(&uri, egui::TextureOptions::LINEAR, egui::load::SizeHint::default()) {
-        Ok(TexturePoll::Ready { texture }) => Some(texture),
-        _ => None,
-    }
+    uri.push_str(suffix);
+    load_uri(ui, url, &uri, size).1
 }
 
 /// Whether a landscape image is being placed into a portrait slot (e.g. a

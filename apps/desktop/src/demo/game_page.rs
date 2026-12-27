@@ -114,7 +114,8 @@ pub fn events(app: AppId, now: u64) -> Vec<Event> {
         dlc(4, "Workshop Tools", art::hero(app), 200, "$3.99", Some("$7.99"), 50),
         dlc(5, "Digital Artbook", art::capsule(app), 690, "$5.99", None, 0),
     ];
-    let shots = (0..5u64)
+    // One game without any.
+    let shots = (0..if app == 413_150 { 0 } else { 5u64 })
         .map(|i| LocalScreenshot { path: art::hero(GAMES[i as usize]).into(), thumb: None, name: format!("{}.jpg", i + 1), modified: now - 3 * DAY - i * 5_000 })
         .collect();
     let mut out = vec![Event::Achievements { steam_id: super::ME, app_id: app, result: Ok(achievements(app, now)) }, friends(app)];

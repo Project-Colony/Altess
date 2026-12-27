@@ -99,6 +99,8 @@ struct Item {
     notes: Option<usize>,
     /// When it begins by itself, on the local clock.
     at: u64,
+    /// See [`WaitingUpdate::private`].
+    private: bool,
 }
 
 impl Item {
@@ -175,7 +177,7 @@ fn when(time: u64, now: u64) -> String {
 }
 
 /// A day that is more than a week away: "Wed, February 24".
-fn far_day(time: u64) -> String {
+pub(crate) fn far_day(time: u64) -> String {
     let names = [t!("Thu"), t!("Fri"), t!("Sat"), t!("Sun"), t!("Mon"), t!("Tue"), t!("Wed")];
     let (_, month, day) = ui::calendar_date(time);
     let (name, month) = (names[(time / 86_400 % 7) as usize], chat::month_name(month));
@@ -442,11 +444,11 @@ impl Downloads {
         let clock = local(now());
         // The order among those that wait.
         waiting.sort_by_key(|u| u.rule != 2);
-        for WaitingUpdate { id, name, rule, size, by_itself, at } in waiting {
+        for WaitingUpdate { id, name, rule, size, by_itself, at, private } in waiting {
             let failed = state.downloads.get(&id).filter(|d| d.phase == DownloadPhase::Failed && !cancelled(d)).cloned();
             let at = self.begins(at.map(local), clock);
             let section = if by_itself && at > clock { SCHEDULED } else { WAITING };
-            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None, at });
+            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None, at, private });
         }
         out.lists[SCHEDULED].sort_by_key(|i| i.at);
         let mut ended: Vec<&DownloadStatus> = state.downloads.values().filter(|d| !next.iter().chain(&out.top).chain(&out.lists[WAITING]).chain(&out.lists[SCHEDULED]).any(|i| i.id == d.app_id)).collect();
@@ -763,7 +765,14 @@ impl Downloads {
                 let on_disk = d.disk_done as f32 / d.disk_total.max(1) as f32;
                 let mut rows = Vec::new();
                 if matches!(d.phase, DownloadPhase::Downloading | DownloadPhase::Finishing) && d.download_total > 0 {
-                    let text = if d.downloaded >= d.download_total { t!("Downloading complete") } else { t!("Downloading data") };
+                    let text = if d.downloaded >= d.download_total {
+                        t!("Downloading complete")
+                    } else if d.from_cache {
+                        // Steam uses such a server too, but doesn't say so.
+                        t!("From a cache on your network")
+                    } else {
+                        t!("Downloading data")
+                    };
                     rows.push((text, sizes_short(d.shown()), part, blue));
                 }
                 let step = match d.phase {
@@ -918,6 +927,8 @@ impl Downloads {
         let count = spaced(format!("({})", items.len()), w::font_medium(16.0), s::TEXT_DIM);
         let count = s::galley(p, pos2(name.right() + 7.0, y + 1.0), Align::Min, count, s::TEXT_DIM);
         let mut end = row.right() - 50.0;
+        // Those that Aurora can fetch without a question.
+        let ready = |i: &&Item| i.installed && !i.private;
         if section == NEXT && !far {
             end = self.hours(ui, pos2(end, y), acts) - 10.0;
         } else if clear {
@@ -926,12 +937,12 @@ impl Downloads {
                 acts.push(Act::Clear(items.iter().map(|i| i.id).collect()));
             }
             end = left - 10.0;
-        } else if section == WAITING && !far && items.iter().filter(|i| i.installed).count() > 1 {
+        } else if section == WAITING && !far && items.iter().filter(ready).count() > 1 {
             // Steam has no such line: there each game is asked for by itself.
             let text = |hover| LayoutJob::single_section(t!("Download all").into(), egui::TextFormat::simple(w::font(12.0), if hover { s::BLUE } else { s::TEXT_DIM }));
             let (left, clicked) = end_line(ui, "download-all", pos2(end, y), t!("Download all"), text);
             if clicked {
-                acts.push(Act::FetchAll(items.iter().filter(|i| i.installed).map(|i| i.id).collect()));
+                acts.push(Act::FetchAll(items.iter().filter(ready).map(|i| i.id).collect()));
             }
             end = left - 10.0;
         }
@@ -1117,6 +1128,9 @@ impl Downloads {
                 Some(part) => percent(part, t!("Next|downloads")),
                 None => _ = several(t!("Next|downloads"), s::TEXT_DIM),
             }
+        } else if item.private {
+            let place = several(t!("Private version"), s::TEXT_DIM);
+            ui.interact(place, ground.id.with("private"), Sense::hover()).on_hover_text(crate::builtin::library::private::why());
         } else if waits {
             let resp = several(t!("Update on Launch"), s::TEXT_DIM);
             if spot(ui, ("rule", item.id), resp, t!("Update on Launch")).clicked() {
@@ -1598,6 +1612,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_on_the_home_network_is_named() {
+        let mut state = client::State::default();
+        state.downloads.insert(1, DownloadStatus { from_cache: true, ..status(1, DownloadPhase::Downloading) });
+        let mut bench = Bench::new(state, Default::default());
+        assert!(bench.texts().iter().any(|t| t.0 == "From a cache on your network"));
+        bench.state.downloads.get_mut(&1).unwrap().from_cache = false;
+        bench.frame(vec![]);
+        assert!(bench.texts().iter().any(|t| t.0 == "Downloading data"));
+    }
+
+    #[test]
     fn the_pause_ends_only_with_the_game_it_is_about() {
         let mut state = client::State { download_queue: vec![2, 3], downloads_held: true, ..Default::default() };
         state.downloads.insert(1, DownloadStatus { paused: true, ..status(1, DownloadPhase::Downloading) });
@@ -1692,6 +1717,23 @@ mod tests {
         let waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap();
         assert_eq!(waiting.iter().map(|u| (u.id, u.by_itself)).collect::<Vec<_>>(), [(2, false), (3, true), (4, true)]);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn download_all_is_only_there_for_games_that_it_fetches() {
+        let secret = r#""StateFlags" "6" "UserConfig" { "BetaKey" "secret" }"#;
+        for plain in [1, 2] {
+            let (top, local) = library("all", &[(2, secret), (3, secret), (4, r#""StateFlags" "6""#), (5, r#""StateFlags" "6""#)][..2 + plain]);
+            let branches = vec![model::Branch { name: "secret".into(), password: true, ..Default::default() }];
+            let apps = [2, 3].map(|app_id| (app_id, model::OwnedApp { app_id, name: format!("App {app_id}"), branches: branches.clone(), ..Default::default() }));
+            let mut bench = Bench::new(client::State { apps: Some(apps.into()), ..Default::default() }, local);
+            assert!(bench.texts().iter().any(|t| t.0 == "Unscheduled"));
+            assert_eq!(bench.texts().iter().any(|t| t.0 == "Download all"), plain == 2);
+            if plain == 2 {
+                assert_eq!(bench.click(bench.text("Download all").center()), ["install 4", "install 5"]);
+            }
+            let _ = std::fs::remove_dir_all(&top);
+        }
     }
 
     #[test]

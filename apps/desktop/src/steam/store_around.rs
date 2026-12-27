@@ -440,7 +440,7 @@ impl Store {
         let mut open = None;
         for (i, game) in games.iter().enumerate() {
             let place = Rect::from_min_size(window.min + vec2(TILE_STEP * i as f32 - offset, 0.0), TILE);
-            if place.right() > window.left() && place.left() < window.right() && self.tile(&mut inside, (index, i), place, game) {
+            if place.right() > window.left() && place.left() < window.right() && self.other_game(&mut inside, (index, i), place, game) {
                 open = Some(game.app_id);
             }
         }
@@ -465,7 +465,7 @@ impl Store {
     }
 
     /// A game in such a row: its picture and under it a black bar with the price. True when clicked.
-    fn tile(&mut self, ui: &mut Ui, key: (usize, usize), rect: Rect, game: &QueryItem) -> bool {
+    fn other_game(&mut self, ui: &mut Ui, key: (usize, usize), rect: Rect, game: &QueryItem) -> bool {
         let resp = web::spot(ui, ("other", key), rect, &game.name);
         let picture = rect.with_max_y(rect.top() + 121.0);
         web::pictured(ui, &resp, picture, &game.name, &[&game.header], self.steam_mark(game.app_id));

@@ -16,6 +16,7 @@
 //! | The game closed, or crashed | 5. `GetAppFileChangelist` | None: Steam is told nothing. 5 to 7 are for the next connection. |
 //! | | 6. `BeginAppUploadBatch`, the files, `CompleteAppUploadBatchBlocking` | Only saves that nobody else changed since the last sync. |
 //! | | 7. `SignalAppExitSyncDone` | `uploads_required`: there was something to send. `uploads_completed`: nothing of it is left here. A save that couldn't be fetched is neither. |
+//! | | 8. a batch without saves of the player | Only for the names that older versions of Aurora gave, see [`cloud::tidy`]. |
 //! | Play, not connected | 4 only | 5 to 7 are for the next connection. |
 //! | Aurora ended before the game | nothing | 5 to 7 at the next sign-in, once the game has closed. |
 //!
@@ -87,7 +88,7 @@ pub(crate) async fn before(conn: &Connection, t: &Target, mode: Mode, keep: Opti
         return (report, false);
     }
     offline::add_cloud_open(t.steam_id, t.app_id, &t.install_dir);
-    cloud::apply(conn, t, mode, keep, list, stop, &mut report).await;
+    cloud::apply(conn, t, mode, keep, &list, stop, &mut report).await;
     let start = settled(&report) && !stop.load(Ordering::Relaxed);
     if !start {
         exit_sync_done(conn, &report);
@@ -104,8 +105,17 @@ pub(crate) async fn before(conn: &Connection, t: &Target, mode: Mode, keep: Opti
 pub(crate) async fn after(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>) -> CloudReport {
     let mut report = cloud::report(t);
     if let Some(list) = cloud::list(conn, t, &mut report).await {
-        cloud::apply(conn, t, mode, keep, list, &AtomicBool::new(false), &mut report).await;
+        let mut dropped = cloud::apply(conn, t, mode, keep, &list, &AtomicBool::new(false), &mut report).await;
         exit_sync_done(conn, &report);
+        // The saves are through, so no start of the game waits for this, here or elsewhere.
+        if mode != Mode::Check && settled(&report) && cloud::untidy(&list) {
+            dropped += cloud::tidy(conn, t, &mut report).await;
+        }
+        // There is room now for a save that Steam refused. Each turn takes files away, so this ends.
+        if dropped > 0 && !report.left_out.is_empty() {
+            let next = Box::pin(after(conn, t, mode, None)).await;
+            return CloudReport { uploaded: next.uploaded + report.uploaded, downloaded: next.downloaded + report.downloaded, ..next };
+        }
         cloud::usage(conn, t, &mut report).await;
     }
     report
@@ -122,7 +132,8 @@ pub(crate) fn hand_over(conn: &Connection, app_id: AppId) {
     exit_sync_done(conn, &CloudReport { app_id, ..Default::default() });
 }
 
-/// Nothing of this computer is missing in the cloud, as far as a sync knows.
+/// There is nothing to try again or to ask: what is still missing in the
+/// cloud found no room there.
 pub(crate) fn settled(report: &CloudReport) -> bool {
     report.errors.is_empty() && report.conflicts.is_empty()
 }

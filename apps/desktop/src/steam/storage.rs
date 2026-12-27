@@ -237,7 +237,9 @@ fn new_folder(ctx: &mut Ctx) -> Option<PathBuf> {
 
 /// Why a game cannot be moved or backed up now.
 fn held_up(ctx: &Ctx, app: AppId) -> Option<&'static str> {
-    if ctx.state.playing == Some(app) {
+    if ctx.state.playing.is_some() && ctx.local.tools.iter().any(|t| t.app_id == app) {
+        Some(t!("Close your game first: it may be using this tool."))
+    } else if ctx.state.playing == Some(app) {
         Some(t!("Close the game first."))
     } else if is_downloading(ctx, app) {
         Some(t!("Wait for the download to finish first."))

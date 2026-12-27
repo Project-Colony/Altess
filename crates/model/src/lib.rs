@@ -93,6 +93,64 @@ pub fn account_id(steam_id: SteamId) -> u32 {
     (steam_id & 0xFFFF_FFFF) as u32
 }
 
+/// What Steam knows of a soundtrack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Album {
+    pub artist: String,
+    /// Hash of the picture on the front, for [`art::icon`].
+    pub cover: Option<String>,
+    /// Hashes of the other pictures.
+    pub pictures: Vec<String>,
+    /// In the order of the discs.
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub disc: u32,
+    pub number: u32,
+    pub name: String,
+    pub seconds: u32,
+}
+
+/// The product key that Steam keeps for an app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdKey {
+    /// The menu of the game offers to show it.
+    pub menu: bool,
+    /// Steam shows it before the game starts.
+    #[serde(default)]
+    pub start: bool,
+    /// It may be copied: the game takes a pasted one.
+    pub copy: bool,
+    /// The app that has the key, when it isn't this one.
+    pub of: Option<AppId>,
+    /// Steam's number for the only system the app is for, -1 for several.
+    pub system: i32,
+}
+
+/// A license agreement that has to be accepted before a game can be played.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreement {
+    /// The name under which Steam remembers the answer ("377160_eula_0").
+    pub id: String,
+    pub url: String,
+    /// It goes up when the text changes, and Steam asks again.
+    pub version: u32,
+    /// Only in these countries. Empty: everywhere.
+    pub countries: Vec<String>,
+}
+
+/// Text that a log doesn't show.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
 /// An app the logged-in account owns, resolved through PICS.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OwnedApp {
@@ -165,6 +223,13 @@ pub struct OwnedApp {
     /// Languages of the interface or the subtitles, as Steam writes them ("french").
     #[serde(default)]
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub agreements: Vec<Agreement>,
+    #[serde(default)]
+    pub album: Option<Album>,
+    /// Steam has a product key for it, which the player may need.
+    #[serde(default)]
+    pub cd_key: Option<CdKey>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]
@@ -245,6 +310,9 @@ pub struct CloudReport {
     pub conflicts: Vec<CloudConflict>,
     /// Files that couldn't be synced, with the reason.
     pub errors: Vec<(String, String)>,
+    /// Files whose newest state only this PC has, because Steam takes no more for this game.
+    #[serde(default)]
+    pub left_out: Vec<String>,
     /// Files here that Steam Cloud still has to get, those with a conflict included.
     #[serde(default)]
     pub waiting: u32,
@@ -252,12 +320,15 @@ pub struct CloudReport {
     /// change of a file there gives a new one.
     #[serde(default)]
     pub change: u64,
+    /// How many files Steam has, second copies included, and how many it takes (0: not known).
     pub cloud_files: u32,
+    #[serde(default)]
+    pub max_files: u32,
     pub cloud_bytes: u64,
     pub quota_bytes: u64,
     /// Unix seconds.
     pub finished: u64,
-    /// Every file in the cloud, for the file list in Properties.
+    /// Every save in the cloud, for the file list in Properties.
     #[serde(default)]
     pub files: Vec<CloudFile>,
     /// Computers that aren't done with their saves of this game. Steam only
@@ -337,6 +408,9 @@ pub struct DepotInfo {
     /// manifests under that app.
     #[serde(default)]
     pub from_app: Option<AppId>,
+    /// The lossless files of a soundtrack.
+    #[serde(default)]
+    pub high_quality: bool,
     /// (branch, manifest gid, size in bytes)
     pub manifests: Vec<(String, u64, u64)>,
 }
@@ -450,6 +524,9 @@ pub struct DownloadStatus {
     /// When it finished or failed (Unix time).
     #[serde(default)]
     pub ended: Option<u64>,
+    /// The data comes from a cache server on the home network.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 impl DownloadStatus {
@@ -531,6 +608,18 @@ pub struct LaunchOption {
     /// Beta branch this launch option applies to (`config.betakey`). Empty means default/any branch.
     #[serde(default)]
     pub beta_key: String,
+    /// What it is ("default", "option1", "server"…). Empty or "none": what `description` says.
+    #[serde(default)]
+    pub kind: String,
+    /// "32" or "64": only for a system of that kind. Empty means any.
+    #[serde(default)]
+    pub arch: String,
+    /// Only for who owns this DLC.
+    #[serde(default)]
+    pub dlc: Option<AppId>,
+    /// `description` in other languages, by Steam's name of the language.
+    #[serde(default)]
+    pub localized: Vec<(String, String)>,
 }
 
 impl LaunchOption {
@@ -2523,6 +2612,38 @@ impl ChatMessage {
     }
 }
 
+/// Somebody whom one can add as a friend.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundUser {
+    pub steam_id: SteamId,
+    pub name: String,
+    /// Where their picture is.
+    pub avatar: String,
+    /// The real name and the place, on lines of their own, if they show them.
+    pub details: String,
+    /// Why a search found them, if not by the name: an older one, or their address.
+    pub matched: String,
+}
+
+/// A page of the people whose name fits `text`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeopleSearch {
+    pub text: String,
+    /// The first page is 1.
+    pub page: u32,
+    /// How many there are on all pages.
+    pub total: u32,
+    pub people: Vec<FoundUser>,
+}
+
+/// A link that makes a friend of whoever uses it. It works once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FriendInvite {
+    pub link: String,
+    /// When it stops working, in seconds since 1970.
+    pub expires: u64,
+}
+
 /// Reference to a group chat invitation embedded in a message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupInviteRef {
@@ -2885,12 +3006,16 @@ pub struct GroupBanInfo {
 }
 
 /// "Come play with me": which game, and how to join the inviter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameInvite {
     pub app_id: AppId,
     /// Launch arguments that join the inviter (`+connect_lobby 123`,
     /// `+invite 456 …`); empty to just start the game.
     pub connect: String,
+    /// Remote Play Together: the game runs on the inviter's computer, and this
+    /// is what Valve's programs need to connect to it (`a=1&b=2`).
+    #[serde(default)]
+    pub remoteplay: Option<String>,
 }
 
 impl GameInvite {
@@ -2903,15 +3028,32 @@ impl GameInvite {
         if self.connect.is_empty() {
             return format!("steam://run/{}", self.app_id);
         }
-        let mut args = String::new();
-        for b in self.connect.bytes() {
-            match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'+' | b':' => args.push(b as char),
-                _ => args.push_str(&format!("%{b:02X}")),
-            }
-        }
-        format!("steam://run/{}//{args}", self.app_id)
+        format!("steam://run/{}//{}", self.app_id, percent_encoded(&self.connect, b"-_.+:"))
     }
+
+    /// Where Valve's programs connect to `inviter`, after `steam://` or
+    /// `https://s.team/`. `None` when it isn't about Remote Play Together.
+    ///
+    /// The friend's own words are at the end of it. What an address can't hold,
+    /// such as a space, is encoded: a program that gets it can't take a part of
+    /// it for something else.
+    pub fn remote_play_path(&self, inviter: SteamId) -> Option<String> {
+        let field = percent_encoded(self.remoteplay.as_ref()?, b"-._~!*+,;=:@/?%&");
+        Some(format!("remoteplay/connect/{inviter}?appid={}&{field}", self.app_id))
+    }
+}
+
+/// `text` with every byte as `%XX` that is no letter or digit of ASCII and not in `keep`.
+fn percent_encoded(text: &str, keep: &[u8]) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || keep.contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Steam chat markup ("BBCode") to plain text plus any embedded game or
@@ -2922,7 +3064,7 @@ pub mod chat {
     mod emoticons;
     mod markup;
     pub use emoticons::{Emoticons, Owned, recent};
-    pub use markup::{Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
+    pub use markup::{Card, CardOf, Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls, store_app};
 
     const MAX_CHAT_MEDIA: usize = 8;
 
@@ -3147,33 +3289,61 @@ pub mod chat {
         });
     }
 
-    /// `name="value"` (or `name=value`) from inside a tag.
+    /// `name="value"` (or `name=value`) from inside a tag. The value that belongs to
+    /// the tag itself, as in "url=https://…", has the name of the tag.
     fn attr(tag: &str, name: &str) -> Option<String> {
-        let mut from = 0;
-        while let Some(i) = tag[from..].find(name).map(|i| i + from) {
-            from = i + name.len();
-            let starts_word = tag[..i].chars().last().is_none_or(|c| c.is_whitespace());
-            let Some(v) = tag[from..].strip_prefix('=') else { continue };
-            if !starts_word {
-                continue;
+        let mut rest = tag.trim_start();
+        while let Some(end) = rest.find(|c: char| c == '=' || c.is_whitespace()) {
+            let (key, after) = rest.split_at(end);
+            rest = after.trim_start();
+            if let Some(after) = after.strip_prefix('=') {
+                let (value, left) = value(after);
+                if key == name {
+                    return Some(value);
+                }
+                rest = left.trim_start();
             }
-            return Some(match v.strip_prefix('"') {
-                Some(q) => q.split('"').next().unwrap_or("").to_string(),
-                None => v.split(char::is_whitespace).next().unwrap_or("").to_string(),
-            });
         }
         None
     }
 
+    /// The value at the start of `s`, in quotation marks or up to a space, and what
+    /// follows it. A backslash takes its meaning from the next character and is
+    /// itself no part of the value.
+    fn value(s: &str) -> (String, &str) {
+        let quoted = s.starts_with('"');
+        let mut chars = s[usize::from(quoted)..].chars();
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => value.extend(chars.next()),
+                '"' if quoted => break,
+                c if !quoted && c.is_whitespace() => break,
+                c => value.push(c),
+            }
+        }
+        (value, chars.as_str())
+    }
+
+    /// The most that is taken of [`GameInvite::remoteplay`]. How long Steam makes
+    /// it is not known. This leaves room and still fits into any command line.
+    const LONGEST_REMOTE_PLAY: usize = 2048;
+
     fn invite_from(tag: &str) -> Option<GameInvite> {
         let app_id = attr(tag, "appid")?.parse().ok()?;
+        // Steam takes it from this tag alone.
+        let remoteplay = attr(tag, "remoteplay").filter(|field| !field.is_empty() && tag.to_ascii_lowercase().starts_with("gameinvite"));
+        // Without this part it would ask to start one's own copy of the game.
+        if remoteplay.as_ref().is_some_and(|field| field.len() > LONGEST_REMOTE_PLAY || field.contains(char::is_control)) {
+            return None;
+        }
         let mut connect = attr(tag, "connect").unwrap_or_default();
         if connect.is_empty() {
             if let Some(lobby) = attr(tag, "lobbyid").filter(|l| !l.is_empty() && l != "0") {
                 connect = format!("+connect_lobby {lobby}");
             }
         }
-        Some(GameInvite { app_id, connect })
+        Some(GameInvite { app_id, connect, remoteplay })
     }
 
     fn group_invite_from(tag: &str) -> Option<GroupInviteRef> {
@@ -3208,6 +3378,7 @@ pub mod chat {
         let mut media = Vec::new();
         let mut open_url: Option<(Option<String>, usize)> = None;
         let mut open_img: Option<(Option<String>, String)> = None;
+        let mut giphy = None;
         let mut rest = raw;
         while let Some(c) = rest.chars().next() {
             // Steam escapes a literal "[" as "\[".
@@ -3222,57 +3393,57 @@ pub mod chat {
                 continue;
             }
             if c == '[' {
-                if let Some(end) = rest.find(']') {
-                    let tag = &rest[1..end];
+                // Another word in brackets was typed by somebody.
+                if let Some((name, tag)) = markup::tag_at(rest) {
+                    let after = &rest[tag.len() + 2..];
                     let closing = tag.starts_with('/');
-                    let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
-                    let lower_name = name.to_ascii_lowercase();
-                    // Another word in brackets was typed by somebody.
-                    if markup::TAGS.contains(&lower_name.as_str()) {
-                        match lower_name.as_str() {
-                            "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
-                            "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
-                            "emoticon" => out.push(':'),
-                            "sticker" if !closing => out.push_str(&format!("[{}]", attr(tag, "type").unwrap_or_else(|| "sticker".into()))),
-                            "img" if !closing => {
-                                let src = tag
-                                    .strip_prefix(name)
-                                    .and_then(|t| t.trim_start().strip_prefix('='))
-                                    .map(|v| v.trim().trim_matches('"').to_string())
-                                    .filter(|v| !v.is_empty())
-                                    .or_else(|| attr(tag, "src"));
-                                open_img = Some((src, String::new()));
-                            }
-                            "img" if closing => {
-                                if let Some((src, inner)) = open_img.take() {
-                                    let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
-                                    push_media_classified(&mut media, &url, None, true);
-                                }
-                            }
-                            "url" if !closing => {
-                                let href = tag
-                                    .strip_prefix(name)
-                                    .and_then(|t| t.trim_start().strip_prefix('='))
-                                    .map(|v| v.trim().trim_matches('"').to_string())
-                                    .filter(|v| !v.is_empty())
-                                    .or_else(|| attr(tag, "href"));
-                                open_url = Some((href, out.len()));
-                            }
-                            "url" if closing => {
-                                if let Some((href_opt, start)) = open_url.take() {
-                                    let label = out[start..].trim().to_string();
-                                    let href = href_opt.unwrap_or_else(|| label.clone());
-                                    if label.is_empty() && !href.is_empty() && is_safe_http_url(&href) {
-                                        out.push_str(&href);
-                                    }
-                                    push_media_classified(&mut media, &href, Some(label), false);
-                                }
-                            }
-                            _ => {}
+                    let own = || attr(tag, tag.get(..name.len())?).filter(|v| !v.is_empty());
+                    match &name[..] {
+                        "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
+                        "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
+                        "emoticon" => out.push(':'),
+                        "sticker" if !closing => out.push_str(&format!("[{}]", attr(tag, "type").unwrap_or_else(|| "sticker".into()))),
+                        "img" if !closing => {
+                            let src = own().or_else(|| attr(tag, "src"));
+                            // For a page with a picture Steam names the picture apart. Its own
+                            // copy is as good, and tells no other server who looks at it.
+                            let small = attr(tag, "thumbnail_src").filter(|small| {
+                                let own = url_host(small).is_some_and(is_trusted_media_host);
+                                own || is_safe_http_url(small) && !src.as_deref().is_some_and(has_image_extension)
+                            });
+                            giphy = attr(tag, "giphy_search").map(|search| format!("/giphy {search}"));
+                            open_img = Some((small.or(src), String::new()));
                         }
-                        rest = &rest[end + 1..];
-                        continue;
+                        "img" if closing => {
+                            if let Some((src, inner)) = open_img.take() {
+                                let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
+                                push_media_classified(&mut media, &url, giphy.take(), true);
+                            }
+                        }
+                        "url" if !closing => {
+                            open_url = Some((own().or_else(|| attr(tag, "href")), out.len()));
+                        }
+                        "url" if closing => {
+                            if let Some((href_opt, start)) = open_url.take() {
+                                let label = out[start..].trim().to_string();
+                                let href = href_opt.unwrap_or_else(|| label.clone());
+                                if label.is_empty() && !href.is_empty() && is_safe_http_url(&href) {
+                                    out.push_str(&href);
+                                }
+                                push_media_classified(&mut media, &href, Some(label), false);
+                            }
+                        }
+                        // Its words stay out, or they would become a link again.
+                        "filteredurl" if !closing => {
+                            out.push_str(markup::REMOVED);
+                            rest = after.split_once("[/filteredurl]").map_or(after, |(_, after)| after);
+                            continue;
+                        }
+                        "og" | "publishedfile" | "tradeofferlink" if !closing && after.starts_with("[/") => out.push_str(&attr(tag, "url").unwrap_or_default()),
+                        _ => {}
                     }
+                    rest = after;
+                    continue;
                 }
             }
             if let Some((_, buf)) = &mut open_img {
@@ -3384,7 +3555,7 @@ pub mod chat {
                 }
             }
         }
-        Some(GameInvite { app_id, connect: String::from_utf8_lossy(&bytes).into_owned() })
+        Some(GameInvite { app_id, connect: String::from_utf8_lossy(&bytes).into_owned(), remoteplay: None })
     }
 
     #[cfg(test)]
@@ -3395,9 +3566,38 @@ pub mod chat {
         fn steam_invites() {
             let (text, inv) = parse(r#"[gameinvite  appid="570" connect="+invite 30095787509687845 -launchsource2"][/gameinvite]"#);
             assert_eq!(text, "");
-            assert_eq!(inv, Some(GameInvite { app_id: 570, connect: "+invite 30095787509687845 -launchsource2".into() }));
+            assert_eq!(inv, Some(GameInvite { app_id: 570, connect: "+invite 30095787509687845 -launchsource2".into(), remoteplay: None }));
             let (_, inv) = parse(r#"[lobbyinvite appid="477160" lobbyid="109775241000000001"][/lobbyinvite]"#);
             assert_eq!(inv.unwrap().connect, "+connect_lobby 109775241000000001");
+        }
+
+        #[test]
+        fn remote_play_invites() {
+            let field = |text: &str| parse(&format!(r#"[gameinvite appid="620" connect="" remoteplay="{text}"][/gameinvite]"#)).1.map(|invite| invite.remoteplay);
+            let sent = "session=1a2B%2F3&transport=sdr&restricted_countries=XA,XB";
+            assert_eq!(field(sent), Some(Some(sent.into())));
+            // An ordinary invitation, as Steam reads it.
+            assert_eq!(field(""), Some(None));
+            assert_eq!(parse(r#"[gameinvite appid="620" connect=""][/gameinvite]"#).1, Some(GameInvite { app_id: 620, ..Default::default() }));
+            // One that can't be handed over is none, and not an ordinary one either.
+            for bad in ["a=1\n&b=2", "a=1\0", "a=1\u{1b}[2J", "a=\u{85}1"] {
+                assert_eq!(field(bad), None, "{bad:?}");
+            }
+            // Neither from inside another value nor from another tag.
+            let ordinary = |raw: &str| assert_eq!(parse(raw).1, Some(GameInvite { app_id: 620, connect: "+connect_lobby 5 remoteplay=evil appid=7".into(), remoteplay: None }), "{raw}");
+            ordinary(r#"[gameinvite connect="+connect_lobby 5 remoteplay=evil appid=7" appid="620"][/gameinvite]"#);
+            ordinary(r#"[lobbyinvite appid="620" connect="+connect_lobby 5 remoteplay=evil appid=7" remoteplay="a=1"][/lobbyinvite]"#);
+            assert_eq!(parse(r#"[GameInvite appid="620" connect="x remoteplay=evil" remoteplay="a=1"][/GameInvite]"#).1.unwrap().remoteplay, Some("a=1".into()));
+            assert!(field(&"a".repeat(LONGEST_REMOTE_PLAY)).is_some());
+            assert_eq!(field(&"a".repeat(LONGEST_REMOTE_PLAY + 1)), None);
+
+            let path = |text: &str| GameInvite { app_id: 620, remoteplay: Some(text.into()), ..Default::default() }.remote_play_path(76561197960265729).unwrap();
+            assert_eq!(path(sent), format!("remoteplay/connect/76561197960265729?appid=620&{sent}"));
+            // Steam's programs may take these apart where they stand as they are.
+            assert_eq!(path("a=1 2\" -shutdown '$x' \\é"), "remoteplay/connect/76561197960265729?appid=620&a=1%202%22%20-shutdown%20%27%24x%27%20%5C%C3%A9");
+            assert_eq!(GameInvite::default().remote_play_path(1), None);
+            // A chat that was kept by an earlier version.
+            assert_eq!(serde_json::from_str::<GameInvite>(r#"{"app_id":10,"connect":""}"#).unwrap(), GameInvite { app_id: 10, ..Default::default() });
         }
 
         #[test]
@@ -3428,10 +3628,10 @@ pub mod chat {
 
         #[test]
         fn links() {
-            let me = GameInvite { app_id: 10, connect: "+connect_lobby 1234 -x \"a b\"".into() };
+            let me = GameInvite { app_id: 10, connect: "+connect_lobby 1234 -x \"a b\"".into(), remoteplay: None };
             assert_eq!(me.link(), "steam://run/10//+connect_lobby%201234%20-x%20%22a%20b%22");
             assert_eq!(parse(&format!("Join me! {}", me.link())).1, Some(me));
-            let plain = GameInvite { app_id: 477160, connect: String::new() };
+            let plain = GameInvite { app_id: 477160, ..Default::default() };
             assert_eq!(plain.link(), "steam://run/477160");
             assert_eq!(parse("Play it with me! steam://run/477160 now").1, Some(plain));
         }
@@ -3446,7 +3646,7 @@ pub mod chat {
             assert_eq!(parse("no tags").1, None);
             let (text, inv) = parse("Сыграем в Human Fall Flat? steam://run/477160");
             assert_eq!(text, "Сыграем в Human Fall Flat? steam://run/477160");
-            assert_eq!(inv, Some(GameInvite { app_id: 477160, connect: String::new() }));
+            assert_eq!(inv, Some(GameInvite { app_id: 477160, ..Default::default() }));
         }
 
         #[test]
@@ -3477,6 +3677,12 @@ pub mod chat {
             assert_eq!(p_img.media.len(), 1);
             assert_eq!(p_img.media[0].kind, ChatMediaKind::Image);
             assert!(p_img.media[0].trusted);
+
+            let seen = |raw: &str| parse_message(raw).media.into_iter().map(|m| (m.url, m.label, m.trusted)).collect::<Vec<_>>();
+            assert_eq!(seen(r#"[img src="https://giphy.com/gifs/x1" thumbnail_src="https://media.giphy.com/media/x1/giphy.gif" giphy_search="two cats"][/img]"#), [("https://media.giphy.com/media/x1/giphy.gif".into(), Some("/giphy two cats".into()), false)]);
+            // Steam's own copy of a picture comes first, and no other address.
+            assert_eq!(seen(r#"[img src="https://i.example/a.png" thumbnail_src="https://images.steamusercontent.com/p/a"][/img]"#), [("https://images.steamusercontent.com/p/a".into(), None, true)]);
+            assert_eq!(seen(r#"[img src="https://i.example/a.png" thumbnail_src="https://other.example/a.png"][/img]"#), [("https://i.example/a.png".into(), None, false)]);
 
             let p_ext = parse_message("look https://example.com/pic.jpg.");
             assert_eq!(p_ext.media.len(), 1);

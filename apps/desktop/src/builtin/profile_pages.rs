@@ -235,9 +235,8 @@ impl Profile {
             let p = ui.painter();
             p.text(pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &g.name, w::font_semibold(14.5), t.text);
             p.text(pos2(x, r.top() + 42.0), Align2::LEFT_CENTER, sub, w::font(12.5), t.text_dim);
-            p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, icons::EXTERNAL, w::font(12.0), t.text_faint);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::links::where_it_opens()).clicked() {
-                crate::links::open_http(&g.url);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                super::showcases::follow(ctx, Some(g.url.clone()));
             }
         }
     }

@@ -3,7 +3,8 @@
 //! Shows the screenshots of this computer, Aurora's own and those in Steam's
 //! `userdata/*/760/remote/*/screenshots` folders, and shares them on Steam. The
 //! Steam interface has a window for them (`steam/screenshots.rs`), with the ones
-//! on the profile too. The files are read and changed by [`client::screenshots`].
+//! on the profile too, and with what Steam recorded. The files are read and
+//! changed by [`client::screenshots`] and [`client::recordings`].
 
 use client::screenshots::{Online, Request, Response, cloud_name};
 use client::{Command, Event};
@@ -19,6 +20,8 @@ use ui::{icons, widgets as w};
 #[path = "../steam/screenshots.rs"]
 pub mod steam;
 
+use steam::recordings::{self, Tape};
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum ShotSort {
     #[default]
@@ -27,16 +30,20 @@ enum ShotSort {
     Name,
 }
 
-/// A screenshot: on this computer, on the profile, or both.
+/// A screenshot: on this computer, on the profile, or both. Or a recording.
 #[derive(Clone, Default)]
 struct Item {
     shot: Option<Shot>,
     online: Option<Online>,
+    tape: Option<Tape>,
 }
 
 impl Item {
     /// Tells the items apart, also after one of them was uploaded.
     fn key(&self) -> String {
+        if let Some(tape) = &self.tape {
+            return tape.key();
+        }
         match (&self.shot, &self.online) {
             (Some(shot), _) => shot.path.display().to_string(),
             (None, Some(online)) => format!("online:{}", online.file.id),
@@ -45,10 +52,16 @@ impl Item {
     }
 
     fn game(&self) -> u64 {
+        if let Some(tape) = &self.tape {
+            return tape.r.game;
+        }
         self.shot.as_ref().map(|s| s.game).or_else(|| self.online.as_ref().map(|o| o.file.app_id.into())).unwrap_or(0)
     }
 
     fn created(&self) -> u64 {
+        if let Some(tape) = &self.tape {
+            return tape.created();
+        }
         self.shot.as_ref().map(|s| s.created).or_else(|| self.online.as_ref().map(|o| o.file.created)).unwrap_or(0)
     }
 
@@ -57,6 +70,9 @@ impl Item {
     }
 
     fn bytes(&self) -> u64 {
+        if let Some(tape) = &self.tape {
+            return tape.r.bytes;
+        }
         self.shot.as_ref().map(|s| s.bytes).or_else(|| self.online.as_ref().map(|o| o.file.size)).unwrap_or(0)
     }
 
@@ -78,6 +94,13 @@ impl Item {
     /// Its number as a page of the Steam Community.
     fn page(&self) -> Option<u64> {
         self.online.as_ref().map(|o| o.file.id).or_else(|| self.shot.as_ref()?.note.published)
+    }
+
+    /// Whether it takes part in a choice, and can be deleted. What can't be read
+    /// is left alone. So is a single evening out of a background recording: its
+    /// entry would stay in the list that Steam keeps.
+    fn can_choose(&self) -> bool {
+        self.tape.as_ref().is_none_or(|t| t.session.is_none() && !t.r.sessions.is_empty())
     }
 
     /// Whether it can go to the profile: Steam's games only.
@@ -111,10 +134,10 @@ fn merge(shots: &[Shot], online: &[Online], game: Option<u64>) -> Vec<Item> {
             let (page, handle) = (shot.note.published.and_then(|id| pages.get(&id)), shot.note.handle.and_then(|id| handles.get(&id)));
             let at = page.or(handle).or_else(|| names.get(cloud_name(shot).as_str()));
             let online = at.and_then(|at| left[*at].take()).cloned();
-            Item { shot: Some(shot.clone()), online }
+            Item { shot: Some(shot.clone()), online, tape: None }
         })
         .collect();
-    out.extend(left.into_iter().flatten().map(|o| Item { shot: None, online: Some(o.clone()) }));
+    out.extend(left.into_iter().flatten().map(|o| Item { online: Some(o.clone()), ..Default::default() }));
     // Stable: what has the same time stays as it came.
     out.sort_by_key(|i| std::cmp::Reverse(i.created()));
     out
@@ -243,11 +266,43 @@ pub struct Screenshots {
     /// How much higher than its picture a card of the page is. The theme says.
     card: f32,
     view: steam::View,
+    /// What Steam recorded and the clips; `None` until they are read. Only the
+    /// Steam interface asks for them.
+    tapes: Option<Vec<Tape>>,
+    /// The names of recorded games that aren't from Steam.
+    tape_names: HashMap<u64, String>,
+    /// The game whose page asked for them last.
+    tapes_for: Option<u64>,
+    /// Pictures out of recordings.
+    stills: Option<video::still::Stills>,
+    /// What was chosen last for a video file.
+    export: recordings::export::Choice,
+    /// Video files that several chosen clips become, one after the other.
+    films: std::collections::VecDeque<recordings::export::Queued>,
+    /// A picture out of a recording that becomes a screenshot: its game, its size and its points.
+    taken: Option<std::sync::mpsc::Receiver<Option<(AppId, (u32, u32), Vec<u8>)>>>,
+    /// For the player. The tests that don't play have none.
+    rt: Option<tokio::runtime::Handle>,
+}
+
+/// What is kept between two starts.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Saved {
+    visibility: Visibility,
+    export: recordings::export::Choice,
 }
 
 impl Screenshots {
+    pub fn new(rt: tokio::runtime::Handle) -> Self {
+        Self { rt: Some(rt), ..Default::default() }
+    }
+
     /// Ask for the screenshots of this computer again.
     fn read(&self, ctx: &Ctx) {
+        if ui::steam(ctx.theme) {
+            self.read_tapes(ctx);
+        }
         ctx.send(Command::Screenshots(Request::Local { steam_root: ctx.local.steam_root.clone() }));
     }
 
@@ -263,12 +318,16 @@ impl Screenshots {
     fn game_name(&self, state: &client::State, game: u64, shortcut: Option<&str>) -> String {
         let id = u32::try_from(game).ok();
         let known = id.and_then(|id| state.app_name(id).map(String::from).or_else(|| self.profile_games.get(&id).cloned().filter(|n| !n.is_empty())));
-        known.or_else(|| shortcut.map(String::from)).unwrap_or_else(|| t!("Unknown App #{n}", n = game))
+        known.or_else(|| shortcut.map(String::from)).or_else(|| self.tape_names.get(&game).cloned()).unwrap_or_else(|| t!("Unknown App #{n}", n = game))
     }
 
     /// Deletes what the player was asked about.
     fn delete_now(&mut self, ctx: &Ctx, items: Vec<Item>) {
         for item in items {
+            if let Some(tape) = &item.tape {
+                self.delete_tape(ctx, tape);
+                continue;
+            }
             self.deleting.insert(item.key());
             ctx.send(Command::Screenshots(item.delete(&ctx.local.steam_root)));
         }
@@ -288,7 +347,8 @@ impl Screenshots {
         self.profile.clear();
         self.profile_games.clear();
         self.deleting.clear();
-        (self.share, self.delete) = (None, None);
+        (self.share, self.delete, self.tapes, self.tapes_for) = (None, None, None, None);
+        self.films.clear();
         self.view = steam::View::default();
     }
 
@@ -444,6 +504,11 @@ fn refused(state: &client::State, game: u64) -> Option<&'static str> {
 }
 
 impl Extension for Screenshots {
+    /// The page of a game shows what was recorded of it.
+    fn as_any(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn manifest(&self) -> Manifest {
         Manifest {
             id: "screenshots",
@@ -459,7 +524,8 @@ impl Extension for Screenshots {
         vec![PageSpec::new("screenshots", "Screenshots", icons::CAMERA).hidden().order(68)]
     }
 
-    /// `arg` is a game, or the file name of one of its pictures: "620/20261108142500_1.jpg".
+    /// `arg` is a game, the file name of one of its pictures: "620/20261108142500_1.jpg", or
+    /// what was recorded of it: "620/recording".
     fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
         let (game, picture) = arg.map_or(("", None), |a| a.split_once('/').map_or((a, None), |(game, name)| (game, Some(name))));
         self.filter_app = game.parse().ok();
@@ -469,20 +535,26 @@ impl Extension for Screenshots {
     }
 
     fn save(&self) -> Option<String> {
-        serde_json::to_string(&self.visibility).ok()
+        serde_json::to_string(&Saved { visibility: self.visibility, export: self.export.clone() }).ok()
     }
 
     fn load(&mut self, data: &str) {
-        self.visibility = serde_json::from_str(data).unwrap_or_default();
+        // At first this was the visibility alone.
+        let old = || Saved { visibility: serde_json::from_str(data).unwrap_or_default(), ..Default::default() };
+        let saved: Saved = serde_json::from_str(data).unwrap_or_else(|_| old());
+        (self.visibility, self.export) = (saved.visibility, saved.export);
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
         self.save_some(ctx);
+        self.film_some(ctx);
+        self.view.rest();
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
         match event {
             Event::Screenshots(response) => self.answer(response, ctx),
+            Event::Recordings(response) => self.told(response, ctx),
             // Reading them brings what had to wait into Steam's list.
             Event::LoggedIn { steam_id, .. } => {
                 // It comes after a lost connection too: what is open stays, and the profile is asked again.
@@ -585,7 +657,7 @@ impl Extension for Screenshots {
                         ui.spacing_mut().item_spacing = vec2(12.0, gap);
                         for (shot, mine) in row {
                             let game_name = self.game_name(ctx.state, shot.game, shot.shortcut.as_deref());
-                            let item = Item { shot: Some(shot.clone()), online: None };
+                            let item = Item { shot: Some(shot.clone()), ..Default::default() };
                             let frame_resp = egui::Frame::new()
                                 .fill(t.surface)
                                 .stroke(Stroke::new(1.0, t.border))
@@ -713,14 +785,14 @@ mod tests {
         assert_eq!((published, handle, shot.unwrap().name.as_str()), (Some(2), Some(1002), "b.jpg"));
         let Request::Delete { published: None, handle: None, shot: Some(_), .. } = all[0].delete(Path::new("/steam")) else { panic!("nothing on the profile") };
         // A game that isn't from Steam can't be named there.
-        assert!(!Item { shot: Some(super::tests::shot(0x8000_0007, "d.jpg", 1)), online: None }.can_share());
+        assert!(!Item { shot: Some(super::tests::shot(0x8000_0007, "d.jpg", 1)), ..Default::default() }.can_share());
     }
 
     #[test]
     fn an_upload_is_for_oneself_until_somebody_chooses() {
         let mut there = shot(620, "there.jpg", 1);
         there.note.published = Some(1);
-        let items: Vec<Item> = [shot(620, "a.jpg", 3), there, shot(620, "b.jpg", 2)].map(|s| Item { shot: Some(s), online: None }).into();
+        let items: Vec<Item> = [shot(620, "a.jpg", 3), there, shot(620, "b.jpg", 2)].map(|s| Item { shot: Some(s), ..Default::default() }).into();
         let mut share = Share::new(&items, Visibility::default());
         assert_eq!((share.shots.len(), share.skipped, share.note.visibility), (2, 1, Visibility::Private), "the first time");
         assert!(share.next(Path::new("")).is_none(), "nothing before the click");

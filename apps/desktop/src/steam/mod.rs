@@ -17,25 +17,32 @@ use extensions::Action;
 use i18n::t;
 
 pub mod chat;
+pub mod chat_report;
 pub mod cover;
 pub mod effects;
 pub mod friends;
 mod friends_card;
 mod friends_dialogs;
 mod friends_menu;
+pub mod game_invite;
 pub mod glyphs;
 pub mod group_dialogs;
 pub mod launch;
+pub mod launch_choice;
 pub mod login;
 pub mod market;
 pub mod menus;
+pub mod music;
 pub mod notifications;
 pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod web_page;
 pub mod web_parts;
 pub mod system_info;
+pub mod voice;
+pub mod voice_web;
 pub mod web_style;
 
 /// What the views remember between frames, one structure per file.
@@ -51,7 +58,10 @@ pub struct State {
     pub chat: chat::State,
     pub login: login::State,
     pub launch: launch::State,
+    /// Games that start once one of their launch entries is chosen.
+    pub launch_choices: std::collections::VecDeque<launch_choice::Waiting>,
     pub small_mode: small_mode::State,
+    pub voice: voice::State,
     pub screenshots: crate::builtin::screenshots::steam::Window,
 }
 
@@ -103,8 +113,10 @@ pub fn ago(seconds: u64) -> String {
 /// up over every page. Called on every frame, also while the main window is
 /// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    voice::follow(app, ctx);
     let steam = ui::steam(&app.prefs.theme);
     if steam {
+        voice::questions(app, ctx);
         settings_window::show(app, ctx, actions);
         crate::builtin::screenshots::steam::show(app, ctx, actions);
         system_info::show(app, ctx);

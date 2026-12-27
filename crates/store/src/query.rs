@@ -453,7 +453,7 @@ struct RawMeta {
 }
 
 #[derive(Deserialize)]
-struct RawItem {
+pub(crate) struct RawItem {
     #[serde(default)]
     appid: AppId,
     #[serde(default, rename = "type")]

@@ -14,10 +14,10 @@ adding funds included.
 | Sign-in and accounts | 0.75 | Tokens are in a per-user file, not the Windows credential store; changing email, password or phone opens Steam's website |
 | Offline mode and reconnecting | 1 | Whether Steam counts playtime recorded offline is unconfirmed |
 | Library | 0.75 | Collection edits aren't saved back to Steam; dynamic collections are skipped |
-| Downloads and installs | 1 | Local network game transfers are outside Aurora's scope |
+| Downloads and installs | 1 | Copies from another PC on the local network go through the official client |
 | Store | 0.75 | Checkout happens on Steam's website (Steam requires it); no discovery queue; can't write reviews |
 | Friends and chat | 0.75 | No group chats or voice chat |
-| Community | 0.5 | Reading only for discussions; badge pages, groups and someone's reviews open Steam's website |
+| Community | 0.5 | Badge pages and someone's reviews open Steam's website |
 | Inventory and Market | 0.75 | Trade offers open Steam's website; no Market search page |
 | Steam Cloud | 1 | Can't delete files from the cloud |
 | Steam features inside games | 0.75 | Networking sockets / messages through Valve's relays (strangers on the official client); hosting game servers; inventory item definitions |
@@ -25,7 +25,7 @@ adding funds included.
 | Notifications and tray | 1 | |
 | Settings, languages, updates | 0.75 | English and Russian only; Windows only |
 | Big Picture | 0.75 | Fullscreen controller and keyboard navigation for library, store, downloads, friends, chat, and settings |
-| Remote Play | 0 | Steam Input for games is under "Steam features inside games" |
+| Remote Play | 0.25 | Playing on another screen needs Valve's Steam or Steam Link, which Aurora only opens. Steam Input for games is under "Steam features inside games" |
 
 ---
 
@@ -69,7 +69,7 @@ adding funds included.
 | A name to sort a game by, in the lists of the library and in Big Picture | Done. It stays on this computer |
 | Place and size of the logo on the page of a game | Done under the Steam theme. It stays on this computer |
 | Install states everywhere: list row with progress, game page, right-click menu, Properties | Done |
-| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code), DLC, Steam Cloud, Workshop, controller, privacy | Done |
+| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code: a game on such a version is only updated by Steam), DLC, Steam Cloud, Workshop, controller, privacy | Done |
 | Verify files, uninstall, desktop shortcuts, browse local files (also while installing) | Done |
 | Achievements with rarity, sorting and comparing with a friend | Done |
 
@@ -81,9 +81,11 @@ adding funds included.
 | Queue, pause, resume, cancel; the download survives a restart and resumes | Done |
 | Separate network and disk speeds, and what it's doing (downloading, writing to disk, verifying) | Done |
 | Every Steam download region and partner CDNs, sorted by measured speed | Done |
+| A cache server on the home network (LanCache), found as Steam finds it | Done, but not tried with a real cache yet. Only parts of games come from it, over plain HTTP, and each is checked against the manifest |
 | Bandwidth limit, update schedule, downloads while playing, automatic updates | Done |
 | Ask before quitting during a download | Done |
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
+| Install from another PC | Under the Steam theme, a button in the install window hands the game to the official client. Not tried with a second PC |
 | Install, update, pause and uninstall games on another computer of the account | Done under the Steam theme; not tried with a second computer yet |
 | Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Aurora only; names and the list are shared with Steam |
 | Reorder the queue by dragging, taskbar progress | Done |
@@ -118,8 +120,9 @@ All native, no web view.
 | Right-click menu: join game, view server info (live A2S query), watch game, view game info, invite to play, nickname, favorites, remove, block | Done |
 | Add friends, friend code, accept or ignore requests | Done |
 | Categories of friends, kept by Steam: create, rename, choose the members, remove | Written from the message definitions, not tried with Steam's servers yet |
+| Invitations to Remote Play Together | The card hands them to Steam, or to Steam's page for the Steam Link app. Not tried with a real invitation |
 | Group chats | Not yet |
-| Voice chat | Settings and microphone test, in the Steam interface. No calls yet |
+| Voice chat | Settings, microphone test and the controls of a call, in the Steam interface. There is no connection to Steam's voice servers yet, so the buttons open Steam's web chat in Chrome, Chromium or Edge |
 
 ## Community
 
@@ -128,12 +131,15 @@ All native, no web view.
 | Profiles: background, avatar frame, level, badges, showcases, comments (read and post) | Done |
 | Someone's games, inventory, screenshots, artwork, videos, Workshop items and guides | Done |
 | Your own screenshots, on this computer and on your profile: share with a caption, spoiler tag and visibility, save, send to a chat, delete | Done, with the profile's list in the Steam Desktop theme. Uploading and deleting there weren't tried with a real account. Not for games that aren't from Steam |
+| Game recordings that Steam made on this computer: list, play with the timeline and its marks, cut clips, export to MP4 as they are or with another size, frame rate, bitrate and codec | Done in the Steam Desktop theme. Steam does the recording, for games that start through the official client. New clips stay in Aurora: Steam doesn't list them. H.265 and AV1 recordings can be cut and exported but not played. Not tried yet with a recording of Steam's own |
+| Recordings: set marks on the timeline, share a clip by link, send it to a chat, a phone or another PC, copy it as a file | Not yet |
 | Community hub per game: screenshots, artwork, videos, news | Done |
 | Workshop item pages: media, description, required items, change notes, comments; subscribe, rate, favorite | Done. Rating and favoriting weren't tested on a real account |
 | Guides: list, sorts, search, reader with contents | Done |
-| Discussions: forums, topics, threads with quotes and spoilers | Reading only |
+| Discussions: forums, topics, threads with quotes and spoilers, answers, new discussions | Done. Posting wasn't tested on a real account |
+| Steam groups: front, announcements, discussions, events, members, comments; joining, leaving, invitations | Done. A single announcement or event opens Steam's website. Joining, leaving and commenting weren't tested on a real account |
 | Steam Support: your requests and replies | Done. New requests open Steam's help site |
-| Badge pages, groups, someone's friends and reviews | Open Steam's website |
+| Badge pages, someone's friends and reviews | Open Steam's website |
 
 ## Inventory and Market
 

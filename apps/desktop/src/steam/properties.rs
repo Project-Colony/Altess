@@ -423,6 +423,7 @@ impl Library {
         if game.owned.as_ref().is_some_and(|o| o.categories.contains(&30)) || game.installed.as_ref().is_some_and(|g| !local::manage::workshop_items(g).is_empty()) {
             pages.push((PropTab::Workshop, t!("Workshop|steam")));
         }
+        pages.push((PropTab::Recording, t!("Game Recording")));
         pages.push((PropTab::Privacy, t!("Privacy")));
         pages.push((PropTab::Customization, t!("Customization")));
         pages
@@ -457,6 +458,7 @@ impl Library {
                     PropTab::Files => self.steam_files(ui, ctx, game),
                     PropTab::Betas => self.steam_versions(ui, ctx, game),
                     PropTab::Controller => self.steam_input(ui, ctx, game),
+                    PropTab::Recording => self.steam_recording(ui, ctx, game),
                     PropTab::Privacy => self.steam_privacy(ui, ctx, game),
                     PropTab::Customization => self.steam_customization(ui, ctx, game),
                     PropTab::Dlc | PropTab::Workshop => {}
@@ -492,9 +494,11 @@ impl Library {
 
     /// Fetches or removes what a choice changes. Steam does that at once. A
     /// game that is not installed only remembers the choice.
-    fn steam_apply(&mut self, ctx: &mut Ctx, game: &Game) {
+    /// `before`: the choices as they were, in case the player says no to it.
+    fn steam_apply(&mut self, ctx: &mut Ctx, game: &Game, before: GameSettings) {
         if let Some(g) = &game.installed {
             self.apply_game_changes(ctx, game.id, g.library.clone());
+            self.private_before(game.id, before);
         }
     }
 
@@ -559,13 +563,14 @@ impl Library {
         let help = t!("Select the language you want {game} to use", game = game.name);
         let held = self.steam_held(ctx, game.id);
         if ui.add_enabled_ui(!held, |ui| s::setting(ui, t!("Language"), &help, |ui| s::choose(ui, &mut pick, &options))).inner {
+            let before = self.steam_choices(game.id);
             self.settings_mut(game.id).language = pick.to_owned();
-            self.steam_apply(ctx, game);
+            self.steam_apply(ctx, game, before);
         }
     }
 
     /// What the saves take, at the right under their switch, and the question
-    /// about saves that differ.
+    /// about saves that differ or a word about those that found no room.
     fn steam_usage(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game, quota: u64) {
         let report = ctx.state.cloud.get(&game.id);
         let used = report.map(|r| r.cloud_bytes);
@@ -579,6 +584,10 @@ impl Library {
         let stored = t!("{size} stored", size = used.map_or("…".into(), size));
         s::line(ui.painter(), pos2(end, y), Align::Max, &format!("{stored} / "), w::font(14.0), s::TEXT_DIM);
         ui.add_space(5.0);
+        if let Some(full) = report.filter(|r| r.conflicts.is_empty()).and_then(super::super::cloud::full) {
+            ui.add_space(6.0);
+            s::card(ui, |ui| s::text(ui, &full, 14.0, 18.0, hex(0xffc82c)));
+        }
         let (Some(r), Some(g)) = (report.filter(|r| !r.conflicts.is_empty()), &game.installed) else { return };
         ui.add_space(6.0);
         let mut keep = None;
@@ -606,12 +615,9 @@ impl Library {
         if entries.len() < 2 {
             return;
         }
-        let named: Vec<(String, String)> = entries.iter().map(|o| {
-            let command = client::launch_entry_key(o);
-            let name = if o.description.is_empty() { command.clone() } else { o.description.clone() };
-            (command, name)
-        }).collect();
-        let mut options = vec![("", t!("Automatic"))];
+        let program = game.owned.as_ref().is_some_and(|o| o.kind == "application");
+        let named: Vec<(String, String)> = entries.iter().enumerate().map(|(i, o)| (client::launch_entry_key(o), crate::steam::launch_choice::label(o, i, &game.name, program))).collect();
+        let mut options = vec![("", t!("Ask when starting game"))];
         options.extend(named.iter().map(|(key, name)| (key.as_str(), name.as_str())));
         let mut pick = now.launch_entry.as_str();
         if s::setting(ui, t!("Selected Launch Option"), "", |ui| s::choose(ui, &mut pick, &options)) {
@@ -664,7 +670,9 @@ impl Library {
         let syncing = ctx.state.cloud_syncing.contains(&app);
         if let Some(g) = &game.installed {
             let label = if syncing { t!("Syncing…") } else { t!("Sync now") };
-            let clicked = s::setting(ui, t!("Cloud saves"), &report.map(cloud_words).unwrap_or_default(), |ui| ui.add_enabled_ui(!syncing, |ui| s::card_button(ui, label)).inner.clicked());
+            // A full cloud has a card under the switch.
+            let words = report.map(cloud_words).filter(|words| report.and_then(super::super::cloud::full).as_ref() != Some(words)).unwrap_or_default();
+            let clicked = s::setting(ui, t!("Cloud saves"), &words, |ui| ui.add_enabled_ui(!syncing, |ui| s::card_button(ui, label)).inner.clicked());
             if clicked {
                 ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: None, then_launch: None });
             }
@@ -882,7 +890,7 @@ impl Library {
 
     fn steam_versions(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
         let there = game.installed.as_ref().map(|g| local::manage::installed_build(g).1).filter(|b| !b.is_empty()).unwrap_or_else(|| "public".into());
-        let chosen = Some(self.steam_choices(game.id).branch).filter(|b| !b.is_empty()).unwrap_or_else(|| there.clone());
+        let chosen = self.private_version(ctx, game.id).or_else(|| Some(self.steam_choices(game.id).branch).filter(|b| !b.is_empty())).unwrap_or_else(|| there.clone());
         // A card whose text begins at its edge.
         let (label, about) = (t!("Selected Game Version"), t!("Versions here are provided by the game developer and may be unstable test builds or old versions of the game. Proceed with caution."));
         let ground = ui.painter().add(egui::Shape::Noop);
@@ -946,12 +954,17 @@ impl Library {
         ui.add_space(1.0);
         let table = Rect::from_min_max(table, pos2(table.x + ui.available_width(), ui.cursor().top()));
         p.rect_stroke(table, SQUARE, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+        if self.private_version(ctx, game.id).is_some() {
+            ui.add_space(10.0);
+            s::text(ui, crate::builtin::library::private::why(), 13.0, 18.0, s::TEXT_DIM);
+        }
         if let Some(branch) = picked {
             // Back to what is on the disk there is nothing to fetch, but for a download of the other version.
             let idle = branch == there && !ctx.state.downloads.contains_key(&game.id) && !ctx.state.download_queue.contains(&game.id);
-            self.set_game_branch(game.id, branch);
+            let before = self.steam_choices(game.id);
+            self.set_game_branch(game.id, branch, &there);
             if !idle {
-                self.steam_apply(ctx, game);
+                self.steam_apply(ctx, game, before);
             }
         }
     }
@@ -1120,9 +1133,10 @@ impl Library {
             self.steam_go(ctx, "store", format!("app:{id}"));
         }
         if let Some((id, on, content)) = ticked {
+            let before = self.steam_choices(game.id);
             self.toggle_game_dlc(game.id, id, on);
             if content {
-                self.steam_apply(ctx, game);
+                self.steam_apply(ctx, game, before);
             }
         }
     }
@@ -1249,6 +1263,30 @@ impl Library {
     }
 
     // ---------- privacy ----------
+
+    /// Steam records a game that it starts itself, so the choice here is the
+    /// launch route. What it records is set in Steam: that can't be read or
+    /// changed from here.
+    fn steam_recording(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
+        let help = t!("Recording itself is switched on in Steam's settings, under Game Recording. What was recorded is shown here, also while Steam is closed.");
+        if s::setting(ui, t!("Game Recording"), help, |ui| s::card_button(ui, t!("View Recordings")).clicked()) {
+            ctx.navigate("screenshots", Some(format!("{}/recording", game.id)));
+        }
+        let now = self.steam_choices(game.id);
+        let chosen = now.launch_route == client::LaunchRoute::OfficialSteam;
+        // Without that choice it goes to Steam too when it has anti-cheat, or when the settings say so for all games.
+        // shortcut: only known of a game that is installed.
+        let mode = || client::launch_mode_peek(game.owned.as_ref()?, &game.installed.as_ref()?.install_dir);
+        let anyway = !chosen && matches!(mode(), Some(client::LaunchMode::OfficialSteam { .. }));
+        let help = if anyway { t!("This game starts through the official Steam client in any case, so Steam can record it.") } else { t!("The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded.") };
+        let mut on = chosen || anyway;
+        if ui.add_enabled_ui(!anyway, |ui| s::setting_switch(ui, t!("Record with Steam"), help, &mut on)).inner {
+            if on {
+                self.settings_mut(game.id).route_before = now.launch_route;
+            }
+            self.set_game_launch_route(game.id, if on { client::LaunchRoute::OfficialSteam } else { now.route_before });
+        }
+    }
 
     fn steam_privacy(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
         let app = game.id;
@@ -1758,7 +1796,7 @@ mod tests {
     #[test]
     fn the_list_has_the_pages_that_the_game_needs() {
         let bench = Bench::new(PropTab::General);
-        let names = ["General", "Updates", "Installed Files", "Game Versions & Betas", "Controller", "DLC", "Privacy", "Customization"];
+        let names = ["General", "Updates", "Installed Files", "Game Versions & Betas", "Controller", "DLC", "Game Recording", "Privacy", "Customization"];
         let ys: Vec<f32> = names.iter().map(|n| window::texts(&bench.shapes).iter().find(|t| t.0 == *n).unwrap_or_else(|| panic!("no {n}")).1.center().y).collect();
         assert!(ys.is_sorted(), "in the order of Steam: {ys:?}");
         assert!(!bench.has("Workshop"));
@@ -1854,8 +1892,19 @@ mod tests {
             }
         };
         assert_eq!(tick("beta"), "beta");
-        // Nobody can fetch a version that needs a code, or is gone.
-        assert_eq!([tick("secret"), tick("gone")], ["public", "public"]);
+        assert_eq!(tick("gone"), "public", "Steam took it away");
+
+        // One that needs a code can't be fetched, so the player is asked.
+        let mut bench = Bench::new(PropTab::Dlc).with_file("secret", "appmanifest_7.acf", &manifest("secret"));
+        bench.click(pos2(bench.text("INSTALL").center().x + 6.0, bench.text("Pack").center().y));
+        assert!(bench.sent.is_empty() && bench.library.launch_dialog_pending());
+        assert!(bench.now().enabled_dlc.contains(&PACK));
+        bench.library.keep_private();
+        assert!(bench.now().enabled_dlc.is_empty(), "the tick goes back, as nothing is fetched");
+        bench.library.set_game_branch(APP, "public".into(), "beta");
+        bench.open(APP, PropTab::Betas);
+        assert!(bench.has("secret"), "the page shows the version that the game is on");
+        assert!(bench.has(crate::builtin::library::private::why()));
     }
 
     /// The session puts the new choice in the place of the old one.
@@ -1980,6 +2029,40 @@ mod tests {
     }
 
     #[test]
+    fn recording_with_steam_is_a_launch_through_steam() {
+        let mut bench = Bench::new(PropTab::Recording);
+        bench.click(bench.text("View Recordings").center());
+        assert_eq!(bench.went, [format!("screenshots {APP}/recording")]);
+        let switch = pos2(bench.size.x - 24.0 - 12.0 - 19.0, bench.text("Record with Steam").center().y + 8.0);
+        use client::LaunchRoute::{Auto, OfficialSteam, WindowlessHost};
+        let anyway = "This game starts through the official Steam client in any case, so Steam can record it.";
+        // The folder of this game can't be looked through for anti-cheat, so it goes to Steam by itself.
+        // The switch is on then, and nothing can be changed.
+        for _ in 0..500 {
+            bench.settle();
+            if bench.has(anyway) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(bench.has(anyway));
+        bench.click(switch);
+        assert_eq!(bench.now().launch_route, Auto);
+        // Off again, a game starts as it did before.
+        bench.local.games.clear();
+        bench.settle();
+        assert!(!bench.has(anyway));
+        for before in [Auto, WindowlessHost] {
+            bench.library.set_game_launch_route(APP, before);
+            for route in [OfficialSteam, before] {
+                bench.click(switch);
+                assert_eq!(bench.now().launch_route, route);
+            }
+        }
+        client::set_app_launch_route(APP, Auto);
+    }
+
+    #[test]
     fn a_dlc_can_be_private_on_its_own() {
         let mut bench = Bench::new(PropTab::Privacy);
         assert!(!bench.has("Pack"), "folded while all are like the game");
@@ -1996,6 +2079,19 @@ mod tests {
         bench.state.private_apps = None;
         bench.frame(vec![]);
         assert!(!bench.has("Pack"));
+    }
+
+    #[test]
+    fn a_full_cloud_is_told_under_its_switch() {
+        let mut bench = Bench::new(PropTab::General);
+        let report = model::CloudReport { app_id: APP, cloud_files: 20, max_files: 20, left_out: vec!["%Saves%dir/one.sav".into()], ..Default::default() };
+        bench.state.cloud.insert(APP, report);
+        bench.size.y = 1200.0;
+        bench.frame(vec![]);
+        bench.frame(vec![]);
+        let words = "Steam Cloud is full for this game: 20 of 20 files. Only on this PC (1): one.sav";
+        let below = bench.text(words).top() - bench.text("100 MB available").bottom();
+        assert!((0.0..40.0).contains(&below), "{below}");
     }
 
     #[test]

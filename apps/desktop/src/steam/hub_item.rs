@@ -1076,28 +1076,36 @@ fn comments(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, e: &FileEntry
         None => &[],
         Some(Ok(d)) => &d.items[..],
     };
-    let rest = Theme { text: hex(0xacb2b8), accent: hex(0xebebeb), ..t.clone() };
     for (i, c) in list.iter().enumerate() {
-        let from = ui.cursor().min;
-        let persona = state.personas.get(&c.author);
-        let online = persona.is_some_and(|p| !matches!(p.state, model::PersonaState::Offline | model::PersonaState::Invisible));
-        parts::portrait(ui, from + vec2(11.0, 13.0), &c.avatar.clone().unwrap_or_else(|| art::avatar(None)), online, persona.is_some_and(|p| p.in_game()));
-        if web::link_at(ui, ("commenter", i), from + vec2(63.0, 20.5), &c.name, w::font(14.0), hex(0xebebeb)).clicked() && c.author != 0 {
-            io.go(View::Page("profile".into(), Some(c.author.to_string())));
-        }
-        s::line(ui.painter(), from + vec2(63.0, 38.5), Align::Min, &parts::stamp(c.time), w::font(13.0), Color32::from_white_alpha(128));
-        let place = Rect::from_min_max(from + vec2(63.0, 49.0), pos2(ui.max_rect().right() - 12.0, f32::INFINITY)).translate(vec2(0.0, -1.0));
-        let mut text = ui.new_child(egui::UiBuilder::new().max_rect(place));
-        if let Some(click) = rich::show(&mut text, &rest, &rich::parse(&c.html), 13.0) {
-            hv.follow(io, click);
-        }
-        let end = text.min_rect().bottom().max(from.y + 58.0) + 12.0;
-        ui.allocate_rect(Rect::from_min_max(from, pos2(ui.max_rect().right(), end)), Sense::hover());
+        ui.add_space(5.0);
+        said(hv, ui, t, io, i, c, Color32::from_white_alpha(128), 12.0);
     }
     ui.add_space(12.0);
     if web::button(ui, t!("Write a comment"), Look::Tint).on_hover_text(crate::links::where_it_opens()).clicked() {
         crate::links::open_http(&format!("https://steamcommunity.com/sharedfiles/filedetails/comments/{}", e.id));
     }
+}
+
+/// A comment with its author, and `after` points of room under it. `faint` is
+/// the color of its time.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn said(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, c: &model::Comment, faint: Color32, after: f32) {
+    let rest = Theme { text: hex(0xacb2b8), accent: hex(0xebebeb), ..t.clone() };
+    let from = ui.cursor().min;
+    let persona = io.state.personas.get(&c.author);
+    let online = persona.is_some_and(|p| !matches!(p.state, model::PersonaState::Offline | model::PersonaState::Invisible));
+    parts::portrait(ui, from + vec2(11.0, 8.0), &c.avatar.clone().unwrap_or_else(|| art::avatar(None)), online, persona.is_some_and(|p| p.in_game()));
+    if web::link_at(ui, ("commenter", i), from + vec2(63.0, 15.5), &c.name, w::font(14.0), hex(0xebebeb)).clicked() && c.author != 0 {
+        io.go(View::Page("profile".into(), Some(c.author.to_string())));
+    }
+    s::line(ui.painter(), from + vec2(63.0, 33.5), Align::Min, &parts::stamp(c.time), w::font(13.0), faint);
+    let place = Rect::from_min_max(from + vec2(63.0, 43.0), pos2(ui.max_rect().right() - 12.0, f32::INFINITY));
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    if let Some(click) = rich::show(&mut text, &rest, &rich::parse(&c.html), 13.0) {
+        hv.follow(io, click);
+    }
+    let end = text.min_rect().bottom().max(from.y + 53.0) + after;
+    ui.allocate_rect(Rect::from_min_max(from, pos2(ui.max_rect().right(), end)), Sense::hover());
 }
 
 #[cfg(test)]

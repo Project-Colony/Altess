@@ -122,6 +122,8 @@ pub enum Action {
     /// arguments, e.g. `+connect_lobby 123`), or install it first. `friend` is
     /// whose game it is, 0 for a server.
     JoinGame { app_id: model::AppId, friend: model::SteamId, connect: String },
+    /// Hand something to Valve's own programs, see [`client::Command::HandOver`].
+    HandOver(client::Errand),
     /// Switch the interface language (`"en"`, `"ru"`).
     SetLanguage(String),
     /// Activate an installed theme by id, or `None` to use the default Aurora UI.

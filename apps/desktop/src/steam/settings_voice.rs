@@ -6,6 +6,7 @@
 use super::*;
 use client::Command;
 use client::voice::ptt;
+use crate::voice_keys::key_name;
 use model::voice::{AudioDevice, MOST_VOLUME, MicTest, MicTestOp, TalkKey, TalkMode, Threshold, VoiceOp, VoiceSettings};
 
 /// What this page remembers between frames.
@@ -212,21 +213,6 @@ fn pressed(event: &egui::Event) -> Option<Pressed> {
         _ => return None,
     };
     Some(Pressed::Key(TalkKey { name: name.into(), label: name.into() }))
-}
-
-fn key_name(key: &TalkKey) -> String {
-    let side = |key: &str, right: bool| if right { t!("Right {key}", key = key) } else { t!("Left {key}", key = key) };
-    match key.name.as_str() {
-        "MouseMiddle" => t!("Middle mouse button").into(),
-        "MouseRight" => t!("Right mouse button").into(),
-        "Mouse4" => t!("Mouse button {n}", n = 4),
-        "Mouse5" => t!("Mouse button {n}", n = 5),
-        "ShiftLeft" | "ShiftRight" => side("Shift", key.name.ends_with("Right")),
-        "ControlLeft" | "ControlRight" => side("Ctrl", key.name.ends_with("Right")),
-        "AltLeft" | "AltRight" => side("Alt", key.name.ends_with("Right")),
-        "SuperLeft" | "SuperRight" => side("Super", key.name.ends_with("Right")),
-        _ => key.label.clone(),
-    }
 }
 
 /// What the key needs to count while a window of Wayland is in front.

@@ -14,12 +14,13 @@ const NOT_CHANGED: &str = "There was an error modifying the category.";
 pub(crate) fn received(list: CMsgClientFriendsGroupsList) -> Vec<Event> {
     let (removal, update) = (list.bremoval(), list.bincremental());
     let mut members: BTreeMap<i32, Vec<SteamId>> = BTreeMap::new();
-    for m in &list.memberships {
+    // A category can hold groups as well. They are no friends.
+    for m in list.memberships.iter().filter(|m| !crate::community_actions::is_clan(m.ul_steam_id())) {
         members.entry(m.n_group_id()).or_default().push(m.ul_steam_id());
     }
     if removal {
         // With members it takes only those out of their categories.
-        if members.is_empty() {
+        if list.memberships.is_empty() {
             return list.friend_groups.iter().map(|g| Event::FriendCategoryDeleted(g.n_group_id())).collect();
         }
         return members.into_iter().map(|(id, remove)| Event::FriendCategoryChanged { id, name: None, add: Vec::new(), remove }).collect();
@@ -105,5 +106,13 @@ mod tests {
     fn a_removal_takes_the_friends_it_names_or_the_category() {
         assert_eq!(list(true, true, &[(1, "Raid")], &[(1, 70)]), ["FriendCategoryChanged { id: 1, name: None, add: [], remove: [70] }"]);
         assert_eq!(list(true, true, &[(1, "Raid")], &[]), ["FriendCategoryDeleted(1)"]);
+    }
+
+    #[test]
+    fn groups_are_no_members_of_a_category() {
+        let clan = 103582791429521412;
+        assert_eq!(list(false, false, &[(1, "Raid")], &[(1, 70), (1, clan)]), ["FriendCategories([FriendCategory { id: 1, name: \"Raid\", members: [70] }])"]);
+        // Taking a group out of a category leaves the category.
+        assert_eq!(list(true, true, &[(1, "Raid")], &[(1, clan)]), [""; 0]);
     }
 }

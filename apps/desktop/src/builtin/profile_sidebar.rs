@@ -238,7 +238,7 @@ impl Profile {
                 in_common(ui, t, ctx, &page.groups_in_common);
                 for (i, g) in page.groups.iter().enumerate() {
                     if ui::steam(t) {
-                        super::steam::group(ui, t, g, i == 0);
+                        super::steam::group(ui, t, ctx, g, i == 0);
                         continue;
                     }
                     let resp = ui
@@ -260,7 +260,7 @@ impl Profile {
                         .response
                         .interact(Sense::click());
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !g.url.is_empty() {
-                        crate::links::open_http(&g.url);
+                        super::showcases::follow(ctx, Some(g.url.clone()));
                     }
                 }
             }

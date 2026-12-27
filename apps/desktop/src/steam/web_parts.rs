@@ -231,6 +231,12 @@ pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: s
     to
 }
 
+/// Where the pages of [`pages_at`] begin when they end at `right`.
+pub fn pages_left(ui: &Ui, right: f32, page: u32, pages: u32) -> f32 {
+    let wide = |n: Option<u32>| ui.painter().layout_no_wrap(n.map_or("...".into(), |n| n.to_string()), w::font(14.0), Color32::PLACEHOLDER).size().x + 9.0;
+    right - 2.0 * 40.5 - 25.0 - page_numbers(page, pages).into_iter().map(wide).sum::<f32>()
+}
+
 /// [`pages_at`] on a black band 32 high, as over and under a list of topics.
 pub fn pages(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, text: &str, page: u32, pages: u32) -> Option<u32> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());

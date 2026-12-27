@@ -19,6 +19,8 @@ use ui::steam_style as s;
 
 #[path = "settings_devices.rs"]
 mod devices;
+#[path = "settings_music.rs"]
+mod music;
 #[path = "settings_notifications.rs"]
 mod notifications;
 #[path = "settings_storage.rs"]
@@ -71,6 +73,8 @@ fn entries() -> Vec<Entry<'static, Section>> {
         Entry::Line,
         page(Section::Controller, t!("Controller|steam"), g::CONTROLLER),
         page(Section::Voice, t!("Voice"), g::MICROPHONE),
+        page(Section::RemotePlay, t!("Remote Play"), g::CAST),
+        page(Section::Music, t!("Music"), g::DISC),
         Entry::Line,
         page(Section::Appearance, t!("Appearance"), g::PALETTE),
         page(Section::Plugins, t!("Plugins"), g::PLUG),
@@ -134,6 +138,8 @@ impl Settings {
             Section::Accessibility => accessibility(ui, ctx, &self.flags),
             Section::Controller => self.controller.steam_show(ui, t, ctx),
             Section::Voice => voice::show(ui, ctx, &mut self.steam.voice),
+            Section::RemotePlay => remote_play(ui, ctx),
+            Section::Music => music::show(ui),
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
             Section::Plugins => _ = ctx.settings_for("plugins", ui),
             Section::About => about(ui),
@@ -160,6 +166,23 @@ fn button(ui: &mut Ui, label: &str, help: &str, name: &str) -> bool {
 /// [`button`] for something with a value of its own, beside the label.
 fn value_button(ui: &mut Ui, label: &str, value: &str, name: &str) -> bool {
     s::setting_value(ui, label, value, |ui| s::card_button(ui, name).clicked())
+}
+
+// ---------- Remote Play ----------
+
+/// Steam's switches for sending games from this computer are not here: only
+/// Valve's client can do that. It can also play the games of another computer
+/// here, and so can Valve's Steam Link app.
+fn remote_play(ui: &mut Ui, ctx: &mut Ctx) {
+    s::group_title(ui, t!("Computers & Devices"));
+    let help = t!("Play the games of another computer here, in Valve's Steam Link app. If it isn't installed, its page opens in your browser.");
+    if button(ui, t!("Steam Link"), help, t!("Open")) {
+        ctx.act(extensions::Action::HandOver(client::Errand::SteamLink));
+    }
+    s::group_title(ui, t!("Learn More|steam"));
+    if button(ui, t!("Learn More about Remote Play"), "", t!("View FAQ")) {
+        web("https://help.steampowered.com/faqs/view/0689-74B8-92AC-10F2");
+    }
 }
 
 // ---------- account ----------
@@ -696,7 +719,7 @@ mod tests {
     fn the_list_has_the_order_of_steam_and_then_auroras_own_pages() {
         let steam = "Account, Friends & Chat, Family, Security, -, Notifications, Interface, Store, Library, Downloads, Storage, Cloud, In Game";
         let compatibility = if cfg!(windows) { "" } else { ", Compatibility" };
-        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, -, Appearance, Plugins, About"));
+        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, Remote Play, Music, -, Appearance, Plugins, About"));
     }
 
     /// The settings in a window, and what they work with.
