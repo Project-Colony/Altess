@@ -1152,7 +1152,9 @@ impl SteamApp {
         if self.own_window(&page, arg.as_deref()) {
             return;
         }
-        if page != self.prefs.page || arg != self.current_arg {
+        // A page of Steam's website has a history of its own.
+        let inside = page == self.prefs.page && page == crate::steam::web_page::PAGE;
+        if page != self.prefs.page || arg != self.current_arg && !inside {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.forward.clear();
         }

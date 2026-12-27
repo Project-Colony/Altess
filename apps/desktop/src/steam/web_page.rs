@@ -50,6 +50,8 @@ pub struct WebPage {
     drawn: bool,
     /// The page has the keyboard from the start.
     greeted: bool,
+    /// It fills the whole screen.
+    full: bool,
     /// It is over: the shell goes back to the page before it.
     over: bool,
     /// Pages cannot be seen here, as was found out before.
@@ -102,10 +104,16 @@ impl Extension for WebPage {
         let seen = view.seen();
         let title = seen.full.then(|| seen.title.clone());
         drop(seen);
+        let changed = std::mem::replace(&mut self.full, title.is_some()) != title.is_some();
+        // The window that shows the page now gets the keyboard.
+        self.greeted &= !changed;
         let Some(title) = title else { return self.show(ui, area) };
         ui.painter().rect_filled(area, 0, Color32::BLACK);
         let builder = egui::ViewportBuilder::default().with_title(title).with_decorations(false).with_taskbar(false).with_fullscreen(true);
         ui.ctx().show_viewport_immediate(ViewportId::from_hash_of("web-fullscreen"), builder, |ui, _| {
+            if changed {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             let screen = ui.max_rect();
             ui.painter().rect_filled(screen, 0, Color32::BLACK);
             self.show(ui, screen);
@@ -734,5 +742,41 @@ mod tests {
         assert!(page.view.is_none() && page.over && !page.unfit);
         assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://steamcommunity.com/market/"));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_page_lives_as_long_as_it_is_shown() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = client::Client::from_sender(tx);
+        let (state, local, theme) = (client::State::default(), local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
+        let ctx = egui::Context::default();
+        ui::install_fonts(&ctx);
+        theme.apply(&ctx);
+        let mut page = WebPage::default();
+        let mut frame = |page: &mut WebPage, shown: bool| {
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let cx = &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0));
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| if shown { page.page(PAGE, ui, cx) }).textures_delta.clear();
+            page.tick(cx);
+        };
+        page.on_navigate(PAGE, Some("http://store.steampowered.com/app/620/"));
+        frame(&mut page, true);
+        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebView { page, .. }) if page.url == "http://store.steampowered.com/app/620/"));
+        assert_eq!(page.size, Some((1268, 1384, 1.0)));
+        for full in [true, false] {
+            page.view.as_ref().unwrap().seen().full = full;
+            frame(&mut page, true);
+            assert_eq!(page.full, full);
+        }
+        // Where it was left is where it goes on, with a program of its own.
+        page.view.as_ref().unwrap().seen().url = "https://store.steampowered.com/app/620/Portal_2/".into();
+        page.on_navigate(PAGE, Some("https://store.steampowered.com/app/620/Portal_2/"));
+        frame(&mut page, true);
+        assert!(rx.try_recv().is_err(), "the page is there already");
+        frame(&mut page, false);
+        assert!(page.view.is_none() && page.picture.is_none());
+        frame(&mut page, true);
+        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebView { page, .. }) if page.url == "https://store.steampowered.com/app/620/Portal_2/"));
     }
 }
