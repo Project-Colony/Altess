@@ -170,7 +170,7 @@ pub fn tr_dyn(english: &str) -> String {
 
 /// Errors that have a value in them, mostly of a start, a download, a move or an upload. They
 /// come as whole sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 30] = [
+const WITH_VALUES: [&str; 31] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -192,6 +192,7 @@ const WITH_VALUES: [&str; 30] = [
     "could not remove {path}: {why}",
     "destination game folder already exists at {path}",
     "Moving {name} was cut off. The game is still in {path}.",
+    "{name} is in {library} again since it was moved. Its saves from before are still in {path}.",
     "Steam refused it (error {code})",
     "Couldn't join group chat: {why}",
     "Steam storage rejected the upload ({why}).",
@@ -312,6 +313,8 @@ mod tests {
         assert_eq!(of(link), Some(vec![("path", "pfx/dosdevices/c:".into()), ("why", "Operation not permitted (os error 1)".into())]));
         assert_eq!(of("Portal 2 is already running"), Some(vec![("game", "Portal 2".into())]));
         assert_eq!(of("could not move /games/a b: Permission denied (os error 13)"), Some(vec![("path", "/games/a b".into()), ("why", "Permission denied (os error 13)".into())]));
+        let back = "Portal 2 is in /games/a again since it was moved. Its saves from before are still in /mnt/b/620.";
+        assert_eq!(of(back), Some(vec![("name", "Portal 2".into()), ("library", "/games/a".into()), ("path", "/mnt/b/620".into())]));
         assert_eq!(of("Steam Chat rejected the upload session (403 Forbidden)."), Some(vec![("why", "403 Forbidden".into())]));
         assert_eq!(of("no content servers available"), None);
         assert_eq!(of("Couldn't start Steam Link: No such file or directory"), Some(vec![("why", "No such file or directory".into())]));

@@ -828,6 +828,8 @@
 "Source and destination library folders are the same." = "Le dossier de départ et le dossier de destination sont les mêmes."
 "Destination library overlaps with the game folder." = "Le dossier de destination est dans le dossier du jeu, ou le contient."
 "Moving {name} was cut off. The game is still in {path}." = "Le déplacement de {name} a été interrompu. Le jeu est toujours dans {path}."
+"Steamworks Common Redistributables" = "Redistribuables communs Steamworks"
+"{name} is in {library} again since it was moved. Its saves from before are still in {path}." = "{name} est revenu dans {library} depuis son déplacement. Ses sauvegardes d'avant sont toujours dans {path}."
 "There are no saves to bring over." = "Il n'y a pas de sauvegardes à récupérer."
 "Bring over the saves of {name}?" = "Récupérer les sauvegardes de {name} ?"
 "The game has no saves and settings in its present folder. Those of an earlier installation are still in {path}." = "Le jeu n'a ni sauvegardes ni réglages dans son dossier actuel. Ceux d'une installation précédente sont toujours dans {path}."
@@ -1616,6 +1618,7 @@
 "Apply and restart Aurora" = "Redémarrer Aurora"
 "Downloading the Aurora update" = "Téléchargement de la mise à jour d'Aurora"
 "Something went wrong with the Aurora update" = "Une erreur est survenue lors de la mise à jour d'Aurora"
+"The update that was downloaded can't be installed. Try again to download it once more." = "La mise à jour téléchargée ne peut pas être installée. Réessayez pour la télécharger à nouveau."
 "Aurora Games List" = "Aurora : liste de jeux"
 "Your session expired" = "Votre session a expiré"
 

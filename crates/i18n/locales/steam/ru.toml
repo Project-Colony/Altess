@@ -828,6 +828,8 @@
 "Source and destination library folders are the same." = "Исходная папка и папка назначения совпадают."
 "Destination library overlaps with the game folder." = "Папка назначения находится внутри папки игры или содержит её."
 "Moving {name} was cut off. The game is still in {path}." = "Перемещение {name} было прервано. Игра осталась в {path}."
+"Steamworks Common Redistributables" = "Основные редистрибутивные пакеты Steamworks"
+"{name} is in {library} again since it was moved. Its saves from before are still in {path}." = "{name} снова находится в {library} после перемещения. Прежние сохранения остались в {path}."
 "There are no saves to bring over." = "Нет сохранений, которые можно перенести."
 "Bring over the saves of {name}?" = "Перенести сохранения {name}?"
 "The game has no saves and settings in its present folder. Those of an earlier installation are still in {path}." = "В нынешней папке у игры нет сохранений и настроек. Те, что остались от прежней установки, лежат в {path}."
@@ -1616,6 +1618,7 @@
 "Apply and restart Aurora" = "Установить и перезапустить Aurora"
 "Downloading the Aurora update" = "Скачивается обновление Aurora"
 "Something went wrong with the Aurora update" = "При обновлении Aurora произошла ошибка"
+"The update that was downloaded can't be installed. Try again to download it once more." = "Загруженное обновление нельзя установить. Повторите попытку, чтобы загрузить его ещё раз."
 "Aurora Games List" = "Список игр в Aurora"
 "Your session expired" = "Срок вашей сессии истёк"
 
