@@ -68,11 +68,11 @@ pub fn entries<'a>(state: &'a client::State, local: &'a local::LocalState) -> Ve
     let mut installed: std::collections::HashMap<_, _> = local.games.iter().map(|g| (g.app_id, g)).collect();
     let mut out = Vec::with_capacity(state.apps.as_ref().map_or(0, |apps| apps.len()) + installed.len());
     if let Some(apps) = &state.apps {
-        // A free game that every account has shows once it is installed. Its
-        // page can be opened from the store before that.
+        // A free game that every account has shows once it is installed or
+        // downloads. Its page can be opened from the store before that.
         for a in apps.values().filter(|a| !a.is_dlc()) {
             let here = installed.remove(&a.app_id);
-            if here.is_some() || a.listed() {
+            if here.is_some() || a.listed() || coming(state, a.app_id) {
                 out.push(Entry { app_id: a.app_id, name: &a.name, installed: here, owned: Some(a) });
             }
         }
@@ -85,6 +85,12 @@ pub fn entries<'a>(state: &'a client::State, local: &'a local::LocalState) -> Ve
     out
 }
 
+/// Whether an app is in the downloads.
+pub(crate) fn coming(state: &client::State, id: model::AppId) -> bool {
+    use model::DownloadPhase::{Done, Failed};
+    state.downloads.get(&id).is_some_and(|d| !matches!(d.phase, Done | Failed)) || state.download_requests.iter().any(|r| r.app_id == id)
+}
+
 /// What Steam knows about the owned apps among the [`entries`].
 pub fn listed<'a>(state: &'a client::State, local: &'a local::LocalState) -> impl Iterator<Item = &'a model::OwnedApp> {
     entries(state, local).into_iter().filter_map(|e| e.owned)
@@ -92,7 +98,7 @@ pub fn listed<'a>(state: &'a client::State, local: &'a local::LocalState) -> imp
 
 /// An app of the account that the library leaves out: see [`entries`].
 pub fn unlisted(state: &client::State, local: &local::LocalState, id: model::AppId) -> bool {
-    state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| !a.listed()) && !local.games.iter().any(|g| g.app_id == id)
+    state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| !a.listed()) && !coming(state, id) && !local.games.iter().any(|g| g.app_id == id)
 }
 
 /// The games whose page data (store details, news…) is kept in memory: the
@@ -153,6 +159,16 @@ mod listed_tests {
             app_id, name: "Spacewar".into(), install_dir: Default::default(), library: Default::default(), size_on_disk: 0, last_updated: None,
             last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
         };
+        // While it downloads it has a line with its progress.
+        let mut installs = client::State { apps: state.apps.clone(), ..Default::default() };
+        installs.apply(&client::Event::DownloadQueue(vec![client::download::InstallRequest { app_id: 480, ..Default::default() }]));
+        assert!(entries(&installs, &local).iter().any(|e| e.app_id == 480) && !unlisted(&installs, &local, 480) && unlisted(&installs, &local, 219));
+        installs.apply(&client::Event::DownloadQueue(vec![]));
+        let downloads = |phase| client::Event::Download(model::DownloadStatus { app_id: 480, phase, ..Default::default() });
+        installs.apply(&downloads(model::DownloadPhase::Downloading));
+        assert!(!unlisted(&installs, &local, 480));
+        installs.apply(&downloads(model::DownloadPhase::Failed));
+        assert!(unlisted(&installs, &local, 480));
         local.games.push(game(480));
         assert_eq!(ids(&local), [90, 480, 730].into());
         assert!(entries(&state, &local).iter().any(|e| e.app_id == 480 && e.owned.is_some() && e.installed.is_some()) && !unlisted(&state, &local, 480));

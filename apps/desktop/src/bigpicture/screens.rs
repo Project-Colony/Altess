@@ -548,7 +548,7 @@ fn library_fingerprint(bp: &BigPicture, f: &mut Frame) -> u64 {
     if let Some(apps) = &f.app.state.apps {
         apps.len().hash(&mut h);
         let mut id_sum = 0u64;
-        for app in apps.values().filter(|a| a.listed()) {
+        for app in apps.values().filter(|a| a.listed() || crate::builtin::coming(&f.app.state, a.app_id)) {
             id_sum = id_sum.wrapping_add(u64::from(app.app_id));
         }
         id_sum.hash(&mut h);
