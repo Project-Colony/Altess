@@ -58,6 +58,7 @@ pub mod game_page;
 mod private_apps;
 mod friend_categories;
 pub mod support;
+pub mod voice;
 mod pics;
 mod session;
 #[cfg_attr(windows, allow(dead_code))]
@@ -459,6 +460,8 @@ pub enum Command {
     Hub(hub::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
+    /// Voice chat: calls, its settings and the microphone test.
+    Voice(model::voice::VoiceOp),
     LogOut,
 }
 
@@ -657,6 +660,7 @@ impl std::fmt::Debug for Command {
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
+            Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -932,6 +936,7 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    Voice(model::voice::VoiceEvent),
 }
 
 /// How the client is connected to Steam right now.

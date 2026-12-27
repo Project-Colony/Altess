@@ -23,6 +23,8 @@ mod devices;
 mod notifications;
 #[path = "settings_storage.rs"]
 mod storage;
+#[path = "settings_voice.rs"]
+mod voice;
 
 /// Where Steam manages the authenticator, its backup codes and the devices.
 const STEAM_GUARD: &str = "https://store.steampowered.com/twofactor/manage";
@@ -35,6 +37,7 @@ pub(super) struct State {
     devices: devices::State,
     notifications: notifications::State,
     storage: storage::State,
+    voice: voice::State,
 }
 
 impl State {
@@ -67,6 +70,7 @@ fn entries() -> Vec<Entry<'static, Section>> {
         page(Section::Accessibility, t!("Accessibility"), g::ACCESS),
         Entry::Line,
         page(Section::Controller, t!("Controller|steam"), g::CONTROLLER),
+        page(Section::Voice, t!("Voice"), g::MICROPHONE),
         Entry::Line,
         page(Section::Appearance, t!("Appearance"), g::PALETTE),
         page(Section::Plugins, t!("Plugins"), g::PLUG),
@@ -89,6 +93,9 @@ impl Settings {
         }
         if self.section != Section::Notifications {
             self.steam.notifications.left();
+        }
+        if self.section != Section::Voice {
+            self.steam.voice.left(ctx);
         }
         let name = list.iter().find_map(|e| if let Entry::Page(section, name, _) = e { (*section == self.section).then_some(*name) } else { None });
         let (title, back) = match self.acct.view {
@@ -126,6 +133,7 @@ impl Settings {
             }
             Section::Accessibility => accessibility(ui, ctx, &self.flags),
             Section::Controller => self.controller.steam_show(ui, t, ctx),
+            Section::Voice => voice::show(ui, ctx, &mut self.steam.voice),
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
             Section::Plugins => _ = ctx.settings_for("plugins", ui),
             Section::About => about(ui),
@@ -686,7 +694,7 @@ mod tests {
     fn the_list_has_the_order_of_steam_and_then_auroras_own_pages() {
         let steam = "Account, Friends & Chat, Family, Security, -, Notifications, Interface, Store, Library, Downloads, Storage, Cloud, In Game";
         let compatibility = if cfg!(windows) { "" } else { ", Compatibility" };
-        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, -, Appearance, Plugins, About"));
+        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, -, Appearance, Plugins, About"));
     }
 
     /// The settings in a window, and what they work with.

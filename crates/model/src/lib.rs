@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Voice chat: calls, who's in them, and audio settings.
+pub mod voice;
+
 pub type AppId = u32;
 pub type SteamId = u64;
 pub type GroupChatId = u64;
