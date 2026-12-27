@@ -8,6 +8,8 @@ use model::{ChatMessage, MessageReaction, SteamId};
 
 /// Quartz, who has no other history.
 const PLAYFUL: SteamId = BASE + 103;
+/// Wren, who shares links.
+const LINKS: SteamId = BASE + 123;
 
 /// The emoticons are Steam's own ones, whose pictures are public.
 fn emoticons(now: u64) -> Emoticons {
@@ -58,6 +60,22 @@ pub fn history(now: u64) -> Event {
     ];
     let messages = said.into_iter().map(|(from, ago, raw, reactions)| ChatMessage { reactions, ..ChatMessage::new(PLAYFUL, from, raw, (now - ago, 0)) }).collect();
     Event::History { friend: PLAYFUL, messages }
+}
+
+/// What Steam makes of links: cards, an address that its filter took out, and one
+/// that hides behind another.
+pub fn links(now: u64) -> Event {
+    let trade = format!(r#"[tradeofferlink url="https://steamcommunity.com/tradeoffer/new/?partner={0}&token=Demo0000" partner="{0}"][/tradeofferlink]"#, model::steam_id_to_account(LINKS));
+    let said = [
+        (LINKS, 900, "[steamstore app=620]https://store.steampowered.com/app/620/[/steamstore]"),
+        (LINKS, 890, "this one was on sale last week"),
+        (ME, 800, "somebody sent me [filteredurl=http://steam-gifts.example/login]{LINK REMOVED}[/filteredurl]"),
+        (LINKS, 700, "never sign in at [url=https://steamcommunity.com.example.org/login]steamcommunity.com/login[/url]"),
+        (LINKS, 500, r#"[og url="https://www.example.org/portal-maps" title="The best maps for two players" desc="Twelve test chambers that need a friend, with the tricks that nobody tells you about." img="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/620/header.jpg"][/og]"#),
+        (LINKS, 300, &trade),
+    ];
+    let messages = said.into_iter().map(|(from, ago, raw)| ChatMessage::new(LINKS, from, raw, (now - ago, 0))).collect();
+    Event::History { friend: LINKS, messages }
 }
 
 /// What Steam makes of a message that comes in as markup.

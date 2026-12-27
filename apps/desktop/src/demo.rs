@@ -138,7 +138,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ..ChatMessage::new(ferris, ferris, "hop into our weekend squad group:", (now - 420, 0))
     });
     events.push(Event::History { friend: ferris, messages: history });
-    events.push(self::chat::history(now));
+    events.extend([self::chat::history(now), self::chat::links(now)]);
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
         steam_id: me,

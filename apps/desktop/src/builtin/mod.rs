@@ -5,6 +5,7 @@
 
 pub mod community;
 pub mod community_home;
+pub(crate) mod chat_cards;
 mod chat_image_picker;
 pub mod chat_render;
 pub mod emoticons;

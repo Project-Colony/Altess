@@ -1001,7 +1001,7 @@ impl<'a, C: Sender> Shown<'a, C> {
         let resp = match &m.parts[..] {
             _ if linked => None,
             [Piece::Effect(name)] => effect(ui, self.state, m, name),
-            parts => chat_render::render_message(ui, &self.links, self.state, parts, words),
+            parts => chat_render::render_message(ui, &self.links, self.state, parts, m.from, words),
         };
         if let Some(resp) = resp {
             menu::plain(&resp, |rows| self.entries(rows, m));

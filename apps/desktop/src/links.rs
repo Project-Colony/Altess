@@ -202,6 +202,20 @@ pub(crate) fn is_aurora_link(url: &str) -> bool {
     in_app(url).is_some() || parse(url).is_some_and(|link| !matches!(link, Link::Show | Link::Unsupported)) || big_picture_mode(url).is_some()
 }
 
+/// Makes steps to pages of Aurora out of the links in this window that the frame
+/// asks the browser to open, where Aurora has such a page. Call it after the
+/// window is drawn. True if there were any.
+pub(crate) fn follow(ctx: &egui::Context, actions: &mut Vec<extensions::Action>) -> bool {
+    let before = actions.len();
+    ctx.output_mut(|out| {
+        out.commands.retain(|command| {
+            let page = if let egui::OutputCommand::OpenUrl(url) = command { in_app(&url.url) } else { None };
+            page.map(|(page, arg)| actions.push(extensions::Action::Navigate { page, arg })).is_none()
+        });
+    });
+    actions.len() > before
+}
+
 /// Keep the destination of a Steam link without re-running its command.
 pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<&'a str> {
     let arg = arg?;
