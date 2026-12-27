@@ -509,6 +509,13 @@ impl HubView {
         }
         self.scroll_to = None;
         self.article = None;
+        // A question that nobody answered does not come back later.
+        self.groups.leave = None;
+    }
+
+    /// What was typed, asked and picked belongs to the account that is gone.
+    pub fn forget_account(&mut self) {
+        *self = Self { stack: std::mem::take(&mut self.stack), ..Self::default() };
     }
 
     /// Send a request once (until `retry`).
@@ -783,6 +790,8 @@ fn author(ui: &mut Ui, t: &Theme, io: &mut Io, id: SteamId, fallback: &str, size
 #[derive(Default)]
 pub struct Hub {
     view: HubView,
+    /// Whose pages these are.
+    account: SteamId,
 }
 
 impl Extension for Hub {
@@ -801,6 +810,15 @@ impl Extension for Hub {
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
+        let account = match event {
+            Event::LoggedOut { .. } | Event::LoginFailed(_) => 0,
+            Event::LoggedIn { steam_id, .. } => *steam_id,
+            _ => self.account,
+        };
+        if account != self.account {
+            self.account = account;
+            self.view.forget_account();
+        }
         match event {
             Event::WorkshopUnsubscribed { result, .. } => match result {
                 Ok(()) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
