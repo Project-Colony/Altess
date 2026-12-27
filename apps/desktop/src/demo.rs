@@ -12,6 +12,7 @@ mod cloud;
 mod friends;
 mod game_page;
 mod profile_page;
+mod remote;
 mod screenshots;
 mod tools;
 mod voice;
@@ -833,6 +834,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
         while let Some(cmd) = rx.recv().await {
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
@@ -914,6 +916,8 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::LoadRemotePcs => sink(pcs.list()),
+                Command::AskRemotePc { pc, ask } => pcs.ask(pc, ask).into_iter().for_each(|e| sink(e)),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),

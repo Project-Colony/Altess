@@ -636,7 +636,7 @@ fn heading(ui: &mut Ui, text: &str) -> Rect {
 }
 
 /// The game that is installed, between two lines.
-fn product(ui: &mut Ui, id: AppId, name: &str, size: u64) {
+pub(super) fn product(ui: &mut Ui, id: AppId, name: &str, size: u64) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
     let p = ui.painter();
     for y in [rect.top(), rect.bottom() - 1.0] {
