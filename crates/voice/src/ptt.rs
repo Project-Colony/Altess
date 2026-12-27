@@ -1,0 +1,257 @@
+//! The key for the microphone: which keys there are, whether the chosen one is
+//! held in whatever program is in front, and what it does.
+//!
+//! It looks only while a call or the microphone test runs, and the key still
+//! reaches the program that is in front.
+
+use crate::audio::{Backend, Stream};
+use model::voice::TalkMode;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+/// How long the microphone stays as it is after the key was let go.
+const RELEASE: Duration = Duration::from_millis(100);
+/// A second press within this time doesn't mute or unmute again.
+const BOUNCE: Duration = Duration::from_millis(150);
+
+/// One key: the name of its place on an American keyboard, as egui has it, the
+/// numbers Linux has for it (two when the number pad has one of the same name),
+/// and the name that keyboard maps have for it.
+type Key = (&'static str, &'static [u8], &'static str);
+
+#[rustfmt::skip]
+const KEYS: &[Key] = &[
+    ("A", &[30], "a"), ("B", &[48], "b"), ("C", &[46], "c"), ("D", &[32], "d"), ("E", &[18], "e"), ("F", &[33], "f"), ("G", &[34], "g"),
+    ("H", &[35], "h"), ("I", &[23], "i"), ("J", &[36], "j"), ("K", &[37], "k"), ("L", &[38], "l"), ("M", &[50], "m"), ("N", &[49], "n"),
+    ("O", &[24], "o"), ("P", &[25], "p"), ("Q", &[16], "q"), ("R", &[19], "r"), ("S", &[31], "s"), ("T", &[20], "t"), ("U", &[22], "u"),
+    ("V", &[47], "v"), ("W", &[17], "w"), ("X", &[45], "x"), ("Y", &[21], "y"), ("Z", &[44], "z"),
+    ("0", &[11, 82], "0"), ("1", &[2, 79], "1"), ("2", &[3, 80], "2"), ("3", &[4, 81], "3"), ("4", &[5, 75], "4"),
+    ("5", &[6, 76], "5"), ("6", &[7, 77], "6"), ("7", &[8, 71], "7"), ("8", &[9, 72], "8"), ("9", &[10, 73], "9"),
+    ("F1", &[59], "F1"), ("F2", &[60], "F2"), ("F3", &[61], "F3"), ("F4", &[62], "F4"), ("F5", &[63], "F5"), ("F6", &[64], "F6"),
+    ("F7", &[65], "F7"), ("F8", &[66], "F8"), ("F9", &[67], "F9"), ("F10", &[68], "F10"), ("F11", &[87], "F11"), ("F12", &[88], "F12"),
+    ("F13", &[183], "F13"), ("F14", &[184], "F14"), ("F15", &[185], "F15"), ("F16", &[186], "F16"), ("F17", &[187], "F17"), ("F18", &[188], "F18"),
+    ("F19", &[189], "F19"), ("F20", &[190], "F20"), ("F21", &[191], "F21"), ("F22", &[192], "F22"), ("F23", &[193], "F23"), ("F24", &[194], "F24"),
+    ("Space", &[57], "space"), ("Tab", &[15], "Tab"), ("Backspace", &[14], "BackSpace"), ("Enter", &[28, 96], "Return"),
+    ("Insert", &[110], "Insert"), ("Delete", &[111], "Delete"), ("Home", &[102], "Home"), ("End", &[107], "End"), ("PageUp", &[104], "Prior"), ("PageDown", &[109], "Next"),
+    ("Up", &[103], "Up"), ("Down", &[108], "Down"), ("Left", &[105], "Left"), ("Right", &[106], "Right"),
+    ("Backtick", &[41], "grave"), ("Minus", &[12, 74], "minus"), ("Equals", &[13], "equal"), ("Plus", &[78], "KP_Add"), ("OpenBracket", &[26], "bracketleft"), ("CloseBracket", &[27], "bracketright"),
+    ("Backslash", &[43], "backslash"), ("IntlBackslash", &[86], "less"), ("Semicolon", &[39], "semicolon"), ("Quote", &[40], "apostrophe"), ("Comma", &[51], "comma"), ("Period", &[52], "period"), ("Slash", &[53, 98], "slash"),
+    ("ShiftLeft", &[42], "Shift_L"), ("ShiftRight", &[54], "Shift_R"), ("ControlLeft", &[29], "Control_L"), ("ControlRight", &[97], "Control_R"),
+    ("AltLeft", &[56], "Alt_L"), ("AltRight", &[100], "Alt_R"), ("SuperLeft", &[125], "Super_L"), ("SuperRight", &[126], "Super_R"), ("Menu", &[127], "Menu"),
+    ("CapsLock", &[58], "Caps_Lock"), ("NumLock", &[69], "Num_Lock"), ("ScrollLock", &[70], "Scroll_Lock"), ("PrintScreen", &[99], "Print"), ("Pause", &[119], "Pause"),
+];
+
+/// The mouse buttons, with the numbers X11 has for them.
+const BUTTONS: &[(&str, u8)] = &[("MouseMiddle", 2), ("MouseRight", 3), ("Mouse4", 8), ("Mouse5", 9)];
+
+fn find(name: &str) -> Option<&'static Key> {
+    KEYS.iter().find(|k| k.0 == name)
+}
+
+/// Is this a key or mouse button that can be chosen?
+pub fn known(name: &str) -> bool {
+    find(name).is_some() || BUTTONS.iter().any(|b| b.0 == name)
+}
+
+// ---------- whether it is held ----------
+
+/// Who saw the key go down.
+#[derive(Debug, Clone, Copy)]
+pub enum Seen {
+    /// A window of Aurora itself.
+    Window = 1,
+    /// X11, or XWayland while one of its windows is in front.
+    X11 = 2,
+    /// The desktop, for windows of Wayland.
+    Desktop = 4,
+}
+
+struct Held {
+    name: String,
+    /// One bit for each [`Seen`].
+    by: Mutex<u8>,
+    tx: Sender<bool>,
+}
+
+/// Tells whether the key is held. A clone is the same key.
+#[derive(Clone)]
+pub struct KeyState(Arc<Held>);
+
+impl KeyState {
+    pub fn set(&self, seen: Seen, down: bool) {
+        let mut by = self.0.by.lock().unwrap();
+        let was = *by;
+        *by = if down { was | seen as u8 } else { was & !(seen as u8) };
+        // Two of them can see the same press: it counts until none holds it.
+        if (was == 0) != (*by == 0) {
+            let _ = self.0.tx.send(*by != 0);
+        }
+    }
+}
+
+/// The keys that are followed now, for [`window_key`].
+static FOLLOWED: Mutex<Vec<Weak<Held>>> = Mutex::new(Vec::new());
+
+/// A key or mouse button in a window of Aurora. On Wayland nobody else sees it.
+pub fn window_key(name: &str, down: bool) {
+    FOLLOWED.lock().unwrap().iter().filter_map(Weak::upgrade).filter(|h| h.name == name).for_each(|h| KeyState(h).set(Seen::Window, down));
+}
+
+/// The window lost the keyboard, and won't hear that a key was let go.
+pub fn window_left() {
+    FOLLOWED.lock().unwrap().iter().filter_map(Weak::upgrade).for_each(|h| KeyState(h).set(Seen::Window, false));
+}
+
+/// Follows one key until it is dropped.
+pub(crate) struct Follow {
+    state: KeyState,
+    rx: Receiver<bool>,
+    _elsewhere: Option<Box<dyn Stream>>,
+}
+
+impl Follow {
+    pub fn new(name: &str, backend: &dyn Backend) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let held = Arc::new(Held { name: name.into(), by: Mutex::new(0), tx });
+        let mut all = FOLLOWED.lock().unwrap();
+        all.retain(|h| h.strong_count() > 0);
+        all.push(Arc::downgrade(&held));
+        let state = KeyState(held);
+        Self { _elsewhere: backend.follow_key(name, state.clone()), state, rx }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.state.0.name
+    }
+
+    /// The next time it went down or up.
+    pub fn next(&self) -> Option<bool> {
+        self.rx.try_recv().ok()
+    }
+}
+
+// ---------- what it does ----------
+
+/// What a press or release does besides opening and closing the microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Does {
+    Nothing,
+    /// The microphone opened or closed, which has a sound.
+    Opened,
+    Closed,
+    /// Mutes, or unmutes when it is muted.
+    ToggleMute,
+}
+
+/// The key and the microphone.
+pub(crate) struct Talk {
+    mode: TalkMode,
+    down: bool,
+    released: Option<Instant>,
+    toggled: Option<Instant>,
+}
+
+impl Talk {
+    pub fn new(mode: TalkMode) -> Self {
+        Self { mode, down: false, released: None, toggled: None }
+    }
+
+    pub fn mode(&self) -> TalkMode {
+        self.mode
+    }
+
+    pub fn key(&mut self, down: bool, now: Instant) -> Does {
+        self.down = down;
+        if !down {
+            self.released = Some(now);
+        }
+        match (self.mode, down) {
+            (TalkMode::Open, true) if self.toggled.is_none_or(|t| now - t >= BOUNCE) => {
+                self.toggled = Some(now);
+                Does::ToggleMute
+            }
+            (TalkMode::Open, _) => Does::Nothing,
+            (TalkMode::PushToTalk, true) | (TalkMode::PushToMute, false) => Does::Opened,
+            (TalkMode::PushToTalk, false) | (TalkMode::PushToMute, true) => Does::Closed,
+        }
+    }
+
+    /// Whether the microphone is open. After the key was let go it stays as it
+    /// was for a moment, so that the end of a word isn't cut.
+    pub fn open(&self, now: Instant) -> bool {
+        let held = self.down || self.released.is_some_and(|t| now - t < RELEASE);
+        match self.mode {
+            TalkMode::Open => true,
+            TalkMode::PushToTalk => held,
+            TalkMode::PushToMute => !held,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_key_opens_or_closes_the_microphone_and_lets_go_a_little_later() {
+        let start = Instant::now();
+        let mut talk = Talk::new(TalkMode::PushToTalk);
+        assert!(!talk.open(start), "closed before the first press");
+        assert_eq!(talk.key(true, start), Does::Opened);
+        assert!(talk.open(start));
+        assert_eq!(talk.key(false, start + ms(500)), Does::Closed);
+        assert!(talk.open(start + ms(599)) && !talk.open(start + ms(600)));
+
+        let mut mute = Talk::new(TalkMode::PushToMute);
+        assert!(mute.open(start));
+        assert_eq!(mute.key(true, start), Does::Closed);
+        assert!(!mute.open(start));
+        assert_eq!(mute.key(false, start + ms(500)), Does::Opened);
+        assert!(!mute.open(start + ms(599)) && mute.open(start + ms(600)));
+    }
+
+    #[test]
+    fn with_an_open_microphone_the_key_mutes() {
+        let start = Instant::now();
+        let mut talk = Talk::new(TalkMode::Open);
+        assert_eq!(talk.key(true, start), Does::ToggleMute);
+        assert_eq!(talk.key(false, start + ms(20)), Does::Nothing);
+        assert_eq!(talk.key(true, start + ms(100)), Does::Nothing, "a key that bounces");
+        assert_eq!(talk.key(true, start + ms(400)), Does::ToggleMute);
+        assert!(talk.open(start), "muting is not the key's business");
+    }
+
+    #[test]
+    fn a_key_that_two_see_is_held_until_both_let_go() {
+        let f = Follow::new("Pause", &crate::testing::FakeSound::default());
+        let changes = || std::iter::from_fn(|| f.next()).collect::<Vec<_>>();
+        window_key("Pause", true);
+        window_key("Pause", true); // the keyboard repeats it
+        f.state.set(Seen::X11, true);
+        window_key("ScrollLock", true);
+        assert_eq!(changes(), [true]);
+        window_key("Pause", false);
+        assert!(changes().is_empty());
+        f.state.set(Seen::X11, false);
+        assert_eq!(changes(), [false]);
+        let _alone = crate::testing::KEYBOARD.lock();
+        window_key("Pause", true);
+        window_left();
+        assert_eq!(changes(), [true, false]);
+    }
+
+    #[test]
+    fn every_key_is_there_once() {
+        let mut codes: Vec<u8> = KEYS.iter().flat_map(|k| k.1).copied().collect();
+        let count = codes.len();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), count);
+        assert!(known("Q") && known("Mouse4") && !known("Escape") && !known("Nope"));
+    }
+}

@@ -1,10 +1,11 @@
 //! Runs a call's audio: microphone to the server, the server to the speakers.
 
 use crate::audio::{Backend, Stream};
+use crate::mic::{Blip, Mic};
 use crate::codec::{Encoder, FRAME};
 use crate::mix::Mixer;
 use crate::transport::{Transport, TransportEvent};
-use model::voice::MOST_VOLUME;
+use model::voice::{TalkMode, Threshold};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -25,8 +26,8 @@ const TALKING_HOLD: u32 = 15;
 /// Stands for "you" in the list of who's talking.
 pub const ME: u32 = 0;
 
-/// What a call starts with.
-#[derive(Debug, Clone)]
+/// What a call and the microphone test go by.
+#[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
     /// `None` is the system default.
     pub input: Option<String>,
@@ -35,11 +36,28 @@ pub struct EngineConfig {
     pub output_gain: f32,
     pub muted: bool,
     pub deaf: bool,
+    pub mode: TalkMode,
+    /// See [`crate::ptt::known`].
+    pub key: Option<String>,
+    /// A sound when the key opens or closes the microphone.
+    pub toggle_sound: bool,
+    pub threshold: Threshold,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
-        Self { input: None, output: None, input_gain: 1.0, output_gain: 1.0, muted: false, deaf: false }
+        Self {
+            input: None,
+            output: None,
+            input_gain: 1.0,
+            output_gain: 1.0,
+            muted: false,
+            deaf: false,
+            mode: TalkMode::default(),
+            key: None,
+            toggle_sound: true,
+            threshold: Threshold::default(),
+        }
     }
 }
 
@@ -54,6 +72,8 @@ pub enum EngineEvent {
     NoSpeakers(String),
     /// Who's talking changed (stream numbers, [`ME`] for you).
     Talking(Vec<u32>),
+    /// The key muted the microphone or opened it again.
+    Muted(bool),
     /// The connection is gone for good.
     Failed(String),
 }
@@ -62,14 +82,12 @@ pub type OnEvent = Box<dyn Fn(EngineEvent) + Send>;
 
 enum Control {
     Speakers(Vec<u32>),
-    InputGain(f32),
-    Input(Option<String>),
-    Output(Option<String>),
+    Mute(bool),
+    Tune(Box<EngineConfig>),
 }
 
 struct Shared {
     stop: AtomicBool,
-    muted: AtomicBool,
     /// Off until the call is really joined, so nothing is sent while ringing.
     transmit: AtomicBool,
     mixer: Mutex<Mixer>,
@@ -87,7 +105,7 @@ impl Engine {
     pub fn start(link: Box<dyn Transport>, config: EngineConfig, backend: Box<dyn Backend>, on_event: OnEvent) -> Self {
         let mut mixer = Mixer::new(config.output_gain);
         mixer.set_deaf(config.deaf);
-        let shared = Arc::new(Shared { stop: AtomicBool::new(false), muted: AtomicBool::new(config.muted), transmit: AtomicBool::new(false), mixer: Mutex::new(mixer) });
+        let shared = Arc::new(Shared { stop: AtomicBool::new(false), transmit: AtomicBool::new(false), mixer: Mutex::new(mixer) });
         let (control, controls) = mpsc::channel();
         let state = shared.clone();
         let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(link, config, backend, state, controls, on_event)).expect("starting the voice thread");
@@ -100,19 +118,16 @@ impl Engine {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.shared.muted.store(muted, Ordering::Relaxed);
+        let _ = self.control.send(Control::Mute(muted));
     }
 
     pub fn set_deaf(&self, deaf: bool) {
         self.shared.mixer.lock().unwrap().set_deaf(deaf);
     }
 
-    pub fn set_output_gain(&self, gain: f32) {
-        self.shared.mixer.lock().unwrap().set_master(gain);
-    }
-
-    pub fn set_input_gain(&self, gain: f32) {
-        let _ = self.control.send(Control::InputGain(gain));
+    /// Takes over changed settings. Mute and deafen have calls of their own.
+    pub fn tune(&self, config: EngineConfig) {
+        let _ = self.control.send(Control::Tune(Box::new(config)));
     }
 
     /// One person's volume, by their stream number.
@@ -123,14 +138,6 @@ impl Engine {
     /// Who's in the call now, by stream number.
     pub fn set_speakers(&self, ssrcs: Vec<u32>) {
         let _ = self.control.send(Control::Speakers(ssrcs));
-    }
-
-    pub fn set_input_device(&self, device: Option<String>) {
-        let _ = self.control.send(Control::Input(device));
-    }
-
-    pub fn set_output_device(&self, device: Option<String>) {
-        let _ = self.control.send(Control::Output(device));
     }
 }
 
@@ -143,7 +150,7 @@ impl Drop for Engine {
     }
 }
 
-fn open_mic(backend: &dyn Backend, device: Option<&str>, tx: SyncSender<Vec<f32>>) -> Result<Box<dyn Stream>, String> {
+pub(crate) fn open_mic(backend: &dyn Backend, device: Option<&str>, tx: SyncSender<Vec<f32>>) -> Result<Box<dyn Stream>, String> {
     backend.open_input(
         device,
         Box::new(move |frame| {
@@ -155,9 +162,13 @@ fn open_mic(backend: &dyn Backend, device: Option<&str>, tx: SyncSender<Vec<f32>
     )
 }
 
-fn open_speakers(backend: &dyn Backend, device: Option<&str>, shared: &Arc<Shared>) -> Result<Box<dyn Stream>, String> {
-    let shared = shared.clone();
-    backend.open_output(device, Box::new(move |out| shared.mixer.lock().unwrap().pull(out)))
+fn open_speakers(backend: &dyn Backend, device: Option<&str>, shared: &Arc<Shared>, blip: &Blip) -> Result<Box<dyn Stream>, String> {
+    let (shared, blip) = (shared.clone(), blip.clone());
+    let pull = move |out: &mut [f32]| {
+        shared.mixer.lock().unwrap().pull(out);
+        blip.mix_into(out);
+    };
+    backend.open_output(device, Box::new(pull))
 }
 
 /// Turns microphone frames into packets.
@@ -165,37 +176,26 @@ struct Sender {
     encoder: Encoder,
     seq: u64,
     time: u32,
-    gain: f32,
     silent_run: u32,
     talking: u32,
 }
 
 impl Sender {
-    fn new(gain: f32, ssrc: u32) -> Result<Self, String> {
+    fn new(ssrc: u32) -> Result<Self, String> {
         // A start that isn't predictable, as RTP asks for.
         let seq = (ssrc as u64 ^ std::process::id() as u64) & 0x3fff;
-        Ok(Self { encoder: Encoder::new()?, seq, time: ssrc.rotate_left(13), gain, silent_run: 0, talking: 0 })
+        Ok(Self { encoder: Encoder::new()?, seq, time: ssrc.rotate_left(13), silent_run: 0, talking: 0 })
     }
 
-    /// One frame; `open` is false while muted.
-    fn frame(&mut self, pcm: &[f32], open: bool, link: &mut dyn Transport) {
-        let mut out = [0f32; FRAME];
-        if open {
-            let mut power = 0.0;
-            for (o, s) in out.iter_mut().zip(pcm) {
-                *o = (*s * self.gain).clamp(-1.0, 1.0);
-                power += *o * *o;
-            }
-            if (power / FRAME as f32).sqrt() > TALKING_LEVEL {
-                self.talking = TALKING_HOLD;
-            } else {
-                self.talking = self.talking.saturating_sub(1);
-            }
+    fn frame(&mut self, pcm: &[f32], link: &mut dyn Transport) {
+        let power = pcm.iter().map(|s| s * s).sum::<f32>();
+        if (power / FRAME as f32).sqrt() > TALKING_LEVEL {
+            self.talking = TALKING_HOLD;
         } else {
-            self.talking = 0;
+            self.talking = self.talking.saturating_sub(1);
         }
         let mut packet = [0u8; 500];
-        let n = match self.encoder.encode(&out, &mut packet) {
+        let n = match self.encoder.encode(pcm, &mut packet) {
             Ok(n) => n,
             Err(e) => {
                 tracing::debug!("voice: {e}");
@@ -218,23 +218,25 @@ impl Sender {
     }
 }
 
-fn run(mut link: Box<dyn Transport>, config: EngineConfig, backend: Box<dyn Backend>, shared: Arc<Shared>, controls: Receiver<Control>, on_event: OnEvent) {
-    let mut sender = match Sender::new(config.input_gain, link.ssrc()) {
+fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn Backend>, shared: Arc<Shared>, controls: Receiver<Control>, on_event: OnEvent) {
+    let mut sender = match Sender::new(link.ssrc()) {
         Ok(s) => s,
         Err(e) => {
             on_event(EngineEvent::Failed(e));
             return;
         }
     };
+    let blip = Blip::default();
+    let mut mic = Mic::new(&config, backend.as_ref(), blip.clone());
     let (mic_tx, mic_rx) = mpsc::sync_channel::<Vec<f32>>(10);
-    let mut mic = match open_mic(backend.as_ref(), config.input.as_deref(), mic_tx.clone()) {
+    let mut recording = match open_mic(backend.as_ref(), config.input.as_deref(), mic_tx.clone()) {
         Ok(s) => Some(s),
         Err(e) => {
             on_event(EngineEvent::NoMic(e));
             None
         }
     };
-    let mut speakers = match open_speakers(backend.as_ref(), config.output.as_deref(), &shared) {
+    let mut speakers = match open_speakers(backend.as_ref(), config.output.as_deref(), &shared, &blip) {
         Ok(s) => Some(s),
         Err(e) => {
             on_event(EngineEvent::NoSpeakers(e));
@@ -255,30 +257,37 @@ fn run(mut link: Box<dyn Transport>, config: EngineConfig, backend: Box<dyn Back
                     link.expect_speakers(&list);
                     shared.mixer.lock().unwrap().retain(&list);
                 }
-                Control::InputGain(g) => sender.gain = g.clamp(0.0, MOST_VOLUME),
-                Control::Input(device) => {
-                    mic = None; // close the old one first
-                    while mic_rx.try_recv().is_ok() {}
-                    match open_mic(backend.as_ref(), device.as_deref(), mic_tx.clone()) {
-                        Ok(s) => mic = Some(s),
-                        Err(e) => on_event(EngineEvent::NoMic(e)),
+                Control::Mute(muted) => mic.muted = muted,
+                Control::Tune(new) => {
+                    let old = std::mem::replace(&mut config, *new);
+                    mic.tune(&config, backend.as_ref());
+                    shared.mixer.lock().unwrap().set_master(config.output_gain);
+                    if config.input != old.input {
+                        recording = None; // close the old one first
+                        while mic_rx.try_recv().is_ok() {}
+                        match open_mic(backend.as_ref(), config.input.as_deref(), mic_tx.clone()) {
+                            Ok(s) => recording = Some(s),
+                            Err(e) => on_event(EngineEvent::NoMic(e)),
+                        }
                     }
-                }
-                Control::Output(device) => {
-                    speakers = None;
-                    match open_speakers(backend.as_ref(), device.as_deref(), &shared) {
-                        Ok(s) => speakers = Some(s),
-                        Err(e) => on_event(EngineEvent::NoSpeakers(e)),
+                    if config.output != old.output {
+                        speakers = None;
+                        match open_speakers(backend.as_ref(), config.output.as_deref(), &shared, &blip) {
+                            Ok(s) => speakers = Some(s),
+                            Err(e) => on_event(EngineEvent::NoSpeakers(e)),
+                        }
                     }
                 }
             }
         }
 
+        if mic.keys(Instant::now()) {
+            on_event(EngineEvent::Muted(mic.muted));
+        }
         let transmit = connected && shared.transmit.load(Ordering::Relaxed);
-        let open = transmit && !shared.muted.load(Ordering::Relaxed);
         while let Ok(frame) = mic_rx.try_recv() {
             if transmit {
-                sender.frame(&frame, open, link.as_mut());
+                sender.frame(&mic.frame(&frame, Instant::now()), link.as_mut());
             }
         }
         if !transmit {
@@ -320,7 +329,7 @@ fn run(mut link: Box<dyn Transport>, config: EngineConfig, backend: Box<dyn Back
             }
         }
     }
-    drop(mic);
+    drop(recording);
     drop(speakers);
 }
 
@@ -352,101 +361,30 @@ impl Roster {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::{OnFrame, Pull};
-    use crate::codec::{pitch, tone};
-    use crate::exchange::Exchange;
+    use crate::ptt::window_key;
     use crate::sdp::Description;
+    use crate::testing::{Exchange, FakeSound};
 
     const ECHO_SSRC: u32 = 5001;
-
-    /// Plays a 440 Hz tone into the "microphone" and keeps what reaches the
-    /// "speakers".
-    struct FakeAudio {
-        heard: Arc<Mutex<Vec<f32>>>,
-        mic_works: bool,
-    }
-
-    struct FakeStream(Arc<AtomicBool>, Option<JoinHandle<()>>);
-
-    impl Stream for FakeStream {}
-
-    impl Drop for FakeStream {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Relaxed);
-            if let Some(t) = self.1.take() {
-                let _ = t.join();
-            }
-        }
-    }
-
-    fn every_20ms(mut f: impl FnMut(usize) + Send + 'static) -> Box<dyn Stream> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let t = std::thread::spawn(move || {
-            let mut next = Instant::now();
-            let mut n = 0;
-            while !flag.load(Ordering::Relaxed) {
-                f(n);
-                n += 1;
-                next += Duration::from_millis(20);
-                let now = Instant::now();
-                // A stalled test machine must not fire a burst of catch-up
-                // callbacks: that floods the mixer with empty pulls or drops
-                // microphone frames. Skip missed ticks and stay at 20 ms pace.
-                if next <= now {
-                    next = now + Duration::from_millis(20);
-                }
-                std::thread::sleep(next.saturating_duration_since(Instant::now()));
-            }
-        });
-        Box::new(FakeStream(stop, Some(t)))
-    }
-
-    impl Backend for FakeAudio {
-        fn open_input(&self, _device: Option<&str>, mut on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
-            if !self.mic_works {
-                return Err("no microphone".into());
-            }
-            Ok(every_20ms(move |n| on_frame(&tone(n, 440.0))))
-        }
-
-        fn open_output(&self, _device: Option<&str>, mut pull: Pull) -> Result<Box<dyn Stream>, String> {
-            let heard = self.heard.clone();
-            Ok(every_20ms(move |_| {
-                let mut f = [0f32; FRAME];
-                pull(&mut f);
-                heard.lock().unwrap().extend_from_slice(&f);
-            }))
-        }
-    }
 
     struct Call {
         engine: Engine,
         events: Receiver<EngineEvent>,
-        heard: Arc<Mutex<Vec<f32>>>,
+        sound: FakeSound,
         server: Exchange,
         ssrc: u32,
     }
 
     /// A call with a server that sends everything back as another person.
-    fn start(config: EngineConfig, mic_works: bool) -> Call {
+    fn start(config: EngineConfig, sound: FakeSound) -> Call {
         let server = Exchange::default();
         let mut link = server.connect();
         let (answer, ssrc) = server.answer(&link.offer(), &[ECHO_SSRC]);
         server.echo(ssrc, ECHO_SSRC);
         link.apply_answer(&Description::from_json(&answer).unwrap()).unwrap();
-        let heard = Arc::new(Mutex::new(Vec::new()));
         let (tx, events) = mpsc::channel();
-        let tx = Mutex::new(tx);
-        let engine = Engine::start(
-            link,
-            config,
-            Box::new(FakeAudio { heard: heard.clone(), mic_works }),
-            Box::new(move |e| {
-                let _ = tx.lock().unwrap().send(e);
-            }),
-        );
-        Call { engine, events, heard, server, ssrc }
+        let engine = Engine::start(link, config, Box::new(sound.clone()), Box::new(move |e| _ = tx.send(e)));
+        Call { engine, events, sound, server, ssrc }
     }
 
     impl Call {
@@ -460,6 +398,12 @@ mod tests {
             false
         }
 
+        fn join(&self) {
+            assert!(self.wait_for(|e| *e == EngineEvent::Connected));
+            self.engine.set_transmit(true);
+        }
+
+        /// How many packets arrived in all.
         fn finish(self) -> usize {
             drop(self.engine);
             self.server.arrived(self.ssrc)
@@ -468,41 +412,16 @@ mod tests {
 
     #[test]
     fn your_voice_goes_out_and_comes_back_as_another_person() {
-        let call = start(EngineConfig::default(), true);
-        assert!(call.wait_for(|e| *e == EngineEvent::Connected));
-        call.engine.set_transmit(true);
+        let call = start(EngineConfig::default(), FakeSound::new(440.0));
+        call.join();
         assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.contains(&ME) && t.contains(&ECHO_SSRC))), "you and the echo both show as talking");
-        let piece = FRAME * 5;
-        let started = call.heard.lock().unwrap().len();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut hz = Vec::new();
-        while Instant::now() < deadline {
-            let heard = call.heard.lock().unwrap();
-            hz = heard[started..]
-                .chunks_exact(piece)
-                .filter(|p| p.iter().map(|s| s * s).sum::<f32>() / p.len() as f32 > 0.003)
-                .map(pitch)
-                .collect();
-            if hz.len() >= 5 {
-                break;
-            }
-            drop(heard);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            hz.len() >= 5,
-            "only {} voiced pieces arrived within 5 seconds",
-            hz.len()
-        );
-        hz.sort_by(f32::total_cmp);
-        let hz = hz[hz.len() / 2];
-        assert!((hz - 440.0).abs() < 20.0, "heard {hz} Hz");
+        assert!(call.sound.plays(440.0));
         assert!(call.finish() > 20);
     }
 
     #[test]
     fn nothing_is_sent_until_the_call_is_joined() {
-        let call = start(EngineConfig::default(), true);
+        let call = start(EngineConfig::default(), FakeSound::new(440.0));
         assert!(call.wait_for(|e| *e == EngineEvent::Connected));
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(call.finish(), 0, "the microphone stays private while ringing");
@@ -510,18 +429,63 @@ mod tests {
 
     #[test]
     fn muted_sends_no_voice() {
-        let call = start(EngineConfig { muted: true, ..Default::default() }, true);
-        assert!(call.wait_for(|e| *e == EngineEvent::Connected));
-        call.engine.set_transmit(true);
-        std::thread::sleep(Duration::from_millis(800));
-        let heard = call.heard.lock().unwrap().clone();
-        assert!(heard.iter().all(|s| s.abs() < 0.02), "only silence came back");
+        let call = start(EngineConfig { muted: true, ..Default::default() }, FakeSound::new(440.0));
+        call.join();
+        assert!(call.sound.stays_silent(Duration::from_millis(800)));
+        call.engine.set_muted(false);
+        assert!(call.sound.plays(440.0));
+        call.finish();
+    }
+
+    #[test]
+    fn push_to_talk_sends_only_while_the_key_is_held() {
+        let quiet = EngineConfig { toggle_sound: false, mode: TalkMode::PushToTalk, key: Some("F20".into()), ..Default::default() };
+        let call = start(quiet, FakeSound::new(440.0));
+        call.join();
+        assert!(call.sound.stays_silent(Duration::from_millis(600)));
+        let _alone = crate::testing::KEYBOARD.lock();
+        window_key("F20", true);
+        assert!(call.sound.plays(440.0));
+        window_key("F20", false);
+        std::thread::sleep(Duration::from_millis(400)); // what is on its way still plays
+        assert!(call.sound.stays_silent(Duration::from_millis(400)));
+        call.finish();
+    }
+
+    #[test]
+    fn with_an_open_microphone_the_key_mutes_and_tells() {
+        let call = start(EngineConfig { key: Some("F19".into()), ..Default::default() }, FakeSound::new(440.0));
+        call.join();
+        assert!(call.sound.plays(440.0));
+        window_key("F19", true);
+        window_key("F19", false);
+        assert!(call.wait_for(|e| *e == EngineEvent::Muted(true)));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(call.sound.stays_silent(Duration::from_millis(400)));
+        window_key("F19", true);
+        assert!(call.wait_for(|e| *e == EngineEvent::Muted(false)));
+        assert!(call.sound.plays(440.0));
+        call.finish();
+    }
+
+    #[test]
+    fn another_device_takes_over_during_the_call() {
+        let sound = FakeSound::new(440.0);
+        sound.add_microphone(Some("headset"), 1000.0);
+        let call = start(EngineConfig::default(), sound);
+        call.join();
+        assert!(call.sound.plays(440.0));
+        call.engine.tune(EngineConfig { input: Some("headset".into()), output: Some("headset".into()), ..Default::default() });
+        assert!(call.sound.plays(1000.0));
+        assert_eq!(call.sound.output().as_deref(), Some("headset"));
+        call.engine.tune(EngineConfig { input: Some("gone".into()), ..Default::default() });
+        assert!(call.wait_for(|e| *e == EngineEvent::NoMic("no microphone".into())));
         call.finish();
     }
 
     #[test]
     fn no_microphone_still_joins_to_listen() {
-        let call = start(EngineConfig::default(), false);
+        let call = start(EngineConfig::default(), FakeSound::default());
         assert!(call.wait_for(|e| matches!(e, EngineEvent::NoMic(_))));
         assert!(call.wait_for(|e| *e == EngineEvent::Connected));
         call.finish();

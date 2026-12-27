@@ -1,6 +1,7 @@
 //! Microphones and speakers. Everything here is 48 kHz, one channel, in
 //! 20 ms frames; the system converts to and from what the device uses.
 
+use crate::ptt::KeyState;
 use model::voice::AudioDevice;
 
 #[cfg(target_os = "linux")]
@@ -32,10 +33,17 @@ pub type Pull = Box<dyn FnMut(&mut [f32]) + Send>;
 /// Something playing or recording; dropping it stops it.
 pub trait Stream: Send {}
 
-/// Where audio comes from and goes to (tests use a stand-in).
+/// Where audio comes from and goes to, and who sees the key to talk (tests use
+/// a stand-in).
 pub trait Backend: Send {
     fn open_input(&self, device: Option<&str>, on_frame: OnFrame) -> Result<Box<dyn Stream>, String>;
     fn open_output(&self, device: Option<&str>, pull: Pull) -> Result<Box<dyn Stream>, String>;
+
+    /// Tell `state` about a key while other programs are in front. Those of
+    /// Aurora's own windows come from [`crate::ptt::window_key`].
+    fn follow_key(&self, _name: &str, _state: KeyState) -> Option<Box<dyn Stream>> {
+        None
+    }
 }
 
 /// The real devices.

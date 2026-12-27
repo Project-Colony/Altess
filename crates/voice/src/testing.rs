@@ -1,12 +1,18 @@
-//! A voice server in memory, for tests: what one person sends reaches the
-//! others of the call, without a network.
+//! Stand-ins for tests: a voice server in memory, where what one person sends
+//! reaches the others of the call, and sound without devices.
 
+use crate::audio::{Backend, OnFrame, Pull, Stream};
+use crate::codec::{FRAME, SAMPLE_RATE};
 use crate::sdp::{Description, LocalOffer};
 use crate::transport::{Transport, TransportEvent};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Held by tests that keep a key pressed, or let go of all of them.
+pub static KEYBOARD: Mutex<()> = Mutex::new(());
 
 type Lose = Box<dyn FnMut(u32, u64) -> bool + Send>;
 
@@ -141,5 +147,131 @@ impl Transport for MemoryTransport {
 impl Drop for MemoryTransport {
     fn drop(&mut self) {
         self.exchange.cut(self.ssrc);
+    }
+}
+
+/// 20 ms of a tone, `frame` frames after its beginning.
+pub fn tone(frame: usize, hz: f32) -> Vec<f32> {
+    (0..FRAME).map(|i| (((frame * FRAME + i) as f32 / SAMPLE_RATE as f32) * hz * std::f32::consts::TAU).sin() * 0.3).collect()
+}
+
+/// The pitch of a signal from how often it crosses zero.
+pub fn pitch(pcm: &[f32]) -> f32 {
+    let crossings = pcm.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32;
+    crossings / 2.0 / (pcm.len() as f32 / SAMPLE_RATE as f32)
+}
+
+#[derive(Default)]
+struct Sound {
+    /// The tone that each microphone hears. The key is the device, `None` the
+    /// default one.
+    mics: HashMap<Option<String>, f32>,
+    heard: Vec<f32>,
+    /// The output that was opened last.
+    output: Option<String>,
+}
+
+/// Microphones that hear a tone, and speakers that keep what they play. A clone
+/// is the same.
+#[derive(Clone, Default)]
+pub struct FakeSound(Arc<Mutex<Sound>>);
+
+impl FakeSound {
+    /// With a default microphone. There is none in `FakeSound::default()`.
+    pub fn new(hz: f32) -> Self {
+        let sound = Self::default();
+        sound.add_microphone(None, hz);
+        sound
+    }
+
+    pub fn add_microphone(&self, device: Option<&str>, hz: f32) {
+        self.0.lock().unwrap().mics.insert(device.map(String::from), hz);
+    }
+
+    /// Everything the speakers have played, silence too.
+    pub fn heard(&self) -> Vec<f32> {
+        self.0.lock().unwrap().heard.clone()
+    }
+
+    pub fn output(&self) -> Option<String> {
+        self.0.lock().unwrap().output.clone()
+    }
+
+    /// Waits until the speakers play a tone, from now on. A tenth of a second
+    /// at a time, and most of five of them have to be right: a busy computer
+    /// drops some.
+    pub fn plays(&self, hz: f32) -> bool {
+        let start = self.0.lock().unwrap().heard.len();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            let heard = self.0.lock().unwrap().heard[start..].to_vec();
+            let loud = |p: &&[f32]| p.iter().map(|s| s * s).sum::<f32>() / p.len() as f32 > 0.003;
+            let right: Vec<bool> = heard.chunks_exact(FRAME * 5).filter(loud).map(|p| (pitch(p) - hz).abs() < 20.0).collect();
+            if right.len() >= 5 && right[right.len() - 5..].iter().filter(|r| **r).count() >= 3 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Whether the speakers stay silent for this long.
+    pub fn stays_silent(&self, time: Duration) -> bool {
+        let start = self.0.lock().unwrap().heard.len();
+        std::thread::sleep(time);
+        self.0.lock().unwrap().heard[start..].iter().all(|s| s.abs() < 0.02)
+    }
+}
+
+struct Ticking(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+impl Stream for Ticking {}
+
+impl Drop for Ticking {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        if let Some(t) = self.1.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn every_20ms(mut f: impl FnMut(usize) + Send + 'static) -> Box<dyn Stream> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let t = std::thread::spawn(move || {
+        let mut next = Instant::now();
+        let mut n = 0;
+        while !flag.load(Ordering::Relaxed) {
+            f(n);
+            n += 1;
+            next += Duration::from_millis(20);
+            let now = Instant::now();
+            // A stalled test machine must not fire a burst of catch-up
+            // callbacks: that floods the mixer with empty pulls or drops
+            // microphone frames. Skip missed ticks and stay at 20 ms pace.
+            if next <= now {
+                next = now + Duration::from_millis(20);
+            }
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    });
+    Box::new(Ticking(stop, Some(t)))
+}
+
+impl Backend for FakeSound {
+    fn open_input(&self, device: Option<&str>, mut on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
+        let hz = *self.0.lock().unwrap().mics.get(&device.map(String::from)).ok_or("no microphone")?;
+        Ok(every_20ms(move |n| on_frame(&tone(n, hz))))
+    }
+
+    fn open_output(&self, device: Option<&str>, mut pull: Pull) -> Result<Box<dyn Stream>, String> {
+        self.0.lock().unwrap().output = device.map(String::from);
+        let sound = self.0.clone();
+        Ok(every_20ms(move |_| {
+            let mut f = [0f32; FRAME];
+            pull(&mut f);
+            sound.lock().unwrap().heard.extend_from_slice(&f);
+        }))
     }
 }

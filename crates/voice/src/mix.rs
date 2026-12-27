@@ -211,7 +211,8 @@ fn soft_clip(s: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{Encoder, pitch, tone};
+    use crate::codec::Encoder;
+    use crate::testing::{pitch, tone};
 
     fn packets(hz: f32, n: usize) -> Vec<Vec<u8>> {
         let mut e = Encoder::new().unwrap();

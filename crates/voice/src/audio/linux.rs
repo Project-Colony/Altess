@@ -328,7 +328,7 @@ pub fn open_output(device: Option<&str>, mut pull: Pull) -> Result<Box<dyn Strea
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codec::{pitch, tone};
+    use crate::testing::{pitch, tone};
     use std::process::Command;
     use std::sync::Mutex;
 

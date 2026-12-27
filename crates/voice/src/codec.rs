@@ -158,20 +158,9 @@ impl Drop for Decoder {
 }
 
 #[cfg(test)]
-pub(crate) fn tone(frame: usize, hz: f32) -> Vec<f32> {
-    (0..FRAME).map(|i| (((frame * FRAME + i) as f32 / SAMPLE_RATE as f32) * hz * std::f32::consts::TAU).sin() * 0.3).collect()
-}
-
-/// The pitch of a signal from how often it crosses zero.
-#[cfg(test)]
-pub(crate) fn pitch(pcm: &[f32]) -> f32 {
-    let crossings = pcm.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32;
-    crossings / 2.0 / (pcm.len() as f32 / SAMPLE_RATE as f32)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{pitch, tone};
 
     #[test]
     fn a_tone_survives_encoding() {
