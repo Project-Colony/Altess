@@ -4437,7 +4437,7 @@ impl Online {
                 Err(_) if watch.is_some() => return,
                 Err(e) => Err(e.to_string()),
                 Ok(schema) => {
-                    let image = |file: &str| if file.is_empty() { String::new() } else { format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{file}") };
+                    let image = |file: &str| if file.is_empty() { String::new() } else { format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{app_id}/{file}") };
                     let mut achievements = Vec::new();
                     let list = schema
                         .achievements
@@ -5853,7 +5853,7 @@ fn emit_stored_achievements(sink: &Sink, app_id: AppId, unlocks: Vec<crate::ipc:
         let icon = a.icon.rsplit('/').next().filter(|s| !s.is_empty() && s.len() <= 80
             && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
             && !matches!(*s, "." | ".."))
-            .map(|file| format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{file}"))
+            .map(|file| format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{app_id}/{file}"))
             .unwrap_or_default();
         Some(model::Achievement { name, icon, unlocked: true, ..Default::default() })
     }).collect();
