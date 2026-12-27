@@ -920,6 +920,8 @@ impl Downloads {
         let count = spaced(format!("({})", items.len()), w::font_medium(16.0), s::TEXT_DIM);
         let count = s::galley(p, pos2(name.right() + 7.0, y + 1.0), Align::Min, count, s::TEXT_DIM);
         let mut end = row.right() - 50.0;
+        // Those that Aurora can fetch without a question.
+        let ready = |i: &&Item| i.installed && !i.private;
         if section == NEXT && !far {
             end = self.hours(ui, pos2(end, y), acts) - 10.0;
         } else if clear {
@@ -928,12 +930,12 @@ impl Downloads {
                 acts.push(Act::Clear(items.iter().map(|i| i.id).collect()));
             }
             end = left - 10.0;
-        } else if section == WAITING && !far && items.iter().filter(|i| i.installed).count() > 1 {
+        } else if section == WAITING && !far && items.iter().filter(ready).count() > 1 {
             // Steam has no such line: there each game is asked for by itself.
             let text = |hover| LayoutJob::single_section(t!("Download all").into(), egui::TextFormat::simple(w::font(12.0), if hover { s::BLUE } else { s::TEXT_DIM }));
             let (left, clicked) = end_line(ui, "download-all", pos2(end, y), t!("Download all"), text);
             if clicked {
-                acts.push(Act::FetchAll(items.iter().filter(|i| i.installed && !i.private).map(|i| i.id).collect()));
+                acts.push(Act::FetchAll(items.iter().filter(ready).map(|i| i.id).collect()));
             }
             end = left - 10.0;
         }
@@ -1697,6 +1699,23 @@ mod tests {
         let waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap();
         assert_eq!(waiting.iter().map(|u| (u.id, u.by_itself)).collect::<Vec<_>>(), [(2, false), (3, true), (4, true)]);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn download_all_is_only_there_for_games_that_it_fetches() {
+        let secret = r#""StateFlags" "6" "UserConfig" { "BetaKey" "secret" }"#;
+        for plain in [1, 2] {
+            let (top, local) = library("all", &[(2, secret), (3, secret), (4, r#""StateFlags" "6""#), (5, r#""StateFlags" "6""#)][..2 + plain]);
+            let branches = vec![model::Branch { name: "secret".into(), password: true, ..Default::default() }];
+            let apps = [2, 3].map(|app_id| (app_id, model::OwnedApp { app_id, name: format!("App {app_id}"), branches: branches.clone(), ..Default::default() }));
+            let mut bench = Bench::new(client::State { apps: Some(apps.into()), ..Default::default() }, local);
+            assert!(bench.texts().iter().any(|t| t.0 == "Unscheduled"));
+            assert_eq!(bench.texts().iter().any(|t| t.0 == "Download all"), plain == 2);
+            if plain == 2 {
+                assert_eq!(bench.click(bench.text("Download all").center()), ["install 4", "install 5"]);
+            }
+            let _ = std::fs::remove_dir_all(&top);
+        }
     }
 
     #[test]

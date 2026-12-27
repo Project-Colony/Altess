@@ -492,9 +492,11 @@ impl Library {
 
     /// Fetches or removes what a choice changes. Steam does that at once. A
     /// game that is not installed only remembers the choice.
-    fn steam_apply(&mut self, ctx: &mut Ctx, game: &Game) {
+    /// `before`: the choices as they were, in case the player says no to it.
+    fn steam_apply(&mut self, ctx: &mut Ctx, game: &Game, before: GameSettings) {
         if let Some(g) = &game.installed {
             self.apply_game_changes(ctx, game.id, g.library.clone());
+            self.private_before(game.id, before);
         }
     }
 
@@ -559,8 +561,9 @@ impl Library {
         let help = t!("Select the language you want {game} to use", game = game.name);
         let held = self.steam_held(ctx, game.id);
         if ui.add_enabled_ui(!held, |ui| s::setting(ui, t!("Language"), &help, |ui| s::choose(ui, &mut pick, &options))).inner {
+            let before = self.steam_choices(game.id);
             self.settings_mut(game.id).language = pick.to_owned();
-            self.steam_apply(ctx, game);
+            self.steam_apply(ctx, game, before);
         }
     }
 
@@ -882,7 +885,7 @@ impl Library {
 
     fn steam_versions(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game) {
         let there = game.installed.as_ref().map(|g| local::manage::installed_build(g).1).filter(|b| !b.is_empty()).unwrap_or_else(|| "public".into());
-        let chosen = Some(self.steam_choices(game.id).branch).filter(|b| !b.is_empty()).unwrap_or_else(|| there.clone());
+        let chosen = self.private_version(ctx, game.id).or_else(|| Some(self.steam_choices(game.id).branch).filter(|b| !b.is_empty())).unwrap_or_else(|| there.clone());
         // A card whose text begins at its edge.
         let (label, about) = (t!("Selected Game Version"), t!("Versions here are provided by the game developer and may be unstable test builds or old versions of the game. Proceed with caution."));
         let ground = ui.painter().add(egui::Shape::Noop);
@@ -953,9 +956,10 @@ impl Library {
         if let Some(branch) = picked {
             // Back to what is on the disk there is nothing to fetch, but for a download of the other version.
             let idle = branch == there && !ctx.state.downloads.contains_key(&game.id) && !ctx.state.download_queue.contains(&game.id);
-            self.set_game_branch(game.id, branch);
+            let before = self.steam_choices(game.id);
+            self.set_game_branch(game.id, branch, &there);
             if !idle {
-                self.steam_apply(ctx, game);
+                self.steam_apply(ctx, game, before);
             }
         }
     }
@@ -1124,9 +1128,10 @@ impl Library {
             self.steam_go(ctx, "store", format!("app:{id}"));
         }
         if let Some((id, on, content)) = ticked {
+            let before = self.steam_choices(game.id);
             self.toggle_game_dlc(game.id, id, on);
             if content {
-                self.steam_apply(ctx, game);
+                self.steam_apply(ctx, game, before);
             }
         }
     }
@@ -1864,7 +1869,12 @@ mod tests {
         let mut bench = Bench::new(PropTab::Dlc).with_file("secret", "appmanifest_7.acf", &manifest("secret"));
         bench.click(pos2(bench.text("INSTALL").center().x + 6.0, bench.text("Pack").center().y));
         assert!(bench.sent.is_empty() && bench.library.launch_dialog_pending());
+        assert!(bench.now().enabled_dlc.contains(&PACK));
+        bench.library.keep_private();
+        assert!(bench.now().enabled_dlc.is_empty(), "the tick goes back, as nothing is fetched");
+        bench.library.set_game_branch(APP, "public".into(), "beta");
         bench.open(APP, PropTab::Betas);
+        assert!(bench.has("secret"), "the page shows the version that the game is on");
         assert!(bench.has(crate::builtin::library::private::why()));
     }
 

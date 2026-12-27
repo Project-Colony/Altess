@@ -42,6 +42,10 @@ struct GameSettings {
     enabled_dlc: BTreeSet<AppId>,
     /// Version branch ("" = installed/public).
     branch: String,
+    /// The version that was installed when the player picked `branch` instead of
+    /// it, until another one is there. See [`Library::private_version`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    left: String,
     beta_code: String,
     /// 0 as the settings say, 1 on launch, 2 high priority, 3 always.
     auto_update: u8,
@@ -76,6 +80,7 @@ impl Default for GameSettings {
             disabled_dlc: BTreeSet::new(),
             enabled_dlc: BTreeSet::new(),
             branch: String::new(),
+            left: String::new(),
             beta_code: String::new(),
             auto_update: 0,
             background: 0,
@@ -4375,6 +4380,7 @@ impl Library {
         let stale = self.builds.get(&g.app_id).is_none_or(|(t, _, _)| now.duration_since(*t).as_secs() > 10);
         if stale {
             let (build, branch) = local::manage::installed_build(g);
+            self.version_there(g.app_id, &branch);
             self.builds.insert(g.app_id, (now, build, branch));
         }
         let (_, build, branch) = &self.builds[&g.app_id];
@@ -7113,8 +7119,23 @@ impl Library {
         self.games.entry(id).or_default().background = mode.min(2);
     }
 
-    pub(crate) fn set_game_branch(&mut self, id: AppId, branch: String) {
-        self.games.entry(id).or_default().branch = branch;
+    /// The player has picked a version in place of the one that is `installed`.
+    pub(crate) fn set_game_branch(&mut self, id: AppId, branch: String, installed: &str) {
+        let s = self.games.entry(id).or_default();
+        (s.branch, s.left) = (branch, installed.into());
+    }
+
+    /// This version is installed. A choice of it has been carried out, and what
+    /// was said about another one no longer counts: Steam may put the game on
+    /// that one again.
+    fn version_there(&mut self, id: AppId, installed: &str) {
+        let Some(s) = self.games.get_mut(&id) else { return };
+        if s.branch == installed {
+            s.branch.clear();
+        }
+        if s.left != installed {
+            s.left.clear();
+        }
     }
 
     pub(crate) fn toggle_game_dlc(&mut self, id: AppId, dlc_id: AppId, enable: bool) {

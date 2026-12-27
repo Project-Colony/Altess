@@ -11,6 +11,8 @@ pub(super) struct Question {
     version: String,
     library: Option<PathBuf>,
     platform: String,
+    /// The choices for the game before the one that led to the question.
+    before: Option<GameSettings>,
 }
 
 /// Why a private version isn't updated.
@@ -19,12 +21,27 @@ pub(crate) fn why() -> &'static str {
 }
 
 impl Library {
-    /// The private version that a game is on. `None` once another one is chosen.
+    /// The private version that a game is on, or that was chosen for it. `None`
+    /// once the player has picked another one in place of this very version: a
+    /// choice from before the game was on it says nothing.
     pub(crate) fn private_version(&self, ctx: &Ctx, id: AppId) -> Option<String> {
-        let chosen = self.games.get(&id).map(|s| s.branch.clone()).filter(|b| !b.is_empty());
-        let version = chosen.or_else(|| Some(local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1))?;
         let app = ctx.state.apps.as_ref()?.get(&id)?;
-        app.branches.iter().any(|b| b.password && b.name == version).then_some(version)
+        let private = |version: &String| app.branches.iter().any(|b| b.password && b.name == *version);
+        if !app.branches.iter().any(|b| b.password) {
+            return None;
+        }
+        let choice = self.games.get(&id).filter(|s| !s.branch.is_empty());
+        let installed = ctx.local.games.iter().find(|g| g.app_id == id).map(|g| local::manage::installed_build(g).1);
+        let left = |version: &String| choice.is_some_and(|s| s.left == *version && s.branch != *version);
+        installed.filter(|v| private(v) && !left(v)).or_else(|| choice.map(|s| s.branch.clone()).filter(private))
+    }
+
+    /// The choices for this game were others `before` the one that asks now, if
+    /// anything does. They come back when the answer is no.
+    pub(super) fn private_before(&mut self, id: AppId, before: GameSettings) {
+        if let Some(asked) = self.private_question.as_mut().filter(|q| q.app == id) {
+            asked.before = Some(before);
+        }
     }
 
     /// Whether a download of this game has to wait for an answer. One that
@@ -34,7 +51,7 @@ impl Library {
         if auto {
             tracing::info!("{app} is on the private version {version} and isn't updated");
         } else {
-            self.private_question = Some(Question { app, version, library: library.clone(), platform: platform.into() });
+            self.private_question = Some(Question { app, version, library: library.clone(), platform: platform.into(), before: None });
         }
         true
     }
@@ -48,9 +65,19 @@ impl Library {
         ];
         let buttons = [(t!("Get the public version"), Look::Main), (t!("Cancel"), Look::Other)];
         let Some(answer) = question(ui.ctx(), t, "private-version", &title, &text, &buttons) else { return };
-        let Some(Question { app, library, platform, .. }) = self.private_question.take().filter(|_| answer == 0) else { return };
-        self.set_game_branch(app, "public".into());
+        if answer != 0 {
+            return self.keep_private();
+        }
+        let Some(Question { app, version, library, platform, .. }) = self.private_question.take() else { return };
+        self.set_game_branch(app, "public".into(), &version);
         self.queue_install_as(ctx, app, library, platform);
+    }
+
+    /// The answer is no: nothing was fetched or removed, so what was picked goes back too.
+    pub(super) fn keep_private(&mut self) {
+        let Some(Question { app, before: Some(before), .. }) = self.private_question.take() else { return };
+        let s = self.games.entry(app).or_default();
+        (s.language, s.enabled_dlc, s.disabled_dlc) = (before.language, before.enabled_dlc, before.disabled_dlc);
     }
 }
 
@@ -66,7 +93,7 @@ mod tests {
         let top = std::env::temp_dir().join(format!("sir-private-{}", std::process::id()));
         std::fs::create_dir_all(top.join("steamapps")).unwrap();
         let record = format!(r#""AppState" {{ "appid" "{APP}" "buildid" "5" "StateFlags" "6" "UserConfig" {{ "BetaKey" "secret" }} }}"#);
-        std::fs::write(top.join(format!("steamapps/appmanifest_{APP}.acf")), record).unwrap();
+        std::fs::write(top.join(format!("steamapps/appmanifest_{APP}.acf")), &record).unwrap();
         for theme in [steam(), Theme::default()] {
             let mut bench = Bench::new(theme);
             let branch = |name: &str, password| model::Branch { name: name.into(), build_id: 6, password, ..Default::default() };
@@ -88,6 +115,25 @@ mod tests {
             let public = |sent: &[Command]| matches!(sent, [Command::Install(r)] if r.branch == "public" && r.library == top);
             assert!(public(&bench.press("Get the public version")) && !bench.library.launch_dialog_pending());
             assert!(public(&change(&mut bench)), "asked once");
+            assert_eq!(bench.with(|library, ctx| library.auto_update(ctx)).len(), 1, "and it goes on by itself");
+
+            // Once the public version is there, the answer is used up. Later Steam
+            // puts the game on the private one again.
+            bench.library.auto_queued.clear();
+            for (version, state) in [("public", model::InstallState::Installed), ("secret", model::InstallState::UpdateRequired)] {
+                std::fs::write(top.join(format!("steamapps/appmanifest_{APP}.acf")), record.replace("secret", version)).unwrap();
+                bench.local.games[0].state = state;
+                bench.library.builds.clear();
+                bench.with(|library, ctx| _ = library.steam_updates(ctx));
+            }
+            assert!(bench.with(|library, ctx| library.auto_update(ctx)).is_empty() && !bench.library.launch_dialog_pending());
+            // Nor does it count that the public version was chosen when the game was on another one.
+            for before in ["", "beta"] {
+                bench.library.set_game_branch(APP, "public".into(), before);
+                assert!(bench.with(|library, ctx| library.auto_update(ctx)).is_empty(), "{before}");
+                assert!(change(&mut bench).is_empty() && bench.library.launch_dialog_pending());
+                bench.press("Cancel");
+            }
         }
         let _ = std::fs::remove_dir_all(&top);
     }
