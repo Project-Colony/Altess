@@ -988,7 +988,7 @@ async fn online(
                         tokio::spawn(async move {
                             // The saves of the last run may still be on their way up.
                             let _guard = lock.lock_owned().await;
-                            sink(Event::CloudSyncing { app_id });
+                            sink(Event::CloudSyncing { app_id, sends: false });
                             let (report, start) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, None, args.cloud_anyway, &stop).await;
                             if start {
                                 sink(Event::CloudReport { report, held_launch: None });
@@ -1281,8 +1281,8 @@ async fn online(
                         tokio::spawn(async move {
                             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
                             // A manual sync works even when automatic sync is off.
-                            sink(Event::CloudSyncing { app_id });
                             let sends = matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync);
+                            sink(Event::CloudSyncing { app_id, sends });
                             let (report, start) = match &then_launch {
                                 Some(args) => crate::cloud_game::before(&conn, &target, mode, keep, args.cloud_anyway, &stop).await,
                                 None if sends => (crate::cloud_game::after(&conn, &target, mode, keep).await, false),
@@ -1314,7 +1314,7 @@ async fn online(
                             sink(Event::Error("Steam Cloud is already syncing this game.".into()));
                             continue;
                         };
-                        sink(Event::CloudSyncing { app_id });
+                        sink(Event::CloudSyncing { app_id, sends: false });
                         let (conn, sink) = (conn.clone(), sink.clone());
                         tokio::spawn(async move {
                             let _guard = guard;
@@ -4974,14 +4974,14 @@ impl Online {
         if retry && guard.is_none() {
             return;
         }
-        sink(Event::CloudSyncing { app_id });
+        sink(Event::CloudSyncing { app_id, sends: true });
         let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         tokio::spawn(async move {
             let waited = guard.is_none();
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
             if waited {
                 // The report of the task before this one said that the sync is over.
-                sink(Event::CloudSyncing { app_id });
+                sink(Event::CloudSyncing { app_id, sends: true });
             }
             let dir = target.install_dir.clone();
             let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
@@ -5685,10 +5685,10 @@ mod reorder_tests {
         st.upload_saves(app_id, target, &sink, false);
         state.apply(&rx.recv().await.unwrap());
         state.apply(&crate::Event::CloudReport { report: model::CloudReport { app_id, ..Default::default() }, held_launch: None });
-        assert!(state.cloud_syncing.is_empty());
+        assert!(state.cloud_syncing.is_empty() && state.cloud_sending.is_empty());
         drop(look);
         state.apply(&rx.recv().await.unwrap());
-        assert!(state.cloud_syncing.contains(&app_id));
+        assert!(state.cloud_syncing.contains(&app_id) && state.cloud_sending.contains(&app_id));
     }
 
     /// `me` with one friend, in a game while another session is playing.

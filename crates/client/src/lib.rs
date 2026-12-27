@@ -709,7 +709,9 @@ pub enum Event {
     /// name, or `None` once it's done and the game starts next.
     InstallScript { app_id: AppId, step: Option<String> },
     /// Steam Cloud is syncing a game's saves (before launch or after exit).
-    CloudSyncing { app_id: AppId },
+    /// `sends`: saves of this computer go up, if there are new ones. Without
+    /// it they are only looked at, or come down.
+    CloudSyncing { app_id: AppId, sends: bool },
     /// Result of a Steam Cloud sync. `held_launch` is set when the game
     /// wasn't started because of conflicts (its launch arguments).
     CloudReport { report: model::CloudReport, held_launch: Option<LaunchArgs> },

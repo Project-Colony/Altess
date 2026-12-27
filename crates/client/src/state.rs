@@ -49,6 +49,8 @@ pub struct State {
     /// Last Steam Cloud result per game, and games syncing right now.
     pub cloud: HashMap<AppId, model::CloudReport>,
     pub cloud_syncing: std::collections::HashSet<AppId>,
+    /// Those of `cloud_syncing` whose saves are on their way up.
+    pub cloud_sending: std::collections::HashSet<AppId>,
     /// Games whose shaders are compiling before launch: (done, total).
     pub shader_compiling: HashMap<AppId, (u32, u32)>,
     /// Games whose install script is running before they start: the step.
@@ -407,11 +409,15 @@ impl State {
                     self.install_script.remove(app_id);
                 }
             },
-            Event::CloudSyncing { app_id } => {
+            Event::CloudSyncing { app_id, sends } => {
                 self.cloud_syncing.insert(*app_id);
+                if *sends {
+                    self.cloud_sending.insert(*app_id);
+                }
             }
             Event::CloudReport { report, held_launch } => {
                 self.cloud_syncing.remove(&report.app_id);
+                self.cloud_sending.remove(&report.app_id);
                 if held_launch.is_some() && self.launching == Some(report.app_id) {
                     self.launching = None;
                 }

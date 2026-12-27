@@ -308,7 +308,7 @@ impl ExitWait {
 
     fn over(&self, state: &client::State, now: std::time::Instant) -> bool {
         let to_come = self.closed.is_some() && state.playing == self.closed;
-        (state.cloud_syncing.is_empty() && !to_come) || now.saturating_duration_since(self.since) >= Self::LIMIT
+        (state.cloud_sending.is_empty() && !to_come) || now.saturating_duration_since(self.since) >= Self::LIMIT
     }
 }
 
@@ -1781,7 +1781,7 @@ impl SteamApp {
 
     /// What the exit waits for.
     pub(crate) fn exit_waits_for(&self, wait: &ExitWait) -> String {
-        let games: std::collections::BTreeSet<_> = self.state.cloud_syncing.iter().chain(&wait.closed).filter_map(|id| self.state.app_name(*id)).collect();
+        let games: std::collections::BTreeSet<_> = self.state.cloud_sending.iter().chain(&wait.closed).filter_map(|id| self.state.app_name(*id)).collect();
         let games = games.into_iter().collect::<Vec<_>>().join(", ");
         i18n::t!("Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora.", game = games)
     }
@@ -1793,7 +1793,7 @@ impl SteamApp {
             ctx.request_repaint_after_for(std::time::Duration::from_millis(250), egui::ViewportId::ROOT);
             return;
         }
-        if !self.state.cloud_syncing.is_empty() {
+        if !self.state.cloud_sending.is_empty() {
             tracing::warn!("saves are still on their way to Steam Cloud after {} s; they go up after the next sign-in", ExitWait::LIMIT.as_secs());
         }
         self.quit(ctx);
@@ -2712,7 +2712,10 @@ mod tests {
         let sent = Event::CloudReport { report: model::CloudReport { app_id: 620, ..Default::default() }, held_launch: None };
         let wait = ExitWait { since: t0, closed: None };
         assert!(wait.over(&state, t0), "nothing is on its way");
-        state.apply(&Event::CloudSyncing { app_id: 620 });
+        // The page of a game looks at the cloud: nothing would be lost.
+        state.apply(&Event::CloudSyncing { app_id: 440, sends: false });
+        assert!(wait.over(&state, t0));
+        state.apply(&Event::CloudSyncing { app_id: 620, sends: true });
         assert!(!wait.over(&state, t0 + ExitWait::LIMIT - s(1)));
         assert!(wait.over(&state, t0 + ExitWait::LIMIT));
         state.apply(&sent);
@@ -2723,7 +2726,7 @@ mod tests {
         assert!(wait.over(&state, t0), "nobody waits for a game that runs");
         let wait = ExitWait { closed: Some(620), ..wait };
         assert!(!wait.over(&state, t0 + s(1)) && wait.over(&state, t0 + ExitWait::LIMIT));
-        for event in [Event::CloudSyncing { app_id: 620 }, Event::GameStopped { app_id: 620 }] {
+        for event in [Event::CloudSyncing { app_id: 620, sends: true }, Event::GameStopped { app_id: 620 }] {
             state.apply(&event);
             assert!(!wait.over(&state, t0 + s(2)));
         }
