@@ -14,7 +14,7 @@ use model::AppId;
 const BODY: Color32 = hex(0xb3b4cd);
 const SMALL: Color32 = hex(0x69707c);
 /// Grey of the drawings that show where an item is seen.
-const WALL: Color32 = hex(0x373a42);
+const WALL: Color32 = hex(0x373c42);
 const DARK: Color32 = hex(0x24272c);
 const BAR: Color32 = hex(0x4a4f59);
 pub(super) const GREEN: Color32 = hex(0x5b7e0f);
