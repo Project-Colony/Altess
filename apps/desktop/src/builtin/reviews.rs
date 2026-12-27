@@ -7,6 +7,8 @@ use client::Command;
 use egui::{Align, Layout, Margin, Ui, vec2};
 use extensions::Ctx;
 use i18n::t;
+use std::collections::HashMap;
+use std::time::Instant;
 use model::{AppId, AppReview, ReviewFilter, ReviewKind, ReviewOrder, ReviewVote, ReviewWindow as TimeWindow, SteamId};
 use ui::{Theme, icons, widgets as w};
 
@@ -41,6 +43,32 @@ pub(crate) fn votes(mine: Option<ReviewVote>) -> [(&'static str, ReviewVote, boo
     ]
 }
 
+/// The votes that are on their way to Steam, by the review.
+#[derive(Default)]
+pub(crate) struct Ballots(HashMap<u64, Instant>);
+
+impl Ballots {
+    /// The answer to a vote on this review is still to come. When the connection
+    /// was lost on the way it never comes: half a minute is enough.
+    pub fn waits(&self, review: u64) -> bool {
+        self.0.get(&review).is_some_and(|since| since.elapsed().as_secs() < 30)
+    }
+
+    /// Send what was clicked, unless a vote is on its way or it is the one you gave.
+    pub fn cast(&mut self, ctx: &Ctx, review: u64, vote: ReviewVote) {
+        if !self.waits(review) && ctx.state.review_votes.get(&review) != Some(&vote) {
+            self.0.insert(review, Instant::now());
+            ctx.send(Command::VoteReview { review, vote });
+        }
+    }
+
+    pub fn answered(&mut self, event: &client::Event) {
+        if let client::Event::ReviewVoted { review, .. } = event {
+            self.0.remove(review);
+        }
+    }
+}
+
 pub struct ReviewWindow {
     pub app: AppId,
     name: String,
@@ -58,6 +86,7 @@ pub struct ReviewWindow {
     /// Long reviews unfolded.
     expanded: std::collections::BTreeSet<String>,
     loaded: bool,
+    votes: Ballots,
 }
 
 impl ReviewWindow {
@@ -82,6 +111,7 @@ impl ReviewWindow {
             confirm_delete: false,
             expanded: Default::default(),
             loaded: false,
+            votes: Ballots::default(),
         }
     }
 
@@ -118,6 +148,7 @@ impl ReviewWindow {
 
     /// Results of saving or deleting. Returns nothing; toasts say how it went.
     pub fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.votes.answered(event);
         if let client::Event::ReviewSaved { app_id, deleted, result } = event {
             if *app_id != self.app {
                 return;
@@ -412,10 +443,13 @@ impl ReviewWindow {
                 }
                 if let Some(review) = votable(r, ctx.state.steam_id) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.votes.waits(review) {
+                            ui.multiply_opacity(0.5);
+                        }
                         let icons = [icons::THUMBS_UP, icons::THUMBS_DOWN, icons::SMILEY];
                         for ((label, vote, lit), icon) in votes(ctx.state.review_votes.get(&review).copied()).into_iter().zip(icons).rev() {
                             if w::chip(ui, t, &format!("{icon}  {label}"), lit).clicked() {
-                                ctx.send(Command::VoteReview { review, vote });
+                                self.votes.cast(ctx, review, vote);
                             }
                         }
                         ui.label(w::text(t!("Was this review helpful?"), 11.5, t.text_faint));

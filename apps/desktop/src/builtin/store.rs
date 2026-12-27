@@ -717,6 +717,7 @@ impl Extension for Store {
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
+        self.steam_voted(event);
         if let client::Event::ReviewVoted { result: Err(e), .. } = event {
             ctx.toast(i18n::tr_dyn(e));
         }

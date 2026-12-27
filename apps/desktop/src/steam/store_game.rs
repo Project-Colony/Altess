@@ -3,7 +3,7 @@
 //! reviews at the left and small boxes at the right.
 
 use super::*;
-use crate::builtin::reviews::{ask_friends, helped, votable, votes};
+use crate::builtin::reviews::{Ballots, ask_friends, helped, votable, votes};
 use client::Command;
 use model::ReviewVote;
 use std::time::{Duration, Instant};
@@ -49,6 +49,7 @@ pub(in super::super) struct State {
     recent: Slot<(u64, u64)>,
     /// The game whose reviews were asked for.
     reviews: Option<AppId>,
+    votes: Ballots,
     /// The game whose whole list of languages is open.
     languages: Option<AppId>,
     /// The game whose tags are all shown.
@@ -836,6 +837,11 @@ impl Store {
         }
     }
 
+    /// Steam has answered to a vote.
+    pub(in super::super) fn steam_voted(&mut self, event: &client::Event) {
+        self.steam.game.votes.answered(event);
+    }
+
     /// A new sign-in ends the wait: the one who asked may be gone.
     pub(in super::super) fn steam_forget_demo(&mut self) {
         self.steam.game.demo = None;
@@ -1296,8 +1302,9 @@ impl Store {
                 let author = ctx.state.persona(review.author);
                 let number = votable(review, ctx.state.steam_id);
                 let mine = number.and_then(|n| ctx.state.review_votes.get(&n).copied());
-                if let (Some(review), Some(vote)) = (number, review_box(ui, &author, review, number.is_some(), mine)) {
-                    ctx.send(Command::VoteReview { review, vote });
+                let waits = number.is_some_and(|n| self.steam.game.votes.waits(n));
+                if let (Some(number), Some(vote)) = (number, review_box(ui, &author, review, number.is_some(), mine, waits)) {
+                    self.steam.game.votes.cast(ctx, number, vote);
                 }
             }
             let words = t!("Browse all {n} reviews", n = web::count(info.as_ref().and_then(|i| i.reviews.as_ref()).map_or(reviews.total.into(), |r| r.count)));
@@ -1654,7 +1661,7 @@ fn sign(ui: &Ui, at: Rect, kind: i8) {
 
 /// One review: who wrote it at the left, the verdict and the text at the right.
 /// Returns the vote that was clicked, if you can vote on it. `mine` is the one you gave.
-fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview, voting: bool, mine: Option<ReviewVote>) -> Option<ReviewVote> {
+fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview, voting: bool, mine: Option<ReviewVote>, waits: bool) -> Option<ReviewVote> {
     let whole = ui.available_rect_before_wrap();
     let ground = ui.painter().add(egui::Shape::Noop);
     let text = whole.with_min_x(whole.left() + 238.0).with_max_x(whole.right() - 9.0);
@@ -1685,6 +1692,8 @@ fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview, v
         let (question, _) = body.allocate_exact_size(vec2(body.available_width(), 50.0), Sense::hover());
         s::line(body.painter(), question.min + vec2(0.0, 8.0), Align::Min, t!("Was this review helpful?"), w::font(12.0), FAINT);
         let mut at = question.min + vec2(0.0, 26.0);
+        let opacity = body.opacity();
+        body.set_opacity(if waits { 0.5 * opacity } else { opacity });
         // The place and size of the glyph, and where the words begin.
         let glyphs = [(glyphs::THUMB, 14.5, 13.0, 24.0), (glyphs::THUMB_DOWN, 14.5, 13.0, 24.0), (glyphs::SMILE, 16.0, 18.0, 30.0)];
         for ((label, sent, lit), (glyph, middle, size, words)) in votes(mine).into_iter().zip(glyphs) {
@@ -1701,6 +1710,7 @@ fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview, v
                 vote = Some(sent);
             }
         }
+        body.set_opacity(opacity);
         body.add_space(8.0);
     }
     if !voting || review.helpful > 0 {
@@ -1794,14 +1804,28 @@ mod tests {
         bench.sent.clear();
 
         let at = |text: &str| texts.iter().find(|t| t.1 == text).unwrap().0.center();
-        bench.click(at("Funny"), draw);
+        // One vote at a time: the other clicks come before the answer.
+        for text in ["Funny", "Funny", "No"] {
+            bench.click(at(text), draw);
+        }
         assert!(matches!(bench.sent[..], [Command::VoteReview { review: 77, vote: ReviewVote::Funny(true) }]), "{:?}", bench.sent);
         // Steam took it: another click takes it back.
-        bench.sent.clear();
-        bench.state.apply(&client::Event::ReviewVoted { review: 77, vote: ReviewVote::Funny(true), result: Ok(()) });
+        let answer = |bench: &mut Bench, vote| {
+            bench.sent.clear();
+            let event = client::Event::ReviewVoted { review: 77, vote, result: Ok(()) };
+            bench.state.apply(&event);
+            bench.frame(|store, _, _, ctx| extensions::Extension::on_event(store, &event, ctx));
+        };
+        answer(&mut bench, ReviewVote::Funny(true));
         bench.click(at("Funny"), draw);
+        assert!(matches!(bench.sent[..], [Command::VoteReview { vote: ReviewVote::Funny(false), .. }]), "{:?}", bench.sent);
+        answer(&mut bench, ReviewVote::Funny(false));
         bench.click(at("No"), draw);
-        assert!(matches!(bench.sent[..], [Command::VoteReview { vote: ReviewVote::Funny(false), .. }, Command::VoteReview { review: 77, vote: ReviewVote::NotHelpful }]), "{:?}", bench.sent);
+        assert!(matches!(bench.sent[..], [Command::VoteReview { review: 77, vote: ReviewVote::NotHelpful }]), "{:?}", bench.sent);
+        // The one that is lit already is not sent again.
+        answer(&mut bench, ReviewVote::NotHelpful);
+        bench.click(at("No"), draw);
+        assert!(bench.sent.is_empty(), "{:?}", bench.sent);
     }
 
     #[test]
