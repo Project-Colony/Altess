@@ -861,7 +861,8 @@ mod tests {
     }
 
     /// The names that only Windows refuses are files like any other here, for
-    /// the download and for the check of the installed game.
+    /// the download, the check of the installed game, and for moving it or
+    /// backing it up.
     #[cfg(not(windows))]
     #[tokio::test]
     async fn a_game_with_names_that_windows_refuses_is_whole() {
@@ -882,6 +883,16 @@ mod tests {
         let game = local::scan_library(root.path()).pop().unwrap();
         let report = local::manage::verify(root.path(), &game, &Default::default());
         assert_eq!((report.files, report.ok, report.corrupt, report.missing), (3, 3, vec![], vec![]));
+        // It can also be backed up, moved and restored.
+        let [moved, restored] = ["moved", "restored"].map(|name| root.path().join(name));
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(&restored).unwrap();
+        local::manage::backup_game(&game, &root.path().join("backup"), &Default::default()).unwrap();
+        local::manage::move_game(&game, &moved, &Default::default()).unwrap();
+        local::manage::restore_game(&root.path().join("backup"), &restored, &Default::default()).unwrap();
+        for library in [moved, restored] {
+            assert!(["lua/aux.lua", "shot 12:30.png", "plain.txt"].iter().all(|f| library.join("steamapps/common/Game").join(f).is_file()), "{library:?}");
+        }
     }
 
     /// An update keeps what the player chose in Steam, and leaves nothing that
