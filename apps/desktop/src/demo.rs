@@ -20,6 +20,8 @@ mod voice;
 
 const BASE: u64 = 76561197960265728;
 const ME: u64 = BASE + 1;
+/// A background of the Points Shop that moves: its picture and its video.
+const OLYMPUS: [&str; 2] = ["items/1145350/98a219db01a598ed5cc6af3c216f13065956df9b.jpg", "items/1145350/cf4a93452a40de8660e751f1cdb1dd83c5d5eccd.mp4"];
 
 pub fn events(local: &local::LocalState) -> Vec<Event> {
     let me = ME;
@@ -146,7 +148,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
         steam_id: me,
-        background: Some(model::art::hero(1145360)),
+        background: Some(model::art::community_item(OLYMPUS[0])),
+        background_video: Some(model::art::community_item(OLYMPUS[1])),
         real_name: "Demo Player".into(),
         summary: summary.into(),
         location: "Seattle, Washington, United States".into(),
@@ -677,7 +680,7 @@ fn demo_profile_edit() -> model::ProfileEdit {
             .collect(),
         theme: "Midnight".into(),
         backgrounds: [
-            (1145360, "Hades Underworld", "Hades"),
+            (1145350, "Mount Olympus", "Hades II"),
             (413150, "Pelican Town", "Stardew Valley"),
             (620, "Aperture Labs", "Portal 2"),
             (440, "Mann Co. Workshop", "Team Fortress 2"),
@@ -685,7 +688,10 @@ fn demo_profile_edit() -> model::ProfileEdit {
         ]
         .iter()
         .enumerate()
-        .map(|(i, (app, name, game))| item(9100, i, *app, name, game, model::art::header(*app), model::art::hero(*app)))
+        .map(|(i, (app, name, game))| match i {
+            0 => model::ProfileItemChoice { movie: model::art::community_item(OLYMPUS[1]), ..item(9100, i, *app, name, game, model::art::header(*app), model::art::community_item(OLYMPUS[0])) },
+            _ => item(9100, i, *app, name, game, model::art::header(*app), model::art::hero(*app)),
+        })
         .collect(),
         mini_backgrounds: [
             (1145360, "Elysium Fields", "Hades"),
@@ -1004,8 +1010,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                             .find(|i| i.id == id)
                             .map(|i| if large && !i.large.is_empty() { i.large.clone() } else { i.image.clone() })
                     };
+                    let film = |list: &[model::ProfileItemChoice]| list.iter().find(|i| i.id == id && !i.movie.is_empty()).map(|i| i.movie.clone());
                     match kind {
-                        0 => demo_profile.background = find_url(&demo_edit.backgrounds, true),
+                        0 => (demo_profile.background, demo_profile.background_video) = (find_url(&demo_edit.backgrounds, true), film(&demo_edit.backgrounds)),
                         1 => demo_profile.mini_background = find_url(&demo_edit.mini_backgrounds, true),
                         2 => demo_profile.avatar_frame = find_url(&demo_edit.frames, false),
                         3 => demo_profile.animated_avatar = find_url(&demo_edit.animated_avatars, false),
@@ -1126,7 +1133,8 @@ mod tests {
             client.send(client::Command::EquipProfileItem { kind: 0, id: 9101 });
             let item_events = recv_until(&mut rx, model::ProfileSave::Item).await;
             assert!(item_events.iter().any(|e| matches!(e, Event::ProfileEdit(Ok(pe)) if pe.equipped[0] == 9101)));
-            assert!(item_events.iter().any(|e| matches!(e, Event::Profile(p) if p.background.as_deref().is_some_and(|u| u.contains("413150")))));
+            // This one does not move, unlike the one before it.
+            assert!(item_events.iter().any(|e| matches!(e, Event::Profile(p) if p.background_video.is_none() && p.background.as_deref().is_some_and(|u| u.contains("413150")))));
 
             client.send(client::Command::SetBackgroundFullScreen { id: 9101, full: false });
             let bg_events = recv_until(&mut rx, model::ProfileSave::BackgroundFlags).await;

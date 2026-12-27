@@ -767,6 +767,9 @@ pub struct ProfileInfo {
     pub steam_id: SteamId,
     /// Full URL of the profile background image.
     pub background: Option<String>,
+    /// The same background as a video (MP4), for the ones that move.
+    #[serde(default)]
+    pub background_video: Option<String>,
     /// Full URL of the avatar frame (PNG).
     pub avatar_frame: Option<String>,
     pub real_name: String,
@@ -789,6 +792,9 @@ pub struct ProfileInfo {
     /// The mini profile's background image.
     #[serde(default)]
     pub mini_background: Option<String>,
+    /// That one as a video (MP4).
+    #[serde(default)]
+    pub mini_background_video: Option<String>,
     /// The profile's Steam theme ("Summer", "DarkMode"…; "" for the default).
     #[serde(default)]
     pub theme: String,

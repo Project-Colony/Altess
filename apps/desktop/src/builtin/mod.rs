@@ -44,6 +44,7 @@ pub fn registry(
     notes: crate::notes::SharedNotes,
 ) -> Registry {
     let mut r = Registry::default();
+    profile::backdrop::set_runtime(rt.clone());
     r.register(store::Store::new(rt.clone(), ctx.clone()));
     r.register(library::Library::new(rt.clone(), ctx.clone(), flags.clone(), library_layout, notes));
     r.register(community_home::CommunityHome::new(rt.clone(), ctx.clone()));

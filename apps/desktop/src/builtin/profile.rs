@@ -22,6 +22,8 @@ pub(crate) mod themes;
 mod showcases;
 #[path = "profile_sidebar.rs"]
 mod sidebar;
+#[path = "profile_backdrop.rs"]
+pub(crate) mod backdrop;
 #[path = "../steam/profile.rs"]
 mod steam;
 
@@ -288,6 +290,9 @@ impl Extension for Profile {
             // that is wider than 1920), and it scrolls away with the content.
             let page_top = ui.max_rect().top();
             let bg_rect = bg_url.as_deref().and_then(|url| w::paint_page_background(ui, full.center().x, page_top, url, (bg_full && full.width() > 1920.0).then_some(full.width())));
+            if let Some((rect, film)) = bg_rect.zip(info.as_ref().and_then(|i| i.background_video.as_deref())) {
+                backdrop::paint(ui, film, rect);
+            }
             // The page column and its parts, painted once their size is known.
             let column_slot = ui.painter().add(egui::Shape::Noop);
             let content_slot = ui.painter().add(egui::Shape::Noop);

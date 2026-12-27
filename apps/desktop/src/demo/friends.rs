@@ -139,10 +139,15 @@ impl People {
                 let list = [name(steam_id), format!("{} the Second", name(steam_id))].map(|name| Alias { name, changed: "12 Nov 2026".into() });
                 vec![Event::Aliases { steam_id: *steam_id, result: Ok(list.into()) }]
             }
-            // The first friend has a picture behind the card, the others have none.
+            // The first friend has a picture behind the card that moves, the second a still one, the others none.
             Command::LoadProfile { steam_id } if *steam_id != ME => {
-                let mini_background = (*steam_id == BASE + 100).then(|| model::art::hero(620));
-                vec![Event::Profile(ProfileInfo { steam_id: *steam_id, mini_background, ..Default::default() })]
+                let witch = |file: &str| Some(model::art::community_item(&format!("items/1145350/{file}")));
+                let (mini_background, mini_background_video) = match *steam_id - BASE {
+                    100 => (witch("8ac14520901782a61c3d4b96a642039c4d665009.jpg"), witch("cd927395e99a6a6364ccb03515c72857d2ce1d38.mp4")),
+                    101 => (Some(model::art::hero(620)), None),
+                    _ => (None, None),
+                };
+                vec![Event::Profile(ProfileInfo { steam_id: *steam_id, mini_background, mini_background_video, ..Default::default() })]
             }
             Command::LoadProfilePage { steam_id, .. } if *steam_id != ME => {
                 let level = 7 + (*steam_id % 60) as u32;

@@ -477,6 +477,62 @@ mod tests {
         }
     }
 
+    /// Account 1 looks at the profile of account 2.
+    struct Bench {
+        egui: egui::Context,
+        theme: Theme,
+        profile: Profile,
+        state: client::State,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let egui = egui::Context::default();
+            egui_extras::install_image_loaders(&egui);
+            ui::install_fonts(&egui);
+            let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+            theme.apply(&egui);
+            let mut still = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(1920, 1200, image::Rgba([10, 200, 120, 255])).write_to(&mut still, image::ImageFormat::Png).unwrap();
+            egui.include_bytes("bytes://still.png", still.into_inner());
+            let mut state = client::State { steam_id: 1, ..Default::default() };
+            state.profiles.insert(2, model::ProfileInfo { steam_id: 2, background: Some("bytes://still.png".into()), ..Default::default() });
+            Self { egui, theme, profile: Profile { viewing: Some(2), ..Default::default() }, state }
+        }
+
+        /// The page: where its pictures are, with their textures.
+        fn draw(&mut self) -> Vec<(Rect, egui::TextureId)> {
+            let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+            let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
+            let mut ctx = Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1268.0, 1200.0))), ..Default::default() };
+            let mut out = self.egui.run_ui(input, |ui| self.profile.page("profile", ui, &mut ctx));
+            out.textures_delta.clear();
+            let picture = |s: &egui::epaint::ClippedShape| match &s.shape {
+                Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some((m.calc_bounds(), m.texture_id)),
+                Shape::Rect(r) => r.brush.as_ref().map(|b| (r.rect, b.fill_texture_id)),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(picture).collect()
+        }
+    }
+
+    #[test]
+    fn a_film_plays_over_the_still_background() {
+        let mut bench = Bench::new();
+        let large = |pictures: Vec<(Rect, egui::TextureId)>| -> Vec<(Rect, egui::TextureId)> { pictures.into_iter().filter(|p| p.0.width() > 1000.0).collect() };
+        // The picture is decoded beside the first frames.
+        let still = (0..500).find_map(|_| large(bench.draw()).first().copied().or_else(|| { std::thread::sleep(std::time::Duration::from_millis(5)); None })).expect("the still picture");
+        assert_eq!(still.0.size(), vec2(1920.0, 1200.0));
+        // Its film has no picture yet, or there is no program to decode it.
+        bench.state.profiles.get_mut(&2).unwrap().background_video = Some("https://example.com/film.mp4".into());
+        assert_eq!(large(bench.draw()), [still]);
+        let film = bench.egui.load_texture("film", egui::ColorImage::filled([192, 108], Color32::RED), Default::default());
+        backdrop::tests::SHOWN.with_borrow_mut(|s| s.insert("https://example.com/film.mp4".into(), (film.id(), vec2(1920.0, 1080.0))));
+        // From the same corner and as wide, with its own height.
+        assert_eq!(large(bench.draw()), [still, (Rect::from_min_size(still.0.min, vec2(1920.0, 1080.0)), film.id())]);
+    }
+
     #[test]
     fn friends_stand_48_apart_with_a_picture_of_36() {
         let t = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };

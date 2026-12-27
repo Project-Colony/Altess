@@ -3957,24 +3957,7 @@ impl Online {
                 )
                 .await;
             if let Ok(items) = items {
-                let url = |i: &Option<ProfileItem>| {
-                    i.as_ref().map(|i| i.image_large()).filter(|s| !s.is_empty()).map(model::art::community_item)
-                };
-                info.background = url(&items.profile_background);
-                info.background_full = items.profile_background.as_ref().is_some_and(|i| i.equipped_flags() & 1 != 0);
-                info.mini_background = url(&items.mini_profile_background);
-                info.animated_avatar = items
-                    .animated_avatar
-                    .as_ref()
-                    .map(|i| i.image_small())
-                    .filter(|s| !s.is_empty())
-                    .map(model::art::community_item);
-                info.avatar_frame = items
-                    .avatar_frame
-                    .as_ref()
-                    .map(|i| i.image_small())
-                    .filter(|s| !s.is_empty())
-                    .map(model::art::community_item);
+                equip(&mut info, &items);
             }
             let custom: Result<CPlayerGetProfileCustomizationResponse, _> = conn
                 .call("Player.GetProfileCustomization#1", &CPlayerGetProfileCustomizationRequest { steamid: Some(steam_id), ..Default::default() })
@@ -5946,6 +5929,31 @@ fn card_set<'a>(tags: impl Iterator<Item = (&'a str, &'a str)> + Clone, hash_nam
     }
     let app = tag("Game").and_then(|n| n.strip_prefix("app_")?.parse().ok()).or_else(|| hash_name.split_once('-')?.0.parse().ok())?;
     Some((app, tag("cardborder") == Some("cardborder_1")))
+}
+
+/// What a profile has equipped, with the video of what moves.
+fn equip(info: &mut model::ProfileInfo, items: &CPlayerGetProfileItemsEquippedResponse) {
+    let file = |i: &Option<ProfileItem>, of: fn(&ProfileItem) -> &str| i.as_ref().map(of).filter(|s| !s.is_empty()).map(model::art::community_item);
+    info.background = file(&items.profile_background, ProfileItem::image_large);
+    info.background_video = file(&items.profile_background, ProfileItem::movie_mp4);
+    info.background_full = items.profile_background.as_ref().is_some_and(|i| i.equipped_flags() & 1 != 0);
+    info.mini_background = file(&items.mini_profile_background, ProfileItem::image_large);
+    info.mini_background_video = file(&items.mini_profile_background, ProfileItem::movie_mp4);
+    info.animated_avatar = file(&items.animated_avatar, ProfileItem::image_small);
+    info.avatar_frame = file(&items.avatar_frame, ProfileItem::image_small);
+}
+
+#[cfg(test)]
+#[test]
+fn a_profile_has_the_videos_of_its_backgrounds() {
+    let item = |image: &str, movie: &str| Some(ProfileItem { image_large: Some(image.into()), movie_mp4: Some(movie.into()), equipped_flags: Some(1), ..Default::default() });
+    let mut info = model::ProfileInfo::default();
+    equip(&mut info, &CPlayerGetProfileItemsEquippedResponse { profile_background: item("items/1/a.jpg", "items/1/a.mp4"), mini_profile_background: item("items/1/b.jpg", ""), ..Default::default() });
+    let at = |file: &str| Some(format!("https://shared.fastly.steamstatic.com/community_assets/images/items/1/{file}"));
+    assert_eq!((info.background, info.background_video), (at("a.jpg"), at("a.mp4")));
+    // A still one has no video.
+    assert_eq!((info.mini_background, info.mini_background_video), (at("b.jpg"), None));
+    assert!(info.background_full && info.avatar_frame.is_none());
 }
 
 /// A profile's community visibility, from its public XML summary.

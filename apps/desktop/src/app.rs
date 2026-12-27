@@ -2191,6 +2191,7 @@ impl eframe::App for SteamApp {
     /// in-game overlay and handles the window overlay's shortcut.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         crate::voice_keys::look_at_focus(ctx);
+        crate::builtin::profile::backdrop::drop_hidden(ctx);
         let mut actions = Vec::new();
         self.drain_events(ctx, &mut actions);
         self.handle_tray(ctx, frame, &mut actions);
