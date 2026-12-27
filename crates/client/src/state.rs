@@ -174,6 +174,8 @@ pub struct State {
     /// Groups the account is in, is invited to or has asked to join. Their names
     /// and pictures are in `personas`, for those that invite it.
     pub clans: HashMap<SteamId, crate::community_actions::ClanRelationship>,
+    /// When that list last changed.
+    pub clans_changed: Option<std::time::Instant>,
     /// Members, online and in a game, of the groups that invite the account.
     pub clan_counts: HashMap<SteamId, (u32, u32, u32)>,
     pub personas: HashMap<SteamId, Persona>,
@@ -629,7 +631,14 @@ impl State {
                 self.friends = list.iter().copied().collect();
                 self.friends_loaded = true;
             }
-            Event::Clans(list) => self.clans = list.iter().copied().collect(),
+            Event::Clans(list) => {
+                let before = std::mem::replace(&mut self.clans, list.iter().copied().collect());
+                let changed: std::collections::HashSet<SteamId> = before.keys().chain(self.clans.keys()).filter(|id| before.get(id) != self.clans.get(id)).copied().collect();
+                if !changed.is_empty() {
+                    self.clans_changed = Some(std::time::Instant::now());
+                    self.hub.place_changed(&changed);
+                }
+            }
             Event::ClanCounts { clan, members, online, in_game } => _ = self.clan_counts.insert(*clan, (*members, *online, *in_game)),
             Event::FriendCategories(list) => {
                 self.friend_categories = list.clone();

@@ -18,7 +18,7 @@ use crate::{Event, Sink};
 use model::{AppId, SteamId};
 use net::Connection;
 use proto::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
@@ -510,6 +510,20 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// The account's place in these groups is another one now. Their pages say
+    /// what it may do there, so they are read again.
+    pub(crate) fn place_changed(&mut self, groups: &HashSet<SteamId>) {
+        // A group that could not be read may be one of them.
+        self.groups.retain(|_, g| g.as_ref().is_ok_and(|g| !groups.contains(&g.id)));
+        // So may one that is not known by the name in an address.
+        let others: HashSet<String> = self.groups.iter().filter_map(|(key, g)| Some([key.to_lowercase(), g.as_ref().ok()?.url.to_lowercase()])).flatten().collect();
+        let other = |name: Option<&str>| name.is_some_and(|name| others.contains(&name.to_lowercase()));
+        self.group_members.retain(|key, _| other(key.split('#').next()));
+        let stays = |key: &str| key.split_once("/groups/").or_else(|| key.split_once("/gid/")).is_none_or(|(_, path)| other(path.split('/').next()));
+        self.topics.retain(|key, _| stays(key));
+        self.threads.retain(|key, _| stays(key));
+    }
+
     /// Items that are subscribed to now, or no longer.
     pub fn subscribe(&mut self, ids: &[u64], on: bool) {
         for id in ids {
@@ -599,8 +613,8 @@ impl Cache {
                 *e = (e.0 + 1, result.clone());
             }
             Response::Posted { to, result } => {
-                if result.is_ok() {
-                    // The pages it can stand on are read again.
+                // The pages it can stand on are read again, also when nobody knows whether it was posted.
+                if result.as_ref().err().is_none_or(|e| e == community_actions::UNSURE) {
                     self.topics.clear();
                     self.threads.retain(|key, _| key.rsplit_once('#').is_none_or(|(url, _)| url != to));
                     self.group_comments.retain(|(group, ..), _| comments_key(*group) != *to);
@@ -1636,6 +1650,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_place_in_a_group_makes_its_pages_old() {
+        let mut c = Cache::default();
+        let group = |id, url: &str| Ok(Group { id, url: url.into(), ..Default::default() });
+        for (key, result) in [("7", group(7, "Owls")), ("owls", group(7, "Owls")), ("bakers", group(8, "Bakers")), ("gone", Err("private".into()))] {
+            c.apply(&Response::Group { key: key.into(), result });
+        }
+        for name in ["owls", "bakers", "unknown"] {
+            c.apply(&Response::Topics { key: topics_key(0, &format!("groups/{name}/discussions/"), 1), result: Ok(Default::default()) });
+            c.apply(&Response::Thread { key: thread_key(&format!("{COMMUNITY}/groups/{name}/discussions/0/1/"), 1), result: Ok(Default::default()) });
+            c.apply(&Response::GroupMembers { key: members_key(name, 1, ""), result: Ok(Default::default()) });
+        }
+        c.apply(&Response::Topics { key: topics_key(620, "", 1), result: Ok(Default::default()) });
+        c.place_changed(&[7].into());
+        let sorted = |mut keys: Vec<String>| {
+            keys.sort();
+            keys
+        };
+        assert_eq!(sorted(c.groups.iter().map(|(k, _)| k.clone()).collect()), ["bakers"]);
+        assert_eq!(sorted(c.topics.iter().map(|(k, _)| k.clone()).collect()), ["0/groups/bakers/discussions/#1", "620/#1"]);
+        assert_eq!(c.threads.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), [format!("{COMMUNITY}/groups/bakers/discussions/0/1/#1")]);
+        assert_eq!(c.group_members.iter().count(), 1);
+    }
+
+    #[test]
     fn what_was_posted_is_read_again_and_counted() {
         let mut c = Cache::default();
         let (a, b) = ("https://steamcommunity.com/app/1/discussions/0/2/", "https://steamcommunity.com/app/1/discussions/0/22/");
@@ -1658,6 +1696,10 @@ mod tests {
         assert_eq!((c.group_comments.iter().count(), c.posted[a].0), (2, 2));
         c.apply(&Response::Posted { to: comments_key(7), result: Ok(String::new()) });
         assert_eq!(c.group_comments.iter().map(|(k, _)| k.0).collect::<Vec<_>>(), [8]);
+        // It may stand there or not: only the page can tell.
+        fill(&mut c);
+        c.apply(&Response::Posted { to: a.into(), result: Err(community_actions::UNSURE.into()) });
+        assert_eq!((c.threads.iter().count(), c.topics.iter().count(), c.posted[a].0), (1, 0, 3));
     }
 
     #[test]
