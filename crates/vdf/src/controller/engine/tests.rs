@@ -346,8 +346,8 @@ fn the_outer_ring_and_its_opposite() {
 #[test]
 fn dead_zones_curves_and_the_other_stick() {
     let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
-    let mut e = single("joystick", "joystick_move", "", "");
-    assert!(near(e.step(ms(0), &left(0.1, 0.5)).pad.left, [0.1, 0.5]), "without a dead zone in the file the game gets the stick as it is");
+    let mut e = single("joystick", "joystick_move", "", r#""deadzone_enable_type" "0""#);
+    assert!(near(e.step(ms(0), &left(0.1, 0.5)).pad.left, [0.1, 0.5]), "a file without a dead zone gives the game the stick as it is");
     let mut e = single("joystick", "joystick_move", "", r#""output_joystick" "1" "deadzone_inner_radius" "6553" "deadzone_outer_radius" "26214" "curve_exponent" "5" "custom_curve_exponent" "200""#);
     let frame = e.step(ms(0), &left(0.0, 0.5));
     assert!(near(frame.pad.right, [0.0, 0.25]) && frame.pad.left == [0.0; 2], "{:?}", frame.pad);
@@ -355,10 +355,29 @@ fn dead_zones_curves_and_the_other_stick() {
     assert!(near(e.step(ms(8), &left(0.0, 0.85)).pad.right, [0.0, 1.0]));
     let mut cross = single("joystick", "joystick_move", "", r#""deadzone_shape" "0" "deadzone_inner_radius" "6553""#);
     assert_eq!(cross.step(ms(0), &left(0.15, 0.9)).pad.left[0], 0.0, "a cross keeps the way straight");
-    let mut lifted = single("joystick", "joystick_move", "", r#""anti_deadzone" "8192""#);
+    let mut lifted = single("joystick", "joystick_move", "", r#""deadzone_enable_type" "0" "anti_deadzone" "8192""#);
     assert!(lifted.step(ms(0), &left(0.0, 0.02)).pad.left[1] > 0.25);
     let mut right = single("right_joystick", "joystick_move", "", "");
     assert_eq!(right.step(ms(0), &Pad { right: [1.0, 0.0], ..Pad::default() }).pad.right, [1.0, 0.0], "each stick moves its own");
+}
+
+/// A worn stick stays quiet although the layout says nothing of it, in a layout of Steam and in one of an older Aurora.
+#[test]
+fn a_layout_that_names_no_dead_zone_leaves_it_to_the_player() {
+    let sticks = r#""group" { "id" "0" "mode" "joystick_move" } "group" { "id" "1" "mode" "joystick_move" "settings" { "output_joystick" "1" } }
+        "group" { "id" "2" "mode" "trigger" "settings" { "output_trigger" "1" } } "group" { "id" "3" "mode" "trigger" "settings" { "output_trigger" "2" } }
+        "preset" { "id" "0" "name" "Default" "group_source_bindings" { "0" "joystick active" "1" "right_joystick active" "2" "left_trigger active" "3" "right_trigger active" } }"#;
+    for text in [sticks, r#""aurora_bindings" { "A" "pad B" }"#] {
+        let doc = LayoutDocument::parse(&format!("\"controller_mappings\" {{ {text} }}")).unwrap();
+        let mut e = Engine::new(Arc::new(Layout::read(&doc)), Rest { left: 0.25, right: 0.1, trigger: 0.2 });
+        let worn = e.step(ms(0), &Pad { left: [0.2, 0.0], right: [0.0, -0.05], triggers: [0.15, 0.2], ..Pad::default() }).pad;
+        assert_eq!(worn, Virtual::default(), "{text}");
+        let moved = e.step(ms(4), &Pad { left: [0.625, 0.0], right: [0.0, -1.0], triggers: [0.6, 1.0], ..Pad::default() }).pad;
+        let of = [moved.left[0], moved.right[1], moved.triggers[0], moved.triggers[1]];
+        assert!(of.iter().zip([0.5, -1.0, 0.5, 1.0]).all(|(a, b)| (a - b).abs() < 0.001), "{text}: {of:?}");
+    }
+    let mut e = single("left_trigger", "trigger", "", r#""output_trigger" "1" "deadzone_inner_radius" "0""#);
+    assert_eq!(e.step(ms(0), &Pad { triggers: [0.05, 0.0], ..Pad::default() }).pad.triggers, [0.05, 0.0], "the layout has the last word");
 }
 
 #[test]
@@ -391,7 +410,7 @@ fn both_stages_of_a_trigger_and_its_styles() {
     assert_eq!(run(r#""adaptive_threshold" "3""#, &[(0, 0.4), (60, 1.0), (300, 1.0), (304, 0.0)]), ["", "M1", "M1", ""], "from the hip: only the full pull");
     assert_eq!(run(r#""adaptive_threshold" "3""#, &[(0, 0.4), (150, 0.4), (200, 1.0)]), ["", "M2", "M1+M2"]);
     assert_eq!(run(r#""adaptive_threshold" "5""#, &[(0, 0.4), (150, 0.4), (200, 1.0)]), ["", "M2", "M2"], "one of the two, never both");
-    let mut e = single("left_trigger", "trigger", "", r#""output_trigger" "2""#);
+    let mut e = single("left_trigger", "trigger", "", r#""output_trigger" "2" "deadzone_inner_radius" "0""#);
     assert_eq!(e.step(ms(0), &Pad { triggers: [0.5, 0.0], ..Pad::default() }).pad.triggers, [0.0, 0.5]);
 }
 
@@ -621,7 +640,7 @@ fn what_a_file_leaves_out_is_shown_as_it_works() {
         let settings = Settings(list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
         complete(Source::RightStick, &mode, &settings).or("deadzone_enable_type", 9.0)
     };
-    assert_eq!(of(Mode::JoystickMove, &[]), 0.0);
+    assert_eq!(of(Mode::JoystickMove, &[]), 1.0);
     assert_eq!(of(Mode::JoystickMouse, &[]), 1.0);
     assert_eq!(of(Mode::JoystickMove, &[("deadzone_inner_radius", "5000")]), 2.0, "an older file names only the radius");
     assert_eq!(of(Mode::JoystickMouse, &[("deadzone_enable_type", "0")]), 0.0);
@@ -673,3 +692,4 @@ fn single_bindings_of_an_older_aurora_leave_the_rest_of_the_pad() {
     let mut e = with_a(&act("Full_Press", "E", ""));
     assert_eq!(e.step(ms(0), &pad(A | B)).pad.buttons, 0, "a layout of Steam says everything the game gets");
 }
+    e.rest = Rest { left: 0.0, right: 0.0, trigger: 0.0 };

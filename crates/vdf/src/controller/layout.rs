@@ -450,6 +450,12 @@ impl Layout {
 
     /// The number of the action set or layer with this name.
     pub fn set_named(&self, name: &str) -> Option<usize> {
+    /// A layout of Steam says everything the game gets. Actions of the game's own and the single
+    /// bindings of an older Aurora leave the rest of the controller as it is.
+    pub fn says_all(&self) -> bool {
+        !self.native && self.sets.iter().any(|s| s.active.iter().any(|(_, g)| !self.groups[*g].id.starts_with("aurora ")))
+    }
+
         self.sets.iter().position(|s| s.name.eq_ignore_ascii_case(name))
     }
 

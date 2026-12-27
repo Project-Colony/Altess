@@ -664,17 +664,24 @@ pub fn spawn(app: &OwnedApp, install_dir: &Path, args: &LaunchArgs, overlay: Opt
 }
 
 /// Environment variables controlling Steam Input and controller bridging for
-/// a launch with our `steamclient`.
+/// a launch with our `steamclient`. `virtual_pads`: the game sees the virtual
+/// pads of Aurora, which have the player's dead zones and button order already.
+/// An Xbox pad that has no virtual one beside them then keeps its raw sticks.
 pub(crate) fn steam_input_env_vars(
     app_override: u8,
     settings: &crate::pads::ControllerSettings,
     pads: Option<&str>,
+    virtual_pads: bool,
 ) -> Vec<(&'static str, String)> {
     let decision = crate::pads::resolve_steam_input(app_override, &settings.families);
+    let mut calibration = settings.calibration;
+    if virtual_pads {
+        calibration = crate::pads::PadCalibration { left_deadzone: 0.0, right_deadzone: 0.0, trigger_threshold: 0.0, nintendo_layout: false, ..calibration };
+    }
     let mut env = vec![
         (crate::pads::ENV_STEAM_INPUT, if decision.enabled { "1" } else { "0" }.to_string()),
         (crate::pads::ENV_INPUT_FAMILIES, format!("0x{:x}", decision.families_mask)),
-        (crate::pads::ENV_INPUT_CALIBRATION, settings.calibration.encode()),
+        (crate::pads::ENV_INPUT_CALIBRATION, calibration.encode()),
     ];
     if decision.enabled
         && decision.use_shm_bridge
@@ -742,7 +749,7 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
     apply_hotkey_env(&mut cmd);
     let ctrl_override = crate::pads::effective_controller_override(app.app_id, args.controller);
     let ctrl_settings = crate::pads::settings();
-    for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads) {
+    for (k, v) in steam_input_env_vars(ctrl_override, &ctrl_settings, pads, ignore_physical_pads) {
         cmd.env(k, v);
     }
     if let Some(log) = std::env::var_os("STEAMINRUST_STEAMCLIENT_LOG") {
@@ -5019,13 +5026,13 @@ mod tests {
     fn steam_input_env_wires_per_game_override_and_global_toggles() {
         let mut cfg = crate::pads::ControllerSettings::default();
         // Disabled per game (2): STEAMINRUST_STEAM_INPUT=0 and STEAMINRUST_PADS omitted even if passed.
-        let disabled = steam_input_env_vars(2, &cfg, Some("Local\\sir-pads-1"));
+        let disabled = steam_input_env_vars(2, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(disabled.contains(&(crate::pads::ENV_STEAM_INPUT, "0".into())));
         assert!(disabled.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0x0".into())));
         assert!(!disabled.iter().any(|(k, _)| *k == crate::pads::ENV_PADS));
 
         // Default (0) or Enable (1) with non-Xbox enabled passes STEAMINRUST_PADS and STEAMINRUST_STEAM_INPUT=1.
-        let enabled = steam_input_env_vars(1, &cfg, Some("Local\\sir-pads-1"));
+        let enabled = steam_input_env_vars(1, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(enabled.contains(&(crate::pads::ENV_STEAM_INPUT, "1".into())));
         assert!(enabled.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0xf".into())));
         assert!(enabled.contains(&(crate::pads::ENV_PADS, "Local\\sir-pads-1".into())));
@@ -5036,15 +5043,25 @@ mod tests {
         cfg.families.playstation = false;
         cfg.families.switch_pro = false;
         cfg.families.generic = false;
-        let xbox_only = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"));
+        let xbox_only = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(xbox_only.contains(&(crate::pads::ENV_STEAM_INPUT, "1".into())));
         assert!(xbox_only.contains(&(crate::pads::ENV_INPUT_FAMILIES, "0x1".into())));
         assert!(xbox_only.contains(&(crate::pads::ENV_PADS, "Local\\sir-pads-1".into())));
 
         cfg.families.xbox = false;
-        let none_enabled = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"));
+        let none_enabled = steam_input_env_vars(0, &cfg, Some("Local\\sir-pads-1"), false);
         assert!(none_enabled.contains(&(crate::pads::ENV_STEAM_INPUT, "0".into())));
         assert!(!none_enabled.iter().any(|(k, _)| *k == crate::pads::ENV_PADS));
+
+        // The dead zone of the player counts once: in the virtual pads, or in the game.
+        cfg.calibration = crate::pads::PadCalibration { left_deadzone: 0.3, nintendo_layout: true, gyro_sensitivity: 2.0, ..Default::default() };
+        let calibration = |virtual_pads| {
+            let env = steam_input_env_vars(1, &cfg, None, virtual_pads);
+            crate::pads::PadCalibration::decode(&env.iter().find(|(k, _)| *k == crate::pads::ENV_INPUT_CALIBRATION).unwrap().1)
+        };
+        assert_eq!(calibration(false), cfg.calibration);
+        let inside = calibration(true);
+        assert_eq!((inside.left_deadzone, inside.trigger_threshold, inside.nintendo_layout, inside.gyro_sensitivity), (0.0, 0.0, false, 2.0));
     }
 
     #[cfg(target_os = "linux")]

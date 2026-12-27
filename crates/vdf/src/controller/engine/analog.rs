@@ -211,10 +211,21 @@ fn scales(settings: &Settings) -> [f32; 2] {
     [sign("invert_x") * settings.or("sensitivity_horiz_scale", 100.0) / 100.0, sign("invert_y") * settings.or("sensitivity_vert_scale", 100.0) / 100.0]
 }
 
-/// Where a dead zone comes from: 0 none, 1 the controller, 2 the layout.
-fn deadzone_type(settings: &Settings, by_controller: bool) -> i32 {
+/// Where a dead zone comes from: 0 none, 1 the controller, 2 the layout. A file that says nothing leaves it to the controller.
+fn deadzone_type(settings: &Settings) -> i32 {
     let own = settings.number("deadzone_inner_radius").is_some() || settings.number("deadzone_outer_radius").is_some();
-    settings.or("deadzone_enable_type", if own { 2.0 } else { f32::from(by_controller) }) as i32
+    settings.or("deadzone_enable_type", if own { 2.0 } else { 1.0 }) as i32
+}
+
+/// What is left of a way after its dead zone, 0 to 1.
+pub(super) fn beyond(v: f32, from: f32, to: f32) -> f32 {
+    if v <= from { 0.0 } else { ((v - from) / (to - from).max(0.01)).min(1.0) }
+}
+
+/// A stick with the dead zone of the player, for a layout that leaves it alone.
+pub(super) fn rested(at: [f32; 2], rest: f32) -> [f32; 2] {
+    let away = length(at);
+    if rest > 0.0 && away > 0.0 { at.map(|v| v / away * beyond(away, rest, 1.0)) } else { at }
 }
 
 /// The stick that a part pushes when the layout names none.
@@ -224,10 +235,9 @@ fn right_stick(source: Source, mode: &Mode) -> bool {
 
 /// The settings of a group with those that follow from its part and its mode where the file leaves them out.
 pub fn complete(source: Source, mode: &Mode, settings: &Settings) -> Settings {
-    let mouse = *mode == Mode::JoystickMouse || settings.number("output_joystick") == Some(2.0);
     let usual = Settings(vec![
         ("output_joystick".into(), u8::from(right_stick(source, mode)).to_string()),
-        ("deadzone_enable_type".into(), deadzone_type(settings, mouse).to_string()),
+        ("deadzone_enable_type".into(), deadzone_type(settings).to_string()),
     ]);
     usual.under(settings)
 }
@@ -601,19 +611,19 @@ impl State {
     }
 
     /// The place of a stick or a finger after dead zones and curve.
-    fn shaped(&self, source: Source, settings: &Settings, rest: Rest, by_controller: bool) -> [f32; 2] {
+    fn shaped(&self, source: Source, settings: &Settings, rest: Rest) -> [f32; 2] {
         let [x, y] = self.at;
         if matches!(source, Source::Dpad | Source::Diamond) {
             let size = length(self.at).max(1.0);
             return [x / size, y / size];
         }
         let resting = if source.right() { rest.right } else { rest.left };
-        let (inner, outer) = match deadzone_type(settings, by_controller) {
+        let (inner, outer) = match deadzone_type(settings) {
             0 => (0.0, 1.0),
             1 => (if source.stick() { resting } else { 0.0 }, 1.0),
             _ => (settings.or("deadzone_inner_radius", resting * 32767.0) / 32767.0, settings.or("deadzone_outer_radius", 32767.0) / 32767.0),
         };
-        let scaled = |v: f32| if v <= inner { 0.0 } else { ((v - inner) / (outer - inner).max(0.01)).min(1.0) };
+        let scaled = |v: f32| beyond(v, inner, outer);
         let shape = settings.or("deadzone_shape", 1.0) as i32;
         let away = length(self.at);
         if away == 0.0 {
@@ -647,15 +657,14 @@ impl State {
         match (mode, source) {
             (Mode::Trigger, Source::LeftTrigger | Source::RightTrigger) => {
                 let v = pad.triggers[usize::from(source == Source::RightTrigger)];
-                let (from, to) = (settings.number("deadzone_inner_radius").map_or(0.0, |n| n / 32767.0), settings.or("deadzone_outer_radius", 32767.0) / 32767.0);
-                let scaled = curve(settings, ((v - from) / (to - from).max(0.01)).clamp(0.0, 1.0));
+                let (from, to) = (settings.number("deadzone_inner_radius").map_or(rest.trigger, |n| n / 32767.0), settings.or("deadzone_outer_radius", 32767.0) / 32767.0);
+                let scaled = curve(settings, beyond(v, from, to));
                 out.trigger = match settings.or("output_trigger", 0.0) as i32 {
                     1 => Some((false, scaled)),
                     2 => Some((true, scaled)),
                     _ => None,
                 };
-                let still = settings.number("deadzone_inner_radius").is_none() && v <= rest.trigger;
-                out.raw = [if still { 0.0 } else { (scaled - rest.trigger) / (1.0 - rest.trigger).max(0.01) }.clamp(0.0, 1.0), 0.0];
+                out.raw = [scaled, 0.0];
             }
             (Mode::GyroToMouse, Source::Gyro) | (Mode::AbsoluteMouse, Source::Gyro) => {
                 out.mouse = [self.rate[0], -self.rate[1]].map(|v| v * dt * per_turn * natural);
@@ -677,7 +686,7 @@ impl State {
                 let exponent = (settings.or("custom_curve_exponent", 100.0) / 100.0).clamp(0.05, 20.0);
                 let least = ["mousejoystick_deadzone_x", "mousejoystick_deadzone_y"].map(|key| settings.or(key, 0.0) / 32767.0);
                 let scale = if source == Source::Gyro { [1.0; 2] } else { scales(settings) };
-                out.raw = if source.stick() { self.shaped(source, settings, rest, true) } else {
+                out.raw = if source.stick() { self.shaped(source, settings, rest) } else {
                     std::array::from_fn(|i| {
                         let v = (speed[i] * scale[i]).clamp(-1.0, 1.0);
                         if v.abs() < 0.002 { 0.0 } else { v.signum() * (least[i] + (1.0 - least[i]) * v.abs().powf(exponent)) }
@@ -702,14 +711,14 @@ impl State {
             (Mode::JoystickMove | Mode::JoystickMouse | Mode::JoystickCamera | Mode::AbsoluteMouse, _) => {
                 let to = settings.number("output_joystick").map(|n| n as i32);
                 let mouse = matches!(mode, Mode::JoystickMouse | Mode::AbsoluteMouse) || to == Some(2);
-                out.raw = self.shaped(source, settings, rest, true);
+                out.raw = self.shaped(source, settings, rest);
                 if mouse {
                     let speed = STICK_SPEED * settings.or("sensitivity", 100.0) / 100.0 * dt;
                     out.mouse = [out.raw[0] * speed, -out.raw[1] * speed];
                 } else if to == Some(3) {
                     out.cursor = self.touched.then(|| [0.5 + out.raw[0] / 2.0, 0.5 - out.raw[1] / 2.0]);
                 } else {
-                    out.pad = Some((right, self.shaped(source, settings, rest, false)));
+                    out.pad = Some((right, out.raw));
                 }
             }
             (Mode::Dpad, _) => {

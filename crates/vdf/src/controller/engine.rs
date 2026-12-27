@@ -484,11 +484,8 @@ impl Engine {
         let turned = self.turn(now);
         frame.mouse = std::array::from_fn(|i| frame.mouse[i] + turned[i]);
         self.put_cursor_back(&layout, &mut frame);
-        // A layout of Steam says everything the game gets. Actions of the game's own and the single
-        // bindings of an older Aurora leave the rest of the controller as it is.
-        let own = !layout.native && layout.sets.iter().any(|s| s.active.iter().any(|(_, g)| !layout.groups[*g].id.starts_with("aurora ")));
-        if !own {
-            pass(pad, &captured, &mut frame.pad);
+        if !layout.says_all() {
+            pass(pad, &captured, self.rest, &mut frame.pad);
         }
         frame.pad.buttons |= (pad.buttons & button::GUIDE) as u16;
         frame
@@ -612,23 +609,24 @@ fn stronger(old: [f32; 2], new: [f32; 2]) -> [f32; 2] {
     std::array::from_fn(|i| if new[i].abs() > old[i].abs() { new[i] } else { old[i] })
 }
 
-/// Add the parts of the controller that the layout says nothing about.
-fn pass(pad: &Pad, captured: &[Control], out: &mut Virtual) {
+/// Add the parts of the controller that the layout says nothing about, with the player's own dead zones.
+fn pass(pad: &Pad, captured: &[Control], rest: Rest, out: &mut Virtual) {
     use Control::*;
     let free = |c: Control| !captured.contains(&c);
     let held = Control::ALL.iter().filter(|c| c.button() != 0 && free(**c)).fold(0, |sum, c| sum | c.button());
     out.buttons |= pad.buttons as u16 & held;
     for (n, trigger) in [LT, RT].into_iter().enumerate() {
         if free(trigger) {
-            out.triggers[n] = out.triggers[n].max(pad.triggers[n]);
+            out.triggers[n] = out.triggers[n].max(analog::beyond(pad.triggers[n], rest.trigger, 1.0));
         }
     }
+    let (left, right) = (analog::rested(pad.left, rest.left), analog::rested(pad.right, rest.right));
     let half = |v: f32, plus: Control, minus: Control| if v > 0.0 && free(plus) || v < 0.0 && free(minus) { v } else { 0.0 };
     if free(LeftStick) {
-        out.left = stronger(out.left, [half(pad.left[0], LeftStickRight, LeftStickLeft), half(pad.left[1], LeftStickUp, LeftStickDown)]);
+        out.left = stronger(out.left, [half(left[0], LeftStickRight, LeftStickLeft), half(left[1], LeftStickUp, LeftStickDown)]);
     }
     if free(RightStick) {
-        out.right = stronger(out.right, [half(pad.right[0], RightStickRight, RightStickLeft), half(pad.right[1], RightStickUp, RightStickDown)]);
+        out.right = stronger(out.right, [half(right[0], RightStickRight, RightStickLeft), half(right[1], RightStickUp, RightStickDown)]);
     }
 }
 
