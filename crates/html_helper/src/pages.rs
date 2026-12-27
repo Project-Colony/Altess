@@ -5,11 +5,12 @@
 //! private one: nothing of it is written to disk, and it ends with this
 //! process, when the last window closes. Only the hosts that the app names are
 //! shown. Every other address goes back to the app, which opens it in the
-//! browser of the desktop.
+//! browser of the desktop. The exception is a payment, see [`Payment`]: the
+//! app never learns where that leads.
 //!
 //! One line each, UTF-8:
 //!   stdin  <- `HOST <host>`: its https pages are shown here
-//!             `BROWSER <host/path>`: but not this page and those below it
+//!             `PAYING <host/path>`: a payment begins on this page and those below it
 //!             `COOKIE <host> <name> <value>`: only for a host named before
 //!             `LANGUAGES <fr en ...>`, `WORDS <tab between them, see Word>`
 //!             `LOAD <url>` | `CLOSE`
@@ -18,6 +19,8 @@
 //!             `FAILED <url>`: the page of a `LOAD` cannot be shown
 //!             `FRONT <title>`: the window with this title was open already
 //!             and wants to be in front
+//!             `PAYMENT`: what is paid for may be bought now: a window with
+//!             a payment came back to Steam, lost the keyboard or was closed
 //!             `LINK <url>` | `CLOSED`
 
 use super::emit;
@@ -145,14 +148,15 @@ library! {
     webkit_web_view_reload(Ptr);
     webkit_web_view_go_back(Ptr);
     webkit_web_view_go_forward(Ptr);
-    webkit_web_view_can_go_back(Ptr) -> c_int;
     webkit_web_view_can_go_forward(Ptr) -> c_int;
     webkit_web_view_is_loading(Ptr) -> c_int;
     webkit_web_view_get_uri(Ptr) -> Str;
     webkit_web_view_get_title(Ptr) -> Str;
+    webkit_web_view_get_tls_info(Ptr, *mut Ptr, *mut c_uint) -> c_int;
     webkit_web_view_get_window_properties(Ptr) -> Ptr;
     webkit_web_view_get_back_forward_list(Ptr) -> Ptr;
     webkit_back_forward_list_get_current_item(Ptr) -> Ptr;
+    webkit_back_forward_list_get_back_item(Ptr) -> Ptr;
     webkit_back_forward_list_item_get_uri(Ptr) -> Str;
     webkit_window_properties_get_geometry(Ptr, *mut [c_int; 4]);
     webkit_navigation_policy_decision_get_navigation_action(Ptr) -> Ptr;
@@ -186,6 +190,7 @@ struct Rgba {
 }
 
 /// What the app says in the language of its interface, in this order.
+#[derive(Clone, Copy, PartialEq)]
 enum Word {
     Back,
     Forward,
@@ -198,11 +203,12 @@ enum Word {
     BadCertificate,
     Crashed,
     ReloadIt,
+    OtherSite,
 }
 
 enum Line {
     Host(String),
-    Browser(String),
+    Paying(String),
     Cookie { host: String, name: CString, value: CString },
     Languages(Vec<CString>),
     Words(Vec<CString>),
@@ -215,7 +221,7 @@ fn parse(line: &str) -> Option<Line> {
     let c = |s: &str| CString::new(s).ok();
     Some(match verb {
         "HOST" if !rest.is_empty() => Line::Host(rest.into()),
-        "BROWSER" if !rest.is_empty() => Line::Browser(rest.into()),
+        "PAYING" if !rest.is_empty() => Line::Paying(rest.into()),
         "COOKIE" => {
             let mut parts = rest.splitn(3, ' ');
             let (host, name, value) = (parts.next()?, parts.next()?, parts.next()?);
@@ -229,28 +235,63 @@ fn parse(line: &str) -> Option<Line> {
     })
 }
 
+/// Whether a window has a payment in it. Then it also shows pages of other
+/// sites, because PayPal, a bank or another service has to be asked on its own
+/// pages and leads back to Steam afterwards.
+///
+/// - It begins when one of Steam's own pages for it is shown, never elsewhere.
+/// - Then every https page may follow: by a redirect, a form, a link or a script.
+/// - A window that a page opens goes on with the payment of its opener.
+/// - It ends with any other page of Steam, or with the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Payment {
+    None,
+    On,
+    /// Steam has the window back. Other sites are in its history, but not for it any more.
+    Over,
+}
+
+impl Payment {
+    /// The state after the page at `url` has come to show.
+    fn after(self, url: &str, hosts: &[String], paying: &[String]) -> Self {
+        match url.strip_prefix("https://") {
+            Some(page) if paying.iter().any(|p| below(page, p)) => Self::On,
+            Some(page) if self == Self::On && hosts.iter().any(|h| below(page, h)) => Self::Over,
+            _ => self,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Place {
     /// An https page of a named host, or something inside such a page.
     Here,
+    /// An https page of another site that a payment leads to.
+    ForPayment,
     /// A page of a named host by plain http: this is its https address.
     Secure(String),
+    /// Another site by plain http in a payment: nobody can tell whose page that is.
+    Unprotected,
     /// Anything else on the web.
     Elsewhere,
     /// Another protocol, such as `steam://`.
     OtherProtocol,
 }
 
+/// Whether the address `rest`, without its scheme, is `page` or below it.
+fn below(rest: &str, page: &str) -> bool {
+    rest.strip_prefix(page).is_some_and(|more| more.is_empty() || more.starts_with(['/', '?', '#']))
+}
+
 /// WebKit has already written `url` in its normal form, so the host is exact:
-/// a port, a user name or a host that only looks alike is elsewhere. So are the
-/// pages for the `browser`.
-fn place(url: &str, hosts: &[String], browser: &[String]) -> Place {
-    let below = |rest: &str, page: &String| rest.strip_prefix(page.as_str()).is_some_and(|more| more.is_empty() || more.starts_with(['/', '?', '#']));
-    let named = |rest: &str| hosts.iter().any(|h| below(rest, h)) && !browser.iter().any(|b| below(rest, b));
+/// a port, a user name or a host that only looks alike is another site.
+fn place(url: &str, hosts: &[String], payment: Payment) -> Place {
+    let named = |rest: &str| hosts.iter().any(|h| below(rest, h));
+    let paying = payment == Payment::On;
     if let Some(rest) = url.strip_prefix("https://") {
-        if named(rest) { Place::Here } else { Place::Elsewhere }
+        if named(rest) { Place::Here } else if paying { Place::ForPayment } else { Place::Elsewhere }
     } else if let Some(rest) = url.strip_prefix("http://") {
-        if named(rest) { Place::Secure(format!("https://{rest}")) } else { Place::Elsewhere }
+        if named(rest) { Place::Secure(format!("https://{rest}")) } else if paying { Place::Unprotected } else { Place::Elsewhere }
     } else if ["about:", "data:", "blob:"].iter().any(|inside| url.starts_with(inside)) {
         Place::Here
     } else {
@@ -258,11 +299,18 @@ fn place(url: &str, hosts: &[String], browser: &[String]) -> Place {
     }
 }
 
+/// Whose page this is: the whole host with its port, or the address itself when it has no host.
+fn site(url: &str) -> &str {
+    let Some(rest) = url.strip_prefix("https://") else { return url };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.rsplit('@').next().unwrap_or_default()
+}
+
 #[derive(Default)]
 struct App {
     context: Cell<Ptr>,
     hosts: RefCell<Vec<String>>,
-    browser: RefCell<Vec<String>>,
+    paying: RefCell<Vec<String>>,
     words: RefCell<Vec<CString>>,
     /// The window that `LOAD` uses, as Steam has one. The others were opened by pages.
     main: Cell<Option<&'static Page>>,
@@ -281,8 +329,15 @@ fn word(word: Word) -> CString {
 }
 
 /// The place of an address that WebKit gave.
-fn place_of(url: &str) -> Place {
-    APP.with(|app| place(url, &app.hosts.borrow(), &app.browser.borrow()))
+fn place_of(page: &Page, url: &str) -> Place {
+    APP.with(|app| place(url, &app.hosts.borrow(), page.payment.get()))
+}
+
+/// Whether a payment has led this window to a page that isn't Steam's, or to
+/// none yet. Nothing that such a page asks for leaves the window.
+fn abroad(page: &Page) -> bool {
+    let steams = |url: &str| url.starts_with("https://") && place_of(page, url) == Place::Here;
+    page.payment.get() == Payment::On && !steams(&page.at.borrow())
 }
 
 /// One window. It is never freed, so that a late callback finds `closed`.
@@ -298,7 +353,13 @@ struct Page {
     text: Ptr,
     /// Those with a name, in the order of [`name_buttons`].
     buttons: [Ptr; 6],
-    copied: Cell<bool>,
+    /// Shown for a second in place of the address.
+    says: Cell<Option<Word>>,
+    /// The address of the page that is shown. One that still loads does not count: it may never come.
+    at: RefCell<String>,
+    /// That page came with a valid certificate.
+    locked: Cell<bool>,
+    payment: Cell<Payment>,
     /// The page of the last `LOAD`, until the app knows what became of it.
     asked: RefCell<Option<CString>>,
     /// The player did something since an address was last given to the app.
@@ -343,7 +404,8 @@ const CSS: &CStr = c"
 #aurora #aurora-bar button.address { padding: 0 16px 0 10px; }
 #aurora #aurora-bar button.address box { background: none; }
 #aurora #aurora-bar button.address label { margin-left: 7px; }
-#aurora #aurora-bar button.unsafe { color: #de3618; }
+#aurora #aurora-bar button.abroad, #aurora #aurora-bar button.abroad:hover { background: #e5b143; color: #171d25; }
+#aurora #aurora-bar button.unsafe, #aurora #aurora-bar button.unsafe:hover { background: none; color: #de3618; }
 tooltip, tooltip.background { background: #c5c8cc; border: none; border-radius: 2px; }
 tooltip label { color: #17181c; font-size: 12px; }
 menu { background: #3d4450; border: none; border-radius: 0; padding: 4px 0; }
@@ -356,7 +418,7 @@ menu separator { background: #67707b; min-height: 1px; margin: 0; }
 
 /// Steam's client shows its pages without the header of the website, which has
 /// the logo, the sign-out and a link to install Steam. The second line is for
-/// the pages in the newer style, such as the Market.
+/// the pages in the newer style, such as the Market. Only the named hosts get it.
 const PAGE_CSS: &CStr = c"
 #global_header, .responsive_header, #responsive_page_menu { display: none !important; }
 header:has(> div > a[href='https://store.steampowered.com/']) { display: none !important; }
@@ -479,8 +541,8 @@ fn name_buttons(page: &Page) {
 // ---------- windows ----------
 
 /// A window with its page. `opener`: the page that opens it, which shares its
-/// session with it and can be reached from it, or null.
-fn new_page(app: &App, opener: Ptr) -> &'static Page {
+/// session with it and can be reached from it.
+fn new_page(app: &App, opener: Option<&Page>) -> &'static Page {
     let api = api();
     let (row, column) = (0, 1);
     unsafe {
@@ -528,26 +590,29 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
         (api.gtk_widget_set_halign)(address, start);
         (api.gtk_box_pack_start)(bar, address, 1, 1, 0);
 
-        let view = if opener.is_null() {
+        let view = if let Some(opener) = opener {
+            // It takes over the style sheet as well.
+            (api.webkit_web_view_new_with_related_view)(opener.view)
+        } else {
             let view = (api.webkit_web_view_new_with_context)(app.context.get());
             let (top_frame, user) = (1, 0);
-            let sheet = (api.webkit_user_style_sheet_new)(PAGE_CSS.as_ptr(), top_frame, user, std::ptr::null(), std::ptr::null());
+            let steams: Vec<CString> = app.hosts.borrow().iter().filter_map(|host| CString::new(format!("https://{host}/*")).ok()).collect();
+            let steams: Vec<Str> = steams.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect();
+            let sheet = (api.webkit_user_style_sheet_new)(PAGE_CSS.as_ptr(), top_frame, user, steams.as_ptr(), std::ptr::null());
             (api.webkit_user_content_manager_add_style_sheet)((api.webkit_web_view_get_user_content_manager)(view), sheet);
             view
-        } else {
-            // It takes over the style sheet as well.
-            (api.webkit_web_view_new_with_related_view)(opener)
         };
         let all = (api.gtk_box_new)(column, 0);
         (api.gtk_box_pack_start)(all, bar, 0, 0, 0);
         (api.gtk_box_pack_start)(all, view, 1, 1, 0);
         (api.gtk_container_add)(window, all);
 
-        let [copied, acted, left, closed] = [const { Cell::new(false) }; 4];
+        let [locked, acted, left, closed] = [const { Cell::new(false) }; 4];
+        let (says, at, payment) = (Cell::new(None), RefCell::default(), Cell::new(opener.map_or(Payment::None, |opener| opener.payment.get())));
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
         let buttons = [minimize, maximize, close, back, forward, reload];
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, buttons, copied, asked, acted, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, buttons, says, at, locked, payment, asked, acted, left, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -559,6 +624,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
             (address, c"clicked", on_copy as *const c_void),
             (window, c"key-press-event", on_key as *const c_void),
             (window, c"destroy", on_destroy as *const c_void),
+            (window, c"focus-out-event", on_leave as *const c_void),
             (view, c"button-press-event", on_mouse as *const c_void),
             (view, c"touch-event", on_mouse as *const c_void),
             (view, c"decide-policy", on_decide as *const c_void),
@@ -568,7 +634,7 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
             (view, c"load-changed", on_load as *const c_void),
             (view, c"load-failed-with-tls-errors", on_bad_certificate as *const c_void),
             (view, c"web-process-terminated", on_crash as *const c_void),
-            (view, c"notify::uri", on_notify as *const c_void),
+            (view, c"notify::uri", on_address as *const c_void),
             (view, c"notify::title", on_notify as *const c_void),
             (view, c"notify::is-loading", on_notify as *const c_void),
         ] {
@@ -581,39 +647,56 @@ fn new_page(app: &App, opener: Ptr) -> &'static Page {
     }
 }
 
-/// Bring the bars in line with the page.
+/// Bring the bars in line with the page. For a page of another site they say
+/// so and name its whole host. Its title does not show: it could be anything.
 fn refresh(page: &Page) {
     let api = api();
+    let at = page.at.borrow();
+    let abroad = abroad(page) && !at.is_empty();
+    let address = CString::new(if abroad { format!("{} {}", word(Word::OtherSite).to_string_lossy(), site(&at)) } else { at.clone() }).unwrap_or_default();
     unsafe {
-        let url = (api.webkit_web_view_get_uri)(page.view);
         let title = (api.webkit_web_view_get_title)(page.view);
-        let title = if title.is_null() || *title == 0 { c"Aurora".as_ptr() } else { title };
+        let title = if abroad || title.is_null() || *title == 0 { c"Aurora".as_ptr() } else { title };
         (api.gtk_window_set_title)(page.window, title);
         (api.gtk_label_set_text)(page.title, title);
-        if page.copied.get() {
-            (api.gtk_label_set_text)(page.text, word(Word::Copied).as_ptr());
-        } else {
-            (api.gtk_label_set_text)(page.text, if url.is_null() { c"".as_ptr() } else { url });
-        }
-        (api.gtk_widget_set_sensitive)(page.back, (api.webkit_web_view_can_go_back)(page.view));
+        (api.gtk_label_set_text)(page.text, page.says.get().map(word).unwrap_or(address).as_ptr());
+        // Without room for a long host its end stays: that says whose it is.
+        let (start, end) = (1, 3);
+        (api.gtk_label_set_ellipsize)(page.text, if abroad { start } else { end });
+        set_class(page.address, c"abroad", abroad);
+        let refused = page.notice.get() == Some(Notice::BadCertificate) || page.says.get() == Some(Word::NotSecure);
+        set_unsafe(page, refused);
+        (api.gtk_widget_set_sensitive)(page.back, can_go_back(page) as c_int);
         (api.gtk_widget_set_sensitive)(page.forward, (api.webkit_web_view_can_go_forward)(page.view));
         let loading = (api.webkit_web_view_is_loading)(page.view);
         if loading != 0 { (api.gtk_spinner_start)(page.spinner) } else { (api.gtk_spinner_stop)(page.spinner) }
         (api.gtk_widget_set_visible)(page.spinner, loading);
-        (api.gtk_widget_set_visible)(page.lock, (loading == 0) as c_int);
+        (api.gtk_widget_set_visible)(page.lock, (loading == 0 && page.locked.get() && !refused) as c_int);
+    }
+}
+
+/// The arrow does not lead back to a bank once the payment is over, see [`on_decide`].
+fn can_go_back(page: &Page) -> bool {
+    let api = api();
+    let before = unsafe { (api.webkit_back_forward_list_get_back_item)((api.webkit_web_view_get_back_forward_list)(page.view)) };
+    let url = if before.is_null() { None } else { uri_to_string(unsafe { (api.webkit_back_forward_list_item_get_uri)(before) }) };
+    url.is_some_and(|url| page.payment.get() != Payment::Over || place_of(page, &url) != Place::Elsewhere)
+}
+
+fn set_class(widget: Ptr, class: &CStr, on: bool) {
+    let api = api();
+    unsafe {
+        let style = (api.gtk_widget_get_style_context)(widget);
+        let change = if on { api.gtk_style_context_add_class } else { api.gtk_style_context_remove_class };
+        change(style, class.as_ptr());
     }
 }
 
 /// Red, with "Not secure" as its hint, when the certificate is refused.
 fn set_unsafe(page: &Page, on: bool) {
-    let api = api();
-    unsafe {
-        let style = (api.gtk_widget_get_style_context)(page.address);
-        let change = if on { api.gtk_style_context_add_class } else { api.gtk_style_context_remove_class };
-        change(style, c"unsafe".as_ptr());
-        let hint = word(Word::NotSecure);
-        (api.gtk_widget_set_tooltip_text)(page.address, if on { hint.as_ptr() } else { std::ptr::null() });
-    }
+    set_class(page.address, c"unsafe", on);
+    let hint = word(Word::NotSecure);
+    unsafe { (api().gtk_widget_set_tooltip_text)(page.address, if on { hint.as_ptr() } else { std::ptr::null() }) };
 }
 
 unsafe fn request_url(request: Ptr) -> Option<String> {
@@ -643,7 +726,9 @@ unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
 
 unsafe extern "C" fn on_back(_: Ptr, page: &Page) {
     page.acted.set(true);
-    unsafe { (api().webkit_web_view_go_back)(page.view) };
+    if can_go_back(page) {
+        unsafe { (api().webkit_web_view_go_back)(page.view) };
+    }
 }
 
 unsafe extern "C" fn on_forward(_: Ptr, page: &Page) {
@@ -656,25 +741,29 @@ unsafe extern "C" fn on_reload(_: Ptr, page: &Page) {
     unsafe { (api().webkit_web_view_reload)(page.view) };
 }
 
-/// A click on the address copies it, and says so for a second.
-unsafe extern "C" fn on_copy(_: Ptr, page: &Page) {
+/// Say `what` in the line of the address for a second.
+fn say(page: &Page, what: Word) {
     unsafe extern "C" fn done(page: Ptr) -> c_int {
         let page = unsafe { &*page.cast::<Page>() };
-        page.copied.set(false);
+        page.says.set(None);
         if !page.closed.get() {
             refresh(page);
         }
         0
     }
+    if page.says.replace(Some(what)).is_none() {
+        unsafe { (api().g_timeout_add)(1000, done, std::ptr::from_ref(page) as Ptr) };
+    }
+    refresh(page);
+}
+
+/// A click on the address copies it.
+unsafe extern "C" fn on_copy(_: Ptr, page: &Page) {
     let api = api();
-    unsafe {
-        let url = (api.webkit_web_view_get_uri)(page.view);
-        if !url.is_null() && !page.copied.get() {
-            (api.gtk_clipboard_set_text)((api.gtk_clipboard_get_default)((api.gdk_display_get_default)()), url, -1);
-            page.copied.set(true);
-            refresh(page);
-            (api.g_timeout_add)(1000, done, std::ptr::from_ref(page) as Ptr);
-        }
+    let url = CString::new(page.at.borrow().as_str()).unwrap_or_default();
+    if !url.is_empty() {
+        unsafe { (api.gtk_clipboard_set_text)((api.gtk_clipboard_get_default)((api.gdk_display_get_default)()), url.as_ptr(), -1) };
+        say(page, Word::Copied);
     }
 }
 
@@ -714,6 +803,7 @@ unsafe extern "C" fn on_mouse(from: Ptr, event: Ptr, page: &Page) -> c_int {
 unsafe extern "C" fn on_destroy(_: Ptr, page: &Page) {
     page.closed.set(true);
     settle(page, "SHOWN");
+    maybe_paid(page);
     APP.with(|app| {
         if app.main.get().is_some_and(|main| std::ptr::eq(main, page)) {
             app.main.set(None);
@@ -725,14 +815,36 @@ unsafe extern "C" fn on_destroy(_: Ptr, page: &Page) {
     });
 }
 
+/// The receipt of Steam's checkout comes without a new address. So the app is
+/// also told when the player turns to another window.
+unsafe extern "C" fn on_leave(_: Ptr, _: Ptr, page: &Page) -> c_int {
+    maybe_paid(page);
+    0
+}
+
+fn maybe_paid(page: &Page) {
+    if page.payment.get() == Payment::On {
+        emit("PAYMENT");
+    }
+}
+
 unsafe extern "C" fn on_notify(_: Ptr, _: Ptr, page: &Page) {
+    refresh(page);
+}
+
+/// A page may change its address without a load, but only within its site.
+/// Any other new address is one that still loads, see [`Page::at`].
+unsafe extern "C" fn on_address(view: Ptr, _: Ptr, page: &Page) {
+    if let Some(url) = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| site(url) == site(&page.at.borrow())) {
+        page.at.replace(url);
+    }
     refresh(page);
 }
 
 /// A window that a page opens. It is shown once its size is known. The click
 /// that opened it goes along: it may lead to an address for the app.
-unsafe extern "C" fn on_create(view: Ptr, action: Ptr, opener: &Page) -> Ptr {
-    let page = APP.with(|app| new_page(app, view));
+unsafe extern "C" fn on_create(_: Ptr, action: Ptr, opener: &Page) -> Ptr {
+    let page = APP.with(|app| new_page(app, Some(opener)));
     page.acted.set(unsafe { (api().webkit_navigation_action_is_user_gesture)(action) } != 0 && opener.acted.take());
     page.view
 }
@@ -777,8 +889,9 @@ fn stay(page: &Page) {
 
 /// Give an address to the app, which opens it or refuses it. Only one for each
 /// click or key: a script must not fill the desktop with windows of the browser.
+/// None from another site in a payment.
 fn give(page: &Page, url: &str) {
-    if page.acted.take() {
+    if page.acted.take() && !abroad(page) {
         emit(&format!("LINK {url}"));
     }
     stay(page);
@@ -786,7 +899,7 @@ fn give(page: &Page, url: &str) {
 
 /// Go to `url`, which this window does not show as it is.
 fn leave(page: &Page, url: &str) {
-    match place_of(url) {
+    match place_of(page, url) {
         Place::Secure(url) => {
             if let Ok(url) = CString::new(url) {
                 unsafe { (api().webkit_web_view_load_uri)(page.view, url.as_ptr()) };
@@ -801,6 +914,7 @@ fn leave(page: &Page, url: &str) {
 /// the whole page or a frame in it, such as a video or the check of a payment
 /// card. So the other site gets such a request, without anything of Steam's,
 /// and the browser opens its address a second time, without the data of a form.
+/// In a payment nothing goes to the browser, so its forms arrive once and whole.
 unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) -> c_int {
     let (navigation, new_window) = (0, 1);
     let api = api();
@@ -811,7 +925,7 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     if kind != navigation && kind != new_window {
         let whole = unsafe { (api.webkit_response_policy_decision_is_main_frame_main_resource)(decision) } != 0;
         let Some(url) = unsafe { request_url((api.webkit_response_policy_decision_get_request)(decision)) }.filter(|_| whole) else { return 0 };
-        if place_of(&url) != Place::Here {
+        if !matches!(place_of(page, &url), Place::Here | Place::ForPayment) {
             if !page.left.replace(false) {
                 leave(page, &url);
             }
@@ -826,13 +940,26 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     let action = unsafe { (api.webkit_navigation_policy_decision_get_navigation_action)(decision) };
     let Some(url) = (unsafe { request_url((api.webkit_navigation_action_get_request)(action)) }) else { return 0 };
     let clicked = unsafe { (api.webkit_navigation_action_is_user_gesture)(action) } != 0;
-    match place_of(&url) {
-        Place::Here => 0,
+    let way = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) };
+    let (link, history, form_again) = (0, 2, 4);
+    match place_of(page, &url) {
+        // Reload and the arrows would send the form of a payment a second time.
+        Place::Here | Place::ForPayment if way == form_again && page.payment.get() == Payment::On => ignore(),
+        Place::Here | Place::ForPayment => 0,
         Place::Secure(_) if kind == new_window => 0,
+        Place::Unprotected => {
+            // It may be only for a frame, so the page stays and nothing takes its place.
+            if clicked {
+                say(page, Word::NotSecure);
+            }
+            stay(page);
+            ignore()
+        }
+        // No way back to the bank: the browser would open its page a second time.
+        Place::Elsewhere if [history, form_again].contains(&way) && page.payment.get() == Payment::Over => ignore(),
         Place::Secure(_) | Place::Elsewhere => {
             // Without a click a script has followed the link, maybe only in its own frame.
-            let link = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) } == 0;
-            if clicked && (link || kind == new_window) {
+            if clicked && (way == link || kind == new_window) {
                 leave(page, &url);
                 return ignore();
             }
@@ -855,8 +982,7 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
     let (started, redirected, committed) = (0, 1, 2);
     if event == started || event == redirected {
         page.notice.set(page.next_notice.take());
-        set_unsafe(page, page.notice.get() == Some(Notice::BadCertificate));
-        let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| place_of(url) != Place::Here);
+        let url = uri_to_string(unsafe { (api().webkit_web_view_get_uri)(view) }).filter(|url| !matches!(place_of(page, url), Place::Here | Place::ForPayment));
         page.left.set(url.is_some());
         if let Some(url) = url {
             unsafe { (api().webkit_web_view_stop_loading)(view) };
@@ -864,8 +990,25 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
         }
     } else if event == committed {
         settle(page, "SHOWN");
+        arrive(page);
     }
     refresh(page);
+}
+
+/// Another page is shown now: whose it is, and what that means for a payment.
+fn arrive(page: &Page) {
+    let (api, mut certificate, mut errors) = (api(), std::ptr::null_mut(), 0);
+    let url = uri_to_string(unsafe { (api.webkit_web_view_get_uri)(page.view) }).unwrap_or_default();
+    let before = page.payment.get();
+    let was_abroad = abroad(page) && !page.at.borrow().is_empty();
+    if page.notice.get().is_none() {
+        page.payment.set(APP.with(|app| before.after(&url, &app.hosts.borrow(), &app.paying.borrow())));
+    }
+    page.at.replace(url);
+    page.locked.set(unsafe { (api.webkit_web_view_get_tls_info)(page.view, &mut certificate, &mut errors) } != 0 && errors == 0);
+    if before == Payment::On && (page.payment.get() == Payment::Over || was_abroad && !abroad(page)) {
+        emit("PAYMENT");
+    }
 }
 
 /// Say in place of the page at `url` why it is not there. Reload tries it again.
@@ -926,8 +1069,10 @@ fn show_waiting(app: &App) {
         return;
     }
     let Some(url) = app.waiting.take() else { return };
-    let open = app.main.get();
-    let page = open.unwrap_or_else(|| new_page(app, std::ptr::null_mut()));
+    let to_pay = url.to_str().is_ok_and(|url| Payment::None.after(url, &[], &app.paying.borrow()) == Payment::On);
+    // A window with a payment is left alone, unless this asks for Steam's page for it again.
+    let open = app.main.get().filter(|page| page.payment.get() != Payment::On || to_pay && !abroad(page));
+    let page = open.unwrap_or_else(|| new_page(app, None));
     app.main.set(Some(page));
     page.acted.set(true);
     let api = api();
@@ -935,6 +1080,9 @@ fn show_waiting(app: &App) {
         // The desktop puts a new window in front, but not every desktop an old one.
         if let Some(title) = open.and_then(|_| uri_to_string((api.gtk_window_get_title)(page.window))) {
             emit(&format!("FRONT {title}"));
+        }
+        if open.is_none() {
+            page.at.replace(url.to_string_lossy().into_owned());
         }
         page.asked.replace(Some(url.clone()));
         (api.webkit_web_view_load_uri)(page.view, url.as_ptr());
@@ -948,8 +1096,12 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
     let (api, line) = (api(), unsafe { Box::from_raw(line.cast::<Line>()) });
     APP.with(|app| match *line {
         Line::Host(host) => app.hosts.borrow_mut().push(host),
-        Line::Browser(page) => app.browser.borrow_mut().push(page),
+        Line::Paying(page) => app.paying.borrow_mut().push(page),
         Line::Cookie { host, name, value } if app.hosts.borrow().contains(&host) => {
+            // A bank can send the player back with a form. A cookie that is `Lax` does not
+            // come along then, so the host of the checkout has its cookies as Steam sets them.
+            let (none, lax) = (0, 1);
+            let same_site = if app.paying.borrow().contains(&host) { none } else { lax };
             let Ok(host) = CString::new(host) else { return };
             unsafe {
                 // No dot before the host: subdomains do not get it. It lasts as long as this process.
@@ -957,8 +1109,7 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
                 (api.soup_cookie_set_secure)(cookie, 1);
                 // The scripts of Steam's pages read their session id, and nothing else of these.
                 (api.soup_cookie_set_http_only)(cookie, (name.as_c_str() == c"steamLoginSecure") as c_int);
-                let lax = 1;
-                (api.soup_cookie_set_same_site_policy)(cookie, lax);
+                (api.soup_cookie_set_same_site_policy)(cookie, same_site);
                 app.cookies.set(app.cookies.get() + 1);
                 (api.webkit_cookie_manager_add_cookie)((api.webkit_web_context_get_cookie_manager)(app.context.get()), cookie, std::ptr::null_mut(), on_cookie_kept, std::ptr::null_mut());
                 (api.soup_cookie_free)(cookie);
@@ -1042,45 +1193,97 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    fn hosts() -> Vec<String> {
+        ["steamcommunity.com", "store.steampowered.com", "checkout.steampowered.com"].map(String::from).into()
+    }
+
     #[test]
     fn only_https_pages_of_named_hosts_stay_here() {
-        let hosts = ["steamcommunity.com".to_string(), "store.steampowered.com".to_string()];
-        let browser = ["store.steampowered.com/cart".to_string()];
-        let at = |url: &str| place(url, &hosts, &browser);
-        for here in ["https://steamcommunity.com", "https://steamcommunity.com/market/", "https://store.steampowered.com?x=1", "https://store.steampowered.com/cartoons", "https://steamcommunity.com/cart", "about:blank", "blob:https://steamcommunity.com/1"] {
-            assert_eq!(at(here), Place::Here, "{here}");
+        for payment in [Payment::None, Payment::Over] {
+            let at = |url: &str| place(url, &hosts(), payment);
+            for here in ["https://steamcommunity.com", "https://steamcommunity.com/market/", "https://store.steampowered.com?x=1", "https://store.steampowered.com/cart/", "https://checkout.steampowered.com/checkout/", "about:blank", "blob:https://steamcommunity.com/1"] {
+                assert_eq!(at(here), Place::Here, "{here}");
+            }
+            assert_eq!(at("http://steamcommunity.com/market/"), Place::Secure("https://steamcommunity.com/market/".into()));
+            for elsewhere in OTHER_SITES.into_iter().chain(["http://example.com/"]) {
+                assert_eq!(at(elsewhere), Place::Elsewhere, "{elsewhere}");
+            }
+            for other in ["steam://run/440", "mailto:a@example.com", "file:///etc/passwd", "javascript:alert(1)"] {
+                assert_eq!(at(other), Place::OtherProtocol, "{other}");
+            }
         }
-        assert_eq!(at("http://steamcommunity.com/market/"), Place::Secure("https://steamcommunity.com/market/".into()));
-        for elsewhere in [
-            "https://steamcommunity.com.evil.example/",
-            "https://evil.steamcommunity.com/",
-            "https://steamcommunity.com@evil.example/",
-            "https://user@steamcommunity.com/",
-            "https://steamcommunity.com:8443/",
-            "https://steamcommunlty.com/",
-            "http://example.com/",
-            "https://store.steampowered.com/cart",
-            "https://store.steampowered.com/cart/?snr=1",
-            "https://store.steampowered.com/cart?l=french",
-            "http://store.steampowered.com/cart/",
-        ] {
-            assert_eq!(at(elsewhere), Place::Elsewhere, "{elsewhere}");
+    }
+
+    const OTHER_SITES: [&str; 7] = [
+        "https://steamcommunity.com.evil.example/",
+        "https://evil.steamcommunity.com/",
+        "https://steamcommunity.com@evil.example/",
+        "https://user@steamcommunity.com/",
+        "https://steamcommunity.com:8443/",
+        "https://steamcommunlty.com/",
+        "https://bank.example/3ds?for=https://store.steampowered.com/cart/",
+    ];
+
+    #[test]
+    fn a_payment_may_lead_to_any_other_site_but_only_over_https() {
+        let at = |url: &str| place(url, &hosts(), Payment::On);
+        for other in OTHER_SITES {
+            assert_eq!(at(other), Place::ForPayment, "{other}");
         }
-        for other in ["steam://run/440", "mailto:a@example.com", "file:///etc/passwd", "javascript:alert(1)"] {
+        assert_eq!(at("http://bank.example/"), Place::Unprotected);
+        assert_eq!(at("https://checkout.steampowered.com/"), Place::Here);
+        assert_eq!(at("http://store.steampowered.com/"), Place::Secure("https://store.steampowered.com/".into()));
+        for other in ["steam://run/440", "file:///etc/passwd"] {
             assert_eq!(at(other), Place::OtherProtocol, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_payment_begins_and_ends_on_pages_of_steam() {
+        use Payment::*;
+        let paying = ["store.steampowered.com/cart", "store.steampowered.com/steamaccount/addfunds", "checkout.steampowered.com"].map(String::from);
+        let after = |payment: Payment, url: &str| payment.after(url, &hosts(), &paying);
+        for page in ["https://store.steampowered.com/cart", "https://store.steampowered.com/cart/?snr=1", "https://store.steampowered.com/cart?l=french", "https://store.steampowered.com/steamaccount/addfunds", "https://checkout.steampowered.com/checkout/"] {
+            for before in [None, On, Over] {
+                assert_eq!(after(before, page), On, "{page}");
+            }
+        }
+        for page in ["https://store.steampowered.com/", "https://store.steampowered.com/cartoons", "https://steamcommunity.com/cart"] {
+            assert_eq!([None, On, Over].map(|before| after(before, page)), [None, Over, Over], "{page}");
+        }
+        // Another site begins nothing and ends nothing, whatever it is called.
+        for page in ["https://bank.example/", "https://checkout.steampowered.com.example/", "https://checkout.steampowered.com:8443/", "https://bank.example/https://store.steampowered.com/cart", "http://store.steampowered.com/cart", "about:blank"] {
+            for before in [None, On, Over] {
+                assert_eq!(after(before, page), before, "{page}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_line_names_the_whole_host() {
+        for (url, name) in [
+            ("https://bank.example/3ds?to=https://store.steampowered.com/", "bank.example"),
+            ("https://checkout.steampowered.com.example/checkout/", "checkout.steampowered.com.example"),
+            ("https://store.steampowered.com@evil.example/", "evil.example"),
+            ("https://store.steampowered.com:8443/", "store.steampowered.com:8443"),
+            ("https://bank.example?@store.steampowered.com", "bank.example"),
+            ("about:blank", "about:blank"),
+            ("blob:https://bank.example/1", "blob:https://bank.example/1"),
+        ] {
+            assert_eq!(site(url), name);
         }
     }
 
     #[test]
     fn reads_the_lines_of_the_app() {
         assert!(matches!(parse("HOST steamcommunity.com"), Some(Line::Host(h)) if h == "steamcommunity.com"));
-        assert!(matches!(parse("BROWSER store.steampowered.com/cart"), Some(Line::Browser(p)) if p == "store.steampowered.com/cart"));
+        assert!(matches!(parse("PAYING store.steampowered.com/cart"), Some(Line::Paying(p)) if p == "store.steampowered.com/cart"));
         assert!(matches!(parse("COOKIE steamcommunity.com sessionid ab cd"), Some(Line::Cookie { host, name, value })
             if host == "steamcommunity.com" && name.as_c_str() == c"sessionid" && value.as_c_str() == c"ab cd"));
         assert!(matches!(parse("WORDS Back\tGo on"), Some(Line::Words(w)) if w.len() == 2 && w[1].as_c_str() == c"Go on"));
         assert!(matches!(parse("LOAD https://steamcommunity.com/"), Some(Line::Load(_))));
         assert!(matches!(parse("CLOSE"), Some(Line::Close)));
-        for bad in ["", "LOAD ", "LOAD", "HOST ", "BROWSER ", "COOKIE steamcommunity.com sessionid", "SIZE 1 2", "LOAD a\0b"] {
+        for bad in ["", "LOAD ", "LOAD", "HOST ", "PAYING ", "COOKIE steamcommunity.com sessionid", "SIZE 1 2", "LOAD a\0b"] {
             assert!(parse(bad).is_none(), "{bad}");
         }
     }

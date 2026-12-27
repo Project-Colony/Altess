@@ -644,6 +644,8 @@ pub enum Event {
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.
     WebPageWaits,
+    /// Something may have been paid in the web window: the cart and the wallet can be old.
+    MaybePaid,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
