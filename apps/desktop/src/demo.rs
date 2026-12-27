@@ -844,6 +844,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
         let mut opened = std::collections::HashSet::new();
+        let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         while let Some(cmd) = rx.recv().await {
             people.answer(&cmd).into_iter().for_each(|e| sink(e));
@@ -864,6 +865,12 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
+                // The real page, signed out.
+                Command::OpenWebPage(page) => {
+                    if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {
+                        sink(Event::WebPageFailed(page.url));
+                    }
+                }
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));

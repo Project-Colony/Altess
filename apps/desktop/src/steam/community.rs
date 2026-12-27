@@ -128,7 +128,7 @@ impl CommunityHome {
             let (me, language) = (state.steam_id, i18n::language().steam_name().to_owned());
             self.send(ctx, "player-games".into(), || Command::LoadPlayerGames { steam_id: me, language });
         }
-        let played: Vec<(AppId, String, String)> = my_games(state)
+        let played: Vec<(AppId, String, String)> = my_games(state, ctx.local)
             .into_iter()
             .take(4)
             .map(|(id, name)| {
@@ -170,7 +170,7 @@ impl CommunityHome {
         let resp = field(ui, "steam-community-hubs", pos2(x, row.top() + 36.0), right.width() - 20.0, &mut self.search, t!("Search for products"));
         if !self.search.trim().is_empty() {
             let state = ctx.state;
-            let mut matches = game_matches(state, &self.search, 8);
+            let mut matches = game_matches(state, ctx.local, &self.search, 8);
             // Then games that are not in the library, from the store.
             let now = ui.input(|i| i.time);
             let (found, loading) = ctx
@@ -277,7 +277,7 @@ impl CommunityHome {
             ui.add_space(24.0);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 45.0), Sense::hover());
             s::line(ui.painter(), head.min + vec2(0.0, 16.0), Align::Min, t!("Forums for your recent games"), w::font(18.0), BLUE);
-            let games = my_games(state);
+            let games = my_games(state, ctx.local);
             if games.is_empty() {
                 return w::empty(ui, t, icons::CHATS, t!("No games yet"), t!("The forums of the games you own show here."));
             }

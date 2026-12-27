@@ -514,7 +514,7 @@ impl Profile {
         if !open {
             return;
         }
-        let owned = ctx.state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc()).count());
+        let owned = ctx.state.apps.as_ref().map(|_| super::listed(ctx.state, ctx.local).count());
         let games = match ctx.state.player_games.get(&id) {
             Some(Ok(g)) if mine && g.is_empty() => owned.map(|n| n.to_string()).unwrap_or_default(),
             Some(Ok(g)) => g.len().to_string(),
@@ -564,7 +564,7 @@ impl Profile {
                     p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, icons::EXTERNAL, w::font(12.0), t.text_faint);
                 }
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let resp = if external { resp.on_hover_text(t!("Opens in your browser")) } else { resp };
+                let resp = if external { resp.on_hover_text(crate::links::where_it_opens()) } else { resp };
                 if resp.clicked() {
                     match link {
                         Link::Page(page, arg) => ctx.navigate(page, arg),

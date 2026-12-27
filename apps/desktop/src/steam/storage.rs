@@ -222,7 +222,7 @@ fn folder_field(ui: &mut Ui, folders: &[Folder], chosen: &mut Option<PathBuf>, e
 /// Make a folder that the player picks a library. `None`: none was picked, or
 /// it cannot be one.
 fn new_folder(ctx: &mut Ctx) -> Option<PathBuf> {
-    let path = rfd::FileDialog::new().pick_folder()?;
+    let path = local::library_root_of(&rfd::FileDialog::new().pick_folder()?);
     match local::add_library(&path) {
         Ok(()) => {
             ctx.act(Action::ReloadLocal);
@@ -252,6 +252,15 @@ fn notice(ui: &mut Ui, text: &str, glyph: g::Glyph, color: Color32) {
     g::paint(ui, Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), Vec2::splat(16.0)), glyph, color);
     let galley = s::cut(ui.painter(), text, w::font(14.0), color, rect.width() - 26.0);
     s::galley(ui.painter(), pos2(rect.left() + 26.0, rect.center().y), Align::Min, galley, color);
+}
+
+/// What a move does with the saves and settings in the Proton prefix of the
+/// game, and whether that is something to look out for.
+pub(super) fn saves_note(game: &InstalledGame, dest: Option<&Path>) -> Option<(&'static str, bool)> {
+    Some(match local::manage::prefix_moves(game, dest?)? {
+        true => (t!("The saves and settings of the game move too."), false),
+        false => (t!("The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."), true),
+    })
 }
 
 /// The frame of these dialogs. True when it was closed with the cross or Escape.
@@ -292,7 +301,15 @@ impl MoveDialog {
         let step = step(&mut self.job, part, there);
         let folders = self.folders.get(ctx).to_vec();
         let (size, wait) = (self.game.size_on_disk, held_up(ctx, app));
-        let fits = self.dest.as_deref().and_then(available_space).is_none_or(|free| free >= size);
+        let fits = step != Step::Ask || self.room(ui.ctx()).1;
+        // Once the move has begun, the folders no longer tell what was in them.
+        let saves = if step == Step::Ask { saves_note(&self.game, self.dest.as_deref()) } else { self.saves };
+        let show_saves = |ui: &mut Ui| {
+            if let Some((note, care)) = saves {
+                ui.add_space(6.0);
+                text(ui, note, if care { YELLOW } else { SOFT });
+            }
+        };
         let (mut go, mut other) = (false, false);
         let (button, close) = frame(ui, egui::Id::unique(("steam-move", salt, app)), t!("Move Content"), false, |ui| {
             match step {
@@ -301,6 +318,7 @@ impl MoveDialog {
                     text(ui, &t!("Select the target drive “{name}” ({size}) should be moved to:", name = self.name, size = ui::bytes(size)), SOFT);
                     ui.add_space(6.0);
                     other = folder_field(ui, &folders, &mut self.dest, Some(&self.game.library));
+                    show_saves(ui);
                     if let Some(wait) = wait {
                         notice(ui, wait, g::ALERT, YELLOW);
                     } else if !fits {
@@ -311,7 +329,10 @@ impl MoveDialog {
                     text(ui, &t!("Moving content for “{name}”…", name = self.name), SOFT);
                     bar(ui, part);
                 }
-                Step::Done => text(ui, t!("All content moved successfully"), SOFT),
+                Step::Done => {
+                    text(ui, t!("All content moved successfully"), SOFT);
+                    show_saves(ui);
+                }
                 Step::Failed => {
                     text(ui, t!("Moving content for the following apps has failed:"), SOFT);
                     text(ui, &format!("- {}", self.name), SOFT);
@@ -324,6 +345,7 @@ impl MoveDialog {
         if button == Some(0) && let Some(dest_library) = self.dest.clone() {
             go = true;
             ctx.send(Command::MoveGame { game: self.game.clone(), dest_library });
+            self.saves = saves;
             self.job = Some(Job { at: Instant::now(), seen: false });
         }
         if other && let Some(path) = new_folder(ctx) {
@@ -356,7 +378,7 @@ impl BackupDialog {
         if step == Step::Failed && self.target.is_none() {
             return false; // the dialog it was started in is closed, and a message has said how it ended
         }
-        let wait = held_up(ctx, app);
+        let wait = held_up(ctx, app).or_else(|| no_copy(ctx, app));
         let fits = self.folder.as_deref().and_then(available_space).is_none_or(|free| free >= self.game.size_on_disk);
         let mut pick = false;
         let (button, close) = frame(ui, egui::Id::unique(("steam-backup", salt, app)), t!("Backup Game Files"), false, |ui| {
@@ -614,6 +636,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_download_that_comes_next_holds_a_game_up() {
+        let (local, theme, client) = (Default::default(), Theme::nevko(), client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0));
+        let held = |waits, fetched| {
+            let mut state = client::State::default();
+            state.apply(&client::Event::DownloadQueue(vec![client::download::InstallRequest { app_id: 7, auto: true, waits, fetched: (fetched, 9), ..Default::default() }]));
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let ctx = Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
+            (held_up(&ctx, 7).is_some(), no_copy(&ctx, 7).is_some())
+        };
+        assert_eq!(held(false, 0), (true, false));
+        assert_eq!(held(true, 0), (false, false), "it waits for its hours");
+        assert_eq!(held(true, 4), (false, true), "it can be moved, but a copy would have files of two builds");
+    }
+
+    #[test]
     fn a_job_that_leaves_without_a_result_has_failed() {
         let new = || Some(Job { at: Instant::now(), seen: false });
         assert_eq!(step(&mut None, None, || true), Step::Ask);
@@ -648,7 +685,7 @@ mod tests {
         let mut state = client::State::default();
         let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let client = client::Client::from_sender(sender);
-        let mut dialog = StorageDialog::Move(MoveDialog { game, name: "Game".into(), libraries: vec![to.clone()], dest: Some(to.clone()), folders: Folders::default(), job: None });
+        let mut dialog = StorageDialog::Move(MoveDialog { game, name: "Game".into(), libraries: vec![to.clone()], dest: Some(to.clone()), folders: Folders::default(), job: None, beside: None, saves: None });
         let mut frame = |state: &client::State, events: Vec<egui::Event>| {
             let mut shapes = Vec::new();
             for events in [vec![], events] {
@@ -666,8 +703,15 @@ mod tests {
         };
         let at = |texts: &[(String, Rect)], text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
 
-        let (texts, fills) = frame(&state, vec![]);
+        let (mut texts, fills) = frame(&state, vec![]);
         assert!(fills.iter().any(|f| f.0.size() == vec2(600.0, 42.0)), "the field with the folder");
+        let notes = ["The saves and settings of the game move too.", "The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."];
+        assert!(texts.iter().all(|t| !notes.contains(&t.0.as_str())), "a game without a prefix");
+        for (library, note) in [&from, &to].into_iter().zip(notes) {
+            std::fs::create_dir_all(library.join("steamapps/compatdata/7/pfx")).unwrap();
+            texts = frame(&state, vec![]).0;
+            at(&texts, note);
+        }
         let button = at(&texts, "Move");
         let press = |pressed| egui::Event::PointerButton { pos: button, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         for events in [vec![egui::Event::PointerMoved(button)], vec![press(true)], vec![press(false)]] {
@@ -682,8 +726,11 @@ mod tests {
 
         state.moving.clear();
         std::fs::rename(record(&from), record(&to)).unwrap();
+        // What is there now would give another answer about the saves.
+        std::fs::remove_dir_all(to.join("steamapps/compatdata")).unwrap();
         let (texts, _) = frame(&state, vec![]);
         at(&texts, "All content moved successfully");
+        at(&texts, notes[1]);
         at(&texts, "Close");
         let _ = std::fs::remove_dir_all(&top);
     }

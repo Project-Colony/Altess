@@ -271,7 +271,7 @@ pub(crate) fn notice(app: &mut SteamApp, ctx: &egui::Context) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
+pub(crate) enum Look {
     Main,
     Danger,
     Other,
@@ -280,7 +280,7 @@ enum Look {
 /// A dialog with a title, paragraphs and buttons, the main one first. The
 /// number of the button that was clicked; closing it counts as the last one,
 /// which also has the keyboard: the Enter that pressed Play may still be down.
-fn question(ctx: &egui::Context, t: &Theme, id: &str, title: &str, text: &[String], buttons: &[(&str, Look)]) -> Option<usize> {
+pub(crate) fn question(ctx: &egui::Context, t: &Theme, id: &str, title: &str, text: &[String], buttons: &[(&str, Look)]) -> Option<usize> {
     let mut clicked = None;
     let modal = w::modal(ctx, egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(500.0);

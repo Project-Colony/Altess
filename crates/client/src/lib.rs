@@ -20,6 +20,7 @@ mod launch;
 pub mod shaders;
 mod installscript;
 pub mod market;
+pub mod web_window;
 pub mod profile_edit;
 pub mod social;
 pub mod showcases;
@@ -374,15 +375,19 @@ pub enum Command {
     /// Install or update a game (queued; one download runs at a time).
     Install(download::InstallRequest),
     PauseDownload { app_id: AppId },
+    /// Go on after a pause that Aurora made by itself. For the player it is
+    /// `StartDownload`: what was asked for doesn't wait for any hours.
     ResumeDownload { app_id: AppId },
     CancelDownload { app_id: AppId },
     /// Delete an installed Proton, runtime or the redistributables.
     RemoveTool { tool: model::InstalledGame },
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
-    ReorderDownloads(Vec<AppId>),
-    /// Start this queued game at once. The one that is downloading comes next,
-    /// and goes on from what it has. Ends a pause of all downloads.
+    /// `moved`: the one that the player has given another place.
+    ReorderDownloads { order: Vec<AppId>, moved: AppId },
+    /// Start this queued game at once, or go on with the one that is paused. Another
+    /// one that is downloading comes next, and goes on from what it has. Ends
+    /// a pause of all downloads.
     StartDownload { app_id: AppId },
     /// Pause all downloads, or let them go on: while they are paused the
     /// queue doesn't move either.
@@ -390,8 +395,11 @@ pub enum Command {
     /// Forget these finished or failed downloads.
     ClearDownloads(Vec<AppId>),
     /// Whether downloads may resume by themselves on startup ("Automatic
-    /// updates"). Sent at launch and whenever the setting changes.
+    /// updates"), and whether updates that Aurora has queued by itself may run.
+    /// Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
+    /// When these updates may run otherwise.
+    UpdateRules(download::UpdateRules),
     /// Measure every download region from this PC.
     ProbeRegions,
     /// Download from this Steam region (`None` = automatic), or prefer one
@@ -446,6 +454,8 @@ pub enum Command {
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Show a page of Steam's website in a window of Aurora, signed in.
+    OpenWebPage(web_window::WebPage),
     LogOut,
 }
 
@@ -606,11 +616,12 @@ impl std::fmt::Debug for Command {
             Command::ResumeDownload { app_id } => f.debug_struct("ResumeDownload").field("app_id", app_id).finish(),
             Command::CancelDownload { app_id } => f.debug_struct("CancelDownload").field("app_id", app_id).finish(),
             Command::RemoveTool { tool } => f.debug_struct("RemoveTool").field("app_id", &tool.app_id).finish(),
-            Command::ReorderDownloads(ids) => f.debug_tuple("ReorderDownloads").field(ids).finish(),
+            Command::ReorderDownloads { order, moved } => f.debug_struct("ReorderDownloads").field("order", order).field("moved", moved).finish(),
             Command::StartDownload { app_id } => f.debug_struct("StartDownload").field("app_id", app_id).finish(),
             Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
             Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
+            Command::UpdateRules(rules) => f.debug_tuple("UpdateRules").field(rules).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),
@@ -641,6 +652,7 @@ impl std::fmt::Debug for Command {
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -648,6 +660,14 @@ impl std::fmt::Debug for Command {
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// An address in the web window that isn't Steam's, a file or `steam://`.
+    WebLink(String),
+    /// The web window can't show this page, so it is for the browser.
+    WebPageFailed(String),
+    /// The page for the web window still waits for Steam's web sign-in.
+    WebPageWaits,
+    /// The web window with this title was open already and has a new page.
+    WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).

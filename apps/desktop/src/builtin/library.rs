@@ -391,6 +391,19 @@ pub(crate) enum MainAction {
     StorePage,
 }
 
+/// The installed tools with a newer build. Aurora looks after them on Linux only.
+fn old_tools<'a>(ctx: &Ctx<'a>) -> impl Iterator<Item = &'a InstalledGame> + use<'a> {
+    let apps = ctx.state.apps.as_ref();
+    ctx.local.tools.iter().filter(move |t| {
+        let app = apps.and_then(|a| a.get(&t.app_id));
+        cfg!(target_os = "linux") && app.is_none_or(client::tools::is_tool) && client::tools::outdated(t, app)
+    })
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 pub(crate) fn setup_state(ctx: &Ctx, id: AppId, installed: bool) -> Setup {
     if let Some(d) = ctx.state.downloads.get(&id).filter(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed)) {
         return Setup::Downloading(d.clone());
@@ -479,6 +492,8 @@ pub struct Library {
     notes: crate::notes::SharedNotes,
     /// Updates already queued automatically this session.
     auto_queued: BTreeSet<AppId>,
+    /// The next time for which Steam has planned an update that was left alone.
+    next_planned: Option<u64>,
     /// Games whose cloud usage was looked up this session.
     cloud_checked: BTreeSet<AppId>,
     /// Steam Cloud file list shown in Properties for this game.
@@ -609,6 +624,12 @@ impl Extension for Library {
                 match result {
                     Ok(rep) => {
                         ctx.toast(t!("{name} moved to {path}", name = name, path = rep.to_library.display()));
+                        if rep.prefix_stayed {
+                            ctx.toast(t!("The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."));
+                        }
+                        for why in &rep.left_behind {
+                            ctx.toast(t!("Some old files could not be deleted: {why}", why = i18n::tr_dyn(why)));
+                        }
                         ctx.act(extensions::Action::ReloadLocal);
                     }
                     Err(e) => ctx.toast(i18n::tr_dyn(e)),
@@ -629,10 +650,16 @@ impl Extension for Library {
             client::Event::RestoreFinished { result } => match result {
                 Ok(rep) => {
                     ctx.toast(t!("{name} restored to {path}", name = rep.name, path = rep.library.display()));
+                    if let n @ 1.. = rep.links_left_out.len() {
+                        let first = rep.links_left_out.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                        ctx.toast(t!("Links that point outside the game were left out ({n}): {links}", n = n, links = first));
+                    }
                     ctx.act(extensions::Action::ReloadLocal);
                 }
                 Err(e) => ctx.toast(i18n::tr_dyn(e)),
             },
+            // It is in `LocalState::tools`.
+            client::Event::ToolRemoved { result: Ok(()), .. } => ctx.act(extensions::Action::ReloadLocal),
             client::Event::LoggedIn { steam_id, .. } => {
                 self.family_loading = false;
                 self.preferred_copy = None;
@@ -1351,6 +1378,8 @@ impl Library {
                 item(ui, icons::X, t!("Cancel download"), MenuAct::CancelDownload);
             } else if self.queued.contains(&id) {
                 item(ui, icons::X, t!("Remove from download queue"), MenuAct::CancelDownload);
+            } else if installed && ctx.state.half_updated(id) {
+                item(ui, icons::DOWNLOAD, t!("Update"), MenuAct::Play);
             } else if installed {
                 item(ui, icons::PLAY, t!("Play"), MenuAct::Play);
             } else {
@@ -1435,11 +1464,11 @@ impl Library {
             }
             MenuAct::Stop => ctx.send(Command::StopGame { app_id: id }),
             MenuAct::PauseDownload => ctx.send(Command::PauseDownload { app_id: id }),
-            MenuAct::ResumeDownload => ctx.send(Command::ResumeDownload { app_id: id }),
+            MenuAct::ResumeDownload => ctx.send(Command::StartDownload { app_id: id }),
             MenuAct::CancelDownload => {
                 ctx.send(Command::CancelDownload { app_id: id });
                 // An update that was taken out doesn't come back by itself.
-                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                if ctx.local.installed(id).is_some() {
                     self.auto_queued.insert(id);
                 }
             }
@@ -1540,7 +1569,8 @@ impl Library {
     }
 
     /// Like Steam: queue games that need an update, unless they wait for their
-    /// next start. The choice for a game goes before the one in the settings.
+    /// next start or for the time that Steam has planned. The choice for a game
+    /// goes before the one in the settings.
     pub(crate) fn auto_update(&mut self, ctx: &mut Ctx) {
         if self.flags.is_none() || ctx.state.apps.is_none() {
             return;
@@ -1549,19 +1579,24 @@ impl Library {
         if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
-        let mut due: Vec<(AppId, std::path::PathBuf)> = ctx
-            .local
-            .games
-            .iter()
-            .filter(|g| g.state == model::InstallState::UpdateRequired)
-            .filter(|g| self.updates_by_itself(ctx, g.app_id))
-            .map(|g| (g.app_id, g.library.clone()))
-            .collect();
+        // The one of a game that runs is looked at when it ends.
+        let due = |g: &&InstalledGame| g.state == model::InstallState::UpdateRequired && ctx.state.playing != Some(g.app_id) && self.updates_by_itself(ctx, g.app_id);
+        let mine = ctx.local.games.iter().chain(old_tools(ctx)).filter(due);
+        let (later, now): (Vec<_>, Vec<_>) = mine.map(|g| (g, self.planned(g))).partition(|(_, at)| at.is_some());
+        self.next_planned = later.iter().filter_map(|(_, at)| *at).min();
+        let mut due: Vec<(AppId, std::path::PathBuf)> = now.into_iter().map(|(g, _)| (g.app_id, g.library.clone())).collect();
         due.sort_by_key(|(id, _)| self.update_rule(*id) != 2);
         for (id, lib) in due {
             self.auto_queued.insert(id);
-            self.queue_install(ctx, id, Some(lib));
+            self.queue_request(ctx, id, Some(lib), String::new(), true);
         }
+    }
+
+    /// The time to come for which Steam has planned the update of a game. One
+    /// that goes before the others doesn't wait for it.
+    fn planned(&self, game: &InstalledGame) -> Option<u64> {
+        let at = local::manage::planned_update(game).filter(|_| self.update_rule(game.app_id) != 2)?;
+        (at > unix_now()).then_some(at)
     }
 
     /// When a game is updated: 0 by itself, 1 at its next start, 2 before the
@@ -1581,6 +1616,21 @@ impl Library {
             1 => Some(true),
             2 => Some(false),
             _ => None,
+        }
+    }
+
+    /// The games with a choice of their own about updates, and about downloads
+    /// beside them.
+    pub(crate) fn own_rules(&self) -> (BTreeMap<AppId, bool>, BTreeMap<AppId, bool>) {
+        let by_itself = self.games.iter().filter(|(_, s)| s.auto_update != 0).map(|(id, s)| (*id, s.auto_update != 1));
+        let beside = self.games.keys().filter_map(|id| Some((*id, self.downloads_beside(*id)?)));
+        (by_itself.collect(), beside.collect())
+    }
+
+    /// Draw a frame then, even if nothing happens until there.
+    pub(crate) fn wake_after(&self, wait: std::time::Duration) {
+        if let Some(egui) = &self.egui {
+            egui.request_repaint_after_for(wait, egui::ViewportId::ROOT);
         }
     }
 
@@ -1681,7 +1731,7 @@ impl Library {
             return;
         }
         // Only offer what this library has.
-        let apps: Vec<&model::OwnedApp> = ctx.state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc()).collect()).unwrap_or_default();
+        let apps: Vec<&model::OwnedApp> = super::listed(ctx.state, ctx.local).collect();
         let has_genre = |g: u32| apps.iter().any(|a| a.genres.contains(&g));
         let has_feature = |c: u32| apps.iter().any(|a| a.categories.contains(&c));
         let mut kinds: Vec<String> = apps.iter().map(|a| a.kind.clone()).filter(|k| !k.is_empty()).collect();
@@ -2542,8 +2592,8 @@ impl Library {
         let cards: Vec<Option<(usize, String, Vec<AppId>, usize)>> = std::iter::once(None)
             .chain(order.into_iter().map(|i| {
                 let c = &self.collections[i];
-                let preview: Vec<AppId> = c.games.iter().copied().take(4).collect();
-                Some((i, c.name.clone(), preview, c.games.len()))
+                let games: Vec<AppId> = c.games.iter().copied().filter(|id| !super::unlisted(ctx.state, ctx.local, *id)).collect();
+                Some((i, c.name.clone(), games.iter().copied().take(4).collect(), games.len()))
             }))
             .collect();
 
@@ -3323,7 +3373,7 @@ impl Library {
                         ctx.navigate("support", Some(format!("game:{id}")));
                     }
                     // The Market has no native page yet.
-                    if w::button(ui, t, Some(icons::EXTERNAL), t!("Market"), w::Kind::Ghost, w::Size::Sm).on_hover_text(t!("Opens in your browser")).clicked() {
+                    if w::button(ui, t, Some(icons::EXTERNAL), t!("Market"), w::Kind::Ghost, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {
                         crate::links::open_http(&format!("https://steamcommunity.com/market/search?appid={id}"));
                     }
                 });
@@ -3392,7 +3442,7 @@ impl Library {
         }
         if d.paused {
             if w::icon_button(ui, t, icons::PLAY, t!("Resume"), false, 0).clicked() {
-                ctx.send(Command::ResumeDownload { app_id: id });
+                ctx.send(Command::StartDownload { app_id: id });
             }
         } else if w::icon_button(ui, t, "\u{E39E}", t!("Pause"), false, 0).clicked() {
             ctx.send(Command::PauseDownload { app_id: id });
@@ -3621,6 +3671,18 @@ impl Library {
     /// `platform`: the build to download ("windows", "linux"; empty keeps
     /// the installed one, else Windows).
     fn queue_install_as(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String) {
+        self.queue_request(ctx, id, library, platform, false);
+    }
+
+    /// `auto`: an update that nobody asked for. It keeps to its hours.
+    fn queue_request(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String, auto: bool) {
+        // There is nothing to choose for a tool, not even its folder.
+        if ctx.local.tools.iter().any(|t| t.app_id == id) {
+            let request = client::tools::request(id, &ctx.local.steam_root, Vec::new());
+            ctx.send(Command::Install(client::download::InstallRequest { auto, ..request }));
+            ctx.toast(t!("Added to downloads"));
+            return;
+        }
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
@@ -3643,6 +3705,7 @@ impl Library {
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
             depots: Vec::new(),
+            auto,
             ..Default::default()
         }));
         ctx.toast(t!("Added to downloads"));
@@ -3684,6 +3747,7 @@ impl Library {
             }
             if w::button(ui, t, Some(icons::FOLDER), t!("Choose another folder…"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    let p = local::library_root_of(&p);
                     // Remembered, so games installed there show up (with or
                     // without a Steam install).
                     if let Err(e) = local::add_library(&p) {
@@ -3692,6 +3756,9 @@ impl Library {
                     dlg.libraries.push(p.clone());
                     dlg.library = p;
                 }
+            }
+            if dlg.found.as_ref().is_some_and(|f| f.library == dlg.library) {
+                ui.label(w::text(t!("The folder of this game already has files here."), 12.5, t.text_dim));
             }
             if dlg.choose_platform {
                 ui.add_space(8.0);
@@ -3706,7 +3773,7 @@ impl Library {
             let size = dlg.size(ctx);
             if size > 0 {
                 ui.label(w::text(t!("Space required: {size}", size = ui::bytes(size)), 13.5, t.text));
-                if fs4_free(&dlg.library).is_some_and(|f| f < size) {
+                if fs4_free(&dlg.library).is_some_and(|f| f + dlg.there(ui.ctx(), &dlg.library) < size) {
                     ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Not enough free space on this drive.")), 13.0, t.danger));
                 }
             }
@@ -4175,7 +4242,8 @@ impl Library {
         if let Some(d) = ctx.state.downloads.get(&id).filter(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed)) {
             return MainAction::Busy { fraction: d.fraction(), verifying: d.verifying(), paused: d.paused };
         }
-        if ctx.state.download_queue.contains(&id) {
+        // The update of a game that runs waits for its end.
+        if ctx.state.download_queue.contains(&id) && ctx.state.playing != Some(id) {
             return MainAction::Queued;
         }
         let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
@@ -4186,6 +4254,7 @@ impl Library {
             Some(g) if self.needs_update(ctx, &g) => MainAction::Update,
             Some(_) if ctx.state.cloud_syncing.contains(&id) => MainAction::Syncing,
             Some(_) => MainAction::Play,
+            None if ctx.local.tools.iter().any(|t| t.app_id == id) && old_tools(ctx).any(|t| t.app_id == id) => MainAction::Update,
             None if ctx.state.apps.as_ref().is_some_and(|a| a.contains_key(&id)) => MainAction::Install,
             None => MainAction::StorePage,
         }
@@ -4197,8 +4266,8 @@ impl Library {
         match (self.main_action(ctx, id), installed) {
             (MainAction::Play, Some(g)) => self.launch_or_notice(ctx, id, g.install_dir, self.launch_args_for(id)),
             (MainAction::Running, _) => ctx.send(Command::StopGame { app_id: id }),
-            (MainAction::Update, Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
-            (MainAction::Busy { paused: true, .. }, _) => ctx.send(Command::ResumeDownload { app_id: id }),
+            (MainAction::Update, game) => self.queue_install(ctx, id, game.map(|g| g.library)),
+            (MainAction::Busy { paused: true, .. }, _) => ctx.send(Command::StartDownload { app_id: id }),
             (MainAction::Busy { verifying: false, .. }, _) => ctx.send(Command::PauseDownload { app_id: id }),
             _ => {}
         }
@@ -4308,6 +4377,11 @@ impl Library {
     /// Start a game, or — the first time a Steam-DRM game is launched — show
     /// the one-time notice about the background Steam instance first.
     fn launch_or_notice(&mut self, ctx: &mut Ctx, id: AppId, install_dir: PathBuf, args: client::LaunchArgs) {
+        // The rest of the update comes first.
+        if ctx.state.half_updated(id) {
+            let library = ctx.local.installed(id).map(|g| g.library.clone());
+            return self.queue_install(ctx, id, library);
+        }
         let is_drm = ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));
         let acked = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().drm_host_ack);
         if is_drm && !acked {
@@ -4326,10 +4400,10 @@ impl Library {
             if ui.add_enabled_ui(true, |ui| w::button(ui, t, Some(icons::DOWNLOAD), &label, w::Kind::Secondary, w::Size::Lg)).inner.on_hover_text(t!("Open Downloads")).clicked() {
                 ctx.navigate("downloads", None);
             }
-        } else if ctx.state.download_queue.contains(&id) {
-            ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::CLOCK), t!("Queued"), w::Kind::Secondary, w::Size::Lg));
         } else if ctx.state.playing == Some(id) {
             ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::PLAY), t!("Running"), w::Kind::Play, w::Size::Lg));
+        } else if ctx.state.download_queue.contains(&id) {
+            ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::CLOCK), t!("Queued"), w::Kind::Secondary, w::Size::Lg));
         } else if ctx.state.launching == Some(id) {
             ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::CLOCK), t!("Launching…"), w::Kind::Play, w::Size::Lg));
         } else if self.needs_update(ctx, g) {
@@ -4508,6 +4582,10 @@ impl Library {
             let name = job.name;
             match job.result.lock().unwrap().take() {
                 Some(Ok(())) => {
+                    // An update that still waited for its hours goes with it.
+                    if ctx.state.download_requests.iter().any(|r| r.app_id == id) {
+                        ctx.send(Command::CancelDownload { app_id: id });
+                    }
                     // Its desktop shortcut would only lead nowhere now.
                     if crate::links::remove_desktop_shortcuts(id) > 0 {
                         ctx.toast(t!("{name} was uninstalled and its desktop shortcut removed", name = name));
@@ -4587,10 +4665,41 @@ fn fs4_free(path: &std::path::Path) -> Option<u64> {
     fs4::available_space(path).ok()
 }
 
+/// A library in which the folder of a game has files already.
+#[derive(Clone)]
+pub(crate) struct FoundFiles {
+    pub library: PathBuf,
+    /// How large they are, once they are counted.
+    size: Arc<std::sync::OnceLock<u64>>,
+}
+
+impl FoundFiles {
+    /// Counts them on a thread of its own.
+    fn new(app: &model::OwnedApp, library: &std::path::Path) -> Self {
+        let found = Self { library: library.to_path_buf(), size: Default::default() };
+        let (app, there) = (app.clone(), found.clone());
+        std::thread::spawn(move || there.size.set(client::download::size_there(&app, &there.library)));
+        found
+    }
+
+    /// What `library` holds of the game. It is part of the room that an install
+    /// needs, and the download counts it too before it begins. 0 until it is known.
+    pub(crate) fn there(&self, egui: &egui::Context, library: &std::path::Path) -> u64 {
+        if library != self.library {
+            return 0;
+        }
+        self.size.get().copied().unwrap_or_else(|| {
+            egui.request_repaint_after(std::time::Duration::from_millis(100));
+            0
+        })
+    }
+}
+
 pub(crate) struct InstallDialog {
     app: AppId,
     libraries: Vec<std::path::PathBuf>,
     library: std::path::PathBuf,
+    found: Option<FoundFiles>,
     desktop: bool,
     /// The build to download, "windows" or "linux".
     platform: String,
@@ -4603,7 +4712,19 @@ pub(crate) struct InstallDialog {
 }
 
 impl InstallDialog {
+    /// Goes to the library that has files of the game, else to the usual one.
     pub(crate) fn new(app: AppId, ctx: &Ctx) -> Self {
+        let mut dlg = Self::unsearched(app, ctx);
+        let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
+        dlg.found = owned.and_then(|o| Some(FoundFiles::new(o, client::download::library_with_files(o, std::iter::once(&dlg.library).chain(&dlg.libraries))?)));
+        if let Some(found) = &dlg.found {
+            dlg.library = found.library.clone();
+        }
+        dlg
+    }
+
+    /// Without a look for files, which reads the disks.
+    fn unsearched(app: AppId, ctx: &Ctx) -> Self {
         let mut libraries = ctx.local.libraries.clone();
         if libraries.is_empty() {
             let default = client::store::config_dir().join("Library");
@@ -4613,7 +4734,12 @@ impl InstallDialog {
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
         let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
-        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
+        Self { app, libraries, library, found: None, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
+    }
+
+    /// See [`FoundFiles::there`].
+    fn there(&self, egui: &egui::Context, library: &std::path::Path) -> u64 {
+        self.found.as_ref().map_or(0, |f| f.there(egui, library))
     }
 
     /// Download size of the chosen build (base game, no DLC).
@@ -6808,8 +6934,10 @@ mod themed_library_tests {
 pub(crate) struct InstallPlan {
     /// Library folders with their free space.
     pub libraries: Vec<(std::path::PathBuf, u64)>,
-    /// The one with the most free space.
+    /// The one with files of the game, else the usual one.
     pub default: std::path::PathBuf,
+    /// The one with files of the game.
+    pub found: Option<FoundFiles>,
     /// Size on disk.
     pub size: u64,
     pub choose_platform: bool,
@@ -6821,7 +6949,7 @@ impl Library {
         d.platform = platform.into();
         let libraries = d.libraries.iter().map(|l| (l.clone(), fs4_free(l).unwrap_or(0))).collect();
         let size = d.size(ctx);
-        InstallPlan { libraries, default: d.library, size, choose_platform: d.choose_platform }
+        InstallPlan { libraries, default: d.library, found: d.found, size, choose_platform: d.choose_platform }
     }
 
     /// Install to a chosen folder, with a desktop shortcut afterwards if asked.

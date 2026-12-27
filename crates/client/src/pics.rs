@@ -20,7 +20,10 @@ const LIBRARY_TYPES: &[&str] = &["game", "demo", "application", "tool", "music",
 
 /// Bump when [`parse_app`] reads something new, so saved libraries are
 /// fetched again in full instead of missing the new field.
-const PARSE_VERSION: u32 = 5;
+const PARSE_VERSION: u32 = 6;
+/// The package that every Steam account has. It holds demos, free games and
+/// tools that Steam doesn't count as yours.
+const EVERYONE: u32 = 0;
 /// A full refresh at least this often, whatever the change numbers say.
 const FULL_EVERY: u64 = 7 * 24 * 60 * 60;
 
@@ -99,6 +102,10 @@ pub async fn resolve(conn: &Connection, licenses: &[License], steam_id: model::S
     let acquisitions = app_acquisition_times(licenses, &cache.packages);
     let mut apps = cache.apps.clone();
     annotate_acquired(&mut apps, &acquisitions);
+    let everyone = everyone_only(licenses, &cache.packages);
+    for app in &mut apps {
+        app.everyone = everyone.contains(&app.app_id);
+    }
     if current != 0 {
         tokio::task::spawn_blocking(move || crate::offline::write(&path, &cache));
     }
@@ -128,9 +135,8 @@ async fn update(conn: &Connection, licenses: &[License], mut cache: Cache, ch: &
     let stale = stale_packages(&mut cache, licenses, &changed_packages);
     if !stale.is_empty() {
         let fresh = package_apps(conn, &stale).await?;
-        for license in &stale {
-            cache.packages.insert(license.package_id, fresh.get(&license.package_id).cloned().unwrap_or_default());
-        }
+        // One that Steam didn't describe keeps what is known, or is asked for again.
+        cache.packages.extend(fresh);
     }
     let changed_apps: HashSet<AppId> = ch.app_changes.iter().map(|a| a.appid()).collect();
     let fetch = apps_to_fetch(&mut cache, &changed_apps);
@@ -159,6 +165,18 @@ fn app_acquisition_times(licenses: &[License], packages: &BTreeMap<u32, Vec<AppI
         }
     }
     out
+}
+
+/// The apps that come only with the package that every account has. None while a
+/// package isn't known: better a demo too many than a bought game that is gone.
+fn everyone_only(licenses: &[License], packages: &BTreeMap<u32, Vec<AppId>>) -> HashSet<AppId> {
+    let unread: Vec<u32> = licenses.iter().map(|l| l.package_id).filter(|p| *p != EVERYONE && !packages.contains_key(p)).collect();
+    if !unread.is_empty() {
+        tracing::warn!("library: no answer about {} packages ({:?}), so the demos every account has are listed too", unread.len(), &unread[..unread.len().min(10)]);
+        return HashSet::new();
+    }
+    let mine: HashSet<AppId> = packages.iter().filter(|(p, _)| **p != EVERYONE).flat_map(|(_, apps)| apps).copied().collect();
+    packages.get(&EVERYONE).into_iter().flatten().copied().filter(|app| !mine.contains(app)).collect()
 }
 
 fn annotate_acquired(apps: &mut [OwnedApp], acquisitions: &BTreeMap<AppId, u64>) {
@@ -218,8 +236,18 @@ async fn product_info(
     .map_err(Error::from)
 }
 
-/// Each package's app ids.
+/// Each package's app ids. Those that Steam doesn't describe are asked for once
+/// more, and then left out.
 async fn package_apps(conn: &Connection, licenses: &[License]) -> Result<BTreeMap<u32, Vec<AppId>>> {
+    let mut out = read_packages(conn, licenses).await?;
+    let missing: Vec<License> = licenses.iter().copied().filter(|l| !out.contains_key(&l.package_id)).collect();
+    if !missing.is_empty() {
+        out.extend(read_packages(conn, &missing).await?);
+    }
+    Ok(out)
+}
+
+async fn read_packages(conn: &Connection, licenses: &[License]) -> Result<BTreeMap<u32, Vec<AppId>>> {
     let mut out: BTreeMap<u32, Vec<AppId>> = BTreeMap::new();
     for chunk in licenses.chunks(500) {
         let req = CMsgClientPicsProductInfoRequest {
@@ -508,6 +536,7 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         metacritic: common.u64("metacritic_score").map(|n| n.min(100) as u8),
         reviews: (common.u64("review_score").unwrap_or(0).min(9) as u8, common.u64("review_percentage").unwrap_or(0).min(100) as u8),
         acquired_at: None,
+        everyone: false,
         categories: common.obj("category").map(|c| c.iter().filter_map(|(k, _)| k.strip_prefix("category_")?.parse().ok()).collect()).unwrap_or_default(),
         genres: ids(common, "genres"),
         deck: common.obj("steam_deck_compatibility").and_then(|d| d.u64("category")).unwrap_or(0) as u8,
@@ -939,6 +968,21 @@ mod cache_tests {
         assert!(stale_packages(&mut cache, &[license(1, None)], &HashSet::new()).is_empty());
         assert!(apps_to_fetch(&mut cache, &HashSet::new()).is_empty());
         assert_eq!(cache.apps.len(), 1);
+    }
+
+    #[test]
+    fn only_what_every_account_has_is_told_apart() {
+        // Spacewar (480) and a demo (219) come with package 0 only. Counter-Strike 2
+        // (730) is in it too, but also in a package of this account.
+        let packages = BTreeMap::from([(EVERYONE, vec![480, 219, 730]), (54029, vec![730]), (412454, vec![1174180])]);
+        let licenses = [license(EVERYONE, None), license(54029, None), license(412454, None)];
+        assert_eq!(everyone_only(&licenses, &packages), HashSet::from([480, 219]));
+        // Steam didn't answer about a fourth one: it may hold any of them.
+        let more: Vec<License> = licenses.into_iter().chain([license(77, None)]).collect();
+        assert!(everyone_only(&more, &packages).is_empty());
+        // An empty package is an answer.
+        let packages: BTreeMap<_, _> = packages.into_iter().chain([(77, vec![])]).collect();
+        assert_eq!(everyone_only(&more, &packages).len(), 2);
     }
 
     #[test]

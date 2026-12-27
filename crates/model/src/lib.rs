@@ -139,6 +139,10 @@ pub struct OwnedApp {
     /// Unix seconds. Package-level because Steam exposes license times per package.
     #[serde(default)]
     pub acquired_at: Option<u64>,
+    /// It comes only with the package that every account has: tools, demos and
+    /// free games that nobody added. See [`OwnedApp::listed`].
+    #[serde(default)]
+    pub everyone: bool,
     /// Steam's feature categories (1 multi-player, 2 single-player, 9 co-op,
     /// 22 achievements, 23 cloud, 28 full controller support, 30 workshop…).
     #[serde(default)]
@@ -483,6 +487,12 @@ pub enum DownloadPhase {
 impl OwnedApp {
     pub fn is_dlc(&self) -> bool {
         self.kind == "dlc"
+    }
+
+    /// Whether Steam lists it in the library before it is installed: no DLC, and
+    /// of what every account has only the tools.
+    pub fn listed(&self) -> bool {
+        !self.is_dlc() && (!self.everyone || self.kind == "tool")
     }
 }
 

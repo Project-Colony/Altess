@@ -95,7 +95,7 @@ fn option(ui: &mut Ui, t: &Theme, icon: &str, title: &str, sub: &str, external: 
     let mark = if external { icons::EXTERNAL } else { icons::CARET_RIGHT };
     p.text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, mark, w::font(13.0), t.text_faint);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let resp = if external { resp.on_hover_text(t!("Opens in your browser")) } else { resp };
+    let resp = if external { resp.on_hover_text(crate::links::where_it_opens()) } else { resp };
     resp.clicked()
 }
 
