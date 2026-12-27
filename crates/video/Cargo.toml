@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 egui.workspace = true
+local.workspace = true
 ui.workspace = true
 i18n.workspace = true
 tokio.workspace = true

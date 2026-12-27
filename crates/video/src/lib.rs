@@ -7,16 +7,20 @@
 //! - Plays audio through WASAPI, or PulseAudio/PipeWire on Linux (`pulse`);
 //!   its clock drives A/V sync (a wall clock when there's no audio).
 //! - Hands frames to egui as a texture; [`widget`] draws a Steam-like player.
+//! - Plays Steam's recordings of games from the disk the same way. [`still`]
+//!   takes single pictures out of them and [`export`] makes video files.
 //!
 //! Threads: a tokio task downloads, one thread decodes video into a short
 //! frame queue, one decodes and plays audio. The UI picks the frame for the
 //! current clock in [`Player::poll`] and asks egui to repaint when the next
 //! one is due, so a paused player costs nothing.
 
+pub mod export;
 pub mod hls;
 pub mod live;
 pub mod mp4;
 pub mod proxy;
+pub mod still;
 pub mod widget;
 mod yuv;
 
@@ -55,12 +59,16 @@ pub enum Source {
     Hls(String),
     /// A plain MP4 file.
     Mp4(String),
+    /// A recording on this computer. Its times are those of its pieces.
+    Recording(Box<local::recordings::Video>),
 }
 
 impl Source {
+    /// The address, or the folder of a recording.
     pub fn url(&self) -> &str {
         match self {
             Source::Hls(u) | Source::Mp4(u) => u,
+            Source::Recording(v) => v.dir.to_str().unwrap_or_default(),
         }
     }
 }
@@ -106,6 +114,8 @@ pub struct Quality {
 const UNSEEN: Duration = Duration::from_millis(500);
 /// Download this far ahead of the play position.
 const AHEAD: f64 = 30.0;
+/// The same for what lies on the disk.
+const AHEAD_LOCAL: f64 = 9.0;
 /// Decoded frames kept ready.
 const MAX_FRAMES: usize = 4;
 
@@ -1029,6 +1039,23 @@ async fn get_with_policy(http: HttpClients, sh: Arc<Shared>, url: String, enforc
     Ok(body)
 }
 
+/// A piece of a recording. Its path comes from [`local::recordings`], never from an address.
+async fn read_piece(path: String) -> Result<Vec<u8>, String> {
+    let read = move || match std::fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() <= MAX_MEDIA_BYTES as u64 => std::fs::read(&path).map_err(|e| format!("{path}: {e}")),
+        Ok(_) => Err(format!("{path}: not a piece of a recording")),
+        Err(e) => Err(format!("{path}: {e}")),
+    };
+    tokio::task::spawn_blocking(read).await.map_err(|e| e.to_string())?
+}
+
+/// The pieces of one stream of a recording.
+fn local_plan(p: local::recordings::Pieces) -> Result<Plan, String> {
+    let name = |path: &std::path::Path| path.to_str().map(String::from).ok_or_else(|| format!("{}: the name isn't text", path.display()));
+    let segs = p.list.iter().map(|p| Ok(Seg { url: name(&p.path)?, start: p.start, dur: p.end - p.start })).collect::<Result<_, String>>()?;
+    Ok(Plan { init: Some(name(&p.init)?), segs, single: false })
+}
+
 async fn text(http: &HttpClients, sh: &Arc<Shared>, url: &str) -> Result<String, String> {
     get(http.clone(), sh.clone(), url.to_string()).await.map(|b| String::from_utf8_lossy(&b).into_owned())
 }
@@ -1042,7 +1069,9 @@ async fn download(sh: Arc<Shared>, source: Source) {
     // One client pair for all players: later trailers reuse warm connections.
     static HTTP: std::sync::OnceLock<HttpClients> = std::sync::OnceLock::new();
     let http = HTTP.get_or_init(HttpClients::build).clone();
-    if let Err(e) = load(&http, &sh, &source).await {
+    let on_disk = matches!(source, Source::Recording(_));
+    let ahead = if on_disk { AHEAD_LOCAL } else { AHEAD };
+    if let Err(e) = load(&http, &sh, source).await {
         if !sh.stopped() {
             sh.fail(e);
         }
@@ -1083,7 +1112,7 @@ async fn download(sh: Arc<Shared>, source: Source) {
         // What to fetch next, and what to keep.
         let (todo, keep) = {
             let st = sh.lock();
-            let pos = st.clock.max(st.target.min(st.clock + AHEAD));
+            let pos = st.clock.max(st.target.min(st.clock + ahead));
             let mut todo: Vec<(f64, String)> = Vec::new();
             let mut keep: HashSet<String> = HashSet::new();
             for plan in [&st.video, &st.audio_plan].into_iter().flatten() {
@@ -1098,7 +1127,7 @@ async fn download(sh: Arc<Shared>, source: Source) {
                     keep.insert(prev.url.clone());
                 }
                 for s in plan.segs.iter().skip(i0) {
-                    if s.start > pos + AHEAD && keep.len() > 3 {
+                    if s.start > pos + ahead && keep.len() > 3 {
                         break;
                     }
                     keep.insert(s.url.clone());
@@ -1125,7 +1154,7 @@ async fn download(sh: Arc<Shared>, source: Source) {
         for url in start {
             let (h, s, u) = (http.clone(), sh.clone(), url.clone());
             let handle = inflight.spawn(async move {
-                let r = get(h, s, u.clone()).await;
+                let r = if on_disk { read_piece(u.clone()).await } else { get(h, s, u.clone()).await };
                 (u, r)
             });
             busy.insert(url, handle);
@@ -1157,16 +1186,20 @@ async fn download(sh: Arc<Shared>, source: Source) {
     }
 }
 
-async fn load(http: &HttpClients, sh: &Arc<Shared>, source: &Source) -> Result<(), String> {
+async fn load(http: &HttpClients, sh: &Arc<Shared>, source: Source) -> Result<(), String> {
     let (video, audio, variants, variant) = match source {
         Source::Mp4(url) => {
-            let plan = Arc::new(Plan { init: None, segs: vec![Seg { url: url.clone(), start: 0.0, dur: 0.0 }], single: true });
+            let plan = Arc::new(Plan { init: None, segs: vec![Seg { url, start: 0.0, dur: 0.0 }], single: true });
             (plan.clone(), Some(plan), Vec::new(), 0)
         }
+        Source::Recording(video) => {
+            let (picture, sound) = tokio::task::spawn_blocking(move || video.pieces()).await.map_err(|e| e.to_string())??;
+            (Arc::new(local_plan(picture)?), sound.map(local_plan).transpose()?.map(Arc::new), Vec::new(), 0)
+        }
         Source::Hls(url) => {
-            let body = text(http, sh, url).await?;
+            let body = text(http, sh, &url).await?;
             if hls::is_master(&body) {
-                let variants = hls::parse_master(&body, url);
+                let variants = hls::parse_master(&body, &url);
                 if variants.is_empty() {
                     return Err("empty playlist".into());
                 }
@@ -1186,7 +1219,7 @@ async fn load(http: &HttpClients, sh: &Arc<Shared>, source: &Source) -> Result<(
                 let audio = audio.or_else(|| Some(video.clone()));
                 (video, audio, variants, i)
             } else {
-                let plan = Arc::new(Plan::from_media(hls::parse_media(&body, url)));
+                let plan = Arc::new(Plan::from_media(hls::parse_media(&body, &url)));
                 (plan.clone(), Some(plan), Vec::new(), 0)
             }
         }
@@ -1194,6 +1227,11 @@ async fn load(http: &HttpClients, sh: &Arc<Shared>, source: &Source) -> Result<(
     let mut st = sh.lock();
     if !video.single {
         st.duration = video.end();
+        // The oldest pieces of a recording may be gone.
+        let first = video.segs.first().map_or(0.0, |s| s.start);
+        if st.target < first {
+            (st.target, st.clock) = (first, first);
+        }
     }
     st.video = Some(video);
     st.audio_plan = audio;
@@ -1301,6 +1339,49 @@ mod tests {
         let huge = get_with_policy(http, sh, format!("http://{addr}/huge"), false).await;
         assert!(huge.is_err(), "Content-Range total > 256 MiB must be rejected");
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn a_recording_plays_from_what_is_left_of_it() {
+        let Some(root) = export::tests::recording("play", 9, 1) else { return };
+        // Without its sound: a test doesn't open the sound card.
+        let dir = root.join("video/bg_620_20261227_200000");
+        for f in std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("stream1")) {
+            std::fs::remove_file(f.path()).unwrap();
+        }
+        let video = local::recordings::list(&root)[0].sessions[0].videos[0].clone();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut p = Player::new(rt.handle(), &ctx, Source::Recording(Box::new(video)), Options { muted: true, ..Default::default() });
+        let mut until = |p: &mut Player, done: &dyn Fn(&Player) -> bool| {
+            for _ in 0..500 {
+                p.poll(&ctx);
+                if done(p) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{:?} at {} with {:?}", p.status(), p.position(), p.error());
+        };
+        until(&mut p, &|p| p.status() == Status::Playing && p.position() > 3.1);
+        assert!(p.position() < 4.0 && p.duration() == 9.0, "it began at 3 s: {}", p.position());
+        assert_eq!(p.texture().unwrap().1, egui::vec2(1280.0, 720.0));
+        let (since, from) = (Instant::now(), p.position());
+        until(&mut p, &|p| p.position() >= from + 1.0);
+        assert!(since.elapsed() > Duration::from_millis(900), "not faster than it was recorded");
+        p.pause();
+        p.seek(7.5);
+        until(&mut p, &|p| p.status() == Status::Paused && p.shown_pts > 7.0);
+        assert!((7.4..7.6).contains(&p.shown_pts), "{}", p.shown_pts);
+        p.play();
+        until(&mut p, &|p| p.status() == Status::Ended);
+        // An address never leads to a file.
+        for url in ["file:///etc/passwd", "/etc/passwd"] {
+            let mut p = Player::new(rt.handle(), &ctx, Source::Mp4(url.into()), Options { muted: true, ..Default::default() });
+            until(&mut p, &|p| p.status() == Status::Failed);
+        }
+        drop(p);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

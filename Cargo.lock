@@ -6845,6 +6845,7 @@ dependencies = [
  "egui",
  "i18n",
  "libloading 0.8.9",
+ "local",
  "reqwest",
  "tokio",
  "tracing",
