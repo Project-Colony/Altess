@@ -2,6 +2,7 @@
 //! reactions/mentions/invites, member sidebar, and group management dialogs.
 //! Reused across Community, the undocked Friends & Chat window, and the overlay.
 
+use super::chat_outgoing as outgoing;
 use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, emoticon_menu, format_time, game_invite_card};
 use crate::steam::effects;
 use crate::steam::picker::{self, Completion};
@@ -520,6 +521,9 @@ fn message_feed(
                 }
             })
             .inner_rect;
+        if perms.can_chat {
+            outgoing::drop_hint(ui, t, place);
+        }
         effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     });
 
@@ -546,6 +550,10 @@ fn message_feed(
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(perms.can_chat, |ui| {
                     let field = ui.scope_id().with(("gc-field", g.id, chat_id));
+                    let recipient = ChatRecipient::Group { group_id: g.id, chat_id };
+                    if perms.can_chat {
+                        outgoing::incoming(ui, state, recipient, field, ui.clip_rect());
+                    }
                     let names = Completion::keys(ui, state, client, field, input);
                     let edit = ui
                         .add(
@@ -562,7 +570,7 @@ fn message_feed(
                         client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text: command });
                     }
                     names.show(ui, t, field, input, edit.rect.expand2(vec2(0.0, 8.0)));
-                    chat_attachment_menu(ui, t, client, ChatRecipient::Group { group_id: g.id, chat_id }, in_overlay);
+                    chat_attachment_menu(ui, t, state, client, recipient, in_overlay, field, input, edit.rect);
                     let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !input.trim().is_empty() {
                         let encoded = with_mentions(state, g, input.trim());

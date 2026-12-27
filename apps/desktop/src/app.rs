@@ -1082,8 +1082,8 @@ impl SteamApp {
                     // shortcut: on other Wayland desktops it may stay behind. That needs a token of `Frame::request_activation_token` for the helper.
                     let _ = (pid, title);
                 }
-                Event::ChatAttachmentFailed(msg) => {
-                    self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
+                Event::TradeOfferUrl(Err(msg)) => {
+                    self.toast(now, i18n::t!("Couldn't get the trade offer URL"), i18n::tr_dyn(msg));
                 }
                 Event::KeyActivated(r) => {
                     if let Some(a) = &mut self.activate {

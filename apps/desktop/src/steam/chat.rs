@@ -7,7 +7,7 @@ use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name
 use super::picker::{self, Completion, Picked};
 use super::{effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
 use crate::app::SteamApp;
-use crate::builtin::chat_render;
+use crate::builtin::{chat_outgoing as outgoing, chat_render};
 use crate::builtin::community::{Attach, Sender, attach, game_invite_card};
 use crate::builtin::group_chat::{self, ChatTarget, GroupModal, GroupUiState};
 use client::{ChatRecipient, Command, State as Client};
@@ -1263,6 +1263,9 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
     // Enter sends, with Shift it begins a line.
     // A question over the chat has the keys.
     let free = ui.memory(|m| m.top_modal_layer().is_none());
+    if allowed && free {
+        outgoing::incoming(ui, state, to, field_id, all);
+    }
     // The list of names over the field has the keys first.
     let names = if allowed && free { Completion::keys(ui, state, client, field_id, input) } else { Completion::default() };
     let send_key = free
@@ -1358,8 +1361,10 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
         });
     }
     let mut below = ui.new_child(UiBuilder::new().id_salt(id.with("attach")).max_rect(block));
-    attach(&mut below, t, client, to, in_overlay, picked);
+    attach(&mut below, t, state, client, to, in_overlay, picked, field_id, input);
+    outgoing::show(ui, t, state, client, to, pos2(block.left() + 16.0, block.bottom() - 88.0));
     if allowed {
+        outgoing::drop_hint(ui, t, all);
         over_field(ui, input);
         names.show(ui, t, field_id, input, field);
     }

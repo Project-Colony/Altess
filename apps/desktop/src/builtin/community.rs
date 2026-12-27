@@ -1,12 +1,13 @@
 //! Community: friends, 1:1 chat, and group chats.
 
-use super::chat_image_picker::{IMAGE_EXTENSIONS, ImagePicker};
+use super::chat_image_picker::ImagePicker;
+use super::chat_outgoing as outgoing;
 use super::group_chat::{self, ChatTarget, GroupUiState};
 use crate::steam::effects;
 use crate::steam::picker::{self, Completion, Picked};
 use ui::widgets::EditMenu;
 use i18n::t;
-use client::{ChatAttachment, ChatRecipient, Client, Command, Event, State};
+use client::{ChatRecipient, Client, Command, Event, State};
 use egui::{Align, Align2, CornerRadius, Key, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::{Action, Ctx, Extension, Manifest, PageSpec};
 use model::{GroupChatId, PersonaState, SteamId, art};
@@ -271,7 +272,10 @@ pub(crate) enum Attach {
     TradeOfferUrl,
 }
 
-pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool) {
+/// The button with what else can go into a chat, and the picture that waits over
+/// `composer`, the box with the field `id` in it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool, id: egui::Id, input: &mut String, composer: Rect) {
     let button = w::icon_button(ui, t, icons::PAPERCLIP, t!("Attachments"), false, 0);
     let selection = egui::Popup::menu(&button).show(|ui| {
         if w::button(ui, t, Some(icons::IMAGE), t!("Upload an image"), w::Kind::Ghost, w::Size::Sm).clicked() {
@@ -288,7 +292,8 @@ pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, client: &impl Sender,
         }
         None
     });
-    attach(ui, t, client, recipient, in_overlay, selection.and_then(|r| r.inner));
+    attach(ui, t, state, client, recipient, in_overlay, selection.and_then(|r| r.inner), id, input);
+    outgoing::show(ui, t, state, client, recipient, composer.left_top() - vec2(0.0, 8.0));
 }
 
 /// The button with the emoticon picker. Returns the command for a sticker or an
@@ -302,56 +307,41 @@ pub(super) fn emoticon_menu(ui: &mut Ui, t: &Theme, state: &State, client: &impl
     picked.message()
 }
 
-/// Finds the picture for `picked` and asks before it is sent. Call it on every
-/// frame: the question stays from one to the next.
-pub(crate) fn attach(ui: &mut Ui, t: &Theme, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool, picked: Option<Attach>) {
-    let draft_id = ui.scope_id().with(("chat-attachment", recipient));
-    let picker_id = draft_id.with("image-picker");
-    let attachment = match picked {
+/// Gets what was `picked`: a picture waits over the field, see [`outgoing`], and
+/// the address for trades goes into the field `id`. Call it on every frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attach(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool, picked: Option<Attach>, id: egui::Id, input: &mut String) {
+    let picker_id = ui.scope_id().with(("chat-attachment", recipient, "image-picker"));
+    let wants_url = id.with("wants-trade-url");
+    let from = match picked {
         Some(Attach::Image) if in_overlay => {
             ui.data_mut(|d| d.insert_temp(picker_id, ImagePicker::new()));
             None
         }
-        Some(Attach::Image) => rfd::FileDialog::new().add_filter(t!("Images").to_string(), IMAGE_EXTENSIONS).pick_file().map(ChatAttachment::Image),
-        Some(Attach::LastScreenshot) => Some(ChatAttachment::LastScreenshot),
-        Some(Attach::TradeOfferUrl) => Some(ChatAttachment::TradeOfferUrl),
+        Some(Attach::Image) => outgoing::choose(),
+        Some(Attach::LastScreenshot) => Some(outgoing::From::LastScreenshot),
+        Some(Attach::TradeOfferUrl) => {
+            if state.trade_offer_url.is_none() {
+                client.send(Command::LoadTradeOfferUrl);
+            }
+            ui.data_mut(|d| d.insert_temp(wants_url, true));
+            None
+        }
         None => None,
     };
-    if let Some(attachment) = attachment {
-        ui.data_mut(|d| d.insert_temp(draft_id, attachment));
+    if let Some(from) = from {
+        outgoing::offer(ui.ctx(), state, recipient, from);
     }
-    if let Some(picker) = ui.data_mut(|d| d.remove_temp::<ImagePicker>(picker_id)) {
-        if let Some(path) = picker.show(ui, t, picker_id) {
-            ui.data_mut(|d| d.insert_temp(draft_id, ChatAttachment::Image(path)));
-            ui.ctx().request_repaint();
-        }
-        return;
+    if let Some(url) = &state.trade_offer_url
+        && ui.data_mut(|d| d.remove_temp::<bool>(wants_url)).is_some()
+    {
+        picker::insert(ui.ctx(), id, input, url, None);
     }
-    let Some(attachment) = ui.data(|d| d.get_temp::<ChatAttachment>(draft_id)) else { return };
-    let description = match &attachment {
-        ChatAttachment::Image(path) => {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            t!("Send {name} to this chat?", name = name)
-        }
-        ChatAttachment::LastScreenshot => t!("Send your most recent local Steam or Aurora screenshot to this chat?").to_string(),
-        ChatAttachment::TradeOfferUrl => t!("Share your Steam trade offer URL with this chat?").to_string(),
-    };
-    let mut send = false;
-    let mut cancel = false;
-    let modal = w::modal(ui.ctx(), draft_id).show(ui.ctx(), |ui| {
-        ui.set_max_width(340.0);
-        ui.label(w::text_bold(t!("Send attachment"), 18.0, t.text));
-        ui.label(w::text(description, 13.0, t.text_dim));
-        ui.horizontal(|ui| {
-            send = w::button(ui, t, Some(icons::SEND), t!("Send"), w::Kind::Primary, w::Size::Sm).clicked();
-            cancel = w::button(ui, t, None, t!("Cancel"), w::Kind::Ghost, w::Size::Sm).clicked();
-        });
-    });
-    if send {
-        client.send(Command::SendChatAttachment { recipient, attachment });
-    }
-    if send || cancel || modal.should_close() {
-        ui.data_mut(|d| d.remove::<ChatAttachment>(draft_id));
+    if let Some(picker) = ui.data_mut(|d| d.remove_temp::<ImagePicker>(picker_id))
+        && let Some(path) = picker.show(ui, t, picker_id)
+    {
+        outgoing::offer(ui.ctx(), state, recipient, outgoing::From::File(path));
+        ui.ctx().request_repaint();
     }
 }
 
@@ -414,6 +404,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
             }
         })
         .inner_rect;
+    outgoing::drop_hint(ui, t, place);
     effects::follow(ui, ui.scope_id().with(("chat-effects", friend)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     ui.add_space(gap);
     let r = egui::Frame::new()
@@ -425,6 +416,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
             ui.horizontal(|ui| {
                 let before = input.len();
                 let field = ui.scope_id().with(("chat-field", friend));
+                outgoing::incoming(ui, state, ChatRecipient::Friend(friend), field, ui.clip_rect());
                 let names = Completion::keys(ui, state, client, field, input);
                 let r = ui.add(
                     egui::TextEdit::singleline(input)
@@ -442,7 +434,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                     client.send(Command::SendMessage { to: friend, text: command });
                 }
                 names.show(ui, t, field, input, r.rect.expand2(vec2(0.0, 8.0)));
-                chat_attachment_menu(ui, t, client, ChatRecipient::Friend(friend), in_overlay);
+                chat_attachment_menu(ui, t, state, client, ChatRecipient::Friend(friend), in_overlay, field, input, r.rect);
                 let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                 if (send || clicked) && !input.trim().is_empty() {
                     client.send(Command::SendMessage { to: friend, text: input.trim().to_string() });

@@ -1402,7 +1402,11 @@ async fn online(
                 Some(Command::LoadEmoticons) => {
                     let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
                 }
-                Some(Command::SendChatAttachment { recipient, attachment }) => st.send_chat_attachment(recipient, attachment, sink),
+                Some(Command::SendChatPicture { id, recipient, picture, spoiler }) => st.send_chat_picture(id, recipient, picture, spoiler, sink),
+                Some(Command::LoadTradeOfferUrl) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move { sink(Event::TradeOfferUrl(crate::chat_attachments::trade_offer_url(&conn, me).await)) });
+                }
                 Some(Command::LoadChatGroups) => crate::chat_groups::load_my_groups(st.conn.clone(), st.me, st.active_groups.clone(), sink.clone()),
                 Some(Command::OpenChatGroup { group_id }) => crate::chat_groups::load_group_state(st.conn.clone(), st.me, group_id, st.active_groups.clone(), sink.clone()),
                 Some(Command::LoadGroupHistory { group_id, chat_id, before }) => crate::chat_groups::load_history(st.conn.clone(), st.me, group_id, chat_id, before, sink.clone()),
@@ -2784,38 +2788,16 @@ impl Online {
         tokio::spawn(Self::send_direct_message(conn, sink, me, to, text));
     }
 
-    fn send_chat_attachment(&self, recipient: crate::ChatRecipient, attachment: crate::ChatAttachment, sink: &Sink) {
-        use crate::{ChatAttachment, ChatRecipient};
+    fn send_chat_picture(&self, id: u64, recipient: crate::ChatRecipient, picture: crate::ChatPicture, spoiler: bool, sink: &Sink) {
+        use crate::ChatUpload::{Done, Failed, Running};
         if self.link != Link::Online {
-            sink(Event::ChatAttachmentFailed("Steam is offline.".into()));
+            sink(Event::ChatUpload { id, state: Failed("Steam is offline.".into()) });
             return;
         }
-        let (conn, me) = (self.conn.clone(), self.me);
-        if matches!(&attachment, ChatAttachment::TradeOfferUrl) {
-            let sink = sink.clone();
-            tokio::spawn(async move {
-                match crate::chat_attachments::trade_offer_url(&conn, me).await {
-                    Ok(text) => match recipient {
-                        ChatRecipient::Friend(to) => Self::send_direct_message(conn, sink, me, to, text).await,
-                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, model::chat::escape(&text), sink),
-                    },
-                    Err(e) => sink(Event::ChatAttachmentFailed(format!("Couldn't get the trade offer URL: {e}"))),
-                }
-            });
-            return;
-        }
-        let root = self.steam_root.clone();
+        sink(Event::ChatUpload { id, state: Running });
         self.with_web(sink, move |web, sink| async move {
-            let result = async {
-                let web = web?;
-                let image = tokio::task::spawn_blocking(move || crate::chat_attachments::read_image(attachment, root.as_deref(), me))
-                    .await
-                    .map_err(|e| e.to_string())??;
-                crate::chat_attachments::upload(&web, recipient, image).await
-            }.await;
-            if let Err(e) = result {
-                sink(Event::ChatAttachmentFailed(e));
-            }
+            let result = async { crate::chat_attachments::upload(&*web?, recipient, &picture, spoiler).await }.await;
+            sink(Event::ChatUpload { id, state: result.map_or_else(Failed, |()| Done) });
         });
     }
 

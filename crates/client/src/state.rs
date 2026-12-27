@@ -160,6 +160,10 @@ pub struct State {
     pub friend_categories: Vec<model::FriendCategory>,
     /// The emoticons, stickers and chat effects you own, once Steam has sent them.
     pub emoticons: Option<model::chat::Emoticons>,
+    /// How the pictures for chats fare, by the number of the upload.
+    pub chat_uploads: HashMap<u64, crate::ChatUpload>,
+    /// Where others can offer this account a trade, once it was asked for.
+    pub trade_offer_url: Option<String>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -282,6 +286,7 @@ impl State {
                     self.devices = None;
                     self.friend_categories.clear();
                     self.emoticons = None;
+                    self.trade_offer_url = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
                     self.wallet_country.clear();
@@ -898,7 +903,8 @@ impl State {
             Event::LoggedOut { reason } => {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
-            Event::ChatAttachmentFailed(_) => {}
+            Event::ChatUpload { id, state } => _ = self.chat_uploads.insert(*id, state.clone()),
+            Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;

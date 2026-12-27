@@ -42,6 +42,7 @@ pub mod account;
 mod chat;
 pub mod chat_groups;
 mod chat_attachments;
+pub use chat_attachments::ChatPicture;
 mod devices;
 mod notify;
 mod notify_prefs;
@@ -104,11 +105,12 @@ pub enum ChatRecipient {
     Group { group_id: GroupChatId, chat_id: ChatRoomId },
 }
 
-#[derive(Clone, Debug)]
-pub enum ChatAttachment {
-    Image(PathBuf),
-    LastScreenshot,
-    TradeOfferUrl,
+/// How a picture for a chat fares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatUpload {
+    Running,
+    Done,
+    Failed(String),
 }
 
 #[derive(Clone)]
@@ -165,7 +167,11 @@ pub enum Command {
     UpdateFriendReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
     /// Ask Steam for the emoticons, stickers and chat effects you own.
     LoadEmoticons,
-    SendChatAttachment { recipient: ChatRecipient, attachment: ChatAttachment },
+    /// Uploads a picture, which Steam then puts in the chat. `id` tells it from
+    /// other pictures in [`Event::ChatUpload`].
+    SendChatPicture { id: u64, recipient: ChatRecipient, picture: ChatPicture, spoiler: bool },
+    /// Asks for the address where others can offer this account a trade.
+    LoadTradeOfferUrl,
     /// Invite a friend into the running game's lobby: lets them in (private
     /// lobbies) and sends a game invite that joins it.
     InviteToLobby { app_id: AppId, lobby: u64, friend: SteamId },
@@ -498,7 +504,8 @@ impl std::fmt::Debug for Command {
             Command::SendMessage { to, text } => f.debug_struct("SendMessage").field("to", to).field("text", text).finish(),
             Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateFriendReaction").field("friend", friend).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
             Command::LoadEmoticons => f.write_str("LoadEmoticons"),
-            Command::SendChatAttachment { recipient, .. } => f.debug_struct("SendChatAttachment").field("recipient", recipient).finish_non_exhaustive(),
+            Command::SendChatPicture { id, recipient, picture, spoiler } => f.debug_struct("SendChatPicture").field("id", id).field("recipient", recipient).field("picture", picture).field("spoiler", spoiler).finish(),
+            Command::LoadTradeOfferUrl => f.write_str("LoadTradeOfferUrl"),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
             Command::RemoveFriend { steam_id } => f.debug_struct("RemoveFriend").field("steam_id", steam_id).finish(),
@@ -688,7 +695,8 @@ pub enum Event {
     MaybePaid,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
-    ChatAttachmentFailed(String),
+    ChatUpload { id: u64, state: ChatUpload },
+    TradeOfferUrl(Result<String, String>),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).
     QrChallenge { url: String },
