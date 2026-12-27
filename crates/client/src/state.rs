@@ -95,6 +95,9 @@ pub struct State {
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
+    /// The other computers that are signed in to the account, as far as a page
+    /// has asked for them.
+    pub remote_pcs: Vec<crate::client_comm::Pc>,
     /// Purchase history loaded so far (pages appended).
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
@@ -268,6 +271,7 @@ impl State {
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
+                    self.remote_pcs.clear();
                     self.friend_categories.clear();
                     self.friends_loaded = false;
                     self.friend_apps.clear();
@@ -467,6 +471,8 @@ impl State {
                     devices.retain(|d| d.id != *id);
                 }
             }
+            Event::RemotePcs(pcs) => self.remote_pcs = pcs.clone(),
+            Event::RemotePcAsked { .. } => {}
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
                     page.rows.extend(next.rows.iter().cloned());

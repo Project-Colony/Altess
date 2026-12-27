@@ -323,6 +323,8 @@ struct Logon {
     heartbeat: i32,
     cell_id: u32,
     public_ip: u32,
+    /// Steam's number for this session among those of the account.
+    instance: u64,
 }
 
 /// `ClientLogon` with the saved refresh token, on a fresh connection.
@@ -364,7 +366,7 @@ async fn logon(conn: &Connection, events: &mut net::connection::Events, account:
         Some(c_msg_ip_address::Ip::V4(v)) => *v,
         _ => 0,
     };
-    Ok(Logon { steam_id, heartbeat: resp.heartbeat_seconds(), cell_id: resp.cell_id(), public_ip })
+    Ok(Logon { steam_id, heartbeat: resp.heartbeat_seconds(), cell_id: resp.cell_id(), public_ip, instance: resp.client_instance_id() })
 }
 
 /// A new connection and sign-in for a session that lost its connection.
@@ -440,7 +442,7 @@ pub(crate) async fn signed_in(link: Option<(Connection, net::connection::Events)
         refresh_token: String::new(),
         guard_data: None,
     };
-    let link = link.map(|(conn, events)| (conn, events, Logon { steam_id, heartbeat: 60, cell_id: 0, public_ip: 0 }));
+    let link = link.map(|(conn, events)| (conn, events, Logon { steam_id, heartbeat: 60, cell_id: 0, public_ip: 0, instance: 0 }));
     online(link, &mut cmds, &sink, &account, &Default::default()).await
 }
 
@@ -684,6 +686,8 @@ struct Online {
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What was asked for the pages of games, and in which language.
     pages: crate::game_page::Asked,
+    /// The other computers of the account.
+    remote_pcs: crate::client_comm::Watch,
     pages_language: String,
     /// Games whose new Proton prefix was set up this session (once, even if
     /// it didn't take; see `launch::prefix_setup`).
@@ -773,7 +777,7 @@ async fn online(
         None => {
             let (tx, rx) = quiet_events();
             quiet_tx = Some(tx);
-            (Connection::closed(), rx, Logon { steam_id: account.steam_id, heartbeat: 9, cell_id: 0, public_ip: 0 })
+            (Connection::closed(), rx, Logon { steam_id: account.steam_id, heartbeat: 9, cell_id: 0, public_ip: 0, instance: 0 })
         }
     };
     // Publish family snapshots and accepted preferences in order.
@@ -849,6 +853,7 @@ async fn online(
         active_groups: Default::default(),
         shader_jobs: Default::default(),
         pages: Default::default(),
+        remote_pcs: crate::client_comm::Watch::new(info.instance),
         pages_language: String::new(),
         prefix_setups: Default::default(),
         preparing: Default::default(),
@@ -1810,6 +1815,9 @@ async fn online(
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::DeviceSignedOut { id, result: crate::devices::sign_out(&conn, id).await }) });
                 }
+                Some(Command::LoadRemotePcs) if st.link == Link::Online => st.remote_pcs.look(&st.conn, sink),
+                Some(Command::LoadRemotePcs) => {}
+                Some(Command::AskRemotePc { pc, ask }) => st.remote_pcs.ask(&st.conn, sink, pc, ask),
                 Some(Command::LoadFamily { language }) => {
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
                     tokio::spawn(async move { reload_family(&family_gate, &conn, &sink, me, &language).await });
@@ -5085,6 +5093,7 @@ impl Online {
         self.auth = crate::ipc::Auth::new(info.public_ip);
         self.web = Default::default();
         self.pages.clear();
+        self.remote_pcs = crate::client_comm::Watch::new(info.instance);
         self.record_active_unconnected_play();
         self.set_link(Link::Online, sink);
         sink(Event::LoggedIn { steam_id: self.me, account: self.account.clone() });
@@ -6021,6 +6030,7 @@ mod reorder_tests {
             active_groups: Default::default(),
             shader_jobs: Default::default(),
             pages: Default::default(),
+            remote_pcs: crate::client_comm::Watch::new(0),
             pages_language: String::new(),
             prefix_setups: Default::default(),
             preparing: Default::default(),
