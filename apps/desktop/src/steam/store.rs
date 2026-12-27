@@ -27,6 +27,7 @@ pub(super) struct State {
     bar: bar::State,
     lists: lists::State,
     game: game::State,
+    home: home::State,
     /// The games on the wishlist, read once per frame.
     wished: HashSet<AppId>,
 }
@@ -51,6 +52,12 @@ impl Store {
         self.steam.wished = self.wishlist_entries(ctx).unwrap_or_default().into_iter().map(|w| w.0).collect();
         let top = ui.cursor().top();
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing);
+        if let Some(art) = self.sale() {
+            home::sale_ground(ui, &art);
+            if w::image_state(ui, &art.banner) == w::ImageState::Missing {
+                self.steam_no_sale();
+            }
+        }
         self.steam_bar(ui, t, ctx);
         match self.view.clone() {
             View::Home => self.steam_home(ui),

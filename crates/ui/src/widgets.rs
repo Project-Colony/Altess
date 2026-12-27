@@ -385,6 +385,44 @@ fn paint_capsule_texture(ui: &Ui, rect: Rect, url: &str, texture: egui::load::Si
     egui::Image::from_texture(texture).paint_at(ui, banner);
 }
 
+/// Paint `url` at its own size from the middle of the top edge of `rect`: over
+/// all of it (CSS `repeat center top`) or, without `repeat`, once.
+pub fn tiled(ui: &Ui, rect: Rect, url: &str, repeat: bool) {
+    let Some(texture) = own_size(ui, url) else { return };
+    for (part, uv) in tiles(texture.size, rect, ui.clip_rect(), repeat) {
+        ui.painter().add(egui::Shape::image(texture.id, part, uv, Color32::WHITE));
+    }
+}
+
+/// `url` as a texture of its own size, `None` while it loads.
+/// shortcut: a picture over 2048 both ways comes out smaller, decode it in
+/// full if Steam ever has one that large.
+pub fn own_size(ui: &Ui, url: &str) -> Option<egui::load::SizedTexture> {
+    load(ui, url, Vec2::splat(2048.0 / ui.ctx().pixels_per_point()), true).1
+}
+
+/// Where the copies of a picture of size `tile` stand in the visible part of `rect`, and which part of it each shows.
+fn tiles(tile: Vec2, rect: Rect, seen: Rect, repeat: bool) -> Vec<(Rect, Rect)> {
+    let seen = rect.intersect(seen);
+    if tile.min_elem() < 8.0 || !seen.is_positive() {
+        return Vec::new();
+    }
+    let origin = pos2((rect.center().x - tile.x / 2.0).round(), rect.top());
+    let steps = |start: f32, end: f32, origin: f32, size: f32| if repeat { ((start - origin) / size).floor() as i32..((end - origin) / size).ceil() as i32 } else { 0..1 };
+    let mut out = Vec::new();
+    for j in steps(seen.top(), seen.bottom(), origin.y, tile.y) {
+        for i in steps(seen.left(), seen.right(), origin.x, tile.x) {
+            let whole = Rect::from_min_size(origin + tile * vec2(i as f32, j as f32), tile);
+            // Cut at the edges, not squeezed.
+            let part = whole.intersect(rect);
+            if part.is_positive() {
+                out.push((part, Rect::from_min_max(((part.min - whole.min) / tile).to_pos2(), ((part.max - whole.min) / tile).to_pos2())));
+            }
+        }
+    }
+    out
+}
+
 /// Draw the first of `urls` that exists, covering `rect`. A later URL is only
 /// fetched once the earlier ones failed for good, not while they're still
 /// loading, so a fallback never competes with the image it stands in for.
@@ -1931,6 +1969,24 @@ mod markup_tests {
         let id = super::pending_id(&ctx);
         ctx.data_mut(|d| d.insert_temp(id, u64::MAX));
         assert_eq!(sleeps(&data), 5000);
+    }
+
+    #[test]
+    fn a_pattern_repeats_from_the_middle_of_the_top_edge() {
+        use egui::{Rect, pos2, vec2};
+        let page = Rect::from_min_size(pos2(0.0, 100.0), vec2(1250.0, 4000.0));
+        // Scrolled by 700: the row that begins at 600 above the window is cut by it, not by the page.
+        let seen = Rect::from_min_size(pos2(0.0, 800.0), vec2(1250.0, 900.0));
+        let tiles = super::tiles(vec2(500.0, 500.0), page, seen, true);
+        assert_eq!(tiles.len(), 9);
+        assert_eq!(tiles[1].0, Rect::from_min_size(pos2(375.0, 600.0), vec2(500.0, 500.0)));
+        // The outer ones show three quarters of themselves.
+        assert_eq!(tiles[0], (Rect::from_min_max(pos2(0.0, 600.0), pos2(375.0, 1100.0)), Rect::from_min_max(pos2(0.25, 0.0), pos2(1.0, 1.0))));
+        // Once, cut at the sides and below.
+        let top = Rect::from_min_size(pos2(0.0, 100.0), vec2(1250.0, 600.0));
+        let once = super::tiles(vec2(2500.0, 800.0), top, top, false);
+        assert_eq!(once, [(top, Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 0.75)))]);
+        assert!(super::tiles(vec2(500.0, 500.0), page, Rect::from_min_size(pos2(0.0, 0.0), vec2(1250.0, 90.0)), true).is_empty());
     }
 
     #[test]
