@@ -127,6 +127,24 @@ fn months(now: u64) -> Vec<(u64, String)> {
     (0..3).map(|i| (newest - i).max(1970 * 12)).filter_map(|n| Some((day_of(&format!("{}-{}-1", n / 12, n % 12 + 1))?, format!("{}_{}", NAMES[(n % 12) as usize], n / 12)))).collect()
 }
 
+/// A name as an alphabet orders it: "États-Unis" stands before "Finlande".
+/// shortcut: only the letters of Aurora's own languages; Chinese names stay in
+/// the order of their characters, which is not that of their sounds.
+fn plain(name: &str) -> String {
+    let letter = |c| match c {
+        'á' | 'à' | 'â' | 'ä' => 'a',
+        'ç' => 'c',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ó' | 'ô' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ё' => 'е',
+        c => c,
+    };
+    name.to_lowercase().chars().map(letter).collect()
+}
+
 /// How the place in a list changed since the list before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Change {
@@ -340,11 +358,13 @@ impl StoreClient {
         let week = self.weekly("", None, 1).await?.start_date;
         let months = months(now);
         let request = self.http.get(format!("{API}/ISteamChartsService/GetMonthTopAppReleases/v1/")).query(&[("rtime_month", months.first().map_or(0, |m| m.0))]);
-        let month = self.cached_json::<Answer<Releases>>(request, WEEKLY_FOR).await?.response.top_combined_app_and_dlc_releases.into_iter().map(|i| i.appid).filter(|id| *id != 0).collect();
+        // The week is worth showing without the pictures of the month or the names of the countries.
+        let month = self.cached_json::<Answer<Releases>>(request, WEEKLY_FOR).await.map(|a| a.response.top_combined_app_and_dlc_releases).unwrap_or_default();
+        let month = month.into_iter().map(|i| i.appid).filter(|id| *id != 0).collect();
         let language = serde_json::json!({ "language": self.language });
-        let found = self.chart_answer::<Countries>("IStoreTopSellersService/GetCountryList", language, WEEKLY_FOR).await?;
-        let mut countries: Vec<_> = found.countries.into_iter().map(|c| (c.country_code, c.name)).collect();
-        countries.sort_by_key(|c| c.1.to_lowercase());
+        let found = self.chart_answer::<Countries>("IStoreTopSellersService/GetCountryList", language, WEEKLY_FOR).await.map(|a| a.countries).unwrap_or_default();
+        let mut countries: Vec<_> = found.into_iter().map(|c| (c.country_code, c.name)).collect();
+        countries.sort_by_cached_key(|c| plain(&c.1));
         // No public address lists the pages of the years. The one of a year comes at its end or after it.
         let last = date(now).0 - 1;
         Ok(Index { week, months, month, years: (0..3).map(|i| last - i).collect(), countries })
@@ -425,6 +445,13 @@ mod tests {
         for path in ["topnewreleases/november_2026", "bestofyear/2025", "support", "topselling/france", "topsellers/FR/2026-13-1", "topsellers/FR/x"] {
             assert_eq!(Chart::from_path(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn an_accent_does_not_move_a_country() {
+        let mut names = ["États-Unis", "Turquie", "Suède", "Suisse", "Finlande", "Espagne", "Thaïlande", "Tchéquie"];
+        names.sort_by_cached_key(|n| plain(n));
+        assert_eq!(names, ["Espagne", "États-Unis", "Finlande", "Suède", "Suisse", "Tchéquie", "Thaïlande", "Turquie"]);
     }
 
     const RANKS: &str = r#"{"start_date":1797292800,"ranks":[

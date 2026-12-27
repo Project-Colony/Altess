@@ -74,6 +74,10 @@ fn ready<T: Clone>(slot: &Option<Shared<T>>) -> Option<Result<T, String>> {
     }
 }
 
+fn failed<T: Clone>(slot: &Option<Shared<T>>) -> bool {
+    matches!(ready(slot), Some(Err(_)))
+}
+
 /// A month with its year, as a language writes them without a day.
 fn month(unix: u64) -> String {
     let (year, month, _) = ui::calendar_date(unix);
@@ -96,11 +100,13 @@ fn millions(n: f64) -> String {
 }
 
 impl Store {
-    /// Another chart opens: what is older than Steam keeps it is asked for again.
+    /// Another chart opens: what is older than Steam keeps it, and what failed, is asked for again.
     pub(in super::super) fn steam_charts_opened(&mut self) {
-        if self.steam.charts.asked.is_some_and(|t| t.elapsed().as_secs() > 300) {
-            self.steam.charts = State::default();
+        let charts = &mut self.steam.charts;
+        if charts.asked.is_some_and(|t| t.elapsed().as_secs() > 300) || failed(&charts.index) || failed(&charts.online) {
+            *charts = State::default();
         }
+        charts.lists.retain(|_, list| !matches!(&*list.lock().unwrap(), Load::Failed(_)));
     }
 
     fn chart_index(&mut self) -> Option<Arc<Index>> {
@@ -126,7 +132,7 @@ impl Store {
     /// The country of the store when there is a list for it, or else the whole world.
     fn chart_country(&self, index: Option<&Index>) -> String {
         let own = self.locale.0.to_uppercase();
-        if index.is_none_or(|i| i.countries.iter().any(|c| c.0 == own)) { own } else { String::new() }
+        if index.is_none_or(|i| i.countries.is_empty() || i.countries.iter().any(|c| c.0 == own)) { own } else { String::new() }
     }
 
     pub(super) fn steam_charts(&mut self, ui: &mut Ui, chart: &Chart) {
@@ -143,11 +149,14 @@ impl Store {
             Chart::Overview => self.chart_overview(ui, body, index.as_deref(), &own, &mut to),
             _ => self.chart_page(ui, page, body, chart, index.as_deref(), &own, &mut to),
         };
-        let side = side_list(ui, page.min, chart, index.as_deref(), &own, &mut to);
+        let (side, again) = side_list(ui, page.min, chart, index.as_deref(), failed(&self.steam.charts.index), &own, &mut to);
         let bottom = end.max(side).max(page.top() + 0.8 * ui.clip_rect().height());
         // It goes on behind the space before the links, which have a ground of their own.
         ui.painter().set(ground, egui::Shape::rect_filled(page.with_max_y(bottom + ui.clip_rect().height()), web::SQUARE, GROUND));
         ui.allocate_rect(page.with_max_y(bottom), Sense::hover());
+        if again {
+            self.steam.charts = State::default();
+        }
         if let Some(to) = to {
             self.open(to);
         }
@@ -161,7 +170,7 @@ impl Store {
         let entries = list.as_ref().and_then(|l| l.as_ref().ok());
         // The picture of the first one stands behind the head.
         if let Some(first) = entries.and_then(|l| l.first()).filter(|e| !e.hero.is_empty() && self.safe(e.item.app_id) == Some(true)) {
-            behind(ui, page.with_min_x(page.left() + SIDE), &first.hero);
+            behind(ui, page, &first.hero);
         }
         let (title, about) = match chart {
             Chart::Selling(_) => (t!("Top Sellers|charts"), t!("Top 100 selling games right now, by revenue")),
@@ -186,6 +195,10 @@ impl Store {
                 };
                 let mut places = vec![(String::new(), t!("Global|charts").to_owned())];
                 places.extend(index.iter().flat_map(|i| i.countries.iter().cloned()));
+                if !places.iter().any(|c| c.0 == shown) {
+                    // Nobody has told its name.
+                    places.push((shown.clone(), shown.clone()));
+                }
                 let now = places.iter().position(|c| c.0 == shown);
                 let rect = Rect::from_min_size(pos2(body.right() - 250.0, y(34.0)), vec2(250.0, 36.0));
                 let names: Vec<&str> = places.iter().map(|c| c.1.as_str()).collect();
@@ -199,7 +212,7 @@ impl Store {
             }
             Chart::Played { daily } => {
                 let names = [t!("By Current Players"), t!("By Daily Players")];
-                let rect = Rect::from_min_size(pos2(words.right() + 6.0, y(70.0)), vec2(select_width(&p, &names), 36.0));
+                let rect = Rect::from_min_size(pos2(words.right() + 6.0, y(70.0)), vec2(select_width(&p, names[*daily as usize]), 36.0));
                 if let Some(i) = select(ui, rect, Some(*daily as usize), &names) {
                     *to = Some(View::Charts(Chart::Played { daily: i == 1 }));
                 }
@@ -211,8 +224,7 @@ impl Store {
                 if let Some(i) = select(ui, rect, spans.iter().position(|s| s == span), &names) {
                     *to = Some(View::Charts(Chart::Deck(spans[i])));
                 }
-                // The days that ended yesterday.
-                let last = unix_now().saturating_sub(86_400);
+                let last = unix_now();
                 let days = match span {
                     Span::Week => 6,
                     Span::Month => 29,
@@ -252,14 +264,7 @@ impl Store {
                 top + FULL as f32 * (ROW + GAP) + 50.0
             }
             Some(answer) => {
-                let middle = pos2(body.center().x, top + 80.0);
-                s::line(&p, middle, Align::Center, t!("There was an error loading the chart."), w::font(16.0), web::TEXT);
-                if let Err(e) = answer {
-                    s::galley(&p, middle + vec2(0.0, 26.0), Align::Center, web::cut(&p, &e, w::font(13.0), web::GREY, body.width()), web::GREY);
-                }
-                let label = t!("Try again");
-                let button = Rect::from_center_size(middle + vec2(0.0, 66.0), vec2(web::button_width(ui, label, Look::Tint), 32.0));
-                if web::button_at(ui, "chart-again", button, label, Look::Tint).clicked() {
+                if not_loaded(ui, "chart-again", pos2(body.center().x, top + 80.0), body.width(), &answer.err().unwrap_or_default()) {
                     self.steam.charts = State::default();
                 }
                 top + 200.0
@@ -356,8 +361,10 @@ impl Store {
         label(body.left(), 157.0, "", t!("PLAYERS ONLINE"));
         let graph = Rect::from_min_size(pos2(body.left(), y(175.0)), vec2(body.width(), 226.0));
         w::gradient(&p, graph, Color32::from_rgba_unmultiplied(0x90, 0x99, 0xa1, 0x1a), Color32::from_black_alpha(0x0f), false);
-        if let Some(Ok(online)) = ready(&self.steam.charts.online) {
-            online_graph(ui, graph, &online);
+        match ready(&self.steam.charts.online) {
+            Some(Ok(online)) => online_graph(ui, graph, &online),
+            Some(Err(e)) if not_loaded(ui, "online-again", graph.center() - vec2(0.0, 33.0), graph.width(), &e) => self.steam.charts.online = None,
+            _ => {}
         }
 
         let half = ((body.width() - 30.0) / 2.0).floor();
@@ -405,6 +412,10 @@ impl Store {
                     website(&format!("bestofyear/{year}"));
                 }
             }
+        } else if let Some(Err(e)) = ready(&self.steam.charts.index)
+            && not_loaded(ui, "index-again", pos2(body.center().x, y(down + 200.0)), body.width(), &e)
+        {
+            self.steam.charts = State::default();
         }
         label(body.left(), down + 555.0, t!("MORE STATS"), "");
         let more = [(t!("Steam Hardware & Software Survey"), "https://store.steampowered.com/hwsurvey/"), (t!("Steam Download Stats"), "https://store.steampowered.com/stats/content/"), (t!("Steam Customer Support Stats"), "https://store.steampowered.com/charts/support")];
@@ -477,33 +488,39 @@ impl Store {
     /// A picture made of the games of a list, slanted, with `label` over it. True when it was clicked.
     fn tile(&mut self, ui: &mut Ui, rect: Rect, label: &str, games: &[(AppId, String)], releases: bool) -> bool {
         let resp = web::spot(ui, ("chart-tile", releases), rect, label);
+        let k = web::over(ui, &resp);
+        ui.painter().add(egui::Shadow { blur: 10, color: Color32::from_black_alpha(0x80), ..Default::default() }.as_shape(rect, 0.0));
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, web::SQUARE, hex(0x1c2630));
         let shown: Vec<&str> = games.iter().filter(|g| self.safe(g.0) == Some(true)).take(9).map(|g| g.1.as_str()).collect();
-        // Three in a row, turned by 23 degrees and larger than the tile.
+        // Three in a row, turned by 23 degrees. `middle`: which place of these
+        // rows is in the middle of the tile, as Steam's style moves them.
+        let (middle, scale) = if releases { (vec2(1.79, 1.72), 0.45 + 0.03 * k) } else { (vec2(2.03, 1.4), 0.55 + 0.03 * k) };
         let (sin, cos) = (-23f32).to_radians().sin_cos();
-        let size = vec2(0.33 * 3.04 * rect.width(), 0.33 * 3.04 * rect.width() * 215.0 / 460.0) * if releases { 0.45 } else { 0.55 };
+        let size = vec2(1.0, 215.0 / 460.0) * rect.width() * scale;
         let turn = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-        for (i, url) in shown.iter().enumerate() {
-            let at = vec2((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0) * size;
-            let corners = [vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5)].map(|c| rect.center() + turn(at + c * size));
-            let Some(picture) = w::cover_texture(ui, &[url], size * 0.35) else { continue };
+        // The last row begins again.
+        for (i, url) in (0..9).chain([0, 2, 0]).enumerate().filter_map(|(i, n)| Some((i, *shown.get(n)?))) {
+            let at = vec2((i % 3) as f32, (i / 3) as f32) - middle;
+            let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(1.0, 1.0), vec2(0.0, 1.0)].map(|c| (rect.center() + turn((at + c) * size), c.to_pos2()));
+            let Some(picture) = w::changed_texture(ui, url, vec2(0.25, 0.12) * rect.width(), w::SOFT_SUFFIX) else { continue };
             let mut mesh = egui::Mesh::with_texture(picture.id);
-            for (pos, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
-                mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::from_rgb(0x99, 0x92, 0x84) });
-            }
+            mesh.vertices.extend(corners.map(|(pos, uv)| egui::epaint::Vertex { pos, uv, color: Color32::WHITE }));
             mesh.add_triangle(0, 1, 2);
             mesh.add_triangle(0, 2, 3);
             p.add(mesh);
         }
-        let k = web::over(ui, &resp);
+        // A light that comes in from the edges, half as strong there and gone after 50.
+        let glow = w::mix(hex(0x2d333b), Color32::from_white_alpha(0x4d), k);
+        let fade = |far: f32| egui::emath::ease_in_ease_out(((far + 50.0) / 100.0).clamp(0.0, 1.0));
+        let inside = |at: f32, end: f32| fade(at) * fade(end - at);
+        p.add(s::shaded(rect, 40, 16, 0.0, |at| glow.gamma_multiply(1.0 - inside(at.x - rect.left(), rect.width()) * inside(at.y - rect.top(), rect.height()))));
         let words = label.to_uppercase();
         let color = w::mix(hex(0xb8bcbf), Color32::WHITE, k);
         for (off, color) in [(2.0, Color32::from_black_alpha(0xcc)), (0.0, color)] {
             let words = web::cut(&p, &words, w::font_medium(26.0), color, rect.width() - 24.0);
             s::galley(&p, rect.center() + Vec2::splat(off), Align::Center, words, color);
         }
-        p.rect_stroke(rect, web::SQUARE, Stroke::new(2.0, Color32::from_white_alpha(0x4d).gamma_multiply(k)), egui::StrokeKind::Inside);
         resp.clicked()
     }
 }
@@ -519,11 +536,23 @@ fn soft_box(p: &egui::Painter, rect: Rect) {
     p.add(s::shaded(rect, 8, 1, 0.0, |at| w::mix(grey(0x1a), grey(0x0f), (at.x - rect.left()) / rect.width())));
 }
 
-/// The names of the charts at the left. Returns where the list ends.
-fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, own: &str, to: &mut Option<View>) -> f32 {
+/// In place of what the store did not send. True when it is to be asked for again.
+fn not_loaded(ui: &Ui, id: &str, middle: Pos2, width: f32, error: &str) -> bool {
+    let p = ui.painter();
+    s::line(p, middle, Align::Center, t!("There was an error loading the chart."), w::font(16.0), web::TEXT);
+    s::galley(p, middle + vec2(0.0, 26.0), Align::Center, web::cut(p, error, w::font(13.0), web::GREY, width), web::GREY);
+    let label = t!("Try again");
+    let button = Rect::from_center_size(middle + vec2(0.0, 66.0), vec2(web::button_width(ui, label, Look::Tint), 32.0));
+    web::button_at(ui, id, button, label, Look::Tint).clicked()
+}
+
+/// The names of the charts at the left. Returns where the list ends, and
+/// whether the `broken` index is to be asked for again.
+fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, broken: bool, own: &str, to: &mut Option<View>) -> (f32, bool) {
     enum Goes {
         To(Chart),
         Web(String),
+        Again,
     }
     let mut groups = vec![
         (None, vec![(t!("Charts Overview").to_owned(), glyphs::HOUSE, Goes::To(Chart::Overview))]),
@@ -544,6 +573,9 @@ fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, ow
         let years = index.years.iter().map(|y| (y.to_string(), glyphs::CALENDAR, Goes::Web(format!("bestofyear/{y}")))).collect();
         groups.push((Some(t!("Best of Year")), years));
     }
+    if broken {
+        groups.push((Some(t!("There was an error loading the chart.")), vec![(t!("Try again").to_owned(), glyphs::RELOAD, Goes::Again)]));
+    }
     let same = |other: &Chart| match (chart, other) {
         (Chart::Weekly(_, a), Chart::Weekly(_, b)) => a == b,
         _ => std::mem::discriminant(chart) == std::mem::discriminant(other),
@@ -551,7 +583,7 @@ fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, ow
     let ground = ui.painter().add(egui::Shape::Noop);
     let p = ui.painter().clone();
     let mut y = corner.y + 16.0;
-    let mut n = 0;
+    let (mut n, mut again) = (0, false);
     for (title, entries) in groups {
         if let Some(title) = title {
             y += 4.0;
@@ -581,6 +613,7 @@ fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, ow
                 match goes {
                     Goes::To(chart) => *to = Some(View::Charts(chart)),
                     Goes::Web(path) => website(&path),
+                    Goes::Again => again = true,
                 }
             }
         }
@@ -588,14 +621,15 @@ fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, ow
     y += 4.0;
     let round = CornerRadius { ne: 5, se: 5, ..CornerRadius::ZERO };
     ui.painter().set(ground, egui::Shape::rect_filled(Rect::from_min_max(corner, pos2(corner.x + SIDE, y)), round, hex(0x131f2b)));
-    y
+    (y, again)
 }
 
 /// `url` behind the head of a list, pale, brightest at the top in the middle.
-fn behind(ui: &Ui, area: Rect, url: &str) {
-    let wide = area.width().min(1900.0);
-    let rect = Rect::from_min_size(pos2(area.center().x - wide / 2.0, area.top()), vec2(wide, (wide * 620.0 / 1920.0).round()));
-    let Some(picture) = w::cover_texture(ui, &[url], rect.size()) else { return };
+/// It is centred on the whole page, and the list at the left covers its edge.
+fn behind(ui: &Ui, page: Rect, url: &str) {
+    let wide = (page.width() - SIDE).min(1900.0);
+    let rect = Rect::from_min_size(pos2(page.center().x - wide / 2.0, page.top()), vec2(wide, (wide * 620.0 / 1920.0).round()));
+    let Some(picture) = w::changed_texture(ui, url, rect.size(), w::PALE_SUFFIX) else { return };
     const STEPS: u32 = 16;
     let mut mesh = egui::Mesh::with_texture(picture.id);
     for i in 0..=STEPS {
@@ -615,9 +649,9 @@ fn behind(ui: &Ui, area: Rect, url: &str) {
     ui.painter().add(mesh);
 }
 
-/// How wide a list of choices is that is as wide as its longest one.
-fn select_width(p: &egui::Painter, names: &[&str]) -> f32 {
-    names.iter().map(|n| p.layout_no_wrap((*n).to_owned(), w::font_medium(13.0), Color32::WHITE).size().x).fold(210.0, f32::max).ceil() + 40.0
+/// How wide a list of choices is that shows this one.
+fn select_width(p: &egui::Painter, name: &str) -> f32 {
+    p.layout_no_wrap(name.to_owned(), w::font_medium(13.0), Color32::WHITE).size().x.max(212.0).ceil() + 38.0
 }
 
 /// A closed list of choices in `rect`. The one that was picked.
@@ -652,8 +686,8 @@ fn select(ui: &mut Ui, rect: Rect, now: Option<usize>, names: &[&str]) -> Option
 /// The week before, the week after, and which one is shown. The week that was clicked.
 fn week_buttons(ui: &mut Ui, corner: Pos2, room: f32, from: u64, newest: u64) -> Option<u64> {
     let p = ui.painter().clone();
-    let text = p.layout_no_wrap(t!("For {from} - {to}|charts", from = tuesday(from), to = tuesday(from + WEEK)), s::font_light(22.0), Color32::WHITE);
-    let text = if text.size().x + 150.0 > room { p.layout_no_wrap(t!("For {day}|charts", day = tuesday(from)), s::font_light(22.0), Color32::WHITE) } else { text };
+    let text = p.layout_no_wrap(t!("For {from} - {to}|charts", from = tuesday(from), to = tuesday(from + WEEK)), s::font_light(22.0), Color32::PLACEHOLDER);
+    let text = if text.size().x + 150.0 > room { p.layout_no_wrap(t!("For {day}|charts", day = tuesday(from)), s::font_light(22.0), Color32::PLACEHOLDER) } else { text };
     let bar = Rect::from_min_size(corner, vec2(146.0 + text.size().x, 46.0));
     p.rect_filled(bar, CornerRadius::same(2), Color32::from_black_alpha(0x4d));
     let mut to = None;
@@ -788,7 +822,7 @@ fn fits_deck(ui: &Ui, center: Pos2, category: u32) {
     let at = |x: f32, y: f32| center + vec2(x, y);
     match category {
         3 => _ = ink(vec![at(-4.2, 0.4), at(-1.2, 3.4), at(4.4, -3.0)]),
-        2 => _ = (ink(vec![at(0.0, -5.0), at(0.0, 1.0)]), ink(vec![at(0.0, 3.0), at(0.0, 5.0)])),
+        2 => _ = (ink(vec![at(0.0, -5.0), at(0.0, -3.0)]), ink(vec![at(0.0, -1.0), at(0.0, 5.0)])),
         _ => _ = ink(vec![at(-5.5, 5.5), at(5.5, -5.5)]),
     }
     ui.interact(Rect::from_center_size(center, Vec2::splat(18.0)), ui.scope_id().with(("fits-deck", center.y as i32)), Sense::hover()).on_hover_text(name);
@@ -864,10 +898,12 @@ fn yearly(ui: &mut Ui, rect: Rect, year: u64) -> bool {
     let title = t!("Best of {year}", year = year);
     let resp = web::spot(ui, "chart-year", rect, &title);
     let p = ui.painter();
-    let steps = [(0.05, hex(0x1b3244)), (0.5, hex(0x294c67)), (1.0, hex(0x1e6096))];
+    // shortcut: the colour that Steam gave the page of 2025. No public address
+    // tells it, so a later year looks the same until its own is written here.
+    let (dark, tint) = (hex(0x1b3244), hex(0xa62858));
     p.add(s::shaded(rect, 20, 1, 0.0, |at| {
         let x = (at.x - rect.left()) / rect.width();
-        if x < 0.5 { w::mix(steps[0].1, steps[1].1, ((x - 0.05) / 0.45).max(0.0)) } else { w::mix(steps[1].1, steps[2].1, (x - 0.5) / 0.5) }
+        w::mix(dark, tint, if x < 0.5 { ((x - 0.05) / 0.9).max(0.0) } else { x })
     }));
     let color = w::mix(hex(0xe5e5e5), Color32::WHITE, web::over(ui, &resp));
     let half = rect.width() * 0.5;
@@ -939,6 +975,44 @@ mod tests {
             text(&texts, shown);
         }
         assert!((text(&texts, "7").right() - (left + wide - 16.0 * wide / 1026.0)).abs() < 1.5);
+    }
+
+    #[test]
+    fn what_the_store_did_not_send_is_asked_for_again() {
+        let mut bench = bench(&Chart::Played { daily: false }, 100, vec![]);
+        let page = |store: &mut Store, ui: &mut Ui, _: &Theme, _: &mut Ctx| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            store.steam_charts(ui, &Chart::Overview);
+        };
+        let said = |texts: &[(Rect, String)]| texts.iter().filter(|t| t.1 == "Try again").count();
+        assert_eq!(said(&bench.frame(page).1), 0);
+        let fail = |bench: &mut Bench| {
+            bench.store.steam.charts.index = Some(Arc::new(Mutex::new(Load::Failed("HTTP 500".into()))));
+            bench.store.steam.charts.online = Some(Arc::new(Mutex::new(Load::Failed("HTTP 500".into()))));
+        };
+        fail(&mut bench);
+        // The graph, the list at the left, and the tiles.
+        let texts = bench.frame(page).1;
+        assert_eq!(said(&texts), 3);
+        let first = text(&texts, "Try again").center();
+        bench.click(first, page);
+        assert!(!failed(&bench.store.steam.charts.online), "asked again");
+        fail(&mut bench);
+        bench.store.steam_charts_opened();
+        assert!(bench.store.steam.charts.index.is_none() && bench.store.steam.charts.online.is_none());
+        // Of the lists only the one that failed.
+        let mut bench = self::bench(&Chart::Played { daily: false }, 100, vec![]);
+        bench.store.steam.charts.lists.insert("x 100".into(), Arc::new(Mutex::new(Load::Failed("HTTP 500".into()))));
+        bench.store.steam_charts_opened();
+        assert_eq!(bench.store.steam.charts.lists.keys().collect::<Vec<_>>(), ["mostplayed 100"]);
+    }
+
+    #[test]
+    fn the_list_of_the_daily_players_shows_the_address_that_the_website_has() {
+        let mut bench = Bench::new();
+        bench.store.open(View::Charts(Chart::Played { daily: true }));
+        assert_eq!(bench.store.page_url(1), "https://store.steampowered.com/charts/mostplayed");
+        assert_eq!(view_arg(&bench.store.view).as_deref(), Some("charts:mostplayed/daily"));
     }
 
     #[test]

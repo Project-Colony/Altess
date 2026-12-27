@@ -577,6 +577,8 @@ impl Store {
             View::Points => format!("{STORE}/points/shop"),
             View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
             View::Cart => format!("{STORE}/cart/"),
+            // The website has no address of its own for the daily players.
+            View::Charts(store::charts::Chart::Played { .. }) => format!("{STORE}/charts/mostplayed"),
             View::Charts(chart) => format!("{STORE}/charts/{}", chart.path()),
         }
     }
