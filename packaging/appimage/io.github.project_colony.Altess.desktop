@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=Aurora
+Name=Altess
 GenericName=Steam client
 Comment=Unofficial Steam client written in Rust
-Exec=aurora
-Icon=io.github.mollie2999.Aurora
+Exec=altess
+Icon=io.github.project_colony.Altess
 Terminal=false
 Categories=Game;
-StartupWMClass=SteamInRust
+StartupWMClass=Altess
 StartupNotify=true
 SingleMainWindow=true

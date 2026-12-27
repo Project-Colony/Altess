@@ -378,7 +378,7 @@ fn artwork(id: AppId) -> &'static str {
     if props::custom_art(id, "capsule").is_some() { t!("Clear custom artwork") } else { t!("Set custom artwork") }
 }
 
-/// The lines for a non-Steam game. It has no favorites and no collections in Aurora.
+/// The lines for a non-Steam game. It has no favorites and no collections in Altess.
 fn custom_lines(ui: &mut Ui, g: &CustomGame, main: bool, cover: bool) -> Option<MenuAct> {
     let pick = Cell::new(None);
     let line = |ui: &mut Ui, label: &str, act: MenuAct| {

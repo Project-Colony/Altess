@@ -728,7 +728,7 @@ impl Screenshots {
 
     /// The list by day and game.
     // shortcut: a row is what was taken of a game on one day. Steam takes the
-    // time from the start of the game to its end, which Aurora doesn't keep.
+    // time from the start of the game to its end, which Altess doesn't keep.
     fn days(&mut self, ui: &mut Ui, ctx: &mut Ctx, items: &[Item]) {
         const DIM: Color32 = hex(0x67707b);
         let all = ui.max_rect();
@@ -2008,7 +2008,7 @@ pub(crate) mod tests {
 
     impl Folder {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("aurora-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("altess-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("thumbnails")).unwrap();
             Self(dir)

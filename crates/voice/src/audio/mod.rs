@@ -45,7 +45,7 @@ pub trait Backend: Send {
     fn open_output(&self, device: Option<&str>, pull: Pull, on_trouble: OnTrouble) -> Box<dyn Stream>;
 
     /// Tell `state` about a key while other programs are in front. Those of
-    /// Aurora's own windows come from [`crate::ptt::window_key`].
+    /// Altess's own windows come from [`crate::ptt::window_key`].
     fn follow_key(&self, _name: &str, _state: KeyState) -> Option<Box<dyn Stream>> {
         None
     }

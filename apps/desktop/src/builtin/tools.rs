@@ -46,7 +46,7 @@ fn complete(row: &mut Row, used: &HashMap<AppId, u64>) {
 
 /// The rows as they were last read. Reading looks at the app manifest of
 /// everything installed, so it happens on a thread of its own: after a change
-/// that Aurora hears of ([`changed`]), else every 30 seconds.
+/// that Altess hears of ([`changed`]), else every 30 seconds.
 pub(crate) fn rows(ui: &Ui, ctx: &Ctx) -> Arc<Vec<Row>> {
     let list = list(ui.ctx());
     let mut now = list.lock().unwrap();
@@ -104,7 +104,7 @@ pub(crate) fn section(ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         note(ui, t!("Windows games run with Proton, which needs the folder of an installed Steam client. None was found on this computer."));
         return;
     }
-    note(ui, t!("What Steam uses to run games on Linux. Aurora and the official client share these files, so each one is installed once."));
+    note(ui, t!("What Steam uses to run games on Linux. Altess and the official client share these files, so each one is installed once."));
     if ctx.state.tools.is_empty() {
         note(ui, t!("The list of versions comes from Steam when you are online."));
     }
@@ -254,7 +254,7 @@ pub(crate) fn notice(app: &mut SteamApp, ctx: &egui::Context) {
     let line = |i: &client::tools::Item| if i.size > 0 { format!("{} ({})", i.name, ui::bytes(i.size)) } else { i.name.clone() };
     text.push(notice.missing.items.iter().map(line).collect::<Vec<_>>().join("\n"));
     if !coming {
-        text.push(t!("Aurora downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished.").to_string());
+        text.push(t!("Altess downloads them into your Steam folder, where the official client uses them too. Press Play again when the downloads are finished.").to_string());
     }
     if notice.missing.optional {
         text.push(t!("The game may also start with what is there, but some of it may not work.").to_string());

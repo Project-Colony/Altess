@@ -316,7 +316,7 @@ mod tests {
         }
         assert_eq!(Search::from_params(search.params()), search);
         assert_eq!(Search::from_params(Vec::<(&str, &str)>::new()), Search::default());
-        // What Aurora doesn't know, or can't read, changes nothing.
+        // What Altess doesn't know, or can't read, changes nothing.
         assert_eq!(Search::from_params([("snr", "1_7"), ("page", "2"), ("filter", "new"), ("maxprice", "x"), ("maxprice", "99999999"), ("tags", "a,19")]), Search { tags: vec![19], ..Default::default() });
         // Both kinds of Spanish come together and go one by one.
         let mut spanish = Search::default();

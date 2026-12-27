@@ -7,10 +7,10 @@
 //! - **Developers**: news from the developers of the games you play, and
 //!   announcements of games you follow.
 //!
-//! Also includes the Discussions landing and links to Aurora's Friends & Chat
+//! Also includes the Discussions landing and links to Altess's Friends & Chat
 //! page, Workshop, Market listings, and Broadcasts.
 //!
-//! Ported and adapted from upstream SteamInRust (PR #101 & PR #107 by madonchik123).
+//! Ported and adapted from upstream Altess (PR #101 & PR #107 by madonchik123).
 
 mod demo_data;
 #[path = "../steam/community.rs"]
@@ -287,7 +287,7 @@ impl Extension for CommunityHome {
         Manifest {
             id: "community_home",
             name: "Community",
-            author: "Aurora",
+            author: "Altess",
             description: "Friends activity, community content and developer news",
             core: true,
             ..Manifest::DEFAULT

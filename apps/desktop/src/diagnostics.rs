@@ -2,7 +2,7 @@
 //! last crash. It is only shown, to be read and copied. Nothing is sent.
 //!
 //! The recent lines, the note of a crash and the cleaning of a text are adapted
-//! from SteamInRust by madonchik123.
+//! from Altess by madonchik123.
 
 use i18n::t;
 use std::collections::{BTreeSet, VecDeque};
@@ -59,12 +59,12 @@ fn recent() -> String {
     scrub(&lines.join("\n"))
 }
 
-/// The folder with `aurora.log`, the log of the run before and the note of a crash.
+/// The folder with `altess.log`, the log of the run before and the note of a crash.
 pub fn log_folder() -> PathBuf {
     client::store::config_dir()
 }
 
-/// Writes a panic to the log, and for the main thread, which takes Aurora down,
+/// Writes a panic to the log, and for the main thread, which takes Altess down,
 /// also the note of the crash.
 ///
 /// shortcut: a crash in a C library or an end by the system leaves no note;
@@ -76,14 +76,14 @@ pub fn watch_crashes() {
         let what = scrub(&format!("{info}"));
         tracing::error!("thread {} {what}", thread.name().unwrap_or("without a name"));
         if thread.name() == Some("main") {
-            let note = format!("Aurora {}\n{what}\n\n{}\n", env!("CARGO_PKG_VERSION"), recent());
+            let note = format!("Altess {}\n{what}\n\n{}\n", env!("CARGO_PKG_VERSION"), recent());
             let _ = client::store::write_private(&log_folder().join(CRASH), note.as_bytes());
         }
         usual(info);
     }));
 }
 
-/// Whether Aurora crashed the last time. The note stays for [`report`].
+/// Whether Altess crashed the last time. The note stays for [`report`].
 pub fn crashed_before() -> bool {
     told(&log_folder())
 }
@@ -110,7 +110,7 @@ pub fn scrub(text: &str) -> String {
     let user = Path::new(&home).file_name().map(|user| user.to_string_lossy().into_owned());
     let users = ["USER", "USERNAME"].iter().filter_map(|name| std::env::var(name).ok()).chain(user);
     names.extend(users.filter(|user| user.len() > 2));
-    names.extend(Some(client::machine_name()).filter(|name| name.len() > 2 && !name.eq_ignore_ascii_case("aurora")));
+    names.extend(Some(client::machine_name()).filter(|name| name.len() > 2 && !name.eq_ignore_ascii_case("altess")));
     clean(text, &home, &names)
 }
 
@@ -316,9 +316,9 @@ pub fn system_info(screen: Option<egui::Vec2>, libraries: &[PathBuf]) -> String 
     out.push((t!("Operating System:"), system));
 
     let build = if cfg!(debug_assertions) { " (debug)" } else { "" };
-    let mut aurora = vec![t!("Version: {version}", version = format!("Aurora {}{build}, {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH))];
-    aurora.push(t!("UI Language: {name}", name = i18n::language().native_name()));
-    out.push((t!("Client Information:"), aurora));
+    let mut altess = vec![t!("Version: {version}", version = format!("Altess {}{build}, {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH))];
+    altess.push(t!("UI Language: {name}", name = i18n::language().native_name()));
+    out.push((t!("Client Information:"), altess));
 
     let mut video = Vec::new();
     if let Some([vendor, renderer, version]) = GRAPHICS.get() {
@@ -472,13 +472,13 @@ mod tests {
         let text = system_info(Some(egui::vec2(2560.0, 1440.0)), &[std::env::temp_dir()]);
         assert!(text.contains("Primary Display Resolution: 2560 x 1440") && text.contains("Library folder 1: "), "{text}");
         let machine = client::machine_name();
-        assert!(machine == "Aurora" || !text.contains(&machine), "{text}");
+        assert!(machine == "Altess" || !text.contains(&machine), "{text}");
         assert!(!text.contains(&*std::env::temp_dir().to_string_lossy()), "{text}");
     }
 
     #[test]
     fn a_crash_is_told_once_and_its_note_stays() {
-        let folder = std::env::temp_dir().join(format!("aurora-crash-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("altess-crash-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         assert!(!told(&folder));
         std::fs::write(folder.join(CRASH), "x").unwrap();

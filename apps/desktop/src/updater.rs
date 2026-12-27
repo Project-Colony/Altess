@@ -18,7 +18,7 @@ use ui::{Theme, icons, widgets as w};
 mod steam;
 pub(crate) use steam::{banner as steam_banner, settings as steam_settings, show_banner as show_steam_banner};
 
-const REPO: &str = "Project-Colony/Aurora";
+const REPO: &str = "Project-Colony/Altess";
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Debug)]
@@ -49,7 +49,7 @@ pub struct PendingUpdate {
     pub version: String,
     pub path: PathBuf,
     pub sha256: String,
-    /// The repository that it comes from. An Aurora of another one uses the same file.
+    /// The repository that it comes from. An Altess of another one uses the same file.
     #[serde(default)]
     pub repo: String,
 }
@@ -449,7 +449,7 @@ fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
 fn http() -> reqwest::Client {
     static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("Aurora/", env!("CARGO_PKG_VERSION"), " (updater)"))
+            .user_agent(concat!("Altess/", env!("CARGO_PKG_VERSION"), " (updater)"))
             .https_only(true)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
@@ -488,9 +488,9 @@ async fn latest() -> Result<Option<Release>, String> {
     if rel.draft || rel.prerelease {
         return Ok(None);
     }
-    // "SteamInRust-Setup…" is the same setup under its name from before the rename.
+    // "Altess-Setup…" is the same setup under its name from before the rename.
     let setup_named = |prefix: &str| rel.assets.iter().find(|a| a.name.starts_with(prefix) && is_safe_setup_name(&a.name));
-    let Some(setup) = setup_named("Aurora-Setup").or_else(|| setup_named("SteamInRust-Setup")) else { return Ok(None) };
+    let Some(setup) = setup_named("Altess-Setup").or_else(|| setup_named("Altess-Setup")) else { return Ok(None) };
     Ok(Some(Release {
         version: rel.tag_name.trim_start_matches('v').to_string(),
         notes: rel.body.unwrap_or_default(),
@@ -627,12 +627,12 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                 ui.set_width(360.0);
                 ui.horizontal(|ui| {
                     w::logo(ui, &t, 28.0);
-                    ui.label(w::text_bold(t!("Aurora update"), 16.0, t.text));
+                    ui.label(w::text_bold(t!("Altess update"), 16.0, t.text));
                 });
                 ui.add_space(10.0);
                 let text = match &status {
                     Status::Checking => t!("Checking for updates…").to_string(),
-                    Status::UpToDate(_) => t!("Your Aurora client is already up to date ({v}).", v = env!("CARGO_PKG_VERSION")),
+                    Status::UpToDate(_) => t!("Your Altess client is already up to date ({v}).", v = env!("CARGO_PKG_VERSION")),
                     Status::Failed(e) => e.clone(),
                     _ => String::new(),
                 };
@@ -660,7 +660,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             w::logo(ui, &t, 34.0);
             ui.vertical(|ui| {
-                ui.label(w::text_bold(t!("Aurora {v} is available", v = release.version), 17.0, t.text));
+                ui.label(w::text_bold(t!("Altess {v} is available", v = release.version), 17.0, t.text));
                 ui.label(w::text(t!("You have {v}", v = env!("CARGO_PKG_VERSION")), 12.5, t.text_dim));
             });
         });
@@ -699,7 +699,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                             STATE.lock().unwrap().open = false;
                             app.update_after_saves(ctx);
                         }
-                        if w::button(ui, &t, None, t!("On next start"), w::Kind::Ghost, w::Size::Md).on_hover_text(t!("It installs the next time you open Aurora")).clicked() {
+                        if w::button(ui, &t, None, t!("On next start"), w::Kind::Ghost, w::Size::Md).on_hover_text(t!("It installs the next time you open Altess")).clicked() {
                             close = true;
                         }
                     }
@@ -850,8 +850,8 @@ mod tests {
         let ready = |status| super::STATE.lock().unwrap().status = status;
         assert!(!super::install(), "nothing was downloaded");
         let release = super::Release { version: "9.9.9".into(), notes: String::new(), page: String::new(), setup_url: String::new(), setup_name: String::new(), sums_url: None };
-        ready(super::Status::Ready(release, "/nowhere/Aurora-Setup.exe".into(), "0".repeat(64)));
-        assert!(!super::install(), "it has gone, so Aurora stays open");
+        ready(super::Status::Ready(release, "/nowhere/Altess-Setup.exe".into(), "0".repeat(64)));
+        assert!(!super::install(), "it has gone, so Altess stays open");
         let mut state = super::STATE.lock().unwrap();
         assert!(matches!(state.status, super::Status::Failed(_)) && state.open, "and says why");
         (state.status, state.open) = (super::Status::Idle, false);
@@ -888,22 +888,22 @@ mod tests {
     fn validates_setup_names_private_staging_and_sha256_before_exec() {
         use sha2::{Digest, Sha256};
 
-        assert!(super::is_safe_setup_name("Aurora-Setup-0.9.1.exe"));
-        assert!(super::is_safe_setup_name("SteamInRust-Setup.EXE"));
+        assert!(super::is_safe_setup_name("Altess-Setup-0.9.1.exe"));
+        assert!(super::is_safe_setup_name("Altess-Setup.EXE"));
         for bad in [
             "",
             ".exe",
             "..",
-            "../Aurora-Setup.exe",
-            "..\\Aurora-Setup.exe",
-            "sub/Aurora-Setup.exe",
-            "sub\\Aurora-Setup.exe",
-            "C:Aurora-Setup.exe",
-            "Aurora-Setup.bat",
-            "Aurora-Setup.exe ",
-            " Aurora-Setup.exe",
-            "Aurora-Setup.exe.",
-            "Aurora\0Setup.exe",
+            "../Altess-Setup.exe",
+            "..\\Altess-Setup.exe",
+            "sub/Altess-Setup.exe",
+            "sub\\Altess-Setup.exe",
+            "C:Altess-Setup.exe",
+            "Altess-Setup.bat",
+            "Altess-Setup.exe ",
+            " Altess-Setup.exe",
+            "Altess-Setup.exe.",
+            "Altess\0Setup.exe",
         ] {
             assert!(!super::is_safe_setup_name(bad), "expected unsafe setup_name rejection for {bad:?}");
         }
@@ -915,11 +915,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let updates = base.join("cfg").join("updates");
 
-        let payload = b"MZ-fake-aurora-installer-binary";
+        let payload = b"MZ-fake-altess-installer-binary";
         let want: String = Sha256::digest(payload).iter().map(|b| format!("{b:02x}")).collect();
 
         assert!(super::stage_installer_in(&updates, "../evil.exe", payload).is_err());
-        let staged = super::stage_installer_in(&updates, "Aurora-Setup-0.9.1.exe", payload).unwrap();
+        let staged = super::stage_installer_in(&updates, "Altess-Setup-0.9.1.exe", payload).unwrap();
 
         #[cfg(unix)]
         {
@@ -941,8 +941,8 @@ mod tests {
         assert_eq!(back.pending.as_ref().unwrap().sha256, want);
 
         // Neither does the setup of another repository, or one that doesn't say where it is from.
-        let object = |repo: &str| format!(r#"{{"version":"9.9.9","path":"/tmp/Aurora-Setup.exe","sha256":"{want}"{repo}}}"#);
-        let others = [r#"["0.9.1","/tmp/Aurora-Setup.exe"]"#.to_string(), format!(r#"["0.9.1","/tmp/Aurora-Setup.exe","{want}"]"#), object(""), object(r#","repo":"someone/Aurora""#), "null".into()];
+        let object = |repo: &str| format!(r#"{{"version":"9.9.9","path":"/tmp/Altess-Setup.exe","sha256":"{want}"{repo}}}"#);
+        let others = [r#"["0.9.1","/tmp/Altess-Setup.exe"]"#.to_string(), format!(r#"["0.9.1","/tmp/Altess-Setup.exe","{want}"]"#), object(""), object(r#","repo":"someone/Altess""#), "null".into()];
         for pending in others {
             let read: super::Settings = serde_json::from_str(&format!(r#"{{"auto":false,"skipped":"0.8.0","pending":{pending}}}"#)).unwrap();
             assert!(!read.auto && read.pending.is_none(), "{pending}");
@@ -953,7 +953,7 @@ mod tests {
         assert!(super::verify_staged_setup_in(&updates, &staged, &want));
 
         // ...refuses files outside updates_root even with valid hash...
-        let outside = base.join("Aurora-Setup-0.9.1.exe");
+        let outside = base.join("Altess-Setup-0.9.1.exe");
         std::fs::write(&outside, payload).unwrap();
         assert!(!super::verify_staged_setup_in(&updates, &outside, &want));
 

@@ -139,7 +139,7 @@ mod tests {
     }
 
     #[test]
-    fn the_way_to_the_payment_fits_a_narrow_window_in_auroras_own_look() {
+    fn the_way_to_the_payment_fits_a_narrow_window_in_altesss_own_look() {
         let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap();
         crate::links::use_web_window(Some(&client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0)));
         let mut bench = Bench::new();

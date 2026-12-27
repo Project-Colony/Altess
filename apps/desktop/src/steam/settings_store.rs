@@ -8,7 +8,7 @@ const PREFERENCES: &str = "https://store.steampowered.com/account/preferences/";
 
 impl Store {
     pub(super) fn steam_settings(&mut self, ui: &mut Ui) {
-        // Aurora filters mature content itself, so this row opens its choices
+        // Altess filters mature content itself, so this row opens its choices
         // and not the website.
         let id = egui::Id::unique("steam-mature-content");
         let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(false);

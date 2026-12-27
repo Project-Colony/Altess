@@ -1,6 +1,6 @@
 //! ISteamUGC: the Workshop for games. Queries, subscriptions, votes,
 //! favorites, downloads and publishing/updating go to Steam's PublishedFile
-//! service through Aurora; items download into
+//! service through Altess; items download into
 //! `steamapps/workshop/content/<app>/<item>` like Steam's client puts them,
 //! and subscribed items that aren't there yet download when the game first
 //! asks for its subscriptions.
@@ -818,7 +818,7 @@ fn dir_size(p: &std::path::Path) -> u64 {
 }
 
 /// A legacy item's one file. The record of the installed items
-/// (`appworkshop_<app>.acf`) has its handle, whether Steam or Aurora wrote it.
+/// (`appworkshop_<app>.acf`) has its handle, whether Steam or Altess wrote it.
 fn legacy_file(id: u64) -> Option<PathBuf> {
     legacy_file_of(&workshop_dir()?, id)
 }

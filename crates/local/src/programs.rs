@@ -83,7 +83,7 @@ fn parse(text: &str, dirs: &[PathBuf], path: &[PathBuf], language: &str, desktop
     })
 }
 
-/// A word in quotes. Aurora and a shell read it alike: where double quotes
+/// A word in quotes. Altess and a shell read it alike: where double quotes
 /// would mean something more, it stands in single ones.
 fn quoted(word: &str) -> String {
     if word.contains(['"', '\\', '$', '`']) { format!("'{}'", word.replace('\'', "'\"'\"'")) } else { format!("\"{word}\"") }

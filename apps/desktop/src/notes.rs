@@ -1,4 +1,4 @@
-//! The player's notes: one text file per game, in `notes/` of Aurora's folder.
+//! The player's notes: one text file per game, in `notes/` of Altess's folder.
 //! The page of a game and the overlay write in the same text.
 
 use model::AppId;
@@ -57,7 +57,7 @@ impl Notes {
 
     /// Why the note can't be shown nor changed, for the place where its text would be.
     pub fn locked(&mut self, app: AppId) -> Option<String> {
-        self.note(app).locked.as_ref().map(|error| i18n::t!("Aurora can't read this note, so it can't be changed here: {error}", error = error))
+        self.note(app).locked.as_ref().map(|error| i18n::t!("Altess can't read this note, so it can't be changed here: {error}", error = error))
     }
 
     /// The text was edited: it is written soon.
@@ -110,7 +110,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("aurora-notes-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-notes-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

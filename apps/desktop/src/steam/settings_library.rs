@@ -12,16 +12,16 @@ impl Library {
         if let Some(flags) = &self.flags {
             let mut f = *flags.lock().unwrap();
             s::setting_switch(ui, t!("Show What's new"), t!("Show recent news from the games you play on the library home."), &mut f.show_whats_new);
-            s::setting_switch(ui, t!("Steam-style profile page"), t!("Use the new Steam-style profile layout instead of Aurora's classic profile view."), &mut f.steam_profile_ui);
+            s::setting_switch(ui, t!("Steam-style profile page"), t!("Use the new Steam-style profile layout instead of Altess's classic profile view."), &mut f.steam_profile_ui);
             *flags.lock().unwrap() = f;
         }
         if !cfg!(windows) {
-            let help = t!("Aurora uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game.");
+            let help = t!("Altess uses the windowless Steam host by default, and the official client for games with anti-cheat. Turn this on to use the official client for every game.");
             if s::setting_switch(ui, t!("Start games through the official Steam client"), help, &mut self.through_steam) {
                 client::launch_through_steam(self.through_steam);
             }
         }
-        let help = t!("Adds the non-Steam games you added in the official Steam client (shortcuts.vdf) to Aurora's library.");
+        let help = t!("Adds the non-Steam games you added in the official Steam client (shortcuts.vdf) to Altess's library.");
         if s::setting(ui, t!("Non-Steam games from Steam"), help, |ui| s::card_button(ui, t!("Import")).clicked()) {
             let picks: Vec<_> = self.steam_shortcuts(ctx).into_iter().filter(|(s, new)| *new && !s.hidden).map(|(s, _)| s).collect();
             let n = picks.len();

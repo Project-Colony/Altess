@@ -1,7 +1,7 @@
 //! X11 / XWayland input capture for the Linux Vulkan overlay layer.
 //!
 //! Dynamically loads `libX11.so.6` and optionally `libXi.so.6` via `dlopen`
-//! (zero link-time dependencies). When Aurora opens the overlay
+//! (zero link-time dependencies). When Altess opens the overlay
 //! (`ToGame::SetOpen(true)`), creates a child `InputOnly` shield window on the
 //! game's X11 window, syncs with the X server, and attempts pointer/keyboard
 //! grabs via a dedicated `XOpenDisplay(NULL)` connection.
@@ -55,7 +55,7 @@ pub fn ensure_started() {
     if STARTED.load(Ordering::Relaxed) || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let _ = std::thread::Builder::new().name("aurora-vk-overlay-input".into()).spawn(|| {
+    let _ = std::thread::Builder::new().name("altess-vk-overlay-input".into()).spawn(|| {
         if input_loop() {
             STARTED.store(false, Ordering::SeqCst);
         }
@@ -650,7 +650,7 @@ impl HotkeyLatch {
     }
 }
 
-/// Tracks mouse buttons and virtual keys currently held in Aurora's overlay UI
+/// Tracks mouse buttons and virtual keys currently held in Altess's overlay UI
 /// so grab retries defer while input is held and close/window-change always
 /// releases every held button/key cleanly.
 #[derive(Default, Debug)]
@@ -1016,12 +1016,12 @@ unsafe fn handle_xkey_event(
 /// when no X11/XWayland display exists). A Vulkan layer cannot verify Wayland
 /// surface focus without owning the compositor seat, so we intentionally avoid
 /// reading global `/dev/input/event*` devices (which would leak input from
-/// other apps or lock screens) and wait until Aurora closes the overlay or an
+/// other apps or lock screens) and wait until Altess closes the overlay or an
 /// X11 surface becomes active.
 fn wait_native_wayland(logged_once: &mut bool) {
     if !*logged_once {
         eprintln!(
-            "[aurora-vk-overlay] surface=wayland (X11 input capture unavailable; native Wayland Vulkan surfaces skip global evdev capture for focus safety — unset PROTON_ENABLE_WAYLAND for full overlay input)"
+            "[altess-vk-overlay] surface=wayland (X11 input capture unavailable; native Wayland Vulkan surfaces skip global evdev capture for focus safety — unset PROTON_ENABLE_WAYLAND for full overlay input)"
         );
         *logged_once = true;
     }
@@ -1162,7 +1162,7 @@ fn input_loop() -> bool {
         let xi2_ver = xi2.as_ref().map(|x| (x.major, x.minor)).unwrap_or((0, 0));
         unsafe { x11.sync_or_flush(dpy) };
         eprintln!(
-            "[aurora-vk-overlay] open: surface=x11 win=0x{win:x} shield=0x{shield:x} geom={win_w}x{win_h} ptr_grab={ptr_grabbed}({ptr_code}:{}) kbd_grab={kbd_grabbed}({kbd_code}:{}) xi2={xi2_active}({}.{})",
+            "[altess-vk-overlay] open: surface=x11 win=0x{win:x} shield=0x{shield:x} geom={win_w}x{win_h} ptr_grab={ptr_grabbed}({ptr_code}:{}) kbd_grab={kbd_grabbed}({kbd_code}:{}) xi2={xi2_active}({}.{})",
             grab_status_name(ptr_code),
             grab_status_name(kbd_code),
             xi2_ver.0,
@@ -1230,7 +1230,7 @@ fn input_loop() -> bool {
                 (kbd_grabbed, kbd_code) = unsafe { try_grab_kbd(&x11, dpy, shield, win) };
                 virt_cursor.set_clamped(virt_cursor.x, virt_cursor.y, win_w, win_h);
                 eprintln!(
-                    "[aurora-vk-overlay] window changed: win=0x{win:x} shield=0x{shield:x} geom={win_w}x{win_h} ptr_grab={ptr_grabbed}({ptr_code}:{}) kbd_grab={kbd_grabbed}({kbd_code}:{})",
+                    "[altess-vk-overlay] window changed: win=0x{win:x} shield=0x{shield:x} geom={win_w}x{win_h} ptr_grab={ptr_grabbed}({ptr_code}:{}) kbd_grab={kbd_grabbed}({kbd_code}:{})",
                     grab_status_name(ptr_code),
                     grab_status_name(kbd_code),
                 );
@@ -1497,7 +1497,7 @@ fn input_loop() -> bool {
                 }
                 if (ptr_grabbed, ptr_code, kbd_grabbed, kbd_code) != prev {
                     eprintln!(
-                        "[aurora-vk-overlay] grab update: ptr_grab={ptr_grabbed}({ptr_code}:{}) kbd_grab={kbd_grabbed}({kbd_code}:{})",
+                        "[altess-vk-overlay] grab update: ptr_grab={ptr_grabbed}({ptr_code}:{}) kbd_grab={kbd_grabbed}({kbd_code}:{})",
                         grab_status_name(ptr_code),
                         grab_status_name(kbd_code),
                     );

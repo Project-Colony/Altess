@@ -52,7 +52,7 @@ pub struct State {
 enum Question {
     /// The chat of the call was closed. `again`: to say so the next time too.
     StillOn { again: bool },
-    /// Aurora has left a call in which nobody else was.
+    /// Altess has left a call in which nobody else was.
     Left,
 }
 
@@ -1016,7 +1016,7 @@ pub(super) fn closed(app: &mut SteamApp, closed: &[ChatTarget], window: Viewport
     }
 }
 
-/// Aurora has left a call in which nobody else was for an hour.
+/// Altess has left a call in which nobody else was for an hour.
 pub fn left(app: &mut SteamApp, now: f64) {
     if ui::steam(&app.prefs.theme) {
         app.steam.voice.question = Some((ViewportId::ROOT, Question::Left));
@@ -1026,7 +1026,7 @@ pub fn left(app: &mut SteamApp, now: f64) {
 }
 
 fn alone() -> &'static str {
-    t!("You were alone in the voice chat for an hour and nothing was said, so Aurora has left it.")
+    t!("You were alone in the voice chat for an hour and nothing was said, so Altess has left it.")
 }
 
 /// The open question, over the window it belongs to.

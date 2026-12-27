@@ -1,13 +1,13 @@
-//! Aurora's logo and app icon, from one greyscale SVG (`assets/aurora.svg`):
+//! Altess's logo and app icon, from one greyscale SVG (`assets/altess.svg`):
 //! the logo is that mark tinted with the theme's text color, the icon is the
 //! mark on a dark rounded tile.
 
-/// The aurora mark: greys on transparent, drawn tinted by [`crate::widgets::logo`].
-pub const LOGO_SVG: &[u8] = include_bytes!("../assets/aurora.svg");
+/// The altess mark: greys on transparent, drawn tinted by [`crate::widgets::logo`].
+pub const LOGO_SVG: &[u8] = include_bytes!("../assets/altess.svg");
 
 /// Image URI egui caches the logo under (`.svg`, so it's rendered sharp at
 /// every size it's shown at).
-pub const LOGO_URI: &str = "bytes://aurora-logo.svg";
+pub const LOGO_URI: &str = "bytes://altess-logo.svg";
 
 /// RGBA pixels of the app icon at `size` × `size`: the mark in light grey on
 /// a dark slate rounded tile.

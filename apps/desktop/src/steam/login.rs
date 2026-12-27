@@ -176,7 +176,7 @@ fn covers(ui: &Ui, window: Rect, games: &[AppId]) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
-/// Aurora's mark and name, where Steam has its own. With `back` an arrow
+/// Altess's mark and name, where Steam has its own. With `back` an arrow
 /// before it; true when that was clicked.
 fn brand(ui: &Ui, room: Rect, back: bool) -> bool {
     let mut left = room.left() + SIDE - 1.0;
@@ -390,7 +390,7 @@ fn remember(app: &mut SteamApp, ui: &mut Ui, row: Rect) {
         ui.painter().rect_stroke(square, ROUND, Stroke::new(1.0, hex(0x06bfff)), StrokeKind::Outside);
     }
     s::galley(ui.painter(), pos2(square.right() + 6.0, row.center().y), Align::Min, word, TEXT);
-    shell::hand(resp).on_hover_text(t!("Next time you start Aurora you won't need to enter your password or confirm your sign in."));
+    shell::hand(resp).on_hover_text(t!("Next time you start Altess you won't need to enter your password or confirm your sign in."));
 }
 
 /// The blue button. Its light part grows under the pointer.
@@ -677,7 +677,7 @@ pub(super) fn choose(ui: &mut Ui, top: Pos2, room: f32, saved: &[SavedAccount], 
 /// most `width` wide. Returns its height.
 pub(super) fn ask_each_time(app: &SteamApp, ui: &mut Ui, top: Pos2, width: f32) -> f32 {
     let mut ask = app.prefs.ask_account;
-    let label = ui.painter().layout(t!("Ask which account to use each time Aurora starts").to_owned(), w::font(14.0), s::TEXT, width - 50.0);
+    let label = ui.painter().layout(t!("Ask which account to use each time Altess starts").to_owned(), w::font(14.0), s::TEXT, width - 50.0);
     let size = vec2(label.size().x + 12.0 + 38.0, label.size().y.max(26.0));
     let row = Rect::from_min_size(pos2(top.x - size.x / 2.0, top.y), size);
     let more: f32 = label.rows.iter().skip(1).map(|r| r.size.y).sum();
@@ -813,7 +813,7 @@ fn connection_error(app: &mut SteamApp, ui: &mut Ui, room: Rect) {
     let mut y = room.top() + 110.0;
     s::line(ui.painter(), pos2(x, y + 14.0), Align::Center, t!("Connection Problem"), w::font_bold(22.0), Color32::WHITE);
     y = paragraph(ui, pos2(x, y + 40.0), t!("There was a problem communicating with Steam. Please try again later."), w::font(16.0), 20.0, Color32::WHITE, width) + 24.0;
-    let offline = if err.offline_ready { t!("You can try running Aurora in Offline Mode.") } else { t!("Offline mode needs one online sign-in on this PC first.") };
+    let offline = if err.offline_ready { t!("You can try running Altess in Offline Mode.") } else { t!("Offline mode needs one online sign-in on this PC first.") };
     y = paragraph(ui, pos2(x, y), offline, w::font(16.0), 20.0, Color32::WHITE, width) + 24.0;
 
     // The width of a button is known once it is painted: the middle is kept for the next frame.
@@ -831,7 +831,7 @@ fn connection_error(app: &mut SteamApp, ui: &mut Ui, room: Rect) {
         crate::offline_ui::try_again(app, &err.account, offline.clicked());
     }
 
-    // Aurora's own: Steam always asks.
+    // Altess's own: Steam always asks.
     if err.offline_ready {
         let label = t!("Next time, start in offline mode by itself when Steam can't be reached");
         let row = Rect::from_min_size(pos2(room.left() + SIDE, y + 67.0), vec2(width, 26.0));
@@ -842,7 +842,7 @@ fn connection_error(app: &mut SteamApp, ui: &mut Ui, room: Rect) {
     s::line(ui.painter(), pos2(room.right() - 10.0, room.top() + 408.0), Align::Max, &i18n::tr_dyn(&err.message), w::font(12.0), hex(0x555555));
 }
 
-/// The first start: Steam's installer asks for the language, Aurora does it here.
+/// The first start: Steam's installer asks for the language, Altess does it here.
 fn language(app: &mut SteamApp, ui: &mut Ui, t: &Theme, room: Rect) {
     let Some(mut pick) = app.ask_language else { return };
     let (left, top) = (room.left() + SIDE - 1.0, room.top() + 98.0);

@@ -77,7 +77,7 @@ pub fn connection_error(app: &mut SteamApp, ui: &mut Ui, t: &Theme, err: &Connec
         ui.add_space(4.0);
         ui.label(w::text_bold(t!("Connection error"), 22.0, t.text));
         ui.add_space(2.0);
-        ui.label(w::text(t!("Aurora can't reach the Steam servers right now."), 13.5, t.text_dim));
+        ui.label(w::text(t!("Altess can't reach the Steam servers right now."), 13.5, t.text_dim));
         ui.add(egui::Label::new(w::text(i18n::tr_dyn(&err.message), 12.0, t.text_faint)).wrap());
         ui.add_space(14.0);
     });
@@ -265,7 +265,7 @@ pub fn status_note(app: &SteamApp, ui: &mut Ui, t: &Theme) {
     }
 }
 
-/// Minutes played offline in Aurora that Steam doesn't have yet, and what to
+/// Minutes played offline in Altess that Steam doesn't have yet, and what to
 /// say about time played offline, if there is some.
 pub fn offline_play(state: &client::State, app_id: model::AppId) -> (u64, Option<String>) {
     let (total, not_sent) = state.offline_playtime.get(&app_id).copied().unwrap_or((0, 0));
@@ -279,7 +279,7 @@ pub fn offline_play(state: &client::State, app_id: model::AppId) -> (u64, Option
     (not_sent / 60, tip)
 }
 
-/// Play time on a game's page, with time played offline in Aurora
+/// Play time on a game's page, with time played offline in Altess
 /// that Steam doesn't have yet.
 pub fn playtime_stat(ui: &mut Ui, t: &Theme, state: &client::State, app_id: model::AppId, steam_minutes: Option<u64>) {
     let (extra, tip) = offline_play(state, app_id);

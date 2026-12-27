@@ -230,12 +230,12 @@ fn encode(native: &Native, choice: &Choice) -> Option<Encode> {
 
 fn failure_words(e: &Failure, file: &Path) -> String {
     match e {
-        Failure::NoProgram => t!("Exporting needs FFmpeg. Install the ffmpeg package, then restart Aurora.").into(),
+        Failure::NoProgram => t!("Exporting needs FFmpeg. Install the ffmpeg package, then restart Altess.").into(),
         Failure::Exists => t!("{file} is already there.", file = file.display()),
         Failure::Missing => t!("Failed to export because part of the recording is missing. The recording may have been moved or deleted.").into(),
         Failure::NoEncoder(Codec::H265) => t!("FFmpeg can't make H.265 videos here. Try H.264 as the codec.").into(),
         Failure::NoEncoder(Codec::H264) => t!("FFmpeg can't make H.264 videos here. The original can still be exported.").into(),
-        Failure::Folder => t!("Aurora can't write to {place}. Choose another folder.", place = file.parent().unwrap_or(file).display()),
+        Failure::Folder => t!("Altess can't write to {place}. Choose another folder.", place = file.parent().unwrap_or(file).display()),
         Failure::DiskFull => t!("{place} does not have enough room for this exported clip.", place = file.parent().unwrap_or(file).display()),
         Failure::Cancelled => String::new(),
         Failure::Other(why) => format!("{}\n{why}", t!("Failed to export, try again")),
@@ -464,7 +464,7 @@ impl Screenshots {
                 if all.len() > 1 {
                     notches(ui, &mut at, &all.iter().map(|r| r.2.clone()).collect::<Vec<_>>());
                 } else {
-                    s::text(ui, t!("Aurora does not support scaling to resolutions lower than the original recording size."), 14.0, 18.0, s::TEXT_DIM);
+                    s::text(ui, t!("Altess does not support scaling to resolutions lower than the original recording size."), 14.0, 18.0, s::TEXT_DIM);
                 }
                 x.choice.size = (all[at].0, all[at].1);
                 hair(ui);
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn a_part_that_moves_keeps_to_the_largest_size() {
-        let root = std::env::temp_dir().join(format!("aurora-export-size-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("altess-export-size-{}", std::process::id()));
         if still_and_snow(&root) {
             let tape = Tape::new(local::recordings::list(&root).remove(0), false);
             let last = Choice { kind: Kind::FileSize, file: 5, folder: Some(root.clone()), ..Default::default() };
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn a_file_gets_a_name_of_its_own() {
-        let dir = std::env::temp_dir().join(format!("aurora-export-names-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("altess-export-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(free_name(&dir, "Clip"), dir.join("Clip.mp4"));
         std::fs::write(dir.join("Clip.mp4"), "").unwrap();

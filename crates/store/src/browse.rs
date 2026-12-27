@@ -23,7 +23,7 @@ pub const AI_FLAGGED: u32 = 1002;
 /// steamcommunity.com/groups/AI_Check (a curator holds at most 2000 reviews).
 pub const AI_CHECK_CURATORS: [u32; 2] = [45255963, 45505925];
 
-/// True for descriptor ids that exist only in Aurora.
+/// True for descriptor ids that exist only in Altess.
 pub fn is_pseudo_descriptor(id: u32) -> bool {
     id == AI_DISCLOSED || id == AI_FLAGGED
 }

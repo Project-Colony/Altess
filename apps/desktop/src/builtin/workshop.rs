@@ -75,7 +75,7 @@ impl Workshop {
 
 impl Extension for Workshop {
     fn manifest(&self) -> Manifest {
-        Manifest { id: "workshop", name: "Workshop", author: "Aurora", description: "Steam Workshop browser", core: true, ..Manifest::DEFAULT }
+        Manifest { id: "workshop", name: "Workshop", author: "Altess", description: "Steam Workshop browser", core: true, ..Manifest::DEFAULT }
     }
 
     fn pages(&self) -> Vec<PageSpec> {

@@ -74,7 +74,7 @@ pub struct Prefs {
     /// The system's title bar and borders instead of our own (chrome.rs).
     #[serde(default)]
     pub system_title_bar: bool,
-    /// Steam's web pages open in Aurora's own window instead of the browser (Linux).
+    /// Steam's web pages open in Altess's own window instead of the browser (Linux).
     #[serde(default = "yes")]
     pub web_window: bool,
     /// Show the account picker at startup instead of signing in automatically.
@@ -152,7 +152,7 @@ pub struct Prefs {
     pub win_pos: Option<[f32; 2]>,
     #[serde(default)]
     pub win_maximized: bool,
-    /// Active installed theme id (`None` = Default Aurora UI, also in settings
+    /// Active installed theme id (`None` = Default Altess UI, also in settings
     /// from before there were themes). New people start with Steam Desktop.
     #[serde(default)]
     pub active_theme_id: Option<String>,
@@ -309,9 +309,9 @@ pub(crate) enum ExitAnswer {
 #[derive(Debug, Clone)]
 pub(crate) struct ExitWait {
     since: std::time::Instant,
-    /// What the computer is to do then. `None`: Aurora exits.
+    /// What the computer is to do then. `None`: Altess exits.
     power: Option<Power>,
-    /// Aurora exits to install an update of itself.
+    /// Altess exits to install an update of itself.
     update: bool,
     /// The games that have closed or are told to, and whose saves the session
     /// hasn't sent yet. It takes up to 3 s to see that a game has closed. `None`
@@ -326,8 +326,8 @@ impl ExitWait {
     /// How often to look which games run, before the exit and during it.
     const LOOK: std::time::Duration = std::time::Duration::from_secs(3);
 
-    /// The games whose saves Aurora sends once they have closed are known, each with
-    /// whether it runs. Returns the one to close: Aurora can exit without a game
+    /// The games whose saves Altess sends once they have closed are known, each with
+    /// whether it runs. Returns the one to close: Altess can exit without a game
     /// that runs. The computer ends it, too late for its saves to be sent.
     /// shortcut: only the one that was started last (`playing`) is closed for that.
     fn know(&mut self, games: &[(model::AppId, bool)], playing: Option<model::AppId>) -> Option<model::AppId> {
@@ -379,7 +379,7 @@ fn put_by(actions: &mut Vec<Action>, from: usize, mut tell: impl FnMut(&str) -> 
     late
 }
 
-/// Whether a later start of Aurora brings up the window. An exit that waits is
+/// Whether a later start of Altess brings up the window. An exit that waits is
 /// called off then.
 fn wants_window(request: &crate::links::LinkRequest, exit: &mut Option<ExitWait>) -> bool {
     let wants = request.arg != crate::links::STAY_HIDDEN;
@@ -457,7 +457,7 @@ pub struct SteamApp {
     pub registry: Registry,
     pub prefs: Prefs,
     pub saved: Vec<SavedAccount>,
-    /// Aurora crashed the last time, and nobody was told yet.
+    /// Altess crashed the last time, and nobody was told yet.
     crashed: bool,
     /// First launch: the language picker is showing, with this one picked.
     pub ask_language: Option<i18n::Lang>,
@@ -481,7 +481,7 @@ pub struct SteamApp {
     cart_count: Option<usize>,
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
-    /// The running game that this question is about too: Aurora wouldn't be
+    /// The running game that this question is about too: Altess wouldn't be
     /// there to send its saves.
     exit_games: Vec<model::AppId>,
     exit_looked: std::time::Instant,
@@ -512,7 +512,7 @@ pub struct SteamApp {
     pending_size: Option<([f32; 2], bool, u32)>,
     /// True once the current window mode has been clamped against `monitor_size`.
     monitor_clamped: bool,
-    /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while Aurora's OSK is active.
+    /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while Altess's OSK is active.
     last_ime_allowed: Option<bool>,
     pub tray: crate::tray::Tray,
     /// A game was started from the tray's menu: a question about it brings up
@@ -858,7 +858,7 @@ impl SteamApp {
     }
 
     /// A pop-up in the window, or one of the desktop while the window is hidden.
-    /// In a game with Aurora's overlay, the overlay shows the pop-up.
+    /// In a game with Altess's overlay, the overlay shows the pop-up.
     fn alert(&mut self, now: f64, hidden: bool, title: String, body: String, open: TrayCmd, news: News) {
         let about = match open {
             TrayCmd::Chat(ChatTarget::Friend(id)) => Some(crate::notify::About::Chat(id)),
@@ -1042,7 +1042,7 @@ impl SteamApp {
                     crate::diagnostics::hide([account.clone(), model::account_id(*steam_id).to_string()]);
                     if std::mem::take(&mut self.crashed) {
                         let body = if ui::steam(&self.prefs.theme) { i18n::t!("Help > System Report shows what is known about it.") } else { i18n::t!("Settings > About has a report about it.") };
-                        self.toast(now, i18n::t!("Aurora crashed the last time"), body);
+                        self.toast(now, i18n::t!("Altess crashed the last time"), body);
                     }
                     // Also after a lost connection, when some messages were missed.
                     self.steam.chat.load_again(&self.client);
@@ -1229,10 +1229,10 @@ impl SteamApp {
                 Event::WebBeside(url) => _ = crate::links::open_http(url),
                 Event::WebPageFailed(url) => {
                     crate::links::open_in_browser(url);
-                    self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
+                    self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Altess could not show this page in its own window."));
                 }
                 Event::MaybePaid => self.client.send(Command::MaybePaid),
-                Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Aurora is waiting for Steam to sign the page in.")),
+                Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Altess is waiting for Steam to sign the page in.")),
                 Event::WebWindowToFront { pid, title } => {
                     #[cfg(target_os = "linux")]
                     if crate::hyprland::is_available()
@@ -1665,7 +1665,7 @@ impl SteamApp {
         let names: Vec<String> = notice.playing.iter().map(|id| self.state.persona(*id).display_name()).collect();
         let text = [
             t!("In use by your Steam Family: {names}", names = names.join(", ")),
-            t!("If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet.").to_string(),
+            t!("If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Altess knowing it yet.").to_string(),
         ];
         let buttons = [(t!("Start anyway"), Look::Main), (t!("Cancel"), Look::Other)];
         let Some(answer) = question(ctx, &self.prefs.theme, "shared-copy", &title, &text, &buttons) else { return };
@@ -1715,7 +1715,7 @@ impl SteamApp {
             ui.label(w::text_bold(t!("Play anti-cheat games at your own risk"), 20.0, theme.text));
             ui.add_space(6.0);
             for text in [
-                t!("{name} uses anti-cheat. Aurora will start it through the windowless Steam host.", name = name).to_string(),
+                t!("{name} uses anti-cheat. Altess will start it through the windowless Steam host.", name = name).to_string(),
                 t!("The anti-cheat may see this as an unsupported setup. That can mean a kick, a game ban or a Steam (VAC) ban on your account, and bans are usually permanent.").to_string(),
                 t!("Some games won't start, or can't go online, without the official client.").to_string(),
             ] {
@@ -1820,7 +1820,7 @@ impl SteamApp {
                 continue;
             }
             let in_game = self.state.phase == Phase::LoggedIn
-                && crate::links::is_aurora_link(&request.arg)
+                && crate::links::is_altess_link(&request.arg)
                 && (self.overlay.is_visible() || self.overlay.game_has_focus(&self.local));
             if in_game {
                 self.overlay.open_for_game_request(ctx);
@@ -1863,7 +1863,7 @@ impl SteamApp {
         use crate::builtin::hub::{HubTab, View};
         let accepts = self.overlay.accepts_game_request(app_id);
         if dialog == "url" {
-            if accepts && crate::links::is_aurora_link(target) {
+            if accepts && crate::links::is_altess_link(target) {
                 self.overlay.open_for_game_request(ctx);
                 let mut routed = Vec::new();
                 self.route_link(ctx, target, &mut routed);
@@ -2040,7 +2040,7 @@ impl SteamApp {
     }
 
     /// Exit the app, asking first if a download is in progress (like Steam) or
-    /// a game runs whose saves Aurora sends.
+    /// a game runs whose saves Altess sends.
     pub fn request_exit(&mut self, ctx: &egui::Context) {
         if self.exit_wait.is_some() {
             return;
@@ -2063,7 +2063,7 @@ impl SteamApp {
         self.downloading() || still_run(&self.exit_games, &self.state).next().is_some()
     }
 
-    /// Find out which of the games run whose saves Aurora sends once they have
+    /// Find out which of the games run whose saves Altess sends once they have
     /// closed. That reads `/proc` for about a tenth of a second for each, so it
     /// happens on a thread; [`Self::games_looked_at`] takes the answer. Returns the games.
     fn look_at_games(&mut self, ctx: &egui::Context) -> Vec<model::AppId> {
@@ -2112,7 +2112,7 @@ impl SteamApp {
     /// end and the games can close while it is open.
     pub(crate) fn exit_still_asks(&mut self, ctx: &egui::Context) -> bool {
         if !self.exit_games.is_empty() {
-            // Nothing tells of a game that an earlier Aurora has started.
+            // Nothing tells of a game that an earlier Altess has started.
             ctx.request_repaint_after(ExitWait::LOOK);
             self.look_again(ctx);
         }
@@ -2121,12 +2121,12 @@ impl SteamApp {
 
     /// What the question before exiting says, one text for each reason to ask.
     pub(crate) fn exit_reasons(&self) -> Vec<String> {
-        let download = self.downloading().then(|| i18n::t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = self.downloading_name()));
+        let download = self.downloading().then(|| i18n::t!("{game} is still downloading. If you exit, it continues the next time you open Altess.", game = self.downloading_name()));
         let games: Vec<_> = still_run(&self.exit_games, &self.state).map(|id| self.state.app_name(id).map_or_else(|| id.to_string(), String::from)).collect();
         let games = match &games[..] {
             [] => None,
-            [name] => Some(i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora.", game = name)),
-            _ => Some(i18n::t!("These games are still running: {games}. If you exit now, their saves won't be sent to Steam Cloud when they close. They are sent the next time you open Aurora.", games = games.join(", "))),
+            [name] => Some(i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Altess.", game = name)),
+            _ => Some(i18n::t!("These games are still running: {games}. If you exit now, their saves won't be sent to Steam Cloud when they close. They are sent the next time you open Altess.", games = games.join(", "))),
         };
         download.into_iter().chain(games).collect()
     }
@@ -2143,7 +2143,7 @@ impl SteamApp {
         if wait.power.is_some() {
             return i18n::t!("The saves of {game} go to Steam Cloud first. If you don't wait for them, they are sent later.", game = games);
         }
-        i18n::t!("Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora.", game = games)
+        i18n::t!("Altess exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Altess.", game = games)
     }
 
     /// Exit once the saves that are on their way have arrived.
@@ -2194,7 +2194,7 @@ impl SteamApp {
     fn finish_power(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let Some((what, answer)) = self.power.take() else { return };
         let Some(answer) = answer else {
-            // Save first: the session can end before Aurora has exited.
+            // Save first: the session can end before Altess has exited.
             if let Some(storage) = frame.storage_mut() {
                 eframe::App::save(self, storage);
                 storage.flush();
@@ -2214,7 +2214,7 @@ impl SteamApp {
     pub(crate) fn quit(&mut self, ctx: &egui::Context) {
         self.exit_wait = None;
         self.exiting = true;
-        // An Aurora that starts from here on waits for this one to end.
+        // An Altess that starts from here on waits for this one to end.
         self.links = mpsc::channel().1;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -2295,7 +2295,7 @@ impl SteamApp {
 
     /// The title of the question before exiting.
     pub(crate) fn exit_title(&self) -> &'static str {
-        if self.downloading() { i18n::t!("A download is in progress") } else { i18n::t!("Exit Aurora") }
+        if self.downloading() { i18n::t!("A download is in progress") } else { i18n::t!("Exit Altess") }
     }
 
     /// The game that downloads, for the question before exiting.
@@ -2320,7 +2320,7 @@ impl SteamApp {
         }
     }
 
-    /// Exit and install the update of Aurora that is ready, once the saves that
+    /// Exit and install the update of Altess that is ready, once the saves that
     /// are on their way have arrived.
     pub(crate) fn update_after_saves(&mut self, ctx: &egui::Context) {
         self.wait_for_saves(ctx, None, true);
@@ -2680,7 +2680,7 @@ impl eframe::App for SteamApp {
             self.least_size = least_size;
             let steam = ui::steam(&self.prefs.theme);
             // Steam names this window by what is in it.
-            self.window_title = if mode == WindowMode::Small && steam { i18n::t!("Aurora Games List") } else { i18n::BRAND };
+            self.window_title = if mode == WindowMode::Small && steam { i18n::t!("Altess Games List") } else { i18n::BRAND };
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title.into()));
             let (base_size, base_min, resizable) = window_size(mode, steam);
             let desired = if mode == WindowMode::Main { at_least(self.prefs.win_size.unwrap_or(base_size), base_min) } else { base_size };
@@ -3165,7 +3165,7 @@ mod tests {
         let seen = say(3.0, ferris, "two", true);
         // It stays where it is, does not slide in again and has its time anew.
         assert_eq!(seen[0], ("two".into(), 0.0, 8.0));
-        assert_eq!(seen.len(), 3, "a text of Aurora's own never joins: {seen:?}");
+        assert_eq!(seen.len(), 3, "a text of Altess's own never joins: {seen:?}");
         assert_eq!(say(4.0, group, "another chat", true).len(), 4);
         assert_eq!(say(8.5, ferris, "after it was gone", true).len(), 5);
         assert_eq!(say(8.6, ferris, "the other interfaces", false).len(), 6);
@@ -3202,7 +3202,7 @@ mod tests {
 
         // Until it is known which games run.
         assert!(!ExitWait { closed: None, ..wait.clone() }.over(&state, &[], t0));
-        // Games have closed, also one that an earlier Aurora has started, and the
+        // Games have closed, also one that an earlier Altess has started, and the
         // session hasn't noticed yet.
         state.apply(&Event::GameStarted { app_id: 620 });
         assert!(wait.over(&state, &[620, 440], t0), "nobody waits for a game that runs");

@@ -1114,7 +1114,7 @@ pub enum EmailKind {
 
 /// Who can see a part of your profile: 1 only you, 2 friends, 3 everyone.
 /// Comments: 0 friends, 1 everyone, 2 nobody.
-/// Adapted from upstream SteamInRust PR #74 by madonchik123.
+/// Adapted from upstream Altess PR #74 by madonchik123.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProfilePrivacy {
     pub profile: u8,
@@ -1127,7 +1127,7 @@ pub struct ProfilePrivacy {
 }
 
 /// A profile item you own (background, frame...).
-/// Adapted from upstream SteamInRust PR #74 / #101 by madonchik123.
+/// Adapted from upstream Altess PR #74 / #101 by madonchik123.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProfileItemChoice {
     pub id: u64,
@@ -1146,7 +1146,7 @@ pub struct ProfileItemChoice {
 }
 
 /// Your profile as Steam's Edit Profile pages show it.
-/// Adapted from upstream SteamInRust PR #74 / #101 by madonchik123.
+/// Adapted from upstream Altess PR #74 / #101 by madonchik123.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProfileEdit {
     pub persona_name: String,
@@ -1180,7 +1180,7 @@ pub struct ProfileEdit {
 }
 
 /// Which part of the profile a save was for.
-/// Adapted from upstream SteamInRust PR #74 / #101 by madonchik123.
+/// Adapted from upstream Altess PR #74 / #101 by madonchik123.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProfileSave {
     Info,
@@ -1919,7 +1919,7 @@ pub struct SignedInDevice {
     pub id: u64,
     pub name: String,
     pub kind: DeviceKind,
-    /// The sign-in that Aurora uses now.
+    /// The sign-in that Altess uses now.
     pub this: bool,
     pub first_seen: Option<DeviceUse>,
     pub last_seen: Option<DeviceUse>,
@@ -1929,7 +1929,7 @@ pub struct SignedInDevice {
 pub enum DeviceKind {
     #[default]
     Unknown,
-    /// The official client, or Aurora.
+    /// The official client, or Altess.
     Client,
     Browser,
     Mobile,
@@ -2695,7 +2695,7 @@ pub struct ChatMessage {
     /// Tells messages of the same second apart. It is 0 for the first one.
     #[serde(default)]
     pub ordinal: u32,
-    /// A game invite (Steam's `[gameinvite]`, or an older Aurora
+    /// A game invite (Steam's `[gameinvite]`, or an older Altess
     /// "steam://run" link), shown as a card with a Join button.
     #[serde(default)]
     pub invite: Option<GameInvite>,
@@ -3569,7 +3569,7 @@ pub mod chat {
             push_media_classified(&mut media, &href, Some(label), false);
         }
         let text = out.trim().to_string();
-        // Aurora's invites: "Play X with me! steam://run/123//+args".
+        // Altess's invites: "Play X with me! steam://run/123//+args".
         if invite.is_none() {
             invite = link_invite(&text);
         }
@@ -3968,7 +3968,7 @@ mod trade_url_tests {
     }
 }
 
-/// Entry in Aurora's Game Servers browser (master server, Favorites, History, LAN, Friends).
+/// Entry in Altess's Game Servers browser (master server, Favorites, History, LAN, Friends).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameServerEntry {
     pub addr: String,

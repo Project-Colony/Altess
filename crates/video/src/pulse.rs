@@ -89,14 +89,14 @@ impl Output {
         Self::named(rate, channels, c"Trailer")
     }
 
-    /// `name` stands beside Aurora's in the volume mixer.
+    /// `name` stands beside Altess's in the volume mixer.
     pub fn named(rate: u32, channels: u16, name: &std::ffi::CStr) -> Result<Self> {
         let api = api().ok_or("PulseAudio isn't available (libpulse-simple)")?;
         let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate, channels: channels as u8 };
         let bytes = |ms: u32| (rate as u64 * channels as u64 * 4 * ms as u64 / 1000) as u32;
         let attr = BufferAttr { maxlength: u32::MAX, tlength: bytes(AHEAD_MS), prebuf: bytes(AHEAD_MS / 4), minreq: u32::MAX, fragsize: u32::MAX };
         let mut err = 0;
-        let s = unsafe { (api.new)(std::ptr::null(), c"Aurora".as_ptr(), PA_STREAM_PLAYBACK, std::ptr::null(), name.as_ptr(), &spec, std::ptr::null(), &attr, &mut err) };
+        let s = unsafe { (api.new)(std::ptr::null(), c"Altess".as_ptr(), PA_STREAM_PLAYBACK, std::ptr::null(), name.as_ptr(), &spec, std::ptr::null(), &attr, &mut err) };
         if s.is_null() {
             tracing::warn!("PulseAudio error {err} for a new output");
             return Err("Couldn't open the audio output".into());

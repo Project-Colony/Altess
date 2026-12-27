@@ -1,5 +1,5 @@
 //! The interface of the Steam desktop client. It is drawn when the active
-//! theme sets `widget_style = "steam"`; every other theme keeps Aurora's own.
+//! theme sets `widget_style = "steam"`; every other theme keeps Altess's own.
 //!
 //! A drawing function that has a version here hands over in its first lines:
 //! `if ui::steam(t) && self.steam_home(ui, t, ctx) { return; }`. The new

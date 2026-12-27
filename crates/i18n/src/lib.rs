@@ -82,7 +82,7 @@ pub fn language() -> Lang {
     }
 }
 
-/// A language: Aurora's strings, then those of the Steam interface. Two files,
+/// A language: Altess's strings, then those of the Steam interface. Two files,
 /// so that new strings of the one never meet new strings of the other.
 macro_rules! locale {
     ($file:literal) => {
@@ -110,8 +110,8 @@ fn load(src: &str) -> HashMap<String, &'static str> {
         .into_iter()
         .filter_map(|(k, v)| {
             let s = v.as_str()?;
-            let owned = if s.contains("SteamInRust") {
-                s.replace("SteamInRust", BRAND)
+            let owned = if s.contains("Altess") {
+                s.replace("Altess", BRAND)
             } else {
                 s.to_string()
             };
@@ -121,17 +121,17 @@ fn load(src: &str) -> HashMap<String, &'static str> {
 }
 
 /// The name the interface shows for the app.
-pub const BRAND: &str = "Aurora";
+pub const BRAND: &str = "Altess";
 
-/// "SteamInRust" in interface text becomes [`BRAND`]. Each changed string is
+/// "Altess" in interface text becomes [`BRAND`]. Each changed string is
 /// built once and kept (there are only so many labels).
 fn rebrand(s: &'static str) -> &'static str {
-    if !s.contains("SteamInRust") {
+    if !s.contains("Altess") {
         return s;
     }
     static CACHE: OnceLock<std::sync::Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache.entry(s).or_insert_with(|| Box::leak(s.replace("SteamInRust", BRAND).into_boxed_str()))
+    cache.entry(s).or_insert_with(|| Box::leak(s.replace("Altess", BRAND).into_boxed_str()))
 }
 
 fn strip_context(s: &str) -> &str {
@@ -161,8 +161,8 @@ pub fn tr_dyn(english: &str) -> String {
         }
     }
     let raw = strip_context(english);
-    if raw.contains("SteamInRust") {
-        raw.replace("SteamInRust", BRAND)
+    if raw.contains("Altess") {
+        raw.replace("Altess", BRAND)
     } else {
         raw.to_string()
     }
@@ -202,7 +202,7 @@ const WITH_VALUES: [&str; 32] = [
     "completing cloud batch: {why}",
     "Couldn't start Steam: {why}",
     "Couldn't start Steam Link: {why}",
-    "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again.",
+    "The official Steam client uses the account {name}, and Altess uses another one. Sign in to Steam with Altess's account, then try again.",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
@@ -286,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn steam_words_stand_beside_auroras() {
+    fn steam_words_stand_beside_altesss() {
         let french = table(Lang::French).unwrap();
         assert_eq!((french["View"], french["View|steam"]), ("Voir", "Afficher"));
         assert_eq!(strip_context("View|steam"), "View");

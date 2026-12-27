@@ -1,6 +1,6 @@
 //! The room effects of a chat: their icons, the box in the history that tells
 //! who used one, and what flies through the chat for some seconds. The drawings
-//! are Aurora's own. The names, texts and times are those of Steam's client.
+//! are Altess's own. The names, texts and times are those of Steam's client.
 
 use egui::epaint::{EllipseShape, PathShape};
 use egui::{Color32, Context, Id, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, pos2, vec2};

@@ -463,7 +463,7 @@ impl ControllerPage {
                 if editor_action_button(ui, t, Some(icons::SLIDERS), t!("Game Properties…"), false).clicked() {
                     ctx.act(Action::Navigate { page: "library".into(), arg: Some(format!("props:{app_id}")) });
                 }
-                if editor_action_button(ui, t, Some(icons::FOLDER), t!("Aurora bindings folder"), false).clicked() {
+                if editor_action_button(ui, t, Some(icons::FOLDER), t!("Altess bindings folder"), false).clicked() {
                     let account = (ctx.state.steam_id & 0xFFFF_FFFF) as u32;
                     let dir = client::managed_bindings_dir(account, app_id);
                     let _ = std::fs::create_dir_all(&dir);
@@ -1096,7 +1096,7 @@ impl ControllerPage {
                 }
                 if editor_action_button(ui, t, Some(icons::FOLDER), t!("Export .vdf…"), false).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name(format!("aurora_{app_id}.vdf"))
+                        .set_file_name(format!("altess_{app_id}.vdf"))
                         .add_filter("Steam Input VDF", &["vdf"])
                         .save_file()
                     {
@@ -1136,7 +1136,7 @@ fn steam_input_families_ui(ui: &mut Ui, t: &Theme, cfg: &mut ControllerSettings)
         ui.label(w::text_semibold(t!("Steam Input"), 16.0, t.text));
         ui.add(
             egui::Label::new(w::text(
-                t!("Choose which controller families Aurora handles through Steam Input and translates for games that expect Xbox controllers."),
+                t!("Choose which controller families Altess handles through Steam Input and translates for games that expect Xbox controllers."),
                 12.5,
                 t.text_dim,
             ))
@@ -1147,7 +1147,7 @@ fn steam_input_families_ui(ui: &mut Ui, t: &Theme, cfg: &mut ControllerSettings)
             ui,
             t,
             t!("Enable Steam Input for Xbox controllers"),
-            t!("Use Aurora's Steam Input action mapping for Xbox controllers when a game uses Steam Input."),
+            t!("Use Altess's Steam Input action mapping for Xbox controllers when a game uses Steam Input."),
             &mut cfg.families.xbox,
         );
         switch(

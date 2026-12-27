@@ -1,8 +1,8 @@
 # Steam Desktop
 
-The interface of the Steam desktop client: its colors, type sizes and controls. The theme sets `widget_style = "steam"`, which switches Aurora's shared controls to their Steam form and turns on the views in `apps/desktop/src/steam/`. A view that is not written yet shows Aurora's own page in these colors.
+The interface of the Steam desktop client: its colors, type sizes and controls. The theme sets `widget_style = "steam"`, which switches Altess's shared controls to their Steam form and turns on the views in `apps/desktop/src/steam/`. A view that is not written yet shows Altess's own page in these colors.
 
-It has no `layout.toml`. The [Aurora Desktop](../steam-replica/README.md) theme goes the other way: it rebuilds the window bars and the library from a layout file and keeps Aurora's controls.
+It has no `layout.toml`. The [Altess Desktop](../steam-replica/README.md) theme goes the other way: it rebuilds the window bars and the library from a layout file and keeps Altess's controls.
 
 ## Fonts
 

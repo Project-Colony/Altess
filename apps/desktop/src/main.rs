@@ -96,16 +96,16 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    // "SteamInRust" names the settings folder (and Wayland app id): kept so
-    // existing settings carry over to Aurora.
-    ui::native::run("SteamInRust", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
+    // "Altess" names the settings folder (and Wayland app id): kept so
+    // existing settings carry over to Altess.
+    ui::native::run("Altess", options, Box::new(move |cc| Ok(Box::new(app::SteamApp::new(cc, link)))))
 }
 
 /// The size of the sign-in window under the theme of the last run. The app asks
 /// for the size itself, but a compositor that reports every window as maximized
 /// (Hyprland) does not follow, so the window has to open with the right one.
 fn first_size() -> [f32; 2] {
-    let saved = eframe::storage_dir("SteamInRust").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
+    let saved = eframe::storage_dir("Altess").and_then(|dir| std::fs::read_to_string(dir.join("app.ron")).ok());
     if first_theme(saved.as_deref()).as_deref() == Some("steam-desktop") { steam::login::SIZE } else { [560.0, 400.0] }
 }
 
@@ -134,7 +134,7 @@ mod size_tests {
         assert_eq!(super::saved_theme(r#"{"prefs":"(active_theme_id:None)"}"#), None);
         assert_eq!(super::saved_theme(""), None);
         assert_eq!(super::first_theme(None).as_deref(), Some("steam-desktop"));
-        assert_eq!(super::first_theme(Some(r#"{"prefs":"(active_theme_id:None)"}"#)), None, "Aurora's own look was kept");
+        assert_eq!(super::first_theme(Some(r#"{"prefs":"(active_theme_id:None)"}"#)), None, "Altess's own look was kept");
     }
 }
 
@@ -165,7 +165,7 @@ pub fn release_memory() {
 }
 
 
-/// Open `aurora.log` safely (0700 dir, 0600 file, never following symlinks).
+/// Open `altess.log` safely (0700 dir, 0600 file, never following symlinks).
 fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(unix)]
     {
@@ -178,8 +178,8 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
             return None;
         }
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        let path = dir.join("aurora.log");
-        let old = dir.join("aurora.old.log");
+        let path = dir.join("altess.log");
+        let old = dir.join("altess.old.log");
         if std::fs::symlink_metadata(&old).is_ok_and(|m| m.file_type().is_symlink()) {
             return None;
         }
@@ -198,8 +198,8 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(dir).ok()?;
-        let path = dir.join("aurora.log");
-        let old = dir.join("aurora.old.log");
+        let path = dir.join("altess.log");
+        let old = dir.join("altess.old.log");
         if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_symlink()) {
             let _ = std::fs::rename(&path, &old);
         }
@@ -207,8 +207,8 @@ fn open_log_file(dir: &std::path::Path) -> Option<std::fs::File> {
     }
 }
 
-/// Log to the terminal and to `aurora.log` in the settings folder (the
-/// last run's log is kept as `aurora.old.log`). On Windows the app has no
+/// Log to the terminal and to `altess.log` in the settings folder (the
+/// last run's log is kept as `altess.old.log`). On Windows the app has no
 /// console, so the file is the only log a player can send.
 fn init_logging() {
     use tracing_subscriber::prelude::*;
@@ -225,21 +225,21 @@ mod log_tests {
 
     #[test]
     fn open_log_file_sets_0600_and_refuses_symlinks() {
-        let base = std::env::temp_dir().join(format!("aurora-log-test-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("altess-log-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("cfg");
-        let f = super::open_log_file(&dir).expect("creates aurora.log");
+        let f = super::open_log_file(&dir).expect("creates altess.log");
         drop(f);
         let dmode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        let fmode = std::fs::metadata(dir.join("aurora.log")).unwrap().permissions().mode() & 0o777;
+        let fmode = std::fs::metadata(dir.join("altess.log")).unwrap().permissions().mode() & 0o777;
         assert_eq!(dmode, 0o700);
         assert_eq!(fmode, 0o600);
 
-        // Refuses symlink at aurora.log.
-        std::fs::remove_file(dir.join("aurora.log")).unwrap();
+        // Refuses symlink at altess.log.
+        std::fs::remove_file(dir.join("altess.log")).unwrap();
         let outside = base.join("outside.txt");
         std::fs::write(&outside, b"keep").unwrap();
-        symlink(&outside, dir.join("aurora.log")).unwrap();
+        symlink(&outside, dir.join("altess.log")).unwrap();
         assert!(super::open_log_file(&dir).is_none());
         assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
         let _ = std::fs::remove_dir_all(&base);

@@ -2,7 +2,7 @@
 //! common redistributables (Visual C++, DirectX, .NET).
 //!
 //! They are ordinary apps with depots. Package 0, which Steam puts in every
-//! account's licenses, contains all of them, so Aurora downloads them like a
+//! account's licenses, contains all of them, so Altess downloads them like a
 //! game. They go where the official client keeps them, with the same app
 //! manifest, and both clients use one copy.
 
@@ -24,7 +24,7 @@ pub fn is_tool(app: &OwnedApp) -> bool {
     app.kind == "tool" && local::is_tool(app.app_id, &app.name)
 }
 
-/// The tools whose files Aurora changes now, with what to tell a player who
+/// The tools whose files Altess changes now, with what to tell a player who
 /// starts a game that uses one. Non-Steam games start outside the session, so
 /// it can't keep this for itself.
 static CHANGING: Mutex<Vec<(AppId, &str)>> = Mutex::new(Vec::new());
@@ -142,7 +142,7 @@ pub(crate) fn missing(app: &OwnedApp, install_dir: &Path, root: &Path, apps: &Ha
     let mut items = Vec::new();
     let mut optional = true;
 
-    // The Proton chosen for this game in Aurora, for all games there, or in
+    // The Proton chosen for this game in Altess, for all games there, or in
     // Steam, if it is one of Valve's and isn't installed.
     let windows_files = matches!(runs, Runs::Windows(_)) || native_build(app, install_dir).is_some_and(|(_, windows)| windows);
     let own = app_proton(app.app_id).filter(|c| windows_files && c != NATIVE && c != DEFAULT_PROTON);
@@ -187,7 +187,7 @@ pub(crate) fn with_runtime(tool: &compat::CompatTool, root: &Path) -> Vec<AppId>
     tool.app_id.into_iter().chain(tool.runtime_app).filter(|id| compat::app_dir(root, *id).is_some()).collect()
 }
 
-/// What to tell when Aurora is changing files that `app` runs with now.
+/// What to tell when Altess is changing files that `app` runs with now.
 /// `shared`: the redistributables count too, if it has yet to set some up.
 #[cfg(not(windows))]
 pub(crate) fn busy(app: &OwnedApp, install_dir: &Path, root: &Path, shared: bool) -> Option<&'static str> {
@@ -282,7 +282,7 @@ pub(crate) fn complete(req: &mut InstallRequest) {
 /// client looks after the same files. One that isn't there yet only has to be
 /// left alone by the client. `playing`: a game that the session started runs
 /// or is being prepared. Others, such as non-Steam games and those started
-/// before a restart of Aurora, are found by their processes, which takes a
+/// before a restart of Altess, are found by their processes, which takes a
 /// moment.
 pub(crate) fn may_change(library: &Path, app_id: AppId, steam_open: bool, playing: bool) -> Result<(), String> {
     if compat::steam_is_updating(library, app_id) {
@@ -302,7 +302,7 @@ pub(crate) fn may_change(library: &Path, app_id: AppId, steam_open: bool, playin
 }
 
 /// What to tell when Steam doesn't give a tool to this account.
-pub(crate) const REFUSED: &str = "Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Aurora uses the same files.";
+pub(crate) const REFUSED: &str = "Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Altess uses the same files.";
 
 /// A line of the list in the settings.
 #[derive(Debug, Clone)]
@@ -322,7 +322,7 @@ pub struct Row {
     pub depots: Vec<u32>,
 }
 
-/// Whether Steam has a newer build in the branch of an installed tool. Aurora's
+/// Whether Steam has a newer build in the branch of an installed tool. Altess's
 /// app info is up to an hour old. The official client may have installed a newer
 /// build since, and an update would undo that.
 pub fn outdated(tool: &InstalledGame, app: Option<&OwnedApp>) -> bool {
@@ -594,7 +594,7 @@ mod tests {
         assert!(!may(false, false));
     }
 
-    /// Non-Steam games and those started before a restart of Aurora: the
+    /// Non-Steam games and those started before a restart of Altess: the
     /// session knows nothing of them.
     #[cfg(target_os = "linux")]
     #[test]
@@ -664,7 +664,7 @@ mod tests {
             steam.file("steamapps/appmanifest_4628710.acf", &text);
             rows(&apps, &tools(), &steam.0, &[]).iter().find(|r| r.app_id == PROTON_11).unwrap().update
         };
-        // Aurora knows of build 200.
+        // Altess knows of build 200.
         assert!(update(100, 4));
         assert!(!update(200, 4) && update(200, 2 | 4));
         assert!(!update(300, 4) && !update(300, 2 | 4), "the official client was here since");

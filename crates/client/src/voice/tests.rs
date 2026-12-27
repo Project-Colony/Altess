@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::Instant;
 
-/// One person's Aurora.
+/// One person's Altess.
 struct User {
     me: SteamId,
     voice: Voice,
@@ -101,7 +101,7 @@ impl Steam {
             _ if refused.is_some() => Vec::new(),
             "WebRTCClient.InitiateWebRTCConnection" => {
                 let r: CWebRtcClientInitiateWebRtcConnectionRequest = p.body().unwrap();
-                assert_eq!(r.browser_name(), "Aurora", "it says who it is");
+                assert_eq!(r.browser_name(), "Altess", "it says who it is");
                 let (answer, ssrc) = self.server.answer(r.sdp(), &[]);
                 self.rooms.lock().unwrap().streams.insert(from, ssrc);
                 then = Box::new(move || self.tell(from, "WebRTCClientNotifications.NotifyWebRTCSessionConnected", &CWebRtcWebRtcSessionConnectedNotification { ssrc: Some(ssrc), client_ip: Some(1), client_port: Some(2), server_ip: Some(3), server_port: Some(4) }));
