@@ -313,6 +313,11 @@ pub struct Player {
 
 impl Player {
     pub fn new(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options) -> Self {
+        Self::with_file(rt, ctx, source, opts, None)
+    }
+
+    /// A player for a plain file that another one had already ([`Self::file`]): it is not downloaded again.
+    pub fn with_file(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options, file: Option<Arc<Vec<u8>>>) -> Self {
         let now = Instant::now();
         let st = St {
             epoch: 0,
@@ -325,7 +330,7 @@ impl Player {
             variant: 0,
             manual: None,
             width: opts.width,
-            cache: HashMap::new(),
+            cache: file.map(|file| (source.url().to_owned(), file)).into_iter().collect(),
             frames: VecDeque::new(),
             free_px: Vec::new(),
             has_frame: false,
@@ -473,6 +478,13 @@ impl Player {
             // The main window's pass also paints the full-screen window.
             ctx.request_repaint_after_for(d, egui::ViewportId::ROOT);
         }
+    }
+
+    /// The whole plain file, once it is there.
+    pub fn file(&self) -> Option<Arc<Vec<u8>>> {
+        let st = self.sh.lock();
+        let plan = st.video.as_ref().filter(|p| p.single)?;
+        st.cache.get(plan.init_url()).cloned()
     }
 
     /// The current picture and its size in pixels.

@@ -78,7 +78,8 @@ pub fn video_thread(sh: Arc<Shared>) {
         #[cfg(not(windows))]
         if let Some(size) = p.film {
             let Some(data) = sh.wait_data(p.init_url(), Some(epoch)) else { continue };
-            let mut film = match mf::Film::new(data, size) {
+            let again = sh.lock().looping;
+            let mut film = match mf::Film::new(data, size, again) {
                 Ok(f) => f,
                 Err(e) => return sh.fail(e),
             };

@@ -281,7 +281,8 @@ impl H264 {
 }
 
 /// A whole WebM file, silent: ffmpeg takes it apart itself. Its pictures come
-/// at a steady pace, a few ahead of the one that is shown.
+/// at a steady pace, a few ahead of the one that is shown. It can begin again
+/// without end, in the same ffmpeg.
 pub struct Film {
     proc: Proc,
     width: usize,
@@ -295,13 +296,14 @@ const FILM_RATE: u32 = 30;
 
 impl Film {
     /// `size`: of the pictures that come out.
-    pub fn new(data: Arc<Vec<u8>>, (width, height): (u32, u32)) -> Result<Self> {
+    pub fn new(data: Arc<Vec<u8>>, (width, height): (u32, u32), again: bool) -> Result<Self> {
         if width < 2 || height < 2 || width > crate::mp4::MAX_DIM || height > crate::mp4::MAX_DIM {
             return Err("invalid picture size".into());
         }
         let (width, height) = (width as usize & !1, height as usize & !1);
         let shape = format!("fps={FILM_RATE},scale={width}:{height}");
-        let args = ["-protocol_whitelist", "pipe", "-threads", "2", "-f", "matroska", "-i", "pipe:0", "-an", "-vf", shape.as_str(), "-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"];
+        let times = if again { "-1" } else { "0" };
+        let args = ["-protocol_whitelist", "cache,pipe", "-threads", "2", "-stream_loop", times, "-f", "matroska", "-i", "cache:pipe:0", "-an", "-vf", shape.as_str(), "-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"];
         let mut proc = Proc::spawn(&args.map(String::from), width * height * 3 / 2, Some(3))?;
         let mut stdin = proc.stdin.take().ok_or("decoder input closed")?;
         // It ends with the file, or when ffmpeg goes.
@@ -476,18 +478,22 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let Some(data) = data.ok().filter(|_| made) else { return };
         let data = Arc::new(data);
-        let mut film = Film::new(data.clone(), (161, 91)).unwrap();
+        let mut film = Film::new(data.clone(), (161, 91), false).unwrap();
         // Nobody reads: ffmpeg waits, and nothing piles up.
         std::thread::sleep(Duration::from_millis(300));
         let times: Vec<f64> = std::iter::from_fn(|| film.next()).inspect(|p| assert_eq!((p.stride, p.rows, p.data.len()), (160, 90, 160 * 90 * 3 / 2))).map(|p| p.pts).collect();
         assert!((58..=62).contains(&times.len()), "{} pictures of 2 s", times.len());
         assert!(times.windows(2).all(|t| (t[1] - t[0] - 1.0 / 30.0).abs() < 1e-6));
         // One that is dropped in the middle leaves no process, and other files give nothing.
-        let mut film = Film::new(data, (160, 90)).unwrap();
+        let mut film = Film::new(data.clone(), (160, 90), false).unwrap();
         film.next().unwrap();
         drop(film);
-        assert!(Film::new(Arc::new(b"text".to_vec()), (160, 90)).unwrap().next().is_none());
-        assert!(Film::new(Arc::default(), (0, 90)).is_err());
+        assert!(Film::new(Arc::new(b"text".to_vec()), (160, 90), true).unwrap().next().is_none());
+        assert!(Film::new(Arc::default(), (0, 90), false).is_err());
+        // One that begins again shows the same pictures, and its time goes on.
+        let mut film = Film::new(data, (160, 90), true).unwrap();
+        let twice: Vec<Picture> = (0..130).map(|_| film.next().unwrap()).collect();
+        assert!((58..=62).any(|n| (0..60).all(|i| twice[i].data == twice[i + n].data)) && twice[129].pts > 4.2);
     }
 
     /// A real clip (High profile with B-frames, AAC-LC), demuxed by our own
