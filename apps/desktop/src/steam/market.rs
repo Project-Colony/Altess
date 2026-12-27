@@ -1316,7 +1316,7 @@ fn hero(ui: &mut Ui, item: &ItemPage, game: &str, app: AppId, left: f32, right: 
     let rect = Rect::from_min_max(pos2(left, area.top()), pos2(right, area.bottom()));
     let dark = hex(0x1d1f23);
     p.add(s::shaded(rect, 12, 1, 0.0, |at| dark.gamma_multiply(0.72 + 0.24 * ((at.x - rect.left()) / rect.width() * 1.6).min(1.0))));
-    let picture = Rect::from_center_size(pos2(left + text / 2.0 + 6.0, rect.center().y), vec2(408.0, 306.0));
+    let picture = Rect::from_center_size(pos2(left + text / 2.0 + 6.0, rect.center().y), vec2(360.0, 306.0));
     w::paint_contain(ui, picture, &icon_url(&item.large_icon, 512), Align2::CENTER_CENTER);
     let x = left + text;
     let room = (right - x - 24.0).max(120.0);
