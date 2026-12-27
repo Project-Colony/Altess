@@ -253,9 +253,17 @@ impl Engine {
     /// Feed every input to its activators.
     fn press(&mut self, now: Duration, dt: f32, pad: &Pad) {
         let Self { layout, live, lingering, machines, .. } = self;
-        lingering.retain(|live| {
-            let holds = |id: &InputId| machines.get(&(live.source, *id)).is_some_and(|m| m.holds(&layout.groups[id.0].inputs[id.1]));
-            live.inputs.iter().any(holds)
+        lingering.retain_mut(|live| {
+            let source = live.source;
+            live.inputs.retain(|id| {
+                let holds = machines.get(&(source, *id)).is_some_and(|m| m.holds(&layout.groups[id.0].inputs[id.1]));
+                if !holds {
+                    // Its button may be down again by now. That press is none of a later group that has this input.
+                    machines.remove(&(source, *id));
+                }
+                holds
+            });
+            !live.inputs.is_empty()
         });
         for live in live.iter_mut().chain(lingering) {
             live.state.read(live.source, &live.mode, &live.settings, now, dt, pad);
@@ -381,6 +389,10 @@ impl Engine {
                     Machine::new(down.pressed && live.waits(&input.name))
                 });
             }
+        }
+        // A group that is back in use steps its inputs itself: twice in a step would lose the end of a press.
+        for gone in &mut self.lingering {
+            gone.inputs.retain(|id| !next.iter().any(|l| l.source == gone.source && l.inputs.contains(id)));
         }
         self.live = next;
         self.native.clear();
@@ -554,9 +566,9 @@ impl Live {
         }
     }
 
-    /// An input with a button under it. A stick that is pushed over goes on in the new set.
+    /// An input with a button under it. A stick that is pushed over goes on in the new set, and so does what is always on.
     fn waits(&self, input: &str) -> bool {
-        !(self.source.stick() || self.source.pad() || self.source == Source::Gyro) || input == "click"
+        input != "always_on_action" && !(self.source.stick() || self.source.pad() || self.source == Source::Gyro) || input == "click"
     }
 }
 

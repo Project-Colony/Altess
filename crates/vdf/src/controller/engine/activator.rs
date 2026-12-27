@@ -222,7 +222,10 @@ impl Machine {
             };
             let down = down && !self.blocked;
             match (down, state.down) {
-                (true, false) => state.open(act, now),
+                (true, false) => {
+                    self.only_holds = false;
+                    state.open(act, now);
+                }
                 (false, true) => state.close(act, now),
                 _ => {}
             }
@@ -270,6 +273,7 @@ impl Machine {
 
     fn press(&mut self, input: &Input, now: Duration, chord: &dyn Fn(&Settings) -> bool) {
         let (second, long) = Self::waits(input);
+        self.only_holds = false;
         self.double = second.is_some_and(|wait| self.prior.is_some_and(|prior| now - prior < wait));
         self.prior = (!self.double).then_some(now);
         self.down = true;
@@ -378,7 +382,7 @@ impl Machine {
         self.on(input).any(|o| matches!(o, Output::HoldLayer(_) | Output::Shift(..)))
     }
 
-    /// The input means something else now. What the button holds goes on until it comes up.
+    /// The input means something else now. What the button holds goes on until it comes up; the next press is a new one.
     pub fn keep_holds(&mut self) {
         self.only_holds = true;
     }

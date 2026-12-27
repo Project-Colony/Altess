@@ -221,6 +221,71 @@ fn a_mode_shift_lasts_while_its_button_is_down() {
     assert_eq!(keys(&mut e, &[(0, A), (4, 0), (8, LB), (12, LB | A), (16, A), (20, 0), (24, A)]), ["E", "", "Q", "1+Q", "", "", "E"]);
 }
 
+#[test]
+fn a_command_that_is_always_on_waits_for_no_button() {
+    let mut e = engine(&format!(r#""actions" {{ "Play" {{ }} "Menu" {{ }} }} "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} {} }} }} "group" {{ "id" "1" "mode" "switches" "inputs" {{ {} }} }}
+        "preset" {{ "id" "0" "name" "Play" "group_source_bindings" {{ "0" "switch active" }} }} "preset" {{ "id" "1" "name" "Menu" "group_source_bindings" {{ "1" "switch active" }} }}"#,
+        input("always_on_action", "key_press W"), input("left_bumper", "controller_action CHANGE_PRESET 2 1 1"), input("always_on_action", "key_press S")));
+    assert_eq!(keys(&mut e, &[(0, 0), (4, 0), (1000, LB), (1004, LB), (1008, 0)]), ["W", "W", "", "S", "S"]);
+}
+
+/// LB holds a layer, or in the last one a stick click shifts its own stick: each works at the second press as at the first.
+#[test]
+fn a_hold_works_again_after_it_took_its_own_button_away() {
+    let with_layer = |settings: &str, inputs: &str| engine(&format!(
+        r#""actions" {{ "Default" {{ }} }} "action_layers" {{ "Aim" {{ }} }}
+        "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} {} }} }}
+        "group" {{ "id" "1" "mode" "switches" "inputs" {{ {inputs} }} "settings" {{ {settings} }} }}
+        "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "switch active" }} }}
+        "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "switch active" }} }}"#,
+        input("left_bumper", "controller_action hold_layer 2 0 0"), input("right_bumper", "key_press R")));
+    let layers = |e: &mut Engine, steps: &[(u64, u32)]| steps.iter().map(|(at, b)| { e.step(ms(*at), &pad(*b)); e.sets().1.len() }).collect::<Vec<_>>();
+    let twice = [(0, LB), (4, LB), (20, 0), (24, 0), (40, LB), (44, LB), (60, 0)];
+    let mut e = with_layer("", &input("right_bumper", "key_press F"));
+    assert_eq!(layers(&mut e, &twice), [1, 1, 0, 0, 1, 1, 0], "the layer has other buttons in place of all of them");
+    let mut e = with_layer(r#""layer" "1""#, &input("left_bumper", "key_press F"));
+    assert_eq!(layers(&mut e, &twice), [1, 1, 0, 0, 1, 1, 0], "the layer gives the button another command");
+    let mut e = with_layer("", &input("right_bumper", "controller_action remove_layer 2 0 0"));
+    assert_eq!(layers(&mut e, &[(0, LB), (10, LB | RB), (20, LB), (30, 0), (40, LB), (50, 0)]), [1, 0, 0, 0, 1, 0], "another button takes the layer away first");
+
+    // A second layer brings the button back while it still holds the first one: its end counts all the same.
+    let mut e = engine(&format!(r#""actions" {{ "Default" {{ }} }} "action_layers" {{ "Aim" {{ }} "Drive" {{ }} }}
+        "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} }} }} "group" {{ "id" "1" "mode" "switches" "inputs" {{ {} }} }}
+        "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "switch active" }} }}
+        "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "switch active" }} }}
+        "preset" {{ "id" "2" "name" "Drive" "group_source_bindings" {{ "0" "switch active" }} }}"#,
+        input("left_bumper", "controller_action hold_layer 2 0 0"), input("right_bumper", "controller_action add_layer 3 0 0")));
+    keys(&mut e, &[(0, LB), (10, LB | RB), (20, LB), (30, 0)]);
+    assert_eq!(e.sets().1, [2]);
+
+    // Pressed again before the late end of its hold, LB is nobody's button for a while. Its key must not come with the set.
+    let late = r#""left_bumper" { "activators" { "Soft_Press" { "bindings" { "binding" "key_press L" } }
+        "Long_Press" { "bindings" { "binding" "controller_action hold_layer 2 0 0" } "settings" { "long_press_time" "100" "delay_end" "40" } } } }"#;
+    let mut e = engine(&format!(r#""actions" {{ "Default" {{ }} }} "action_layers" {{ "Aim" {{ }} "Drive" {{ }} }}
+        "group" {{ "id" "0" "mode" "switches" "inputs" {{ {late} }} }} "group" {{ "id" "1" "mode" "switches" "inputs" {{ {} {} }} }}
+        "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "switch active" }} }}
+        "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "switch active" }} }}
+        "preset" {{ "id" "2" "name" "Drive" "group_source_bindings" {{ "1" "switch active" }} }}"#,
+        input("right_bumper", "controller_action add_layer 3 0 0"), input("button_menu", "controller_action remove_layer 3 0 0")));
+    let seen = keys(&mut e, &[(0, LB), (100, LB), (110, LB | RB), (120, 0), (130, LB), (170, LB), (200, 0), (300, BACK), (310, 0), (320, LB)]);
+    assert_eq!(seen, ["L", "", "", "", "", "", "", "", "", "L"]);
+
+    let mut e = engine(&format!(r#""group" {{ "id" "0" "mode" "joystick_move" "inputs" {{ {} }} }} "group" {{ "id" "1" "mode" "joystick_mouse" }}
+        "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "right_joystick active" "1" "right_joystick active modeshift" }} }}"#,
+        input("click", "mode_shift right_joystick 1")));
+    let mouse = [0, R3, R3, 0, 0, R3, R3, 0].iter().enumerate().map(|(n, b)| e.step(ms(n as u64 * 20), &Pad { buttons: *b, right: [1.0, 0.0], ..Pad::default() }).mouse[0] > 0.0);
+    assert_eq!(mouse.collect::<Vec<_>>(), [false, true, true, false, false, true, true, false]);
+
+    // A soft press with a threshold of its own begins before the trigger counts as pulled.
+    let soft = r#""edge" { "activators" { "Soft_Press" { "bindings" { "binding" "controller_action hold_layer 2 0 0" } "settings" { "activation_threshold" "1000" } } } }"#;
+    let mut e = engine(&format!(r#""actions" {{ "Default" {{ }} }} "action_layers" {{ "Aim" {{ }} }}
+        "group" {{ "id" "0" "mode" "trigger" "inputs" {{ {soft} }} }} "group" {{ "id" "1" "mode" "trigger" }}
+        "preset" {{ "id" "0" "name" "Default" "group_source_bindings" {{ "0" "left_trigger active" }} }}
+        "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "left_trigger active" }} }}"#));
+    let pulled = [0.1, 0.0, 0.0, 0.1, 0.0].iter().enumerate().map(|(n, v)| { e.step(ms(n as u64 * 20), &Pad { triggers: [*v, 0.0], ..Pad::default() }); e.sets().1.len() });
+    assert_eq!(pulled.collect::<Vec<_>>(), [1, 0, 0, 1, 0]);
+}
+
 /// One group on one source.
 fn single(source: &str, mode: &str, inputs: &str, settings: &str) -> Engine {
     engine(&format!(
