@@ -1025,8 +1025,20 @@ fn control_height(t: &Theme, height: f32) -> f32 {
     if t.widget_style == WidgetStyle::Adwaita { height.max(t.native_metrics.map(|m| m.min_height).unwrap_or(34.0)) } else { height }
 }
 
+fn shows_focus() -> egui::Id {
+    egui::Id::unique("w-shows-focus")
+}
+
+/// Mark the control that has the keyboard in every theme. For Big Picture: a
+/// controller moves between the buttons of a window, and nothing else says
+/// which one it is on.
+pub fn show_focus(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(shows_focus(), on));
+}
+
 fn focus_ring(ui: &Ui, t: &Theme, response: &Response, rect: Rect) {
-    if t.widget_style == WidgetStyle::Adwaita && response.has_focus() && ui.is_enabled() {
+    let marked = || t.widget_style == WidgetStyle::Adwaita || ui.data(|d| d.get_temp(shows_focus())).unwrap_or(false);
+    if response.has_focus() && ui.is_enabled() && marked() {
         ui.painter().rect_stroke(rect.expand(2.0), t.corner_small(), Stroke::new(2.0, t.accent), StrokeKind::Outside);
     }
 }
@@ -1881,6 +1893,27 @@ mod markup_tests {
             });
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_button_with_the_keyboard_is_marked_when_asked() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let theme = crate::Theme::aurora();
+        let rings = |on: bool| {
+            super::show_focus(&ctx, on);
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                for label in ["Turn Off System", "Cancel"] {
+                    let button = super::button(ui, &theme, None, label, super::Kind::Ghost, super::Size::Md);
+                    super::autofocus(&button, label == "Cancel");
+                }
+            });
+            output.textures_delta.clear();
+            let ring = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == theme.accent);
+            output.shapes.iter().filter(|s| ring(s)).count()
+        };
+        rings(false);
+        assert_eq!((rings(false), rings(true)), (0, 1));
     }
 
     #[test]
