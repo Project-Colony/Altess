@@ -962,7 +962,8 @@ impl Community {
                         ui.label(w::text_semibold(name, 14.0, t.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             // The row of a group that was answered is gone, and this one may stand in its place.
-                            if incoming && super::hub::group::settling(ctx.state).is_some() {
+                            if incoming && let Some(left) = super::hub::group::settling(ctx.state) {
+                                ui.ctx().request_repaint_after(left);
                                 ui.disable();
                             }
                             if incoming {

@@ -503,6 +503,40 @@ fn a_double_click_on_ignore_joins_nothing() {
 }
 
 #[test]
+fn a_double_click_on_accept_answers_no_other_invitation() {
+    use client::community_actions::ClanRelationship as Clan;
+    use client::hub::Request;
+    let mut b = Bench::new(community::Community::default(), "community", Some("invites"));
+    b.theme = Theme::nevko();
+    b.theme.apply(&b.egui);
+    let groups = [103582791429910011, 103582791429910012];
+    let invited = |b: &mut Bench<community::Community>, list: &[u64]| b.state.apply(&Event::Clans(list.iter().map(|id| (*id, Clan::Invited)).collect()));
+    invited(&mut b, &groups);
+    b.state.friends.insert(2, model::Relationship::RequestRecipient);
+    b.state.clans_changed = None;
+    let accept = b.settle().into_iter().find(|t| t.0.ends_with("Accept")).expect("the button").1.center();
+    let sent = |b: &mut Bench<community::Community>| b.commands().into_iter().filter(|c| matches!(c, Command::Hub(_) | Command::AddFriend { .. })).collect::<Vec<_>>();
+    // The next group moves up to the pointer, and after the last one the friend does.
+    for (group, left) in [(groups[0], &groups[1..]), (groups[1], &[])] {
+        b.click(accept);
+        invited(&mut b, left);
+        b.click(accept);
+        let sent = sent(&mut b);
+        assert!(matches!(&sent[..], [Command::Hub(Request::AnswerGroupInvite { group: g, accept: true })] if *g == group), "{sent:?}");
+        // The buttons come back without a move of the pointer.
+        b.settle();
+        let soon = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = soon.clone();
+        b.egui.set_request_repaint_callback(move |info| _ = told.fetch_or(!info.delay.is_zero() && info.delay.as_secs() < 2, std::sync::atomic::Ordering::Relaxed));
+        b.draw(vec![]);
+        assert!(soon.load(std::sync::atomic::Ordering::Relaxed));
+        b.state.clans_changed = None;
+    }
+    b.click(accept);
+    assert!(matches!(&sent(&mut b)[..], [Command::AddFriend { steam_id: 2 }]));
+}
+
+#[test]
 fn a_group_and_its_forums_are_read_again_when_the_account_joins_or_leaves() {
     use client::community_actions::ClanRelationship as Clan;
     use client::hub::{Request, Response};
