@@ -215,15 +215,15 @@ fn card(ui: &mut Ui, t: &Theme, m: &Invited, from: &str, name: &str, why: Option
     let half = rect.with_max_x(rect.left() + third + 32.0);
     let url = art::header(m.invite.app_id);
     if let Some(soft) = w::blurred_texture(ui, &url, half.size()) {
-        // Steam blurs it by 30 points, so it fades towards the edges.
+        // Steam blurs it by 30 points and lets it run into the right half.
         let inside = |d: f32| 1.0 / (1.0 + (-1.7 * d / 30.0).exp());
         let between = |at: f32, a: f32, b: f32| (inside(at - a) + inside(b - at) - 1.0).max(0.0);
         let mut mesh = s::shaded(rect, fine(rect), 8, 8.0, |at| Color32::WHITE.gamma_multiply(between(at.x, half.left(), half.right()) * between(at.y, half.top(), half.bottom())));
         mesh.texture_id = soft.id;
         for v in &mut mesh.vertices {
-            v.uv = ((v.pos - half.min) / half.size()).to_pos2();
+            v.uv = ((v.pos - half.min) / half.size()).to_pos2().clamp(pos2(0.0, 0.0), pos2(1.0, 1.0));
         }
-        p.with_clip_rect(p.clip_rect().intersect(half)).add(mesh);
+        p.add(mesh);
     }
     let shown = Rect::from_center_size(half.center(), picture);
     p.add(Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(136) }.as_shape(shown, 2));
