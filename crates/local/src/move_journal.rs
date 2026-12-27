@@ -31,6 +31,9 @@ struct Piece {
 
 /// The line under the plan once everything is in its new place.
 const MOVED: &str = "\nmoved\n";
+/// The one after it, once the record of the game has left the old library. The
+/// old folders go only after this, so a record that is there again is a new one.
+const RECORD_GONE: &str = "\nrecord gone\n";
 
 /// The journal of a move that runs. The open file is locked, so that a second
 /// Aurora leaves the move alone.
@@ -127,6 +130,16 @@ pub(super) fn remove_old(from: &Path, app_id: AppId, tag: &str, unchanged: impl 
     Err(format!("{} changed after it was copied and was kept. It may hold a newer save.", kept.display()))
 }
 
+/// Delete a folder that a move has put in its new place. It takes the name of a
+/// copy again first (`stage`): what is left of it when this is cut off is then
+/// not taken for a folder of the game, and the next start deletes it.
+pub(super) fn withdraw(at: &Path, stage: &str) -> Result<(), String> {
+    let copy = at.with_file_name(stage);
+    fs::rename(at, &copy).map_err(|e| format!("could not move {}: {e}", at.display()))?;
+    may_stop_here();
+    remove_folder(&copy)
+}
+
 /// Have the name of a new file in `dir` on the drive too.
 fn sync_folder(dir: &Path) -> std::io::Result<()> {
     if cfg!(unix) { fs::File::open(dir)?.sync_all() } else { Ok(()) }
@@ -172,18 +185,23 @@ impl Journal {
 
     /// Everything is in its new place, and on the drive. From here on the move
     /// is finished, not undone.
-    pub(super) fn moved(&mut self) -> std::io::Result<()> {
-        self.file.write_all(MOVED.as_bytes())?;
+    pub(super) fn moved(&self) -> std::io::Result<()> {
+        (&self.file).write_all(MOVED.as_bytes())?;
         self.file.sync_all()
     }
 
+    /// The record has left the old library, see [`RECORD_GONE`].
+    pub(super) fn record_gone(&self) -> Result<(), String> {
+        (&self.file).write_all(RECORD_GONE.as_bytes()).and_then(|()| self.file.sync_all()).map_err(|e| format!("could not write {}: {e}", self.path.display()))
+    }
+
     /// The move has ended, one way or the other. The journal stays while
-    /// something that it names is still to be deleted.
+    /// something that it names is still to be deleted or to be put back.
     pub(super) fn end(self) {
         let Self { path, file, plan, library } = self;
         let left = |piece: &Piece| {
-            let [_, gone] = old_names(&plan.place(&library, &piece.kind), plan.app_id, &plan.tag);
-            exists(&plan.stage(&piece.kind)) || exists(&gone)
+            let old = old_names(&plan.place(&library, &piece.kind), plan.app_id, &plan.tag);
+            exists(&plan.stage(&piece.kind)) || old.iter().any(|dir| exists(dir))
         };
         let left = plan.pieces.iter().any(left);
         drop(file);
@@ -210,16 +228,24 @@ pub fn cut_off_moves(libraries: &[PathBuf]) -> Vec<CutOffMove> {
     for library in libraries {
         for entry in fs::read_dir(library.join("steamapps")).into_iter().flatten().flatten() {
             let name = entry.file_name();
+            // A journal that wasn't complete yet: its move has touched nothing.
+            if name.to_str().is_some_and(|n| n.starts_with(".aurora-move-") && n.ends_with(".json.tmp")) {
+                let writes = fs::File::open(entry.path()).is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+                if !writes {
+                    let _ = fs::remove_file(entry.path());
+                }
+                continue;
+            }
             if !name.to_str().is_some_and(|n| n.starts_with(".aurora-move-") && n.ends_with(".json")) {
                 continue;
             }
             let path = entry.path();
             match open(&path) {
-                Some((_, plan, _)) if name.to_str() == Some(&(stage_name(plan.app_id, &plan.tag) + ".json")) && libraries.iter().any(|l| crate::same_library_path(l, &plan.to)) => {
+                Some(Opened { plan, .. }) if name.to_str() == Some(&(stage_name(plan.app_id, &plan.tag) + ".json")) && libraries.iter().any(|l| crate::same_library_path(l, &plan.to)) => {
                     found.push(CutOffMove { app_id: plan.app_id, to: plan.to, library: library.clone(), path });
                 }
                 // The drive of the new library may be back at the next start.
-                Some((_, plan, _)) => tracing::warn!("a move of {} to {} was cut off, and that library isn't there", plan.app_id, plan.to.display()),
+                Some(Opened { plan, .. }) => tracing::warn!("a move of {} to {} was cut off, and that library isn't there", plan.app_id, plan.to.display()),
                 None => {}
             }
         }
@@ -227,18 +253,27 @@ pub fn cut_off_moves(libraries: &[PathBuf]) -> Vec<CutOffMove> {
     found
 }
 
-/// The plan in a journal, and whether everything was in place. The file is
-/// locked as long as it is open. `None` while a move uses it.
-fn open(path: &Path) -> Option<(fs::File, Plan, bool)> {
-    let mut file = fs::File::open(path).ok()?;
+/// A journal that was found. The file is locked as long as it is open.
+struct Opened {
+    file: fs::File,
+    plan: Plan,
+    /// Whether [`MOVED`] and [`RECORD_GONE`] stand under it.
+    moved: bool,
+    record_gone: bool,
+}
+
+/// `None` while a move uses this journal.
+fn open(path: &Path) -> Option<Opened> {
+    let mut file = fs::OpenOptions::new().read(true).append(true).open(path).ok()?;
     if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
         return None;
     }
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
-    let moved = text.ends_with(MOVED);
+    // The plan itself has no line breaks.
+    let [moved, record_gone] = [MOVED, RECORD_GONE].map(|line| text.contains(line));
     let plan = serde_json::Deserializer::from_str(&text).into_iter::<Plan>().next()?.ok().filter(Plan::is_sound)?;
-    Some((file, plan, moved))
+    Some(Opened { file, plan, moved, record_gone })
 }
 
 impl CutOffMove {
@@ -247,7 +282,7 @@ impl CutOffMove {
     /// has to wait for another start, because a process uses the files or a drive
     /// isn't there.
     pub fn settle(&self, in_use: &dyn Fn(&Path) -> bool) -> Option<Result<MoveReport, String>> {
-        let (file, plan, moved) = open(&self.path)?;
+        let Opened { file, plan, moved, record_gone } = open(&self.path)?;
         let journal = Journal { path: self.path.clone(), file, plan, library: self.library.clone() };
         let plan = &journal.plan;
         if ![&self.library, &plan.to].iter().all(|l| l.join("steamapps").is_dir()) {
@@ -266,26 +301,42 @@ impl CutOffMove {
             let (from, to) = places(p);
             exists(&to) && (p.copied.is_none() || !exists(&from) || as_copied(p, &from))
         });
+        let same_record = || fs::read(plan.record(&self.library)).is_ok_and(|old| fs::read(plan.record(&plan.to)).is_ok_and(|new| old == new));
+        // What was on its way out goes, and what was looked at once more gets its name back.
+        let tidy = |piece: &Piece| {
+            let (from, to) = places(piece);
+            let [old, gone] = old_names(&from, plan.app_id, &plan.tag);
+            remove_folder(&gone)?;
+            if exists(&old) && !exists(&from) {
+                let _ = fs::rename(&old, &from);
+            } else if exists(&old) && exists(&to) && as_copied(piece, &old) && fs::rename(&old, &gone).is_ok() {
+                remove_folder(&gone)?;
+            }
+            Ok(())
+        };
+        let copied = || plan.pieces.iter().filter(|p| p.copied.is_some());
         let name = parse_and_validate_acf(&plan.record(&self.library), Some(plan.app_id)).ok().map(|acf| acf.1);
-        let result = if moved && (!here || whole()) {
-            let mut left_behind = Vec::new();
-            left_behind.extend(fs::remove_file(plan.record(&self.library)).err().filter(|_| here).map(|e| not_writable(&self.library.join("steamapps"), e)));
+        let result = if moved && (!here || (!record_gone || same_record()) && whole()) {
+            if here && let Err(e) = fs::remove_file(plan.record(&self.library)) {
+                tracing::warn!("a move of {} was cut off, and its old record can't be removed: {e}", plan.app_id);
+                return None;
+            }
             may_stop_here();
+            let mut left_behind = Vec::new();
             if exists(&plan.workshop_record(&plan.to)) {
                 left_behind.extend(Some(plan.workshop_record(&self.library)).filter(|old| exists(old)).and_then(|old| remove_folder(&old).err()));
             }
-            for piece in plan.pieces.iter().filter(|p| p.copied.is_some()) {
+            let noted = if record_gone { Ok(()) } else { journal.record_gone() };
+            may_stop_here();
+            for piece in copied().filter(|_| noted.is_ok()) {
                 let (from, to) = places(piece);
-                let [old, gone] = old_names(&from, plan.app_id, &plan.tag);
-                left_behind.extend(remove_folder(&gone).err());
-                if exists(&old) && !exists(&from) {
-                    let _ = fs::rename(&old, &from);
-                }
+                left_behind.extend(tidy(piece).err());
                 // The game may have been uninstalled since, and its saves are here still.
                 if exists(&from) && (piece.kind != "compatdata" || exists(&to)) {
                     left_behind.extend(remove_old(&from, plan.app_id, &plan.tag, |dir| as_copied(piece, dir)).err());
                 }
             }
+            left_behind.extend(noted.err());
             may_stop_here();
             // Without the game itself only its saves were on their way.
             plan.pieces.iter().any(|p| p.kind == "common").then(|| Ok(MoveReport {
@@ -301,6 +352,18 @@ impl CutOffMove {
                 other_prefix: plan.other_prefix,
                 left_behind,
             }))
+        } else if record_gone {
+            // The move had got to its end, and the game has come back here since.
+            // Both libraries have files of their own now, so none are deleted:
+            // the saves in the new one may be the only ones from before.
+            for e in copied().filter_map(|piece| tidy(piece).err()) {
+                tracing::warn!("a move of {} was cut off: {e}", plan.app_id);
+            }
+            let saves = copied().filter(|p| p.kind == "compatdata").find_map(|piece| {
+                let (from, to) = places(piece);
+                (has_content(&to) && !as_copied(piece, &from)).then_some(to)
+            });
+            name.zip(saves).map(|(name, saves)| Err(format!("{name} is in {} again since it was moved. Its saves from before are still in {}.", self.library.display(), saves.display())))
         } else {
             // Without its record there the game isn't installed twice.
             if here {
@@ -319,7 +382,7 @@ impl CutOffMove {
                     _ if !here => Ok(()),
                     (None, false, true) => fs::rename(&to, &from).map_err(|e| format!("{}: {e}", to.display())),
                     // A link to the same prefix may be written in another way.
-                    (Some(_), true, true) if as_copied(piece, &to) || fs::symlink_metadata(&to).is_ok_and(|m| m.is_symlink()) && same_folder(&from, &to) => remove_folder(&to),
+                    (Some(_), true, true) if as_copied(piece, &to) || fs::symlink_metadata(&to).is_ok_and(|m| m.is_symlink()) && same_folder(&from, &to) => withdraw(&to, &stage_name(plan.app_id, &plan.tag)),
                     _ => Ok(()),
                 });
                 if let Err(e) = undone {

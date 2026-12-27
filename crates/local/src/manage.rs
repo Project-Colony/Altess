@@ -602,7 +602,7 @@ fn create_dirs_inside(root: &Path, canon_root: &Path, rel: &Path) -> Result<Path
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cur).map_err(|e| format!("could not create directory {}: {e}", cur.display()))?;
+                fs::create_dir(&cur).map_err(|e| format!("could not create {}: {e}", cur.display()))?;
             }
             Err(e) => return Err(format!("could not inspect {}: {e}", cur.display())),
         }
@@ -654,7 +654,7 @@ fn walk(root: &Path, strict: bool) -> Result<WalkedTree, String> {
         }
         let entries = fs::read_dir(&abs_dir).map_err(|e| format!("could not read {}: {e}", abs_dir.display()))?;
         for entry in entries {
-            let entry = entry.map_err(|e| format!("could not read entry in {}: {e}", abs_dir.display()))?;
+            let entry = entry.map_err(|e| format!("could not read {}: {e}", abs_dir.display()))?;
             let name = entry.file_name();
             if strict {
                 let Some(name_str) = name.to_str() else {
@@ -668,7 +668,7 @@ fn walk(root: &Path, strict: bool) -> Result<WalkedTree, String> {
             let rel_path = rel_dir.join(&name);
             let meta = fs::symlink_metadata(&abs_path).map_err(|e| format!("could not inspect {}: {e}", abs_path.display()))?;
             if crate::is_symlink_or_reparse(&meta) {
-                let target = fs::read_link(&abs_path).map_err(|e| format!("could not read the link {}: {e}", abs_path.display()))?;
+                let target = fs::read_link(&abs_path).map_err(|e| format!("could not read {}: {e}", abs_path.display()))?;
                 links.push((rel_path, target));
                 continue;
             }
@@ -933,6 +933,7 @@ fn remove_tree_safe(root: &Path) -> Result<(), String> {
         for e in entries.flatten() {
             let p = e.path();
             let em = fs::symlink_metadata(&p).map_err(|err| format!("could not inspect {}: {err}", p.display()))?;
+            may_stop_here();
             if crate::is_symlink_or_reparse(&em) {
                 crate::unlink_symlink_or_junction(&p, &em).map_err(|err| format!("could not unlink {}: {err}", p.display()))?;
             } else if em.is_dir() {
@@ -947,6 +948,7 @@ fn remove_tree_safe(root: &Path) -> Result<(), String> {
         }
     }
     for d in post_order.into_iter().rev() {
+        may_stop_here();
         if fs::remove_dir(&d).is_err() {
             if let Ok(m) = fs::symlink_metadata(&d) {
                 let mut perms = m.permissions();
@@ -1439,11 +1441,12 @@ fn write_through_or_cancel(folders: &std::sync::Arc<Vec<fs::File>>, cancel: &Ato
 }
 
 /// Undo what a move has put in place: a new thing is deleted, one that was
-/// renamed goes back to where it was.
-fn take_back(placed: &[(&Path, Option<&Path>)]) {
+/// renamed goes back to where it was. `stage`: the name of a copy.
+fn take_back(placed: &[(&Path, Option<&Path>)], stage: &str) {
     for (at, from) in placed.iter().rev() {
         let undone = match from {
             Some(from) => fs::rename(at, from).map_err(|e| e.to_string()),
+            None if fs::symlink_metadata(at).is_ok_and(|m| m.is_dir()) => journal::withdraw(at, stage),
             None => remove_folder(at),
         };
         if let Err(e) = undone {
@@ -1632,7 +1635,7 @@ fn carry(what: Carry<'_>, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, m
     });
 
     closed()?;
-    let mut journal = Journal::begin(app_id, [from, to], folder, &tag, &parts, prefixes)?;
+    let journal = Journal::begin(app_id, [from, to], folder, &tag, &parts, prefixes)?;
     may_stop_here();
 
     // First everything that is copied, each file compared by its SHA-256.
@@ -1645,7 +1648,7 @@ fn carry(what: Carry<'_>, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, m
                 make_link(target, stage).map_err(|e| no_link(&part.from, e))?;
                 continue;
             }
-            fs::create_dir(stage).map_err(|e| format!("could not create staging dir {}: {e}", stage.display()))?;
+            fs::create_dir(stage).map_err(|e| format!("could not create {}: {e}", stage.display()))?;
             copy_walked_tree(&part.from, stage, &part.tree, progress)?;
             may_stop_here();
         }
@@ -1695,7 +1698,7 @@ fn carry(what: Carry<'_>, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, m
         records.last().map_or(Ok(()), |(old, ..)| fs::remove_file(old)).map_err(|e| not_writable(&src_steamapps, e))
     })();
     if let Err(e) = moved {
-        take_back(&placed);
+        take_back(&placed, &stage);
         cleanup();
         journal.end();
         return Err(e);
@@ -1704,7 +1707,13 @@ fn carry(what: Carry<'_>, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, m
 
     // The game is in the new library now, whatever can't be removed here.
     let mut left_behind: Vec<String> = records.iter().rev().skip(1).filter_map(|(old, ..)| remove_folder(old).err()).collect();
-    left_behind.extend(copied().filter_map(|(part, _)| journal::remove_old(&part.from, app_id, &tag, |now| part.unchanged(now)).err()));
+    match journal.record_gone() {
+        Ok(()) => {
+            may_stop_here();
+            left_behind.extend(copied().filter_map(|(part, _)| journal::remove_old(&part.from, app_id, &tag, |now| part.unchanged(now)).err()));
+        }
+        Err(e) => left_behind.push(e),
+    }
     journal.end();
     progress.done_bytes.store(progress.total_bytes.load(Ordering::Relaxed), Ordering::Relaxed);
 
@@ -1741,7 +1750,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let parent = backup_dir.parent().ok_or_else(|| format!("backup folder {} has no parent", backup_dir.display()))?;
             let _ = ensure_real_dir(parent, "backup parent folder")?;
-            fs::create_dir(backup_dir).map_err(|e| format!("could not create backup folder {}: {e}", backup_dir.display()))?;
+            fs::create_dir(backup_dir).map_err(|e| format!("could not create {}: {e}", backup_dir.display()))?;
         }
         Err(e) => return Err(format!("could not inspect backup folder {}: {e}", backup_dir.display())),
     }
@@ -1792,7 +1801,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
     progress.done_bytes.store(0, Ordering::Relaxed);
 
     let stage_root = backup_dir.join(format!(".aurora-backup-{}-{}", game.app_id, next_temp_tag()));
-    fs::create_dir(&stage_root).map_err(|e| format!("could not create staging dir {}: {e}", stage_root.display()))?;
+    fs::create_dir(&stage_root).map_err(|e| format!("could not create {}: {e}", stage_root.display()))?;
     let cleanup = || {
         let _ = remove_tree_safe(&stage_root);
     };
@@ -2328,7 +2337,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
             let staged = StagedInstall::new(&targets, "restore", manifest.app_id, ws_content_dir.is_some(), ws_acf_bytes.is_some());
             let canon_backup_game = ensure_real_dir(&game_dir, "backup game folder")?;
             let stage_res = (|| -> Result<(), String> {
-                fs::create_dir(&staged.stage_game).map_err(|e| format!("could not create staging dir {}: {e}", staged.stage_game.display()))?;
+                fs::create_dir(&staged.stage_game).map_err(|e| format!("could not create {}: {e}", staged.stage_game.display()))?;
                 let canon_stage = ensure_real_dir(&staged.stage_game, "restore staging")?;
                 for d in &manifest.dirs {
                     let rel = validate_rel_path(d)?;
@@ -2352,7 +2361,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 }
                 if let (Some(src_ws_dir), Some(sws)) = (&ws_content_dir, &staged.stage_ws) {
                     let canon_ws_src = ensure_real_dir(src_ws_dir, "backup workshop content")?;
-                    fs::create_dir(sws).map_err(|e| format!("could not create workshop staging {}: {e}", sws.display()))?;
+                    fs::create_dir(sws).map_err(|e| format!("could not create {}: {e}", sws.display()))?;
                     let canon_sws = ensure_real_dir(sws, "workshop staging")?;
                     for d in &manifest.workshop_dirs {
                         let rel = validate_rel_path(d)?;
@@ -2452,10 +2461,10 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
 
             let staged = StagedInstall::new(&targets, "restore", app_id, ws_tree.is_some(), ws_acf.is_some());
             let stage_res = (|| -> Result<(), String> {
-                fs::create_dir(&staged.stage_game).map_err(|e| format!("could not create staging dir {}: {e}", staged.stage_game.display()))?;
+                fs::create_dir(&staged.stage_game).map_err(|e| format!("could not create {}: {e}", staged.stage_game.display()))?;
                 copy_walked_tree(&game_dir, &staged.stage_game, &game_tree, progress)?;
                 if let (Some((src_ws_dir, wt)), Some(sws)) = (&ws_tree, &staged.stage_ws) {
-                    fs::create_dir(sws).map_err(|e| format!("could not create workshop staging {}: {e}", sws.display()))?;
+                    fs::create_dir(sws).map_err(|e| format!("could not create {}: {e}", sws.display()))?;
                     copy_walked_tree(src_ws_dir, sws, wt, progress)?;
                 }
                 if let (Some((_, bytes)), Some(sws_acf)) = (&ws_acf, &staged.stage_ws_acf) {
@@ -3220,6 +3229,96 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Cut off when the old prefix had gone already: the copy is the only one.
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_move_keeps_the_only_copy_of_the_saves() {
+        let save = |lib: &Path| lib.join("steamapps/compatdata/620").join(SAVE);
+        let empty = |dir: PathBuf| dir.read_dir().unwrap().next().is_none();
+        let only_copy = |old: &Path, _: &Path| !old.join("appmanifest_620.acf").exists() && empty(old.join("compatdata")) && !empty(old.join("common"));
+        let start_anew = |lib: &Path| {
+            fs::create_dir_all(save(lib).parent().unwrap()).unwrap();
+            fs::write(save(lib), b"level 1").unwrap();
+        };
+        let told = |libs: &[PathBuf; 2]| format!("Portal 2 is in {} again since it was moved. Its saves from before are still in {}.", libs[0].display(), libs[1].join("steamapps/compatdata/620").display());
+
+        // The new drive is away at the next start, and the game is installed here again.
+        let (root, libs) = cut_when("cut-only-copy", only_copy);
+        fs::rename(&libs[1], root.join("away")).unwrap();
+        assert!(settle(&libs).is_empty());
+        let _ = fs::remove_dir_all(libs[0].join("steamapps/common/Portal 2"));
+        make_test_game(&libs[0], 620, "Portal 2", "Portal 2", false);
+        start_anew(&libs[0]);
+        fs::rename(root.join("away"), &libs[1]).unwrap();
+        assert_eq!(settle(&libs).remove(0).unwrap_err(), told(&libs));
+        assert_eq!((fs::read(save(&libs[0])).unwrap(), fs::read(save(&libs[1])).unwrap()), (b"level 1".to_vec(), b"level 7".to_vec()));
+        assert!(libs[1].join("steamapps/common/Portal 2/readme.txt").exists(), "it is installed there too");
+        assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
+        fs::remove_dir_all(&root).unwrap();
+
+        // The official client moves it back before Aurora starts, and it may be started or not.
+        for started in [false, true] {
+            let (root, libs) = cut_when("cut-moved-back", only_copy);
+            let [old, new] = [&libs[0], &libs[1]].map(|lib| lib.join("steamapps"));
+            let _ = fs::remove_dir_all(old.join("common/Portal 2"));
+            for path in ["common/Portal 2", "appmanifest_620.acf"] {
+                fs::rename(new.join(path), old.join(path)).unwrap();
+            }
+            if started {
+                start_anew(&libs[0]);
+            }
+            assert_eq!(settle(&libs).remove(0).unwrap_err(), told(&libs));
+            assert_eq!((fs::read(save(&libs[1])).unwrap(), save(&libs[0]).exists(), leftovers(&root)), (b"level 7".to_vec(), started, vec![]));
+            assert_eq!(prefix_left_in(620, &libs[0], &libs).is_some(), !started, "the next start asks about them");
+            fs::remove_dir_all(&root).unwrap();
+        }
+
+        // One step earlier the old prefix is only on its way out: it goes back.
+        let aside = |old: &Path, _: &Path| old.join("compatdata").read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".aurora-old"));
+        let (root, libs) = cut_when("cut-aside", aside);
+        make_test_game(&libs[0], 620, "Portal 2", "Portal 2", false);
+        let record = libs[0].join("steamapps/appmanifest_620.acf");
+        fs::write(&record, fs::read_to_string(&record).unwrap() + "\n").unwrap();
+        assert!(settle(&libs).is_empty(), "both libraries have the saves");
+        assert_eq!((fs::read(save(&libs[0])).unwrap(), fs::read(save(&libs[1])).unwrap(), leftovers(&root)), (b"level 7".to_vec(), b"level 7".to_vec(), vec![]));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The last step fails, and undoing the ones before it is cut off.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_failed_move_takes_back_is_not_taken_for_a_game() {
+        use std::os::unix::fs::PermissionsExt;
+        for steps in 0.. {
+            let root = temp_root("cut-back");
+            let libs = [root.join("lib1"), root.join("lib2")];
+            fs::create_dir_all(&libs[1]).unwrap();
+            let (game, prefix) = make_proton_game(&libs[0], &root);
+            let there = libs[1].join("steamapps");
+            let mode = |mode| fs::set_permissions(&there, fs::Permissions::from_mode(mode)).unwrap();
+            // Once everything is copied, no record can be written there any more.
+            let looks = AtomicU64::new(0);
+            let lock = |dir: &Path| {
+                if dir.ends_with("compatdata/620") && looks.fetch_add(1, Ordering::Relaxed) == 1 {
+                    mode(0o555);
+                }
+                false
+            };
+            let whole = cut_after(steps, || move_with(&game, &libs[1], &Progress::default(), &lock, &|_| false));
+            mode(0o755);
+            settle(&libs);
+            assert_not_moved(&game, &prefix, &libs[1]);
+            assert_eq!(leftovers(&root), Vec::<PathBuf>::new(), "cut after {steps}");
+            assert!(settle(&libs).is_empty());
+            fs::remove_dir_all(&root).unwrap();
+            if let Some(whole) = whole {
+                assert!(whole.is_err());
+                assert!(steps > 20, "{steps}");
+                break;
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_cut_off_move_waits_for_its_drive_and_its_game() {
@@ -3238,7 +3337,15 @@ mod tests {
         // Another Aurora is at it.
         let part = Part::new(game.install_dir.clone(), libs[1].join("steamapps/common/Portal 2"), WalkedTree::default());
         let running = Journal::begin(620, [&libs[0], &libs[1]], "Portal 2", &journal::new_tag(), &[part], [false; 2]).unwrap();
+        // A journal that isn't complete goes, unless it is being written.
+        let [writes, cut] = ["7-0", "8-0"].map(|tag| libs[0].join(format!("steamapps/.aurora-move-620-{tag}.json.tmp")));
+        let held = fs::File::create(&writes).unwrap();
+        held.lock().unwrap();
+        fs::write(&cut, "{").unwrap();
         assert!(cut_off_moves(&libs).is_empty());
+        assert!(writes.exists() && !cut.exists());
+        drop(held);
+        assert!(cut_off_moves(&libs).is_empty() && !writes.exists());
         running.end();
         assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
 
