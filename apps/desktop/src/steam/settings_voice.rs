@@ -24,9 +24,10 @@ fn send(ctx: &Ctx, op: VoiceOp) {
 }
 
 impl State {
-    /// Another page is open.
+    /// Another page is open. The client may not have told yet that a test began,
+    /// so that doesn't matter here.
     pub fn left(&mut self, ctx: &Ctx) {
-        if std::mem::take(self).seen.is_some() && ctx.state.mic_test.0 != MicTest::Off {
+        if std::mem::take(self).seen.is_some() {
             send(ctx, VoiceOp::MicTest(MicTestOp::Cancel));
         }
     }
@@ -68,9 +69,10 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, page: &mut State) {
 fn device(ui: &mut Ui, label: &str, list: &[AudioDevice], chosen: &mut Option<String>) {
     let mut options = vec![(None, t!("Default"))];
     options.extend(list.iter().enumerate().map(|(i, d)| (Some(i), d.name.as_str())));
-    // One that isn't plugged in shows as the default one, which stands in for it.
-    let mut pick = chosen.as_ref().and_then(|id| list.iter().position(|d| d.id == *id));
-    if s::setting(ui, label, "", |ui| s::choose(ui, &mut pick, &options)) {
+    // One that isn't plugged in shows as the default one, which stands in for it
+    // until a click on that chooses it for good.
+    let shown = chosen.as_ref().and_then(|id| list.iter().position(|d| d.id == *id));
+    if let Some(pick) = s::setting(ui, label, "", |ui| s::pick(ui, shown, &options)) {
         *chosen = pick.map(|i| list[i].id.clone());
     }
 }
@@ -303,6 +305,13 @@ mod tests {
             out
         }
 
+        /// Another page is chosen.
+        fn leave(&mut self) {
+            let (local, theme) = (local::LocalState::default(), Theme::default());
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            self.page.left(&Ctx::new(&self.state, &local, &theme, 1.0, &self.client, &mut registry, &mut actions));
+        }
+
         fn click(&mut self, text: &str, button: PointerButton) {
             let at = self.frame(vec![]).0.into_iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.center();
             self.frame(vec![Event::PointerMoved(at)]);
@@ -319,6 +328,10 @@ mod tests {
             }
             self.state.voice_settings.clone()
         }
+    }
+
+    fn press(pos: egui::Pos2, pressed: bool) -> Vec<Event> {
+        vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }]
     }
 
     #[test]
@@ -382,6 +395,8 @@ mod tests {
         assert_eq!(stage.sent(), [], "there is nothing to play");
         stage.click("Start Recording", PointerButton::Primary);
         assert_eq!(stage.sent(), [VoiceOp::MicTest(MicTestOp::Record)]);
+        stage.leave();
+        assert_eq!(stage.sent(), [VoiceOp::MicTest(MicTestOp::Cancel)], "before the client has said that it records");
         stage.state.mic_test = (MicTest::Recording, 0.25);
         let (_, rects) = stage.frame(vec![]);
         let bar = rects.iter().find(|r| r.1 == s::hex(0xffe629)).expect("yellow from 60 on").0;
@@ -389,11 +404,25 @@ mod tests {
         stage.click("Stop Recording", PointerButton::Primary);
         assert_eq!(stage.sent(), [VoiceOp::MicTest(MicTestOp::StopRecording)]);
 
-        let (local, theme) = (local::LocalState::default(), Theme::default());
-        let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
-        let ctx = Ctx::new(&stage.state, &local, &theme, 1.0, &stage.client, &mut registry, &mut actions);
-        stage.page.left(&ctx);
-        stage.page.left(&ctx);
+        stage.leave();
+        stage.leave();
         assert_eq!(stage.sent(), [VoiceOp::MicTest(MicTestOp::Cancel)], "once");
+    }
+
+    #[test]
+    fn the_default_device_can_be_chosen_in_place_of_one_that_is_unplugged() {
+        let mut stage = Stage::new();
+        stage.state.voice_settings.input = Some("gone".into());
+        stage.click("Default", PointerButton::Primary);
+        for _ in 0..3 {
+            stage.frame(vec![]);
+        }
+        assert_eq!(stage.sent(), []);
+        // The rows are painted after the page.
+        let row = stage.frame(vec![]).0.into_iter().filter(|t| t.0 == "Default").last().unwrap().1.center();
+        for events in [vec![Event::PointerMoved(row)], press(row, true), press(row, false)] {
+            stage.frame(events);
+        }
+        assert_eq!(stage.settings().input, None);
     }
 }

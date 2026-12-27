@@ -509,6 +509,12 @@ impl Overlay {
         self.show_panel(Win::Pages);
     }
 
+    /// Whether this page of Aurora is on screen here.
+    pub(crate) fn shows_page(&self, page: &str) -> bool {
+        let pages = self.win(Win::Pages);
+        pages.open && (self.open || pages.pinned) && self.pages.iter().any(|tab| Some(tab.id) == self.tab && tab.page == page)
+    }
+
     pub(crate) fn desktop_navigation_changed(&mut self) {
         self.registry_page = None;
     }

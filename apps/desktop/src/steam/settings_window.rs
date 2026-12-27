@@ -38,6 +38,8 @@ pub struct State {
     asked: bool,
     /// It is on screen.
     seen: bool,
+    /// The settings were on screen in the last frame, here or over a game.
+    shown: bool,
     /// A button here opened something in the main window, which has to come to
     /// the front, or out of the tray.
     pub to_main: bool,
@@ -49,6 +51,11 @@ impl State {
     pub fn show(&mut self, arg: Option<&str>) -> bool {
         self.asked = true;
         !std::mem::replace(&mut self.open, true) && arg.is_none()
+    }
+
+    /// Whether the settings went since the last frame, in whatever way.
+    pub fn went(&mut self, shown: bool) -> bool {
+        std::mem::replace(&mut self.shown, shown) && !shown
     }
 
     /// Nobody is signed in: the window goes with the account it was about, and
@@ -96,9 +103,6 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         super::menus::leaving(app, ui.ctx());
     });
     (app.steam.settings.open, app.steam.settings.seen) = (open, open);
-    if !open && app.state.mic_test.0 != model::voice::MicTest::Off {
-        app.client.send(client::Command::Voice(model::voice::VoiceOp::MicTest(model::voice::MicTestOp::Cancel)));
-    }
     for action in asked {
         // What opens in the main window brings it to the front.
         if let Action::Navigate { page, .. } = &action {
@@ -498,6 +502,12 @@ mod tests {
         assert!(state.signed_out() && !state.open);
         assert!(!state.signed_out(), "only once");
         assert!(!state.show(Some("family")), "a link names the page");
+    }
+
+    #[test]
+    fn the_settings_go_once() {
+        let mut state = State::default();
+        assert_eq!([false, true, true, false, false, true].map(|shown| state.went(shown)), [false, false, false, true, false, false]);
     }
 
     #[test]
