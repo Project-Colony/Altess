@@ -43,6 +43,26 @@ fn storage_busy(jobs: &SharedStorageJobs, app_id: AppId) -> bool {
         || g.restoring.as_ref().is_some_and(|(id, _)| *id == app_id)
 }
 
+/// The library folders of Steam, as they are now.
+fn libraries(root: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let root = root.map(Into::into).or_else(local::find_steam_root);
+    root.and_then(|root| local::library_folders(&root).ok()).unwrap_or_default()
+}
+
+/// Waits until the official client has installed the game. False when it has been
+/// closed for twelve looks, a minute: it restarts itself for its own updates.
+async fn steam_installs(app_id: AppId, libraries: impl Fn() -> Vec<std::path::PathBuf>, runs: impl Fn() -> bool, every: Duration) -> bool {
+    let mut gone = 0;
+    while gone < 12 {
+        tokio::time::sleep(every).await;
+        if libraries().iter().any(|lib| local::installed_in(lib, app_id).is_some_and(|g| g.state == model::InstallState::Installed)) {
+            return true;
+        }
+        gone = if runs() { 0 } else { gone + 1 };
+    }
+    false
+}
+
 /// A choice that Steam refused; the one from before comes back.
 const NOT_SAVED: &str = "Steam didn't save your choice. Try again in a moment.";
 
@@ -604,6 +624,8 @@ struct Online {
     starts: HashMap<AppId, std::sync::Weak<std::sync::atomic::AtomicBool>>,
     queue: std::collections::VecDeque<crate::download::InstallRequest>,
     active: Option<(AppId, std::sync::Arc<depot::Progress>)>,
+    /// Games that the official client was asked to install, until it has.
+    with_steam: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<AppId>>>,
     /// The running download's request, kept so it can be saved and resumed.
     active_req: Option<crate::download::InstallRequest>,
     /// Unfinished downloads from the last run were put back in the queue.
@@ -825,6 +847,7 @@ async fn online(
         library_load: Default::default(),
         verifying: HashMap::new(),
         active: None,
+        with_steam: Default::default(),
         limit_kbps: 0,
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
@@ -2006,6 +2029,11 @@ async fn online(
                 Some(Command::Install(req)) => {
                     if storage_busy(storage, req.app_id) || crate::tools::changing(req.app_id) == Some(crate::tools::UNINSTALLING) {
                         sink(Event::DownloadFinished { app_id: req.app_id, result: Err("Wait for the file operation to finish before updating this game.".into()) });
+                    } else if st.left_to_steam(req.app_id) {
+                        // An update by itself needs no answer.
+                        if !req.auto {
+                            sink(Event::DownloadFinished { app_id: req.app_id, result: Err("The official Steam client is installing this game. Let it finish there first.".into()) });
+                        }
                     } else {
                         st.add_download(req);
                         st.pump(sink, &dl_tx);
@@ -4238,19 +4266,37 @@ impl Online {
     /// Give `errand` to Valve's programs. `busy`: a copy or a move works on the
     /// files of this game.
     fn hand_over(&self, errand: crate::Errand, busy: impl Fn(AppId) -> bool, sink: &Sink) {
+        let install = if let crate::Errand::Install(app_id) = errand { Some(app_id) } else { None };
         // Steam and Aurora would write into the same folder.
-        if let crate::Errand::Install(app_id) = errand
-            && (self.active.as_ref().is_some_and(|a| a.0 == app_id) || self.queue.iter().any(|q| q.app_id == app_id) || busy(app_id))
-        {
+        if install.is_some_and(|id| self.active.as_ref().is_some_and(|a| a.0 == id) || self.queue.iter().any(|q| q.app_id == id) || busy(id)) {
             sink(Event::Error("Aurora is downloading this game. Let it finish, or remove it from the downloads first.".into()));
             return;
         }
-        let (sink, me) = (sink.clone(), self.me);
-        tokio::task::spawn_blocking(move || match launch::run_errand(&errand, me) {
-            Ok(None) => {}
-            Ok(Some(url)) => sink(Event::WebLink(url)),
-            Err(e) => sink(Event::Error(e)),
+        self.with_steam.lock().unwrap().extend(install);
+        let (sink, me, root, with_steam) = (sink.clone(), self.me, self.steam_root.clone(), self.with_steam.clone());
+        tokio::spawn(async move {
+            let done = tokio::task::spawn_blocking(move || launch::run_errand(&errand, me)).await;
+            match done {
+                Ok(Ok(None)) => {
+                    if let Some(app_id) = install
+                        && steam_installs(app_id, || libraries(root.as_deref()), launch::steam_running, Duration::from_secs(5)).await
+                    {
+                        sink(Event::DownloadFinished { app_id, result: Ok(String::new()) });
+                    }
+                }
+                Ok(Ok(Some(url))) => sink(Event::WebLink(url)),
+                Ok(Err(e)) => sink(Event::Error(e)),
+                Err(e) => tracing::error!("handing over to Steam: {e}"),
+            }
+            with_steam.lock().unwrap().retain(|id| Some(*id) != install);
         });
+    }
+
+    /// The official client installs this game, because Aurora asked it to. When
+    /// it was told not to, there is no record of the game.
+    fn left_to_steam(&self, app_id: AppId) -> bool {
+        self.with_steam.lock().unwrap().contains(&app_id)
+            && libraries(self.steam_root.as_deref()).iter().any(|lib| local::installed_in(lib, app_id).is_some_and(|g| g.state != model::InstallState::Installed))
     }
 
     fn launch_or_give_up(&mut self, app_id: AppId, dir: &std::path::Path, args: &crate::LaunchArgs, sink: &Sink, exit_tx: &mpsc::UnboundedSender<(AppId, Option<std::path::PathBuf>)>) {
@@ -6199,6 +6245,7 @@ mod reorder_tests {
             without_tools: Default::default(),
             verifying: HashMap::new(),
             active: None,
+            with_steam: Default::default(),
             limit_kbps: 0,
             concurrency: 16,
             refresh_token: String::new(),
@@ -6257,8 +6304,27 @@ mod reorder_tests {
         for (app_id, moving) in [(1, false), (2, false), (3, true)] {
             st.hand_over(Errand::Install(app_id), |id| moving && id == app_id, &sink);
         }
-        let said = seen.lock().unwrap();
-        assert!(said.len() == 3 && said.iter().all(|e| e.starts_with("Aurora is downloading this game.")), "{said:?}");
+        {
+            let said = seen.lock().unwrap();
+            assert!(said.len() == 3 && said.iter().all(|e| e.starts_with("Aurora is downloading this game.")), "{said:?}");
+        }
+
+        // The other way round: Steam works on it, has done it, or was told not to.
+        let root = std::env::temp_dir().join(format!("aurora-with-steam-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("steamapps")).unwrap();
+        let file = root.join("steamapps/appmanifest_9.acf");
+        let record = |flags| std::fs::write(&file, format!(r#""AppState" {{ "appid" "9" "name" "Game 9" "installdir" "Game 9" "StateFlags" "{flags}" }}"#)).unwrap();
+        st.steam_root = Some(root.clone());
+        let folders = || super::libraries(Some(&root));
+        let wait = |runs: bool| rt.block_on(super::steam_installs(9, folders, move || runs, std::time::Duration::from_millis(1)));
+        record(1026);
+        assert!(!st.left_to_steam(9), "nobody asked Steam");
+        st.with_steam.lock().unwrap().insert(9);
+        assert!(st.left_to_steam(9) && !wait(false), "Steam was closed before the end");
+        record(4);
+        assert!(!st.left_to_steam(9) && wait(true) && wait(false));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!st.left_to_steam(9));
     }
 
     #[tokio::test]

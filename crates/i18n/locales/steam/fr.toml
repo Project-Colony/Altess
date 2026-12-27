@@ -1505,6 +1505,7 @@
 "Steam didn't start. Open Steam yourself, then try again." = "Steam n'a pas démarré. Ouvrez Steam vous-même, puis réessayez."
 "Steam is running but not signed in. Sign in to the Steam window, then try again." = "Steam est ouvert, mais aucun compte n'est connecté. Connectez-vous dans la fenêtre de Steam, puis réessayez."
 "Aurora is downloading this game. Let it finish, or remove it from the downloads first." = "Aurora télécharge ce jeu. Laissez-la terminer ou retirez-le d'abord des téléchargements."
+"The official Steam client is installing this game. Let it finish there first." = "Le client Steam officiel installe ce jeu. Laissez-le d'abord terminer."
 "The demo starts no other programs." = "La démo ne lance aucun autre programme."
 
 # --- Sign-in and small windows ---

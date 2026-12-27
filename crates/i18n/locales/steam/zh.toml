@@ -1505,6 +1505,7 @@
 "Steam didn't start. Open Steam yourself, then try again." = "Steam 未启动。请自行打开 Steam，然后重试。"
 "Steam is running but not signed in. Sign in to the Steam window, then try again." = "Steam 已运行但尚未登录。请在 Steam 窗口中登录，然后重试。"
 "Aurora is downloading this game. Let it finish, or remove it from the downloads first." = "Aurora 正在下载此游戏。请等待下载完成，或先将其从下载列表中移除。"
+"The official Steam client is installing this game. Let it finish there first." = "官方 Steam 客户端正在安装此游戏。请先等它完成。"
 "The demo starts no other programs." = "演示模式不会启动其他程序。"
 
 # --- Sign-in and small windows ---
