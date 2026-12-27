@@ -1506,6 +1506,9 @@
 "Steam is running but not signed in. Sign in to the Steam window, then try again." = "Steam запущен, но вход не выполнен. Войдите в окне Steam и попробуйте снова."
 "Aurora is downloading this game. Let it finish, or remove it from the downloads first." = "Aurora загружает эту игру. Дождитесь окончания или сначала уберите её из загрузок."
 "The official Steam client is installing this game. Let it finish there first." = "Эту игру устанавливает официальный клиент Steam. Сначала дождитесь, пока он закончит."
+"Couldn't start Steam: {why}" = "Не удалось запустить Steam: {why}"
+"Couldn't start Steam Link: {why}" = "Не удалось запустить Steam Link: {why}"
+"The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again." = "В официальном клиенте Steam используется аккаунт {name}, а в Aurora другой. Войдите в Steam с аккаунтом из Aurora и попробуйте снова."
 "The demo starts no other programs." = "Демо-режим не запускает другие программы."
 
 # --- Sign-in and small windows ---

@@ -1666,6 +1666,28 @@ pub fn run_errand(errand: &Errand, steam_id: u64) -> Result<Option<String>, Stri
     }
 }
 
+/// The account of the official client, by its id and its name for signing in.
+/// Steam on Linux doesn't say who is signed in: there it is who signed in last,
+/// whom Steam also takes when it starts. `None` when nobody has, or nobody is
+/// signed in on Windows.
+fn steam_user() -> Option<(u64, String)> {
+    let known = local::accounts(&steam_folder()?).unwrap_or_default();
+    let active = win::reg_dword(ACTIVE, "ActiveUser").filter(|user| *user != 0 && steam_running());
+    match active.map(model::account_to_steam_id) {
+        Some(id) => Some((id, known.into_iter().find(|a| a.steam_id == id).map_or_else(|| id.to_string(), |a| a.account_name))),
+        None if cfg!(windows) => None,
+        None => known.into_iter().next().map(|a| (a.steam_id, a.account_name)),
+    }
+}
+
+/// What is meant for the account of Aurora doesn't go to another one.
+fn same_user(steam_id: u64) -> Result<(), String> {
+    match steam_user() {
+        Some((id, name)) if id != steam_id => Err(format!("The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again.")),
+        _ => Ok(()),
+    }
+}
+
 /// Open a `steam://` address in the official client, which is started if it isn't
 /// open and stays open afterwards. The address goes to Steam's own program: the
 /// desktop may open such addresses with Aurora.
@@ -1677,8 +1699,12 @@ fn ask_steam(exe: &Path, address: &str, steam_id: u64) -> Result<(), String> {
     swap_restore_now();
     let _restore = RestoreLogin;
     let _launch = SteamLaunch::begin();
-    if !steam_running() {
-        start_steam(exe, steam_id, false, &["-silent"]).map_err(|e| {
+    same_user(steam_id)?;
+    let ours = !steam_running();
+    if ours {
+        // With the address, as the desktop starts Steam for one. Sent on its own
+        // it could come before Steam listens.
+        start_steam(exe, steam_id, false, &["-silent", address]).map_err(|e| {
             tracing::warn!("{e}");
             "Steam didn't start. Open Steam yourself, then try again."
         })?;
@@ -1688,7 +1714,10 @@ fn ask_steam(exe: &Path, address: &str, steam_id: u64) -> Result<(), String> {
         return Err("Steam is running but not signed in. Sign in to the Steam window, then try again.".into());
     }
     restore_login_user();
-    quiet(Command::new(exe).arg(address)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+    if !ours {
+        same_user(steam_id)?;
+        quiet(Command::new(exe).arg(address)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+    }
     Ok(())
 }
 
@@ -2602,12 +2631,16 @@ fn quiet(cmd: &mut Command) -> &mut Command {
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
-fn steam_config(file: &str) -> Option<PathBuf> {
+/// The folder of the official client.
+fn steam_folder() -> Option<PathBuf> {
     #[cfg(windows)]
-    let root = PathBuf::from(win::reg_string("Software\\Valve\\Steam", "SteamPath")?.replace('/', "\\"));
+    return Some(PathBuf::from(win::reg_string("Software\\Valve\\Steam", "SteamPath")?.replace('/', "\\")));
     #[cfg(not(windows))]
-    let root = local::find_steam_root()?;
-    Some(root.join("config").join(file))
+    local::find_steam_root()
+}
+
+fn steam_config(file: &str) -> Option<PathBuf> {
+    Some(steam_folder()?.join("config").join(file))
 }
 
 /// The account's login name, if the official client remembers its login
@@ -5074,7 +5107,8 @@ mod tests {
         let invite = model::GameInvite { app_id: 620, remoteplay: Some("a=1&b=2 -shutdown".into()), ..Default::default() };
         let invited = Errand::RemotePlay(invite.remote_play_path(76561197960265828).unwrap());
         let path = "remoteplay/connect/76561197960265828?appid=620&a=1&b=2%20-shutdown";
-        let run = |errand: &Errand| run_errand(errand, 1);
+        const ME: u64 = 76561197960265728 + 111;
+        let run = |errand: &Errand| run_errand(errand, ME);
 
         // Neither program is there.
         assert!(run(&invited).unwrap_err().contains("neither is installed"));
@@ -5093,12 +5127,33 @@ mod tests {
         // A game on the windowless host keeps the official client out.
         std::fs::create_dir_all(home.join(".steam")).unwrap();
         program("steam", "[ \"$1\" = -silent ] || exit 0\necho $$ > \"$HOME/.steam/steam.pid\"\n/bin/sleep 30");
+        // Steam on Linux says only who signed in last.
+        let root = home.join(".local/share/Steam");
+        for folder in ["config", "steamapps"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let signed_in = |mine: u32, other: u32| {
+            let user = |id: u64, name: &str, at: u32| format!(r#""{id}" {{ "AccountName" "{name}" "timestamp" "{at}" }}"#);
+            std::fs::write(root.join("config/loginusers.vdf"), format!(r#""users" {{ {} {} }}"#, user(ME, "mine", mine), user(ME + 1, "second", other))).unwrap();
+        };
         let host = HostCount::acquire().unwrap();
         assert!(run(&invited).unwrap_err().starts_with("Close your game first"));
         drop(host);
+        // Another account gets nothing that is meant for this one, and Steam
+        // doesn't start with it.
+        signed_in(10, 20);
+        assert!(run(&invited).unwrap_err().starts_with("The official Steam client uses the account second, "));
+        assert!(said(0).is_empty() && !steam_running());
         // The first errand starts Steam, the next one finds it.
+        signed_in(30, 20);
         assert_eq!(run(&invited), Ok(None));
-        assert_eq!(said(2), ["<-silent>".to_string(), format!("<steam://{path}>")]);
+        assert_eq!(said(1), [format!("<-silent><steam://{path}>")]);
+        assert_eq!(run(&Errand::Install(620)), Ok(None));
+        assert_eq!(said(1), ["<steam://install/620>"]);
+        signed_in(30, 40);
+        assert!(run(&Errand::Install(620)).is_err() && said(0).is_empty());
+        // A Steam that says who is signed in is believed.
+        std::fs::write(home.join(".steam/registry.vdf"), r#""Registry" { "HKCU" { "Software" { "Valve" { "Steam" { "ActiveProcess" { "ActiveUser" "111" } } } } } }"#).unwrap();
         assert_eq!(run(&Errand::Install(620)), Ok(None));
         assert_eq!(said(1), ["<steam://install/620>"]);
         // It is not closed after a game any more.

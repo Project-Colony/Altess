@@ -1506,6 +1506,9 @@
 "Steam is running but not signed in. Sign in to the Steam window, then try again." = "Steam 已运行但尚未登录。请在 Steam 窗口中登录，然后重试。"
 "Aurora is downloading this game. Let it finish, or remove it from the downloads first." = "Aurora 正在下载此游戏。请等待下载完成，或先将其从下载列表中移除。"
 "The official Steam client is installing this game. Let it finish there first." = "官方 Steam 客户端正在安装此游戏。请先等它完成。"
+"Couldn't start Steam: {why}" = "无法启动 Steam：{why}"
+"Couldn't start Steam Link: {why}" = "无法启动 Steam Link：{why}"
+"The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again." = "官方 Steam 客户端使用的是账户 {name}，而 Aurora 使用的是另一个账户。请用 Aurora 的账户登录 Steam，然后重试。"
 "The demo starts no other programs." = "演示模式不会启动其他程序。"
 
 # --- Sign-in and small windows ---
