@@ -17,45 +17,45 @@ const ACCESS: [(&str, &[u32]); 4] = [
 
 /// What Valve's test of a game for the Steam Deck can say, by the end of Steam's names for it.
 const DECK_TESTS: [(&str, &str); 39] = [
-    ("AudioOutputHasNonblockingIssues", "This game has minor audio issues on Steam Deck"),
-    ("AuxFunctionalityNotAccessible_MapEditor", "Some auxiliary functionality is not accessible on Steam Deck: map editor"),
-    ("CloudSavesNotEnabledByDefault", "This game requires manually enabling Steam Cloud support for saved games using in-game settings"),
-    ("ControllerGlyphsDoNotMatchDeckDevice", "This game sometimes shows mouse, keyboard, or non-Steam-Deck controller icons"),
-    ("ControllerGlyphsMatchDeckDevice", "This game shows Steam Deck controller icons"),
-    ("CrossPlatformCloudSavesNotSupported", "This game does not support cross-platform saved games"),
-    ("DefaultConfigurationIsNotPerformant", "This game requires manual configuration of graphics settings to perform well on Steam Deck"),
-    ("DefaultConfigurationIsPerformant", "This game's default graphics configuration performs well on Steam Deck"),
-    ("DefaultControllerConfigFullyFunctional", "All functionality is accessible when using the default controller configuration"),
-    ("DefaultControllerConfigNotFullyFunctional", "Some functionality is not accessible when using the default controller configuration, requiring use of the touchscreen or virtual keyboard, or a community configuration"),
-    ("DeviceCompatibilityWarningsShown", "This game displays compatibility warnings when running on Steam Deck, but runs fine"),
-    ("DisplayOutputHasNonblockingIssues", "This game has minor graphics/display issues on Steam Deck"),
-    ("DisplayOutputNotCorrectlyScaled", "This game is incorrectly scaled on Steam Deck and may require you to configure the display resolution manually"),
-    ("ExternalControllersNotSupportedLocalMultiplayer", "This game does not support external Bluetooth/USB controllers on Deck for local multiplayer"),
-    ("ExternalControllersNotSupportedPrimaryPlayer", "This game does not default to external Bluetooth/USB controllers on Deck, and may require manually switching the active controller via the Quick Access Menu"),
-    ("FirstTimeSetupRequiresActiveInternetConnection", "This game's first-time setup requires an active Internet connection"),
-    ("GameOrLauncherDoesntExitCleanly", "This game does not exit cleanly and may require you to manually quit via the Steam overlay"),
-    ("GamepadNotEnabledByDefault", "This game requires manually enabling controller support using in-game settings"),
-    ("HDRMustBeManuallyEnabled", "This game supports HDR but it must be manually enabled using in-game settings"),
-    ("InterfaceTextIsLegible", "In-game interface text is legible on Steam Deck"),
-    ("InterfaceTextIsNotLegible", "Some in-game text is small and may be difficult to read"),
-    ("LauncherInteractionIssues", "This game's launcher/setup tool may require the touchscreen or virtual keyboard, or have difficult to read text"),
-    ("MultiWindowAppAutomaticallySetsFocus", "This game uses multiple windows and may require you to focus the appropriate windows manually via the Steam overlay"),
-    ("NativeResolutionNotDefault", "This game supports Steam Deck's native display resolution but does not set it by default and may require you to configure the display resolution manually"),
-    ("NativeResolutionNotSupported", "This game doesn't support Steam Deck's native display resolution and may experience degraded performance"),
-    ("NotFullyFunctionalWithoutExternalKeyboard", "Parts of this game would benefit from using an external keyboard"),
-    ("ResumeFromSleepNotFunctional", "This game may experience temporary issues after sleeping on Steam Deck"),
-    ("SimultaneousInputGyroTrackpadFriendly", "This game supports using the gyro/trackpad in mouse mode for camera controls with gamepad controls for movement"),
-    ("SingleplayerGameplayRequiresActiveInternetConnection", "Singleplayer gameplay requires an active Internet connection"),
-    ("SteamOSDoesNotSupport", "Valve is still working on adding support for this game on Steam Deck"),
-    ("SteamOSDoesNotSupport_OperatingSystem", "This game requires an operating system that is not currently supported on Steam Deck"),
-    ("SteamOSDoesNotSupport_Retired", "This game has been retired or is no longer in a playable state and is not supported on Steam Deck"),
-    ("SteamOSDoesNotSupport_Software", "This is a Software title and is not supported on Steam Deck"),
-    ("SteamOSDoesNotSupport_VR", "Steam Deck does not support VR games"),
-    ("TextInputDoesNotAutomaticallyInvokesKeyboard", "Entering some text requires manually invoking the on-screen keyboard"),
-    ("UnsupportedAntiCheatConfiguration", "This game's anti-cheat is not configured to support Steam Deck"),
-    ("UnsupportedAntiCheat_Other", "This game is unsupported on Steam Deck due to use of an unsupported anti-cheat or multiplayer service"),
-    ("UnsupportedGraphicsPerformance", "This game's graphics settings cannot be configured to run well on Steam Deck"),
-    ("VideoPlaybackHasNonblockingIssues", "Some in-game movie content may be missing or have playback issues"),
+    ("AudioOutputHasNonblockingIssues", "Small problems with the sound on Steam Deck"),
+    ("AuxFunctionalityNotAccessible_MapEditor", "The map editor can't be used on Steam Deck"),
+    ("CloudSavesNotEnabledByDefault", "Saves go to Steam Cloud only after you turn that on in the game's settings"),
+    ("ControllerGlyphsDoNotMatchDeckDevice", "The game sometimes shows keys, a mouse or the buttons of another controller"),
+    ("ControllerGlyphsMatchDeckDevice", "The game shows the buttons of the Steam Deck"),
+    ("CrossPlatformCloudSavesNotSupported", "Saves can't be carried over to another system"),
+    ("DefaultConfigurationIsNotPerformant", "To run smoothly on Steam Deck, the game needs other graphics settings than its own"),
+    ("DefaultConfigurationIsPerformant", "The game runs smoothly on Steam Deck with the graphics settings it starts with"),
+    ("DefaultControllerConfigFullyFunctional", "Everything in the game can be reached with its own controller layout"),
+    ("DefaultControllerConfigNotFullyFunctional", "Some things can't be reached with the game's own controller layout: they need the touchscreen, the on-screen keyboard or a layout from the community"),
+    ("DeviceCompatibilityWarningsShown", "A warning about compatibility appears on Steam Deck, but the game runs well"),
+    ("DisplayOutputHasNonblockingIssues", "Small problems with the picture on Steam Deck"),
+    ("DisplayOutputNotCorrectlyScaled", "The picture has the wrong size on Steam Deck; you may have to set the resolution yourself"),
+    ("ExternalControllersNotSupportedLocalMultiplayer", "Controllers connected by Bluetooth or USB don't work for several players on one Deck"),
+    ("ExternalControllersNotSupportedPrimaryPlayer", "The game doesn't pick a controller connected by Bluetooth or USB on its own; you may have to choose it in the Quick Access menu"),
+    ("FirstTimeSetupRequiresActiveInternetConnection", "The first start needs an Internet connection"),
+    ("GameOrLauncherDoesntExitCleanly", "The game doesn't always close by itself; you may have to end it from the Steam overlay"),
+    ("GamepadNotEnabledByDefault", "Controllers work only after you turn them on in the game's settings"),
+    ("HDRMustBeManuallyEnabled", "HDR is available once you turn it on in the game's settings"),
+    ("InterfaceTextIsLegible", "The text in the game is easy to read on Steam Deck"),
+    ("InterfaceTextIsNotLegible", "Part of the text in the game is small and hard to read"),
+    ("LauncherInteractionIssues", "The launcher or the setup of the game may need the touchscreen or the on-screen keyboard, or have text that is hard to read"),
+    ("MultiWindowAppAutomaticallySetsFocus", "The game opens several windows; you may have to bring the right one to the front from the Steam overlay"),
+    ("NativeResolutionNotDefault", "The game can use the full resolution of the Deck's screen, but you may have to set it yourself"),
+    ("NativeResolutionNotSupported", "The game can't use the resolution of the Deck's screen and may run less smoothly"),
+    ("NotFullyFunctionalWithoutExternalKeyboard", "Some parts of the game are easier with a keyboard connected"),
+    ("ResumeFromSleepNotFunctional", "After the Deck wakes from sleep, the game may have problems for a while"),
+    ("SimultaneousInputGyroTrackpadFriendly", "You can move with the sticks and aim with the gyroscope or a trackpad as with a mouse at the same time"),
+    ("SingleplayerGameplayRequiresActiveInternetConnection", "Playing alone needs an Internet connection too"),
+    ("SteamOSDoesNotSupport", "Valve hasn't got this game to work on Steam Deck yet"),
+    ("SteamOSDoesNotSupport_OperatingSystem", "The game needs an operating system that Steam Deck can't run yet"),
+    ("SteamOSDoesNotSupport_Retired", "The game has been withdrawn or can't be played any more, so it isn't supported on Steam Deck"),
+    ("SteamOSDoesNotSupport_Software", "This is software and not a game; it isn't supported on Steam Deck"),
+    ("SteamOSDoesNotSupport_VR", "VR games don't run on Steam Deck"),
+    ("TextInputDoesNotAutomaticallyInvokesKeyboard", "To type in some places, you have to open the on-screen keyboard yourself"),
+    ("UnsupportedAntiCheatConfiguration", "The anti-cheat of this game isn't set up for Steam Deck"),
+    ("UnsupportedAntiCheat_Other", "The game uses an anti-cheat or an online service that doesn't work on Steam Deck"),
+    ("UnsupportedGraphicsPerformance", "No graphics settings make this game run well on Steam Deck"),
+    ("VideoPlaybackHasNonblockingIssues", "Some films in the game may be missing or not play properly"),
 ];
 
 /// A row of a list of features: the bar with the name, and a glyph on dark ground before it.
@@ -326,9 +326,9 @@ impl Store {
     /// Valve's word on the game on a Steam Deck.
     pub(super) fn deck_box(&mut self, ui: &mut Ui, t: &Theme, name: &str, page: &Page) {
         let (word, meaning) = match page.deck {
-            3 => (t!("Verified|deck"), t!("This game is fully functional on Steam Deck, and works great with the built-in controls and display.")),
-            2 => (t!("Playable|deck"), t!("This game is functional on Steam Deck, but might require extra effort to interact with or configure.")),
-            1 => (t!("Unsupported|deck"), t!("Some or all of this game currently doesn't function on Steam Deck.")),
+            3 => (t!("Verified|deck"), t!("Everything in this game works on Steam Deck, with its own controls and screen.")),
+            2 => (t!("Playable|deck"), t!("This game runs on Steam Deck, but you may have to set up or work around a few things.")),
+            1 => (t!("Unsupported|deck"), t!("This game, or a part of it, doesn't work on Steam Deck at the moment.")),
             _ => return,
         };
         ui.add_space(8.0);
@@ -586,7 +586,7 @@ fn deck_dialog(ctx: &egui::Context, _: &Theme, name: &str, page: &Page, word: &s
     let shown = w::modal(ctx, egui::Id::unique("steam-store-deck")).show(ctx, |ui| {
         ui.set_width(s::dialog_width(ctx, 560.0));
         s::dialog_title(ui, t!("Steam Deck Compatibility"), false);
-        s::dialog_text(ui, &t!("Valve's testing indicates that {name} is {class} on Steam Deck. {meaning}", name = name, class = word, meaning = meaning));
+        s::dialog_text(ui, &t!("Valve tested {name} on Steam Deck. Result: {class}. {meaning}", name = name, class = word, meaning = meaning));
         let tests: Vec<(u32, String)> = page.deck_tests.iter().filter_map(|(sign, name)| Some((*sign, i18n::tr_dyn(DECK_TESTS.iter().find(|t| t.0 == name)?.1)))).collect();
         if !tests.is_empty() {
             ui.add_space(12.0);
@@ -747,7 +747,7 @@ mod tests {
         let more = texts.iter().find(|t| t.1 == "Learn more").unwrap().0.center();
         draw(&mut bench, &page, Some(more));
         let texts = draw(&mut bench, &page, None);
-        assert!(has(&texts, "In-game interface text is legible on Steam Deck") && texts.iter().any(|t| t.1.starts_with("Valve's testing indicates that Game is Playable")), "{texts:?}");
+        assert!(has(&texts, "The text in the game is easy to read on Steam Deck") && texts.iter().any(|t| t.1.starts_with("Valve tested Game on Steam Deck. Result: Playable. ")), "{texts:?}");
         // Not tested: nothing is said.
         assert!(draw(&mut Bench::new(), &Page::default(), None).is_empty());
     }
