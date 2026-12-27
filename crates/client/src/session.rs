@@ -610,8 +610,11 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
-    /// Aurora's window for Steam's web pages. It closes with the session.
+    /// Aurora's window for Steam's web pages. It closes with the session, unless
+    /// a payment runs in it.
     web_window: crate::web_window::Window,
+    /// When to ask for what a payment changes, see [`Command::MaybePaid`].
+    maybe_paid: Option<tokio::time::Instant>,
     inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
@@ -805,6 +808,7 @@ async fn online(
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
         web_window: Default::default(),
+        maybe_paid: None,
         inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
@@ -2061,7 +2065,7 @@ async fn online(
                     }
                     sink(Event::AppFollowed { app_id, result });
                 }),
-                Some(Command::LoadWallet) => st.load_wallet(sink),
+                Some(Command::MaybePaid) => st.maybe_paid = Some(tokio::time::Instant::now() + Duration::from_secs(3)),
                 Some(Command::LoadCart) => st.load_cart(sink),
                 Some(Command::CartAdd { package_id, gift, gift_to }) => st.cart_add(package_id, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
@@ -2220,6 +2224,10 @@ async fn online(
                     // The updates that kept away from it.
                     st.pump(sink, &dl_tx);
                 }
+            }
+            _ = sleep_until(st.maybe_paid), if st.maybe_paid.is_some() && st.link == Link::Online => {
+                st.maybe_paid = None;
+                st.load_paid(sink);
             }
             _ = sleep_until(retry_at), if retry_at.is_some() && !connecting => {
                 retry_at = None;
@@ -3516,6 +3524,19 @@ impl Online {
                 Err(e) => tracing::warn!("country of the wallet: {e}"),
             }
         });
+    }
+
+    /// What a payment changes. The library follows the licenses, which Steam sends by itself.
+    fn load_paid(&self, sink: &Sink) {
+        // The player did not ask for this, so an error is only for the log.
+        let sink = sink.clone();
+        let quiet: Sink = std::sync::Arc::new(move |event| match event {
+            Event::StoreError(e) => tracing::warn!("after a payment: {e}"),
+            event => sink(event),
+        });
+        self.load_cart(&quiet);
+        self.load_wallet(&quiet);
+        self.load_wishlist(&quiet);
     }
 
     fn load_wallet(&self, sink: &Sink) {
@@ -5871,6 +5892,7 @@ mod reorder_tests {
             refresh_token: String::new(),
             web: Default::default(),
             web_window: Default::default(),
+            maybe_paid: None,
             inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
@@ -6629,6 +6651,28 @@ mod reorder_tests {
             assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
         }
         assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn what_a_payment_changes_is_asked_for_without_an_error_to_show() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
+        st.load_paid(&sink);
+        for _ in 0..3 {
+            let p = net::Packet::decode(&sent.recv().await.expect("not asked")).unwrap().unwrap();
+            let asked = p.header.target_job_name().to_owned();
+            // Steam refuses the cart, and has a wishlist.
+            let refused = asked == "AccountCart.GetCart#1";
+            assert!(refused || ["UserAccount.GetClientWalletDetails#1", "Wishlist.GetWishlist#1"].contains(&asked.as_str()), "{asked}");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(if refused { 2 } else { 1 }), ..Default::default() };
+            conn.receive(net::Packet { header, body: Vec::new(), ..p });
+        }
+        drop((st, sink));
+        let only = events.recv().await;
+        assert!(matches!(only, Some(crate::Event::Wishlist(_))), "{only:?}");
+        assert!(events.recv().await.is_none());
     }
 
     #[tokio::test]
