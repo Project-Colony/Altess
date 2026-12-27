@@ -45,6 +45,8 @@ pub struct State {
     rings: Option<f64>,
     /// The page of Steam's website that is shown.
     web: Option<web_page::Bar>,
+    /// The name in the address of a profile that Steam was last asked about.
+    named: String,
 }
 
 struct List {
@@ -86,9 +88,10 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
         _ => address(&place.0, place.1.as_deref(), me),
     };
     let web = web_page::with(app, |page| page.bar());
+    let mine = web.is_some() && address.as_deref().is_some_and(|url| is_mine(app, url));
     let state = &mut app.steam.shell;
     state.web = web;
-    let tab = tab_of(&place.0, address.as_deref(), me);
+    let tab = if mine { Some("profile") } else { tab_of(&place.0, address.as_deref(), me) };
     state.own = tab.is_some();
     if let Some(tab) = tab {
         state.tab = tab.into();
@@ -112,10 +115,17 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     let start = titles(app, ui, at.header, actions);
     account_area(app, ui, &t, &at, start, actions);
     tabs(app, ui, &at, actions);
-    if let Some(url) = &address
-        && let Some(clicked) = address_bar(&mut app.steam.shell, ui, &at, url)
-    {
-        web_page::with(app, |page| page.bar_clicked(clicked == Bar::Reload));
+    if let Some(url) = &address {
+        // The same page as Steam's website has it, or as Aurora draws it.
+        let own = crate::links::in_app(url).filter(|_| app.steam.shell.web.is_some());
+        match address_bar(&mut app.steam.shell, ui, &at, url, own.is_some()) {
+            None => {}
+            Some(Bar::Other) => match own {
+                Some((page, arg)) => app.open_page(page, arg),
+                None => _ = crate::links::open_http(url),
+            },
+            Some(clicked) => _ = web_page::with(app, |page| page.bar_clicked(clicked == Bar::Reload)),
+        }
     }
     footer(app, ui, &at, actions);
     if let Some(update) = &update {
@@ -473,6 +483,24 @@ fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str
     }
 }
 
+/// The name that somebody has chosen for the address of their profile.
+fn chosen_name(url: &str) -> Option<String> {
+    let name = url.strip_prefix("https://steamcommunity.com/id/")?.split(['/', '?', '#']).next()?;
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+}
+
+/// Whether `url` is the profile of the account under such a name: Steam's website
+/// leads there from the address with the number.
+fn is_mine(app: &mut SteamApp, url: &str) -> bool {
+    let Some(name) = chosen_name(url) else { return false };
+    let known = app.state.vanity_ids.get(&name).map(|id| *id == Ok(app.state.steam_id));
+    if known.is_none() && app.steam.shell.named != name {
+        app.client.send(client::Command::ResolveProfileUrl { vanity: name.clone() });
+        app.steam.shell.named = name;
+    }
+    known == Some(true)
+}
+
 fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
     let (left, top) = (at.header.left() + 11.0, at.header.top());
     for (i, (name, glyph, open)) in [("Back", glyphs::BACK, !app.back.is_empty()), ("Forward", glyphs::FORWARD, !app.forward.is_empty())].into_iter().enumerate() {
@@ -701,12 +729,15 @@ pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<Stri
 enum Bar {
     Reload,
     Address,
+    /// The same page in its other form.
+    Other,
 }
 
 /// The address of the page. A click copies it. The button before it loads the
 /// page again, and goes while that lasts. Only a page of Steam's website has it:
-/// Aurora's own keep what they have loaded and cannot be told to.
-fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> Option<Bar> {
+/// Aurora's own keep what they have loaded and cannot be told to. At the right end
+/// a page leads to its other form: Aurora's own to Steam's, and back if `own`.
+fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str, own: bool) -> Option<Bar> {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
     let mut clicked = None;
     if state.web.as_ref().is_some_and(|web| !web.loading) {
@@ -718,7 +749,26 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> Option
         s::focus(ui, &resp, rect, CornerRadius::same(11));
         clicked = hand(resp).clicked().then_some(Bar::Reload);
     }
-    let (shown, width) = text(ui, url, w::font(11.0), row.width() - 30.0 - 33.0 - 16.0);
+    let other = if state.web.is_none() { Some(t!("Show Steam's page")) } else { own.then(|| t!("Show Aurora's page")) };
+    let mut right = row.right() - 5.0;
+    if let Some(label) = other {
+        let (word, width) = text(ui, label, w::font(11.0), row.width() / 3.0);
+        let rect = Rect::from_min_max(pos2(right - width - 20.0, row.top()), pos2(right, row.bottom()));
+        let resp = spot(ui, "other-page", rect, label);
+        let k = over(ui, &resp, 0.15);
+        ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
+        s::galley(ui.painter(), pos2(rect.left() + 10.0, rect.center().y), Align::Min, word, w::mix(IDLE, SOFT, k));
+        s::focus(ui, &resp, rect, CornerRadius::same(11));
+        let resp = match crate::links::opens_elsewhere(url).filter(|_| state.web.is_none()) {
+            Some(hint) => s::tip_under(hand(resp), hint),
+            None => hand(resp),
+        };
+        if resp.clicked() {
+            clicked = Some(Bar::Other);
+        }
+        right = rect.left() - 8.0;
+    }
+    let (shown, width) = text(ui, url, w::font(11.0), right - row.left() - 30.0 - 33.0 - 16.0);
     let rect = Rect::from_min_size(row.min + vec2(30.0, 0.0), vec2(33.0 + width + 16.0, 22.0));
     let resp = spot(ui, "address", rect, url);
     let k = over(ui, &resp, 0.15);
@@ -1073,16 +1123,25 @@ mod tests {
         let (ctx, mut state, url) = (context(), State::default(), "https://store.steampowered.com/");
         let (mut copied, mut clicked) = (false, None);
         for events in click(pos2(120.0, 77.0)) {
-            let out = frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url)));
+            let out = frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url, false)));
             copied |= out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(t) if t == url));
         }
         assert!(copied && state.copied.is_some() && clicked == Some(Bar::Address));
+        // At the right end it leads to the same page of the website, which leads back if it can.
+        for (web, own, other) in [(None, false, Some(Bar::Other)), (Some(web_page::Bar::default()), true, Some(Bar::Other)), (Some(web_page::Bar::default()), false, None)] {
+            state.web = web;
+            let mut clicked = None;
+            for events in click(pos2(1220.0, 77.0)) {
+                frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url, own)));
+            }
+            assert_eq!(clicked, other);
+        }
         // A page of the website has a button before it, but not while it loads.
         for (loading, reload) in [(false, Some(Bar::Reload)), (true, None)] {
             state.web = Some(web_page::Bar { url: url.into(), loading, secure: true });
             let mut clicked = None;
             for events in click(pos2(22.0, 77.0)) {
-                frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url)));
+                frame(&ctx, events, |ui| clicked = clicked.or(address_bar(&mut state, ui, &at_1268(true), url, false)));
             }
             assert_eq!(clicked, reload);
         }
@@ -1100,6 +1159,8 @@ mod tests {
         }
         assert_eq!(tab("profile", Some("76561197960265828")), Some("community_home"), "someone else");
         assert_eq!(tab("settings", None), None, "the last tab stays lit");
+        let name = |rest: &str| chosen_name(&format!("https://steamcommunity.com/{rest}"));
+        assert_eq!([name("id/MissColourz/"), name("id/ada?l=french"), name("id/"), name("profiles/5/")], [Some("misscolourz".into()), Some("ada".into()), None, None]);
     }
 
     #[test]
