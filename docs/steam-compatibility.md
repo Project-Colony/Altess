@@ -199,6 +199,11 @@ While developing, the launcher also finds
   `P2PSessionRequest_t` on the first packet, `P2PSessionConnectFail_t`
   after 15 s without an answer. Tested in-process with two endpoints; a
   real two-player test needs a second account.
+- **Several processes of one game** (a launcher that stays open): each gets
+  every event, but only a process that has called `ISteamNetworking` answers
+  a signal of this API, from official players or Aurora ones. Before its
+  first call a game gets `P2PSessionRequest_t` for the signal itself, and the
+  signal waits up to 15 s for that call.
 - **Leaderboards**: find / find-or-create, name, entry count, sort and
   display type, download (global, around the player, friends, given users)
   with details, upload scores. Tested: Spacewar's "Feet Traveled" (top 5).
