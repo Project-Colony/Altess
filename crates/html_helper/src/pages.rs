@@ -147,6 +147,8 @@ library! {
     webkit_settings_set_javascript_can_open_windows_automatically(Ptr, c_int);
     webkit_web_view_get_user_content_manager(Ptr) -> Ptr;
     webkit_user_content_manager_add_style_sheet(Ptr, Ptr);
+    webkit_user_content_manager_add_script(Ptr, Ptr);
+    webkit_user_script_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
     webkit_user_style_sheet_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
     webkit_web_view_load_uri(Ptr, Str);
     webkit_web_view_load_alternate_html(Ptr, Str, Str, Str);
@@ -459,6 +461,16 @@ const PAGE_CSS: &CStr = c"
 header:has(> div > a[href='https://store.steampowered.com/']) { display: none !important; }
 ";
 
+/// Steam's player asks for its trailers as `video/mp4; codecs="avc1.640029, mp4a.40.2`,
+/// without the closing quote. WebKit refuses that and the trailer never starts.
+const CLOSE_QUOTE: &CStr = cr#"(() => {
+    if (!window.MediaSource) return;
+    const whole = type => /codecs="[^"]*$/.test(type) ? type + '"' : type;
+    const supported = MediaSource.isTypeSupported, add = MediaSource.prototype.addSourceBuffer;
+    MediaSource.isTypeSupported = function (type) { return supported.call(this, whole(type)); };
+    MediaSource.prototype.addSourceBuffer = function (type) { return add.call(this, whole(type)); };
+})()"#;
+
 /// Aurora's glyphs on a square of 16, in the CSS color of their button.
 #[derive(Clone, Copy)]
 enum Glyph {
@@ -626,7 +638,7 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
         (api.gtk_box_pack_start)(bar, address, 1, 1, 0);
 
         let view = if let Some(opener) = opener {
-            // It takes over the settings and the style sheet as well.
+            // It takes over the settings, the style sheet and the script as well.
             (api.webkit_web_view_new_with_related_view)(opener.view)
         } else {
             let view = (api.webkit_web_view_new_with_context)(app.context.get());
@@ -635,8 +647,12 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
             let (top_frame, user) = (1, 0);
             let steams: Vec<CString> = app.hosts.borrow().iter().filter_map(|host| CString::new(format!("https://{host}/*")).ok()).collect();
             let steams: Vec<Str> = steams.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect();
+            let content = (api.webkit_web_view_get_user_content_manager)(view);
             let sheet = (api.webkit_user_style_sheet_new)(PAGE_CSS.as_ptr(), top_frame, user, steams.as_ptr(), std::ptr::null());
-            (api.webkit_user_content_manager_add_style_sheet)((api.webkit_web_view_get_user_content_manager)(view), sheet);
+            (api.webkit_user_content_manager_add_style_sheet)(content, sheet);
+            let (all_frames, before_the_page) = (0, 0);
+            let script = (api.webkit_user_script_new)(CLOSE_QUOTE.as_ptr(), all_frames, before_the_page, steams.as_ptr(), std::ptr::null());
+            (api.webkit_user_content_manager_add_script)(content, script);
             view
         };
         let refusal = (api.gtk_label_new)(c"".as_ptr());
