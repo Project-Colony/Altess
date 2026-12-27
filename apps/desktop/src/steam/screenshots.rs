@@ -894,6 +894,7 @@ impl Screenshots {
         glyphs::paint(ui, Rect::from_min_size(pos2(back.left() + 2.0, back.top() + 5.0), egui::Vec2::splat(22.0)).shrink(3.0), glyphs::LEFT, color);
         s::galley(ui.painter(), pos2(back.left() + 26.0, back.center().y), Align::Min, word, color);
         s::focus(ui, &resp, back, ROUND);
+        self.round_sign(ui, pos2(back.right() + 27.0, back.center().y));
         let mut leave = resp.clicked();
         if quiet && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|i| {

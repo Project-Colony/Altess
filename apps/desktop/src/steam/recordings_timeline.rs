@@ -186,14 +186,19 @@ pub fn neighbor(r: &Recording, at: u64, later: bool) -> Option<(u64, &Event)> {
 
 /// The glyph and the color of an event.
 pub fn sign(e: &Event) -> (Glyph, Color32) {
-    const SOFT: Color32 = hex(0xb8bcbf);
     match e.kind {
         Kind::Marker => return (glyphs::MARK, s::BLUE),
         Kind::Achievement(_) => return (glyphs::TROPHY, s::TEXT),
         Kind::Error => return (glyphs::ALERT, SOFT),
         _ => {}
     }
-    let name = e.icon.strip_prefix("steam_").unwrap_or_default().to_lowercase();
+    let (glyph, color) = named(&e.icon);
+    (glyph.unwrap_or(if matches!(e.kind, Kind::Screenshot(_)) { glyphs::PICTURE } else { glyphs::MARK }), color)
+}
+
+/// What stands for the name of a picture that a game gives.
+pub fn named(icon: &str) -> (Option<Glyph>, Color32) {
+    let name = icon.strip_prefix("steam_").unwrap_or_default().to_lowercase();
     // The name of a color can follow: "steam_flag_red".
     let (name, color) = match name.rsplit_once('_') {
         Some((name, color)) => {
@@ -238,10 +243,9 @@ pub fn sign(e: &Event) -> (Glyph, Color32) {
         "scroll" => glyphs::PAPER,
         "bolt" | "effect" => glyphs::DYNAMIC,
         "transfer" => glyphs::SWAP,
-        _ if matches!(e.kind, Kind::Screenshot(_)) => glyphs::PICTURE,
-        _ => glyphs::MARK,
+        _ => return (None, color),
     };
-    (glyph, color)
+    (Some(glyph), color)
 }
 
 /// Paints the sign of an event. An achievement has its own picture once it is known.
@@ -366,11 +370,14 @@ fn stripes(p: &egui::Painter, rect: Rect, a: Color32, b: Color32) {
     }
 }
 
+/// How high the bracket of a round is.
+pub const BRACKET: f32 = 12.0;
+
 /// The dashed bracket under a round or a match.
 pub fn phase(ui: &Ui, rect: Rect, from: f32, to: f32, gold: bool) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let color = if gold { hex(0xffc82c) } else { GREY }.gamma_multiply(0.8);
-    let (top, low) = (rect.bottom() - 12.0, rect.bottom() - 0.5);
+    let (top, low) = (rect.bottom() - BRACKET, rect.bottom() - 0.5);
     dashes(&p, pos2(from, top), pos2(from, low), color);
     dashes(&p, pos2(to, top), pos2(to, low), color);
     dashes(&p, pos2(from, low), pos2(to, low), color);

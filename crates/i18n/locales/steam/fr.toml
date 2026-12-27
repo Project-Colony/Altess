@@ -2001,6 +2001,7 @@
 "The file that describes it is missing or damaged." = "Le fichier qui le décrit est manquant ou endommagé."
 "Its video files are missing." = "Ses fichiers vidéo sont manquants."
 "Its video files are damaged." = "Ses fichiers vidéo sont endommagés."
+"About this phase" = "À propos de cette phase"
 "Aurora can't write to {place}. Choose another folder." = "Aurora ne peut pas écrire dans {place}. Choisissez un autre dossier."
 
 # --- Shared copies, before a game ---

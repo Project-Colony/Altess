@@ -2001,6 +2001,7 @@
 "The file that describes it is missing or damaged." = "Файл с её описанием отсутствует или повреждён."
 "Its video files are missing." = "Её видеофайлы отсутствуют."
 "Its video files are damaged." = "Её видеофайлы повреждены."
+"About this phase" = "Об этом этапе"
 "Aurora can't write to {place}. Choose another folder." = "Aurora не может записывать в {place}. Выберите другую папку."
 
 # --- Shared copies, before a game ---

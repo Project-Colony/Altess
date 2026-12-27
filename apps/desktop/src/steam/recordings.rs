@@ -9,7 +9,7 @@
 
 use super::*;
 use client::recordings::{Request as Ask, Response as Told};
-use local::recordings::{Event as Happened, Fault, Recording, Video};
+use local::recordings::{Event as Happened, Fault, Phase, Recording, Session as Evening, Video};
 use std::cell::Cell;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -198,6 +198,10 @@ pub struct Film {
     moved: f64,
     /// While the hand is dragged: when it was last played from there.
     dragged: Option<f64>,
+    /// The pointer is on the sign that tells about the round that is shown.
+    asked_round: bool,
+    /// The time of a round whose bracket on the line is under the pointer.
+    round: Option<u64>,
 }
 
 /// The box over the time line.
@@ -274,6 +278,8 @@ impl Film {
             full: false,
             moved: 0.0,
             dragged: None,
+            asked_round: false,
+            round: None,
         };
         // Where nothing was recorded there is nothing to wait for.
         film.playing = film.tape.r.video_at(film.at).is_some();
@@ -295,6 +301,13 @@ impl Film {
 
     pub fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// The round at a time of the whole line, with its evening.
+    fn round_at(&self, at: u64) -> Option<(&Evening, &Phase)> {
+        let (n, _, time) = self.r().session_at(at)?;
+        let evening = &self.r().sessions[n];
+        Some((evening, evening.timeline.phases.iter().rev().find(|p| p.has(time))?))
     }
 
     fn r(&self) -> &Recording {
@@ -776,6 +789,12 @@ impl Screenshots {
             (_, Some(Status::Loading | Status::Buffering)) if film.playing => s::busy_ring(ui, rect.center(), 25.0, 4.0),
             _ => {}
         }
+        // What the game says about a round, over the upper part of the picture.
+        let about = if film.asked_round { Some(film.at) } else { film.round };
+        let k = egui.animate_bool_with_time(ui.scope_id().with("round"), about.is_some(), 0.2);
+        if let Some((evening, round)) = about.and_then(|at| film.round_at(at)) {
+            round_panel(ui, rect, evening, round, k);
+        }
         // The mark that was gone to is named for two seconds.
         let now = ui.input(|i| i.time);
         if let Some((e, since)) = film.told.take_if(|t| now - t.1 < 2.0) {
@@ -799,6 +818,21 @@ impl Screenshots {
                 self.here_menu(ui, ctx, film, film.at, true);
             });
         }
+    }
+
+    /// The sign beside "Back" while the time that is shown lies in a round. What the
+    /// game says about the round shows while the pointer is there.
+    pub(super) fn round_sign(&mut self, ui: &Ui, at: Pos2) {
+        let Some(film) = self.view.tapes.film.as_mut().filter(|f| f.r().clip.is_none() && !f.full) else { return };
+        film.asked_round = film.round_at(film.at).is_some() && {
+            let rect = Rect::from_center_size(at, egui::Vec2::splat(18.0));
+            let resp = ui.interact(rect, ui.scope_id().with("round-sign"), Sense::focusable_noninteractive());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("About this phase")));
+            let asked = resp.hovered() || resp.has_focus();
+            glyphs::paint(ui, rect, glyphs::INFO, if asked { s::TEXT } else { s::TEXT_DIM });
+            s::focus(ui, &resp, rect, ROUND);
+            asked
+        };
     }
 
     /// The ways out of a place where nothing was recorded.
@@ -913,15 +947,15 @@ impl Screenshots {
         let about: Cell<Option<(f32, u64, Option<Happened>)>> = Cell::new(None);
         let seen = rect.x_range().expand(12.0);
 
-        // The round under the pointer has a bracket.
+        // The round under the pointer has a bracket, and tells about itself when the pointer is there.
         let hovered = pointer.filter(|_| over).map(|at| time_at(at.x));
-        if let Some((n, begin, time)) = hovered.and_then(|at| r.session_at(at)) {
-            let s = &r.sessions[n];
-            if let Some((from, long)) = s.timeline.phases.iter().rev().find(|p| (p.0..=p.0 + p.1).contains(&time)) {
-                let place = |t: u64| x_of(begin + t.clamp(s.skip, s.skip + s.length) - s.skip);
-                timeline::phase(ui, rect, place(*from), place(from + long), false);
-            }
-        }
+        let round = hovered.filter(|at| {
+            let Some(((s, p), (_, begin, _))) = film.round_at(*at).zip(r.session_at(*at)) else { return false };
+            let place = |t: u64| x_of(begin + t.clamp(s.skip, s.skip + s.length) - s.skip);
+            timeline::phase(ui, rect, place(p.at), place(p.at + p.length), false);
+            true
+        });
+        film.round = round.filter(|_| r.clip.is_none() && pointer.is_some_and(|p| p.y >= rect.bottom() - timeline::BRACKET));
 
         for (n, m) in timeline::marks(&r, &line).iter().enumerate() {
             let x = x_of(m.at);
@@ -1171,10 +1205,9 @@ impl Screenshots {
                 }
             }
         }
-        let round = film.r().session_at(at).and_then(|(n, begin, time)| {
-            let s = &film.r().sessions[n];
-            let (from, long) = s.timeline.phases.iter().rev().find(|p| (p.0..=p.0 + p.1).contains(&time))?;
-            Some((begin + from.max(&s.skip) - s.skip, begin + (from + long).min(s.skip + s.length) - s.skip))
+        let round = film.round_at(at).and_then(|(s, p)| {
+            let begin = film.r().session_at(at)?.1;
+            Some((begin + p.at.max(s.skip) - s.skip, begin + (p.at + p.length).min(s.skip + s.length) - s.skip))
         });
         if let Some((from, to)) = round.filter(|r| !here && r.1 > r.0 + LEAST_CUT)
             && row(ui, glyphs::SCISSORS, t!("Save Phase as Clip"))
@@ -1434,6 +1467,73 @@ fn banner(ui: &Ui, rect: Rect, e: &Happened, k: f32) {
 fn set_full(egui: &Context, film: &mut Film, full: bool) {
     (film.full, film.moved) = (full, egui.input(|i| i.time));
     egui.send_viewport_cmd(egui::ViewportCommand::Fullscreen(full));
+}
+
+/// When a round was, and what the game says about it: its values, the signs of its
+/// tags, and the names of tags without a sign.
+fn round_panel(ui: &mut Ui, rect: Rect, evening: &Evening, round: &Phase, k: f32) {
+    let panel = rect.with_max_y((rect.top() + 120.0).min(rect.bottom()));
+    ui.scope(|ui| {
+        ui.set_clip_rect(panel.intersect(ui.clip_rect()));
+        ui.set_opacity(k);
+        let p = ui.painter();
+        p.rect_filled(panel, SQUARE, Color32::from_black_alpha(0xb3));
+        let (left, right, y) = (panel.left() + panel.width() * 0.1, panel.right() - panel.width() * 0.1, panel.center().y);
+        let time = evening.started + round.at / 1000;
+        let of_day = clock(crate::bigpicture::system::local_time(time));
+        let line = |x: f32, y: f32, text: &str, font: egui::FontId, color: Color32| s::line(p, pos2(x, y), Align::Min, text, font, color).right();
+        let end = match short_date(time) {
+            Some(date) => line(left, y - 9.0, &date, w::font_bold(14.0), s::TEXT).max(line(left, y + 9.0, &of_day, w::font(14.0), s::TEXT)),
+            None => line(left, y, &of_day, w::font(14.0), s::TEXT),
+        };
+        // What it has shares the rest of the width.
+        let parts = round_parts(round);
+        let wide = |part: &RoundPart| match part {
+            RoundPart::Signs(signs) => signs.len() as f32 * 26.0 - 2.0,
+            RoundPart::Words(text, color) => p.layout_no_wrap(text.clone(), w::font_bold(14.0), *color).size().x,
+        };
+        let space = ((right - end - parts.iter().map(wide).sum::<f32>()) / parts.len().max(1) as f32).max(12.0);
+        let mut x = end + space / 2.0;
+        for part in &parts {
+            match part {
+                RoundPart::Words(text, color) => _ = line(x, y, text, w::font_bold(14.0), *color),
+                RoundPart::Signs(signs) => signs.iter().enumerate().for_each(|(n, (glyph, color))| {
+                    glyphs::paint(ui, Rect::from_min_size(pos2(x + n as f32 * 26.0, y - 12.0), egui::Vec2::splat(24.0)), *glyph, *color);
+                }),
+            }
+            x += wide(part) + space;
+        }
+    });
+}
+
+enum RoundPart {
+    Words(String, Color32),
+    Signs(Vec<(Glyph, Color32)>),
+}
+
+/// The values of a round and its groups of tags in the order of their priority,
+/// then the tags of groups that have no picture.
+// shortcut: a picture that the game brings isn't in the files. The plain pin stands for it.
+fn round_parts(round: &Phase) -> Vec<RoundPart> {
+    let mut groups: BTreeMap<&str, Vec<&local::recordings::Tag>> = BTreeMap::new();
+    round.tags.iter().for_each(|t| groups.entry(&t.group).or_default().push(t));
+    let mut parts: Vec<(i64, RoundPart)> = round.attributes.iter().map(|a| (a.priority, RoundPart::Words(a.value.clone(), s::TEXT))).collect();
+    let mut plain = Vec::new();
+    for mut tags in groups.into_values() {
+        tags.sort_by_key(|t| std::cmp::Reverse(t.priority));
+        if tags.iter().all(|t| t.icon.is_empty()) {
+            plain.extend(tags.iter().map(|t| t.name.as_str()));
+        } else {
+            let sign = |t: &&local::recordings::Tag| timeline::named(&t.icon);
+            parts.push((tags[0].priority, RoundPart::Signs(tags.iter().map(sign).map(|(glyph, color)| (glyph.unwrap_or(glyphs::MARK), color)).collect())));
+        }
+    }
+    parts.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let mut parts: Vec<RoundPart> = parts.into_iter().map(|p| p.1).collect();
+    if !plain.is_empty() {
+        parts.push(RoundPart::Words(plain.join(", "), GREY));
+    }
+    parts
 }
 
 /// A line of a menu with a glyph. True when it was clicked.
@@ -1747,7 +1847,7 @@ mod tests {
     use super::*;
     use client::Event;
     use egui::{Event as Input, PointerButton};
-    use local::recordings::{Clip, Kind, Session, Timeline};
+    use local::recordings::{Attribute, Clip, Kind, Session, Tag, Timeline};
 
     fn video(id: &str, from: u64, to: u64, codec: &str) -> Video {
         Video { id: id.into(), dir: PathBuf::from("/nowhere").join(id), from, to, codec: codec.into(), size: (1920, 1080), fps: 60, kbps: 12_000, ..Default::default() }
@@ -1757,9 +1857,17 @@ mod tests {
         Happened { at, length, kind: Kind::Event, icon: "steam_flag".into(), title: title.into(), text: String::new(), priority: 1 }
     }
 
+    /// A round from 10 s to 40 s of its game.
+    fn round() -> Phase {
+        let tag = |group: &str, name: &str, icon: &str, priority| Tag { group: group.into(), name: name.into(), icon: icon.into(), priority };
+        let value = |group: &str, value: &str, priority| Attribute { group: group.into(), value: value.into(), priority };
+        let tags = vec![tag("Mode", "Coop", "", 90), tag("Class", "Medic", "steam_heart", 20), tag("Class", "Scout", "steam_bolt", 30), tag("Mode", "Ranked", "", 10)];
+        Phase { at: 10_000, length: 30_000, tags, attributes: vec![value("Score", "12", 25), value("Result", "Victory", 50)] }
+    }
+
     /// Portal 2 on two evenings: the second one with a hole, a flag at 20 s and a round of its own.
     fn game() -> Recording {
-        let line = Timeline { events: vec![mark(20_000, 0, "The flag"), mark(60_000, 9000, "Laser")], phases: vec![(10_000, 30_000)], states: vec![(0, "Chapter 2".into())], ..Default::default() };
+        let line = Timeline { events: vec![mark(20_000, 0, "The flag"), mark(60_000, 9000, "Laser")], phases: vec![round()], states: vec![(0, "Chapter 2".into())], ..Default::default() };
         let first = Session { id: "one".into(), started: now() - 90_000, length: 30_000, videos: vec![video("a", 0, 30_000, "avc1.640032")], ..Default::default() };
         let second = Session { id: "two".into(), started: now() - 7300, length: 100_000, videos: vec![video("b", 0, 40_000, "avc1.640032"), video("c", 50_000, 100_000, "avc1.640032")], timeline: line, ..Default::default() };
         Recording { game: 620, created: now() - 7200, bytes: 3 << 30, sessions: vec![first, second], ..Default::default() }
@@ -2041,6 +2149,33 @@ mod tests {
         f.set_cut(Some(100_000), None);
         assert_eq!(f.cut, Some((100_000, 112_000)));
         assert_eq!((f.other(true), f.other(false)), (Some(80_000), Some(29_500)), "the next video, and the end of the last one");
+    }
+
+    #[test]
+    fn a_round_tells_about_itself() {
+        let parts = |round: &Phase| round_parts(round).into_iter().map(|p| match p { RoundPart::Words(text, color) => (text, color), RoundPart::Signs(all) => (format!("{} signs", all.len()), all[0].1) }).collect::<Vec<_>>();
+        // By their priority; the most important tag of a group counts for it. Tags without a sign come last.
+        assert_eq!(parts(&round()), [("Victory".into(), s::TEXT), ("2 signs".into(), SOFT), ("12".into(), s::TEXT), ("Coop, Ranked".into(), GREY)]);
+        assert!(round_parts(&Phase::default()).is_empty());
+
+        let (mut b, _rt) = bench(vec![game(), clip("c1", "two", 12_000, 22_000, "avc1.640032")], vec![]);
+        b.page.view.opened = Some("recording:620".into());
+        b.frame(vec![]);
+        assert!(!b.buttons().iter().any(|x| x.0 == "About this phase"), "the game has just started");
+        // The bracket at the lower edge of the line, 20 s after the start of the game.
+        let over = on_line(&b, 50_000) + vec2(0.0, 18.0);
+        b.frame(vec![Input::PointerMoved(over)]);
+        assert!(b.has("Victory"));
+        b.frame(vec![Input::PointerMoved(over - vec2(0.0, 20.0))]);
+        assert!(!b.has("Victory"), "over it are the times");
+        b.click(over - vec2(0.0, 20.0));
+        let sign = button(&mut b, "About this phase");
+        b.frame(vec![Input::PointerMoved(sign)]);
+        assert!(b.has("Victory") && b.has("Coop, Ranked"));
+        // A clip has none, as in Steam.
+        b.page.view.opened = Some("/clips/c1".into());
+        b.frame(vec![]);
+        assert!(!b.buttons().iter().any(|x| x.0 == "About this phase"));
     }
 
     #[test]

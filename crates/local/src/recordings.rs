@@ -95,9 +95,42 @@ pub struct Session {
 pub struct Timeline {
     pub modes: Vec<(u64, Mode)>,
     pub states: Vec<(u64, String)>,
-    /// Start and length of a round, a match or a level.
-    pub phases: Vec<(u64, u64)>,
+    pub phases: Vec<Phase>,
     pub events: Vec<Event>,
+}
+
+/// A round, a match or a level.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Phase {
+    pub at: u64,
+    pub length: u64,
+    /// What the game says about it, like the class that was played.
+    pub tags: Vec<Tag>,
+    pub attributes: Vec<Attribute>,
+}
+
+impl Phase {
+    pub fn has(&self, time: u64) -> bool {
+        (self.at..=self.at + self.length).contains(&time)
+    }
+}
+
+/// A word about a round. Those of a group belong together.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tag {
+    pub group: String,
+    pub name: String,
+    /// As in [`Event`]. It can be empty.
+    pub icon: String,
+    pub priority: i64,
+}
+
+/// A value of a round: "Score" with "12".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Attribute {
+    pub group: String,
+    pub value: String,
+    pub priority: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -660,7 +693,9 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
     let mut out = Timeline::default();
     for e in entries {
         let Some(at) = count(e.get("time")).filter(|t| *t <= LONGEST) else { continue };
-        let text = |key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let text_of = |e: &Value, key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let priority_of = |e: &Value| e.get("priority").and_then(|p| p.as_i64().or_else(|| p.as_str()?.parse().ok())).unwrap_or(0);
+        let text = |key: &str| text_of(e, key);
         let length = count(e.get("duration")).unwrap_or(0).min(LONGEST);
         let kind = match e.get("type").and_then(Value::as_str).unwrap_or_default() {
             "gamemode" => {
@@ -678,7 +713,11 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
                 continue;
             }
             "phase" => {
-                out.phases.push((at, length));
+                let all = |key: &str| e.get(key).and_then(Value::as_array).into_iter().flatten();
+                let mut phase = Phase { at, length, ..Default::default() };
+                phase.tags = all("tags").map(|t| Tag { group: text_of(t, "group"), name: text_of(t, "name"), icon: text_of(t, "icon"), priority: priority_of(t) }).collect();
+                phase.attributes = all("attributes").map(|a| Attribute { group: text_of(a, "group"), value: text_of(a, "value"), priority: priority_of(a) }).collect();
+                out.phases.push(phase);
                 continue;
             }
             "achievement" => Kind::Achievement(text("achievement_name")),
@@ -689,12 +728,12 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
             // One of a newer Steam.
             _ => continue,
         };
-        let priority = e.get("priority").and_then(|p| p.as_i64().or_else(|| p.as_str()?.parse().ok())).unwrap_or(0);
+        let priority = priority_of(e);
         out.events.push(Event { at, length, kind, icon: text("icon"), title: text("title"), text: text("description"), priority });
     }
     out.modes.sort_by_key(|m| m.0);
     out.states.sort_by_key(|s| s.0);
-    out.phases.sort();
+    out.phases.sort_by_key(|p| (p.at, p.length));
     out.events.sort_by_key(|e| e.at);
     // As in Steam: the first mode counts from the start when it comes soon after it.
     if let Some(first) = out.modes.first_mut().filter(|m| m.0 < 10_000) {
@@ -708,7 +747,7 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
         Some(start) if end <= u64::from(u32::MAX) => (end.saturating_sub(start) * 1000).min(LONGEST),
         _ => 0,
     };
-    let last = out.events.iter().map(|e| e.at + e.length).chain(out.modes.iter().map(|m| m.0)).chain(out.states.iter().map(|s| s.0)).chain(out.phases.iter().map(|p| p.0 + p.1)).max();
+    let last = out.events.iter().map(|e| e.at + e.length).chain(out.modes.iter().map(|m| m.0)).chain(out.states.iter().map(|s| s.0)).chain(out.phases.iter().map(|p| p.at + p.length)).max();
     Ok((out, started, end.max(last.unwrap_or(0)).min(LONGEST)))
 }
 
@@ -1087,7 +1126,7 @@ mod tests {
         {"id":"3","time":"9000","type":"state_description","title":"Chapter 2"},
         {"id":"5","time":"20000","type":"event","icon":"steam_flag","title":"Flag","description":"Taken","priority":"50","duration":"4000"},
         {"id":"6","time":"30000","type":"usermarker","icon":"steam_marker"},
-        {"id":"7","time":"10000","type":"phase","duration":"25000"},
+        {"id":"7","time":"10000","type":"phase","duration":"25000","tags":[{"name":"Medic","group":"Class","icon":"steam_heart","priority":"20"}],"attributes":[{"group":"Score","value":"12","priority":5}]},
         {"id":"8","time":"31000","type":"screenshot","handle":"12345678901234567890"},
         {"id":"9","time":"1","type":"from_the_future"},
         {"id":"10","type":"error"}
@@ -1112,7 +1151,7 @@ mod tests {
         assert_eq!((v.codec.as_str(), v.size, v.fps), ("avc1.640032", (1920, 1080), 60));
         assert_eq!((s.started, s.length), (1_798_355_700, 60_000));
         assert_eq!(s.timeline.modes, [(0, Mode::Menus), (9000, Mode::Playing)]);
-        assert_eq!((s.timeline.states.as_slice(), s.timeline.phases.as_slice()), (&[(9000, "Chapter 2".to_string())][..], &[(10_000, 25_000)][..]));
+        assert_eq!((s.timeline.states.as_slice(), s.timeline.phases.as_slice()), (&[(9000, "Chapter 2".to_string())][..], &[Phase { at: 10_000, length: 25_000, tags: vec![Tag { group: "Class".into(), name: "Medic".into(), icon: "steam_heart".into(), priority: 20 }], attributes: vec![Attribute { group: "Score".into(), value: "12".into(), priority: 5 }] }][..]));
         let kinds: Vec<_> = s.timeline.events.iter().map(|e| (e.at, e.kind.clone())).collect();
         assert_eq!(kinds, [(12_000, Kind::Achievement("ACH_ONE".into())), (20_000, Kind::Event), (30_000, Kind::Marker), (31_000, Kind::Screenshot("12345678901234567890".into()))]);
         assert_eq!((s.timeline.events[1].length, s.timeline.events[1].priority, s.timeline.events[1].text.as_str()), (4000, 50, "Taken"));
@@ -1224,7 +1263,7 @@ mod tests {
         root.timeline("timeline_1_20261227_071500", &format!(r#"{{"daterecorded":"1798355700","entries":[{{"time":"{huge}","type":"event"}},{{"time":"5000","duration":"{huge}","type":"phase"}},{{"time":"6000","duration":"{huge}","type":"event"}}]}}"#));
         let r = list(&root.0).remove(0);
         let s = &r.sessions[0];
-        assert_eq!((s.videos[0].to, s.length, s.timeline.events.len(), s.timeline.phases[0].1), (LONGEST, LONGEST, 1, LONGEST));
+        assert_eq!((s.videos[0].to, s.length, s.timeline.events.len(), s.timeline.phases[0].length), (LONGEST, LONGEST, 1, LONGEST));
         // The same in a clip.
         let mine = root.0.join("mine");
         let folder = save_clip(&r, 0, 3000, &mine, "", 1_798_360_000).unwrap();

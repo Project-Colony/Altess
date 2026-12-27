@@ -2001,6 +2001,7 @@
 "The file that describes it is missing or damaged." = "描述此录像的文件缺失或已损坏。"
 "Its video files are missing." = "其视频文件缺失。"
 "Its video files are damaged." = "其视频文件已损坏。"
+"About this phase" = "关于此阶段"
 "Aurora can't write to {place}. Choose another folder." = "Aurora 无法写入 {place}。请选择其他文件夹。"
 
 # --- Shared copies, before a game ---
