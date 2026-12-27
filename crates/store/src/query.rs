@@ -355,6 +355,7 @@ impl From<RawItem> for QueryItem {
                 currency: String::new(),
                 formatted: bpo.as_ref().and_then(|b| b.formatted_final_price.clone()),
                 formatted_initial: bpo.as_ref().and_then(|b| b.formatted_original_price.clone()),
+                lowest: bpo.as_ref().and_then(|b| b.lowest.told(b.discount_pct.unwrap_or(0).into(), &b.formatted_final_price)),
             },
             formatted_price: bpo.as_ref().and_then(|b| b.formatted_final_price.clone()),
             formatted_original: bpo.as_ref().filter(|b| b.discount_pct.unwrap_or(0) > 0).and_then(|b| b.formatted_original_price.clone()),
@@ -496,8 +497,26 @@ struct RawPurchase {
     formatted_final_price: Option<String>,
     formatted_original_price: Option<String>,
     user_can_purchase_as_gift: Option<bool>,
+    #[serde(flatten)]
+    lowest: RawLowest,
     #[serde(default)]
     active_discounts: Vec<RawDiscount>,
+}
+
+/// The lowest price of the last 30 days, and whether it stands in the place of the percentage.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct RawLowest {
+    hide_discount_pct_for_compliance: bool,
+    formatted_lowest_recent_price: Option<String>,
+}
+
+impl RawLowest {
+    /// See [`Price::lowest`]. `now` is the price itself.
+    pub(crate) fn told(&self, discount: u32, now: &Option<String>) -> Option<String> {
+        let hidden = self.hide_discount_pct_for_compliance && discount > 0;
+        hidden.then(|| self.formatted_lowest_recent_price.clone().or(now.clone())).flatten()
+    }
 }
 
 #[derive(Deserialize)]

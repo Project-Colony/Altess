@@ -28,9 +28,9 @@ impl Store {
         for line in lines {
             let article = line.article();
             let (name, picture, apps) = names.iter().find(|n| n.0 == article).map(|n| (n.1.as_str(), n.2.as_str(), &n.3[..])).unwrap_or_default();
-            // One copy goes to the account: not when it has the games or another line is that copy.
+            // One copy goes to the account: not when it has one or another line is that copy.
             let taken = lines.iter().any(|l| l.article() == article && l.line_item_id != line.line_item_id && !l.is_gift);
-            let mine = !(taken || self.owns_all(apps));
+            let mine = !(taken || self.owns(ctx.state, article, apps));
             if let Some(act) = cart_line(&mut left, ctx.state, line, name, picture, mine) {
                 acts.push((act, super::more::one_app(article, apps), article, name));
             }
@@ -146,5 +146,27 @@ mod tests {
         assert_eq!((gift.article, gift.line, gift.app), (Article::Bundle(7), Some(2), 0));
         // Owning one of its games does not make it a gift only.
         assert!(bench.store.owns_all(&names[0].3) && !bench.store.owns_all(&names[1].3) && !bench.store.owns_all(&[]));
+    }
+
+    #[test]
+    fn an_edition_goes_to_an_account_that_has_the_game() {
+        let lines = [model::CartLine { line_item_id: 1, package_id: 412454, is_gift: true, ..Default::default() }];
+        let names = [(Article::Package(412454), "Ultimate Edition".to_owned(), String::new(), vec![1174180])];
+        // What a click on "For my account" asks for.
+        let choose = |bench: &mut Bench| {
+            let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.steam_cart_lines(ui, ctx, &lines, &names);
+            let at = |texts: &[(Rect, String)], text: &str| texts.iter().find(|t| t.1 == text).expect("the entry").0.center();
+            let texts = bench.frame(draw).1;
+            let texts = bench.click(at(&texts, "This is a gift"), draw).1;
+            bench.click(at(&texts, "For my account"), draw);
+            std::mem::take(&mut bench.sent)
+        };
+        let mut bench = Bench::new();
+        bench.store.owned.insert(1174180);
+        assert!(matches!(choose(&mut bench)[..], [client::Command::CartModify { line_item_id: 1, gift: false, gift_to: None }]));
+        // With a license of the edition itself only somebody else can have it.
+        let mut bench = Bench::new();
+        bench.state.packages.insert(412454);
+        assert!(choose(&mut bench).is_empty());
     }
 }

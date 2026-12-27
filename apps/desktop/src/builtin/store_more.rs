@@ -880,7 +880,7 @@ impl Store {
         let mut acts = Vec::new();
         for l in &lines {
             let (name, art, apps) = names.iter().find(|n| n.0 == l.article()).map(|n| (n.1.as_str(), n.2.as_str(), &n.3[..])).unwrap_or_default();
-            let owned = self.owns_all(apps);
+            let owned = self.owns(ctx.state, l.article(), apps);
             let same: Vec<model::CartLine> = lines.iter().filter(|x| x.article() == l.article()).cloned().collect();
             if let Some(a) = cart_row(ui, t, ctx, l, &same, name, art, None, owned) {
                 acts.push((a, one_app(l.article(), apps), l.article(), name));
@@ -930,6 +930,17 @@ impl Store {
         !apps.is_empty() && apps.iter().all(|app| self.owned.contains(app))
     }
 
+    /// Whether the account has this already, so that it can only give it away.
+    /// A package names its games, but not what else it brings: the games of
+    /// Red Dead Redemption 2 and of its Ultimate Edition are the same. Only a
+    /// license of the package itself counts.
+    pub(super) fn owns(&self, state: &client::State, article: Article, apps: &[AppId]) -> bool {
+        match article {
+            Article::Package(id) => state.packages.contains(&id),
+            Article::Bundle(_) => self.owns_all(apps),
+        }
+    }
+
     /// Add a copy like Steam does: for this account when it can be, else as
     /// a gift (already owned, or a copy for the account is in the cart).
     pub(super) fn add_to_cart(&mut self, ctx: &mut Ctx, popup: CartPopup) {
@@ -954,6 +965,10 @@ impl Store {
                 p.waiting = false;
             }
         }
+        let owned = match pop.article {
+            Article::Package(_) => self.owns(ctx.state, pop.article, &[]),
+            Article::Bundle(_) => pop.owned,
+        };
         let mut close = false;
         let mut acts = Vec::new();
         ui::widgets::modal(ui.ctx(), egui::Id::unique("cart-popup")).show(ui.ctx(), |ui| {
@@ -972,7 +987,7 @@ impl Store {
             }
             egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
                 for l in &lines {
-                    if let Some(a) = cart_row(ui, t, ctx, l, &lines, &pop.name, &pop.art, pop.price.as_ref(), pop.owned) {
+                    if let Some(a) = cart_row(ui, t, ctx, l, &lines, &pop.name, &pop.art, pop.price.as_ref(), owned) {
                         acts.push(a);
                     }
                     ui.add_space(6.0);
@@ -1239,6 +1254,7 @@ pub struct CartPopup {
     /// (price, original price, discount %) as shown on the game page.
     /// `None`: the one that Steam's cart has.
     pub price: Option<(String, Option<String>, u8)>,
+    /// The account has it already: the copy is a gift.
     pub owned: bool,
     /// Just added: Steam hasn't sent the cart back yet.
     pub waiting: bool,

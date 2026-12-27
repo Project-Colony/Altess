@@ -738,6 +738,7 @@ impl Extension for Store {
             self.demo_ignored.clear();
             self.demo_wish_removed.clear();
             self.demo_wish_added.clear();
+            self.steam_forget_demo();
         }
         if let client::Event::FreeLicense { app_id, result } = event {
             if self.free_pending == Some(*app_id) {
