@@ -2,7 +2,7 @@
 //! collection, a guide, or a picture or video that somebody shared.
 
 use super::*;
-use crate::builtin::hub::{HubView, Io, View, error, files, rich, subscribed};
+use crate::builtin::hub::{HubView, Io, View, error, files, rich, subscribed, want_marks};
 use crate::steam::glyphs;
 use client::hub::{COLLECTION, FileEntry, FileKind, Item};
 use egui::{Id, Margin, Stroke, pos2};
@@ -123,6 +123,55 @@ fn rating(ui: &Ui, at: egui::Pos2, it: &Item) {
     let votes = e.votes_up + e.votes_down;
     let text = if stars.is_some() { t!("{n} ratings", n = parts::count(votes.into())) } else { t!("Not enough ratings").to_owned() };
     s::line(ui.painter(), at + vec2(0.0, 35.0), Align::Max, &text, w::font(11.0), hex(0x919191));
+}
+
+/// The awards from this number on can still be bought. Steam shows those one by
+/// one, and only the sum of the older ones until it is clicked.
+const FOR_SALE: u32 = 24;
+
+/// What a row of awards takes over the buttons, with the room under it.
+fn awards_height(e: &FileEntry) -> f32 {
+    if e.awards.is_empty() { 0.0 } else { 35.0 }
+}
+
+/// The awards of a file in boxes 30 high from `at` on, as far as they fit over `wide`.
+fn awards(ui: &Ui, at: egui::Pos2, wide: f32, e: &FileEntry) {
+    let id = Id::unique(("steam-awards", e.id));
+    let all = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let p = ui.painter();
+    let mut x = at.x;
+    let mut frame = |id: u32, count: u32, hint: &str| {
+        let text = (count > 1 || id == 0).then(|| p.layout_no_wrap(count.to_string(), w::font_bold(12.0), HEAD));
+        let rect = Rect::from_min_size(pos2(x + 2.0, at.y), vec2(26.0 + text.as_ref().map_or(0.0, |t| t.size().x + 3.0), 30.0));
+        if rect.right() > at.x + wide {
+            return None;
+        }
+        x = rect.right() + 2.0;
+        let resp = web::spot(ui, ("award-of", id), rect, hint);
+        p.rect_filled(rect, CornerRadius::same(5), w::mix(Color32::from_black_alpha(51), Color32::from_white_alpha(51), web::over(ui, &resp)));
+        if let Some(text) = text {
+            s::galley(p, rect.left_center() + vec2(25.0, 0.0), Align::Min, text, HEAD);
+        }
+        Some((resp, Rect::from_center_size(rect.left_center() + vec2(12.0, 0.0), egui::Vec2::splat(20.0))))
+    };
+    let mut shown: Vec<(u32, u32)> = e.awards.iter().copied().filter(|a| all || a.0 >= FOR_SALE).collect();
+    shown.sort_by_key(|a| std::cmp::Reverse(a.1));
+    for (id, count) in shown {
+        let Some((resp, picture)) = frame(id, count, t!("Award")) else { return };
+        // Steam's own picture, from where its pages have it.
+        w::paint_contain(ui, picture, &format!("https://store.akamai.steamstatic.com/public/images/loyalty/reactions/still/{id}.png"), Align2::CENTER_CENTER);
+        if resp.on_hover_text(crate::links::where_it_opens()).clicked() {
+            crate::links::open_http(&format!("https://steamcommunity.com/sharedfiles/filedetails/?id={}", e.id));
+        }
+    }
+    let older: u32 = e.awards.iter().filter(|a| a.0 < FOR_SALE).map(|a| a.1).sum();
+    if !all && older > 0 {
+        let Some((resp, picture)) = frame(0, older, t!("Show all awards")) else { return };
+        glyphs::paint(ui, picture.shrink(2.0), glyphs::RIBBON, hex(0x7cc5fb));
+        if resp.on_hover_text(t!("Show all awards")).clicked() {
+            ui.data_mut(|d| d.insert_temp(id, true));
+        }
+    }
 }
 
 /// The buttons under a file: rate, favorite, share, collection, report.
@@ -259,7 +308,7 @@ fn showcase(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
         3..=6 => 81.0,
         _ => 100.0,
     };
-    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 373.0 + under + 46.0), Sense::hover());
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 373.0 + under + 46.0 + awards_height(e)), Sense::hover());
     let blue = hex(0x4080b7);
     w::gradient_rounded(ui.painter(), all, blue.gamma_multiply(0.4), blue.gamma_multiply(0.2), false, CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 });
     let big = Rect::from_min_size(all.min + vec2(15.0, 15.0), vec2(636.0, 358.0));
@@ -299,6 +348,7 @@ fn showcase(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
         });
     }
     let row = Rect::from_min_size(pos2(big.left(), all.bottom() - 46.0), vec2(big.width(), 30.0));
+    awards(ui, row.min - vec2(0.0, 35.0), row.width(), e);
     actions(&mut ui.new_child(egui::UiBuilder::new().max_rect(row)), io, it);
 
     // At the right.
@@ -368,7 +418,7 @@ fn facts(ui: &mut Ui, it: &Item, wide: f32) {
     let e = &it.entry;
     let mut rows = Vec::new();
     if e.size > 0 {
-        rows.push((t!("File Size"), ui::bytes(e.size)));
+        rows.push((t!("File Size"), parts::megabytes(e.size)));
     }
     rows.push((t!("Posted|file"), parts::exact(e.created)));
     if e.updated > e.created + 60 {
@@ -381,26 +431,33 @@ fn facts(ui: &mut Ui, it: &Item, wide: f32) {
     }
 }
 
-/// Whether the item is on this computer or subscribed to, and what to remove then.
-fn is_subscribed(io: &Io, e: &FileEntry, listed: bool) -> (bool, Option<local::manage::WorkshopItem>) {
-    let here = io.local.games.iter().find(|g| g.app_id == e.app_id).and_then(|g| local::manage::workshop_items(g).into_iter().find(|i| i.id == e.id));
-    (subscribed(e.id).unwrap_or(listed || here.is_some()), here)
+/// The items of a game's Workshop on this computer. Read once for a page: a
+/// game can have thousands.
+fn installed(io: &Io, app: AppId) -> HashSet<u64> {
+    io.local.games.iter().find(|g| g.app_id == app).map(|g| local::manage::workshop_items(g).into_iter().map(|i| i.id).collect()).unwrap_or_default()
 }
 
-fn toggle_subscription(io: &mut Io, e: &FileEntry, on: bool, here: Option<local::manage::WorkshopItem>) {
+/// Whether the account subscribes to an item. Until Steam has said so, what is
+/// on this computer (`here`) counts.
+fn is_subscribed(io: &Io, here: &HashSet<u64>, id: u64, listed: bool) -> bool {
+    subscribed(io.state, id).unwrap_or(listed || here.contains(&id))
+}
+
+fn toggle_subscription(io: &mut Io, e: &FileEntry, on: bool) {
     if !on {
         return io.send(Command::WorkshopSubscribe { app_id: e.app_id, file_id: e.id });
     }
-    io.send(Command::UnsubscribeWorkshop { app_id: e.app_id, file_id: e.id });
-    if let Some(item) = here {
-        let _ = local::manage::delete_workshop_files(&item);
-    }
+    // Deletes its files too.
+    io.send(Command::WorkshopChange { app_id: e.app_id, add: Vec::new(), remove: vec![e.id], only: false });
 }
 
 /// The box with the green button, 92 high.
 fn subscribe_box(ui: &mut Ui, io: &mut Io, it: &Item) {
     let e = &it.entry;
-    let (on, here) = is_subscribed(io, e, it.subscribed);
+    if let Some(ask) = want_marks(io.state, e.app_id, std::iter::once(e.id).chain(it.required.iter().map(|i| i.id))) {
+        io.send(ask);
+    }
+    let on = is_subscribed(io, &installed(io, e.app_id), e.id, it.subscribed);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, hex(0x151515).gamma_multiply(0.36));
     parts::frame(ui.painter(), rect, hex(0x35465e), 0);
@@ -428,7 +485,7 @@ fn subscribe_box(ui: &mut Ui, io: &mut Io, it: &Item) {
     let ink = w::mix(ink, Color32::WHITE, k);
     s::galley(ui.painter(), button.left_center() + vec2(38.0, 0.0), Align::Min, web::cut(ui.painter(), label, w::font(15.0), ink, 118.0), ink);
     if resp.on_hover_text(if on { t!("Remove it from this game and delete its files") } else { t!("Steam downloads it with the game") }).clicked() {
-        toggle_subscription(io, e, on, here);
+        toggle_subscription(io, e, on);
     }
 }
 
@@ -468,14 +525,16 @@ fn rich_text(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, text: &str, 
 /// Without the line breaks that Steam leaves out: after a title, and at the
 /// ends of a list.
 fn tidy(text: &str) -> String {
-    let mut out = text.replace("\r\n", "\n");
-    for tag in ["[/h1]", "[/h2]", "[/h3]", "[list]", "[olist]", "[/list]", "[/olist]"] {
-        while out.contains(&format!("{tag}\n\n")) {
-            out = out.replace(&format!("{tag}\n\n"), &format!("{tag}\n"));
-        }
-        if !matches!(tag, "[/list]" | "[/olist]") {
-            out = out.replace(&format!("{tag}\n"), tag);
-        }
+    let text = text.replace("\r\n", "\n");
+    let mut out = String::with_capacity(text.len());
+    for piece in text.split_inclusive(']') {
+        // The breaks that followed the tag before stand at the start of this piece.
+        let kept = match &out {
+            o if ["[/h1]", "[/h2]", "[/h3]", "[list]", "[olist]"].iter().any(|tag| o.ends_with(tag)) => piece.trim_start_matches('\n'),
+            o if ["[/list]", "[/olist]"].iter().any(|tag| o.ends_with(tag)) && piece.starts_with('\n') => &piece[piece.len() - piece.trim_start_matches('\n').len() - 1..],
+            _ => piece,
+        };
+        out.push_str(kept);
     }
     out
 }
@@ -497,12 +556,13 @@ fn required(ui: &mut Ui, io: &mut Io, it: &Item) {
         ui.add_space(2.0);
         web::paragraph(ui, t!("This item requires all of the following other items"), w::font(12.0), 17.0, parts::FAINT, 0);
         ui.add_space(6.0);
+        let here = installed(io, it.entry.app_id);
         for (i, need) in it.required.iter().enumerate() {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
             let resp = web::spot(ui, ("needs", i), rect, &need.title);
             let k = web::over(ui, &resp);
             ui.painter().rect_filled(rect, CornerRadius::ZERO, w::mix(BOX, hex(0x35526b), k));
-            let (on, _) = is_subscribed(io, need, false);
+            let on = is_subscribed(io, &here, need.id, false);
             let color = w::mix(hex(0xebebeb), web::LINK, k);
             s::galley(ui.painter(), rect.left_center() + vec2(7.0, 0.0), Align::Min, web::cut(ui.painter(), &need.title, w::font(14.0), color, rect.width() - if on { 34.0 } else { 14.0 }), color);
             if on {
@@ -591,21 +651,28 @@ fn collection_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &I
     ui.painter().rect_filled(head, CornerRadius::ZERO, hex(0x1b1b1b).gamma_multiply(0.8));
     s::galley(ui.painter(), head.min + vec2(16.0, 35.0), Align::Min, web::cut(ui.painter(), &e.title, w::font(30.0), Color32::WHITE, head.width() - 190.0), Color32::WHITE);
     rating(ui, pos2(head.right() - 20.0, head.top() + 18.0), it);
-    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+    let high = if e.awards.is_empty() { 46.0 } else { 78.0 };
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
     ui.painter().rect_filled(bar, CornerRadius::ZERO, hex(0x2a3c53).gamma_multiply(0.8));
-    actions(&mut ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(8.0, 8.0)))), io, it);
+    awards(ui, bar.min + vec2(6.0, 7.0), bar.width() - 12.0, e);
+    let row = if e.awards.is_empty() { bar.shrink2(vec2(8.0, 8.0)) } else { bar.shrink2(vec2(8.0, 0.0)).with_min_y(bar.bottom() - 36.0) };
+    actions(&mut ui.new_child(egui::UiBuilder::new().max_rect(row)), io, it);
     ui.add_space(41.0);
+    let here = installed(io, e.app_id);
+    if let Some(ask) = want_marks(io.state, e.app_id, it.required.iter().map(|i| i.id)) {
+        io.send(ask);
+    }
     parts::columns(
         ui,
         &mut (&mut *hv, &mut *io),
         |ui, (hv, io)| {
             description(hv, ui, t, io, t!("Description"), &it.description);
-            subscribe_all(ui, io, it);
             part_title(ui, t!("Items|collection"), Some(it.required.len()));
-            ui.add_space(7.0);
+            ui.add_space(5.0);
+            subscribe_all(ui, io, &here, it);
             for (i, item) in it.required.iter().enumerate() {
-                collected(ui, io, i, item);
                 ui.add_space(2.0);
+                collected(ui, io, &here, i, item);
             }
         },
         |ui, (_, io)| {
@@ -634,28 +701,115 @@ fn collection_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &I
     ui.add_space(20.0);
 }
 
-/// "Subscribe to all" or, once every item is there, its opposite.
-fn subscribe_all(ui: &mut Ui, io: &mut Io, it: &Item) {
+/// The box with the two buttons for all items of a collection, 50 high.
+fn subscribe_all(ui: &mut Ui, io: &mut Io, here: &HashSet<u64>, it: &Item) {
     if it.required.is_empty() {
         return;
     }
-    let states: Vec<_> = it.required.iter().map(|i| is_subscribed(io, i, false)).collect();
-    let all = states.iter().all(|s| s.0);
-    ui.horizontal(|ui| {
-        let label = if all { t!("Unsubscribe from all") } else { t!("Subscribe to all") };
-        if web::button(ui, label, if all { Look::Tint } else { Look::Buy }).clicked() {
-            for (item, (on, here)) in it.required.iter().zip(states).filter(|(_, s)| s.0 == all) {
-                toggle_subscription(io, item, on, here);
-            }
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(51));
+    let mut x = rect.left() + 10.0;
+    let mut button = |label: &str, add: bool| {
+        let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(14.0), Color32::PLACEHOLDER);
+        let rect = Rect::from_min_size(pos2(x, rect.top() + 10.0), vec2(text.size().x + 40.0, 30.0));
+        x = rect.right() + 5.0;
+        let resp = web::spot(ui, ("all-items", add), rect, label);
+        let k = web::over(ui, &resp);
+        ui.painter().rect_filled(rect, CornerRadius::same(3), w::mix(Color32::from_black_alpha(102), hex(0x97c0e3), k));
+        let ink = w::mix(hex(0x939393), hex(0x3c3d3e), k);
+        let sign = Rect::from_center_size(rect.left_center() + vec2(16.0, 0.0), egui::Vec2::splat(12.0));
+        if add {
+            plus(ui.painter(), sign, w::mix(hex(0x8bb92b), ink, k));
+        } else {
+            let (c, line) = (sign.center(), Stroke::new(2.0, ink));
+            ui.painter().line_segment([c - vec2(4.5, 4.5), c + vec2(4.5, 4.5)], line);
+            ui.painter().line_segment([c + vec2(-4.5, 4.5), c + vec2(4.5, -4.5)], line);
         }
-    });
-    ui.add_space(24.0);
+        s::galley(ui.painter(), rect.left_center() + vec2(28.0, 0.0), Align::Min, text, ink);
+        resp.clicked()
+    };
+    // Steam asks whether to add to the subscriptions or to put these in their place.
+    let id = Id::unique(("steam-subscribe-all", it.entry.id));
+    if button(t!("Subscribe to all"), true) {
+        ui.data_mut(|d| d.insert_temp(id, Question::How));
+    }
+    let app_id = it.entry.app_id;
+    let of = |io: &Io, on: bool| -> Vec<u64> { it.required.iter().filter(|i| is_subscribed(io, here, i.id, false) == on).map(|i| i.id).collect() };
+    if button(t!("Unsubscribe from all"), false) {
+        let remove = of(io, true);
+        if !remove.is_empty() {
+            io.send(Command::WorkshopChange { app_id, add: Vec::new(), remove, only: false });
+        }
+    }
+    let Some(question) = ui.data(|d| d.get_temp::<Question>(id)) else { return };
+    let next = question.ask(ui, id);
+    if let Some(next) = next {
+        ui.data_mut(|d| match next {
+            Next::Ask(question) => drop(d.insert_temp(id, question)),
+            Next::Close | Next::Add | Next::Replace => drop(d.remove::<Question>(id)),
+        });
+        let add = of(io, false);
+        match next {
+            Next::Add if !add.is_empty() => io.send(Command::WorkshopChange { app_id, add, remove: Vec::new(), only: false }),
+            // All of them: what is here already must not be taken for one of the others.
+            Next::Replace => io.send(Command::WorkshopChange { app_id, add: it.required.iter().map(|i| i.id).collect(), remove: Vec::new(), only: true }),
+            _ => {}
+        }
+    }
+}
+
+/// The question before a whole collection is subscribed to, and the second one
+/// before it takes the place of every other subscription.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Question {
+    How,
+    Sure,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Next {
+    Ask(Question),
+    Close,
+    Add,
+    Replace,
+}
+
+impl Question {
+    fn ask(self, ui: &Ui, id: Id) -> Option<Next> {
+        let (title, text, buttons, answers): (_, _, &[_], [Next; 2]) = match self {
+            Question::How => (
+                t!("Subscribe to all"),
+                t!("Do you want to add the items of this collection to your subscriptions, or should your subscriptions contain only the items of this collection?").to_owned(),
+                &[(t!("Add Only"), s::Look::Blue, true), (t!("Overwrite My Subscriptions"), s::Look::Grey, true), (t!("Cancel"), s::Look::Grey, true)],
+                [Next::Add, Next::Ask(Question::Sure)],
+            ),
+            Question::Sure => (
+                t!("Overwrite My Subscriptions"),
+                t!("Are you sure that you want to overwrite your subscriptions? All your subscriptions of this game are removed, with their files on this computer, and the items of this collection take their place.").to_owned(),
+                &[(t!("Yes, Overwrite My Subscriptions"), s::Look::Red, true), (t!("Cancel"), s::Look::Grey, true)],
+                [Next::Replace, Next::Close],
+            ),
+        };
+        let modal = w::modal(ui.ctx(), id.with("question")).show(ui.ctx(), |ui| {
+            ui.set_width(s::dialog_width(ui.ctx(), 560.0));
+            s::dialog_title(ui, title, self == Question::Sure);
+            s::dialog_text(ui, &text);
+            s::dialog_buttons(ui, buttons)
+        });
+        match modal.inner {
+            Some(i) => Some(answers.get(i).copied().unwrap_or(Next::Close)),
+            None => modal.should_close().then_some(Next::Close),
+        }
+    }
 }
 
 /// An item of a collection, 105 high, with its own button.
-fn collected(ui: &mut Ui, io: &mut Io, i: usize, e: &FileEntry) {
+fn collected(ui: &mut Ui, io: &mut Io, here: &HashSet<u64>, i: usize, e: &FileEntry) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 105.0), Sense::hover());
     let resp = web::spot(ui, ("collected", i), rect.with_max_x(rect.right() - 60.0), &e.title);
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let k = web::over(ui, &resp);
     ui.painter().rect_filled(rect, CornerRadius::ZERO, w::mix(hex(0x263a50), hex(0x35526b), k));
     let picture = Rect::from_min_size(rect.min, egui::Vec2::splat(100.0));
@@ -674,7 +828,7 @@ fn collected(ui: &mut Ui, io: &mut Io, i: usize, e: &FileEntry) {
     if resp.clicked() {
         io.go(View::Item(e.id));
     }
-    let (on, here) = is_subscribed(io, e, false);
+    let on = is_subscribed(io, here, e.id, false);
     let button = Rect::from_min_size(pos2(rect.right() - 47.0, rect.top() + 37.5), vec2(32.0, 30.0));
     let resp = web::spot(ui, ("take", i), button, if on { t!("Unsubscribe") } else { t!("Subscribe") });
     let k = web::over(ui, &resp);
@@ -683,7 +837,7 @@ fn collected(ui: &mut Ui, io: &mut Io, i: usize, e: &FileEntry) {
     let sign = Rect::from_center_size(button.center(), egui::Vec2::splat(14.0));
     if on { web::tick(&p, sign.shrink(1.0), 2.5, hex(0xa4c25a)) } else { plus(&p, sign, Color32::WHITE) }
     if resp.on_hover_text(if on { t!("Unsubscribe") } else { t!("Subscribe") }).clicked() {
-        toggle_subscription(io, e, on, here);
+        toggle_subscription(io, e, on);
     }
 }
 
@@ -701,7 +855,8 @@ fn picture_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item
     preview(hv, ui, t, all.with_max_y(all.bottom() - 77.0).shrink2(vec2(1.0, 0.0)), Some(&picture));
     let y = all.bottom() - 62.5;
     glyphs::paint(ui, Rect::from_center_size(pos2(all.left() + 16.0, y), egui::Vec2::splat(15.0)), glyphs::THUMB, hex(0x7cc5fb));
-    s::line(ui.painter(), pos2(all.left() + 30.0, y), Align::Min, &parts::count(e.votes_up.into()), w::font(14.0), hex(0x7cc5fb));
+    let end = s::line(ui.painter(), pos2(all.left() + 30.0, y), Align::Min, &parts::count(e.votes_up.into()), w::font(14.0), hex(0x7cc5fb)).right();
+    awards(ui, pos2(end + 10.0, y - 15.0), 590.0 - (end - all.left()), e);
     let row = Rect::from_min_size(pos2(all.left() + 7.0, all.bottom() - 36.0), vec2(620.0, 30.0));
     actions(&mut ui.new_child(egui::UiBuilder::new().max_rect(row)), io, it);
     let logo = Rect::from_min_size(pos2(all.right() - 301.0, all.bottom() - 71.0), vec2(107.0, 40.0));
@@ -786,9 +941,11 @@ fn guide_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) 
     ui.allocate_rect(Rect::from_min_max(place.min, pos2(place.right(), text.min_rect().bottom() + 16.0)), Sense::hover());
     let bottom = ui.cursor().top();
     ui.painter().set(under, s::shaded(Rect::from_min_max(from, pos2(from.x + wide, bottom)), 1, 1, 0.0, |_| hex(0x5485b7).gamma_multiply(0.2)));
-    let (bar, _) = ui.allocate_exact_size(vec2(wide, 50.0), Sense::hover());
+    let over = awards_height(e);
+    let (bar, _) = ui.allocate_exact_size(vec2(wide, 50.0 + over), Sense::hover());
     ui.painter().rect_filled(bar, CornerRadius::ZERO, hex(0x223349));
-    actions(&mut ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 10.0)))), io, it);
+    awards(ui, bar.min + vec2(8.0, 10.0), wide - 16.0, e);
+    actions(&mut ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 10.0)).with_min_y(bar.top() + 10.0 + over))), io, it);
     ui.add_space(25.0);
 
     let sections: &[hub::Section] = match guide {
@@ -958,6 +1115,8 @@ mod tests {
 
     #[test]
     fn titles_and_lists_leave_no_empty_lines() {
+        let long = format!("[h1]x[/h1]{}y[/list]{0}z", "\n".repeat(200_000));
+        assert_eq!(tidy(&long), "[h1]x[/h1]y[/list]\nz");
         assert_eq!(tidy("[h2]Install[/h2]\n\n[list]\n[*]One\n[/list]\n\nText\n\nMore"), "[h2]Install[/h2][list][*]One\n[/list]\nText\n\nMore");
     }
 

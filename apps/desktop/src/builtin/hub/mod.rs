@@ -268,16 +268,29 @@ pub fn route(url: &str) -> Option<View> {
     }
 }
 
-/// Workshop subscriptions changed this session (the Workshop browser and the
-/// item page share them).
-static SUBSCRIBED: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
-
-pub fn set_subscribed(id: u64, on: bool) {
-    SUBSCRIBED.lock().unwrap().get_or_insert_with(Default::default).insert(id, on);
+/// Whether the account subscribes to a Workshop item, once Steam has said so
+/// or it was changed here.
+pub fn subscribed(state: &State, id: u64) -> Option<bool> {
+    state.hub.marks.get(&id)?.subscribed
 }
 
-pub fn subscribed(id: u64) -> Option<bool> {
-    SUBSCRIBED.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied())
+/// The question what the account has to do with items of a Workshop: for those
+/// that nothing is known of, and again after a minute without an answer.
+pub fn want_marks(state: &State, app_id: AppId, ids: impl Iterator<Item = u64>) -> Option<Command> {
+    static ASKED: Mutex<Option<(SteamId, HashMap<u64, std::time::Instant>)>> = Mutex::new(None);
+    if state.steam_id == 0 {
+        return None;
+    }
+    let mut asked = ASKED.lock().unwrap();
+    if asked.as_ref().is_none_or(|a| a.0 != state.steam_id) {
+        *asked = Some((state.steam_id, HashMap::new()));
+    }
+    let asked = &mut asked.as_mut()?.1;
+    let now = std::time::Instant::now();
+    let old = |at: &std::time::Instant| now.duration_since(*at) >= std::time::Duration::from_secs(60);
+    let file_ids: Vec<u64> = ids.filter(|id| subscribed(state, *id).is_none() && asked.get(id).is_none_or(old)).collect();
+    asked.extend(file_ids.iter().map(|id| (*id, now)));
+    (!file_ids.is_empty()).then_some(Command::Hub(Request::Marks { app_id, file_ids }))
 }
 
 /// What a view needs from the app while it draws; commands, actions and
@@ -684,14 +697,24 @@ impl Extension for Hub {
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
         match event {
-            Event::WorkshopSubscribed { file_id, result: Ok(()) } => set_subscribed(*file_id, true),
-            Event::WorkshopUnsubscribed { file_id, result } => match result {
-                Ok(()) => {
-                    set_subscribed(*file_id, false);
-                    ctx.toast(t!("Unsubscribed. Steam will remove it from the game."));
-                }
+            Event::WorkshopUnsubscribed { result, .. } => match result {
+                Ok(()) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
                 Err(e) => ctx.toast(e.clone()),
             },
+            Event::WorkshopChangeDone { on, off, failed, why } => {
+                let count = |n: &usize| crate::steam::web_style::count(*n as u64);
+                match (on, off) {
+                    (0, 0) => {}
+                    (1, 0) => ctx.toast(t!("Subscribed. Downloading it if the game is installed…")),
+                    (0, 1) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
+                    (on, 0) => ctx.toast(t!("Subscribed to {n} items", n = count(on))),
+                    (0, off) => ctx.toast(t!("Unsubscribed from {n} items", n = count(off))),
+                    (on, off) => ctx.toast(t!("Subscribed to {n} items, unsubscribed from {m}", n = count(on), m = count(off))),
+                }
+                if *failed > 0 {
+                    ctx.toast(t!("{n} items could not be changed: {error}", n = count(failed), error = why));
+                }
+            }
             Event::Hub(hub::Response::Voted { result: Err(e), .. }) => ctx.toast(t!("Couldn't save your rating: {error}", error = e)),
             Event::Hub(hub::Response::Favorited { add, result, .. }) => ctx.toast(match (result, add) {
                 (Ok(()), true) => t!("Added to your favorites").to_string(),

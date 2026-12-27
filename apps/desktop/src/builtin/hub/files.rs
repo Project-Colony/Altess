@@ -707,7 +707,7 @@ fn item_side(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &hub::It
         if workshop {
             let installed = io.local.games.iter().find(|g| g.app_id == e.app_id).map(|g| local::manage::workshop_items(g)).unwrap_or_default();
             let local_item = installed.iter().find(|i| i.id == e.id).cloned();
-            let on = super::subscribed(e.id).unwrap_or(it.subscribed || local_item.is_some());
+            let on = super::subscribed(io.state, e.id).unwrap_or(it.subscribed || local_item.is_some());
             if on {
                 ui.horizontal(|ui| {
                     w::pill(ui, &t!("Subscribed"), t.play, t.play.gamma_multiply(0.15));

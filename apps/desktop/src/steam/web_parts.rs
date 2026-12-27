@@ -112,9 +112,9 @@ pub fn option(ui: &mut Ui, label: &str, count: Option<&str>, on: bool, out: f32)
     let color = w::mix(hex(0xebebeb), web::LINK, if on { 0.0 } else { web::over(ui, &resp) });
     let mut room = rect.width();
     if let Some(count) = count {
-        room = s::line(p, pos2(rect.right() - 6.0, rect.center().y), Align::Max, count, w::font(14.0), if on { Color32::WHITE } else { hex(0xc6c6c6) }).left() - rect.left() - 10.0;
+        room = s::line(p, pos2(rect.right() - 6.0, rect.center().y + 1.0), Align::Max, count, w::font(14.0), if on { Color32::WHITE } else { hex(0xc6c6c6) }).left() - rect.left() - 10.0;
     }
-    s::galley(p, rect.left_center(), Align::Min, web::cut(p, label, w::font(14.0), color, room), color);
+    s::galley(p, rect.left_center() + vec2(0.0, 1.0), Align::Min, web::cut(p, label, w::font(14.0), color, room), color);
     s::focus(ui, &resp, rect, CornerRadius::ZERO);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -353,12 +353,24 @@ pub fn select_row(ui: &mut Ui, label: &str, on: bool) -> bool {
 
 /// A dotted line, as under the titles of guides.
 pub fn dotted(p: &Painter, x: std::ops::RangeInclusive<f32>, y: f32, color: Color32) {
-    p.add(Shape::dotted_line(&[pos2(*x.start(), y), pos2(*x.end(), y)], color, 2.0, 0.5));
+    // Every other point, sharp: rounded dots so close run into one line.
+    let (from, top) = (x.start().round(), (y - 0.5).round());
+    let mut mesh = egui::Mesh::default();
+    for i in 0..((x.end() - from) / 2.0).max(0.0) as usize {
+        mesh.add_colored_rect(Rect::from_min_size(pos2(from + 2.0 * i as f32, top), Vec2::splat(1.0)), color);
+    }
+    p.add(mesh);
 }
 
 /// A number as the older pages write it, with commas in every language.
 pub fn count(n: u64) -> String {
     web::grouped(n, ',')
+}
+
+/// The size of a file as the older pages write it: "0.281 MB" in every language.
+pub fn megabytes(bytes: u64) -> String {
+    let whole = (bytes as f64 / 1024.0 / 1024.0 * 1000.0).round() as u64;
+    format!("{}.{:03} MB", web::grouped(whole / 1000, ','), whole % 1000)
 }
 
 /// How long ago something was, on the same day.
@@ -422,6 +434,11 @@ mod tests {
                 assert!(numbers.windows(2).all(|n| n[0].zip(n[1]).is_none_or(|(a, b)| b == a + 1)), "{page} of {pages}: {numbers:?}");
             }
         }
+    }
+
+    #[test]
+    fn sizes_are_in_megabytes_with_three_places() {
+        assert_eq!([294_912, 144_638_978, 5_000_000_000].map(megabytes), ["0.281 MB", "137.938 MB", "4,768.372 MB"]);
     }
 
     #[test]
