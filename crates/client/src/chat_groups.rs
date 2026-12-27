@@ -557,7 +557,7 @@ pub fn create_group(conn: Connection, me: SteamId, active: ActiveGroups, name: O
     });
 }
 
-pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String>, sink: Sink) {
+pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String>, sink: Sink) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut gid = group_id.unwrap_or(0);
         let mut cid = chat_id;
@@ -606,7 +606,7 @@ pub fn join_group(conn: Connection, me: SteamId, active: ActiveGroups, group_id:
             }
             Err(e) => sink(Event::Error(format!("Couldn't join group chat: {e}"))),
         }
-    });
+    })
 }
 
 fn invite_info_from_summary(

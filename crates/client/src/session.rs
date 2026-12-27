@@ -771,6 +771,8 @@ struct Online {
     cache_dirty: bool,
     cache_saved: std::time::Instant,
     active_groups: crate::chat_groups::ActiveGroups,
+    /// Groups whose chat was asked for and has not come yet.
+    clan_chats: std::sync::Arc<std::sync::Mutex<HashSet<SteamId>>>,
     voice: crate::voice::Voice,
     /// Games compiling their shaders before launch; set to skip the rest.
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -946,6 +948,7 @@ async fn online(
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
+        clan_chats: Default::default(),
         voice: crate::voice::Voice::spawn(sink.clone()),
         shader_jobs: Default::default(),
         pages: Default::default(),
@@ -1553,16 +1556,8 @@ async fn online(
                 Some(Command::AckGroupMessage { group_id, chat_id, timestamp }) => crate::chat_groups::ack_message(&st.conn, group_id, chat_id, timestamp),
                 Some(Command::CreateChatGroup { name, invitees }) => crate::chat_groups::create_group(st.conn.clone(), st.me, st.active_groups.clone(), name, invitees, sink.clone()),
                 Some(Command::InviteToChatGroup { group_id, chat_id, friend }) => crate::chat_groups::invite_friend(st.conn.clone(), group_id, chat_id, friend, sink.clone()),
-                Some(Command::JoinChatGroup { group_id, chat_id, invite_code }) => crate::chat_groups::join_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, chat_id, invite_code, sink.clone()),
-                Some(Command::JoinClanChat { clan }) => {
-                    let (conn, me, active, sink) = (st.conn.clone(), st.me, st.active_groups.clone(), sink.clone());
-                    tokio::spawn(async move {
-                        match crate::community_actions::chat_of(&conn, clan).await {
-                            Ok(id) => crate::chat_groups::join_group(conn, me, active, Some(id), None, None, sink),
-                            Err(e) => sink(Event::Error(e)),
-                        }
-                    });
-                }
+                Some(Command::JoinChatGroup { group_id, chat_id, invite_code }) => _ = crate::chat_groups::join_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, chat_id, invite_code, sink.clone()),
+                Some(Command::JoinClanChat { clan }) => st.join_clan_chat(clan, sink),
                 Some(Command::LeaveChatGroup { group_id }) => crate::chat_groups::leave_group(st.conn.clone(), st.active_groups.clone(), group_id, sink.clone()),
                 Some(Command::SaveChatGroup { group_id, name }) => crate::chat_groups::save_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, name, sink.clone()),
                 Some(Command::RenameChatGroup { group_id, name }) => crate::chat_groups::rename_group(st.conn.clone(), st.me, st.active_groups.clone(), group_id, name, sink.clone()),
@@ -4061,6 +4056,22 @@ impl Online {
         });
     }
 
+    /// Go into the chat of a group. A second click while the first one is on its
+    /// way asks for nothing.
+    fn join_clan_chat(&self, clan: SteamId, sink: &Sink) {
+        if !self.clan_chats.lock().unwrap().insert(clan) {
+            return;
+        }
+        let (conn, me, active, asked, sink) = (self.conn.clone(), self.me, self.active_groups.clone(), self.clan_chats.clone(), sink.clone());
+        tokio::spawn(async move {
+            match crate::community_actions::chat_of(&conn, clan).await {
+                Ok(id) => _ = crate::chat_groups::join_group(conn, me, active, Some(id), None, None, sink).await,
+                Err(e) => sink(Event::Error(e)),
+            }
+            asked.lock().unwrap().remove(&clan);
+        });
+    }
+
     fn load_inventory_apps(&self, steam_id: SteamId, sink: &Sink) {
         self.with_web(sink, move |web, sink| async move {
             let (result, rules) = crate::market::inventory_apps(web.as_deref().ok(), steam_id).await;
@@ -6436,6 +6447,7 @@ mod reorder_tests {
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
+            clan_chats: Default::default(),
             voice: crate::voice::Voice::idle(),
             shader_jobs: Default::default(),
             pages: Default::default(),
@@ -7241,6 +7253,32 @@ mod reorder_tests {
         receive(&mut st, net::emsg::CLIENT_FRIENDS_LIST, &list(false, &[(inviting, 3), (member, 0)]), &sink);
         assert_eq!(state.lock().unwrap().clans, [(inviting, Clan::Member)].into());
         assert_eq!(st.friends.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_chat_of_a_group_is_asked_for_once_at_a_time() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000777);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        for clan in [103582791429521412, 103582791429521412, 103582791429521413] {
+            st.join_clan_chat(clan, &sink);
+        }
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let packet = net::Packet::decode(&sent.recv().await.unwrap()).unwrap().unwrap();
+            asked.push(packet.body::<proto::CClanChatRoomsGetClanChatRoomInfoRequest>().unwrap().steamid());
+        }
+        asked.sort_unstable();
+        assert_eq!(asked, [103582791429521412, 103582791429521413]);
+        tokio::task::yield_now().await;
+        assert!(sent.try_recv().is_err());
+        // Once there is an answer, here an error, it can be asked for again.
+        let (gone, _) = net::Connection::loopback();
+        let st = session(&gone, 76561198000000123, 76561198000000777);
+        st.join_clan_chat(103582791429521412, &sink);
+        while !st.clan_chats.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 
     #[tokio::test]
