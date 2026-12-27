@@ -609,6 +609,7 @@ impl Extension for Library {
         // An uninstall can end while another page is open.
         self.finish_uninstalls(ctx);
         self.steam.on_event(event);
+        self.steam_pc_event(event, ctx);
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }

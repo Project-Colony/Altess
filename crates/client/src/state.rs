@@ -114,6 +114,9 @@ pub struct State {
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
+    /// The other computers that are signed in to the account, as far as a page
+    /// has asked for them.
+    pub remote_pcs: Vec<crate::client_comm::Pc>,
     /// Purchase history loaded so far (pages appended).
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
@@ -297,6 +300,7 @@ impl State {
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
+                    self.remote_pcs.clear();
                     self.friend_categories.clear();
                     self.emoticons = None;
                     self.friends_loaded = false;
@@ -501,6 +505,11 @@ impl State {
                     devices.retain(|d| d.id != *id);
                 }
             }
+            Event::RemotePcs(pcs) => {
+                self.remote_pcs = pcs.clone();
+                self.forget_remote_games();
+            }
+            Event::RemotePcAsked { .. } => {}
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
                     page.rows.extend(next.rows.iter().cloned());
@@ -1023,6 +1032,7 @@ impl State {
                 self.link = *l;
                 if !self.online() {
                     self.family_running.clear();
+                    self.forget_remote_games();
                 }
             }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
@@ -1059,6 +1069,14 @@ impl State {
     /// Connected to Steam (not offline mode, not reconnecting).
     pub fn online(&self) -> bool {
         self.link == crate::Link::Online
+    }
+
+    /// Without a connection nobody knows what the other computers do. They stay
+    /// listed: only Steam's next list says which of them have gone.
+    fn forget_remote_games(&mut self) {
+        if !self.online() {
+            self.remote_pcs.iter_mut().for_each(|pc| (pc.apps, pc.error) = (None, None));
+        }
     }
 
     /// Whether this running game can be told to join somebody. It can on our
