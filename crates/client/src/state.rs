@@ -1,6 +1,7 @@
 //! A snapshot of the session built purely from [`Event`]s.
 
 use crate::{Event, Guard};
+use model::voice::{AudioDevice, VoiceEvent};
 use model::{
     AppId, ChatGroup, ChatMessage, ChatRoomId, GroupBanInfo, GroupChatId, GroupInviteInfo, GroupInviteLink, GroupMessage, OwnedApp, Persona,
     PersonaState, ProfileInfo, Relationship, SteamId, steam_id_to_account,
@@ -46,6 +47,8 @@ pub struct State {
     /// Names of games not in your library.
     pub app_names: HashMap<AppId, String>,
     pub email: Option<(String, bool)>,
+    /// Steam said that the account is limited: it bought nothing yet.
+    pub limited: bool,
     /// Last Steam Cloud result per game, and games syncing right now.
     pub cloud: HashMap<AppId, model::CloudReport>,
     pub cloud_syncing: std::collections::HashSet<AppId>,
@@ -92,6 +95,13 @@ pub struct State {
     /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
     pub notify_prefs: Option<model::NotifyPrefs>,
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
+    /// The voice call you're in and who's ringing you.
+    pub voice: model::voice::VoiceState,
+    pub voice_settings: model::voice::VoiceSettings,
+    /// Microphones and speakers, once asked for.
+    pub voice_devices: (Vec<AudioDevice>, Vec<AudioDevice>),
+    /// The microphone test, and how loud the microphone is while it records.
+    pub mic_test: (model::voice::MicTest, f32),
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
     pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
@@ -102,6 +112,8 @@ pub struct State {
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
     pub family: Option<Result<model::FamilyStatus, String>>,
+    /// Who in the family plays which game, as Steam last said.
+    pub family_running: HashMap<AppId, Vec<SteamId>>,
     /// Sequence number and outcome of the most recent family management action.
     pub family_action: Option<(u64, Result<model::FamilyActionDone, String>)>,
     pub support_messages: HashMap<String, Result<Vec<model::SupportMessage>, String>>,
@@ -143,7 +155,8 @@ pub struct State {
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
     pub cart: Option<Vec<model::CartLine>>,
-    pub license_count: usize,
+    /// The packages the account has a license of. A game can come in several.
+    pub packages: std::collections::HashSet<u32>,
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
@@ -152,6 +165,8 @@ pub struct State {
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
+    /// The emoticons, stickers and chat effects you own, once Steam has sent them.
+    pub emoticons: Option<model::chat::Emoticons>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -184,6 +199,8 @@ pub struct State {
     pub guard_error: Option<String>,
     /// Community pages loaded so far (Workshop items, guides, discussions).
     pub hub: crate::hub::Cache,
+    /// The Workshop, the Market and Steam's forums, as far as they were opened.
+    pub web_pages: crate::web_pages::Cache,
     /// Online, offline mode, or reconnecting.
     pub link: crate::Link,
     /// Play time recorded while not connected: game -> (seconds in all,
@@ -267,15 +284,19 @@ impl State {
                 if self.steam_id != *steam_id {
                     self.family = None;
                     self.family_action = None;
+                    self.family_running.clear();
                     self.private_apps = None;
+                    self.packages.clear();
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
                     self.remote_pcs.clear();
                     self.friend_categories.clear();
+                    self.emoticons = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
                     self.wallet_country.clear();
+                    self.limited = false;
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -415,6 +436,7 @@ impl State {
             Event::WorkshopTags { .. } => {}
             Event::RelaunchForSteamDrm { .. } => {}
             Event::AppNames(list) => self.app_names.extend(list.iter().cloned()),
+            Event::LimitedAccount(limited) => self.limited = *limited,
             Event::Email { address, validated } => self.email = Some((address.clone(), *validated)),
             Event::Regions(_) => {}
             Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } | Event::PlayNext(_) => {}
@@ -486,6 +508,7 @@ impl State {
                     self.family = Some(result.clone());
                 }
             }
+            Event::FamilyRunning(running) => self.family_running = running.clone(),
             Event::PreferredCopyChanged { steam_id, family_id, app_id, lender, result, .. } => {
                 if self.phase == Phase::LoggedIn
                     && self.steam_id == *steam_id
@@ -555,7 +578,7 @@ impl State {
                     self.achievements.insert(*app, (*unlocked, *total));
                 }
             }
-            Event::Licenses { count } => self.license_count = *count,
+            Event::Licenses(packages) => self.packages = packages.iter().copied().collect(),
             Event::Apps(apps) => {
                 for a in apps.iter() {
                     for path in &a.art {
@@ -608,23 +631,33 @@ impl State {
             }
             Event::Message(m) => {
                 let chat = self.chats.get_or_default(m.friend);
-                // The server echoes our own messages; skip exact duplicates.
-                if !chat.iter().rev().take(5).any(|c| c.from == m.from && c.text == m.text && c.invite == m.invite && c.time.abs_diff(m.time) < 5) {
+                // Steam echoes our own messages. The time and the ordinal are the name of a message.
+                if !chat.iter().rev().any(|c| (c.time, c.ordinal) == (m.time, m.ordinal)) {
                     chat.push(m.clone());
                 }
                 if m.from != self.steam_id {
                     *self.unread.entry(m.friend).or_default() += 1;
                     self.typing.remove(&m.friend);
+                } else if let Some(e) = &mut self.emoticons {
+                    e.used_in(&m.raw, m.time);
                 }
             }
+            Event::MessageReaction { friend, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
+                let mine = *reactor == self.steam_id;
+                if let Some(m) = self.chats.get_mut(friend).and_then(|chat| chat.iter_mut().find(|m| (m.time, m.ordinal) == (*timestamp as u64, *ordinal))) {
+                    model::MessageReaction::count(&mut m.reactions, *reaction_type, reaction, mine, *is_add);
+                }
+                self.reaction_used(*reaction_type, reaction, mine && *is_add);
+            }
+            Event::Emoticons(e) => self.emoticons = Some(e.clone()),
             Event::Typing { from } => {
                 self.typing.insert(*from, now());
             }
             Event::History { friend, messages } => {
                 let chat = self.chats.get_or_default(*friend);
-                let newest_loaded = messages.last().map(|m| m.time).unwrap_or(0);
+                let newest_loaded = messages.last().map(|m| (m.time, m.ordinal));
                 let mut merged = messages.clone();
-                merged.extend(chat.iter().filter(|m| m.time > newest_loaded).cloned());
+                merged.extend(chat.iter().filter(|m| Some((m.time, m.ordinal)) > newest_loaded).cloned());
                 *chat = merged;
             }
             Event::ChatGroups(list) => {
@@ -728,6 +761,9 @@ impl State {
                     chat.push(m.clone());
                     chat.sort_by_key(|x| (x.time, x.ordinal));
                 }
+                if m.from == self.steam_id && let Some(e) = &mut self.emoticons {
+                    e.used_in(&m.raw, m.time);
+                }
                 if let Some(g) = self.chat_groups.get_mut(&m.group_id) {
                     let group_muted = g.unread_muted;
                     if let Some(ch) = g.channel_mut(m.chat_id) {
@@ -757,34 +793,10 @@ impl State {
             Event::GroupMessageReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
                 if let Some(list) = self.group_messages.get_mut(&(*group_id, *chat_id)) {
                     if let Some(msg) = list.iter_mut().find(|m| m.time as u32 == *timestamp && m.ordinal == *ordinal) {
-                        let mine = *reactor == self.steam_id;
-                        if let Some(r) = msg.reactions.iter_mut().find(|r| r.reaction_type == *reaction_type && r.reaction == *reaction) {
-                            if *is_add {
-                                if !mine || !r.reacted {
-                                    r.count = r.count.saturating_add(1);
-                                }
-                                if mine {
-                                    r.reacted = true;
-                                }
-                            } else {
-                                if !mine || r.reacted {
-                                    r.count = r.count.saturating_sub(1);
-                                }
-                                if mine {
-                                    r.reacted = false;
-                                }
-                            }
-                            msg.reactions.retain(|r| r.count > 0);
-                        } else if *is_add {
-                            msg.reactions.push(model::MessageReaction {
-                                reaction_type: *reaction_type,
-                                reaction: reaction.clone(),
-                                count: 1,
-                                reacted: mine,
-                            });
-                        }
+                        model::MessageReaction::count(&mut msg.reactions, *reaction_type, reaction, *reactor == self.steam_id, *is_add);
                     }
                 }
+                self.reaction_used(*reaction_type, reaction, *is_add && *reactor == self.steam_id);
             }
             Event::GroupAck { group_id, chat_id, timestamp } => {
                 if let Some(ch) = self.chat_groups.get_mut(group_id).and_then(|g| g.channel_mut(*chat_id)) {
@@ -891,7 +903,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::LaunchCancelled { app_id } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -903,6 +915,8 @@ impl State {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
             Event::ChatAttachmentFailed(_) => {}
+            // The page of the screenshots keeps them.
+            Event::Screenshots(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;
@@ -914,7 +928,13 @@ impl State {
                     self.launching = None;
                 }
             }
-            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } => {}
+            Event::WorkshopSubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], true),
+            Event::WorkshopUnsubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], false),
+            Event::WorkshopChanged { on, off } => {
+                self.hub.subscribe(on, true);
+                self.hub.subscribe(off, false);
+            }
+            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } | Event::WorkshopChangeDone { .. } => {}
             Event::WorkshopResults { .. } | Event::WorkshopSubscribed { .. } | Event::WorkshopSync { .. } | Event::FreeLicense { .. } => {}
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
@@ -968,14 +988,27 @@ impl State {
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
+            Event::Voice(e) => match e {
+                VoiceEvent::State(v) => self.voice = v.clone(),
+                VoiceEvent::Settings(s) => self.voice_settings = s.clone(),
+                VoiceEvent::Devices { inputs, outputs } => self.voice_devices = (inputs.clone(), outputs.clone()),
+                VoiceEvent::MicTest { state, level } => self.mic_test = (*state, *level),
+                VoiceEvent::Ended(_) | VoiceEvent::Problem(_) => {}
+            },
             Event::LaunchMode { app_id, mode } => {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
             Event::Hub(r) => self.hub.apply(r),
+            Event::WebPage(r) => self.web_pages.apply(r),
             Event::ConnectionError { message, .. } => {
                 *self = State { last_error: Some(message.clone()), ..Default::default() };
             }
-            Event::Link(l) => self.link = *l,
+            Event::Link(l) => {
+                self.link = *l;
+                if !self.online() {
+                    self.family_running.clear();
+                }
+            }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
             Event::CloudPending(list) => self.cloud_pending = list.iter().copied().collect(),
             Event::CloudSkipped { .. } => {}
@@ -1010,6 +1043,12 @@ impl State {
     /// Connected to Steam (not offline mode, not reconnecting).
     pub fn online(&self) -> bool {
         self.link == crate::Link::Online
+    }
+
+    /// Whether this running game can be told to join somebody. It can on our
+    /// steamclient, but not on Valve's (the windowless host, the official client).
+    pub fn hears_joins(&self, app_id: AppId) -> bool {
+        self.launch_modes.get(&app_id) == Some(&crate::LaunchMode::Aurora)
     }
 
     pub fn me(&self) -> Option<&Persona> {
@@ -1103,6 +1142,13 @@ impl State {
             ch.time_last_ack = ts;
         }
         (had_unread && ts > 0).then_some(ts)
+    }
+
+    /// A reaction of one's own makes its emoticon or sticker a recent one.
+    fn reaction_used(&mut self, reaction_type: i32, reaction: &str, add: bool) {
+        if add && let Some(e) = &mut self.emoticons {
+            e.used(reaction_type == 2, reaction.trim_matches(':'), now());
+        }
     }
 
     /// True if the friend sent a typing notice in the last 8 seconds.
@@ -1308,6 +1354,22 @@ mod family_tests {
     }
 
     #[test]
+    fn only_games_on_our_steamclient_hear_a_join() {
+        use crate::LaunchMode;
+        let mut state = State::default();
+        assert!(!state.hears_joins(10));
+        for (mode, hears) in [
+            (LaunchMode::Aurora, true),
+            (LaunchMode::HeadlessHost { steam_drm: false }, false),
+            (LaunchMode::OfficialSteam { anti_cheat: "Steam".into() }, false),
+            (LaunchMode::NoSteam { reason: String::new() }, false),
+        ] {
+            state.apply(&Event::LaunchMode { app_id: 10, mode });
+            assert_eq!(state.hears_joins(10), hears);
+        }
+    }
+
+    #[test]
     fn a_list_without_friends_is_not_one_that_has_yet_to_come() {
         let mut state = State::default();
         let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
@@ -1320,6 +1382,19 @@ mod family_tests {
         assert!(state.friends_loaded);
         state.apply(&login(30));
         assert!(!state.friends_loaded);
+    }
+
+    #[test]
+    fn packages_belong_to_the_account() {
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        state.apply(&login(20));
+        state.apply(&Event::Licenses(vec![7, 8]));
+        // The connection came back, then somebody else signs in.
+        state.apply(&login(20));
+        assert!(state.packages.contains(&7));
+        state.apply(&login(30));
+        assert!(state.packages.is_empty());
     }
 
     #[test]
@@ -1476,6 +1551,7 @@ mod group_tests {
             reactions: Vec::new(),
             mentioned_me: false,
             media: Vec::new(),
+            ..Default::default()
         };
         s.apply(&Event::GroupMessage(msg.clone()));
         // Duplicate delivery is ignored.
@@ -1504,6 +1580,56 @@ mod group_tests {
         // Delete marks message deleted.
         s.apply(&Event::GroupMessageDeleted { group_id: 100, chat_id: 1, messages: vec![(50, 1)] });
         assert!(s.group_messages.get(&(100, 1)).unwrap()[0].deleted);
+    }
+
+    #[test]
+    fn a_message_is_known_by_its_time_and_ordinal() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let message = |raw: &str, name| ChatMessage::new(friend, me, raw, name);
+        let texts = |s: &State| s.chats.get(&friend).unwrap().iter().map(|m| (m.text.clone(), m.time, m.ordinal)).collect::<Vec<_>>();
+        // The same words again after a second, and twice in one second.
+        for name in [(50, 0), (51, 0), (51, 1)] {
+            s.apply(&Event::Message(message("ok", name)));
+            // The echo of Steam.
+            s.apply(&Event::Message(message("ok", name)));
+        }
+        assert_eq!(texts(&s), [("ok".into(), 50, 0), ("ok".into(), 51, 0), ("ok".into(), 51, 1)]);
+        // A history that ends in the middle of a second keeps what came after it.
+        s.apply(&Event::History { friend, messages: vec![message("hello", (40, 0)), message("ok", (50, 0)), message("ok", (51, 0))] });
+        assert_eq!(texts(&s).len(), 4);
+        s.apply(&Event::History { friend, messages: vec![] });
+        assert_eq!(texts(&s).len(), 4);
+    }
+
+    #[test]
+    fn a_reaction_counts_once_for_its_answer_and_its_notice() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let owned = |name: &str| model::chat::Owned { name: name.into(), ..Default::default() };
+        s.apply(&Event::Emoticons(model::chat::Emoticons { emoticons: vec![owned("steamhappy")], stickers: vec![owned("Sticker_Hi")], effects: Vec::new() }));
+        s.apply(&Event::Message(ChatMessage::new(friend, friend, "hi", (50, 0))));
+        s.apply(&Event::Message(ChatMessage::new(friend, friend, "there", (50, 1))));
+        let react = |s: &mut State, reactor, (reaction_type, reaction): (i32, &str), is_add| {
+            s.apply(&Event::MessageReaction { friend, timestamp: 50, ordinal: 1, reaction_type, reaction: reaction.into(), reactor, is_add });
+            s.chats.get(&friend).unwrap()[1].reactions.iter().map(|r| (r.reaction.clone(), r.count, r.reacted)).collect::<Vec<_>>()
+        };
+        let happy = (1, ":steamhappy:");
+        react(&mut s, me, happy, true);
+        assert_eq!(react(&mut s, me, happy, true), [(":steamhappy:".into(), 1, true)]);
+        assert_eq!(react(&mut s, friend, happy, true), [(":steamhappy:".into(), 2, true)]);
+        react(&mut s, me, happy, false);
+        assert_eq!(react(&mut s, me, happy, false), [(":steamhappy:".into(), 1, false)]);
+        assert_eq!(react(&mut s, friend, happy, false), []);
+        // Taking back what nobody gave changes nothing.
+        assert_eq!(react(&mut s, me, happy, false), []);
+        assert_eq!(react(&mut s, me, (2, "Sticker_Hi"), true), [("Sticker_Hi".into(), 1, true)]);
+        assert!(s.chats.get(&friend).unwrap()[0].reactions.is_empty());
+        // What one reacted with is a recent emoticon or sticker, and another account has its own.
+        let e = s.emoticons.as_ref().unwrap();
+        assert!(e.emoticons[0].last_used > 0 && e.stickers[0].last_used > 0);
+        s.apply(&Event::LoggedIn { steam_id: friend, account: "other".into() });
+        assert!(s.emoticons.is_none());
     }
 
     #[test]

@@ -35,6 +35,8 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 local.workspace = true
 # The DLC of a game, for its page.
 store.workspace = true
+# The audio of voice chat.
+voice.workspace = true
 
 [dev-dependencies]
 tracing-subscriber.workspace = true

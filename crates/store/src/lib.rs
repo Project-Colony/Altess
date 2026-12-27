@@ -9,6 +9,7 @@ pub mod disk;
 pub mod gift;
 pub mod events;
 pub mod itad;
+pub mod offers;
 pub mod points;
 pub mod query;
 pub mod search;
@@ -49,6 +50,9 @@ pub struct Price {
     /// the amounts, which needs `currency`.
     pub formatted: Option<String>,
     pub formatted_initial: Option<String>,
+    /// The lowest price of the last 30 days, for a price that Steam shows
+    /// without a percentage, as the law of some countries (France) wants it.
+    pub lowest: Option<String>,
 }
 
 impl Price {
@@ -116,8 +120,8 @@ pub struct Details {
     pub price: Option<Price>,
     pub price_text: Option<String>,
     pub screenshots: Vec<Screenshot>,
-    pub requirements_min: Vec<html::Block>,
-    pub requirements_rec: Vec<html::Block>,
+    /// One for each system the game runs on, when its makers wrote something there.
+    pub requirements: Vec<Requirements>,
     pub metacritic: Option<u32>,
     pub recommendations: Option<u64>,
     pub platforms: (bool, bool, bool),
@@ -127,12 +131,44 @@ pub struct Details {
     /// 3 = adult-only sexual content, 4 = frequent nudity, 5 = mature).
     pub content_descriptors: Vec<u32>,
     pub content_notes: Option<String>,
-    /// Package to add to the cart (the default purchase option).
+    /// Package to add to the cart: the one that `price` is for.
     pub package_id: Option<u32>,
+    /// The other packages for sale that Steam lists. Some have no price: they
+    /// are not for players.
+    pub editions: Vec<u32>,
     /// DLC app ids.
     pub dlc: Vec<AppId>,
     /// The game that an add-on, a soundtrack or a demo belongs to.
     pub base_game: Option<(AppId, String)>,
+    /// Its demo, the first one if it has several.
+    pub demo: Option<AppId>,
+}
+
+/// A system with builds of its own, in the order of Steam's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    Windows,
+    Mac,
+    Linux,
+}
+
+impl System {
+    /// The one Aurora runs on.
+    pub const HERE: System = if cfg!(windows) {
+        System::Windows
+    } else if cfg!(target_os = "macos") {
+        System::Mac
+    } else {
+        System::Linux
+    };
+}
+
+/// What a game needs on one system. One of the two lists can be empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Requirements {
+    pub system: System,
+    pub minimum: Vec<html::Block>,
+    pub recommended: Vec<html::Block>,
 }
 
 #[derive(Debug, Clone)]
@@ -326,13 +362,23 @@ impl StoreClient {
 impl RawDetails {
     fn read(self, id: AppId) -> Details {
         let d = self;
-        let (min, rec) = match d.pc_requirements {
-            serde_json::Value::Object(m) => (
-                m.get("minimum").and_then(|v| v.as_str()).map(requirements).unwrap_or_default(),
-                m.get("recommended").and_then(|v| v.as_str()).map(requirements).unwrap_or_default(),
-            ),
-            _ => Default::default(),
-        };
+        let platforms = d.platforms.map(|p| (p.windows, p.mac, p.linux)).unwrap_or((true, false, false));
+        // Steam also sends lists without a line, for systems the game does not run on.
+        let needs = [(System::Windows, platforms.0, &d.pc_requirements), (System::Mac, platforms.1, &d.mac_requirements), (System::Linux, platforms.2, &d.linux_requirements)]
+            .into_iter()
+            .filter(|(_, runs, _)| *runs)
+            .map(|(system, _, raw)| {
+                let list = |key: &str| raw[key].as_str().map(requirements).unwrap_or_default();
+                Requirements { system, minimum: list("minimum"), recommended: list("recommended") }
+            })
+            .filter(|r| !(r.minimum.is_empty() && r.recommended.is_empty()))
+            .collect();
+        let group = d.package_groups.iter().find(|g| g.name == "default").or(d.package_groups.first());
+        // A free pass can stand before the game itself, whose price is the one above the list.
+        let price = d.price_overview.as_ref().map(|p| p.final_);
+        let sold = || group.into_iter().flat_map(|g| &g.subs).filter(|s| d.is_free || !s.is_free_license);
+        let main = sold().find(|s| Some(s.price_in_cents_with_discount) == price).or(sold().next()).or(group.and_then(|g| g.subs.first()));
+        let package_id = main.map(|s| s.packageid).or(d.packages.first().copied());
         Details {
             app_id: id,
             name: d.name,
@@ -361,25 +407,20 @@ impl RawDetails {
                 .into_iter()
                 .filter_map(|s| Some(Screenshot { thumb: html::valid_http_url(&s.path_thumbnail)?, full: html::valid_http_url(&s.path_full)? }))
                 .collect(),
-            requirements_min: min,
-            requirements_rec: rec,
+            requirements: needs,
             metacritic: d.metacritic.map(|m| m.score),
             recommendations: d.recommendations.map(|r| r.total),
-            platforms: d.platforms.map(|p| (p.windows, p.mac, p.linux)).unwrap_or((true, false, false)),
+            platforms,
             languages: html::text(&d.supported_languages),
             website: d.website.and_then(|w| html::valid_http_url(&w)),
             content_descriptors: d.content_descriptors.as_ref().map(|c| c.ids.clone()).unwrap_or_default(),
             content_notes: d.content_descriptors.and_then(|c| c.notes).filter(|n| !n.is_empty()),
-            package_id: d
-                .package_groups
-                .iter()
-                .find(|g| g.name == "default")
-                .or(d.package_groups.first())
-                .and_then(|g| g.subs.first())
-                .map(|s| s.packageid)
-                .or(d.packages.first().copied()),
+            package_id,
+            // Groups of another form are lists to choose from: a subscription, coins of a game.
+            editions: d.package_groups.iter().filter(|g| whole(&g.display_type) == Some(0)).flat_map(|g| &g.subs).filter(|s| !s.is_free_license).map(|s| s.packageid).filter(|p| Some(*p) != package_id).collect(),
             dlc: d.dlc,
             base_game: whole(&d.fullgame["appid"]).map(|id| (id, d.fullgame["name"].as_str().unwrap_or_default().to_owned())),
+            demo: whole(&d.demos[0]["appid"]),
         }
     }
 }
@@ -459,6 +500,7 @@ impl Item {
         // one worked out from them.
         if q.price.final_ == self.price.final_ {
             self.price.discount = q.price.discount;
+            self.price.lowest = q.price.lowest.clone();
         }
     }
 }
@@ -554,6 +596,10 @@ struct RawDetails {
     screenshots: Vec<RawShot>,
     #[serde(default)]
     pc_requirements: serde_json::Value,
+    #[serde(default)]
+    mac_requirements: serde_json::Value,
+    #[serde(default)]
+    linux_requirements: serde_json::Value,
     metacritic: Option<RawMeta>,
     recommendations: Option<RawRecs>,
     platforms: Option<RawPlatforms>,
@@ -569,12 +615,17 @@ struct RawDetails {
     dlc: Vec<AppId>,
     #[serde(default)]
     fullgame: serde_json::Value,
+    #[serde(default)]
+    demos: serde_json::Value,
 }
 
 #[derive(Deserialize)]
 struct RawPackageGroup {
     #[serde(default)]
     name: String,
+    /// 0, or "1" as text.
+    #[serde(default)]
+    display_type: serde_json::Value,
     #[serde(default)]
     subs: Vec<RawSub>,
 }
@@ -582,6 +633,10 @@ struct RawPackageGroup {
 #[derive(Deserialize)]
 struct RawSub {
     packageid: u32,
+    #[serde(default)]
+    is_free_license: bool,
+    #[serde(default)]
+    price_in_cents_with_discount: u64,
 }
 
 #[derive(Deserialize)]
@@ -655,6 +710,10 @@ mod tests {
         let mut sale = item(price(49, 51));
         sale.fill_in(Some(&known));
         assert_eq!((sale.price.discount, sale.small.as_deref(), sale.tall.as_deref()), (50, Some("small"), Some("tall")));
+        // With what stands in the place of a percentage that is hidden.
+        let told = QueryItem { price: Price { lowest: Some("0,49€".into()), ..price(49, 50) }, ..known.clone() };
+        sale.fill_in(Some(&told));
+        assert_eq!(sale.price.lowest.as_deref(), Some("0,49€"));
         // Another price than the one of the list: the list keeps its own.
         let mut other = item(price(300, 40));
         other.fill_in(Some(&known));
@@ -676,6 +735,60 @@ mod tests {
         assert_eq!(dlc.base_game, Some((1245620, "ELDEN RING".to_owned())));
         assert_eq!(dlc.categories, [(2, "Solo".to_owned()), (62, "Partage familial".to_owned())]);
         assert_eq!(read(r#"{"name":"Game","fullgame":[]}"#).base_game, None);
+        // The demo of a game, cut down from the answer for Factorio.
+        assert_eq!(read(r#"{"name":"Factorio","demos":[{"appid":452280,"description":"Factorio Demo"}]}"#).demo, Some(452280));
+        assert_eq!((dlc.demo, read(r#"{"name":"Game","demos":[]}"#).demo), (None, None));
+    }
+
+    #[test]
+    fn editions_are_the_packages_with_a_box_of_their_own() {
+        // Cut down from a real appdetails answer, of an online game.
+        let json = r#"{"name":"Scrolls","packages":[164609,131841,1234049],"package_groups":[
+            {"name":"default","display_type":0,"subs":[{"packageid":164609},{"packageid":1234049}]},
+            {"name":"Crowns","display_type":"1","subs":[{"packageid":131841}]}]}"#;
+        let d = serde_json::from_str::<super::RawDetails>(json).unwrap().read(1);
+        assert_eq!((d.package_id, d.editions), (Some(164609), vec![1234049]));
+    }
+
+    #[test]
+    fn the_package_of_the_game_is_the_one_with_its_price() {
+        let read = |json: &str| {
+            let d = serde_json::from_str::<super::RawDetails>(json).unwrap().read(1);
+            (d.package_id, d.editions)
+        };
+        // Cut down from real answers. A free pass for friends stands before the game.
+        let two = r#"{"name":"Two","price_overview":{"initial":3999,"final":799},"package_groups":[{"name":"default","display_type":0,"subs":[
+            {"packageid":1075472,"is_free_license":true,"price_in_cents_with_discount":0},{"packageid":500812,"is_free_license":false,"price_in_cents_with_discount":799}]}]}"#;
+        assert_eq!(read(two), (Some(500812), vec![]));
+        // The cheapest one can be an edition that has more in it.
+        let four = r#"{"name":"Four","price_overview":{"initial":5999,"final":1199},"package_groups":[{"name":"default","display_type":0,"subs":[
+            {"packageid":1134298,"price_in_cents_with_discount":1199},{"packageid":977591,"price_in_cents_with_discount":1499}]}]}"#;
+        assert_eq!(read(four), (Some(1134298), vec![977591]));
+        // A free game keeps its free license, and what is sold for it stands apart.
+        let free = r#"{"name":"Free","is_free":true,"packages":[298963,54029],"package_groups":[{"name":"default","display_type":0,"subs":[
+            {"packageid":298963,"is_free_license":true,"price_in_cents_with_discount":0},{"packageid":54029,"price_in_cents_with_discount":1399}]}]}"#;
+        assert_eq!(read(free), (Some(298963), vec![54029]));
+    }
+
+    #[test]
+    fn requirements_stand_apart_for_each_system() {
+        let read = |json: &str| serde_json::from_str::<super::RawDetails>(json).unwrap().read(1).requirements;
+        let text = |blocks: &[super::html::Block]| format!("{blocks:?}");
+        // Cut down from real appdetails answers. The first game has a Linux build.
+        let all = read(
+            r#"{"name":"Farm","platforms":{"windows":true,"mac":true,"linux":true},
+                "pc_requirements":{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Windows Vista or greater<br></li></ul>"},
+                "mac_requirements":{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Mac OSX 10.10+<br></li></ul>"},
+                "linux_requirements":{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> Ubuntu 12.04 LTS<br></li></ul>","recommended":"<strong>Recommended:</strong><br><ul class=\"bb_ul\"><li><strong>OS:</strong> SteamOS</li></ul>"}}"#,
+        );
+        assert_eq!(all.iter().map(|r| r.system).collect::<Vec<_>>(), [super::System::Windows, super::System::Mac, super::System::Linux]);
+        assert!(text(&all[2].minimum).contains("Ubuntu 12.04 LTS") && !text(&all[2].minimum).contains("Minimum"), "{all:?}");
+        assert!(all[0].recommended.is_empty() && text(&all[2].recommended).contains("SteamOS"));
+        // No Linux build: a list without a line, or no list at all.
+        for linux in [r#"{"minimum":"<strong>Minimum:</strong><br><ul class=\"bb_ul\"></ul>"}"#, "[]"] {
+            let some = read(&format!(r#"{{"name":"Game","platforms":{{"windows":true}},"pc_requirements":{{"minimum":"Any PC"}},"mac_requirements":[],"linux_requirements":{linux}}}"#));
+            assert_eq!(some.iter().map(|r| r.system).collect::<Vec<_>>(), [super::System::Windows]);
+        }
     }
 
     #[test]

@@ -69,7 +69,7 @@ pub(super) fn forum(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: 
                     });
                 });
                 ui.add_space(4.0);
-                for f in &data.forums {
+                for f in data.forums.iter().filter(|f| !f.path.starts_with("https:")) {
                     let current = f.name == data.forum || (forum.is_empty() && f.path == "discussions/0/") || f.path == forum;
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                     if current || resp.hovered() {

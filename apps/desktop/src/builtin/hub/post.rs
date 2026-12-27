@@ -13,8 +13,6 @@ use i18n::t;
 use model::{AppId, SteamId, art};
 use ui::{Theme, icons, widgets as w};
 
-const SMILEY: &str = "\u{E436}";
-
 /// What was clicked in a post.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Click {
@@ -430,7 +428,7 @@ fn footer(ui: &mut Ui, t: &Theme, p: &Post) -> Option<Click> {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (icon, label, n) in [
                 (icons::THUMBS_UP, Some(t!("Yes")), p.votes_up),
-                (SMILEY, Some(t!("Funny")), p.funny),
+                (icons::SMILEY, Some(t!("Funny")), p.funny),
                 (icons::CHAT, None, p.comments),
             ] {
                 if stat_chip(ui, t, icon, label, &number(n)).clicked() {

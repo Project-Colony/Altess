@@ -16,7 +16,9 @@ pub mod rich;
 #[path = "../../steam/hub.rs"]
 mod steam;
 
-pub use steam::seen;
+pub use steam::{forum::topic_row, learn, seen, tabs, target};
+
+use crate::steam::market;
 
 use client::hub::{self, FileKind, FileQuery, Request};
 use client::{Command, Event, State};
@@ -46,6 +48,9 @@ pub enum HubTab {
     Workshop,
     News,
     Guides,
+    /// These two have a tab only in the Steam interface.
+    Broadcasts,
+    Reviews,
 }
 
 impl HubTab {
@@ -61,6 +66,8 @@ impl HubTab {
             HubTab::Workshop => t!("Workshop"),
             HubTab::News => t!("News"),
             HubTab::Guides => t!("Guides"),
+            HubTab::Broadcasts => t!("Broadcasts"),
+            HubTab::Reviews => t!("Reviews"),
         }
         .to_string()
     }
@@ -75,11 +82,13 @@ impl HubTab {
             HubTab::Workshop => "workshop",
             HubTab::News => "news",
             HubTab::Guides => "guides",
+            HubTab::Broadcasts => "broadcasts",
+            HubTab::Reviews => "reviews",
         }
     }
 
     fn from_slug(s: &str) -> HubTab {
-        HubTab::ALL.into_iter().find(|t| t.slug() == s).unwrap_or_default()
+        HubTab::ALL.into_iter().chain([HubTab::Broadcasts, HubTab::Reviews]).find(|t| t.slug() == s).unwrap_or_default()
     }
 }
 
@@ -193,6 +202,30 @@ impl View {
 /// opens in the browser).
 pub fn route(url: &str) -> Option<View> {
     let url = rich::unwrap_link(url);
+    crate::links::steam_pages().then(|| route_in_steam(&url)).flatten().or_else(|| route_in_all(&url))
+}
+
+/// Pages that only the Steam interface has: the Market, the front of the
+/// Workshop and its lists, the discussions, two more tabs of a hub.
+fn route_in_steam(url: &str) -> Option<View> {
+    let url = crate::links::validate_http_url(url)?;
+    if url.host_str().is_none_or(|h| h.trim_start_matches("www.") != "steamcommunity.com") {
+        return None;
+    }
+    let path: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+    let page = |page: &str, arg: Option<String>| Some(View::Page(page.into(), arg));
+    match path[..] {
+        ["market", ref rest @ ..] => page(market::PAGE, Some(market::arg_of_url(rest, url.query().unwrap_or_default())?)),
+        ["workshop"] => page("workshop", None),
+        ["workshop", "about"] => page("workshop", Some(format!("{}/about", url.query_pairs().find(|p| p.0 == "appid")?.1.parse::<AppId>().ok()?))),
+        ["workshop", "browse", ..] => page("workshop", Some(crate::builtin::workshop::arg_of_query(url.query_pairs())?)),
+        ["discussions"] => page(crate::builtin::community_home::PAGE, Some("discussions".into())),
+        ["app", id, tab @ ("reviews" | "broadcasts"), ..] => Some(View::Hub { app: id.parse().ok()?, tab: HubTab::from_slug(tab) }),
+        _ => None,
+    }
+}
+
+fn route_in_all(url: &str) -> Option<View> {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -234,6 +267,9 @@ pub fn route(url: &str) -> Option<View> {
                     _ => View::Hub { app, tab: HubTab::All },
                 })
             }
+            // Steam's own forums belong to no game.
+            ["discussions", "forum", n, topic, ..] if topic.chars().all(|c| c.is_ascii_digit()) => Some(View::Thread(format!("https://steamcommunity.com/discussions/forum/{}/{topic}/", n.parse::<u32>().ok()?))),
+            ["discussions", "forum", n, ..] => Some(View::Forum { app: 0, forum: format!("discussions/forum/{}/", n.parse::<u32>().ok()?) }),
             ["stats", id, ..] => Some(View::Achievements { app: id.parse().ok()?, friend: None }),
             ["profiles", id, "stats", app, ..] => Some(View::Achievements { app: app.parse().ok()?, friend: id.parse().ok() }),
             ["profiles", id, what @ ("screenshots" | "images" | "videos" | "myworkshopfiles"), ..] => {
@@ -258,16 +294,29 @@ pub fn route(url: &str) -> Option<View> {
     }
 }
 
-/// Workshop subscriptions changed this session (the Workshop browser and the
-/// item page share them).
-static SUBSCRIBED: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
-
-pub fn set_subscribed(id: u64, on: bool) {
-    SUBSCRIBED.lock().unwrap().get_or_insert_with(Default::default).insert(id, on);
+/// Whether the account subscribes to a Workshop item, once Steam has said so
+/// or it was changed here.
+pub fn subscribed(state: &State, id: u64) -> Option<bool> {
+    state.hub.marks.get(&id)?.subscribed
 }
 
-pub fn subscribed(id: u64) -> Option<bool> {
-    SUBSCRIBED.lock().unwrap().as_ref().and_then(|m| m.get(&id).copied())
+/// The question what the account has to do with items of a Workshop: for those
+/// that nothing is known of, and again after a minute without an answer.
+pub fn want_marks(state: &State, app_id: AppId, ids: impl Iterator<Item = u64>) -> Option<Command> {
+    static ASKED: Mutex<Option<(SteamId, HashMap<u64, std::time::Instant>)>> = Mutex::new(None);
+    if state.steam_id == 0 {
+        return None;
+    }
+    let mut asked = ASKED.lock().unwrap();
+    if asked.as_ref().is_none_or(|a| a.0 != state.steam_id) {
+        *asked = Some((state.steam_id, HashMap::new()));
+    }
+    let asked = &mut asked.as_mut()?.1;
+    let now = std::time::Instant::now();
+    let old = |at: &std::time::Instant| now.duration_since(*at) >= std::time::Duration::from_secs(60);
+    let file_ids: Vec<u64> = ids.filter(|id| subscribed(state, *id).is_none() && asked.get(id).is_none_or(old)).collect();
+    asked.extend(file_ids.iter().map(|id| (*id, now)));
+    (!file_ids.is_empty()).then_some(Command::Hub(Request::Marks { app_id, file_ids }))
 }
 
 /// What a view needs from the app while it draws; commands, actions and
@@ -292,9 +341,28 @@ impl<'a> Io<'a> {
     fn go(&mut self, v: View) {
         self.open.push(v);
     }
+    /// Ask for one of Steam's web pages, once.
+    fn ask_page(&mut self, req: client::web_pages::Request) {
+        if page_wanted(&req) {
+            self.send(Command::WebPage(req));
+        }
+    }
     fn lang(&self) -> String {
         i18n::language().steam_name().to_string()
     }
+}
+
+/// Whether a web page is to be asked for now: once, then again after a while.
+pub fn page_wanted(req: &client::web_pages::Request) -> bool {
+    static ASKED: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap();
+    asked.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(30));
+    let key = req.key();
+    let new = asked.iter().all(|a| a.0 != key);
+    if new {
+        asked.push((key, std::time::Instant::now()));
+    }
+    new
 }
 
 /// Filters and paging of a list (guides, screenshots…).
@@ -332,6 +400,11 @@ pub struct HubView {
     lightbox: Option<String>,
     /// Open news post.
     news_open: Option<String>,
+    /// The news that is read in the Steam interface. It stays when the list it
+    /// came from is forgotten.
+    article: Option<client::feed::Post>,
+    /// The cards of the tab that is open there.
+    wall: steam::wall::Wall,
     /// Section to scroll to in a guide.
     scroll_to: Option<usize>,
     ach_filter: u8,
@@ -341,6 +414,8 @@ pub struct HubView {
     user_filters: HashMap<(SteamId, FileKind), hub::UserFilter>,
     /// The search in that page's game menu.
     user_game_search: String,
+    /// What is written in the search field of a forum or of a thread.
+    topic_search: String,
 }
 
 impl HubView {
@@ -357,6 +432,7 @@ impl HubView {
             self.stack.push(v);
         }
         self.scroll_to = None;
+        self.article = None;
     }
 
     /// Send a request once (until `retry`).
@@ -418,11 +494,15 @@ impl HubView {
             });
             ui.add_space(2.0);
         }
-        let salt = format!("hub-scroll-{view:?}");
+        // A news has a place of its own, and the list behind it keeps its own.
+        let salt = format!("hub-scroll-{view:?}{}", self.article.as_ref().map_or("", |a| &a.url));
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false])).show(ui, |ui| {
             let pad = if io.overlay { 4.0 } else { 24.0 };
             let wide = if ui::steam(t) && !io.overlay { steam::WIDE } else { 1240.0 };
             let top = ui.cursor().top();
+            if ui::steam(t) && !io.overlay && steam::show(self, ui, t, io, &view) {
+                return crate::steam::web_style::end(ui, top, 30.0);
+            }
             match &view {
                 View::Hub { app, tab } => {
                     self.hub_header(ui, t, io, *app, *tab);
@@ -643,14 +723,24 @@ impl Extension for Hub {
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
         match event {
-            Event::WorkshopSubscribed { file_id, result: Ok(()) } => set_subscribed(*file_id, true),
-            Event::WorkshopUnsubscribed { file_id, result } => match result {
-                Ok(()) => {
-                    set_subscribed(*file_id, false);
-                    ctx.toast(t!("Unsubscribed. Steam will remove it from the game."));
-                }
+            Event::WorkshopUnsubscribed { result, .. } => match result {
+                Ok(()) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
                 Err(e) => ctx.toast(e.clone()),
             },
+            Event::WorkshopChangeDone { on, off, failed, why } => {
+                let count = |n: &usize| crate::steam::web_style::count(*n as u64);
+                match (on, off) {
+                    (0, 0) => {}
+                    (1, 0) => ctx.toast(t!("Subscribed. Downloading it if the game is installed…")),
+                    (0, 1) => ctx.toast(t!("Unsubscribed. Steam will remove it from the game.")),
+                    (on, 0) => ctx.toast(t!("Subscribed to {n} items", n = count(on))),
+                    (0, off) => ctx.toast(t!("Unsubscribed from {n} items", n = count(off))),
+                    (on, off) => ctx.toast(t!("Subscribed to {n} items, unsubscribed from {m}", n = count(on), m = count(off))),
+                }
+                if *failed > 0 {
+                    ctx.toast(t!("{n} items could not be changed: {error}", n = count(failed), error = why));
+                }
+            }
             Event::Hub(hub::Response::Voted { result: Err(e), .. }) => ctx.toast(t!("Couldn't save your rating: {error}", error = e)),
             Event::Hub(hub::Response::Favorited { add, result, .. }) => ctx.toast(match (result, add) {
                 (Ok(()), true) => t!("Added to your favorites").to_string(),
@@ -721,6 +811,8 @@ mod tests {
             Some(View::Thread("https://steamcommunity.com/app/413150/discussions/0/564798618066955213/".into()))
         );
         assert_eq!(route("https://steamcommunity.com/app/413150/tradingforum/"), Some(View::Forum { app: 413150, forum: "tradingforum/".into() }));
+        assert_eq!(route("https://steamcommunity.com/discussions/forum/1/"), Some(View::Forum { app: 0, forum: "discussions/forum/1/".into() }));
+        assert_eq!(route("https://steamcommunity.com/discussions/forum/1/415/?ctp=2"), Some(View::Thread("https://steamcommunity.com/discussions/forum/1/415/".into())));
         assert_eq!(route("https://steamcommunity.com/app/440/workshop/"), Some(View::Page("workshop".into(), Some("440".into()))));
         assert_eq!(route("https://store.steampowered.com/app/620/Portal_2/"), Some(View::Page("store".into(), Some("app:620".into()))));
         assert_eq!(route("https://steamcommunity.com/profiles/76561197960265729"), Some(View::Page("profile".into(), Some("76561197960265729".into()))));
@@ -732,6 +824,27 @@ mod tests {
     }
 
     #[test]
+    fn the_steam_interface_has_pages_of_its_own_for_more_links() {
+        let page = |page: &str, arg: Option<&str>| Some(View::Page(page.into(), arg.map(String::from)));
+        for (url, view) in [
+            ("https://steamcommunity.com/market/", page("market", Some(""))),
+            ("https://steamcommunity.com/market/search?appid=730&q=Red+Line", page("market", Some("search/730/Red Line"))),
+            ("https://steamcommunity.com/market/listings/440/Mann%20Co.%20Key", page("market", Some("item/440/Mann Co. Key"))),
+            ("https://steamcommunity.com/market/faq/", None),
+            ("https://steamcommunity.com/workshop/", page("workshop", None)),
+            ("https://steamcommunity.com/workshop/browse/?appid=620&section=collections", page("workshop", Some("620/collections"))),
+            ("https://steamcommunity.com/workshop/about/?appid=620", page("workshop", Some("620/about"))),
+            ("https://steamcommunity.com/discussions/", page("community_home", Some("discussions"))),
+            ("https://steamcommunity.com/app/620/reviews/?browsefilter=trendweek", Some(View::Hub { app: 620, tab: HubTab::Reviews })),
+            ("https://steamcommunity.com/app/620/broadcasts/", Some(View::Hub { app: 620, tab: HubTab::Broadcasts })),
+            ("https://steamcommunity.com/app/620/guides/", None),
+            ("https://evil.example/market/", None),
+        ] {
+            assert_eq!(route_in_steam(url), view, "{url}");
+        }
+    }
+
+    #[test]
     fn pages_round_trip() {
         for v in [
             View::Hub { app: 1, tab: HubTab::All },
@@ -740,6 +853,7 @@ mod tests {
             View::Guides(7),
             View::Forum { app: 1, forum: String::new() },
             View::Forum { app: 1, forum: "discussions/2/".into() },
+            View::Forum { app: 0, forum: "discussions/forum/1/".into() },
             View::Thread("https://steamcommunity.com/app/1/discussions/0/2/".into()),
             View::Achievements { app: 3, friend: None },
             View::Achievements { app: 3, friend: Some(76561197960265729) },

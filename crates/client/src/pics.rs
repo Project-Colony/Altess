@@ -544,6 +544,7 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         tags: ids(common, "store_tags"),
         languages: common.obj("supported_languages").map(|l| l.iter().map(|(k, _)| k.to_lowercase()).collect()).unwrap_or_default(),
         newer_linux_runtime: newer_linux_runtime(info),
+        no_media_upload: common.u64("disable_user_media_upload") == Some(1),
     })
 }
 
@@ -842,6 +843,14 @@ mod tests {
         assert!(!newer(r#""app_mappings" { "0" { "branch" "devel" "platform" "linux" "tool" "SteamLinuxRuntime_4" } }"#));
         // tModLoader: scout for the old branches, sniper by default.
         assert!(newer(r#""app_mappings" { "1" { "branch" "1.3-legacy" "platform" "linux" "tool" "SteamLinuxRuntime_scout" } "3" { "platform" "linux" "tool" "SteamLinuxRuntime_sniper" } }"#));
+    }
+
+    #[test]
+    fn some_games_do_not_share_screenshots() {
+        let closed = |line: &str| super::parse_app(1, &format!(r#""appinfo" {{ "common" {{ "name" "Game" "type" "Game" {line} }} }}"#)).unwrap().no_media_upload;
+        let flag = |value: &str| closed(&format!(r#""disable_user_media_upload" "{value}""#));
+        // All three forms are in use.
+        assert_eq!([flag("1"), flag("0"), flag(""), closed("")], [true, false, false, false]);
     }
 
     #[test]

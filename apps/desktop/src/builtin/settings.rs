@@ -28,6 +28,8 @@ enum Section {
     /// In the Steam interface only; the others have it under Library.
     Compatibility,
     Controller,
+    /// In the Steam interface only.
+    Voice,
     Accessibility,
     Plugins,
     About,
@@ -109,6 +111,8 @@ pub struct AppFlags {
     pub smooth_scroll: bool,
     /// Draw the main window at most 60 times a second.
     pub cap_fps: bool,
+    /// Room effects of the chats are told, but do not fly.
+    pub still_room_effects: bool,
     /// The status to sign in with (`None`: the one used last).
     pub startup_status: Option<model::PersonaState>,
     /// The one-time Steam-DRM launch notice has been shown and accepted.
@@ -182,10 +186,12 @@ impl Extension for Settings {
             }
             Some("friends") => self.section = Section::Friends,
             Some("cloud") => self.section = Section::Cloud,
+            Some("overlay") => self.section = Section::Overlay,
             Some("plugins") => self.section = Section::Plugins,
             Some("family") => self.section = Section::Family,
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
+            Some("voice") => self.section = Section::Voice,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;
                 self.controller.open_arg(a);
@@ -252,7 +258,7 @@ impl Extension for Settings {
                 w::centered(ui, 820.0, 32.0, |ui| match self.section {
                     Section::Account if self.acct.view != Default::default() => self.acct.show(ui, &t, ctx),
                     Section::Account => account(ui, &t, ctx, &mut self.acct),
-                    Section::Friends => friends_chat(ui, &t, ctx, &self.flags),
+                    Section::Friends | Section::Voice => friends_chat(ui, &t, ctx, &self.flags),
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),
@@ -677,10 +683,15 @@ fn accessibility(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     row(ui, t!("Limit to 60 fps"), t!("Draw the window at most 60 times a second, even on faster monitors. Uses less CPU and GPU while scrolling or animating."), &mut |ui| {
         ui.add(toggle(&mut f.cap_fps));
     });
+    ui.add_space(8.0);
+    row(ui, t!("Disable animated room effects"), "", &mut |ui| {
+        ui.add(toggle(&mut f.still_room_effects));
+    });
     let mut stored = flags.lock().unwrap();
     stored.scroll_speed = f.scroll_speed;
     stored.smooth_scroll = f.smooth_scroll;
     stored.cap_fps = f.cap_fps;
+    stored.still_room_effects = f.still_room_effects;
 }
 
 /// The interface size slider. Zooming rescales the slider itself, so a

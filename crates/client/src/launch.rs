@@ -582,6 +582,13 @@ pub struct LaunchArgs {
     /// Start although another computer isn't done with its saves of the game.
     #[serde(default)]
     pub cloud_anyway: bool,
+    /// Start although the family plays every copy of the game.
+    #[serde(default)]
+    pub copies_anyway: bool,
+    /// Whose game `connect` joins, for a game that runs already (see
+    /// [`crate::Command::JoinRunningGame`]).
+    #[serde(default)]
+    pub friend: model::SteamId,
 }
 
 impl LaunchArgs {
@@ -589,8 +596,14 @@ impl LaunchArgs {
         Self { user: user.into(), ..Self::default() }
     }
 
+    /// Join a server.
     pub fn connect(connect: impl Into<String>) -> Self {
-        Self { connect: connect.into(), ..Self::default() }
+        Self::join(0, connect)
+    }
+
+    /// Join `friend` in their game; 0 for a server.
+    pub fn join(friend: model::SteamId, connect: impl Into<String>) -> Self {
+        Self { connect: connect.into(), friend, ..Self::default() }
     }
 
     pub fn with_controller(mut self, controller: u8) -> Self {
@@ -1658,6 +1671,16 @@ fn official_steam_open() -> bool {
     return win::steam_exe_running();
     #[cfg(not(windows))]
     steam_running()
+}
+
+/// Something runs that keeps Steam's files in memory and writes them back: the
+/// official client or the headless host. A client in a sandbox (Flatpak) leaves
+/// its pid file in a home of its own, so the names of the processes count too.
+pub(crate) fn steam_or_host_running() -> bool {
+    #[cfg(windows)]
+    return steam_settings_locked().is_some();
+    #[cfg(not(windows))]
+    return steam_settings_locked().is_some() || win::steam_by_name(Path::new("/proc"));
 }
 
 pub use local::steam_settings::Setting as SteamSetting;
@@ -3749,6 +3772,17 @@ mod win {
         std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
     }
 
+    /// Is there a process with the name of the client, of the part that draws
+    /// its pages or of our host? `proc` is `/proc`.
+    pub fn steam_by_name(proc: &Path) -> bool {
+        std::fs::read_dir(proc).into_iter().flatten().flatten().any(|e| {
+            // "1234 (steam) S 1 …": the name, then how it is. Z and X have ended.
+            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+            let process = stat.split_once('(').and_then(|(_, rest)| rest.rsplit_once(") "));
+            process.is_some_and(|(name, state)| matches!(name, "steam" | "steamwebhelper" | "steamhost") && !state.starts_with(['Z', 'X']))
+        })
+    }
+
     /// Steam starts every game as `reaper SteamLaunch AppId=<id> -- ...`.
     /// `None`: is there one of any game?
     pub fn steam_launch_running(app_id: Option<AppId>) -> bool {
@@ -3793,6 +3827,24 @@ mod win {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    fn a_running_steam_is_known_by_its_name() {
+        let proc = std::env::temp_dir().join(format!("aurora-proc-{}", std::process::id()));
+        let known = |stat: &str| {
+            std::fs::create_dir_all(proc.join("12")).unwrap();
+            std::fs::write(proc.join("12/stat"), stat).unwrap();
+            super::win::steam_by_name(&proc)
+        };
+        for runs in ["12 (steam) S 1 12", "12 (steamwebhelper) R 1 12", "12 (steamhost) S 1 12"] {
+            assert!(known(runs), "{runs}");
+        }
+        for other in ["12 (steam) Z 1 12", "12 (steam.sh) S 1 12", "12 (my (steam) S) S 1 12", "12 (aurora) S 1 12", ""] {
+            assert!(!known(other), "{other}");
+        }
+        let _ = std::fs::remove_dir_all(&proc);
+    }
+
     #[test]
     fn the_saves_of_every_game_on_the_host_are_synced() {
         for steam_drm in [false, true] {
@@ -4667,6 +4719,9 @@ mod tests {
         assert_eq!(safe_connect_args("+connect 192.168.1.10:27015").unwrap(), words(&["+connect", "192.168.1.10:27015"]));
         assert_eq!(safe_connect_args("+connect [2001:db8::1]:27015 +password s3cr3t_pw").unwrap(), words(&["+connect", "[2001:db8::1]:27015", "+password", "s3cr3t_pw"]));
         assert_eq!(safe_connect_args("+connect play.example-srv_1.com:27015").unwrap(), words(&["+connect", "play.example-srv_1.com:27015"]));
+        // Arma, DayZ.
+        assert_eq!(safe_connect_args("-connect=192.168.1.10 -port=2302 -password=pw1").unwrap(), words(&["-connect=192.168.1.10", "-port=2302", "-password=pw1"]));
+        assert_eq!(safe_connect_args("-port=2302 -connect=play.example.com").unwrap(), words(&["-connect=play.example.com", "-port=2302"]));
 
         for bad in [
             "LD_PRELOAD=/tmp/evil.so /bin/sh %command%",
@@ -4696,6 +4751,20 @@ mod tests {
             "+invite +123",
             "+invite 30095787509687845 -launchsource2",
             "+connect\t1.2.3.4:27015",
+            "-connect=1.2.3.4 -connect=5.6.7.8",
+            "-port=2302",
+            "-connect=1.2.3.4 -port=99999",
+            "-connect=1.2.3.4 -port=+80",
+            "-connect=1.2.3.4 -mod=@evil",
+            "-connect=1.2.3.4 -password=a;b",
+            "-connect=1.2.3.4 -password=%command%",
+            "-connect=1.2.3.4 -password=%Command%",
+            "-connect=1.2.3.4 -password=",
+            "-connect=1.2.3.4 -password=pw LD_PRELOAD=/tmp/evil.so",
+            "-connect=1.2.3.4 +exec evil",
+            "-connect=",
+            "-connect=-evil",
+            "-connect 1.2.3.4",
         ] {
             assert!(safe_connect_args(bad).is_err(), "expected rejection for {bad:?}");
         }

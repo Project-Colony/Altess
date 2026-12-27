@@ -14,9 +14,11 @@
 
 use crate::app::SteamApp;
 use extensions::Action;
+use i18n::t;
 
 pub mod chat;
 pub mod cover;
+pub mod effects;
 pub mod friends;
 mod friends_card;
 mod friends_dialogs;
@@ -25,11 +27,14 @@ pub mod glyphs;
 pub mod group_dialogs;
 pub mod launch;
 pub mod login;
+pub mod market;
 pub mod menus;
 pub mod notifications;
+pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod web_parts;
 pub mod system_info;
 pub mod web_style;
 
@@ -47,6 +52,7 @@ pub struct State {
     pub login: login::State,
     pub launch: launch::State,
     pub small_mode: small_mode::State,
+    pub screenshots: crate::builtin::screenshots::steam::Window,
 }
 
 /// A time of the day in seconds: "2:44", in English "2:44 AM".
@@ -59,16 +65,76 @@ pub fn clock(time: u64) -> String {
     }
 }
 
+/// How long ago something was, in Steam's words and steps: "1 day and 3 hours ago".
+pub fn ago(seconds: u64) -> String {
+    const HOUR: u64 = 3600;
+    const DAY: u64 = 24 * HOUR;
+    const WEEK: u64 = 7 * DAY;
+    // A twelfth of a year of 365 days.
+    const MONTH: u64 = 2_628_000;
+    const YEAR: u64 = 365 * DAY;
+    let s = seconds;
+    match s {
+        0..60 => t!("less than a minute ago").into(),
+        60..120 => t!("1 minute ago").into(),
+        120..HOUR => t!("{n} minutes ago", n = s / 60),
+        HOUR..7200 => match (s - HOUR) / 60 {
+            0 | 1 => t!("1 hour ago").into(),
+            n => t!("1 hour and {n} minutes ago", n = n),
+        },
+        7200..DAY => t!("{n} hours ago", n = s / HOUR),
+        _ if s < 2 * DAY => match (s - DAY) / HOUR {
+            0 | 1 => t!("1 day ago").into(),
+            n => t!("1 day and {n} hours ago", n = n),
+        },
+        _ if s < WEEK => t!("{n} days ago", n = s / DAY),
+        _ if s < 2 * WEEK => t!("1 week ago").into(),
+        _ if s < 2 * MONTH => t!("{n} weeks ago", n = s / WEEK),
+        _ if s < YEAR => t!("{n} months ago", n = s / MONTH),
+        _ if s < 2 * YEAR => match (s - YEAR) / MONTH {
+            0 | 1 => t!("1 year ago").into(),
+            n => t!("1 year and {n} months ago", n = n),
+        },
+        _ => t!("{n} years ago", n = s / YEAR),
+    }
+}
+
 /// The views that have a window of their own, and the questions that can come
 /// up over every page. Called on every frame, also while the main window is
 /// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
-    if ui::steam(&app.prefs.theme) {
+    let steam = ui::steam(&app.prefs.theme);
+    if steam {
         settings_window::show(app, ctx, actions);
+        crate::builtin::screenshots::steam::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.
         actions.push(Action::Navigate { page: "settings".into(), arg: None });
+    } else {
+        // The page of the other themes shows them.
+        app.steam.screenshots.open = false;
+    }
+    let shown = steam && app.steam.settings.open && !app.bigpicture.active || app.overlay.shows_page("settings");
+    if app.steam.settings.went(shown) {
+        // The microphone test does not outlive its page. Without one this does nothing.
+        app.client.send(client::Command::Voice(model::voice::VoiceOp::MicTest(model::voice::MicTestOp::Cancel)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_time_goes_by_in_steams_steps() {
+        const DAY: u64 = 86_400;
+        let steps = [
+            (59, "less than a minute ago"), (119, "1 minute ago"), (3_599, "59 minutes ago"), (3_600 + 119, "1 hour ago"), (3_600 + 120, "1 hour and 2 minutes ago"),
+            (7_200, "2 hours ago"), (DAY + 7_199, "1 day ago"), (DAY + 7_200, "1 day and 2 hours ago"), (6 * DAY, "6 days ago"), (13 * DAY, "1 week ago"),
+            (60 * DAY, "8 weeks ago"), (61 * DAY, "2 months ago"), (365 * DAY, "1 year ago"), (430 * DAY, "1 year and 2 months ago"), (800 * DAY, "2 years ago"),
+        ];
+        for (seconds, words) in steps {
+            assert_eq!(super::ago(seconds), words);
+        }
     }
 }

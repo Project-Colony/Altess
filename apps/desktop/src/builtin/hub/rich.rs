@@ -54,6 +54,10 @@ pub struct Doc {
     pub links: Vec<String>,
 }
 
+/// The empty line between two paragraphs of HTML. The mark in it is never
+/// drawn: it tells this line from one that somebody typed.
+const GAP: &str = "\u{2029}\n";
+
 /// What an opened tag changed, so its closing tag can undo it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -120,6 +124,14 @@ impl Parser {
     fn line(&mut self) {
         if self.para.last().is_some_and(|p| !p.text.ends_with('\n')) {
             self.newline();
+        }
+    }
+
+    /// Room after a paragraph. An empty one leaves it too.
+    fn gap(&mut self) {
+        self.line();
+        if let Some(last) = self.para.last_mut() {
+            last.text.push_str(GAP);
         }
     }
 
@@ -477,10 +489,7 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
                     p.line();
                 }
             }
-            "p" => {
-                p.line();
-                p.newline();
-            }
+            "p" => p.gap(),
             "tr" | "table" => p.line(),
             _ => {}
         }
@@ -630,10 +639,16 @@ fn strip(html: &str) -> String {
 
 // ---------- layout ----------
 
-fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<Option<usize>>) {
+fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<(std::ops::Range<usize>, usize)>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
+    // Where the text of each link stands. egui joins sections of one format, so
+    // two links side by side have no border there.
     let mut links = Vec::new();
+    // Steam's pages: titles are blue and thin, links have a line under them.
+    let web = ui::steam(t);
+    // The last text was a title; the room under it comes after its line ends.
+    let (mut after_title, mut room_due) = (false, false);
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -646,8 +661,12 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
         if st.link.is_some() {
             c = t.accent;
         }
-        let mut f = TextFormat { font_id: if st.bold || st.heading > 0 { w::font_semibold(fs) } else { w::font(fs) }, color: c, italics: st.italic, ..Default::default() };
-        if st.underline {
+        if web && st.heading > 0 && st.link.is_none() {
+            c = crate::steam::web_parts::TITLE;
+        }
+        let bold = if web { st.bold } else { st.bold || st.heading > 0 };
+        let mut f = TextFormat { font_id: if bold { w::font_semibold(fs) } else { w::font(fs) }, color: c, italics: st.italic, ..Default::default() };
+        if st.underline || web && st.link.is_some() {
             f.underline = Stroke::new(1.0, c);
         }
         if st.strike {
@@ -660,23 +679,75 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
             f.background = t.raised;
         }
         if st.heading > 0 {
-            f.line_height = Some(fs * 1.6);
+            f.line_height = Some(fs * if web { 1.2 } else { 1.6 });
+        } else if web {
+            f.line_height = Some(line);
         }
-        job.append(&s.text, 0.0, f);
-        links.push(st.link);
+        let empty = |high: f32| TextFormat { font_id: w::font(1.0), line_height: Some(high), ..Default::default() };
+        // Steam leaves a little room over and under a title.
+        let title = web && st.heading > 0;
+        if web && title != after_title && !job.text.is_empty() {
+            let newline = !job.text.ends_with('\n') && s.text.starts_with('\n');
+            if job.text.ends_with('\n') && !s.text.starts_with('\n') {
+                job.append("\n", 0.0, empty(if title { 8.0 } else { 6.0 }));
+            } else if newline && !title {
+                room_due = true;
+            }
+        }
+        after_title = title;
+        let from = job.text.len();
+        for (i, text) in s.text.split(GAP).enumerate() {
+            if i > 0 {
+                // Steam leaves half a line free, not a whole one.
+                let room = if web { empty(gap) } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
+                job.append("\n", 0.0, room);
+            }
+            for line in lines(text, web) {
+                // An entry of a list stands a little to the right.
+                job.append(line, if web && line.starts_with("•  ") { 14.0 } else { 0.0 }, f.clone());
+                if std::mem::take(&mut room_due) {
+                    job.append("\n", 0.0, empty(6.0));
+                }
+            }
+        }
+        links.extend(st.link.map(|link| (from..job.text.len(), link)));
     }
     (job, links)
+}
+
+/// The text itself, or on Steam's pages line by line.
+fn lines(text: &str, web: bool) -> Vec<&str> {
+    match text {
+        "" => vec![],
+        _ if web => text.split_inclusive('\n').collect(),
+        _ => vec![text],
+    }
 }
 
 /// Draw a document. Returns a link the user clicked (to open natively when
 /// it's a Steam page, in the browser otherwise) or a picture to enlarge.
 pub fn show(ui: &mut Ui, t: &Theme, doc: &Doc, size: f32) -> Option<Click> {
+    show_as(ui, t, doc, of(size))
+}
+
+/// [`show`] where Steam has lines of another height.
+pub fn show_as(ui: &mut Ui, t: &Theme, doc: &Doc, how: Type) -> Option<Click> {
     let mut clicked = None;
-    show_blocks(ui, t, &doc.blocks, &doc.links, size, &mut clicked, 0);
+    show_blocks(ui, t, &doc.blocks, &doc.links, how, &mut clicked, 0);
     clicked
 }
 
-fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size: f32, clicked: &mut Option<Click>, depth: usize) {
+/// The size of the text, the height of its lines and the room after a
+/// paragraph. The last two count for the Steam theme only.
+pub type Type = (f32, f32, f32);
+
+/// Lines 20 apart at 14 points and 18 at 13, with half a line after a paragraph.
+fn of(size: f32) -> Type {
+    (size, (size * 1.4).round(), (size * 0.714).round())
+}
+
+fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: Type, clicked: &mut Option<Click>, depth: usize) {
+    let size = how.0;
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
             ui.add_space(size * 0.55);
@@ -686,25 +757,23 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                 let width = ui.available_width();
                 let id = ui.next_auto_id();
                 let reveal = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                let (job, link_of) = job(t, spans, size, t.text, width, reveal);
-                let sections: Vec<std::ops::Range<usize>> = job.sections.iter().map(|s| s.byte_range.start.0..s.byte_range.end.0).collect();
+                let (job, link_at) = job(t, spans, how, t.text, width, reveal);
                 let text = job.text.clone();
                 let galley = ui.painter().layout_job(job);
-                let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::click());
+                let has_spoiler = spans.iter().any(|s| s.style.spoiler);
+                // Text with nothing to click in it leaves the click to what is under it.
+                let live = has_spoiler || link_at.iter().any(|(_, l)| links.get(*l).is_some_and(|url| !url.is_empty()));
+                let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y), if live { Sense::click() } else { Sense::hover() });
                 // Which link (if any) is under the pointer.
                 let hovered_link = resp.hover_pos().and_then(|pos| {
                     let c = galley.cursor_from_pos(pos - rect.min);
                     let byte = text.char_indices().nth(c.index.0).map(|(b, _)| b)?;
-                    let s = sections.iter().position(|r| r.contains(&byte))?;
-                    link_of.get(s).copied().flatten()
+                    link_at.iter().find(|(r, _)| r.contains(&byte)).and_then(|(_, l)| links.get(*l)).filter(|url| !url.is_empty())
                 });
-                let has_spoiler = spans.iter().any(|s| s.style.spoiler);
                 ui.painter().galley(rect.min, galley, t.text);
-                if let Some(l) = hovered_link {
-                    let url = links.get(l).cloned().unwrap_or_default();
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&url);
-                    if resp.clicked() && !url.is_empty() {
-                        *clicked = Some(Click::Link(url));
+                if let Some(url) = hovered_link {
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url).clicked() {
+                        *clicked = Some(Click::Link(url.clone()));
                     }
                 } else if has_spoiler && resp.clicked() {
                     ui.ctx().data_mut(|d| d.insert_temp(id, !reveal));
@@ -737,19 +806,33 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                     *clicked = Some(Click::Link(format!("https://www.youtube.com/watch?v={id}")));
                 }
             }
+            Block::Quote(inner) if ui::steam(t) => {
+                let frame = egui::Frame::new().stroke(Stroke::new(1.0, Color32::from_rgb(0x56, 0x70, 0x7f))).corner_radius(CornerRadius::same(3));
+                frame.inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if depth < 6 {
+                        show_blocks(ui, t, inner, links, of(size * 0.92), clicked, depth + 1);
+                    }
+                });
+            }
             Block::Quote(inner) => {
                 egui::Frame::new().fill(t.raised.gamma_multiply(0.7)).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin { left: 14, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let top = ui.min_rect().top();
                     if depth < 6 {
-                        show_blocks(ui, t, inner, links, size * 0.95, clicked, depth + 1);
+                        show_blocks(ui, t, inner, links, of(size * 0.95), clicked, depth + 1);
                     }
                     let left = ui.min_rect().left() - 10.0;
                     ui.painter().vline(left, top..=ui.min_rect().bottom(), Stroke::new(3.0, t.border));
                 });
             }
             Block::Code(code) => {
-                egui::Frame::new().fill(t.raised).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                let frame = if ui::steam(t) {
+                    egui::Frame::new().stroke(Stroke::new(1.0, Color32::from_rgb(0x53, 0x53, 0x54))).corner_radius(CornerRadius::same(3)).inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin::symmetric(8, 4))
+                } else {
+                    egui::Frame::new().fill(t.raised).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::same(10))
+                };
+                frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(egui::RichText::new(code).monospace().size(size * 0.9).color(t.text)).wrap());
                 });
@@ -800,6 +883,36 @@ mod tests {
         assert_eq!(d.links, vec!["https://wiki.example/a".to_string()]);
         let Block::Para(s) = d.blocks.last().unwrap() else { panic!() };
         assert!(s.iter().any(|s| s.text == "secret" && s.style.spoiler));
+    }
+
+    #[test]
+    fn every_paragraph_leaves_a_gap() {
+        let d = parse(r#"<p class="bb_paragraph">One</p><p class="bb_paragraph"></p><p class="bb_paragraph"></p><p class="bb_paragraph">Two</p><p></p>"#);
+        assert_eq!(text(&d), format!("One\n{GAP}{GAP}{GAP}Two"));
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        let (job, _) = job(&Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
+        assert_eq!(job.text, "One\n\n\n\nTwo");
+    }
+
+    #[test]
+    fn on_steams_pages_titles_have_room_and_lists_stand_in() {
+        let d = parse("[h1]Install[/h1]\nPut it in.\n[list][*]one[*]two[/list]");
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        let steam = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        let (job, _) = job(&steam, spans, of(14.0), Color32::WHITE, 300.0, false);
+        assert_eq!(job.sections.iter().filter(|s| s.leading_space > 0.0).count(), 2);
+        assert!(job.sections.iter().any(|s| s.format.line_height == Some(6.0)), "room under the title");
+    }
+
+    #[test]
+    fn links_side_by_side_keep_their_own_text() {
+        let d = parse("Get [url=https://a.example]First[/url][url=https://b.example]Second[/url] now");
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        for theme in [Theme::nevko(), Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }] {
+            let (job, links) = job(&theme, spans, of(14.0), Color32::WHITE, 300.0, false);
+            let texts: Vec<_> = links.iter().map(|(r, l)| (&job.text[r.clone()], d.links[*l].as_str())).collect();
+            assert_eq!(texts, [("First", "https://a.example"), ("Second", "https://b.example")]);
+        }
     }
 
     #[test]

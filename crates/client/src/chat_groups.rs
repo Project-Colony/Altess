@@ -271,6 +271,7 @@ pub fn message_from_history(group_id: GroupChatId, chat_id: ChatRoomId, m: &c_ch
         chat_id,
         from: account_to_steam_id(m.sender()),
         text: parsed.text,
+        raw: m.message().to_string(),
         time: m.server_timestamp() as u64,
         ordinal: m.ordinal(),
         invite: parsed.invite,
@@ -318,6 +319,7 @@ pub fn message_from_notification(me: SteamId, n: &CChatRoomIncomingChatMessageNo
         chat_id: n.chat_id(),
         from: n.steamid_sender(),
         text,
+        raw: n.message().to_string(),
         time: n.timestamp() as u64,
         ordinal: n.ordinal(),
         invite: parsed.invite,
@@ -486,6 +488,7 @@ pub fn load_history(conn: Connection, me: SteamId, group_id: GroupChatId, chat_i
     });
 }
 
+/// Sends `text`, which is markup, see [`Command::SendGroupMessage`](crate::Command::SendGroupMessage).
 pub fn send_message(conn: Connection, me: SteamId, group_id: GroupChatId, chat_id: ChatRoomId, text: String, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomSendChatMessageRequest {
@@ -503,6 +506,7 @@ pub fn send_message(conn: Connection, me: SteamId, group_id: GroupChatId, chat_i
                     chat_id,
                     from: me,
                     text: parsed.text,
+                    raw: raw.to_string(),
                     time: r.server_timestamp() as u64,
                     ordinal: r.ordinal(),
                     invite: parsed.invite,

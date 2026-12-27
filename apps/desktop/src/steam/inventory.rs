@@ -23,7 +23,7 @@ pub(super) fn header(ui: &mut Ui, ctx: &mut Ctx, owner: SteamId, mine: bool, tab
         web::button_at(ui, ("head", label), rect, label, look).clicked()
     };
     if button(t!("Community Market"), Look::Tint) {
-        crate::links::open_http("https://steamcommunity.com/market/");
+        ctx.navigate(crate::steam::market::PAGE, None);
     }
     if mine {
         if button(t!("Trade offers"), Look::Buy) {

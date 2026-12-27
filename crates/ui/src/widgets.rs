@@ -175,14 +175,16 @@ fn step(px: f32) -> Option<u32> {
 
 /// `url` with the size it's drawn at (`px`, in pixels), so the picture is
 /// decoded at that size instead of in full: `<url>#sir-fit=<cover|contain>,<w>x<h>`.
-/// Animations, unknown formats and very large draws keep the plain URL.
+/// Animations, unknown formats and very large draws keep the plain URL. A
+/// picture of this computer (`file://`) goes the same way: its loader only
+/// opens files that Aurora itself found.
 pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url).as_bytes();
     let still = [b".jpg".as_slice(), b".jpeg", b".png", b".webp"].iter().any(|extension| {
         path.len() >= extension.len() && path[path.len() - extension.len()..].eq_ignore_ascii_case(extension)
     });
     match (still, step(px.x), step(px.y)) {
-        (true, Some(w), Some(h)) if url.starts_with("http") && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
+        (true, Some(w), Some(h)) if (url.starts_with("http") || url.starts_with("file://")) && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
         _ => url.to_string(),
     }
 }
@@ -520,7 +522,7 @@ fn paint_contain_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture,
 
 #[cfg(test)]
 fn decode_test_gif(bytes: &[u8]) -> Option<(Vec<egui::ColorImage>, Vec<u32>)> {
-    decode_animation(bytes, |_, _| {})
+    decode_animation(bytes, APNG_MAX_SIDE, |_, _| {})
 }
 
 // ---------- animated pictures (avatars, avatar frames) ----------
@@ -534,12 +536,22 @@ enum Apng {
     Ready(std::sync::Arc<Vec<egui::TextureHandle>>, std::sync::Arc<Vec<u32>>, bool),
 }
 
-static APNGS: std::sync::Mutex<Option<std::collections::HashMap<String, Apng>>> = std::sync::Mutex::new(None);
-/// Animations kept decoded at once.
+/// An animation and when it was last asked for, by the clock of its context.
+type Apngs = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, (Apng, f64)>>>;
+/// Animations kept decoded at once. When more than these are on screen, all of
+/// those stay.
 const APNG_CACHE: usize = 24;
+/// An animation that was not asked for in this many seconds is off screen.
+const APNG_UNUSED: f64 = 2.0;
 /// Frames kept per animation (longer ones skip frames) and their largest side.
 const APNG_MAX_FRAMES: usize = 300;
 const APNG_MAX_SIDE: u32 = 256;
+
+/// The animations of a context. The overlay in a game has a context of its own,
+/// which cannot draw the textures of the main one.
+fn apngs(ctx: &egui::Context) -> Apngs {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Apngs>(egui::Id::unique("decoded-animations")).clone())
+}
 
 const MAX_ANIMATION_DIMENSION: u32 = 4096;
 const MAX_ANIMATION_ALLOC: u64 = 64 << 20;
@@ -628,10 +640,11 @@ fn webp_frame_dimensions_match(bytes: &[u8]) -> Option<()> {
 
 #[cfg(test)]
 fn decode_apng(bytes: &[u8]) -> Option<(Vec<egui::ColorImage>, Vec<u32>)> {
-    decode_animation(bytes, |_, _| {})
+    decode_animation(bytes, APNG_MAX_SIDE, |_, _| {})
 }
 
-fn decode_animation(bytes: &[u8], mut preview: impl FnMut(&[egui::ColorImage], &[u32])) -> Option<(Vec<egui::ColorImage>, Vec<u32>)> {
+/// The frames, at most `side` wide and high, and how long each one stays.
+fn decode_animation(bytes: &[u8], side: u32, mut preview: impl FnMut(&[egui::ColorImage], &[u32])) -> Option<(Vec<egui::ColorImage>, Vec<u32>)> {
     use image::{AnimationDecoder, ImageDecoder};
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_ANIMATION_DIMENSION);
@@ -686,8 +699,8 @@ fn decode_animation(bytes: &[u8], mut preview: impl FnMut(&[egui::ColorImage], &
         }
         let mut buf = frame.into_buffer();
         let (w, h) = buf.dimensions();
-        if w.max(h) > APNG_MAX_SIDE {
-            let k = APNG_MAX_SIDE as f32 / w.max(h) as f32;
+        if w.max(h) > side {
+            let k = side as f32 / w.max(h) as f32;
             buf = image::imageops::resize(&buf, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle);
         }
         images.push(egui::ColorImage::from_rgba_unmultiplied([buf.width() as usize, buf.height() as usize], buf.as_raw()));
@@ -712,10 +725,11 @@ fn frame_at(delays: &[u32], time: f64) -> (usize, u64) {
     (0, delays.first().copied().unwrap_or(100) as u64)
 }
 
-/// The current frame of an animation, decoding it in the background.
-fn animation_texture(ctx: &egui::Context, url: &str, bytes: Bytes, animate: bool, max_fps: f32) -> TextureLoadResult {
-    let mut guard = APNGS.lock().unwrap();
-    let map = guard.get_or_insert_with(Default::default);
+/// The current frame of an animation, decoding it in the background. `url` is
+/// its name among those of the context.
+fn animation_texture(ctx: &egui::Context, url: &str, bytes: Bytes, side: u32, animate: bool, max_fps: f32) -> TextureLoadResult {
+    let (apngs, now) = (apngs(ctx), ctx.input(|i| i.time));
+    let mut map = apngs.lock().unwrap();
     if !map.contains_key(url) {
         let Some(slot) = AnimationDecodeSlot::acquire() else {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -723,30 +737,28 @@ fn animation_texture(ctx: &egui::Context, url: &str, bytes: Bytes, animate: bool
         };
         if map.len() >= APNG_CACHE {
             // Active decoders also own their preview entries until they finish.
-            map.retain(|_, entry| matches!(entry, Apng::Decoding | Apng::Decoded(_, _, false) | Apng::Ready(_, _, false)));
+            map.retain(|_, (entry, used)| now - *used < APNG_UNUSED || matches!(entry, Apng::Decoding | Apng::Decoded(_, _, false) | Apng::Ready(_, _, false)));
         }
         let worker_ctx = ctx.clone();
-        let worker_url = url.to_string();
+        let (worker_url, worker_apngs) = (url.to_string(), apngs.clone());
         std::thread::Builder::new().spawn(move || {
-            let result = decode_animation(&bytes, |images, delays| {
-                if let Some(map) = APNGS.lock().unwrap().as_mut() {
-                    map.insert(worker_url.clone(), Apng::Decoded(images.to_vec(), delays.to_vec(), false));
-                }
+            let put = |found: Apng| if let Some(entry) = worker_apngs.lock().unwrap().get_mut(&worker_url) { entry.0 = found };
+            let result = decode_animation(&bytes, side, |images, delays| {
+                put(Apng::Decoded(images.to_vec(), delays.to_vec(), false));
                 worker_ctx.request_repaint();
             });
-            if let Some(map) = APNGS.lock().unwrap().as_mut() {
-                map.insert(worker_url, match result {
-                    Some((images, delays)) => Apng::Decoded(images, delays, true),
-                    None => Apng::Failed,
-                });
-            }
+            put(match result {
+                Some((images, delays)) => Apng::Decoded(images, delays, true),
+                None => Apng::Failed,
+            });
             drop(slot);
             worker_ctx.request_repaint();
         }).map_err(|err| LoadError::Loading(err.to_string()))?;
-        map.insert(url.to_string(), Apng::Decoding);
+        map.insert(url.to_string(), (Apng::Decoding, now));
         return Ok(TexturePoll::Pending { size: None });
     }
-    let entry = map.get_mut(url).unwrap();
+    let (entry, used) = map.get_mut(url).unwrap();
+    *used = now;
     if matches!(entry, Apng::Failed) {
         return Err(LoadError::Loading("Could not decode animation".into()));
     }
@@ -756,7 +768,6 @@ fn animation_texture(ctx: &egui::Context, url: &str, bytes: Bytes, animate: bool
     }
     let Apng::Ready(textures, delays, complete) = entry else { return Ok(TexturePoll::Pending { size: None }) };
     let index = if animate {
-        let now = ctx.input(|i| i.time);
         let clock_id = egui::Id::unique(("animation-clock", url));
         let total = delays.iter().map(|d| *d as f64).sum::<f64>() / 1000.0;
         let elapsed = ctx.data_mut(|data| {
@@ -776,13 +787,35 @@ fn animation_texture(ctx: &egui::Context, url: &str, bytes: Bytes, animate: bool
     Ok(TexturePoll::Ready { texture: egui::load::SizedTexture::from_handle(&textures[index]) })
 }
 
+/// The picture at `url` as it is now, for a place of `size`: the frame of an
+/// animation, which moves on if `animate`, or a still picture. The bytes are
+/// asked for until it is known which of the two it is, and not after that: the
+/// picture cache drops them once there is a texture, and would read the file again.
+pub fn moving_texture(ctx: &egui::Context, url: &str, size: Vec2, animate: bool, max_fps: f32) -> TextureLoadResult {
+    let still = egui::Id::unique(("still-picture", url));
+    if !ctx.data(|d| d.get_temp::<bool>(still)).unwrap_or_default() {
+        // Many small ones side by side are decoded small.
+        let side = ((size.max_elem() * ctx.pixels_per_point()).ceil().max(1.0) as u32).next_power_of_two().clamp(32, APNG_MAX_SIDE);
+        let name = format!("{url}#{side}");
+        if apngs(ctx).lock().unwrap().contains_key(&name) {
+            return animation_texture(ctx, &name, Bytes::Static(&[]), side, animate, max_fps);
+        }
+        match ctx.try_load_bytes(url)? {
+            BytesPoll::Pending { size } => return Ok(TexturePoll::Pending { size }),
+            BytesPoll::Ready { bytes, .. } if is_animation(&bytes) => return animation_texture(ctx, &name, bytes, side, animate, max_fps),
+            BytesPoll::Ready { .. } => _ = ctx.data_mut(|d| d.insert_temp(still, true)),
+        }
+    }
+    egui::Image::new(url).load_for_size(ctx, size)
+}
+
 /// Like [`paint_cover`], but animated GIFs, WebPs and APNGs play, at most
 /// `max_fps` frames a second and only while `rect` is on screen.
 pub fn paint_cover_animated(ui: &Ui, rect: Rect, url: &str, radius: CornerRadius, max_fps: f32) -> bool {
     let ctx = ui.ctx();
     match ctx.try_load_bytes(url) {
         Ok(BytesPoll::Ready { bytes, .. }) if is_animation(&bytes) => {
-            let state = animation_texture(ctx, url, bytes, ui.is_rect_visible(rect), max_fps);
+            let state = animation_texture(ctx, url, bytes, APNG_MAX_SIDE, ui.is_rect_visible(rect), max_fps);
             if let Ok(TexturePoll::Ready { texture }) = state {
                 paint_cover_texture(ui, rect, texture, radius);
                 return true;
@@ -805,7 +838,7 @@ pub fn paint_contain_animated(ui: &Ui, rect: Rect, url: &str, align: Align2, max
     let ctx = ui.ctx();
     match ctx.try_load_bytes(url) {
         Ok(BytesPoll::Ready { bytes, .. }) if is_animation(&bytes) => {
-            let state = animation_texture(ctx, url, bytes, ui.is_rect_visible(rect), max_fps);
+            let state = animation_texture(ctx, url, bytes, APNG_MAX_SIDE, ui.is_rect_visible(rect), max_fps);
             if let Ok(TexturePoll::Ready { texture }) = state {
                 paint_contain_texture(ui, rect, texture, align);
                 return true;
@@ -832,7 +865,7 @@ pub fn picture_fit_width(ui: &mut Ui, t: &Theme, url: &str, width: f32, max_heig
     let ahead = Rect::from_min_size(ui.cursor().min, vec2(width, max_height));
     let texture = match ctx.try_load_bytes(original) {
         Ok(BytesPoll::Ready { bytes, .. }) if is_animation(&bytes) => {
-            animation_texture(ctx, original, bytes, ui.is_rect_visible(ahead), max_fps)
+            animation_texture(ctx, original, bytes, APNG_MAX_SIDE, ui.is_rect_visible(ahead), max_fps)
         }
         Ok(BytesPoll::Pending { size }) => Ok(TexturePoll::Pending { size }),
         // Recognized animations always stay on the bounded decoder path.
@@ -1904,6 +1937,7 @@ mod markup_tests {
 
     #[test]
     fn animation_decoder_slots_are_bounded_and_reusable() {
+        let _turn = DECODERS.lock();
         let mut slots: Vec<_> = (0..4).map(|_| super::AnimationDecodeSlot::acquire().unwrap()).collect();
         assert!(super::AnimationDecodeSlot::acquire().is_none());
         drop(slots.pop());
@@ -1935,6 +1969,40 @@ mod markup_tests {
     }
 
     #[test]
+    fn animated_png_plays_its_frames() {
+        // Two pictures of one color put together to one that moves.
+        let png = |color| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(color)).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let chunk = |png: &[u8], tag: &[u8]| {
+            let at = png.windows(4).position(|w| w == tag).unwrap();
+            png[at + 4..][..u32::from_be_bytes(png[at - 4..at].try_into().unwrap()) as usize].to_vec()
+        };
+        let (red, blue) = (png([255, 0, 0, 255]), png([0, 0, 255, 255]));
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut put = |tag: &[u8], data: &[u8]| {
+            let whole = [tag, data].concat();
+            let crc = !whole.iter().fold(!0u32, |crc, byte| (0..8).fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))));
+            out.extend([&(data.len() as u32).to_be_bytes()[..], &whole, &crc.to_be_bytes()].concat());
+        };
+        // Number, size, place, a tenth of a second.
+        let control = |n: u32| [&[n, 4, 4, 0, 0].map(u32::to_be_bytes).concat()[..], &[0, 1, 0, 10, 0, 0]].concat();
+        put(b"IHDR", &chunk(&red, b"IHDR"));
+        put(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]);
+        put(b"fcTL", &control(0));
+        put(b"IDAT", &chunk(&red, b"IDAT"));
+        put(b"fcTL", &control(1));
+        put(b"fdAT", &[&2u32.to_be_bytes()[..], &chunk(&blue, b"IDAT")].concat());
+        put(b"IEND", &[]);
+        assert!(super::is_animation(&out) && !super::is_animation(&red));
+        let (frames, delays) = super::decode_apng(&out).unwrap();
+        assert_eq!(delays, [100, 100]);
+        assert_eq!([frames[0].pixels[0], frames[1].pixels[0]], [egui::Color32::RED, egui::Color32::BLUE]);
+    }
+
+    #[test]
     fn animation_rejects_oversized_canvas() {
         let mut bytes = Vec::new();
         {
@@ -1953,12 +2021,12 @@ mod markup_tests {
             ctx.load_texture("loop-frame", egui::ColorImage::filled([2, 2], color), egui::TextureOptions::LINEAR)
         }).collect();
         let ids: Vec<_> = textures.iter().map(|t| t.id()).collect();
-        super::APNGS.lock().unwrap().get_or_insert_with(Default::default).insert(url.into(), super::Apng::Ready(Arc::new(textures), Arc::new(vec![100, 100]), true));
+        super::apngs(&ctx).lock().unwrap().insert(url.into(), (super::Apng::Ready(Arc::new(textures), Arc::new(vec![100, 100]), true), 0.0));
         let mut seen = Vec::new();
         for time in [0.0, 0.1, 0.2, 0.3] {
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = ctx.run_ui(input, |_ui| {
-                let Ok(egui::load::TexturePoll::Ready { texture }) = super::animation_texture(&ctx, url, egui::load::Bytes::Static(&[]), true, 240.0) else {
+                let Ok(egui::load::TexturePoll::Ready { texture }) = super::animation_texture(&ctx, url, egui::load::Bytes::Static(&[]), 256, true, 240.0) else {
                     panic!("expected a ready animation frame");
                 };
                 seen.push(texture.id);
@@ -1966,7 +2034,41 @@ mod markup_tests {
             output.textures_delta.clear();
         }
         assert_eq!(seen, [ids[0], ids[1], ids[0], ids[1]]);
-        super::APNGS.lock().unwrap().as_mut().unwrap().remove(url);
+        assert!(super::apngs(&egui::Context::default()).lock().unwrap().is_empty(), "another context cannot draw these textures");
+    }
+
+    /// The tests that decode in the background take turns: the places for it are few.
+    static DECODERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn all_the_animations_on_screen_stay_and_the_others_make_room() {
+        let _turn = DECODERS.lock();
+        let ctx = egui::Context::default();
+        for n in 0..32 {
+            let mut bytes = Vec::new();
+            let frames = [[255, 0, 0, 255], [0, 0, 255, 255]].map(|c| image::Frame::from_parts(image::RgbaImage::from_pixel(150, 150, image::Rgba(c)), 0, 0, image::Delay::from_numer_denom_ms(100, 1)));
+            image::codecs::gif::GifEncoder::new(&mut bytes).encode_frames(frames).unwrap();
+            ctx.include_bytes(format!("test://moving-{n}"), bytes);
+        }
+        // Asks for some of them at `time` until all are there.
+        let ask = |which: std::ops::Range<usize>, time: f64| {
+            let begin = std::time::Instant::now();
+            let mut there = 0;
+            while there < which.len() && begin.elapsed().as_secs() < 20 {
+                let input = egui::RawInput { time: Some(time), ..Default::default() };
+                let mut out = ctx.run_ui(input, |_| {
+                    there = which.clone().filter(|n| matches!(super::moving_texture(&ctx, &format!("test://moving-{n}"), egui::vec2(40.0, 40.0), true, 30.0), Ok(egui::load::TexturePoll::Ready { .. }))).count();
+                });
+                out.textures_delta.clear();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            (there, super::apngs(&ctx).lock().unwrap().len())
+        };
+        assert_eq!(ask(0..31, 1.0), (31, 31), "more than are kept otherwise");
+        // Drawn at 40 points, they need no frames of 150.
+        assert!(super::apngs(&ctx).lock().unwrap().values().all(|(a, _)| matches!(a, super::Apng::Ready(t, ..) if t[0].size() == [64, 64])));
+        ask(0..2, 10.0);
+        assert_eq!(ask(31..32, 10.5), (1, 3), "those that were not asked for lately are gone");
     }
 
     #[test]
@@ -2006,7 +2108,7 @@ mod markup_tests {
             }
         }
         let mut preview_frames = 0;
-        let (frames, delays) = super::decode_animation(&bytes, |frames, _| preview_frames = frames.len()).unwrap();
+        let (frames, delays) = super::decode_animation(&bytes, 256, |frames, _| preview_frames = frames.len()).unwrap();
         assert_eq!(preview_frames, 156);
         assert!(frames.len() <= super::APNG_MAX_FRAMES);
         assert_eq!(delays.iter().sum::<u32>(), 3200);

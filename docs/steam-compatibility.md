@@ -123,6 +123,11 @@ While developing, the launcher also finds
   were already covered).
 - **Friends**: friends list, names, online state, what they're playing.
 - **Rich presence**: what the game sets is sent to Steam, so friends see it.
+- **Friends' games**: the game sees which game, lobby and server a friend is
+  in, and the rich presence of friends in the same game, at the start and when
+  Steam says that they change (`PersonaStateChange_t`,
+  `FriendRichPresenceUpdate_t`). Games that list the sessions of friends use
+  this.
 - **Playing status and playtime**: Aurora reports the game as played.
 - **In-game overlay**: in D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and Vulkan games
   our steamclient draws Aurora's Shift+Tab overlay inside the game, like
@@ -194,6 +199,11 @@ While developing, the launcher also finds
   `P2PSessionRequest_t` on the first packet, `P2PSessionConnectFail_t`
   after 15 s without an answer. Tested in-process with two endpoints; a
   real two-player test needs a second account.
+- **Several processes of one game** (a launcher that stays open): each gets
+  every event, but only a process that has called `ISteamNetworking` answers
+  a signal of this API, from official players or Aurora ones. Before its
+  first call a game gets `P2PSessionRequest_t` for the signal itself, and the
+  signal waits up to 15 s for that call.
 - **Leaderboards**: find / find-or-create, name, entry count, sort and
   display type, download (global, around the player, friends, given users)
   with details, upload scores. Tested: Spacewar's "Feet Traveled" (top 5).
@@ -318,9 +328,12 @@ While developing, the launcher also finds
   back empty.
 - **The overlay**: Aurora's own Shift+Tab overlay, not Steam's. Global
   stats (`RequestGlobalStats`): "failed".
-- **Joining from the friends list** (`GameLobbyJoinRequested_t`,
-  `+connect_lobby`) isn't wired to Aurora's friends list yet; join from
-  the game's own lobby browser.
+- **Joining while the game runs**: "Join game" in Aurora's friends list and
+  in the overlay reaches the running game: `GameLobbyJoinRequested_t` for a
+  lobby, `GameRichPresenceJoinRequested_t` for the text a friend's game
+  gives, `GameServerChangeRequested_t` for a server from the server list or
+  the one a friend plays on. On the windowless host and with the official
+  client it doesn't; join from the game's own menu there.
 
 ## 2. Anti-cheat and the official Steam fallback
 

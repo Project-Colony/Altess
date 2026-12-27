@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Voice chat: calls, who's in them, and audio settings.
+pub mod voice;
+
 pub type AppId = u32;
 pub type SteamId = u64;
 pub type GroupChatId = u64;
@@ -170,6 +173,9 @@ pub struct OwnedApp {
     /// (app info `config/app_mappings`), so it doesn't expect scout's libraries.
     #[serde(default)]
     pub newer_linux_runtime: bool,
+    /// Screenshots of the game can't be shared (app info `common/disable_user_media_upload`).
+    #[serde(default)]
+    pub no_media_upload: bool,
 }
 
 /// The place of a game's logo on its library picture, from its app info
@@ -385,11 +391,23 @@ pub struct WorkshopTagCategory {
     pub tags: Vec<(String, String)>,
 }
 
+/// What the store sells. Packages and bundles are numbered apart, so the
+/// number alone does not tell two of them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Article {
+    Package(u32),
+    /// Several packages with a discount.
+    Bundle(u32),
+}
+
 /// One line in the shopping cart.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CartLine {
     pub line_item_id: u64,
     pub package_id: u32,
+    /// Not 0 when the line is a bundle: it has no package then.
+    #[serde(default)]
+    pub bundle_id: u32,
     /// Formatted price as Steam shows it.
     pub price: String,
     /// Friend's account id when bought as a gift.
@@ -397,6 +415,12 @@ pub struct CartLine {
     /// A gift (Steam's "This is a gift"), with or without a recipient yet.
     #[serde(default)]
     pub is_gift: bool,
+}
+
+impl CartLine {
+    pub fn article(&self) -> Article {
+        if self.bundle_id != 0 { Article::Bundle(self.bundle_id) } else { Article::Package(self.package_id) }
+    }
 }
 
 /// Live state of one download, as shown on the Downloads page.
@@ -647,13 +671,19 @@ impl Persona {
 
     /// Launch arguments that join them in their game, if Steam says how.
     pub fn join_args(&self) -> Option<String> {
+        self.join().map(|(_, connect)| connect)
+    }
+
+    /// The same, and whose game it is. That is 0 for the address of a server:
+    /// a running game is told the address then, and not who plays there.
+    pub fn join(&self) -> Option<(SteamId, String)> {
         if let Some(tokens) = self.connect.as_deref().and_then(|c| safe_connect_tokens(c).ok()).filter(|t| !t.is_empty()) {
-            return Some(tokens.join(" "));
+            return Some((self.steam_id, tokens.join(" ")));
         }
         if let Some(s) = self.server.as_deref().map(str::trim).filter(|s| is_safe_host_port(s)) {
-            return Some(format!("+connect {s}"));
+            return Some((0, format!("+connect {s}")));
         }
-        self.lobby.map(|l| format!("+connect_lobby {l}"))
+        self.lobby.map(|l| (self.steam_id, format!("+connect_lobby {l}")))
     }
 
     pub fn in_game(&self) -> bool {
@@ -689,6 +719,26 @@ fn is_safe_connect_password(s: &str) -> bool {
         && !s.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '\\'))
 }
 
+/// "-connect=HOST" with "-port=N" and "-password=PW" if they are given
+/// (Bohemia's engines: Arma, DayZ), each once and in any order.
+fn dash_connect_tokens(tokens: &[&str]) -> Option<Vec<String>> {
+    let (mut host, mut port, mut password) = (None, None, None);
+    for t in tokens {
+        let (key, value) = t.split_once('=')?;
+        let slot = match key {
+            "-connect" if is_safe_host_port(value) => &mut host,
+            "-port" if is_u64_digits(value) && value.parse::<u16>().is_ok() => &mut port,
+            "-password" if is_safe_connect_password(value) => &mut password,
+            _ => return None,
+        };
+        if slot.replace(*t).is_some() {
+            return None;
+        }
+    }
+    host?;
+    Some([host, port, password].into_iter().flatten().map(String::from).collect())
+}
+
 /// Validate an untrusted remote join/invite `connect` string into argv tokens.
 /// Empty or whitespace-only strings return `Ok(Vec::new())`.
 pub fn safe_connect_tokens(connect: &str) -> Result<Vec<String>, &'static str> {
@@ -707,7 +757,7 @@ pub fn safe_connect_tokens(connect: &str) -> Result<Vec<String>, &'static str> {
         ["+connect", addr, "+password", pw] if is_safe_host_port(addr) && is_safe_connect_password(pw) => {
             Ok(vec!["+connect".into(), (*addr).into(), "+password".into(), (*pw).into()])
         }
-        _ => Err("unsafe connect arguments"),
+        _ => dash_connect_tokens(&tokens).ok_or("unsafe connect arguments"),
     }
 }
 
@@ -2417,15 +2467,22 @@ pub struct ChatMedia {
 }
 
 /// One chat message in a 1:1 conversation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// The other person in the conversation.
     pub friend: SteamId,
     /// Who wrote it (the friend, or you).
     pub from: SteamId,
+    /// The message in plain text.
     pub text: String,
+    /// The message with Steam's markup, see [`chat::rich`].
+    #[serde(default)]
+    pub raw: String,
     /// Unix seconds.
     pub time: u64,
+    /// Tells messages of the same second apart. It is 0 for the first one.
+    #[serde(default)]
+    pub ordinal: u32,
     /// A game invite (Steam's `[gameinvite]`, or an older Aurora
     /// "steam://run" link), shown as a card with a Join button.
     #[serde(default)]
@@ -2437,6 +2494,16 @@ pub struct ChatMessage {
     /// Embedded media/link previews parsed from BBCode and URLs.
     #[serde(default)]
     pub media: Vec<ChatMedia>,
+    #[serde(default)]
+    pub reactions: Vec<MessageReaction>,
+}
+
+impl ChatMessage {
+    /// A message out of its markup.
+    pub fn new(friend: SteamId, from: SteamId, raw: &str, (time, ordinal): (u64, u32)) -> Self {
+        let chat::ParsedChat { text, invite, group_invite, media } = chat::parse_message(raw);
+        Self { friend, from, text, raw: raw.to_owned(), time, ordinal, invite, group_invite, media, reactions: Vec::new() }
+    }
 }
 
 /// Reference to a group chat invitation embedded in a message.
@@ -2723,22 +2790,47 @@ pub struct GroupServerMessage {
     pub account_id_param: u32,
 }
 
-/// One emoji/sticker reaction summary on a group chat message.
+/// One emoticon/sticker reaction summary on a chat message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageReaction {
+    /// 1 for an emoticon, 2 for a sticker.
     pub reaction_type: i32,
+    /// ":name:" for an emoticon, the bare name for a sticker.
     pub reaction: String,
     pub count: u32,
     pub reacted: bool,
 }
 
+impl MessageReaction {
+    /// Somebody adds a reaction to `list` or takes it back. One's own comes
+    /// twice, as the answer and as a notice, and counts once.
+    pub fn count(list: &mut Vec<Self>, reaction_type: i32, reaction: &str, mine: bool, add: bool) {
+        match list.iter_mut().find(|r| r.reaction_type == reaction_type && r.reaction == reaction) {
+            Some(r) => {
+                if !mine || r.reacted != add {
+                    r.count = if add { r.count.saturating_add(1) } else { r.count.saturating_sub(1) };
+                }
+                if mine {
+                    r.reacted = add;
+                }
+                list.retain(|r| r.count > 0);
+            }
+            None if add => list.push(Self { reaction_type, reaction: reaction.to_owned(), count: 1, reacted: mine }),
+            None => {}
+        }
+    }
+}
+
 /// One message in a group chat channel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GroupMessage {
     pub group_id: GroupChatId,
     pub chat_id: ChatRoomId,
     pub from: SteamId,
     pub text: String,
+    /// The message with Steam's markup, see [`chat::rich`].
+    #[serde(default)]
+    pub raw: String,
     pub time: u64,
     pub ordinal: u32,
     #[serde(default)]
@@ -2809,6 +2901,11 @@ impl GameInvite {
 /// group-chat invite.
 pub mod chat {
     use super::{ChatMedia, ChatMediaKind, GameInvite, GroupInviteRef};
+
+    mod emoticons;
+    mod markup;
+    pub use emoticons::{Emoticons, Owned, recent};
+    pub use markup::{Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
 
     const MAX_CHAT_MEDIA: usize = 8;
 
@@ -3112,8 +3209,9 @@ pub mod chat {
                     let tag = &rest[1..end];
                     let closing = tag.starts_with('/');
                     let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
-                    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                        let lower_name = name.to_ascii_lowercase();
+                    let lower_name = name.to_ascii_lowercase();
+                    // Another word in brackets was typed by somebody.
+                    if markup::TAGS.contains(&lower_name.as_str()) {
                         match lower_name.as_str() {
                             "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
                             "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
@@ -3192,6 +3290,8 @@ pub mod chat {
             }
             push_media_classified(&mut media, &url, None, false);
         }
+        let hidden = markup::hidden_links(&rich(raw), false);
+        media.retain(|m| !hidden.contains(&m.url));
         ParsedChat { text, invite, group_invite, media }
     }
 
@@ -3201,14 +3301,15 @@ pub mod chat {
         (parsed.text, parsed.invite)
     }
 
-    /// Convert `@all`, `@here`, and `@name` tokens into Steam `[mention=...]` BBCode.
+    /// Convert typed text to markup: `@all`, `@here`, and `@name` tokens become Steam
+    /// `[mention=...]` BBCode, and what looks like a tag is escaped.
     pub fn encode_mentions(raw: &str, members: &[(u32, &str)]) -> String {
         let mut sorted: Vec<(u32, &str)> = members.iter().copied().filter(|(_, n)| !n.trim().is_empty()).collect();
         sorted.sort_by_key(|(_, n)| std::cmp::Reverse(n.len()));
         let mut out = String::with_capacity(raw.len());
         let mut rest = raw;
         while let Some(at) = rest.find('@') {
-            out.push_str(&rest[..at]);
+            out.push_str(&escape(&rest[..at]));
             let after = &rest[at + 1..];
             let preceded_ok = rest[..at].chars().last().is_none_or(|c| c.is_whitespace());
             if !preceded_ok {
@@ -3217,8 +3318,7 @@ pub mod chat {
                 continue;
             }
             let kw = ["all", "here"].into_iter().find(|k| {
-                after.len() >= k.len()
-                    && after[..k.len()].eq_ignore_ascii_case(k)
+                after.get(..k.len()).is_some_and(|word| word.eq_ignore_ascii_case(k))
                     && after[k.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_')
             });
             if let Some(k) = kw {
@@ -3227,20 +3327,19 @@ pub mod chat {
                 continue;
             }
             let matched = sorted.iter().find(|(_, name)| {
-                after.len() >= name.len()
-                    && after[..name.len()].eq_ignore_ascii_case(name)
+                after.get(..name.len()).is_some_and(|word| word.eq_ignore_ascii_case(name))
                     && after[name.len()..].chars().next().is_none_or(|c| c.is_whitespace() || ",.!?;:)]}".contains(c))
             });
             if let Some((acct, name)) = matched {
                 let exact = &after[..name.len()];
-                out.push_str(&format!("[mention={acct}]@{exact}[/mention]"));
+                out.push_str(&format!("[mention={acct}]@{}[/mention]", escape(exact)));
                 rest = &after[name.len()..];
             } else {
                 out.push('@');
                 rest = after;
             }
         }
-        out.push_str(rest);
+        out.push_str(&escape(rest));
         out
     }
 
@@ -3301,6 +3400,13 @@ pub mod chat {
 
             let encoded = encode_mentions("hi @Ferris and @all! email@test.com", &[(42, "Ferris")]);
             assert_eq!(encoded, "hi [mention=42]@Ferris[/mention] and [mention=all]@all[/mention]! email@test.com");
+
+            assert_eq!(encode_mentions("@a日本 @é", &[(42, "Ferris")]), "@a日本 @é");
+
+            // Brackets that somebody typed stay text, also in a name.
+            let encoded = encode_mentions(r"[b] @[Clan] Ferris [spoiler]\o/", &[(42, "[Clan] Ferris")]);
+            assert_eq!(encoded, r"\[b] [mention=42]@\[Clan] Ferris[/mention] \[spoiler]\\o/");
+            assert_eq!(parse_message(&encoded).text, r"[b] @[Clan] Ferris [spoiler]\o/");
         }
 
         #[test]
@@ -3319,6 +3425,7 @@ pub mod chat {
             assert_eq!(parse(r"a \[b] c").0, "a [b] c");
             assert_eq!(parse("[url=https://x.y]link[/url]").0, "link");
             assert_eq!(parse("1 [ 2").0, "1 [ 2");
+            assert_eq!(parse("a [word] in [b]brackets[/b]").0, "a [word] in [b]brackets[/b]");
             assert_eq!(parse("no tags").1, None);
             let (text, inv) = parse("Сыграем в Human Fall Flat? steam://run/477160");
             assert_eq!(text, "Сыграем в Human Fall Flat? steam://run/477160");
@@ -3492,6 +3599,11 @@ mod trade_url_tests {
         assert_eq!(ok_srv.join_args().as_deref(), Some("+connect 192.168.1.5:27015"));
         let ok_v6 = Persona { server: Some("[2001:db8::1]:27015".into()), ..Default::default() };
         assert_eq!(ok_v6.join_args().as_deref(), Some("+connect [2001:db8::1]:27015"));
+        // A server is joined by its address, a lobby or what the game says through the friend.
+        let at = |connect: Option<&str>, server: Option<&str>| super::Persona { steam_id: 7, connect: connect.map(Into::into), server: server.map(Into::into), lobby: Some(42), ..Default::default() }.join().unwrap();
+        assert_eq!(at(None, Some("1.2.3.4:27015")), (0, "+connect 1.2.3.4:27015".into()));
+        assert_eq!(at(Some("+connect 1.2.3.4:27015"), Some("1.2.3.4:27015")), (7, "+connect 1.2.3.4:27015".into()));
+        assert_eq!(at(None, None), (7, "+connect_lobby 42".into()));
 
         for bad in [
             "1.2.3.4:27015 --gpu-launcher=/bin/sh",
@@ -3509,6 +3621,7 @@ mod trade_url_tests {
             "LD_PRELOAD=/tmp/x.so /bin/sh %command%",
             "%command%",
             "+connect 1.2.3.4:27015 +password %COMMAND%",
+            "-connect=1.2.3.4 -password=%COMMAND%",
             "--gpu-launcher=/bin/sh",
             "+exec autoexec.cfg",
         ] {
