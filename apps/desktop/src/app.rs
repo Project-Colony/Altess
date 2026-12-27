@@ -1,6 +1,7 @@
 //! App root: owns the engine, the state snapshot, extensions, prefs and the overlay.
 
 use crate::builtin::group_chat::ChatTarget;
+use crate::power::Power;
 use crate::tray::TrayCmd;
 use client::{Client, Command, Event, SavedAccount, State, state::Phase};
 use extensions::{Action, Env, Registry};
@@ -301,10 +302,13 @@ pub(crate) enum ExitAnswer {
     Stay,
 }
 
-/// An exit that waits for saves on their way to Steam Cloud.
+/// An exit that waits for saves on their way to Steam Cloud, or the computer
+/// that waits for them before it is suspended, turned off or restarted.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExitWait {
     since: std::time::Instant,
+    /// What the computer is to do then. `None`: Aurora exits.
+    power: Option<Power>,
     /// A game that has closed, although the session doesn't say so yet. That
     /// takes it up to 3 s, and only then it sends the saves.
     closed: Option<model::AppId>,
@@ -317,6 +321,15 @@ impl ExitWait {
     fn over(&self, state: &client::State, now: std::time::Instant) -> bool {
         let to_come = self.closed.is_some() && state.playing == self.closed;
         (state.cloud_sending.is_empty() && !to_come) || now.saturating_duration_since(self.since) >= Self::LIMIT
+    }
+
+    pub(crate) fn title(&self) -> &'static str {
+        self.power.map_or(i18n::t!("Shutdown"), Power::label)
+    }
+
+    /// The button that ends the wait.
+    pub(crate) fn skip(&self) -> &'static str {
+        self.power.map_or(i18n::t!("Exit Now"), Power::label)
     }
 }
 
@@ -412,6 +425,8 @@ pub struct SteamApp {
     /// there to send its saves.
     exit_game: Option<model::AppId>,
     pub(crate) exit_wait: Option<ExitWait>,
+    /// What the computer was asked to do, until the system answers.
+    power: Option<(Power, mpsc::Receiver<Result<(), String>>)>,
     /// "Start this game?" is showing, for a link of the web window.
     web_game: Option<(model::AppId, String)>,
     window_mode: Option<WindowMode>,
@@ -682,6 +697,7 @@ impl SteamApp {
             tray_game: false,
             exit_game: None,
             exit_wait: None,
+            power: None,
             web_game: None,
             window_mode: None,
             window_title: i18n::BRAND,
@@ -1826,6 +1842,9 @@ impl SteamApp {
     pub(crate) fn exit_waits_for(&self, wait: &ExitWait) -> String {
         let games: std::collections::BTreeSet<_> = self.state.cloud_sending.iter().chain(&wait.closed).filter_map(|id| self.state.app_name(*id)).collect();
         let games = games.into_iter().collect::<Vec<_>>().join(", ");
+        if wait.power.is_some() {
+            return i18n::t!("The saves of {game} go to Steam Cloud first. If you don't wait for them, they are sent later.", game = games);
+        }
         i18n::t!("Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora.", game = games)
     }
 
@@ -1847,7 +1866,29 @@ impl SteamApp {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
             return;
         }
-        self.quit(ctx);
+        self.end_wait(ctx);
+    }
+
+    /// Go on with what waited for the saves.
+    pub(crate) fn end_wait(&mut self, ctx: &egui::Context) {
+        match self.exit_wait.take().and_then(|wait| wait.power) {
+            // The demo leaves the computer alone.
+            Some(_) if self.demo => {}
+            Some(what) => self.power = Some((what, crate::power::run(what, ctx))),
+            None => self.quit(ctx),
+        }
+    }
+
+    /// The system's answer to what the computer was asked to do.
+    fn finish_power(&mut self, ctx: &egui::Context) {
+        let Some((what, answer)) = self.power.take() else { return };
+        match answer.try_recv() {
+            // Exit by ourselves: the end of the session gives no time to save.
+            Ok(Ok(())) if what != Power::Suspend => self.quit(ctx),
+            Ok(Ok(())) | Err(mpsc::TryRecvError::Disconnected) => {}
+            Ok(Err(why)) => self.toast(ctx.input(|i| i.time), what.label(), i18n::t!("The system refused: {why}", why = why)),
+            Err(mpsc::TryRecvError::Empty) => self.power = Some((what, answer)),
+        }
     }
 
     /// Exit without a question and without a wait.
@@ -1880,12 +1921,12 @@ impl SteamApp {
                 ui.add_space(26.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), i18n::t!("Exit Now"), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
+                    exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), wait.skip(), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
                     cancel = ui::widgets::button(ui, &t, None, i18n::t!("Cancel"), ui::widgets::Kind::Ghost, ui::widgets::Size::Md).clicked();
                 });
             });
             if exit {
-                self.quit(ctx);
+                self.end_wait(ctx);
             } else if cancel || modal.should_close() {
                 self.exit_wait = None;
             }
@@ -1948,18 +1989,22 @@ impl SteamApp {
     pub(crate) fn answer_exit(&mut self, ctx: &egui::Context, answer: ExitAnswer) {
         self.confirm_exit = false;
         match answer {
-            ExitAnswer::Exit => {
-                // A start that still waits for Steam Cloud would leave a game behind.
-                if let Some(app_id) = self.state.launching.filter(|id| self.state.cloud_syncing.contains(id)) {
-                    self.client.send(Command::StopGame { app_id });
-                }
-                let closed = self.saves_to_come().and_then(|(id, closed)| closed.then_some(id));
-                self.exit_wait = Some(ExitWait { since: std::time::Instant::now(), closed });
-                self.finish_exit(ctx);
-            }
+            ExitAnswer::Exit => self.after_saves(ctx, None),
             ExitAnswer::Tray => self.hide_to_tray(ctx),
             ExitAnswer::Stay => {}
         }
+    }
+
+    /// Exit, or have the computer do `power`, once the saves that are on their
+    /// way have arrived.
+    pub(crate) fn after_saves(&mut self, ctx: &egui::Context, power: Option<Power>) {
+        // A start that still waits for Steam Cloud would leave a game behind.
+        if let Some(app_id) = self.state.launching.filter(|id| power != Some(Power::Suspend) && self.state.cloud_syncing.contains(id)) {
+            self.client.send(Command::StopGame { app_id });
+        }
+        let closed = self.saves_to_come().and_then(|(id, closed)| closed.then_some(id));
+        self.exit_wait = Some(ExitWait { since: std::time::Instant::now(), power, closed });
+        self.finish_exit(ctx);
     }
 }
 
@@ -2029,6 +2074,7 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
+        self.finish_power(ctx);
         self.finish_exit(ctx);
         if self.exiting {
             return;
@@ -2731,7 +2777,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, Event, ExitWait, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_runs, wants_window, way};
+    use super::{ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_runs, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2771,7 +2817,9 @@ mod tests {
         let (t0, s) = (std::time::Instant::now(), std::time::Duration::from_secs);
         let mut state = State::default();
         let sent = Event::CloudReport { report: model::CloudReport { app_id: 620, ..Default::default() }, held_launch: None };
-        let wait = ExitWait { since: t0, closed: None };
+        let wait = ExitWait { since: t0, power: None, closed: None };
+        let off = ExitWait { power: Some(Power::TurnOff), ..wait };
+        assert_eq!((wait.title(), wait.skip(), off.title(), off.skip()), ("Shutdown", "Exit Now", "Turn Off System", "Turn Off System"));
         assert!(wait.over(&state, t0), "nothing is on its way");
         // The page of a game looks at the cloud: nothing would be lost.
         state.apply(&Event::CloudSyncing { app_id: 440, sends: false });
@@ -2810,7 +2858,7 @@ mod tests {
     #[test]
     fn a_later_start_calls_the_exit_off() {
         let start = |arg: &str| crate::links::LinkRequest { arg: arg.into(), activation_token: None };
-        let mut exit = Some(ExitWait { since: std::time::Instant::now(), closed: None });
+        let mut exit = Some(ExitWait { since: std::time::Instant::now(), power: None, closed: None });
         assert!(!wants_window(&start("tray"), &mut exit) && exit.is_some(), "the desktop starts it without a window");
         assert!(wants_window(&start("show"), &mut exit) && exit.is_none());
     }

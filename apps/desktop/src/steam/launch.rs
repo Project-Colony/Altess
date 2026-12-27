@@ -219,9 +219,9 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
 pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
     if let Some(wait) = &app.exit_wait {
         let text = app.exit_waits_for(wait);
-        let modal = w::modal(ctx, egui::Id::unique("steam-exit-wait")).show(ctx, |ui| exit_wait(ui, &text));
+        let modal = w::modal(ctx, egui::Id::unique("steam-exit-wait")).show(ctx, |ui| exit_wait(ui, wait.title(), &text, wait.skip()));
         match modal.inner {
-            Some(0) => app.quit(ctx),
+            Some(0) => app.end_wait(ctx),
             Some(_) => app.exit_wait = None,
             None if modal.should_close() => app.exit_wait = None,
             None => {}
@@ -247,10 +247,10 @@ pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
 
 /// Steam's window "Shutdown". Its text names only what goes on; which saves
 /// these are, and what happens to them otherwise, is Aurora's.
-fn exit_wait(ui: &mut Ui, text: &str) -> Option<usize> {
+fn exit_wait(ui: &mut Ui, title: &str, text: &str, skip: &str) -> Option<usize> {
     ui.set_width(s::dialog_width(ui.ctx(), 552.0));
     s::dialog_body(ui, |ui| {
-        s::dialog_title(ui, t!("Shutdown"), false);
+        s::dialog_title(ui, title, false);
         ui.horizontal(|ui| {
             let (ring, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
             s::busy_ring(ui, ring.center(), 8.0, 2.0);
@@ -259,7 +259,7 @@ fn exit_wait(ui: &mut Ui, text: &str) -> Option<usize> {
         ui.add_space(8.0);
         ui.add(egui::Label::new(w::text(text, 14.0, s::TEXT_DIM)).wrap());
     });
-    s::dialog_buttons(ui, &[(t!("Exit Now"), s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)])
+    s::dialog_buttons(ui, &[(skip, s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)])
 }
 
 fn exit_question(ui: &mut Ui, reasons: &[String], tray: bool) -> Option<usize> {
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn an_exit_that_waits_can_be_ended_or_called_off() {
-        let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_wait(ui, "The saves of Portal 2"), None));
+        let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_wait(ui, "Shutdown", "The saves of Portal 2", "Exit Now"), None));
         assert_eq!(texts[..3], ["Shutdown", "Finishing Steam Cloud sync…", "The saves of Portal 2"]);
         assert!(["Exit Now", "Cancel"].iter().all(|label| texts[3..].iter().any(|t| t == label)), "{texts:?}");
         let reasons = ["Hades is still downloading.".to_owned(), "Portal 2 is still running.".to_owned()];
