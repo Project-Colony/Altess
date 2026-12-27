@@ -359,7 +359,7 @@ impl Layout {
         let mut fields = text.split(',').map(str::trim);
         let command = fields.next().unwrap_or_default();
         let label = fields.next().unwrap_or_default();
-        let label = label.strip_prefix('#').map_or(Some(label), |token| doc.localized(token)).unwrap_or_default();
+        let label = doc.said(label).unwrap_or_default();
         let output = Output::read(command);
         if let Output::Other(command) = &output {
             let name: Vec<&str> = command.split_whitespace().take(2).collect();
@@ -388,7 +388,7 @@ impl Layout {
             }
         }
         self.sets.push(ActionSet {
-            title: about.and_then(|a| a.str("title")).filter(|t| !t.is_empty()).unwrap_or(&name).into(),
+            title: about.and_then(|a| doc.said(a.str("title")?)).filter(|t| !t.is_empty()).unwrap_or(&name).into(),
             parent: about.and_then(|a| a.str("parent_set_name")).map(str::to_string),
             layer: layer.is_some(),
             name,
@@ -499,6 +499,17 @@ mod tests {
         assert_eq!(l.sets[0].active, [(Source::Diamond, 0)]);
         assert_eq!(l.unknown.iter().map(String::as_str).collect::<Vec<_>>(), ["setting sparkle"], "named once, not guessed");
         assert!(!l.native);
+    }
+
+    #[test]
+    fn texts_come_in_the_language_of_the_player() {
+        let mut doc = LayoutDocument::parse(r##""controller_mappings" { "title" "#Title" "actions" { "Default" { "title" "#Foot" } "Menu" { "title" "#Nowhere" } }
+            "localization" { "french" { "title" "Manette" } "english" { "title" "Gamepad" "foot" "On foot" } }
+            "preset" { "id" "0" "name" "Default" } "preset" { "id" "1" "name" "Menu" } }"##).unwrap();
+        assert_eq!(doc.title(), Some("Gamepad"));
+        doc.speak("french");
+        let sets = Layout::read(&doc).sets;
+        assert_eq!((doc.title(), sets[0].title.as_str(), sets[1].title.as_str()), (Some("Manette"), "On foot", "Menu"), "English where the language has nothing");
     }
 
     #[test]

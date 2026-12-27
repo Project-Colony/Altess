@@ -31,7 +31,11 @@ pub enum LayoutError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct LayoutDocument(Obj);
+pub struct LayoutDocument {
+    root: Obj,
+    /// Steam's name of the language that texts of the file are wanted in.
+    language: &'static str,
+}
 
 #[derive(Default, Clone, Copy)]
 struct Count {
@@ -68,41 +72,49 @@ impl LayoutDocument {
             return Err(LayoutError::Limit);
         }
         let root = crate::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
-        let mappings = root.obj("controller_mappings").ok_or(LayoutError::MissingMappings)?;
-        let doc = Self(root.clone());
-        doc.validate(mappings)?;
+        root.obj("controller_mappings").ok_or(LayoutError::MissingMappings)?;
+        let doc = Self::of(root);
+        doc.validate(doc.mappings())?;
         // The canonical encoding must fit the same on-disk limit.
         if doc.write().len() > MAX_BYTES {
             return Err(LayoutError::Limit);
         }
-        Ok(Self(root))
+        Ok(doc)
+    }
+
+    fn of(root: Obj) -> Self {
+        Self { root, language: "english" }
+    }
+
+    /// Take the texts of the file in this language where it has them.
+    pub fn speak(&mut self, language: &'static str) {
+        self.language = language;
     }
 
     pub fn automatic() -> Self {
-        Self(Obj::default().with_obj("controller_mappings", Obj::default()
+        Self::of(Obj::default().with_obj("controller_mappings", Obj::default()
             .with("version", "3").with("controller_type", "controller_xboxone")))
     }
 
     pub fn write(&self) -> String {
-        crate::write(&self.0)
+        crate::write(&self.root)
     }
 
     pub fn mappings(&self) -> &Obj {
-        self.0.obj("controller_mappings").expect("validated layout root")
+        self.root.obj("controller_mappings").expect("validated layout root")
     }
 
-    /// The text of a `#token` of this file: English first, any other language after it.
-    pub fn localized(&self, token: &str) -> Option<&str> {
+    /// A text of the file, or what stands behind its `#token`: in the wanted language, in English, in any other.
+    pub fn said<'a>(&'a self, text: &'a str) -> Option<&'a str> {
+        let Some(token) = text.strip_prefix('#') else { return Some(text) };
         let texts = self.mappings().obj("localization")?;
-        let in_language = |lang: &'_ Obj| lang.str(token).filter(|s| !s.is_empty()).is_some();
-        let english = texts.obj("english").filter(|lang| in_language(lang));
-        english.or_else(|| texts.iter().filter_map(|(_, lang)| lang.as_obj()).find(|lang| in_language(lang)))?.str(token)
+        let named = [self.language, "english"].into_iter().filter_map(|lang| texts.obj(lang));
+        named.chain(texts.iter().filter_map(|(_, lang)| lang.as_obj())).find_map(|lang| lang.str(token).filter(|s| !s.is_empty()))
     }
 
     /// A text of the mappings such as `title` or `description`.
     pub fn text(&self, key: &str) -> Option<&str> {
-        let raw = self.mappings().str(key).filter(|text| !text.is_empty())?;
-        raw.strip_prefix('#').map_or(Some(raw), |token| self.localized(token))
+        self.said(self.mappings().str(key).filter(|text| !text.is_empty())?)
     }
 
     pub fn title(&self) -> Option<&str> {
@@ -110,7 +122,7 @@ impl LayoutDocument {
     }
 
     fn mappings_mut(&mut self) -> &mut Obj {
-        let mut entries = self.0.0.iter_mut();
+        let mut entries = self.root.0.iter_mut();
         entries.find_map(|(k, v)| match v {
             Value::Obj(o) if k.eq_ignore_ascii_case("controller_mappings") => Some(o),
             _ => None,
