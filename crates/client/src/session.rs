@@ -81,6 +81,10 @@ fn handle_storage_command(
                 sink(Event::MoveFinished { app_id, result: Err("Another file operation is already in progress for this game.".into()) });
                 return None;
             }
+            let Ok(saves) = cloud_lock(app_id).try_lock_owned() else {
+                sink(Event::MoveFinished { app_id, result: Err("Steam Cloud is already syncing this game.".into()) });
+                return None;
+            };
             let progress = std::sync::Arc::new(local::manage::Progress::default());
             progress.total_bytes.store(game.size_on_disk.max(1), std::sync::atomic::Ordering::Relaxed);
             jobs.lock().unwrap().moving.insert(app_id, progress.clone());
@@ -92,7 +96,14 @@ fn handle_storage_command(
             });
             let (jobs2, sink2) = (jobs.clone(), sink.clone());
             tokio::task::spawn_blocking(move || {
-                let result = local::manage::move_game(&game, &dest_library, &progress);
+                let result = local::manage::move_game(&game, &dest_library, &progress, &launch::in_use);
+                if let Ok(report) = &result {
+                    offline::game_moved(app_id, &report.new_install_dir);
+                    if report.other_prefix {
+                        crate::cloud::forget_snapshots(app_id);
+                    }
+                }
+                drop(saves);
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 jobs2.lock().unwrap().moving.remove(&app_id);
                 sink2(Event::MoveFinished { app_id, result });
@@ -496,18 +507,20 @@ async fn wait_for(events: &mut net::connection::Events, want: u32) -> Result<Pac
     }
 }
 
-/// Detached tasks can outlive their online session during reconnect.
-fn cloud_lock(account: SteamId, app: AppId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+/// Held by whatever reads or changes the saves of a game on this computer: a
+/// sync, or a move of the game. Accounts share these files, and detached tasks
+/// can outlive their online session.
+fn cloud_lock(app: AppId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     use std::sync::{Arc, LazyLock, Mutex, Weak};
-    type Locks = HashMap<(SteamId, AppId), Weak<tokio::sync::Mutex<()>>>;
+    type Locks = HashMap<AppId, Weak<tokio::sync::Mutex<()>>>;
     static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Mutex::default);
     let mut locks = LOCKS.lock().unwrap();
-    if let Some(lock) = locks.get(&(account, app)).and_then(Weak::upgrade) {
+    if let Some(lock) = locks.get(&app).and_then(Weak::upgrade) {
         return lock;
     }
     locks.retain(|_, lock| lock.strong_count() > 0);
     let lock = Arc::new(tokio::sync::Mutex::new(()));
-    locks.insert((account, app), Arc::downgrade(&lock));
+    locks.insert(app, Arc::downgrade(&lock));
     lock
 }
 
@@ -970,7 +983,7 @@ async fn online(
                             sink(Event::Error("Steam Cloud is already syncing this game.".into()));
                             continue;
                         };
-                        let lock = cloud_lock(st.me, app_id);
+                        let lock = cloud_lock(app_id);
                         let (conn, sink, tx, me) = (st.conn.clone(), sink.clone(), launch_tx.clone(), st.me);
                         tokio::spawn(async move {
                             // The saves of the last run may still be on their way up.
@@ -1133,6 +1146,7 @@ async fn online(
                         let library = crate::workshop::library_of(&install_dir).filter(|_| sync && st.link == Link::Online && !st.running.contains_key(&app_id));
                         match library {
                             Some(library) => {
+                                st.preparing.insert(app_id);
                                 let (conn, sink, tx, me, cell, opts) = (
                                     st.conn.clone(),
                                     sink.clone(),
@@ -1206,7 +1220,7 @@ async fn online(
                     if !st.running.contains_key(&app_id) {
                         sink(Event::GameLaunching { app_id });
                     }
-                    let lock = cloud_lock(st.me, app_id);
+                    let lock = cloud_lock(app_id);
                     if lock.try_lock().is_ok() {
                         launch_now!(app_id, install_dir, args);
                     } else if let Some(stop) = st.new_start(app_id) {
@@ -1246,8 +1260,13 @@ async fn online(
                         sink(Event::Error(e));
                     } else if mode != crate::cloud::Mode::Check && (st.running.contains_key(&app_id) || st.left_running(app_id)) {
                         sink(Event::Error("Close the game before syncing Steam Cloud.".into()));
+                    } else if storage_busy(storage, app_id) {
+                        // The page of a game looks at the cloud by itself, which is no reason for a message.
+                        if mode != crate::cloud::Mode::Check {
+                            sink(Event::Error("Another file operation is already in progress for this game.".into()));
+                        }
                     } else if let Some(target) = st.cloud_target_any(app_id, &install_dir) {
-                        let lock = cloud_lock(st.me, app_id);
+                        let lock = cloud_lock(app_id);
                         let guard = lock.clone().try_lock_owned().ok();
                         // The answer to a question waits for its turn, a sync by hand doesn't.
                         let stop = if then_launch.is_some() { st.new_start(app_id) } else { guard.is_some().then(Default::default) };
@@ -1288,8 +1307,10 @@ async fn online(
                 Some(Command::CloudDelete { app_id, install_dir, names }) => {
                     if st.running.contains_key(&app_id) || st.left_running(app_id) {
                         sink(Event::Error("Close the game before deleting Steam Cloud files.".into()));
+                    } else if storage_busy(storage, app_id) {
+                        sink(Event::Error("Another file operation is already in progress for this game.".into()));
                     } else if let Some(target) = st.cloud_target_any(app_id, &install_dir) {
-                        let Ok(guard) = cloud_lock(st.me, app_id).try_lock_owned() else {
+                        let Ok(guard) = cloud_lock(app_id).try_lock_owned() else {
                             sink(Event::Error("Steam Cloud is already syncing this game.".into()));
                             continue;
                         };
@@ -2036,7 +2057,8 @@ async fn online(
                     if let Some(unhandled) = handle_storage_command(
                         other,
                         storage,
-                        |id| st.running.contains_key(&id),
+                        // A start that has done its work may still wait in the channel.
+                        |id| st.busy(id) || !launch_rx.is_empty() || st.left_running(id),
                         |id| st.active.as_ref().is_some_and(|(a, _)| *a == id) || st.queue.iter().any(|q| q.app_id == id),
                         |id| st.verifying.contains_key(&id),
                         sink,
@@ -2099,7 +2121,10 @@ async fn online(
                 st.shader_jobs.remove(&app_id);
                 st.launch_or_give_up(app_id, &dir, &args, sink, &exit_tx);
             }
-            Some((app_id, dir, args)) = ws_rx.recv() => launch_cloud!(app_id, dir, args),
+            Some((app_id, dir, args)) = ws_rx.recv() => {
+                st.preparing.remove(&app_id);
+                launch_cloud!(app_id, dir, args)
+            }
             Some((app_id, report)) = vf_rx.recv() => {
                 st.verifying.remove(&app_id);
                 sink(Event::VerifyFinished { app_id, result: Ok(report) });
@@ -4942,7 +4967,7 @@ impl Online {
 
     /// Send a game's changed saves up; if that fails, try again once online.
     fn upload_saves(&self, app_id: AppId, target: crate::cloud::Target, sink: &Sink, retry: bool) {
-        let lock = cloud_lock(self.me, app_id);
+        let lock = cloud_lock(app_id);
         let guard = lock.clone().try_lock_owned().ok();
         // A retry remains pending when busy. A newly finished game must upload
         // even when another task is already syncing an older version.
@@ -5011,8 +5036,8 @@ impl Online {
         for (app_id, dir) in games {
             // A new start has taken its saves over.
             let Some(at) = self.leftover.iter().position(|(left, _)| *left == app_id) else { continue };
-            if self.busy(app_id) {
-                // That start may still come to nothing.
+            if self.busy(app_id) || cloud_lock(app_id).try_lock().is_err() {
+                // That start may still come to nothing, and a move takes the saves elsewhere.
                 let closed = closed.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(LEFTOVER_CHECK).await;
@@ -5020,7 +5045,8 @@ impl Online {
                 });
             } else {
                 self.leftover.remove(at);
-                self.settle_saves(app_id, &dir, sink);
+                let now = offline::cloud_open(self.me).into_iter().find(|(open, _)| *open == app_id);
+                self.settle_saves(app_id, &now.map_or(dir, |(_, dir)| dir), sink);
             }
         }
     }
@@ -5413,13 +5439,12 @@ mod invite_tests {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn cloud_operations_share_a_lock_only_for_the_same_account_and_app() {
-        let guard = super::cloud_lock(10, 20).try_lock_owned().unwrap();
-        assert!(super::cloud_lock(10, 20).try_lock_owned().is_err());
-        assert!(super::cloud_lock(11, 20).try_lock_owned().is_ok());
-        assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
+    fn cloud_operations_share_a_lock_only_for_the_same_app() {
+        let guard = super::cloud_lock(20).try_lock_owned().unwrap();
+        assert!(super::cloud_lock(20).try_lock_owned().is_err());
+        assert!(super::cloud_lock(21).try_lock_owned().is_ok());
         drop(guard);
-        assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+        assert!(super::cloud_lock(20).try_lock_owned().is_ok());
     }
 
     #[tokio::test]
@@ -5633,6 +5658,11 @@ mod reorder_tests {
         st.settle_leftover(games.clone(), &sink, &tx);
         assert_eq!(st.leftover, games);
         drop(start);
+        // So may a move.
+        let moving = super::cloud_lock(4_100_000_001).try_lock_owned().unwrap();
+        st.settle_leftover(rx.recv().await.unwrap(), &sink, &tx);
+        assert_eq!(st.leftover, games);
+        drop(moving);
         st.settle_leftover(rx.recv().await.unwrap(), &sink, &tx);
         assert!(st.leftover.is_empty());
     }

@@ -609,6 +609,12 @@ impl Extension for Library {
                 match result {
                     Ok(rep) => {
                         ctx.toast(t!("{name} moved to {path}", name = name, path = rep.to_library.display()));
+                        if rep.prefix_stayed {
+                            ctx.toast(t!("The new folder already has saves and settings of this game. Both stay where they are, and the game will use those in the new folder."));
+                        }
+                        for why in &rep.left_behind {
+                            ctx.toast(t!("Some old files could not be deleted: {why}", why = i18n::tr_dyn(why)));
+                        }
                         ctx.act(extensions::Action::ReloadLocal);
                     }
                     Err(e) => ctx.toast(i18n::tr_dyn(e)),
@@ -629,6 +635,10 @@ impl Extension for Library {
             client::Event::RestoreFinished { result } => match result {
                 Ok(rep) => {
                     ctx.toast(t!("{name} restored to {path}", name = rep.name, path = rep.library.display()));
+                    if let n @ 1.. = rep.links_left_out.len() {
+                        let first = rep.links_left_out.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                        ctx.toast(t!("Links that point outside the game were left out ({n}): {links}", n = n, links = first));
+                    }
                     ctx.act(extensions::Action::ReloadLocal);
                 }
                 Err(e) => ctx.toast(i18n::tr_dyn(e)),
@@ -3684,6 +3694,7 @@ impl Library {
             }
             if w::button(ui, t, Some(icons::FOLDER), t!("Choose another folder…"), w::Kind::Ghost, w::Size::Sm).clicked() {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    let p = local::library_root_of(&p);
                     // Remembered, so games installed there show up (with or
                     // without a Steam install).
                     if let Err(e) = local::add_library(&p) {
