@@ -3,7 +3,9 @@
 //! reviews at the left and small boxes at the right.
 
 use super::*;
+use crate::builtin::reviews::{ask_friends, votable, votes};
 use client::Command;
+use model::ReviewVote;
 use std::time::{Duration, Instant};
 use store::events::GameEvent;
 use store::offers::{Offer, OfferPart, Offers, YourPrice};
@@ -43,6 +45,8 @@ pub(in super::super) struct State {
     /// The first four items of the game in the Points Shop, and how many there are.
     points: Slot<RewardPage>,
     news: Slot<[GameEvent]>,
+    /// Up and down votes of the last 30 days.
+    recent: Slot<(u64, u64)>,
     /// The game whose reviews were asked for.
     reviews: Option<AppId>,
     /// The game whose whole list of languages is open.
@@ -111,6 +115,34 @@ pub(super) fn opinion(score: u32) -> Color32 {
         5 => hex(0xb9a074),
         _ => web::LINK,
     }
+}
+
+/// The reviews of the last 30 days, where they tell more than `all` of them: at
+/// least ten, and not every one there is. The name of their class is written as in `all`.
+fn lately((up, down): (u64, u64), all: &store::browse::Reviews) -> Option<store::browse::Reviews> {
+    let mut recent = store::browse::Reviews::of(up, down);
+    if recent.score == 0 || recent.count >= all.count {
+        return None;
+    }
+    recent.label = if recent.score == all.score {
+        all.label.clone()
+    } else {
+        let own = i18n::tr_dyn(&recent.label);
+        // Steam begins it with a small letter in some languages.
+        if all.label.starts_with(char::is_lowercase) { own.to_lowercase() } else { own }
+    };
+    Some(recent)
+}
+
+/// A round-up of reviews among the facts: its class and the number of reviews.
+fn round_up(ui: &mut Ui, label: &str, reviews: &store::browse::Reviews) -> Response {
+    fact(ui, label, |ui, at| {
+        let end = s::line(ui.painter(), at, Align::Min, &i18n::tr_dyn(&reviews.label), w::font(13.0), opinion(reviews.score)).right();
+        let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT, 200.0);
+        if end + 4.0 + count.size().x <= ui.max_rect().right() {
+            s::galley(ui.painter(), pos2(end + 4.0, at.y), Align::Min, count, FAINT);
+        }
+    })
 }
 
 /// How many of these widths, `gap` apart, stand in each row of `room`.
@@ -397,6 +429,8 @@ impl Store {
             self.steam.game.points = Some((id, self.fetch(async move { api.reward_items(&[], &[id], None, 4).await.map(Arc::new) })));
             let api = self.api.clone();
             self.steam.game.news = Some((id, self.fetch(async move { api.events(id, 6).await.map(Arc::from) })));
+            let api = self.api.clone();
+            self.steam.game.recent = Some((id, self.fetch(async move { api.recent_votes(id).await.map(Arc::new) })));
             self.steam.game.post = None;
         }
         let full = ui.available_rect_before_wrap();
@@ -490,16 +524,12 @@ impl Store {
         web::paragraph(r, &d.short_description, w::font(13.0), 19.0, web::TEXT, 0);
         r.add_space(18.0);
         if let Some(reviews) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-            let words = i18n::tr_dyn(&reviews.label);
-            let color = opinion(reviews.score);
-            let resp = fact(r, t!("All reviews:"), |ui, at| {
-                let end = s::line(ui.painter(), at, Align::Min, &words, w::font(13.0), color).right();
-                let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT, 200.0);
-                if end + 4.0 + count.size().x <= ui.max_rect().right() {
-                    s::galley(ui.painter(), pos2(end + 4.0, at.y), Align::Min, count, FAINT);
-                }
-            });
-            resp.on_hover_text(t!("{percent}% of the {count} user reviews for this game are positive.", percent = reviews.percent_positive, count = web::count(reviews.count)));
+            if let Some(recent) = ready(&self.steam.game.recent, id).and_then(|votes| lately(*votes, reviews)) {
+                let tip = t!("{percent}% of the {count} user reviews in the last 30 days are positive.", percent = recent.percent_positive, count = web::count(recent.count));
+                round_up(r, t!("Recent reviews:"), &recent).on_hover_text(tip);
+            }
+            let tip = t!("{percent}% of the {count} user reviews for this game are positive.", percent = reviews.percent_positive, count = web::count(reviews.count));
+            round_up(r, t!("All reviews:"), reviews).on_hover_text(tip);
         }
         // Steam counts who plays a game, not who has an add-on in it.
         if d.kind != "dlc"
@@ -1236,6 +1266,7 @@ impl Store {
         let filter = model::ReviewFilter::default();
         if self.steam.game.reviews != Some(id) {
             self.steam.game.reviews = Some(id);
+            ask_friends(ctx, id);
             if ctx.state.account != "demo" && !ctx.state.app_reviews.contains_key(&(id, filter)) {
                 ctx.send(Command::LoadAppReviews { app_id: id, language: i18n::language().steam_name().into(), cursor: None, filter });
             }
@@ -1263,7 +1294,11 @@ impl Store {
         if let Some(Ok(reviews)) = ctx.state.app_reviews.get(&(id, filter)) {
             for review in reviews.items.iter().take(4) {
                 let author = ctx.state.persona(review.author);
-                review_box(ui, &author, review);
+                let number = votable(review, ctx.state.steam_id);
+                let mine = number.and_then(|n| ctx.state.review_votes.get(&n).copied());
+                if let (Some(review), Some(vote)) = (number, review_box(ui, &author, review, number.is_some(), mine)) {
+                    ctx.send(Command::VoteReview { review, vote });
+                }
             }
             let words = t!("Browse all {n} reviews", n = web::count(info.as_ref().and_then(|i| i.reviews.as_ref()).map_or(reviews.total.into(), |r| r.count)));
             if !reviews.items.is_empty() && web::link(ui, &words, w::font(12.0), Color32::WHITE).clicked() {
@@ -1375,8 +1410,14 @@ impl Store {
         if d.coming_soon {
             rows.push((0, t!("Not released yet").to_owned(), None));
         }
-        let playing = ctx.state.friends_playing(id);
-        if rows.is_empty() && playing.is_empty() {
+        // Friends under a line of text: who recommends the game, then who is in it.
+        let liked = ctx.state.friend_reviews.get(&id).and_then(|r| r.as_ref().ok()).into_iter().flatten().filter(|r| r.recommended);
+        let liked: Vec<model::Persona> = liked.map(|r| ctx.state.persona(r.author)).collect();
+        let playing: Vec<model::Persona> = ctx.state.friends_playing(id).into_iter().cloned().collect();
+        let words = if liked.len() == 1 { t!("Recommended by 1 friend").to_owned() } else { t!("Recommended by {n} friends", n = liked.len()) };
+        let people = [(1, words, &liked), (0, t!("Friends playing right now: {n}", n = playing.len()), &playing)];
+        let groups = people.iter().filter(|g| !g.2.is_empty()).count();
+        if rows.is_empty() && groups == 0 {
             return;
         }
         // The wishlist, else the reviews.
@@ -1388,7 +1429,7 @@ impl Store {
                 let x = ui.max_rect().left() + 12.0;
                 ui.painter().hline(x..=ui.max_rect().right(), y, Stroke::new(1.0, hex(0x20384a)));
             };
-            let count = rows.len();
+            let count = rows.len() + groups;
             for (i, (kind, text, link)) in rows.into_iter().enumerate() {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 37.0), Sense::hover());
                 let at = Rect::from_center_size(pos2(row.left(), row.top() + 17.0), Vec2::splat(12.0));
@@ -1400,22 +1441,29 @@ impl Store {
                         view = Some(wishlist);
                     }
                 }
-                if i + 1 < count || !playing.is_empty() {
+                if i + 1 < count {
                     line(ui, row.bottom() - 1.0);
                 }
             }
-            if !playing.is_empty() {
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
-                sign(ui, Rect::from_center_size(pos2(row.left(), row.top() + 17.0), Vec2::splat(12.0)), 0);
-                s::line(ui.painter(), row.min + vec2(12.0, 17.0), Align::Min, &t!("Friends playing right now: {n}", n = playing.len()), w::font(13.0), web::GREY);
-                for (i, p) in playing.iter().take(7).enumerate() {
-                    let rect = Rect::from_min_size(row.min + vec2(12.0 + 44.0 * i as f32, 30.0), Vec2::splat(36.0));
-                    let resp = web::spot(ui, ("friend", p.steam_id), rect, &p.name);
-                    ui.painter().rect_filled(rect, web::SQUARE, t.in_game);
+            for (i, (kind, text, people)) in people.iter().filter(|g| !g.2.is_empty()).enumerate() {
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
+                sign(ui, Rect::from_center_size(pos2(row.left(), row.top() + 17.0), Vec2::splat(12.0)), *kind);
+                s::line(ui.painter(), row.min + vec2(12.0, 17.0), Align::Min, text, w::font(13.0), web::GREY);
+                for (i, p) in people.iter().take(7).enumerate() {
+                    let rect = Rect::from_min_size(row.min + vec2(12.0 + 44.0 * i as f32, 29.0), Vec2::splat(36.0));
+                    let resp = web::spot(ui, ("friend", kind, p.steam_id), rect, &p.name);
+                    ui.painter().rect_filled(rect, web::SQUARE, crate::shell::status_color(t, p));
                     w::image_or_skeleton(ui, t, rect.shrink(2.0), &model::art::avatar(p.avatar_hash.as_deref()), web::SQUARE);
                     if resp.on_hover_text(&p.name).clicked() {
-                        ctx.navigate("profile", Some(p.steam_id.to_string()));
+                        match kind {
+                            // Steam goes to the review; ours stand first in the list.
+                            1 => view = Some(false),
+                            _ => ctx.navigate("profile", Some(p.steam_id.to_string())),
+                        }
                     }
+                }
+                if i + 1 < groups {
+                    line(ui, row.bottom() - 1.0);
                 }
             }
             ui.add_space(8.0);
@@ -1605,7 +1653,8 @@ fn sign(ui: &Ui, at: Rect, kind: i8) {
 }
 
 /// One review: who wrote it at the left, the verdict and the text at the right.
-fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview) {
+/// Returns the vote that was clicked, if you can vote on it. `mine` is the one you gave.
+fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview, voting: bool, mine: Option<ReviewVote>) -> Option<ReviewVote> {
     let whole = ui.available_rect_before_wrap();
     let ground = ui.painter().add(egui::Shape::Noop);
     let text = whole.with_min_x(whole.left() + 238.0).with_max_x(whole.right() - 9.0);
@@ -1619,7 +1668,9 @@ fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview) {
     glyphs::paint(&body, block.shrink(8.0), if review.recommended { glyphs::THUMB } else { glyphs::THUMB_DOWN }, if review.recommended { hex(0x66c0f4) } else { hex(0xc35c2c) });
     let words = if review.recommended { t!("Recommended|review") } else { t!("Not Recommended") };
     s::line(p, head.min + vec2(44.0, 13.0), Align::Min, words, w::font(16.0), hex(0xd6d7d8));
-    s::line(p, head.min + vec2(44.0, 30.0), Align::Min, &t!("{time} on record", time = ui::playtime(review.minutes_played)), w::font(11.0), web::GREY);
+    let (time, then) = (ui::playtime(review.minutes_played), ui::playtime(review.minutes_at_review));
+    let time = if review.minutes_at_review > 0 && then != time { t!("{time} on record ({then} at review time)", time = time, then = then) } else { t!("{time} on record|store", time = time) };
+    s::line(p, head.min + vec2(44.0, 30.0), Align::Min, &time, w::font(11.0), web::GREY);
     body.add_space(10.0);
     let (line, _) = body.allocate_exact_size(vec2(body.available_width(), 16.0), Sense::hover());
     s::line(body.painter(), line.left_center(), Align::Min, &t!("Posted: {date}", date = ui::date(review.created)).to_uppercase(), w::font(10.0), FAINT);
@@ -1628,9 +1679,34 @@ fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview) {
     body.add_space(9.0);
     let (line, _) = body.allocate_exact_size(vec2(body.available_width(), 1.0), Sense::hover());
     body.painter().rect_filled(line, web::SQUARE, hex(0x363f4c));
-    body.add_space(8.0);
-    let (line, _) = body.allocate_exact_size(vec2(body.available_width(), 16.0), Sense::hover());
-    s::line(body.painter(), line.left_center(), Align::Min, &t!("{n} people found this review helpful", n = review.helpful), w::font(12.0), FAINT);
+    body.add_space(7.0);
+    let mut vote = None;
+    if voting {
+        let (question, _) = body.allocate_exact_size(vec2(body.available_width(), 50.0), Sense::hover());
+        s::line(body.painter(), question.min + vec2(0.0, 8.0), Align::Min, t!("Was this review helpful?"), w::font(12.0), FAINT);
+        let mut at = question.min + vec2(0.0, 26.0);
+        // The place and size of the glyph, and where the words begin.
+        let glyphs = [(glyphs::THUMB, 14.5, 13.0, 24.0), (glyphs::THUMB_DOWN, 14.5, 13.0, 24.0), (glyphs::SMILE, 16.0, 18.0, 30.0)];
+        for ((label, sent, lit), (glyph, middle, size, words)) in votes(mine).into_iter().zip(glyphs) {
+            let text = body.painter().layout_no_wrap(label.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
+            let rect = Rect::from_min_size(at, vec2((words + text.size().x + 4.0).round(), 24.0));
+            at.x = rect.right() + 4.0;
+            let resp = web::spot(&body, ("vote", &review.id, label), rect, label);
+            let k = if lit { 1.0 } else { web::over(&body, &resp) };
+            w::gradient_rounded(body.painter(), rect, w::mix(hex(0x212c3d), web::LINK, k), w::mix(hex(0x212c3d), hex(0x417a9b), k), false, CornerRadius::same(2));
+            let ink = w::mix(web::LINK, Color32::WHITE, k);
+            glyphs::paint(&body, Rect::from_center_size(rect.left_center() + vec2(middle, 0.0), Vec2::splat(size)), glyph, ink.gamma_multiply(0.7 + 0.3 * k));
+            s::galley(body.painter(), rect.left_center() + vec2(words, 0.0), Align::Min, text, ink);
+            if resp.clicked() {
+                vote = Some(sent);
+            }
+        }
+        body.add_space(8.0);
+    }
+    if !voting || review.helpful > 0 {
+        let (line, _) = body.allocate_exact_size(vec2(body.available_width(), 16.0), Sense::hover());
+        s::line(body.painter(), line.left_center(), Align::Min, &t!("{n} people found this review helpful", n = review.helpful), w::font(12.0), FAINT);
+    }
 
     let rect = whole.with_max_y(body.min_rect().bottom() + 8.0);
     ui.painter().set(ground, egui::Shape::rect_filled(rect, web::SQUARE, web::ROW));
@@ -1640,6 +1716,7 @@ fn review_box(ui: &mut Ui, author: &model::Persona, review: &model::AppReview) {
     s::galley(ui.painter(), pos2(picture.right() + 9.0, rect.top() + 17.0), Align::Min, name, hex(0x8ba3b8));
     ui.allocate_rect(rect, Sense::hover());
     ui.add_space(20.0);
+    vote
 }
 
 #[cfg(test)]
@@ -1684,6 +1761,73 @@ mod tests {
         let texts = draw(&mut Bench::new(), &all[..1]);
         assert!(has(&texts, "Windows Vista") && !texts.iter().any(|t| t == "Windows"), "{texts:?}");
         assert!(draw(&mut Bench::new(), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_last_30_days_stand_apart_only_when_they_tell_more() {
+        let all = store::browse::Reviews { label: "extrêmement positives".into(), percent_positive: 97, count: 5000, score: 9 };
+        let same = lately((960, 20), &all).unwrap();
+        assert_eq!((same.label.as_str(), same.count, same.percent_positive), ("extrêmement positives", 980, 98));
+        // Another class has its own name, written as the one below it.
+        assert_eq!(lately((60, 40), &all).unwrap().label, "mixed");
+        assert_eq!(lately((60, 40), &store::browse::Reviews { label: "Overwhelmingly Positive".into(), ..all.clone() }).unwrap().label, "Mixed");
+        // Fewer than ten, or a game that came out this month.
+        assert!(lately((9, 0), &all).is_none() && lately((4900, 100), &all).is_none());
+    }
+
+    #[test]
+    fn a_vote_goes_out_after_a_click_only() {
+        const ME: model::SteamId = 1;
+        let review = |id: &str, author| model::AppReview { id: id.into(), author, recommended: true, helpful: 2, minutes_played: 408, minutes_at_review: 294, text: "Good.".into(), ..Default::default() };
+        let mut bench = Bench::new();
+        bench.state.link = client::Link::Online;
+        bench.state.apply(&client::Event::AppReviews { app_id: 5, filter: Default::default(), more: false, result: Ok(model::AppReviews { items: vec![review("77", 9), review("78", ME)], ..Default::default() }) });
+        let game = Details { name: "Game".into(), ..Default::default() };
+        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.game_reviews(ui, ctx, 5, &game);
+        let (rects, texts) = bench.frame(draw);
+        let count = |texts: &[(Rect, String)], text: &str| texts.iter().filter(|t| t.1 == text).count();
+        // Your own review has no votes.
+        assert_eq!([count(&texts, "Was this review helpful?"), count(&texts, "Funny"), count(&texts, "6.8 hrs on record (4.9 hrs at review time)")], [1, 1, 2], "{texts:?}");
+        assert_eq!(rects.iter().filter(|r| r.1 == web::ROW).map(|r| r.0.height()).collect::<Vec<_>>().len(), 2);
+        bench.frame(draw);
+        assert!(matches!(bench.sent[..], [Command::LoadFriendReviews { app_id: 5 }]), "{:?}", bench.sent);
+        bench.sent.clear();
+
+        let at = |text: &str| texts.iter().find(|t| t.1 == text).unwrap().0.center();
+        bench.click(at("Funny"), draw);
+        assert!(matches!(bench.sent[..], [Command::VoteReview { review: 77, vote: ReviewVote::Funny(true) }]), "{:?}", bench.sent);
+        // Steam took it: another click takes it back.
+        bench.sent.clear();
+        bench.state.apply(&client::Event::ReviewVoted { review: 77, vote: ReviewVote::Funny(true), result: Ok(()) });
+        bench.click(at("Funny"), draw);
+        bench.click(at("No"), draw);
+        assert!(matches!(bench.sent[..], [Command::VoteReview { vote: ReviewVote::Funny(false), .. }, Command::VoteReview { review: 77, vote: ReviewVote::NotHelpful }]), "{:?}", bench.sent);
+    }
+
+    #[test]
+    fn a_refused_vote_is_said() {
+        let mut bench = Bench::new();
+        let refused = client::Event::ReviewVoted { review: 77, vote: ReviewVote::Helpful, result: Err("Steam didn't take the vote".into()) };
+        bench.frame(|store, _, _, ctx| extensions::Extension::on_event(store, &refused, ctx));
+        assert_eq!(bench.toasts, ["Steam didn't take the vote"]);
+    }
+
+    #[test]
+    fn friends_who_recommend_a_game_stand_in_its_box() {
+        let mut bench = Bench::new();
+        let review = |author: model::SteamId, recommended| model::AppReview { id: author.to_string(), author, recommended, ..Default::default() };
+        bench.state.apply(&client::Event::FriendReviews { steam_id: 1, app_id: 5, result: Ok(vec![review(8, true), review(9, true), review(10, false)]) });
+        bench.state.personas.insert(8, model::Persona { steam_id: 8, name: "Ann".into(), ..Default::default() });
+        let game = Details { name: "Game".into(), ..Default::default() };
+        let draw = |store: &mut Store, ui: &mut Ui, t: &Theme, ctx: &mut Ctx| store.interest(ui, t, ctx, 5, &game);
+        let (rects, texts) = bench.frame(draw);
+        assert!(texts.iter().any(|t| t.1 == "Recommended by 2 friends"), "{texts:?}");
+        // Their pictures lead to what they wrote.
+        let frame = rects.iter().find(|r| r.0.size() == Vec2::splat(36.0)).expect("a picture").0;
+        bench.click(frame.center(), draw);
+        assert!(bench.store.reviews.is_some());
+        bench.state.friend_reviews.clear();
+        assert!(bench.frame(draw).1.is_empty());
     }
 
     #[test]

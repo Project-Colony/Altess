@@ -169,6 +169,8 @@ struct Bench {
     /// What the pointer does in the next frame, and what the store has asked Steam for.
     events: Vec<egui::Event>,
     sent: Vec<client::Command>,
+    /// What it told the user.
+    toasts: Vec<String>,
     // Nothing drives it: what the store asks for is never sent.
     _rt: tokio::runtime::Runtime,
 }
@@ -182,7 +184,7 @@ impl Bench {
         theme.apply(&egui);
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let store = Store::new(rt.handle().clone(), egui.clone());
-        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, events: Vec::new(), sent: Vec::new(), _rt: rt }
+        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, events: Vec::new(), sent: Vec::new(), toasts: Vec::new(), _rt: rt }
     }
 
     /// One picture of what `add` draws: its rectangles with their colors, and its texts.
@@ -207,6 +209,7 @@ impl Bench {
         });
         out.textures_delta.clear();
         self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
+        self.toasts.extend(actions.into_iter().filter_map(|a| if let extensions::Action::Toast(text) = a { Some(text) } else { None }));
         let (mut rects, mut texts) = (Vec::new(), Vec::new());
         out.shapes.iter().for_each(|s| walk(&s.shape, &mut rects, &mut texts));
         (rects, texts)

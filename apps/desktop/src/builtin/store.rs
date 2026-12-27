@@ -717,6 +717,9 @@ impl Extension for Store {
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
+        if let client::Event::ReviewVoted { result: Err(e), .. } = event {
+            ctx.toast(i18n::tr_dyn(e));
+        }
         if let client::Event::Wishlist(_) = event {
             self.wish.pending = None;
         }

@@ -7,11 +7,34 @@ use client::Command;
 use egui::{Align, Layout, Margin, Ui, vec2};
 use extensions::Ctx;
 use i18n::t;
-use model::{AppId, ReviewFilter, ReviewKind, ReviewOrder, ReviewWindow as TimeWindow};
+use model::{AppId, AppReview, ReviewFilter, ReviewKind, ReviewOrder, ReviewVote, ReviewWindow as TimeWindow, SteamId};
 use ui::{Theme, icons, widgets as w};
 
 /// Steam's limits for a review's text.
 const MAX_LEN: usize = 8000;
+
+/// The number of a review that this account can vote on: not one of its own.
+pub(crate) fn votable(review: &AppReview, me: SteamId) -> Option<u64> {
+    review.id.parse().ok().filter(|_| me != 0 && review.author != me)
+}
+
+/// Ask what your friends wrote about a game, unless it is known.
+pub(crate) fn ask_friends(ctx: &Ctx, app: AppId) {
+    if ctx.state.online() && !matches!(ctx.state.friend_reviews.get(&app), Some(Ok(_))) {
+        ctx.send(Command::LoadFriendReviews { app_id: app });
+    }
+}
+
+/// The answers to "Was this review helpful?": the words, the vote that a click
+/// sends, and whether it is the one you gave. A second click takes "funny" back.
+pub(crate) fn votes(mine: Option<ReviewVote>) -> [(&'static str, ReviewVote, bool); 3] {
+    let funny = mine == Some(ReviewVote::Funny(true));
+    [
+        (t!("Yes"), ReviewVote::Helpful, mine == Some(ReviewVote::Helpful)),
+        (t!("No"), ReviewVote::NotHelpful, mine == Some(ReviewVote::NotHelpful)),
+        (t!("Funny|review"), ReviewVote::Funny(!funny), funny),
+    ]
+}
 
 pub struct ReviewWindow {
     pub app: AppId,
@@ -68,6 +91,7 @@ impl ReviewWindow {
         if self.owned {
             ctx.send(Command::LoadMyReview { app_id: self.app });
         }
+        ask_friends(ctx, self.app);
         self.loaded = true;
     }
 
@@ -131,6 +155,7 @@ impl ReviewWindow {
             egui::ScrollArea::vertical().min_scrolled_height(height).max_height(height).auto_shrink([false, false]).show(ui, |ui| {
                 self.mine(ui, t, ctx);
                 ui.add_space(14.0);
+                self.friends(ui, t, ctx);
                 self.list(ui, t, ctx);
             });
         });
@@ -297,6 +322,18 @@ impl ReviewWindow {
         });
     }
 
+    /// What your friends say, whatever the filters are.
+    fn friends(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        let state = ctx.state;
+        let Some(reviews) = state.friend_reviews.get(&self.app).and_then(|r| r.as_ref().ok()).filter(|r| !r.is_empty()) else { return };
+        ui.label(w::caption_text(t, t!("REVIEWS BY FRIENDS")));
+        ui.add_space(4.0);
+        for r in reviews {
+            self.card(ui, t, ctx, r, true);
+        }
+        ui.add_space(8.0);
+    }
+
     /// What players say, filtered and sorted according to `self.filter`.
     fn list(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         ui.label(w::caption_text(t, t!("WHAT PLAYERS SAY")));
@@ -318,43 +355,7 @@ impl ReviewWindow {
             return;
         }
         for r in &reviews.items {
-            w::card(t).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (icon, label, color) = if r.recommended { (icons::THUMBS_UP, t!("Recommends it"), t.play) } else { (icons::THUMBS_DOWN, t!("Doesn't recommend it"), t.danger) };
-                    ui.label(w::text(format!("{icon}  {label}"), 13.5, color));
-                    let hours = format!("{:.1}", r.minutes_played as f64 / 60.0);
-                    ui.label(w::text(t!("{hours} hrs on record", hours = hours), 12.0, t.text_dim));
-                    if r.early_access {
-                        ui.label(w::text(t!("Early Access review"), 11.5, t.away));
-                    }
-                    if r.free {
-                        ui.label(w::text(t!("Got it free"), 11.5, t.text_faint));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(w::text(ui::ago(r.created), 11.5, t.text_faint));
-                    });
-                });
-                let long = r.text.chars().count() > 600;
-                let open = self.expanded.contains(&r.id);
-                let text = if long && !open { format!("{}…", r.text.chars().take(600).collect::<String>()) } else { r.text.clone() };
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(w::text(text, 14.5, t.text)).wrap());
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    if long && w::button(ui, t, None, if open { t!("Show less") } else { t!("Read more") }, w::Kind::Ghost, w::Size::Sm).clicked() {
-                        if open {
-                            self.expanded.remove(&r.id);
-                        } else {
-                            self.expanded.insert(r.id.clone());
-                        }
-                    }
-                    if r.helpful > 0 {
-                        ui.label(w::text(t!("{n} people found this helpful", n = r.helpful), 11.5, t.text_faint));
-                    }
-                });
-            });
-            ui.add_space(6.0);
+            self.card(ui, t, ctx, r, false);
         }
         if let Some(cursor) = reviews.cursor.clone().filter(|_| reviews.items.len() < reviews.total as usize) {
             ui.vertical_centered(|ui| {
@@ -363,6 +364,61 @@ impl ReviewWindow {
                 }
             });
         }
+    }
+
+    /// One review and the votes on it. One of a friend has the name of who wrote it.
+    fn card(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, r: &AppReview, friend: bool) {
+        w::card(t).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if friend {
+                    ui.label(w::text_semibold(ctx.state.persona(r.author).name, 13.5, t.text));
+                }
+                let (icon, label, color) = if r.recommended { (icons::THUMBS_UP, t!("Recommends it"), t.play) } else { (icons::THUMBS_DOWN, t!("Doesn't recommend it"), t.danger) };
+                ui.label(w::text(format!("{icon}  {label}"), 13.5, color));
+                let hours = format!("{:.1}", r.minutes_played as f64 / 60.0);
+                ui.label(w::text(t!("{hours} hrs on record", hours = hours), 12.0, t.text_dim));
+                if r.early_access {
+                    ui.label(w::text(t!("Early Access review"), 11.5, t.away));
+                }
+                if r.free {
+                    ui.label(w::text(t!("Got it free"), 11.5, t.text_faint));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(w::text(ui::ago(r.created), 11.5, t.text_faint));
+                });
+            });
+            let long = r.text.chars().count() > 600;
+            let open = self.expanded.contains(&r.id);
+            let text = if long && !open { format!("{}…", r.text.chars().take(600).collect::<String>()) } else { r.text.clone() };
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(w::text(text, 14.5, t.text)).wrap());
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                if long && w::button(ui, t, None, if open { t!("Show less") } else { t!("Read more") }, w::Kind::Ghost, w::Size::Sm).clicked() {
+                    if open {
+                        self.expanded.remove(&r.id);
+                    } else {
+                        self.expanded.insert(r.id.clone());
+                    }
+                }
+                if r.helpful > 0 {
+                    ui.label(w::text(t!("{n} people found this helpful", n = r.helpful), 11.5, t.text_faint));
+                }
+                if let Some(review) = votable(r, ctx.state.steam_id) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let icons = [icons::THUMBS_UP, icons::THUMBS_DOWN, icons::SMILEY];
+                        for ((label, vote, lit), icon) in votes(ctx.state.review_votes.get(&review).copied()).into_iter().zip(icons).rev() {
+                            if w::chip(ui, t, &format!("{icon}  {label}"), lit).clicked() {
+                                ctx.send(Command::VoteReview { review, vote });
+                            }
+                        }
+                        ui.label(w::text(t!("Was this review helpful?"), 11.5, t.text_faint));
+                    });
+                }
+            });
+        });
+        ui.add_space(6.0);
     }
 
     fn delete_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
