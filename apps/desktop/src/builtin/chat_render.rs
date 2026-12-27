@@ -172,9 +172,10 @@ pub(super) fn host(url: &str) -> Option<String> {
     Some(host.strip_prefix("www.").map(str::to_owned).unwrap_or(host))
 }
 
-/// The site that a word looks like, such as "steamcommunity.com" for
-/// "https://steamcommunity.com/id/x".
-fn named_host(word: &str) -> Option<String> {
+/// The sites that a word names, such as "steamcommunity.com" in
+/// "https://steamcommunity.com/id/x" or in "*steamcommunity.com!". What comes after
+/// a site and a slash is the path on it.
+fn named_hosts(word: &str) -> Vec<String> {
     let word: String = word
         .to_lowercase()
         .chars()
@@ -182,19 +183,35 @@ fn named_host(word: &str) -> Option<String> {
         .filter(|c| !c.is_control() && !matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
         .map(|c| if matches!(c, '\u{2024}' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}') { '.' } else { c })
         .collect();
-    let bare = word.split_once("://").map_or(&word[..], |(_, rest)| rest);
-    let host = bare.split(['/', '\\', '?', '#', '@', ':']).next()?.trim_matches('.');
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    let (_, end) = host.rsplit_once('.')?;
-    let looks = end.chars().count() >= 2 && end.chars().all(char::is_alphabetic) && host.split('.').all(|part| !part.is_empty());
-    looks.then(|| host.to_owned())
+    let mut hosts = Vec::new();
+    // The name of a site has letters, digits, hyphens and dots. Any other sign ends it.
+    for piece in word.split_inclusive(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '.'))) {
+        let site = site(piece.trim_end_matches(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '.'))));
+        let found = site.is_some();
+        hosts.extend(site);
+        if found && piece.ends_with(['/', '\\', '?', '#', ':']) {
+            break;
+        }
+    }
+    hosts
+}
+
+/// `name` as [`host`] writes it, if it ends like a site: "steamcommunity.com" also
+/// for "steamcommunity.com-login".
+fn site(name: &str) -> Option<String> {
+    let name = name.trim_matches(['.', '-']);
+    let name = name.strip_prefix("www.").unwrap_or(name);
+    let (_, end) = name.rsplit_once('.')?;
+    let letters = if end.starts_with("xn--") { end.len() } else { end.find(|c: char| !c.is_alphabetic()).unwrap_or(end.len()) };
+    let name = &name[..name.len() - end.len() + letters];
+    (end[..letters].chars().count() >= 2 && name.split('.').all(|part| !part.is_empty())).then(|| name.to_owned())
 }
 
 /// The site that a link leads to, where its label names another one.
 fn real_host(label: &str, url: &str) -> Option<String> {
     let host = host(url)?;
     let words = label.split(|c: char| c.is_whitespace() || "()[]<>,;\"'".contains(c));
-    let other = words.filter_map(named_host).any(|named| host != named && !host.ends_with(&format!(".{named}")));
+    let other = words.flat_map(named_hosts).any(|named| host != named && !host.ends_with(&format!(".{named}")));
     other.then_some(host)
 }
 
@@ -926,6 +943,9 @@ mod tests {
             ("www.example.org", "http://example.org/a?b#c"),
             ("the page", "https://example.org/"),
             ("version 1.2.3, at 12:30", "https://example.org/"),
+            ("https://example.org/a/index.html?b=c.html#d.html", "https://example.org/a/index.html?b=c.html#d.html"),
+            ("https://xn--e1afmkfd.xn--p1ai/", "https://xn--e1afmkfd.xn--p1ai/"),
+            ("*store.steampowered.com*", steam),
             ("...", "https://example.org/"),
         ] {
             assert_eq!(real_host(label, url), None, "{label}");
@@ -942,6 +962,13 @@ mod tests {
             ("https://ste\u{430}mcommunity.com/", "https://ste\u{430}mcommunity.com/", "xn--stemcommunity-y1k.com"),
         ] {
             assert_eq!(real_host(label, url).as_deref(), Some(real), "{label}");
+        }
+        // No sign next to the name hides it.
+        for label in [
+            "steamcommunity.com!", "steamcommunity.com->login", "steamcommunity.com|trade", "*steamcommunity.com*", "steamcommunity.com…", "{steamcommunity.com}", "`steamcommunity.com`",
+            "steamcommunity.com_login", "steamcommunity.com%2Flogin", "steamcommunity.com∕id∕x", "steamcommunity.com／id", "steamcommunity.com♥", "steamcommunity.com-login", "steamcommunity.com2", "->steamcommunity.com",
+        ] {
+            assert_eq!(real_host(label, "https://evil.example/login").as_deref(), Some("evil.example"), "{label}");
         }
     }
 
