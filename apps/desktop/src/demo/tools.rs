@@ -42,10 +42,14 @@ pub fn list() -> Event {
 }
 
 /// The answer to Play. Without the tools there is a second question: the only
-/// copy in the family is `lender`'s, who plays.
+/// copy in the family is `lender`'s, who plays. The third one is about saves in
+/// another library.
 pub fn play(app_id: AppId, install_dir: std::path::PathBuf, args: client::LaunchArgs, lender: model::SteamId) -> Option<Event> {
-    if app_id != PORTAL_2 || args.copies_anyway {
+    if app_id != PORTAL_2 || args.without_saves {
         return None;
+    }
+    if args.copies_anyway {
+        return Some(Event::SavesElsewhere { app_id, install_dir, args, from: "/mnt/games/SteamLibrary".into() });
     }
     if args.without_tools {
         return Some(Event::SharedCopyInUse { app_id, install_dir, args, playing: vec![lender] });

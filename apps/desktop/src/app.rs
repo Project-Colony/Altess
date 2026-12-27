@@ -407,6 +407,15 @@ struct SharedCopyNotice {
     playing: Vec<model::SteamId>,
 }
 
+/// A game that waits for an answer: it would start with new saves, and those of
+/// an earlier installation are in another library.
+struct OldSavesNotice {
+    app_id: model::AppId,
+    install_dir: PathBuf,
+    args: client::LaunchArgs,
+    from: PathBuf,
+}
+
 pub struct SteamApp {
     pub(crate) _rt: tokio::runtime::Runtime,
     pub client: Client,
@@ -490,6 +499,7 @@ pub struct SteamApp {
     /// Games that wait for Proton, a runtime or redistributables.
     pub(crate) tools_notices: VecDeque<crate::builtin::tools::Notice>,
     shared_copy_notices: VecDeque<SharedCopyNotice>,
+    old_saves_notices: VecDeque<OldSavesNotice>,
     /// Links waiting for sign-in to finish.
     pending_links: Vec<String>,
     /// Main window is hidden in the tray.
@@ -749,6 +759,7 @@ impl SteamApp {
             anti_cheat_notices: VecDeque::new(),
             tools_notices: VecDeque::new(),
             shared_copy_notices: VecDeque::new(),
+            old_saves_notices: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
@@ -981,6 +992,7 @@ impl SteamApp {
                     self.anti_cheat_notices.clear();
                     self.tools_notices.clear();
                     self.shared_copy_notices.clear();
+                    self.old_saves_notices.clear();
                     // Questions of the session that is over.
                     crate::steam::menus::stay(ctx);
                     self.activate = None;
@@ -1059,6 +1071,12 @@ impl SteamApp {
                         });
                     }
                 }
+                Event::SavesElsewhere { app_id, install_dir, args, from } => {
+                    if !self.old_saves_notices.iter().any(|notice| notice.app_id == *app_id) {
+                        self.old_saves_notices.push_back(OldSavesNotice { app_id: *app_id, install_dir: install_dir.clone(), args: args.clone(), from: from.clone() });
+                    }
+                }
+                Event::SavesBrought { app_id, install_dir, args } => self.client.send(Command::Launch { app_id: *app_id, install_dir: install_dir.clone(), args: args.clone() }),
                 Event::ToolRemoved { app_id, result } => {
                     let name = self.state.app_name(*app_id).unwrap_or_default().to_string();
                     match result {
@@ -1499,7 +1517,7 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty() || !self.old_saves_notices.is_empty()
     }
 
     /// Ask before a link of the web window starts a game.
@@ -1533,6 +1551,28 @@ impl SteamApp {
         crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, answer == 0);
         if answer == 0 {
             self.client.send(Command::Launch { app_id, install_dir, args: client::LaunchArgs { copies_anyway: true, ..args } });
+        }
+    }
+
+    /// Ask before a game starts with new saves and settings, although those from
+    /// before it was moved are still in another library.
+    fn old_saves_question(&mut self, ctx: &egui::Context) {
+        use crate::builtin::tools::{Look, question};
+        use i18n::t;
+        let Some(notice) = self.old_saves_notices.front() else { return };
+        let title = t!("Bring over the saves of {name}?", name = self.state.app_name(notice.app_id).unwrap_or_default());
+        let text = [
+            t!("The game has no saves and settings in its present folder. Those of an earlier installation are still in {path}.", path = notice.from.display()),
+            t!("If it starts without them, it begins with new ones, and the old ones stay where they are.").to_owned(),
+        ];
+        let buttons = [(t!("Bring them over"), Look::Main), (t!("Start without them|saves"), Look::Other), (t!("Cancel"), Look::Other)];
+        let Some(answer) = question(ctx, &self.prefs.theme, "old-saves", &title, &text, &buttons) else { return };
+        let OldSavesNotice { app_id, install_dir, args, from } = self.old_saves_notices.pop_front().unwrap();
+        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, answer < 2);
+        match answer {
+            0 => self.client.send(Command::BringSaves { app_id, install_dir, from, args }),
+            1 => self.client.send(Command::Launch { app_id, install_dir, args: client::LaunchArgs { without_saves: true, ..args } }),
+            _ => {}
         }
     }
 
@@ -2677,6 +2717,7 @@ impl eframe::App for SteamApp {
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
             self.shared_copy_question(&ctx);
+            self.old_saves_question(&ctx);
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

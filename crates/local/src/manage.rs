@@ -1534,6 +1534,39 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
     })
 }
 
+/// The library that still has the prefix of a game which is in `library` now and
+/// has none there. An earlier Aurora moved games without it, and Steam leaves it
+/// behind when a game is uninstalled. Of several, the one that was used last.
+pub fn prefix_left_in(app_id: AppId, library: &Path, libraries: &[PathBuf]) -> Option<PathBuf> {
+    let prefix = |lib: &Path| lib.join("steamapps/compatdata").join(app_id.to_string());
+    let left = |lib: &&PathBuf| {
+        prefix(lib).join("pfx").is_dir() && !lib.join("steamapps").join(format!("appmanifest_{app_id}.acf")).exists() && !same_folder(&prefix(lib), &prefix(library))
+    };
+    let used = |lib: &&PathBuf| fs::metadata(prefix(lib).join("pfx/user.reg")).and_then(|m| m.modified()).ok();
+    if has_content(&prefix(library)) {
+        return None;
+    }
+    libraries.iter().filter(left).max_by_key(used).cloned()
+}
+
+/// Bring the saves and settings over that [`prefix_left_in`] has found in the
+/// library `from`. After an error they are complete there.
+/// Returns why some of the old files are still there.
+pub fn bring_prefix(game: &InstalledGame, from: &Path, progress: &Progress, in_use: &dyn Fn(&Path) -> bool) -> Result<Vec<String>, String> {
+    bring_with(game, from, progress, in_use, &|_| true)
+}
+
+/// [`bring_prefix`]. `may_rename`: see [`move_with`].
+fn bring_with(game: &InstalledGame, from: &Path, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, may_rename: &dyn Fn(&Path) -> bool) -> Result<Vec<String>, String> {
+    let there = prefix_left_in(game.app_id, &game.library, &[from.to_path_buf()]);
+    let folder = game.install_dir.file_name().and_then(|n| n.to_str()).filter(|_| there.is_some()).ok_or("There are no saves to bring over.")?;
+    let old = InstalledGame { library: from.to_path_buf(), ..game.clone() };
+    let parts: Vec<_> = sides(&old, &game.library)?.into_iter().filter(|part| !part.is_shaders()).collect();
+    check_links(&parts)?;
+    let what = Carry { app_id: game.app_id, from, to: &game.library, folder, parts, records: Vec::new(), prefixes: [false; 2] };
+    Ok(carry(what, progress, in_use, may_rename)?.left_behind)
+}
+
 /// What goes to another library, all of it or nothing.
 struct Carry<'a> {
     app_id: AppId,
@@ -3221,6 +3254,48 @@ mod tests {
         }
         assert!(apps.join("common/.aurora-move-620-1-0").exists() && crate::scan_library(&libs[0]).len() == 1);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_prefix_that_was_left_behind_is_brought_over() {
+        for rename in [false, true] {
+            for steps in 0.. {
+                let root = temp_root("bring");
+                let libraries = ["lib1", "lib2", "lib3"].map(|lib| root.join(lib));
+                let [old, new, _] = &libraries;
+                let (_, prefix) = make_proton_game(old, &root);
+                assert_eq!(prefix_left_in(620, new, &libraries), None, "the game is still there");
+                // As an earlier Aurora moved it.
+                fs::create_dir_all(new.join("steamapps/common")).unwrap();
+                fs::create_dir_all(libraries[2].join("steamapps/compatdata/620/pfx")).unwrap();
+                for path in ["common/Portal 2", "appmanifest_620.acf"] {
+                    fs::rename(old.join("steamapps").join(path), new.join("steamapps").join(path)).unwrap();
+                }
+                fs::write(old.join("steamapps/compatdata/620/pfx/user.reg"), b"").unwrap();
+                assert_eq!(prefix_left_in(620, new, &libraries).as_ref(), Some(old), "the one that was used");
+                let prefix = WalkedTree { files: walk_dir(&old.join("steamapps/compatdata/620")).unwrap().files, ..prefix };
+                let game = crate::scan_library(new).remove(0);
+                assert!(bring_with(&game, &root, &Progress::default(), &|_| false, &|_| rename).unwrap_err().contains("no saves"));
+                assert!(bring_with(&game, old, &Progress::default(), &|_| true, &|_| rename).unwrap_err().contains("Close the game"));
+
+                let whole = cut_after(steps, || bring_with(&game, old, &Progress::default(), &|_| false, &|_| rename));
+                let told = settle(&libraries);
+                assert!(told.is_empty(), "the game itself is where it was: {told:?}");
+                let complete = |lib: &Path| walk_dir(&lib.join("steamapps/compatdata/620")).is_ok_and(|tree| tree == prefix);
+                assert!(complete(new) || complete(old), "rename {rename}, cut after {steps}");
+                assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
+                assert_eq!(crate::scan_library(new).len(), 1);
+                if let Some(whole) = whole {
+                    assert_eq!(whole, Ok(vec![]));
+                    assert!(complete(new) && !old.join("steamapps/compatdata/620").exists());
+                    assert!(prefix_left_in(620, new, &libraries).is_none(), "the game has one");
+                    fs::remove_dir_all(&root).unwrap();
+                    break;
+                }
+                fs::remove_dir_all(&root).unwrap();
+            }
+        }
     }
 
     #[cfg(unix)]

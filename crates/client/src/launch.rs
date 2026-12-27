@@ -585,6 +585,10 @@ pub struct LaunchArgs {
     /// Start although the family plays every copy of the game.
     #[serde(default)]
     pub copies_anyway: bool,
+    /// Start with new saves although another library has some of an earlier
+    /// installation (see [`crate::Event::SavesElsewhere`]).
+    #[serde(default)]
+    pub without_saves: bool,
     /// Whose game `connect` joins, for a game that runs already (see
     /// [`crate::Command::JoinRunningGame`]).
     #[serde(default)]

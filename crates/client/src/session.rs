@@ -171,6 +171,28 @@ fn handle_storage_command(
             }
             None
         }
+        Command::BringSaves { app_id, install_dir, from, args } => {
+            let game = local::library_of_install_dir(&install_dir).and_then(|library| local::installed_in(&library, app_id));
+            let saves = cloud_lock(app_id).try_lock_owned().ok().filter(|_| !storage_busy(jobs, app_id) && !is_running(app_id));
+            let (Some(game), Some(saves)) = (game, saves) else {
+                sink(Event::MoveFinished { app_id, result: Err("Another file operation is already in progress for this game.".into()) });
+                sink(Event::LaunchCancelled { app_id });
+                return None;
+            };
+            run_move(jobs, sink, app_id, game.library.clone(), 1, move |progress| {
+                let result = local::manage::bring_prefix(&game, &from, progress, &launch::in_use);
+                if let Ok(left_behind) = &result {
+                    left_behind.iter().for_each(|why| tracing::warn!("saves of {app_id}: {why}"));
+                    crate::cloud::forget_snapshots(app_id);
+                }
+                drop(saves);
+                match result {
+                    Ok(_) => vec![Event::SavesBrought { app_id, install_dir, args }],
+                    Err(why) => vec![Event::MoveFinished { app_id, result: Err(why) }, Event::LaunchCancelled { app_id }],
+                }
+            });
+            None
+        }
         Command::CancelMove { app_id } => {
             if let Some(p) = jobs.lock().unwrap().moving.get(&app_id) {
                 p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1258,6 +1280,13 @@ async fn online(
                             }
                             if let Some(why) = st.waits_for_tools(app_id, &install_dir, &args, false) {
                                 sink(why);
+                                continue;
+                            }
+                            if !args.without_saves
+                                && !st.running.contains_key(&app_id)
+                                && let Some(from) = st.saves_elsewhere(app, &install_dir)
+                            {
+                                sink(Event::SavesElsewhere { app_id, install_dir, args, from });
                                 continue;
                             }
                             // The official client sees to this itself.
@@ -2579,6 +2608,14 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// [`Online::saves_elsewhere`] with the Steam folder `root` and these libraries.
+#[cfg(not(windows))]
+fn saves_elsewhere_in(root: &std::path::Path, libraries: &[std::path::PathBuf], app: &OwnedApp, install_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let from = local::manage::prefix_left_in(app.app_id, &local::library_of_install_dir(install_dir)?, libraries)?;
+    // A build for Linux keeps its saves elsewhere.
+    matches!(launch::runs_on(app, install_dir, root), Some(launch::Runs::Windows(_))).then_some(from)
+}
+
 /// Why a game that isn't in the library can't start. `loaded`: the library is
 /// complete (or offline, where nothing more will come), so waiting won't help.
 fn missing_app_message(loaded: bool) -> &'static str {
@@ -3398,6 +3435,20 @@ impl Online {
             return Some(Event::StoreError(crate::tools::DOWNLOADING.into()));
         }
         Some(Event::ToolsMissing { app_id, install_dir: install_dir.to_path_buf(), args: args.clone(), skip_cloud, missing })
+    }
+
+    /// The library that has the saves and settings of a game which would start
+    /// with new ones, see [`local::manage::prefix_left_in`].
+    #[cfg(not(windows))]
+    fn saves_elsewhere(&self, app: &OwnedApp, install_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        let root = local::find_steam_root()?;
+        let libraries: Vec<_> = local::library_folders(&root).unwrap_or_default().into_iter().chain(local::extra_libraries()).collect();
+        saves_elsewhere_in(&root, &libraries, app, install_dir)
+    }
+
+    #[cfg(windows)]
+    fn saves_elsewhere(&self, _: &OwnedApp, _: &std::path::Path) -> Option<std::path::PathBuf> {
+        None
     }
 
     #[cfg(windows)]
@@ -6991,6 +7042,39 @@ mod reorder_tests {
             let new = to.join("steamapps/common/Steam Linux Runtime 4.0");
             assert!(new.join("run").exists() && new.join("var/.ref").exists() && !new.join("var/tmp-1").exists() && !old.exists());
             assert!(crate::tools::changing(s.runtime).is_none());
+        }
+
+        /// What a command about files ends with.
+        async fn ended(s: &Steam, command: crate::Command, running: bool) -> Vec<Event> {
+            let (sink, seen) = events();
+            assert!(super::super::handle_storage_command(command, &s.st.storage, |_| running, |_| false, |_| false, false, &sink).is_none());
+            for _ in 0..200 {
+                if seen.lock().unwrap().iter().any(|e| matches!(e, Event::MoveFinished { .. } | Event::SavesBrought { .. })) && s.st.storage.lock().unwrap().moving.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let seen = std::mem::take(&mut *seen.lock().unwrap());
+            seen.into_iter().filter(|e| !matches!(e, Event::MoveProgress { .. })).collect()
+        }
+
+        #[tokio::test]
+        async fn saves_of_an_earlier_library_are_offered_and_brought() {
+            let mut s = steam(4_100_000_050);
+            let id = s.game(4_100_000_059, &[]);
+            s.install(id, &format!("Game {id}"), "");
+            let (old, dir) = (s.root.join("old"), s.root.join(format!("steamapps/common/Game {id}")));
+            let prefix = format!("steamapps/compatdata/{id}/pfx/user.reg");
+            std::fs::create_dir_all(old.join(&prefix).parent().unwrap()).unwrap();
+            std::fs::write(old.join(&prefix), "level 7").unwrap();
+            let found = |s: &Steam| super::super::saves_elsewhere_in(&s.root, &[s.root.clone(), old.clone()], &s.st.apps[&id], &dir);
+            assert_eq!(found(&s).as_ref(), Some(&old));
+            let bring = || crate::Command::BringSaves { app_id: id, install_dir: dir.clone(), from: old.clone(), args: crate::LaunchArgs::user("-novid") };
+            let refused = ended(&s, bring(), true).await;
+            assert!(matches!(&refused[..], [Event::MoveFinished { result: Err(_), .. }, Event::LaunchCancelled { .. }]) && old.join(&prefix).exists());
+            let brought = ended(&s, bring(), false).await;
+            assert!(matches!(&brought[..], [Event::SavesBrought { app_id, args, .. }] if *app_id == id && args.user == "-novid"));
+            assert_eq!((std::fs::read(s.root.join(&prefix)).unwrap(), old.join(&prefix).exists(), found(&s)), (b"level 7".to_vec(), false, None));
         }
 
         #[tokio::test]
