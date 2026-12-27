@@ -49,7 +49,8 @@ struct Helper {
 }
 
 /// The window while it is open. It closes when the last copy of this is
-/// dropped: at a sign-out and when Aurora ends.
+/// dropped: at a sign-out and when Aurora ends. Only a payment that is under way
+/// goes on, with the session it has, until its window closes or is back in the shop.
 #[derive(Clone, Default)]
 pub struct Window(Arc<Mutex<Option<Helper>>>);
 

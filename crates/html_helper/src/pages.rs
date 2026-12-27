@@ -3,17 +3,18 @@
 //!
 //! The session comes in on stdin and stays in memory. The web context is a
 //! private one: nothing of it is written to disk, and it ends with this
-//! process, when the last window closes. Only the hosts that the app names are
-//! shown. Every other address goes back to the app, which opens it in the
-//! browser of the desktop. The exception is a payment, see [`Payment`]: the
-//! app never learns where that leads.
+//! process, when the last window closes or the app ends. Only the hosts that
+//! the app names are shown. Every other address goes back to the app, which
+//! opens it in the browser of the desktop. The exception is a payment, see
+//! [`Payment`]: the app never learns where that leads, and it goes on when the
+//! app ends, because it would be lost halfway.
 //!
 //! One line each, UTF-8:
 //!   stdin  <- `HOST <host>`: its https pages are shown here
 //!             `PAYING <host/path>`: a payment begins on this page and those below it
 //!             `COOKIE <host> <name> <value>`: only for a host named before
 //!             `LANGUAGES <fr en ...>`, `WORDS <tab between them, see Word>`
-//!             `LOAD <url>` | `CLOSE`
+//!             `LOAD <url>` | `CLOSE`, which the end of stdin stands for as well
 //!   stdout -> `SHOWN <url>`: the page of a `LOAD` has begun to show, was
 //!             given away with `LINK`, or its window was closed
 //!             `FAILED <url>`: the page of a `LOAD` cannot be shown
@@ -29,6 +30,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
 use std::io::BufRead;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 type Ptr = *mut c_void;
 type Str = *const c_char;
@@ -343,6 +345,9 @@ struct App {
 thread_local! {
     static APP: App = App::default();
 }
+
+/// The app has ended or signed out, and only windows of a payment are left.
+static ALONE: AtomicBool = AtomicBool::new(false);
 
 fn word(word: Word) -> CString {
     APP.with(|app| app.words.borrow().get(word as usize).cloned().unwrap_or_default())
@@ -1087,6 +1092,9 @@ fn arrive(page: &Page) {
     if before == Payment::On && (page.payment.get() == Payment::Over || was_abroad && !abroad(page)) {
         emit("PAYMENT");
     }
+    if ALONE.load(Relaxed) && page.payment.get() != Payment::On {
+        unsafe { on_close(page.view, page) };
+    }
 }
 
 /// Say in place of the page at `url` why it is not there. Reload tries it again.
@@ -1146,6 +1154,13 @@ unsafe extern "C" fn on_cookie_kept(_: Ptr, _: Ptr, _: Ptr) {
 fn waits_for_window(app: &App, page: &Page) -> bool {
     let from_here = |open: &&Page| std::iter::successors(open.opener, |by| by.opener).any(|by| std::ptr::eq(by, page));
     app.pages.borrow().iter().copied().filter(from_here).any(|open| open.payment.get() == Payment::On)
+}
+
+/// Whether a payment is past the cart and the choice of an amount. Those are on
+/// the store's host, and what follows them has a host of its own.
+fn under_way(app: &App, page: &Page) -> bool {
+    let whole_host = |at: &str| app.paying.borrow().iter().any(|paying| paying == site(at));
+    page.payment.get() == Payment::On && (abroad(page) || whole_host(&page.at.borrow()) || waits_for_window(app, page))
 }
 
 fn show_waiting(app: &App) {
@@ -1213,7 +1228,14 @@ unsafe extern "C" fn on_line(line: Ptr) -> c_int {
             *app.waiting.borrow_mut() = Some(url);
             show_waiting(app);
         }
-        Line::Close => unsafe { (api.gtk_main_quit)() },
+        Line::Close => {
+            let (stay, close): (Vec<_>, Vec<_>) = app.pages.borrow().iter().copied().partition(|page| under_way(app, page));
+            if stay.is_empty() {
+                return unsafe { (api.gtk_main_quit)() };
+            }
+            ALONE.store(true, Relaxed);
+            close.iter().for_each(|page| unsafe { (api.gtk_widget_destroy)(page.window) });
+        }
     });
     0
 }
@@ -1237,6 +1259,7 @@ fn end() -> ! {
 }
 
 /// Runs until the last window is closed or the app closes its end of the pipe.
+/// After that only the windows of a payment that is under way stay.
 pub fn run() {
     forbid_core_files();
     let Some(api) = load() else { return };
@@ -1269,7 +1292,9 @@ pub fn run() {
         }
         // The dialog for printing runs a loop of its own, which `gtk_main_quit` does not end.
         std::thread::sleep(std::time::Duration::from_secs(1));
-        end();
+        if !ALONE.load(Relaxed) {
+            end();
+        }
     });
     unsafe { (api.gtk_main)() };
 }
