@@ -352,21 +352,24 @@ pub(super) fn over_chat(ui: &Ui, id: Id, state: &Client, friend: SteamId) -> f32
     ui.ctx().animate_bool_with_time(id.with("voice-over-chat"), with_friend(state, friend).is_some() || calls(state, friend), 0.3)
 }
 
-/// A button of the bar, with light from the left to the right.
-fn wide_button(ui: &Ui, id: &str, label: &str, at: egui::Pos2, colors: [u32; 2], pressed: [u32; 2]) -> Response {
+/// A button of the bar, with light from the left to the right. The colors are
+/// those at rest, under the pointer and while pressed. Steam has none for a
+/// "Decline" that is pressed.
+fn wide_button(ui: &Ui, id: &str, label: &str, at: egui::Pos2, [rest, lit, pressed]: [[u32; 2]; 3]) -> Response {
     let words = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), Color32::WHITE);
     let rect = Rect::from_min_size(at, vec2((words.size().x + 32.0).ceil(), 32.0));
     let resp = hand(spot(ui, id, rect, label));
-    let [a, b] = if resp.is_pointer_button_down_on() { pressed } else { colors };
+    let k = over(ui, &resp);
+    let [a, b] = if resp.is_pointer_button_down_on() { pressed.map(hex) } else { [0, 1].map(|n| w::mix(hex(rest[n]), hex(lit[n]), k)) };
     ui.painter().add(egui::Shadow { offset: [1, 2], blur: 18, spread: 0, color: Color32::from_black_alpha(0x4d) }.as_shape(rect, 3));
-    w::gradient_rounded(ui.painter(), rect, hex(a), hex(b), true, CornerRadius::same(3));
+    w::gradient_rounded(ui.painter(), rect, a, b, true, CornerRadius::same(3));
     s::galley(ui.painter(), rect.center(), Align::Center, words, Color32::WHITE);
     s::focus(ui, &resp, rect, 3);
     resp
 }
 
-const GREEN: [[u32; 2]; 2] = [[0x12a123, 0x10ce4f], [0x0b6416, 0x0ead1e]];
-const RED: [[u32; 2]; 2] = [[0xda3d23, 0xd92b00], [0xc5170b, 0xc5170b]];
+const GREEN: [[u32; 2]; 3] = [[0x12a123, 0x10ce4f], [0x13ae26, 0x16f72d], [0x0b6416, 0x0ead1e]];
+const RED: [[u32; 2]; 3] = [[0xda3d23, 0xd92b00], [0xee4723, 0xed3500], [0xee4723, 0xed3500]];
 
 /// The picture of somebody in a call. The line beside it is as long as their
 /// voice is loud. `None`: the place of somebody who is not there yet.
@@ -427,13 +430,13 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
     let mut x = rect.left() + 46.0;
     let y = rect.top() + 4.0;
     let label = if both { t!("Stop Talking") } else if call.is_some() { t!("End Voice Chat") } else { t!("Start Talking") };
-    let main = wide_button(ui, "voice-main", label, pos2(x, y), GREEN[0], GREEN[1]);
+    let main = wide_button(ui, "voice-main", label, pos2(x, y), GREEN);
     x = main.rect.right() + 8.0;
     if chosen(ui, &main) {
         send(if call.is_some() { VoiceOp::Leave } else { VoiceOp::Accept(friend) });
     }
     if call.is_none() {
-        let no = wide_button(ui, "voice-decline", t!("Decline"), pos2(x, y), RED[0], RED[1]);
+        let no = wide_button(ui, "voice-decline", t!("Decline"), pos2(x, y), RED);
         x = no.rect.right() + 8.0;
         if chosen(ui, &no) {
             send(VoiceOp::Decline(friend));
@@ -503,8 +506,9 @@ pub(super) fn friend_bar(ui: &mut Ui, rect: Rect, state: &Client, client: &impl 
         let tip = if call.is_some() { t!("End Voice Chat") } else { t!("Decline") };
         let round = Rect::from_min_size(pos2(rect.right() - 48.0, y), Vec2::splat(32.0));
         let resp = spot(ui, "voice-close", round, tip);
-        ui.painter().circle_filled(round.center(), 16.0, hex(0x222222));
-        glyphs::paint(ui, round.shrink(9.0), glyphs::CLOSE, w::mix(hex(0xcccccc), Color32::WHITE, over(ui, &resp)));
+        let k = over(ui, &resp);
+        ui.painter().circle_filled(round.center(), 16.0, w::mix(hex(0x222222), hex(0x555555), k));
+        glyphs::paint(ui, round.shrink(9.0), glyphs::CLOSE, w::mix(hex(0xcccccc), Color32::WHITE, k));
         s::focus(ui, &resp, round, 16);
         if chosen(ui, &s::tip_under(hand(resp), tip)) {
             send(if call.is_some() { VoiceOp::Leave } else { VoiceOp::Decline(friend) });
@@ -1109,7 +1113,12 @@ mod tests {
             self.state.voice.call.as_mut().unwrap()
         }
 
-        fn frame<R>(&mut self, events: Vec<Event>, mut add: impl FnMut(&mut Ui, &Client, &Into) -> R) -> (Texts, R) {
+        fn frame<R>(&mut self, events: Vec<Event>, add: impl FnMut(&mut Ui, &Client, &Into) -> R) -> (Texts, R) {
+            let (shapes, got) = self.shapes(events, add);
+            (super::super::settings_window::texts(&shapes), got)
+        }
+
+        fn shapes<R>(&mut self, events: Vec<Event>, mut add: impl FnMut(&mut Ui, &Client, &Into) -> R) -> (Vec<egui::epaint::ClippedShape>, R) {
             self.time += 0.2;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(740.0, 600.0))), time: Some(self.time), events, ..Default::default() };
             let mut got = None;
@@ -1118,7 +1127,7 @@ mod tests {
                 got = Some(add(ui, &self.state, &Into(&self.sent)));
             });
             out.textures_delta.clear();
-            (super::super::settings_window::texts(&out.shapes), got.unwrap())
+            (out.shapes, got.unwrap())
         }
 
         /// What is there once nothing moves any more.
@@ -1277,6 +1286,30 @@ mod tests {
         assert_eq!(b.click(pos2(needed - 1.0 - 32.0, 20.0), within(needed - 1.0)), [VoiceOp::Decline(WREN)]);
         // Who calls waits like a message, in the tab too.
         assert!(calls(&b.state, WREN) && !calls(&b.state, NOVA));
+    }
+
+    #[test]
+    fn the_buttons_of_the_bar_light_up() {
+        let mut b = Stage::new();
+        b.state.voice.incoming = vec![WREN];
+        let texts = b.texts(over_the_chat);
+        let mut has = |at: Pos2, colors: [u32; 3]| {
+            (0..3).for_each(|_| _ = b.frame(vec![Event::PointerMoved(at)], over_the_chat));
+            let shapes = b.shapes(vec![], over_the_chat).0;
+            let all: Vec<Color32> = shapes.iter().flat_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.vertices.iter().map(|v| v.color).collect(),
+                egui::Shape::Circle(c) => vec![c.fill],
+                _ => vec![],
+            }).collect();
+            colors.map(|c| all.contains(&hex(c)))
+        };
+        // The green one, the red one and the disc of the cross.
+        let [green, red] = ["Start Talking", "Decline"].map(|text| place(&texts, text).center());
+        let (rest, lit) = ([0x10ce4f, 0xd92b00, 0x222222], [0x16f72d, 0xed3500, 0x555555]);
+        assert_eq!((has(pos2(400.0, 300.0), rest), has(pos2(400.0, 300.0), lit)), ([true; 3], [false; 3]));
+        assert_eq!(has(green, lit), [true, false, false]);
+        assert_eq!(has(red, lit), [false, true, false]);
+        assert_eq!(has(pos2(740.0 - 32.0, 20.0), lit), [false, false, true]);
     }
 
     #[test]

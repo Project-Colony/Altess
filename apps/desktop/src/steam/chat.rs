@@ -570,8 +570,12 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, front, &name));
     let top = CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 };
     let hovered = ui.rect_contains_pointer(rect);
+    let y = rect.center().y;
+    let call = cx.state.voice.call.as_ref().filter(|c| voice::chat_of(c) == target);
     if front {
         ui.painter().rect_filled(rect, top, FRONT);
+    } else if call.is_some() {
+        ui.painter().rect_filled(rect, top, hex(0x293b28));
     } else if hovered {
         ui.painter().rect_filled(rect, top, Color32::from_rgba_unmultiplied(0x43, 0x49, 0x53, 0x4d));
     }
@@ -580,8 +584,6 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
             ui.painter().rect_filled(Rect::from_min_size(pos2(x, rect.top() + 8.0), vec2(1.0, 20.0)), SQUARE, hex(0x5a626f));
         }
     }
-    let y = rect.center().y;
-    let call = cx.state.voice.call.as_ref().filter(|c| voice::chat_of(c) == target);
     if let Some(call) = call {
         voice::on_tab(ui, rect, call, front);
     }
@@ -2120,6 +2122,20 @@ mod tests {
         b.click(size, pos2(100.0, 570.0), PointerButton::Primary);
         b.chat(size, vec![egui::Event::Text("hi".into())]);
         assert_eq!(b.input, "hi");
+    }
+
+    #[test]
+    fn the_tab_of_the_call_is_green_behind_another_one() {
+        let mut b = bench::Bench::new(&[friend(2, "Wren", PersonaState::Online, None), friend(3, "Nova", PersonaState::Online, None)]);
+        let mut view = State { tabs: vec![Friend(2), Friend(3)], ..Default::default() };
+        let bar = Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, TABS_HIGH));
+        let mut green = |b: &mut bench::Bench, front| {
+            let (_, rects) = b.run(vec![], |ui, _, cx| tabs(ui, &mut view, cx, &mut Some(front), bar));
+            rects.into_iter().filter(|r| r.1 == hex(0x293b28)).map(|r| r.0.left()).collect::<Vec<_>>()
+        };
+        assert!(green(&mut b, Friend(3)).is_empty());
+        b.state.voice = call(2);
+        assert_eq!((green(&mut b, Friend(3)), green(&mut b, Friend(2))), (vec![0.0], vec![]));
     }
 
     #[test]
