@@ -1966,7 +1966,7 @@ mod tests {
 
     fn clip(id: &str, session: &str, skip: u64, length: u64, codec: &str) -> Recording {
         let s = Session { id: session.into(), started: now() - 7300, skip, length, videos: vec![video(id, skip.saturating_sub(1000), skip + length, codec)], ..Default::default() };
-        let info = Clip { id: id.into(), dir: PathBuf::from("/clips").join(id), name: format!("Clip {id}"), played: now() - 7300, ..Default::default() };
+        let info = Clip { id: id.into(), dir: format!("/clips/{id}").into(), name: format!("Clip {id}"), played: now() - 7300, ..Default::default() };
         Recording { game: 620, clip: Some(info), created: now() - 3600, bytes: 40 << 20, sessions: vec![s], ..Default::default() }
     }
 

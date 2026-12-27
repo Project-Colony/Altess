@@ -716,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_has_the_order_of_steam_and_then_altesss_own_pages() {
+    fn the_list_has_the_order_of_steam_and_then_altess_own_pages() {
         let steam = "Account, Friends & Chat, Family, Security, -, Notifications, Interface, Store, Library, Downloads, Storage, Cloud, In Game";
         let compatibility = if cfg!(windows) { "" } else { ", Compatibility" };
         assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, Remote Play, Music, -, Appearance, Plugins, About"));
@@ -973,10 +973,11 @@ mod tests {
         let other = std::env::current_dir().unwrap();
         stage.local.libraries.push(other.clone());
         stage.local.games[2].library = other.clone();
+        let name = crate::builtin::storage_ui::folder_name(&stage.local.steam_root, &other, &stage.local.libraries);
         stage.show(Section::Folders);
         stage.click(pos2(400.0, 98.0));
         let shapes = stage.frame(vec![]);
-        let row = window::texts(&shapes).into_iter().find(|t| t.0.starts_with(&format!("{}    ", other.display()))).expect("the row of the other folder").1;
+        let row = window::texts(&shapes).into_iter().find(|t| t.0.starts_with(&format!("{}    ", name))).expect("the row of the other folder").1;
         stage.click(row.center());
         let texts = window::texts(&stage.frame(vec![]));
         assert!(texts.iter().any(|t| t.0.ends_with("Edition 3")) && !texts.iter().any(|t| t.0.ends_with("Edition 1")), "{texts:?}");

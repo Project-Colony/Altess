@@ -264,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn steam_words_stand_beside_altesss() {
+    fn steam_words_stand_beside_altess() {
         let french = table(Lang::French).unwrap();
         assert_eq!((french["View"], french["View|steam"]), ("Voir", "Afficher"));
         assert_eq!(strip_context("View|steam"), "View");

@@ -922,6 +922,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_page_that_cannot_be_drawn_opens_in_the_window() {
         let _one = crate::links::WINDOW_IN_TESTS.lock();
@@ -939,7 +940,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// A page in Altess's window, without a helper: it only notes what it hears.
+    /// A page in Altess's window, without a helper: it only notes what it hears. There are such pages on Linux only.
     struct Stage {
         ctx: egui::Context,
         page: WebPage,
@@ -992,6 +993,7 @@ mod tests {
         List { field: [100, 100, 200, 30], entries: entries.iter().map(entry).collect() }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_keyboard_comes_back_to_the_page() {
         let mut stage = Stage::new();
@@ -1018,6 +1020,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn keys_and_letters_go_through_an_open_list() {
         let mut stage = Stage::new();
@@ -1040,6 +1043,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn nothing_reaches_a_page_behind_the_notice_of_a_lost_server() {
         let mut stage = Stage::new();
@@ -1055,6 +1059,7 @@ mod tests {
         assert_eq!(stage.page.wanted.as_deref(), Some(lost), "the button tries it again");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_password_and_the_whole_screen() {
         let mut stage = Stage::new();
@@ -1075,6 +1080,7 @@ mod tests {
         assert_eq!(stage.page.arrow, Some(true));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_size_that_does_not_last_is_not_told() {
         let mut stage = Stage::new();
@@ -1126,6 +1132,7 @@ mod tests {
     const PORTAL: &str = "https://store.steampowered.com/app/620/Portal_2/";
     const FRONT: &str = "https://store.steampowered.com/";
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn altess_starts_on_another_page_when_it_was_closed_on_this_one() {
         // Nobody has said which address it was.
@@ -1139,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn visited_pages_are_steps_of_altesss_history() {
+    fn visited_pages_are_steps_of_altess_history() {
         let page = |url: &str| (PAGE.to_string(), Some(url.to_string()));
         let library = ("library".to_string(), None);
         let (mut back, mut forward, mut arg) = (vec![library.clone()], vec![library.clone()], Some(FRONT.to_string()));
@@ -1159,6 +1166,7 @@ mod tests {
         assert_eq!(visit(&[], Some(PORTAL)), (vec![library, page(FRONT)], 0, PORTAL.into()));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_page_stays_as_it_is_while_another_one_is_shown() {
         let mut altess = Altess::new();
@@ -1201,6 +1209,7 @@ mod tests {
         assert_eq!((altess.page.is_over(), altess.asked().as_deref()), (false, Some(PORTAL)));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_arrows_lead_through_the_pages_that_were_visited() {
         let mut altess = Altess::new();
