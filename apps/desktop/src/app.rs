@@ -872,7 +872,10 @@ impl SteamApp {
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
-                    let body = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name);
+                    let body = match &m.invite {
+                        Some(invite) if m.text.is_empty() => crate::steam::game_invite::notice(&self.state, invite, m.from, m.friend),
+                        _ => crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name),
+                    };
                     let to = ChatTarget::Friend(m.friend);
                     let news = News::Message { from: m.from, to, text: body.clone() };
                     self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);

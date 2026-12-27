@@ -23,6 +23,7 @@ pub mod friends;
 mod friends_card;
 mod friends_dialogs;
 mod friends_menu;
+pub mod game_invite;
 pub mod glyphs;
 pub mod group_dialogs;
 pub mod launch;
