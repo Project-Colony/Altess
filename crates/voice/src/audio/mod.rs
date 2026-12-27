@@ -3,6 +3,10 @@
 
 use model::voice::AudioDevice;
 
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(not(target_os = "linux"))]
 #[path = "none.rs"]
 mod platform;
 
