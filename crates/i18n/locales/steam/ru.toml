@@ -2048,6 +2048,14 @@
 "Repeat" = "Повтор"
 "Position" = "Позиция"
 "Additional Content|steam" = "Дополнительный контент"
+"Play Album" = "Воспроизвести альбом"
+"No music files were found." = "Музыкальные файлы не найдены."
+"No sound in this file" = "В этом файле нет звука"
+"FFmpeg isn't installed" = "FFmpeg не установлен"
+"FFmpeg gave no sound" = "FFmpeg не выдал звука"
+"PulseAudio isn't available (libpulse-simple)" = "PulseAudio недоступен (libpulse-simple)"
+"Couldn't open the audio output" = "Не удалось открыть аудиовыход"
+"The audio output was lost" = "Аудиовыход потерян"
 
 # --- Charts of the store ---
 "Change|charts" = "Изменение"

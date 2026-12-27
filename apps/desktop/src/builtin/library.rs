@@ -112,6 +112,11 @@ enum Dialog {
     DrmNotice { id: AppId, install_dir: PathBuf, args: client::LaunchArgs },
 }
 
+/// Whether an owned app is a soundtrack: that one is played, not started.
+fn is_album(ctx: &Ctx, id: AppId) -> bool {
+    ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| a.kind == "music")
+}
+
 /// A Steam-DRM (SteamStub) game: it starts through a background Steam instance
 /// (the headless host, or the official client when that can't run), which is what
 /// the one-time notice is about.
@@ -4399,6 +4404,9 @@ impl Library {
         if ctx.state.half_updated(id) {
             let library = ctx.local.installed(id).map(|g| g.library.clone());
             return self.queue_install(ctx, id, library);
+        }
+        if is_album(ctx, id) {
+            return self.play_album(ctx, id, &install_dir);
         }
         let is_drm = ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));
         let acked = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().drm_host_ack);

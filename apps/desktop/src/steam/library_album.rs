@@ -77,10 +77,21 @@ fn caps(ui: &mut Ui, text: &str, color: Color32) {
 }
 
 impl Library {
+    /// Play an installed album from its first track on. Only the Steam interface
+    /// has the player: the other themes open the folder.
+    pub(in crate::builtin::library) fn play_album(&mut self, ctx: &mut Ctx, id: AppId, dir: &std::path::Path) {
+        if !ui::steam(ctx.theme) {
+            return local::open_folder(dir);
+        }
+        let (Some(egui), Some(app)) = (self.egui.clone(), ctx.state.apps.as_ref().and_then(|a| a.get(&id))) else { return };
+        player().album(id, dir, app.album.as_ref(), &egui);
+        begin(&egui, ctx, id, 0);
+    }
+
     /// `false`: not a soundtrack, or one that only another program knows.
     pub(super) fn steam_album_page(&mut self, id: AppId, ui: &mut Ui, ctx: &mut Ctx) -> bool {
         let apps = ctx.state.apps.as_ref();
-        let Some(app) = apps.and_then(|a| a.get(&id)).filter(|a| a.kind == "music").cloned() else { return false };
+        let Some(app) = apps.and_then(|a| a.get(&id)).filter(|_| is_album(ctx, id)).cloned() else { return false };
         let parent = app.parent.and_then(|p| apps?.get(&p)).cloned();
         let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
         let found = installed.as_ref().and_then(|g| player().album(id, &g.install_dir, app.album.as_ref(), ui.ctx()));
@@ -103,14 +114,14 @@ impl Library {
         ui.scope_builder(egui::UiBuilder::new().max_rect(left).id_salt("about"), |ui| self.steam_album_about(ui, ctx, &shown, &primary));
         ui.scope_builder(egui::UiBuilder::new().max_rect(right).id_salt("tracks"), |ui| {
             if let Some(track) = track_list(ui, right, &shown, &player()) {
-                begin(ui, ctx, &shown, track);
+                begin(ui.ctx(), ctx, id, track);
             }
         });
         if shown.installed.is_some() {
             let wide = (area.width() - 2.0 * EDGE).clamp(200.0, 600.0);
             let place = Rect::from_min_size(pos2(area.center().x - wide / 2.0, area.bottom() - 8.0 - PLAYER), vec2(wide, PLAYER));
             if floating(ui, place, id, &mut player()) {
-                begin(ui, ctx, &shown, 0);
+                begin(ui.ctx(), ctx, id, 0);
             }
         }
         self.steam_album_pictures(ui, &shown);
@@ -217,9 +228,9 @@ fn parent_link(ui: &mut Ui, parent: &model::OwnedApp) -> bool {
 }
 
 /// Play from this track on, or say why not.
-fn begin(ui: &Ui, ctx: &mut Ctx, shown: &Shown, track: usize) {
+fn begin(egui: &egui::Context, ctx: &mut Ctx, id: AppId, track: usize) {
     if music::available() {
-        player().play(shown.id, track, ui.ctx());
+        player().play(id, track, egui);
     } else {
         ctx.toast(t!("Music playback from the Steam library is currently unsupported on this device."));
     }
@@ -342,6 +353,16 @@ mod tests {
         assert!(shown.has("Download Album") && !shown.has("Browse local files"));
         // A game keeps its own page.
         bench.over(vec![], |library, ui, ctx| assert!(!library.steam_album_page(6, ui, ctx)));
+    }
+
+    #[test]
+    fn the_menu_plays_an_album_and_starts_nothing() {
+        let mut bench = album();
+        bench.library.egui = Some(bench.egui.clone());
+        assert_eq!(bench.with(|library, ctx| library.steam_primary(ctx, 5).label), "Play Album");
+        bench.sent.clear();
+        bench.with(|library, ctx| library.run_main_action(ctx, 5));
+        assert!(!bench.sent.iter().any(|c| matches!(c, Command::Launch { .. })), "{:?}", bench.sent);
     }
 
     #[test]

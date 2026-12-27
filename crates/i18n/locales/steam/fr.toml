@@ -2048,6 +2048,14 @@
 "Repeat" = "Répéter"
 "Position" = "Position"
 "Additional Content|steam" = "Contenu additionnel"
+"Play Album" = "Écouter l'album"
+"No music files were found." = "Aucun fichier de musique n'a été trouvé."
+"No sound in this file" = "Ce fichier ne contient aucun son"
+"FFmpeg isn't installed" = "FFmpeg n'est pas installé"
+"FFmpeg gave no sound" = "FFmpeg n'a donné aucun son"
+"PulseAudio isn't available (libpulse-simple)" = "PulseAudio n'est pas disponible (libpulse-simple)"
+"Couldn't open the audio output" = "Impossible d'ouvrir la sortie audio"
+"The audio output was lost" = "La sortie audio a été perdue"
 
 # --- Charts of the store ---
 "Change|charts" = "Changement"

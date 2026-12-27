@@ -1814,6 +1814,14 @@ impl SteamApp {
         }
         match crate::links::parse(raw) {
             Some(Link::Run(id)) => match self.local.games.iter().find(|g| g.app_id == id) {
+                // A soundtrack: the library plays it, and nothing starts.
+                Some(_) if self.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|a| a.kind == "music") => {
+                    let env = Env {
+                        state: &self.state, local: &self.local, theme: &self.prefs.theme,
+                        zoom: self.prefs.zoom, client: &self.client, actions,
+                    };
+                    self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, cx| lib.run_main_action(cx, id));
+                }
                 Some(g) => {
                     let now = ctx.input(|i| i.time);
                     self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(id, g.name.clone(), now));

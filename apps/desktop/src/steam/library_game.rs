@@ -689,6 +689,7 @@ impl Library {
         let installed = ctx.local.games.iter().any(|g| g.app_id == id);
         let of = |update: &'static str, download: &'static str| if installed { update } else { download }.to_owned();
         match self.main_action(ctx, id) {
+            MainAction::Play if is_album(ctx, id) => make(t!("Play Album"), Look::Play, Press::Main),
             MainAction::Play => make(t!("Play"), Look::Play, Press::Main),
             MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::AskStop),
             MainAction::Update => with(make(t!("Update|steam"), Look::Install, Press::Main), t!("Update Required").into(), None),
