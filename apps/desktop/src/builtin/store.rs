@@ -726,6 +726,7 @@ impl Extension for Store {
             r.on_event(event, ctx);
         }
         self.steam_voted(event);
+        self.steam_points_event(event, ctx);
         if let client::Event::ReviewVoted { result: Err(e), .. } = event {
             ctx.toast(i18n::tr_dyn(e));
         }

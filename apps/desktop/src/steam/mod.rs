@@ -120,6 +120,7 @@ pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action
         crate::builtin::screenshots::steam::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);
+        friends::open_asked(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.
         actions.push(Action::Navigate { page: "settings".into(), arg: None });
