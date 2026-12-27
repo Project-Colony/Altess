@@ -389,6 +389,9 @@ pub enum Command {
     /// game's achievements. Send it again now and then while the page stays
     /// open: only what is no longer fresh goes to Steam.
     LoadGamePage { app_id: AppId, language: String },
+    /// Only your friends in the game, for its store page. Answers like the
+    /// command above, with [`game_page::Part::Friends`].
+    LoadFriendsOfGame { app_id: AppId },
     /// More of a game's activity (`before`: [`game_page::GameActivity::older`]).
     /// Ignored while the same page is on its way. [`game_page::GamePage::more`]
     /// says how it goes: a view that sends this by itself while the end of the
@@ -652,6 +655,7 @@ impl std::fmt::Debug for Command {
             Command::LoadAchievementProgress { app_ids } => f.debug_struct("LoadAchievementProgress").field("app_ids", app_ids).finish(),
             Command::LoadAchievements { app_id, language } => f.debug_struct("LoadAchievements").field("app_id", app_id).field("language", language).finish(),
             Command::LoadGamePage { app_id, language } => f.debug_struct("LoadGamePage").field("app_id", app_id).field("language", language).finish(),
+            Command::LoadFriendsOfGame { app_id } => f.debug_struct("LoadFriendsOfGame").field("app_id", app_id).finish(),
             Command::LoadGameActivity { app_id, language, before } => f.debug_struct("LoadGameActivity").field("app_id", app_id).field("language", language).field("before", before).finish(),
             Command::CheckAchievementUnlocks { app_id, .. } => f.debug_struct("CheckAchievementUnlocks").field("app_id", app_id).finish(),
             Command::ActivateKey { .. } => f.debug_struct("ActivateKey").field("key", &"[REDACTED]").finish(),

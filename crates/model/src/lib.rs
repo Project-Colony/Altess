@@ -1528,6 +1528,12 @@ impl Default for ReviewFilter {
     }
 }
 
+/// Steam's names of its languages, each at the place of its number.
+pub const STEAM_LANGUAGES: [&str; 32] = [
+    "english", "german", "french", "italian", "koreana", "spanish", "schinese", "tchinese", "russian", "thai", "japanese", "portuguese", "polish", "danish", "dutch", "finnish", "norwegian",
+    "swedish", "hungarian", "czech", "romanian", "turkish", "brazilian", "bulgarian", "greek", "arabic", "ukrainian", "latam", "vietnamese", "sc_schinese", "indonesian", "malay",
+];
+
 /// The store's picks for you, from Steam's personal sources.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StoreRecommendations {
@@ -1537,6 +1543,9 @@ pub struct StoreRecommendations {
     pub friends: Vec<(AppId, u32)>,
     /// Your favourite tags, best first: (tag id, name).
     pub tags: Vec<(u32, String)>,
+    /// The languages you want the store to look for, the main one first, as in [`STEAM_LANGUAGES`].
+    #[serde(default)]
+    pub languages: Vec<String>,
 }
 
 /// One page (10) of a profile's reviews.

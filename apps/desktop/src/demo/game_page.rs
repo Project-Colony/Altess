@@ -65,16 +65,21 @@ pub fn achievements(app: AppId, now: u64) -> Vec<Achievement> {
         .collect()
 }
 
-/// Everything a page shows, as the session sends it.
-pub fn events(app: AppId, now: u64) -> Vec<Event> {
+/// The friends who have a game or want it.
+pub fn friends(app: AppId) -> Event {
     let time = |friend, recent, total| PlayTime { steam_id: FRIENDS + friend, recent, total };
     let friends = Gameplay {
         in_game: vec![time(0, 410, 5_460), time(1, 95, 1_230)],
         played_recently: vec![time(2, 640, 12_400), time(3, 85, 4_210)],
         played_ever: vec![time(4, 0, 3_120)],
         owns: vec![time(5, 0, 0)],
-        in_wishlist: vec![],
+        in_wishlist: vec![time(6, 0, 0), time(7, 0, 0)],
     };
+    Event::GamePage { steam_id: super::ME, app_id: app, part: Part::Friends(friends) }
+}
+
+/// Everything a page shows, as the session sends it.
+pub fn events(app: AppId, now: u64) -> Vec<Event> {
     let cards = ["Guardian", "Wanderer", "The Smith", "Old Harbour", "Lanterns", "Last Light"];
     let badge = GameBadge {
         level: 1,
@@ -112,9 +117,9 @@ pub fn events(app: AppId, now: u64) -> Vec<Event> {
     let shots = (0..5u64)
         .map(|i| LocalScreenshot { path: art::hero(GAMES[i as usize]).into(), thumb: None, name: format!("{}.jpg", i + 1), modified: now - 3 * DAY - i * 5_000 })
         .collect();
-    let mut out = vec![Event::Achievements { steam_id: super::ME, app_id: app, result: Ok(achievements(app, now)) }];
+    let mut out = vec![Event::Achievements { steam_id: super::ME, app_id: app, result: Ok(achievements(app, now)) }, friends(app)];
     out.extend(
-        [Part::Friends(friends), Part::Badge(Some(badge)), Part::Dlc(dlc), Part::Screenshots(shots), Part::Activity(activity(app, now))]
+        [Part::Badge(Some(badge)), Part::Dlc(dlc), Part::Screenshots(shots), Part::Activity(activity(app, now))]
             .map(|part| Event::GamePage { steam_id: super::ME, app_id: app, part }),
     );
     out
