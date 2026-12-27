@@ -43,7 +43,7 @@ pub fn registry(
     let mut r = Registry::default();
     r.register(store::Store::new(rt.clone(), ctx.clone()));
     r.register(library::Library::new(rt.clone(), ctx.clone(), flags.clone(), library_layout, notes));
-    r.register(community_home::CommunityHome::new(rt.clone(), ctx.clone()));
+    r.register(community_home::CommunityHome::default());
     r.register(community::Community::default());
     r.register(profile::Profile::new(flags.clone()));
     r.register(downloads::Downloads::new(flags.clone()));

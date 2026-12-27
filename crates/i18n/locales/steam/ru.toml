@@ -1880,6 +1880,18 @@
 "If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet." = "Если свободной копии нет, Steam может закрыть игру через несколько минут. Возможно, копия уже освободилась, но Aurora об этом ещё не знает."
 "Start anyway" = "Всё равно запустить"
 
+# --- Watching a broadcast ---
+"Waiting for approval to watch" = "Ожидание разрешения на просмотр"
+"This broadcast is starting" = "Трансляция начинается"
+"Reconnecting to this broadcast" = "Подключение к трансляции"
+"This broadcaster is offline" = "Автор трансляции не в сети"
+"Steam is experiencing high broadcast load and is currently unable to reserve a server spot to start this broadcast. Please try again in a few minutes." = "Не удалось начать эту трансляцию, поскольку нагрузка на сервер превышает возможности Steam. Повторите попытку через несколько минут."
+"Steam is experiencing high broadcast load and is currently unable to reserve a viewer spot. Please try again in a few minutes." = "Просмотр трансляции в данный момент невозможен, поскольку нагрузка на сервер превышает возможности Steam. Повторите попытку через несколько минут."
+"Steam Broadcasting is not currently supported on this broadcaster's system" = "В данный момент трансляции Steam не поддерживаются на устройстве автора трансляции"
+"This broadcaster is currently restricted from broadcasting on Steam" = "В данный момент этому пользователю запрещено проводить трансляции в Steam"
+"This broadcaster is currently unable to maintain a stable broadcast connection to Steam" = "В данный момент соединение этого автора трансляции со Steam нестабильно"
+"Failed to load this broadcast" = "Не удалось загрузить трансляцию"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Облачные файлы устарели"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Последний раз {name} запускали на устройстве «{machine}» ({when}), и этого сохранения в облаке пока нет ({state})."

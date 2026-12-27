@@ -1880,6 +1880,18 @@
 "If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet." = "如果没有空闲的副本，Steam 可能会在几分钟后关闭游戏。也可能已有副本空出，只是 Aurora 尚未得知。"
 "Start anyway" = "仍然启动"
 
+# --- Watching a broadcast ---
+"Waiting for approval to watch" = "正在等待观看许可"
+"This broadcast is starting" = "此直播即将开始"
+"Reconnecting to this broadcast" = "重新连接至此直播"
+"This broadcaster is offline" = "此主播处于离线状态"
+"Steam is experiencing high broadcast load and is currently unable to reserve a server spot to start this broadcast. Please try again in a few minutes." = "Steam 目前直播载入量过高，无法预留服务器空间开始此直播。请过几分钟后再试。"
+"Steam is experiencing high broadcast load and is currently unable to reserve a viewer spot. Please try again in a few minutes." = "Steam 目前直播载入量过高，无法预留观众席位。请过几分钟后再试。"
+"Steam Broadcasting is not currently supported on this broadcaster's system" = "此主播的系统目前不支持 Steam 直播"
+"This broadcaster is currently restricted from broadcasting on Steam" = "此主播目前被禁止在 Steam 上进行实况直播"
+"This broadcaster is currently unable to maintain a stable broadcast connection to Steam" = "此主播目前无法与 Steam 进行稳定的连接"
+"Failed to load this broadcast" = "载入此直播失败"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "云过期"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "您上次在“{machine}”上玩 {name}（{when}），那份存档还没有上传到云端。（{state}）"

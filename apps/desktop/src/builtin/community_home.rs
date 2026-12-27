@@ -19,6 +19,7 @@ mod steam;
 pub use demo_data::events as demo_events;
 
 use crate::builtin::hub::{self, post};
+use client::broadcast::{Answer, Refusal, Stream, Wait};
 use client::feed::{ExploreQuery, Post, PostKind, Section};
 use client::hub::{News, Request};
 use client::{Command, Event, State};
@@ -162,26 +163,21 @@ pub struct CommunityHome {
     to_top: bool,
     /// The status you're writing for your friends.
     status: StatusBox,
-    /// Optional runtime/context for native Steam Broadcast HLS playback.
-    rt: Option<tokio::runtime::Handle>,
-    egui: Option<egui::Context>,
     /// Active in-app Steam Broadcast player modal.
     broadcast: Option<BroadcastModal>,
+    /// The page was drawn since the last tick: a player outside of it would only be heard.
+    shown: bool,
     /// What the page of the Steam interface remembers.
     steam: steam::State,
 }
 
 enum BroadcastState {
-    Loading(std::sync::Arc<std::sync::Mutex<Option<Result<BroadcastStream, String>>>>),
-    Playing { stream: BroadcastStream, player: video::live::LivePlayer },
-    Failed(String),
-}
-
-struct BroadcastStream {
-    hls_url: String,
-    auth_params: String,
-    title: String,
-    viewers: u64,
+    /// Steam is asked in the next frame.
+    New,
+    Waiting(Option<Wait>),
+    Ready(Stream),
+    Playing { stream: Stream, player: video::live::LivePlayer },
+    Failed(&'static str),
 }
 
 struct BroadcastModal {
@@ -203,46 +199,25 @@ fn broadcast_steam_id(url: &str) -> Option<u64> {
     (id > 0).then_some(id)
 }
 
-async fn fetch_broadcast_stream(steam_id: u64) -> Result<BroadcastStream, String> {
-    static HTTP: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
-            .user_agent("Mozilla/5.0 Aurora")
-            .build()
-            .unwrap_or_default()
-    });
-    let url = format!("https://steamcommunity.com/broadcast/getbroadcastmpd/?steamid={steam_id}&broadcastid=0&viewertoken=0&sessionid=");
-    let v: serde_json::Value = HTTP
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let hls = v
-        .get("hls_url")
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            let status = v.get("success").and_then(|s| s.as_str()).unwrap_or("offline");
-            format!("Broadcast stream unavailable ({status})")
-        })?;
-    let hls = video::live::validate_live_hls_url(hls)?;
-    let auth_params = v
-        .get("cdn_auth_url_parameters")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
-    let title = v.get("title").and_then(|s| s.as_str()).unwrap_or("").to_string();
-    let viewers = v
-        .get("num_viewers")
-        .or_else(|| v.get("num_view"))
-        .and_then(|n| n.as_u64().or_else(|| n.as_str().and_then(|s| s.parse().ok())))
-        .unwrap_or(0);
-    Ok(BroadcastStream { hls_url: hls, auth_params, title, viewers })
+/// Steam's words for what an answer without a picture means.
+fn waiting(wait: Wait) -> &'static str {
+    match wait {
+        Wait::Approval => t!("Waiting for approval to watch"),
+        Wait::Start => t!("This broadcast is starting"),
+        Wait::Reconnect => t!("Reconnecting to this broadcast"),
+    }
+}
+
+fn refusal(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::Offline => t!("This broadcaster is offline"),
+        Refusal::TooManyBroadcasts => t!("Steam is experiencing high broadcast load and is currently unable to reserve a server spot to start this broadcast. Please try again in a few minutes."),
+        Refusal::TooManyViewers => t!("Steam is experiencing high broadcast load and is currently unable to reserve a viewer spot. Please try again in a few minutes."),
+        Refusal::System => t!("Steam Broadcasting is not currently supported on this broadcaster's system"),
+        Refusal::Restricted => t!("This broadcaster is currently restricted from broadcasting on Steam"),
+        Refusal::Quality => t!("This broadcaster is currently unable to maintain a stable broadcast connection to Steam"),
+        Refusal::Failed => t!("Failed to load this broadcast"),
+    }
 }
 
 /// The "post a status" box at the top of your friends' activity, like
@@ -264,26 +239,8 @@ struct StatusBox {
 }
 
 impl CommunityHome {
-    pub fn new(rt: tokio::runtime::Handle, egui: egui::Context) -> Self {
-        Self { rt: Some(rt), egui: Some(egui), ..Default::default() }
-    }
-
-    fn open_broadcast(&mut self, steam_id: u64, page_url: String) {
-        let Some(rt) = self.rt.clone() else {
-            crate::links::open_http(&page_url);
-            return;
-        };
-        let egui = self.egui.clone();
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let slot_bg = slot.clone();
-        rt.spawn(async move {
-            let res = fetch_broadcast_stream(steam_id).await;
-            *slot_bg.lock().unwrap() = Some(res);
-            if let Some(c) = egui {
-                c.request_repaint();
-            }
-        });
-        self.broadcast = Some(BroadcastModal { steam_id, page_url, state: BroadcastState::Loading(slot) });
+    fn open_broadcast(&mut self, steam_id: u64) {
+        self.broadcast = Some(BroadcastModal { steam_id, page_url: format!("https://steamcommunity.com/broadcast/watch/{steam_id}"), state: BroadcastState::New });
     }
 
     fn send(&mut self, ctx: &mut Ctx, key: String, cmd: impl FnOnce() -> Command) {
@@ -299,7 +256,7 @@ impl CommunityHome {
         match click {
             post::Click::Open(url) => {
                 if let Some(id) = broadcast_steam_id(&url) {
-                    self.open_broadcast(id, url);
+                    self.open_broadcast(id);
                     return;
                 }
                 match hub::route(&url) {
@@ -350,12 +307,22 @@ impl Extension for CommunityHome {
             "explore" => (self.view, self.part) = (View::Home, Part::Explore),
             "developers" => (self.view, self.part) = (View::Home, Part::Developers),
             "friends" => (self.view, self.part) = (View::Home, Part::Friends),
-            _ => self.view = View::Home,
+            other => {
+                self.view = View::Home;
+                if let Some(id) = other.strip_prefix("watch:").and_then(|id| id.parse().ok()) {
+                    self.open_broadcast(id);
+                }
+            }
         }
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
         match event {
+            Event::Broadcast { steam_id, answer } => {
+                if let Some(modal) = self.broadcast.as_mut().filter(|m| m.steam_id == *steam_id) {
+                    modal.answered(answer);
+                }
+            }
             // Signed in again (or as someone else): load the feeds afresh.
             Event::LoggedIn { .. } => self.asked.clear(),
             Event::Hub(client::hub::Response::StatusPosted { result }) => {
@@ -371,8 +338,16 @@ impl Extension for CommunityHome {
         }
     }
 
+    /// The player ends with the page.
+    fn tick(&mut self, ctx: &mut Ctx) {
+        if !std::mem::take(&mut self.shown) && self.broadcast.take().is_some() {
+            ctx.send(Command::WatchBroadcast(None));
+        }
+    }
+
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         let t = ctx.theme.clone();
+        self.shown = true;
         if self.days == 0 {
             self.days = FIRST_DAYS;
         }
@@ -403,30 +378,37 @@ impl Extension for CommunityHome {
                 View::Discussions => self.discussions(ui, &t, ctx),
             }
         });
-        self.broadcast_modal(ui, &t);
+        self.broadcast_modal(ui, &t, ctx);
+    }
+}
+
+impl BroadcastModal {
+    fn answered(&mut self, answer: &Answer) {
+        self.state = match answer {
+            Answer::Wait(wait) => BroadcastState::Waiting(Some(*wait)),
+            Answer::Refused(why) => BroadcastState::Failed(refusal(*why)),
+            Answer::Ready(stream) => match video::live::validate_live_hls_url(&stream.hls_url) {
+                Ok(hls_url) => BroadcastState::Ready(Stream { hls_url, ..stream.clone() }),
+                Err(_) => BroadcastState::Failed(refusal(Refusal::Failed)),
+            },
+        };
     }
 }
 
 impl CommunityHome {
-    fn broadcast_modal(&mut self, ui: &mut Ui, t: &Theme) {
+    fn broadcast_modal(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let Some(modal) = self.broadcast.as_mut() else { return };
-        if let BroadcastState::Loading(slot) = &modal.state {
-            let ready = slot.lock().unwrap().take();
-            if let Some(res) = ready {
-                match res {
-                    Ok(stream) => {
-                        let player = video::live::LivePlayer::start_with_auth(
-                            ui.ctx(),
-                            stream.hls_url.clone(),
-                            stream.auth_params.clone(),
-                        );
-                        modal.state = BroadcastState::Playing { stream, player };
-                    }
-                    Err(e) => {
-                        modal.state = BroadcastState::Failed(e);
-                    }
-                }
+        match &modal.state {
+            BroadcastState::New => {
+                ctx.send(Command::WatchBroadcast(Some(modal.steam_id)));
+                modal.state = BroadcastState::Waiting(None);
             }
+            BroadcastState::Ready(stream) => {
+                let stream = stream.clone();
+                let player = video::live::LivePlayer::start_with_auth(ui.ctx(), stream.hls_url.clone(), stream.auth_params.clone());
+                modal.state = BroadcastState::Playing { stream, player };
+            }
+            _ => {}
         }
         let mut close = false;
         let screen = ui.ctx().content_rect();
@@ -477,10 +459,11 @@ impl CommunityHome {
                     ui.add_space(8.0);
                     let vid_h = (hgt - 102.0).max(240.0);
                     match &mut modal.state {
-                        BroadcastState::Loading(_) => {
+                        BroadcastState::New | BroadcastState::Ready(_) | BroadcastState::Waiting(_) => {
+                            let wait = if let BroadcastState::Waiting(wait) = modal.state { wait } else { None };
                             ui.allocate_ui(vec2(wdt, vid_h), |ui| {
                                 ui.centered_and_justified(|ui| {
-                                    w::loading(ui, t, t!("Connecting to Steam Broadcast…"));
+                                    w::loading(ui, t, wait.map_or(t!("Connecting to Steam Broadcast…"), waiting));
                                 });
                             });
                         }
@@ -589,7 +572,6 @@ impl CommunityHome {
                             });
                         }
                     }
-                    let _ = modal.steam_id;
                 });
             });
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -597,6 +579,7 @@ impl CommunityHome {
         }
         if close {
             self.broadcast = None;
+            ctx.send(Command::WatchBroadcast(None));
         }
     }
 }
@@ -1446,6 +1429,23 @@ mod tests {
             .map(|p| p.id)
             .collect();
         assert_eq!(main_ids, vec!["store", "library", PAGE, "profile"]);
+    }
+
+    #[test]
+    fn a_broadcast_waits_plays_or_says_why_not() {
+        let mut home = CommunityHome::default();
+        home.on_navigate(PAGE, Some("watch:76561198000000001"));
+        let modal = home.broadcast.as_mut().unwrap();
+        assert!(modal.steam_id == 76561198000000001 && matches!(modal.state, BroadcastState::New));
+        modal.answered(&Answer::Wait(Wait::Approval));
+        assert!(matches!(modal.state, BroadcastState::Waiting(Some(Wait::Approval))));
+        let stream = |url: &str| Answer::Ready(Stream { hls_url: url.into(), auth_params: String::new(), title: String::new(), viewers: 0 });
+        modal.answered(&stream("https://cdn.example/a.m3u8"));
+        assert!(matches!(modal.state, BroadcastState::Ready(_)));
+        modal.answered(&stream("http://127.0.0.1/a.m3u8"));
+        assert!(matches!(modal.state, BroadcastState::Failed("Failed to load this broadcast")));
+        modal.answered(&Answer::Refused(Refusal::Offline));
+        assert!(matches!(modal.state, BroadcastState::Failed("This broadcaster is offline")));
     }
 
     #[test]

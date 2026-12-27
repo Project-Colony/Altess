@@ -911,6 +911,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::WatchBroadcast(Some(steam_id)) => sink(Event::Broadcast { steam_id, answer: client::broadcast::Answer::Wait(client::broadcast::Wait::Approval) }),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),

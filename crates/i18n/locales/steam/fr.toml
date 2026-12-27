@@ -1880,6 +1880,18 @@
 "If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet." = "Si aucune copie n'est libre, Steam peut fermer le jeu au bout de quelques minutes. Une copie s'est peut-être libérée sans qu'Aurora le sache encore."
 "Start anyway" = "Lancer quand même"
 
+# --- Watching a broadcast ---
+"Waiting for approval to watch" = "En attente d'acceptation"
+"This broadcast is starting" = "Cette diffusion va commencer"
+"Reconnecting to this broadcast" = "Reconnexion à la diffusion"
+"This broadcaster is offline" = "Diffusion hors ligne"
+"Steam is experiencing high broadcast load and is currently unable to reserve a server spot to start this broadcast. Please try again in a few minutes." = "Steam rencontre actuellement un volume élevé de diffusions et ne peut pas réserver d'emplacement serveur pour démarrer cette diffusion. Veuillez réessayer dans quelques minutes."
+"Steam is experiencing high broadcast load and is currently unable to reserve a viewer spot. Please try again in a few minutes." = "Steam rencontre actuellement un volume élevé de diffusions et ne peut pas réserver d'emplacement spectateur. Veuillez réessayer dans quelques minutes."
+"Steam Broadcasting is not currently supported on this broadcaster's system" = "La diffusion Steam n'est actuellement pas compatible avec le système de ce diffuseur"
+"This broadcaster is currently restricted from broadcasting on Steam" = "Ce diffuseur ne peut pas diffuser sur Steam pour le moment"
+"This broadcaster is currently unable to maintain a stable broadcast connection to Steam" = "Ce diffuseur ne parvient pas actuellement à maintenir une connexion de diffusion stable avec Steam"
+"Failed to load this broadcast" = "Impossible de charger cette diffusion"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Cloud obsolète"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Vous avez joué à {name} sur « {machine} » ({when}). Cette sauvegarde n'est pas encore sur le cloud ({state})."

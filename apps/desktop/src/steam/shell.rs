@@ -587,7 +587,7 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
             "discussions" => "discussions/".into(),
             "broadcasts" => "?subsection=broadcasts".into(),
             "friends" => format!("profiles/{me}/home/"),
-            _ => String::new(),
+            _ => arg.strip_prefix("watch:").map(|id| format!("broadcast/watch/{id}")).unwrap_or_default(),
         },
         "community" => match arg {
             "players" => format!("profiles/{me}/friends/coplay/"),

@@ -621,6 +621,8 @@ struct Online {
     /// The library being asked from Steam (again after a failure), stopped
     /// when a newer request, a new connection or a sign-out replaces it.
     library_load: tokio::task::JoinSet<()>,
+    /// The broadcast on show: asks for it and tells Steam that it is watched.
+    broadcast: tokio::task::JoinSet<()>,
     /// Games whose files are being verified, with the check's progress.
     verifying: HashMap<AppId, std::sync::Arc<local::manage::Progress>>,
     limit_kbps: u64,
@@ -823,6 +825,7 @@ async fn online(
         without_tools: HashSet::new(),
         licenses: Vec::new(),
         library_load: Default::default(),
+        broadcast: Default::default(),
         verifying: HashMap::new(),
         active: None,
         limit_kbps: 0,
@@ -1838,6 +1841,17 @@ async fn online(
                 Some(Command::LoadDevices) => {
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
+                }
+                Some(Command::WatchBroadcast(who)) => {
+                    st.broadcast.abort_all();
+                    if let Some(steam_id) = who {
+                        let (conn, sink, me, refresh, cache) = (st.conn.clone(), sink.clone(), st.me, st.refresh_token.clone(), st.web.clone());
+                        st.broadcast.spawn(async move {
+                            // A public one can be watched without the sign-in.
+                            let web = crate::market::web(&conn, me, &refresh, &cache).await.unwrap_or_else(|_| std::sync::Arc::new(crate::market::Web::anonymous()));
+                            crate::broadcast::watch(&web, steam_id, |answer| sink(Event::Broadcast { steam_id, answer })).await;
+                        });
+                    }
                 }
                 Some(Command::SignOutDevice { id }) => {
                     let (conn, sink) = (st.conn.clone(), sink.clone());
@@ -6147,6 +6161,7 @@ mod reorder_tests {
         super::Online {
             licenses: Vec::new(),
             library_load: Default::default(),
+            broadcast: Default::default(),
             conn: conn.clone(),
             me,
             account: "tester".into(),

@@ -44,6 +44,7 @@ mod chat;
 pub mod chat_groups;
 mod chat_attachments;
 mod devices;
+pub mod broadcast;
 mod notify;
 mod notify_prefs;
 pub mod pads;
@@ -336,6 +337,9 @@ pub enum Command {
     LoadDevices,
     /// Sign one of them out, by its [`model::SignedInDevice::id`].
     SignOutDevice { id: u64 },
+    /// Watch the Steam broadcast of somebody, who is asked first if need be.
+    /// Answered with [`Event::Broadcast`], also more than once. `None` stops.
+    WatchBroadcast(Option<SteamId>),
     /// Purchase history: the first page, or the next after `cursor`.
     LoadPurchases { language: String, cursor: Option<String> },
     /// Licenses and product key activations.
@@ -608,6 +612,7 @@ impl std::fmt::Debug for Command {
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::WatchBroadcast(who) => f.debug_tuple("WatchBroadcast").field(who).finish(),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
             Command::LoadPurchases { language, cursor } => f.debug_struct("LoadPurchases").field("language", language).field("cursor", cursor).finish(),
             Command::LoadLicenses { language } => f.debug_struct("LoadLicenses").field("language", language).finish(),
@@ -893,6 +898,7 @@ pub enum Event {
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),
     Devices(Result<Vec<model::SignedInDevice>, String>),
+    Broadcast { steam_id: SteamId, answer: broadcast::Answer },
     /// Answer to [`Command::SignOutDevice`].
     DeviceSignedOut { id: u64, result: Result<(), String> },
     /// A page of purchase history; `more` is true when it continues the list.

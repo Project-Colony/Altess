@@ -1880,6 +1880,18 @@
 "If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet." = "Si no hay ninguna copia libre, Steam puede cerrar el juego a los pocos minutos. Quizá ya haya una copia libre y Aurora aún no lo sepa."
 "Start anyway" = "Iniciar de todos modos"
 
+# --- Watching a broadcast ---
+"Waiting for approval to watch" = "Esperando aprobación para ver"
+"This broadcast is starting" = "Esta retransmisión está empezando"
+"Reconnecting to this broadcast" = "Reconectándose a esta retransmisión"
+"This broadcaster is offline" = "Este emisor está desconectado"
+"Steam is experiencing high broadcast load and is currently unable to reserve a server spot to start this broadcast. Please try again in a few minutes." = "Steam está experimentando una alta carga de retransmisiones y en este momento no puede reservar un puesto en el servidor para iniciar esta retransmisión. Inténtalo de nuevo dentro de unos minutos."
+"Steam is experiencing high broadcast load and is currently unable to reserve a viewer spot. Please try again in a few minutes." = "Steam está experimentando una alta carga de retransmisiones y en este momento no puede reservar un puesto de espectador. Inténtalo de nuevo dentro de unos minutos."
+"Steam Broadcasting is not currently supported on this broadcaster's system" = "La retransmisión de Steam no es compatible actualmente con el sistema de este emisor"
+"This broadcaster is currently restricted from broadcasting on Steam" = "Este emisor tiene actualmente restringida la retransmisión en Steam"
+"This broadcaster is currently unable to maintain a stable broadcast connection to Steam" = "Este emisor no puede mantener actualmente una conexión estable de retransmisión con Steam"
+"Failed to load this broadcast" = "No se pudo cargar esta retransmisión"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "La versión en la nube no está al día"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "La última partida de {name} se jugó en «{machine}» ({when}) y todavía no ha llegado a la nube ({state})."
