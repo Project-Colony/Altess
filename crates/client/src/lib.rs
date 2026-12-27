@@ -745,6 +745,8 @@ pub enum Event {
     ProfileFound { who: friends_add::Who, result: Result<Option<model::FoundUser>, String> },
     PeopleFound { text: String, page: u32, result: Result<model::PeopleSearch, String> },
     FriendInvite(Result<Option<model::FriendInvite>, String>),
+    /// [`Command::AddFriend`] was not carried out.
+    FriendRequestRefused,
     FriendInviteRedeemed { steam_id: SteamId, result: Result<(), String> },
     TradeOfferUrl(Result<String, String>),
     Connecting,

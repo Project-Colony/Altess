@@ -2623,6 +2623,14 @@ impl Online {
                     )?;
                 }
             }
+            // One that went out comes back as a change of the list of friends.
+            emsg::CLIENT_ADD_FRIEND_RESPONSE => {
+                let answer: CMsgClientAddFriendResponse = p.body()?;
+                if answer.eresult() != 1 {
+                    tracing::info!("Steam refused a friend invitation: {}", answer.eresult());
+                    sink(Event::FriendRequestRefused);
+                }
+            }
             emsg::CLIENT_FRIENDS_GROUPS_LIST => crate::friend_categories::received(p.body()?).into_iter().for_each(|e| sink(e)),
             emsg::CLIENT_PLAYER_NICKNAME_LIST => {
                 let list: CMsgClientPlayerNicknameList = p.body()?;

@@ -24,6 +24,7 @@ pub const CLIENT_GET_DEPOT_DECRYPTION_KEY: u32 = 5438;
 pub const CLIENT_REQUEST_FREE_LICENSE: u32 = 5572;
 pub const CLIENT_EMAIL_ADDR_INFO: u32 = 5456;
 pub const CLIENT_ADD_FRIEND: u32 = 791;
+pub const CLIENT_ADD_FRIEND_RESPONSE: u32 = 792;
 pub const CLIENT_REMOVE_FRIEND: u32 = 714;
 /// Your nicknames for friends (sent at sign-in and when they change).
 pub const CLIENT_PLAYER_NICKNAME_LIST: u32 = 5587;

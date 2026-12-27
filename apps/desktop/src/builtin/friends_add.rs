@@ -66,6 +66,8 @@ impl AddFriend {
                     self.link = Some(result.clone());
                 }
             }
+            // The button can be pressed again. The app says why.
+            Event::FriendRequestRefused => self.invited = None,
             Event::FriendInviteRedeemed { steam_id, result } if self.invited == Some(*steam_id) => self.used = Some(result.clone()),
             _ => {}
         }
@@ -571,6 +573,9 @@ mod tests {
             assert!(matches!(b.sent()[..], [Command::AddFriend { steam_id: ADA }]));
             b.click("Send Invite");
             assert!(b.sent().is_empty(), "not twice");
+            b.page.on_event(&Event::FriendRequestRefused);
+            b.click("Send Invite");
+            assert!(matches!(b.sent()[..], [Command::AddFriend { steam_id: ADA }]), "again after a refusal");
             b.state.friends.insert(ADA, Relationship::RequestInitiator);
             assert!(b.sees("Invite successfully sent to Ada!"));
         }

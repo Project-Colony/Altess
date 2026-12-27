@@ -96,8 +96,11 @@ impl Extension for Community {
         }
     }
 
-    fn on_event(&mut self, event: &Event, _ctx: &mut Ctx) {
+    fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
         self.add.on_event(event);
+        if let Event::FriendRequestRefused = event {
+            ctx.toast(t!("Failed to send invitation, please retry."));
+        }
         match event {
             Event::GroupJoined(gid) => {
                 self.selected = Some(ChatTarget::Group(*gid));

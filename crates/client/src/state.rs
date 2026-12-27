@@ -917,7 +917,7 @@ impl State {
             }
             Event::ChatUpload { id, state } => _ = self.chat_uploads.insert(*id, state.clone()),
             // The page that asked keeps the answer.
-            Event::ProfileFound { .. } | Event::PeopleFound { .. } | Event::FriendInvite(_) | Event::FriendInviteRedeemed { .. } => {}
+            Event::ProfileFound { .. } | Event::PeopleFound { .. } | Event::FriendInvite(_) | Event::FriendRequestRefused | Event::FriendInviteRedeemed { .. } => {}
             Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
             Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
             Event::Error(msg) => {
