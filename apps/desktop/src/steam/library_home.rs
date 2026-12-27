@@ -5,6 +5,7 @@
 
 use super::side::Kind;
 use super::*;
+use crate::bigpicture::system::local_time;
 use crate::steam::cover::{self, Big, Cover, Facts, Size};
 use crate::steam::glyphs;
 use egui::emath::easing::cubic_in_out;
@@ -357,14 +358,11 @@ fn day_name(time: u64, now: u64) -> String {
 
 /// The title over the games last played in the same month.
 pub(super) fn played_group(time: u64) -> String {
-    let now = now();
-    match (ui::calendar_date(now).0 - ui::calendar_date(time).0, time) {
+    let (there, now) = (local_time(time), local_time(now()));
+    match (ui::calendar_date(now).0 - ui::calendar_date(there).0, time) {
         (_, 0) => t!("Never|steam").into(),
         (11.., _) => t!("10+ years ago").into(),
-        _ => {
-            let ahead = crate::bigpicture::system::clock_offset(now);
-            day_name(time.saturating_add_signed(ahead), now.saturating_add_signed(ahead))
-        }
+        _ => day_name(there, now),
     }
 }
 
@@ -999,8 +997,7 @@ impl Library {
             strip.go(ui, right);
         }
 
-        let (now, ahead) = (now(), crate::bigpicture::system::clock_offset(now()));
-        let there = |t: u64| t.saturating_add_signed(ahead);
+        let now = local_time(now());
         let mut act = None;
         strip.show(ui, |y| down_at(&NEWS, (y - rect.top()) / rect.height()), |ui, i, x| {
             let spot = Rect::from_min_size(pos2(x, view.top()), vec2(card, view.height()));
@@ -1013,7 +1010,7 @@ impl Library {
             let Some(game) = stock.iter().find(|g| g.id == *app) else { return };
             let icon = ctx.state.apps.as_ref().and_then(|a| a.get(app)).and_then(|o| o.icon.as_deref()).map(|h| art::icon(*app, h));
             let interest = self.steam.home.saved.interest.get(app).copied().unwrap_or(0);
-            let day = day_name(there(event.time), there(now));
+            let day = day_name(local_time(event.time), now);
             let header = art::header(*app);
             let icons: Vec<&str> = icon.as_deref().into_iter().chain([header.as_str()]).collect();
             if let Some(what) = news_card(ui, spot, event, &day, &game.name, &icons, interest, size) {
@@ -1536,8 +1533,8 @@ impl Library {
                 if let Some(HeadAct::Page(right)) = act {
                     strip.go(ui, right);
                 }
-                let (now, ahead) = (now(), crate::bigpicture::system::clock_offset(now()));
-                let day = |g: &Game| day_name(g.active().saturating_add_signed(ahead), now.saturating_add_signed(ahead));
+                let now = local_time(now());
+                let day = |g: &Game| day_name(local_time(g.active()), now);
                 if suggested {
                     let soft = Color32::from_white_alpha(102);
                     let format = egui::TextFormat { extra_letter_spacing: 1.0, ..egui::TextFormat::simple(s::font_light(12.0), soft) };
@@ -2038,6 +2035,17 @@ mod tests {
         assert_eq!(tracks(100.0, 154.0).0, 1, "a cover that does not fit still shows");
         assert_eq!(down_at(&SHELVES, 0.0), hex(0x2d333c));
         assert_eq!(down_at(&SHELVES, 0.5), hex(0x24282f));
+    }
+
+    #[test]
+    fn a_month_begins_on_the_clock_of_its_own_day() {
+        // Half an hour into 1 August 2026 and 1 February 2026, wherever this
+        // runs. One of them has the other offset where there is summer time.
+        for (clock, month) in [(1_785_544_200u64, "August"), (1_769_905_800, "February")] {
+            let there = clock.saturating_add_signed(clock as i64 - local_time(clock) as i64);
+            assert_eq!(local_time(there), clock);
+            assert!(played_group(there).starts_with(month), "{}", played_group(there));
+        }
     }
 
     #[test]
