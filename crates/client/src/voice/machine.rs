@@ -315,8 +315,9 @@ impl Machine {
         self.send_status(out);
     }
 
-    /// The microphone test told that the key muted or unmuted.
-    pub fn muted_by_key(&mut self, muted: bool) {
+    /// By the key in the microphone test, or from the start because the settings
+    /// could not be read.
+    pub fn muted_elsewhere(&mut self, muted: bool) {
         self.muted = muted;
     }
 

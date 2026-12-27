@@ -466,3 +466,29 @@ async fn without_a_way_to_a_voice_server_nothing_rings() {
     assert!(events.lock().unwrap().iter().all(|e| !matches!(e, VoiceEvent::State(s) if !s.incoming.is_empty())));
     assert!(sent.try_recv().is_err() && sound.heard().is_empty());
 }
+
+#[test]
+fn damaged_settings_never_open_the_microphone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("voice.json");
+    let load = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        load_settings(&path)
+    };
+    assert_eq!(load_settings(&path), Default::default(), "a new one");
+
+    let (s, muted) = load(r#"{"mode":"PushToTalk","key":{"name":"F9","label":"F9"},"threshold":"Loud","people":{"7":0.5},"new":1}"#);
+    assert_eq!((s.mode, s.threshold, s.volume_of(7), muted), (TalkMode::PushToTalk, Default::default(), 0.5, false), "one value of a later version");
+    assert_eq!(s.key.unwrap().name, "F9");
+    let (s, muted) = load(r#"{"mode":"Whisper","input_volume":0.5}"#);
+    assert_eq!((s.mode, s.input_volume, muted), (TalkMode::Open, 0.5, true));
+
+    let half = r#"{"mode":"PushToTalk","key":{"name":"F9","la"#;
+    assert_eq!(load(half), (VoiceSettings::default(), true));
+    assert_eq!(std::fs::read_to_string(dir.path().join("voice.json.bad")).unwrap(), half);
+    assert!(!path.exists());
+
+    let s = VoiceSettings { mode: TalkMode::PushToMute, input: Some("headset".into()), ..Default::default() };
+    save_settings(&path, &s);
+    assert_eq!(load_settings(&path), (s, false));
+}

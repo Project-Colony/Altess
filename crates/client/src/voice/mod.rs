@@ -152,12 +152,43 @@ fn parse(method: &str, p: &Packet) -> Option<Result<Vec<Notice>, net::Error>> {
     })
 }
 
-fn load_settings(path: &std::path::Path) -> VoiceSettings {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// The saved settings, and whether to begin muted: the microphone must not be
+/// open only because nobody can read any more that it was not.
+fn load_settings(path: &std::path::Path) -> (VoiceSettings, bool) {
+    let text = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+        Err(e) => {
+            tracing::warn!("voice: can't read {}: {e}", path.display());
+            return (VoiceSettings::default(), true);
+        }
+    };
+    let Ok(serde_json::Value::Object(saved)) = serde_json::from_slice(&text) else {
+        let aside = path.with_extension("json.bad");
+        tracing::warn!("voice: {} is damaged and goes to {}", path.display(), aside.display());
+        if let Err(e) = std::fs::rename(path, &aside) {
+            tracing::warn!("voice: can't put it aside: {e}");
+        }
+        return (VoiceSettings::default(), true);
+    };
+    // One at a time, so that a value of a later version doesn't cost the others.
+    let (mut settings, mut good, mut muted) = (VoiceSettings::default(), serde_json::Map::new(), false);
+    for (name, value) in saved {
+        let mut more = good.clone();
+        more.insert(name.clone(), value);
+        match serde_json::from_value(serde_json::Value::Object(more.clone())) {
+            Ok(all) => (settings, good) = (all, more),
+            Err(e) => {
+                tracing::warn!("voice: the setting {name} can't be read: {e}");
+                muted |= matches!(name.as_str(), "mode" | "key");
+            }
+        }
+    }
+    (settings, muted)
 }
 
 fn save_settings(path: &std::path::Path, s: &VoiceSettings) {
-    let saved = serde_json::to_vec_pretty(s).map_err(std::io::Error::from).and_then(|b| std::fs::write(path, b));
+    let saved = serde_json::to_vec_pretty(s).map_err(std::io::Error::from).and_then(|b| crate::store::write_private(path, &b));
     if let Err(e) = saved {
         tracing::warn!("voice: can't save settings: {e}");
     }
@@ -309,7 +340,7 @@ impl Runner {
                 0.0
             }
             TestEvent::Level(level) => level,
-            TestEvent::Muted(muted) => return m.muted_by_key(muted),
+            TestEvent::Muted(muted) => return m.muted_elsewhere(muted),
             TestEvent::Failed(why) => return (self.sink)(Event::Voice(VoiceEvent::Problem(why))),
         };
         (self.sink)(Event::Voice(VoiceEvent::MicTest { state: t.state, level }));
@@ -449,9 +480,10 @@ fn refusal(e: &net::Error) -> Refusal {
 }
 
 async fn run(parts: Parts, mut rx: mpsc::UnboundedReceiver<Msg>, tx: mpsc::UnboundedSender<Msg>, sink: Sink) {
-    let settings = load_settings(&parts.settings);
+    let (settings, muted) = load_settings(&parts.settings);
     sink(Event::Voice(VoiceEvent::Settings(settings.clone())));
     let mut machine = Machine::new(0, settings);
+    machine.muted_elsewhere(muted);
     let mut runner = Runner { parts, conn: None, tx, sink: sink.clone(), link: None, engine: None, key: None, ring: None, test: None, tests: 0, save_pending: false };
     let mut shown = VoiceState::default();
     while let Some(msg) = rx.recv().await {
