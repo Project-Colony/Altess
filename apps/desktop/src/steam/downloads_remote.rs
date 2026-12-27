@@ -69,7 +69,8 @@ pub(super) fn shown(state: &client::State, pc: &Pc) -> Shown {
                 // Only what runs says how fast it is.
                 out.lists[section].push(Item { status: None, ..item(id, a) });
             }
-            Doing::Here | Doing::Running | Doing::Leaving => out.lists[DONE].push(item(id, a)),
+            // Under its name stands what it takes there.
+            Doing::Here | Doing::Running | Doing::Leaving => out.lists[DONE].push(Item { size: (a.required > 0).then_some((0, a.required)), ..item(id, a) }),
             Doing::Absent | Doing::Unavailable => {}
         }
     }
@@ -317,6 +318,18 @@ mod tests {
         has(&mut bench, client::Event::Link(client::Link::Reconnecting { attempt: 1, retry_in: 0 }), "No Connection");
         has(&mut bench, client::Event::Link(client::Link::Online), "Asking attic for its games…");
         has(&mut bench, client::Event::RemotePcs(vec![busy()]), "Fifty");
+    }
+
+    #[test]
+    fn an_installed_game_shows_its_size() {
+        let mut bench = bench(vec![attic(vec![(50, RemoteApp { required: 9 << 30, fetched: (5, 5), ..app("Fifty", -1) }), (60, app("Sixty", -1))])]);
+        bench.page.steam.far = Some(7);
+        bench.frame(vec![]);
+        bench.frame(vec![]);
+        // Where nothing is known the name stands in the middle, beside the button.
+        let buttons: Vec<f32> = bench.texts().iter().filter(|t| t.0 == "Uninstall").map(|t| t.1.center().y).collect();
+        let (size, fifty, sixty) = (bench.text("9.0 GB").center().y, bench.text("Fifty").center().y, bench.text("Sixty").center().y);
+        assert!((size - fifty - 23.0).abs() <= 1.5 && (buttons[0] - fifty - 11.5).abs() <= 1.5 && (sixty - buttons[1]).abs() <= 1.5, "{size} {fifty} {sixty} {buttons:?}");
     }
 
     #[test]

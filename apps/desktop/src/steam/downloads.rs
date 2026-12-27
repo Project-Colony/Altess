@@ -1065,8 +1065,10 @@ impl Downloads {
         let room = end - state - 24.0 - left;
         let p = ui.painter().clone();
         let name = s::cut(&p, &item.name, w::font(18.0), Color32::WHITE, room - 24.0);
-        let name = s::galley(&p, pos2(left, y - 11.5), Align::Min, name, Color32::WHITE);
-        skipped(ui, pos2(name.right() + 14.0, y - 11.5), item);
+        // Another computer may not say how large a game is: then nothing stands under the name.
+        let up = if far.is_some() && item.size.is_none() { 0.0 } else { 11.5 };
+        let name = s::galley(&p, pos2(left, y - up), Align::Min, name, Color32::WHITE);
+        skipped(ui, pos2(name.right() + 14.0, y - up), item);
         let mut x = left;
         if let Some(size) = item.size {
             let text = s::cut_job(&p, sizes(size, 10.0), room);
