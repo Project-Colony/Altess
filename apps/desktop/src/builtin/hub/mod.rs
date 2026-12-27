@@ -18,6 +18,8 @@ mod steam;
 
 pub use steam::{forum::topic_row, learn, seen, tabs, target};
 
+use crate::steam::market;
+
 use client::hub::{self, FileKind, FileQuery, Request};
 use client::{Command, Event, State};
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, Ui, vec2};
@@ -200,6 +202,30 @@ impl View {
 /// opens in the browser).
 pub fn route(url: &str) -> Option<View> {
     let url = rich::unwrap_link(url);
+    crate::links::steam_pages().then(|| route_in_steam(&url)).flatten().or_else(|| route_in_all(&url))
+}
+
+/// Pages that only the Steam interface has: the Market, the front of the
+/// Workshop and its lists, the discussions, two more tabs of a hub.
+fn route_in_steam(url: &str) -> Option<View> {
+    let url = crate::links::validate_http_url(url)?;
+    if url.host_str().is_none_or(|h| h.trim_start_matches("www.") != "steamcommunity.com") {
+        return None;
+    }
+    let path: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+    let page = |page: &str, arg: Option<String>| Some(View::Page(page.into(), arg));
+    match path[..] {
+        ["market", ref rest @ ..] => page(market::PAGE, Some(market::arg_of_url(rest, url.query().unwrap_or_default())?)),
+        ["workshop"] => page("workshop", None),
+        ["workshop", "about"] => page("workshop", Some(format!("{}/about", url.query_pairs().find(|p| p.0 == "appid")?.1.parse::<AppId>().ok()?))),
+        ["workshop", "browse", ..] => page("workshop", Some(crate::builtin::workshop::arg_of_query(url.query_pairs())?)),
+        ["discussions"] => page(crate::builtin::community_home::PAGE, Some("discussions".into())),
+        ["app", id, tab @ ("reviews" | "broadcasts"), ..] => Some(View::Hub { app: id.parse().ok()?, tab: HubTab::from_slug(tab) }),
+        _ => None,
+    }
+}
+
+fn route_in_all(url: &str) -> Option<View> {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -795,6 +821,27 @@ mod tests {
         assert_eq!(route("https://steamcommunity.com/linkfilter/?u=https%3A%2F%2Fstardewvalleywiki.com"), None);
         assert_eq!(route("https://stardewvalleywiki.com/Tools"), None);
         assert_eq!(route("https://store.steampowered.com/checkout/"), None);
+    }
+
+    #[test]
+    fn the_steam_interface_has_pages_of_its_own_for_more_links() {
+        let page = |page: &str, arg: Option<&str>| Some(View::Page(page.into(), arg.map(String::from)));
+        for (url, view) in [
+            ("https://steamcommunity.com/market/", page("market", Some(""))),
+            ("https://steamcommunity.com/market/search?appid=730&q=Red+Line", page("market", Some("search/730/Red Line"))),
+            ("https://steamcommunity.com/market/listings/440/Mann%20Co.%20Key", page("market", Some("item/440/Mann Co. Key"))),
+            ("https://steamcommunity.com/market/faq/", None),
+            ("https://steamcommunity.com/workshop/", page("workshop", None)),
+            ("https://steamcommunity.com/workshop/browse/?appid=620&section=collections", page("workshop", Some("620/collections"))),
+            ("https://steamcommunity.com/workshop/about/?appid=620", page("workshop", Some("620/about"))),
+            ("https://steamcommunity.com/discussions/", page("community_home", Some("discussions"))),
+            ("https://steamcommunity.com/app/620/reviews/?browsefilter=trendweek", Some(View::Hub { app: 620, tab: HubTab::Reviews })),
+            ("https://steamcommunity.com/app/620/broadcasts/", Some(View::Hub { app: 620, tab: HubTab::Broadcasts })),
+            ("https://steamcommunity.com/app/620/guides/", None),
+            ("https://evil.example/market/", None),
+        ] {
+            assert_eq!(route_in_steam(url), view, "{url}");
+        }
     }
 
     #[test]

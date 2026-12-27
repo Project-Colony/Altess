@@ -601,13 +601,21 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
         },
         "inventory" if arg == "listings" => "market/".into(),
         crate::steam::market::PAGE => match arg.splitn(3, '/').collect::<Vec<_>>()[..] {
-            ["search", app, words] => return Some(crate::links::with_query("https://steamcommunity.com/market/search", &[("appid", app), ("q", words)].into_iter().filter(|p| !matches!(p.1, "" | "0")).collect::<Vec<_>>())),
+            ["search", app, rest] => {
+                let (words, kind) = crate::steam::market::words_of(rest);
+                let kind = kind.map(|k| format!("tag_{k}")).unwrap_or_default();
+                let filters = [("appid", app), ("q", words), ("category_753_item_class[]", &kind)];
+                return Some(crate::links::with_query("https://steamcommunity.com/market/search", &filters.into_iter().filter(|p| !matches!(p.1, "" | "0")).collect::<Vec<_>>()));
+            }
             ["item", app, name] => return Some(client::market::listing_url(app.parse().unwrap_or(0), name)),
             _ => "market/".into(),
         },
         "inventory" => format!("profiles/{owner}/inventory/"),
         "workshop" if arg.is_empty() => "workshop/".into(),
-        "workshop" if matches!(rest, "browse" | "collections") => format!("workshop/browse/?appid={first}&section={}", if rest == "browse" { "readytouseitems" } else { "collections" }),
+        "workshop" if rest.starts_with("browse") || rest.starts_with("collections") => {
+            let filters = rest.split_once('?').map(|(_, f)| format!("&{f}")).unwrap_or_default();
+            format!("workshop/browse/?appid={first}&section={}{filters}", if rest.starts_with("browse") { "readytouseitems" } else { "collections" })
+        }
         "workshop" if rest == "about" => format!("workshop/about/?appid={first}"),
         "workshop" => format!("app/{first}/workshop/"),
         "workshop_item" => format!("sharedfiles/filedetails/?id={arg}"),
@@ -948,8 +956,11 @@ mod tests {
             ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("achievements", "620"), ("achievements", "620/76561197960265828"),
             ("thread", "https://steamcommunity.com/app/620/discussions/0/3001/"), ("user_files", "76561197960265828/artwork"),
             ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("profile", "76561197960265828"),
-            ("inventory", "76561197960265828"),
+            ("inventory", "76561197960265828"), ("hub", "620/reviews"), ("hub", "620/broadcasts"), ("market", "search/730/Red Line"),
+            ("market", "search/753/?item_class=item_class_2"), ("market", "item/440/Mann Co. Key"), ("workshop", "620/collections"),
+            ("workshop", "620/browse?searchtext=two+rooms&requiredtags%5B%5D=Co-op"),
         ];
+        crate::links::use_steam_pages(true);
         for (page, arg) in places {
             let url = address(page, Some(arg), ME).unwrap();
             assert_eq!(hub::route(&url).map(|v| v.to_page()), Some((page.to_owned(), Some(arg.to_owned()))), "{url}");
