@@ -146,9 +146,12 @@ pub(super) fn month_beside((year, month): (i64, u32), later: bool) -> (i64, u32)
     }
 }
 
-/// The day of the month an event is on, on the clock of this computer.
-pub(super) fn day_of(event: &hub::EventLine) -> u32 {
-    ui::calendar_date(local_time(event.time)).2
+/// The day of this month an event is on, on the clock of this computer. The
+/// list of a month follows the clock of Steam's website, so its last evening
+/// can be the first day of the next month here.
+pub(super) fn day_in(event: &hub::EventLine, (year, month): (i64, u32)) -> Option<u32> {
+    let (y, m, day) = ui::calendar_date(local_time(event.time));
+    ((y, m) == (year, month)).then_some(day)
 }
 
 /// What comes after the announcements that are here.
@@ -730,6 +733,16 @@ mod tests {
             state.personas.insert(n, model::Persona { steam_id: n, name: name.into(), ..Default::default() });
         }
         assert_eq!(invitations(&state), [2, 1]);
+    }
+
+    #[test]
+    fn an_evening_in_seattle_can_be_the_next_month_here() {
+        // Noon of these days on the clock of this computer, whatever that is.
+        let noon = |y, m, d| {
+            let clock = (hub::day_number(y, m, d) * 86_400 + 43_200) as u64;
+            hub::EventLine { time: 2 * clock - local_time(clock), ..Default::default() }
+        };
+        assert_eq!([noon(2026, 12, 31), noon(2027, 1, 1), noon(2025, 12, 31)].map(|e| day_in(&e, (2026, 12))), [Some(31), None, None]);
     }
 
     #[test]

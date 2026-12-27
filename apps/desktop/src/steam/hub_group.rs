@@ -699,7 +699,7 @@ fn events(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &str) {
                 Some(Ok(data)) => data,
             };
             ui.add_space(21.0);
-            let wanted = |e: &&EventLine| at.2.is_none_or(|day| own::day_of(e) == day);
+            let wanted = |e: &&EventLine| at.2.is_none_or(|day| own::day_in(e, (at.0, at.1)) == Some(day));
             for (words, list) in [(format!("{} {}", data.month, at.0), &data.coming), (t!("Past events in {month}", month = data.month), &data.past)] {
                 let list: Vec<&EventLine> = list.iter().filter(wanted).collect();
                 if list.is_empty() {
@@ -707,7 +707,7 @@ fn events(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &str) {
                 }
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
                 s::line(ui.painter(), row.min + vec2(10.0, 10.0), Align::Min, &words, w::font_bold(15.0), hex(0x969696));
-                list.into_iter().for_each(|e| event(ui, e));
+                list.into_iter().for_each(|e| event(ui, e, (at.0, at.1)));
             }
             if data.coming.iter().chain(&data.past).filter(wanted).count() == 0 {
                 web::paragraph(ui, t!("No events in this month"), w::font(14.0), 20.0, web::GREY, 0);
@@ -722,11 +722,12 @@ fn events(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &str) {
 }
 
 /// An event, 60 high: day and time, a leaf of a calendar, its title and the
-/// number of comments. It leads to Steam's page of it.
-fn event(ui: &mut Ui, e: &EventLine) {
+/// number of comments. It leads to Steam's page of it. One that is in another
+/// month on the clock of this computer has the month too.
+fn event(ui: &mut Ui, e: &EventLine, month: (i64, u32)) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
     let time = local_time(e.time);
-    let day = format!("{} {}", crate::steam::chat::weekday(time as i64), own::day_of(e));
+    let day = own::day_in(e, month).map_or_else(|| crate::builtin::downloads::far_day(time), |day| format!("{} {day}", crate::steam::chat::weekday(time as i64)));
     let mut letters = day.chars();
     let day: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
     s::line(ui.painter(), row.min + vec2(158.0, 14.5), Align::Min, &day, w::font_bold(15.0), hex(0x878787));
@@ -781,7 +782,7 @@ fn calendar(ui: &mut Ui, (year, month, day): (i64, u32, Option<u32>), events: Op
     let start = first - (first - 3).rem_euclid(7);
     let (this_year, this_month, this_day) = own::today();
     let now = hub::day_number(this_year, this_month, this_day);
-    let has = |list: &[EventLine], day: u32| list.iter().any(|e| own::day_of(e) == day);
+    let has = |list: &[EventLine], day: u32| list.iter().any(|e| own::day_in(e, (year, month)) == Some(day));
     for i in 0..42 {
         let number = start + i;
         if i >= 35 && number >= first + days {
