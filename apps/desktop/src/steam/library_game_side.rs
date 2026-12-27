@@ -600,7 +600,7 @@ fn steam_cards(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
         question_mark(ui, "about cards", mark, &format!("{}\n\n{}", t!("Trading cards drop as you play. You can trade with friends (or the Steam Community Market) the cards that won't drop for you."), t!("Complete a full set of trading cards and craft them into Badges.  Badges raise your Steam level and unlock benefits to your profile and account.")));
     }
     if clicked.is_some() {
-        crate::links::open_http(&format!("https://steamcommunity.com/my/gamecards/{}/", game.id));
+        ctx.navigate("profile", Some(format!("{}/cards/{}", ctx.state.steam_id, game.id)));
     }
 }
 

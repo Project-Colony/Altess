@@ -105,6 +105,8 @@ pub struct Profile {
     comment_start: std::collections::HashMap<SteamId, u32>,
     /// Editing your profile ("Edit profile" pages).
     edit: edit::EditState,
+    /// In the Steam interface: the badge that is being crafted.
+    crafting: Option<pages::steam_badges::Crafting>,
 }
 
 impl Profile {
@@ -139,6 +141,7 @@ impl Extension for Profile {
             _ => {}
         }
         self.edit_event(event, ctx);
+        self.steam_crafted(event);
         if let client::Event::AliasesCleared(result) = event {
             match result {
                 Ok(()) => ctx.toast(t!("Name history cleared")),
@@ -239,7 +242,7 @@ impl Extension for Profile {
             Section::Reviews => "recommended/",
             Section::Groups => "groups/",
             Section::CommonGroups => "groupscommon/",
-            Section::Cards => "badges/",
+            Section::Cards => &format!("gamecards/{}/{}", self.cards.0, if self.cards.1 { "?border=1" } else { "" }),
             Section::Edit => "edit/info",
             Section::Profile => "",
         };
@@ -304,7 +307,8 @@ impl Extension for Profile {
                         return self.edit_page(ui, &t, ctx);
                     }
                     other => {
-                        ui.add_space(40.0);
+                        // The badges of the Steam interface begin with a head of their own.
+                        ui.add_space(if ui::steam(&t) && matches!(other, Section::Badges | Section::Cards) { 0.0 } else { 40.0 });
                         return self.list_page(ui, &t, ctx, id, &display_name, mine, other);
                     }
                 }
