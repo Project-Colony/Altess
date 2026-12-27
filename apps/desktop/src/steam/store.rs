@@ -53,6 +53,9 @@ impl Store {
         self.steam.wished = self.wishlist_entries(ctx).unwrap_or_default().into_iter().map(|w| w.0).collect();
         let top = ui.cursor().top();
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing);
+        if self.view == View::Home {
+            self.steam_renew();
+        }
         if let Some(art) = self.sale() {
             home::sale_ground(ui, &art);
             if w::image_state(ui, &art.banner) == w::ImageState::Missing {

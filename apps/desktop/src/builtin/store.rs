@@ -79,6 +79,8 @@ pub struct Store {
     egui: egui::Context,
     api: StoreClient,
     front: Option<Shared<Arc<StoreFront>>>,
+    /// When it was asked for (unix seconds).
+    front_asked: u64,
     details: HashMap<AppId, Shared<Arc<Details>>>,
     browse: HashMap<AppId, Shared<Arc<BrowseInfo>>>,
     /// Games whose details, info, players and price history are kept.
@@ -199,6 +201,7 @@ impl Store {
             egui,
             api: StoreClient::default(),
             front: None,
+            front_asked: unix_now(),
             details: HashMap::new(),
             browse: HashMap::new(),
             recent: super::RecentApps::new(24),
@@ -638,10 +641,7 @@ impl Store {
         if !self.sync_locale(ctx) {
             return None;
         }
-        if self.front.is_none() {
-            let api = self.api.clone();
-            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
-        }
+        self.ask_front();
         self.flush_ratings();
         self.front_data()
     }
@@ -830,10 +830,7 @@ impl Extension for Store {
             ctx.send(client::Command::LoadWishlist);
             ctx.send(client::Command::LoadCart);
         }
-        if self.front.is_none() {
-            let api = self.api.clone();
-            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
-        }
+        self.ask_front();
         let url = self.page_url(ctx.state.steam_id);
         crate::links::page_url_menu(ui, &url);
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(("store", view_key(&self.view))).auto_shrink([false, false])).show(ui, |ui| {
@@ -1082,6 +1079,14 @@ fn plan_subnav_middle(available_width: f32, right_tabs_width: f32, saved_tab_wid
 }
 
 impl Store {
+    fn ask_front(&mut self) {
+        if self.front.is_none() {
+            let api = self.api.clone();
+            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
+            self.front_asked = unix_now();
+        }
+    }
+
     fn front_data(&self) -> Option<Result<Arc<StoreFront>, String>> {
         match &*self.front.as_ref()?.lock().unwrap() {
             Load::Loading => None,

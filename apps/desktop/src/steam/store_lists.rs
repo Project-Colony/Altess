@@ -122,7 +122,7 @@ fn price_steps(currency: &str) -> Vec<u32> {
     (0..=12).map(|n| n * step * 100).collect()
 }
 
-fn snapshot<T: Clone>(slot: &Shared<T>) -> Option<Result<T, String>> {
+pub(super) fn snapshot<T: Clone>(slot: &Shared<T>) -> Option<Result<T, String>> {
     match &*slot.lock().unwrap() {
         Load::Loading => None,
         Load::Ready(v) => Some(Ok(v.clone())),

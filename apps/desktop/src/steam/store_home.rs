@@ -15,15 +15,18 @@ const SELLERS: &str = "top_sellers";
 const ROWS: usize = 10;
 const ROW: f32 = 87.0;
 const STEP: f32 = 97.0;
+/// After how many seconds the page is asked for again, and after how many when that failed.
+const OLD: u64 = 3600;
+const AGAIN: u64 = 60;
 /// The seconds that the pointer or the keyboard stays on a game before its
 /// pictures are asked for. One that was already there shows at once.
 const REST: f64 = 0.2;
 
 #[derive(Default)]
 pub(in super::super) struct State {
-    /// What Steam's own page tells. It is asked for once with each country
-    /// and language, because it is large.
+    /// What Steam's own page tells. It is large: see [`Store::steam_renew`].
     page: Option<Shared<Arc<FrontPage>>>,
+    next: Option<Shared<Renewal>>,
     /// The picture of the sale cannot be loaded.
     no_art: bool,
     /// The games of the tabs that were opened, and the open one if it is not the top sellers.
@@ -36,6 +39,10 @@ pub(in super::super) struct State {
     no_free: bool,
     with_owned: bool,
 }
+
+/// The whole page asked for again: the lists of the store, what Steam's page
+/// tells, and the open tab with its games.
+type Renewal = (Arc<StoreFront>, Arc<FrontPage>, &'static str, Arc<[QueryItem]>);
 
 /// What the lists under tabs are painted with, over the plain ground and over the pattern of a sale.
 struct Paint {
@@ -92,6 +99,46 @@ impl Store {
             Load::Loading => None,
             Load::Ready(page) => Some(page.clone()),
             Load::Failed(_) => Some(Default::default()),
+        }
+    }
+
+    /// Prices change and a sale ends while Aurora runs: the page is asked for
+    /// again when it is an hour old. It stays until the new one is there.
+    pub(super) fn steam_renew(&mut self) {
+        let old = unix_now().abs_diff(self.front_asked) >= OLD;
+        if self.steam.home.page.is_none() {
+            // Nothing of it was shown yet. The lists can be older: other pages ask for them too.
+            if old {
+                self.front = None;
+                self.ask_front();
+            }
+            return;
+        }
+        match self.steam.home.next.as_ref().map(lists::snapshot) {
+            Some(None) => {}
+            Some(Some(answer)) => {
+                self.steam.home.next = None;
+                let Ok((front, page, tab, games)) = answer else {
+                    self.front_asked = unix_now().saturating_sub(OLD - AGAIN);
+                    return;
+                };
+                let before = self.front_page();
+                let home = &mut self.steam.home;
+                home.no_art &= before.is_some_and(|b| b.art == page.art);
+                home.page = Some(loaded(page));
+                home.lists = [(tab, loaded(games))].into();
+                self.front = Some(loaded(front));
+            }
+            None if old => {
+                let (api, tab) = (self.api.clone(), self.steam.home.tab.unwrap_or(SELLERS));
+                self.steam.home.next = Some(self.fetch(async move {
+                    let (front, page) = (api.front().await?, api.front_page().await?);
+                    let games = tab_list(&api, &tab_ids(&page, &front, tab)).await?;
+                    Ok((Arc::new(front), Arc::new(page), tab, games))
+                }));
+                self.front_asked = unix_now();
+            }
+            None => {}
         }
     }
 
@@ -342,11 +389,7 @@ impl Store {
         if !self.steam.home.lists.contains_key(tab) {
             let ids = tab_ids(&*self.front_page()?, front, tab);
             let api = self.api.clone();
-            let list = self.fetch(async move {
-                let mut found = api.items(&ids).await?;
-                found.sort_by_key(|i| ids.iter().position(|id| *id == i.app_id));
-                Ok(Arc::from(found))
-            });
+            let list = self.fetch(async move { tab_list(&api, &ids).await });
             self.steam.home.lists.insert(tab, list);
         }
         match &*self.steam.home.lists[tab].lock().unwrap() {
@@ -547,6 +590,17 @@ fn tab_ids(page: &FrontPage, front: &StoreFront, tab: &str) -> Vec<AppId> {
     }
 }
 
+/// These games in this order.
+async fn tab_list(api: &StoreClient, ids: &[AppId]) -> store::Result<Arc<[QueryItem]>> {
+    let mut found = api.items(ids).await?;
+    found.sort_by_key(|i| ids.iter().position(|id| *id == i.app_id));
+    Ok(found.into())
+}
+
+fn loaded<T>(value: T) -> Shared<T> {
+    Arc::new(Mutex::new(Load::Ready(value)))
+}
+
 /// What stands in the box beside a list, and how high its parts are.
 struct Beside {
     tags: Vec<(u32, String)>,
@@ -659,7 +713,7 @@ mod tests {
     use super::*;
 
     fn ready<T>(value: T) -> Option<Shared<T>> {
-        Some(Arc::new(Mutex::new(Load::Ready(value))))
+        Some(loaded(value))
     }
 
     /// The front page with three games on sale, all fine to show.
@@ -719,6 +773,39 @@ mod tests {
         // Again for another country.
         bench.store.sync_locale_to("fr".into());
         assert!(bench.store.steam.home.page.is_none());
+    }
+
+    #[test]
+    fn an_old_page_is_asked_for_again_and_stays_until_the_new_one_is_there() {
+        let mut bench = page(Some(art()));
+        bench.store.steam.home.tab = Some("free");
+        bench.store.steam.home.lists.insert(SELLERS, loaded(Arc::from([])));
+        bench.store.steam_renew();
+        assert!(bench.store.steam.home.next.is_none(), "it is new");
+        bench.store.front_asked = unix_now() - OLD;
+        bench.store.steam_renew();
+        let asked = bench.store.steam.home.next.clone().expect("a question");
+        bench.store.front_asked = unix_now() - OLD;
+        bench.store.steam_renew();
+        assert!(Arc::ptr_eq(&asked, bench.store.steam.home.next.as_ref().unwrap()), "one at a time");
+        assert!(bench.store.sale().is_some() && bench.store.front_data().is_some());
+        // It failed: another attempt a minute later.
+        *asked.lock().unwrap() = Load::Failed("no".into());
+        bench.store.steam_renew();
+        assert!(bench.store.steam.home.next.is_none() && bench.store.sale().is_some());
+        assert!((AGAIN - 1..=AGAIN).contains(&(bench.store.front_asked + OLD - unix_now())));
+        // The sale is over.
+        let game = QueryItem { app_id: 7, ..Default::default() };
+        bench.store.steam.home.next = ready((Arc::new((Vec::new(), Vec::new())), Arc::default(), "free", Arc::from([game])));
+        bench.store.steam_renew();
+        assert!(bench.store.sale().is_none() && bench.store.steam.home.next.is_none());
+        assert!(bench.store.front_data().unwrap().unwrap().0.is_empty());
+        assert!(bench.store.steam.home.lists.keys().eq([&"free"]), "the prices of the others are old");
+        // Lists that another page asked for long before the first visit.
+        bench.store.steam.home.page = None;
+        bench.store.front_asked = 0;
+        bench.store.steam_renew();
+        assert!(bench.store.front_data().is_none() && bench.store.steam.home.next.is_none());
     }
 
     fn art() -> SaleArt {
