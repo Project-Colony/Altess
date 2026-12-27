@@ -1796,6 +1796,14 @@ impl SteamApp {
         if !self.state.cloud_sending.is_empty() {
             tracing::warn!("saves are still on their way to Steam Cloud after {} s; they go up after the next sign-in", ExitWait::LIMIT.as_secs());
         }
+        // A start since the last frame got its answer and ended, so it counts on this copy.
+        let late: Vec<_> = self.links.try_iter().filter(|request| wants_window(request, &mut self.exit_wait)).map(|request| request.arg).collect();
+        if self.exit_wait.is_none() {
+            self.pending_links.extend(late.into_iter().filter(|arg| arg != "show"));
+            self.steam.settings.to_main = true;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
         self.quit(ctx);
     }
 
@@ -1803,6 +1811,8 @@ impl SteamApp {
     pub(crate) fn quit(&mut self, ctx: &egui::Context) {
         self.exit_wait = None;
         self.exiting = true;
+        // An Aurora that starts from here on waits for this one to end.
+        self.links = mpsc::channel().1;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -2500,8 +2510,6 @@ impl eframe::App for SteamApp {
     /// left an invisible process behind, and the next launch handed itself to
     /// that stuck copy. Give the tasks a moment and stop waiting for them.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // An Aurora that starts from here on waits for this one to end.
-        self.links = std::sync::mpsc::channel().1;
         if let Some(mut watcher) = self.native_appearance.take() {
             watcher.shutdown();
         }
