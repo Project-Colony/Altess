@@ -34,8 +34,9 @@ pub enum Request {
     WorkshopItems(ItemQuery),
     /// Steam's own forums.
     Forums { language: String },
-    /// The forums with the most going on, with their newest topics.
-    GameForums { language: String },
+    /// Forums of games with their newest topics. `list` is Steam's name for one
+    /// ("popular", "recent"); with `text`, the games that have these words in their name.
+    GameForums { list: &'static str, text: String, language: String },
     MarketFront { language: String },
     MarketSearch(Query),
     /// An item of the market: its prices, its offers and what it is.
@@ -272,6 +273,7 @@ pub struct ForumIndex {
 pub struct GameForum {
     pub app_id: AppId,
     pub name: String,
+    pub picture: Option<String>,
     pub topics: u64,
     pub newest: Vec<Topic>,
 }
@@ -339,7 +341,14 @@ async fn load(web: &Web, req: Request) -> Result<Page, String> {
             read_items(&answers(&body)?, q.app_id).map(Page::WorkshopItems)
         }
         Request::Forums { language } => parse_forums(&get("discussions/", &[("l", &language)]).await?).map(Page::Forums),
-        Request::GameForums { language } => Ok(Page::GameForums(parse_game_forums(&get("discussions/games/", &[("l", &language)]).await?))),
+        Request::GameForums { list, text: words, language } if words.trim().is_empty() => {
+            Ok(Page::GameForums(parse_game_forums(&get("discussions/games/", &[("results", "1"), ("type", list), ("l", &language)]).await?)))
+        }
+        Request::GameForums { text: words, language, .. } => {
+            let v: Value = serde_json::from_str(&get(&format!("actions/SearchApps/{}", crate::market::encode(words.trim())), &[("l", &language)]).await?).map_err(|e| e.to_string())?;
+            let game = |v: &Value| GameForum { app_id: number(v, "appid") as AppId, name: text(v, "name"), picture: web_picture(&text(v, "logo")), ..Default::default() };
+            Ok(Page::GameForums(rows(&v).iter().map(game).filter(|g| g.app_id != 0).collect()))
+        }
         Request::MarketFront { language } => market::read_front(&answers(&get("market/", &[("l", &language)]).await?)?).map(Page::MarketFront),
         Request::MarketSearch(q) => market::search(web, &q).await.map(Page::MarketSearch),
         Request::MarketItem { app_id, name, language } => {
@@ -637,6 +646,7 @@ fn parse_game_forums(html: &str) -> Vec<GameForum> {
             Some(GameForum {
                 app_id,
                 name: strip_tags(between(link, ">", "</a>")?),
+                picture: between(block, "<img src=\"", "\"").and_then(|u| web_picture(&u.replace("&amp;", "&"))),
                 topics: count.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0),
                 newest: crate::hub::topics_in(block),
             })

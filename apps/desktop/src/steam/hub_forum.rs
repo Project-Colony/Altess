@@ -182,7 +182,14 @@ pub fn topic_row(ui: &mut Ui, topic: &Topic) -> Response {
     }
     job.append(&topic.title, 0.0, title(Color32::WHITE));
     let room = when - rect.left() - 39.0 - 12.0;
-    s::galley(p, rect.min + vec2(39.0, 14.5), Align::Min, s::cut_job(p, job, room), Color32::WHITE);
+    let mut from = 39.0;
+    if topic.answered {
+        let c = rect.min + vec2(45.0, 14.0);
+        p.circle_stroke(c, 5.5, Stroke::new(1.0, hex(0xa7b9cc)));
+        web::tick(p, Rect::from_center_size(c, egui::Vec2::splat(5.0)), 1.2, hex(0xa7b9cc));
+        from = 55.0;
+    }
+    s::galley(p, rect.min + vec2(from, 14.5), Align::Min, s::cut_job(p, job, room + 39.0 - from), Color32::WHITE);
     s::galley(p, rect.min + vec2(39.0, 37.5), Align::Min, web::cut(p, &topic.author, w::font(11.0), NAMES, room), NAMES);
     s::focus(ui, &resp, rect, CornerRadius::ZERO);
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

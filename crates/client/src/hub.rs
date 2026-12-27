@@ -288,6 +288,8 @@ pub struct Topic {
     pub preview: String,
     pub url: String,
     pub awards: u32,
+    /// The question in it was answered.
+    pub answered: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1169,6 +1171,7 @@ pub(crate) fn topics_in(body: &str) -> Vec<Topic> {
             awards: count_in(element(block, "<div class=\"forum_topic_award_count\"")),
             last_post: between(block, "data-timestamp=\"", "\"").and_then(|t| t.parse().ok()).unwrap_or(0),
             pinned: classes.split_whitespace().any(|c| c == "sticky"),
+            answered: block.contains("class=\"forum_topic_answer"),
             locked: classes.split_whitespace().any(|c| c == "locked"),
             preview,
             url,

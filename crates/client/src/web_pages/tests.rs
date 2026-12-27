@@ -111,10 +111,11 @@ fn reads_the_forums() {
     assert_eq!((index.features[0].name.as_str(), index.features[0].topics, index.features[0].picture.as_deref()), ("SteamVR", 41101, Some("https://avatars.example/a.jpg")));
     assert!(parse_forums("<html></html>").is_err());
 
-    let games = r#"<div class="discussions_game_header"><div class="discussions_game_discussioncount"><span class="discussions_total_count">2,129,075</span><br>threads</div><div class="ellipsis"><a class="whiteLink" href="https://steamcommunity.com/app/730/discussions/"> Counter-Strike 2 </a></div></div>
-<div class="discussions_game_topics"><div class="forum_topic unread" data-gidforumtopic="41" data-tooltip-forum=""><a class="forum_topic_overlay" href="https://steamcommunity.com/app/730/discussions/0/41/"></a><div class="forum_topic_details "><div class="forum_topic_reply_count"><img src="c.png"> 2 </div><div class="forum_topic_award_count"><img src="a.png"> 36 </div></div><div class="forum_topic_name "> Hello </div><div class="forum_topic_op"> Pixel </div></div></div>"#;
+    let games = r#"<div class="discussions_game_header"><div class="discussions_game_logo"><img src="https://shared.example/730.jpg?t=1"></div><div class="discussions_game_discussioncount"><span class="discussions_total_count">2,129,075</span><br>threads</div><div class="ellipsis"><a class="whiteLink" href="https://steamcommunity.com/app/730/discussions/"> Counter-Strike 2 </a></div></div>
+<div class="discussions_game_topics"><div class="forum_topic unread" data-gidforumtopic="41" data-tooltip-forum=""><a class="forum_topic_overlay" href="https://steamcommunity.com/app/730/discussions/0/41/"></a><div class="forum_topic_details "><div class="forum_topic_reply_count"><img src="c.png"> 2 </div><div class="forum_topic_award_count"><img src="a.png"> 36 </div></div><div class="forum_topic_name "> <img class="forum_topic_answer" src="t.png"> Hello </div><div class="forum_topic_op"> Pixel </div></div></div>"#;
     let forums = parse_game_forums(games);
     assert_eq!((forums[0].app_id, forums[0].name.as_str(), forums[0].topics), (730, "Counter-Strike 2", 2129075));
+    assert_eq!((forums[0].picture.as_deref(), forums[0].newest[0].answered), (Some("https://shared.example/730.jpg?t=1"), true));
     assert_eq!((forums[0].newest[0].title.as_str(), forums[0].newest[0].replies, forums[0].newest[0].awards), ("Hello", 2, 36));
 }
 

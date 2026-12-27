@@ -165,6 +165,7 @@ pub fn events() -> Vec<Event> {
         last_post: now - 600 * (i as u64 * 7 + 1),
         pinned: *pinned,
         locked: *locked,
+        answered: i == 3,
         preview: "Short preview of the first post…".into(),
         url: format!("https://steamcommunity.com/app/1145360/discussions/0/{}/", 3000 + i),
         awards: if i == 4 { 3 } else { 0 },
