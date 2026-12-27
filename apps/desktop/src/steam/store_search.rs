@@ -26,9 +26,6 @@ pub(in super::super) struct State {
     fresh: bool,
     /// The filters of Steam's page, and the language they are written in.
     groups: Option<(String, Shared<Vec<Group>>)>,
-    /// Leave out what is on the wishlist, and what the account ignores.
-    no_wished: bool,
-    no_ignored: bool,
     /// What is written in the field over the results, and for which search.
     term: (String, String),
     /// The words in the fields that look for more languages and more tags.
@@ -42,8 +39,8 @@ pub(in super::super) struct State {
 
 impl State {
     pub(super) fn without_answers(self) -> Self {
-        let Self { find, fresh, no_wished, no_ignored, on, .. } = self;
-        Self { find, fresh, no_wished, no_ignored, on, ..Default::default() }
+        let Self { find, fresh, on, .. } = self;
+        Self { find, fresh, on, ..Default::default() }
     }
 }
 
@@ -283,8 +280,8 @@ impl Store {
                 None => {}
                 Some(false) => left_out += 1,
                 // Steam's page hides these rows too and counts them all the same.
-                Some(true) if self.hide_owned && mark == Mark::Owned || self.steam.search.no_wished && mark == Mark::Wished => {}
-                Some(true) if self.steam.search.no_ignored && self.is_ignored(ctx, item.app_id) => {}
+                Some(true) if self.steam.hide.owned && mark == Mark::Owned || self.steam.hide.wished && mark == Mark::Wished => {}
+                Some(true) if self.steam.hide.ignored && self.is_ignored(ctx, item.app_id) => {}
                 Some(true) => rows.push(item),
             }
         }
@@ -381,9 +378,9 @@ impl Store {
             });
         }
         web::filter_block(ui, t!("Narrow by preferences"), true, |ui| {
-            flip(ui, t!("Hide ignored items"), None, &mut self.steam.search.no_ignored);
-            flip(ui, t!("Hide items in my library"), None, &mut self.hide_owned);
-            flip(ui, t!("Hide items on my wishlist"), None, &mut self.steam.search.no_wished);
+            flip(ui, t!("Hide ignored items"), None, &mut self.steam.hide.ignored);
+            flip(ui, t!("Hide items in my library"), None, &mut self.steam.hide.owned);
+            flip(ui, t!("Hide items on my wishlist"), None, &mut self.steam.hide.wished);
         });
         web::filter_block(ui, t!("Narrow by tag"), true, |ui| self.tag_block(ui, n));
         for param in FOLDED {
@@ -868,12 +865,17 @@ mod tests {
             bench.frame(draw).1.into_iter().map(|t| t.1).filter(|t| t.starts_with("Game ") || t.starts_with("4 ")).collect()
         };
         assert_eq!(shown(&mut bench), ["4 results match your search.", "Game 1", "Game 2", "Game 3", "Game 4"]);
-        bench.store.hide_owned = true;
-        bench.store.steam.search.no_ignored = true;
+        (bench.store.steam.hide.owned, bench.store.steam.hide.ignored) = (true, true);
         // Steam counts them all the same.
         assert_eq!(shown(&mut bench), ["4 results match your search.", "Game 2", "Game 4"]);
-        bench.store.steam.search.no_wished = true;
+        bench.store.steam.hide.wished = true;
         assert_eq!(shown(&mut bench), ["4 results match your search.", "Game 4"]);
+        // The next start and another country keep that.
+        let saved = extensions::Extension::save(&bench.store).unwrap();
+        bench.store.steam.hide = Default::default();
+        extensions::Extension::load(&mut bench.store, &saved);
+        bench.store.sync_locale_to("fr".into());
+        assert!(bench.store.steam.hide.owned && bench.store.steam.hide.ignored && bench.store.steam.hide.wished);
     }
 
     #[test]

@@ -35,6 +35,17 @@ pub(super) struct State {
     wished: HashSet<AppId>,
     /// The languages that the account wants, by Steam's names. The first is its main one.
     languages: Vec<String>,
+    pub(super) hide: Hide,
+}
+
+/// What stays out of the results of a search. It is kept for the next start:
+/// Steam keeps it with the account.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Hide {
+    ignored: bool,
+    owned: bool,
+    wished: bool,
 }
 
 impl State {
@@ -47,7 +58,7 @@ impl State {
     /// use, while what the user looks for stays.
     pub(super) fn forget_answers(&mut self) {
         let search = std::mem::take(&mut self.search).without_answers();
-        *self = Self { search, ..Default::default() };
+        *self = Self { search, hide: self.hide, ..Default::default() };
     }
 
     /// The store is not on screen: nothing plays there.

@@ -171,6 +171,7 @@ struct Saved {
     price_log: std::collections::BTreeMap<AppId, Vec<(u64, u64)>>,
     ai_flagged: Vec<AppId>,
     ai_flagged_at: u64,
+    search_hides: steam::Hide,
 }
 
 /// The AI Check curators' list, refreshed once a day while the filter is on.
@@ -1007,6 +1008,7 @@ impl Extension for Store {
             price_log: self.price_log.clone(),
             ai_flagged: f.ids.iter().copied().collect(),
             ai_flagged_at: f.fetched_at,
+            search_hides: self.steam.hide,
         })
         .ok()
     }
@@ -1016,6 +1018,7 @@ impl Extension for Store {
             self.hidden = saved.hidden.into_iter().collect();
             self.itad_key = saved.itad_key;
             self.price_log = saved.price_log;
+            self.steam.hide = saved.search_hides;
             let mut f = self.ai_flagged.lock().unwrap();
             f.ids = saved.ai_flagged.into_iter().collect();
             f.fetched_at = saved.ai_flagged_at;
