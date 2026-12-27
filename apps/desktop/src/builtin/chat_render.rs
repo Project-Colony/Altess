@@ -366,7 +366,7 @@ enum Inline {
 }
 
 /// Text cut at its emoji, each of which comes with the name of its picture.
-fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
+pub(super) fn cut_at_emoji(text: &str) -> Vec<(&str, Option<String>)> {
     // Every emoji has at least one letter that is not of ASCII.
     if text.is_ascii() {
         return if text.is_empty() { Vec::new() } else { vec![(text, None)] };
@@ -404,11 +404,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     let aside = TextFormat { color: color.gamma_multiply(0.6), ..plain.clone() };
     // An emoji is as large as the letters of its font.
     let emoji_size = if words.emoji { 32.0 } else { 17.0 };
-    // A space that is as wide as the picture.
-    let [slot, emoji_slot] = [size, emoji_size].map(|size| {
-        let font_id = ui.fonts_mut(|f| w::font(size * size / f.glyph_width(&w::font(size), WIDE_SPACE).max(1.0)));
-        TextFormat { font_id, ..plain.clone() }
-    });
+    let [slot, emoji_slot] = [size, emoji_size].map(|size| TextFormat { font_id: slot_font(ui, size), ..plain.clone() });
     let wide = WIDE_SPACE.to_string();
 
     let mut job = LayoutJob::default();
@@ -487,12 +483,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     let text = &galley.job.text;
     let under = resp.hover_pos().and_then(|pos| text.char_indices().nth(galley.cursor_from_pos(pos - at).index.0)).map(|(byte, _)| byte);
     let (mut link, mut removed) = (None, false);
-    let place = |range: &std::ops::Range<usize>, size: f32| {
-        let mut cursor = egui::text::CCursor::new(text[..range.start].chars().count());
-        cursor.prefer_next_row = true;
-        let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
-        Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size))
-    };
+    let place = |range: &std::ops::Range<usize>, size: f32| slot_at(&galley, at, range.start, size);
     for (n, (range, what)) in spans.iter().enumerate() {
         match what {
             Inline::Link(url) => link = link.or(under.filter(|byte| range.contains(byte)).map(|_| url)),
@@ -520,8 +511,22 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
     Some(resp)
 }
 
-/// As wide as the letters are high, in most fonts.
-const WIDE_SPACE: char = '\u{2003}';
+/// As wide as the letters are high, in most fonts. It keeps the place of a picture.
+pub(super) const WIDE_SPACE: char = '\u{2003}';
+
+/// The font in which [`WIDE_SPACE`] is `size` wide.
+pub(super) fn slot_font(ui: &Ui, size: f32) -> egui::FontId {
+    ui.fonts_mut(|f| w::font(size * size / f.glyph_width(&w::font(size), WIDE_SPACE).max(1.0)))
+}
+
+/// The place of the picture whose space begins at the byte `start` of a text that
+/// was painted at `at`.
+pub(super) fn slot_at(galley: &egui::Galley, at: Pos2, start: usize, size: f32) -> Rect {
+    let mut cursor = egui::text::CCursor::new(galley.job.text[..start].chars().count());
+    cursor.prefer_next_row = true;
+    let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
+    Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size))
+}
 
 /// Puts `ground` behind what `add` draws, with `pad` around it.
 fn boxed(ui: &mut Ui, pad: i8, ground: impl FnOnce(Rect) -> Vec<Shape>, add: impl FnOnce(&mut Ui) -> Option<Response>) -> Option<Response> {
