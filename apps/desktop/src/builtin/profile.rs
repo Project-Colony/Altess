@@ -284,10 +284,10 @@ impl Extension for Profile {
 
         w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             // As on Steam, the background belongs to the page: its own size,
-            // centered at the top ("Full Screen": as wide as the window), and
-            // it scrolls away with the content.
+            // centered at the top ("Full Screen": as wide as the window, once
+            // that is wider than 1920), and it scrolls away with the content.
             let page_top = ui.max_rect().top();
-            let bg_rect = bg_url.as_deref().and_then(|url| w::paint_page_background(ui, full.center().x, page_top, url, bg_full.then_some(full.width())));
+            let bg_rect = bg_url.as_deref().and_then(|url| w::paint_page_background(ui, full.center().x, page_top, url, (bg_full && full.width() > 1920.0).then_some(full.width())));
             // The page column and its parts, painted once their size is known.
             let column_slot = ui.painter().add(egui::Shape::Noop);
             let content_slot = ui.painter().add(egui::Shape::Noop);
