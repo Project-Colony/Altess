@@ -273,6 +273,17 @@ mod tests {
     }
 
     #[test]
+    fn dates_of_the_store_have_their_words() {
+        // The short name of this month is "may" and "мая".
+        let may = |lang| table(lang).unwrap()["May|month"];
+        assert_eq!([Lang::Spanish, Lang::Russian, Lang::French].map(may), ["Mayo", "Май", "Mai"]);
+        // They come from the store crate, whose strings are not collected below.
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
+            assert!(["Coming soon", "To be announced"].iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
+        }
+    }
+
+    #[test]
     fn errors_with_a_value_are_found_again() {
         let of = |text: &str| WITH_VALUES.iter().find_map(|t| values(text, t));
         assert_eq!(of("Not enough disk space: needs 12 MB more"), Some(vec![("n", "12".into())]));

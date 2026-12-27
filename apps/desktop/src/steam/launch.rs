@@ -219,9 +219,10 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
 pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
     if let Some(wait) = &app.exit_wait {
         let text = app.exit_waits_for(wait);
-        let modal = w::modal(ctx, egui::Id::unique("steam-exit-wait")).show(ctx, |ui| exit_wait(ui, &text));
+        let couch = app.bigpicture.active;
+        let modal = w::modal(ctx, egui::Id::unique("steam-exit-wait")).show(ctx, |ui| exit_wait(ui, wait.title(), &text, wait.skip(), couch));
         match modal.inner {
-            Some(0) => app.quit(ctx),
+            Some(0) => app.end_wait(ctx),
             Some(_) => app.exit_wait = None,
             None if modal.should_close() => app.exit_wait = None,
             None => {}
@@ -246,11 +247,12 @@ pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
 }
 
 /// Steam's window "Shutdown". Its text names only what goes on; which saves
-/// these are, and what happens to them otherwise, is Aurora's.
-fn exit_wait(ui: &mut Ui, text: &str) -> Option<usize> {
+/// these are, and what happens to them otherwise, is Aurora's. `couch`: it opens
+/// with the keyboard on "Cancel", for a controller.
+fn exit_wait(ui: &mut Ui, title: &str, text: &str, skip: &str, couch: bool) -> Option<usize> {
     ui.set_width(s::dialog_width(ui.ctx(), 552.0));
     s::dialog_body(ui, |ui| {
-        s::dialog_title(ui, t!("Shutdown"), false);
+        s::dialog_title(ui, title, false);
         ui.horizontal(|ui| {
             let (ring, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
             s::busy_ring(ui, ring.center(), 8.0, 2.0);
@@ -259,7 +261,7 @@ fn exit_wait(ui: &mut Ui, text: &str) -> Option<usize> {
         ui.add_space(8.0);
         ui.add(egui::Label::new(w::text(text, 14.0, s::TEXT_DIM)).wrap());
     });
-    s::dialog_buttons(ui, &[(t!("Exit Now"), s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)])
+    s::dialog_choice(ui, &[(skip, s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)], couch.then_some(1))
 }
 
 fn exit_question(ui: &mut Ui, reasons: &[String], tray: bool) -> Option<usize> {
@@ -379,12 +381,30 @@ mod tests {
 
     #[test]
     fn an_exit_that_waits_can_be_ended_or_called_off() {
-        let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_wait(ui, "The saves of Portal 2"), None));
+        let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_wait(ui, "Shutdown", "The saves of Portal 2", "Exit Now", false), None));
         assert_eq!(texts[..3], ["Shutdown", "Finishing Steam Cloud sync…", "The saves of Portal 2"]);
         assert!(["Exit Now", "Cancel"].iter().all(|label| texts[3..].iter().any(|t| t == label)), "{texts:?}");
         let reasons = ["Hades is still downloading.".to_owned(), "Portal 2 is still running.".to_owned()];
         let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_question(ui, &reasons, true), None));
         assert!(texts[1..3] == reasons, "{texts:?}");
+    }
+
+    #[test]
+    fn in_big_picture_the_wait_opens_on_cancel() {
+        let answer = |couch, keys: &[egui::Key]| {
+            let (ctx, mut got) = (Context::default(), None);
+            ui::install_fonts(&ctx);
+            ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() }.apply(&ctx);
+            for key in [None, None].into_iter().chain(keys.iter().flat_map(|key| [Some(*key), None])) {
+                let events = [true, false].map(|pressed| key.map(|key| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }));
+                let input = egui::RawInput { events: events.into_iter().flatten().collect(), ..Default::default() };
+                ctx.run_ui(input, |ui| got = got.or(exit_wait(ui, "Turn Off System", "The saves of Portal 2", "Turn Off System", couch))).textures_delta.clear();
+            }
+            got
+        };
+        assert_eq!(answer(true, &[egui::Key::Enter]), Some(1));
+        assert_eq!(answer(true, &[egui::Key::Tab, egui::Key::Enter]), Some(0));
+        assert_eq!(answer(false, &[egui::Key::Enter]), None);
     }
 
     #[test]

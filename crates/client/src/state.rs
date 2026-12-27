@@ -82,6 +82,10 @@ pub struct State {
     pub private_apps: Option<std::collections::HashSet<AppId>>,
     /// Your own review of each game looked up (`None`: none written).
     pub my_reviews: HashMap<AppId, Result<Option<model::UserReview>, String>>,
+    /// What your friends wrote about each game that was looked at.
+    pub friend_reviews: HashMap<AppId, Result<Vec<model::AppReview>, String>>,
+    /// Your votes on reviews since the start of Aurora. Steam's lists don't say how you voted before.
+    pub review_votes: HashMap<u64, model::ReviewVote>,
     /// The store's personal picks for this account (after sign-in).
     pub store_recs: Option<model::StoreRecommendations>,
     pub groups: HashMap<SteamId, Result<Vec<model::UserGroup>, String>>,
@@ -295,6 +299,8 @@ impl State {
                     self.emoticons = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
+                    self.friend_reviews.clear();
+                    self.review_votes.clear();
                     self.wallet_country.clear();
                     self.limited = false;
                 }
@@ -562,7 +568,15 @@ impl State {
                 }
             }
             // Asked for by an account that has signed out since.
-            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } | Event::FriendReviews { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::FriendReviews { app_id, result, .. } => {
+                self.friend_reviews.insert(*app_id, result.clone());
+            }
+            Event::ReviewVoted { review, vote, result: Ok(()) } => {
+                // One vote at a time, as on Steam's pages.
+                self.review_votes.insert(*review, *vote);
+            }
+            Event::ReviewVoted { .. } => {}
             Event::Achievements { app_id, result, .. } => {
                 if let Ok(list) = result {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
@@ -1379,6 +1393,24 @@ mod family_tests {
             state.apply(&Event::LaunchMode { app_id: 10, mode });
             assert_eq!(state.hears_joins(10), hears);
         }
+    }
+
+    #[test]
+    fn votes_and_reviews_of_friends_belong_to_the_account() {
+        use model::ReviewVote::*;
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        let reviews = |steam_id| Event::FriendReviews { steam_id, app_id: 570, result: Ok(vec![Default::default()]) };
+        state.apply(&login(20));
+        state.apply(&reviews(20));
+        state.apply(&Event::ReviewVoted { review: 1, vote: Helpful, result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: Funny(true), result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: NotHelpful, result: Err("no".into()) });
+        assert_eq!(state.review_votes[&1], Funny(true), "a refused vote changes nothing");
+        // Somebody else signs in, then the last answer for the first account comes.
+        state.apply(&login(30));
+        state.apply(&reviews(20));
+        assert!(state.review_votes.is_empty() && state.friend_reviews.is_empty());
     }
 
     #[test]
