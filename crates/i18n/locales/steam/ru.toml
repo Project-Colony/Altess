@@ -1899,6 +1899,9 @@
 "These are your activation keys for {name}. You may need to enter these keys after the application has launched. You can write them down, or select any of them to copy the key to the clipboard." = "Это ваши ключи активации для {name}. Вам может понадобиться ввести эти ключи после запуска приложения. Вы можете записать их куда-нибудь или выбрать любой ключ, чтобы скопировать его в буфер обмена."
 "These are your activation keys for {name}. You may want to write them down in case you need to enter these keys after the application has launched." = "Это ваши ключи активации для {name}. Советуем записать их, так как они могут понадобиться после запуска приложения."
 "Steam has no product key for this game" = "У Steam нет ключа продукта для этой игры"
+"EULA" = "Пользовательское соглашение"
+"Please read this agreement in its entirety. You must agree to the terms of the EULA to play {name}" = "Прочитайте данное лицензионное соглашение полностью. Его условия необходимо принять, чтобы играть в {name}."
+"There was an error while displaying this EULA. Please try again." = "Произошла ошибка при показе лицензионного соглашения. Повторите попытку."
 
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Облачные файлы устарели"

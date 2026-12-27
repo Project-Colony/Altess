@@ -833,6 +833,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut shots = screenshots::Screenshots::new(now());
+        let mut agreed: Vec<String> = Vec::new();
         while let Some(cmd) = rx.recv().await {
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
             match cmd {
@@ -913,6 +914,9 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::Install(req) if let Some(wait) = extras::agreement(&req, &agreed) => sink(wait),
+                Command::AcceptAgreement { id, .. } => agreed.push(id),
+                Command::LoadAgreement { url, language } => sink(Event::AgreementText { result: Ok(extras::agreement_text(&language)), url, language }),
                 Command::LoadCdKey { app_id, .. } => sink(Event::CdKey { app_id, result: Ok(extras::cd_key(app_id)) }),
                 Command::WatchBroadcast(Some(steam_id)) => sink(Event::Broadcast { steam_id, answer: client::broadcast::Answer::Wait(client::broadcast::Wait::Approval) }),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),

@@ -106,6 +106,18 @@ pub struct CdKey {
     pub system: i32,
 }
 
+/// A license agreement that has to be accepted before a game can be played.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreement {
+    /// The name under which Steam remembers the answer ("377160_eula_0").
+    pub id: String,
+    pub url: String,
+    /// It goes up when the text changes, and Steam asks again.
+    pub version: u32,
+    /// Only in these countries. Empty: everywhere.
+    pub countries: Vec<String>,
+}
+
 /// Text that a log doesn't show.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Secret(pub String);
@@ -188,6 +200,8 @@ pub struct OwnedApp {
     /// Languages of the interface or the subtitles, as Steam writes them ("french").
     #[serde(default)]
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub agreements: Vec<Agreement>,
     /// Steam has a product key for it, which the player may need.
     #[serde(default)]
     pub cd_key: Option<CdKey>,

@@ -1899,6 +1899,9 @@
 "These are your activation keys for {name}. You may need to enter these keys after the application has launched. You can write them down, or select any of them to copy the key to the clipboard." = "这些是您的 {name} 激活序列号。您可能需要在应用程序启动后输入这些序列号。可以将序列号记录下来，或者选择其中任何序列号将其复制到剪贴板上。"
 "These are your activation keys for {name}. You may want to write them down in case you need to enter these keys after the application has launched." = "这些是您的 {name} 激活序列号。您最好将其记录下来，以防需要在应用程序启动后输入序列号。"
 "Steam has no product key for this game" = "Steam 没有此游戏的产品密钥"
+"EULA" = "最终用户许可协议"
+"Please read this agreement in its entirety. You must agree to the terms of the EULA to play {name}" = "请完整阅读此协议。您必须同意最终用户许可协议中的条款才能玩 {name}。"
+"There was an error while displaying this EULA. Please try again." = "在显示此最终用户许可协议时出错。请重试。"
 
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "云过期"

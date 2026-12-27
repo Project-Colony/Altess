@@ -339,7 +339,7 @@ impl State {
             Event::Locations { country, state, result: Ok(l) } => {
                 self.locations.insert((country.clone(), state.clone()), l.clone());
             }
-            Event::Locations { .. } | Event::ProfileSaved { .. } | Event::Broadcast { .. } | Event::CdKey { .. } => {}
+            Event::Locations { .. } | Event::ProfileSaved { .. } | Event::Broadcast { .. } | Event::CdKey { .. } | Event::AgreementText { .. } => {}
             Event::Comments { steam_id, result } => {
                 self.comments.insert(*steam_id, result.clone());
             }
@@ -897,7 +897,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }

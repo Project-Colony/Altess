@@ -1194,6 +1194,12 @@ async fn online(
                         // (or updated) before the game starts, then cloud saves.
                         let sync = if let Some(app) = st.apps.get(&app_id) {
                             let mode = st.game_launch_mode(app, &install_dir, args.controller);
+                            // The official client asks by itself.
+                            let agreements = if matches!(mode, crate::LaunchMode::OfficialSteam { .. }) { Vec::new() } else { st.agreements_left(app) };
+                            if !agreements.is_empty() {
+                                sink(Event::AgreementsWait { app_id, agreements, then: Box::new(Command::Launch { app_id, install_dir, args }) });
+                                continue;
+                            }
                             if !st.running.contains_key(&app_id) && launch::needs_anti_cheat_warning(app, &install_dir, &mode) {
                                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: false });
                                 continue;
@@ -1842,6 +1848,15 @@ async fn online(
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
                 }
+                Some(Command::LoadAgreement { url, language }) => {
+                    let sink = sink.clone();
+                    tokio::spawn(async move {
+                        let result = crate::agreements::text(&url, &language).await;
+                        sink(Event::AgreementText { url, language, result });
+                    });
+                }
+                Some(Command::AcceptAgreement { id, version }) => crate::agreements::accept(st.me, id, version),
+                Some(Command::LoadCdKey { app_id, key }) => st.load_cd_key(app_id, &key, sink),
                 Some(Command::WatchBroadcast(who)) => {
                     st.broadcast.abort_all();
                     if let Some(steam_id) = who {
@@ -2019,6 +2034,11 @@ async fn online(
                 Some(Command::Install(req)) => {
                     if storage_busy(storage, req.app_id) || crate::tools::changing(req.app_id) == Some(crate::tools::UNINSTALLING) {
                         sink(Event::DownloadFinished { app_id: req.app_id, result: Err("Wait for the file operation to finish before updating this game.".into()) });
+                    } else if !req.auto
+                        && !crate::download::recorded(&req)
+                        && let Some(agreements) = st.apps.get(&req.app_id).map(|app| st.agreements_left(app)).filter(|a| !a.is_empty())
+                    {
+                        sink(Event::AgreementsWait { app_id: req.app_id, agreements, then: Box::new(Command::Install(req)) });
                     } else {
                         st.add_download(req);
                         st.pump(sink, &dl_tx);
@@ -3771,6 +3791,17 @@ impl Online {
                 Err(e) => sink(Event::StoreError(e.to_string())),
             }
         });
+    }
+
+    /// What has to be accepted before `app` can be installed or played. Their
+    /// texts can only be read online: offline a game starts without the question,
+    /// which comes with the next start.
+    fn agreements_left(&self, app: &OwnedApp) -> Vec<model::Agreement> {
+        if self.link != Link::Online || app.agreements.is_empty() || self.running.contains_key(&app.app_id) {
+            return Vec::new();
+        }
+        let root = self.steam_root.clone().or_else(local::find_steam_root);
+        crate::agreements::waiting(app, self.me, root.as_deref(), &self.country)
     }
 
     fn load_cd_key(&self, app_id: AppId, key: &model::CdKey, sink: &Sink) {

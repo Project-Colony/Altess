@@ -680,6 +680,21 @@ pub fn playtime(root: &Path, account_id: u32) -> HashMap<AppId, Usage> {
         .collect()
 }
 
+/// The license agreements that the account accepted in the official client: their
+/// names ("377160_eula_0") and versions, from the same file as [`playtime`].
+pub fn accepted_agreements(root: &Path, account_id: u32) -> HashMap<String, u32> {
+    let path = root.join("userdata").join(account_id.to_string()).join("config").join("localconfig.vdf");
+    let Ok(doc) = read_vdf(&path) else { return HashMap::new() };
+    let Some(apps) = doc.path(&["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]) else { return HashMap::new() };
+    // Everything else in there with a number as its value does no harm: only
+    // the names of agreements are looked up.
+    apps.iter()
+        .filter_map(|(_, v)| v.as_obj())
+        .flat_map(|o| o.iter())
+        .filter_map(|(name, v)| Some((name.to_owned(), v.as_str()?.parse().ok()?)))
+        .collect()
+}
+
 /// Open a folder in the system file browser.
 pub fn open_folder(path: &Path) {
     if let Err(e) = open::that_detached(path) {

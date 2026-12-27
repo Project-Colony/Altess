@@ -457,6 +457,8 @@ pub struct SteamApp {
     links: std::sync::mpsc::Receiver<crate::links::LinkRequest>,
     pub launch_popup: Option<crate::launch_popup::LaunchPopup>,
     anti_cheat_notices: VecDeque<AntiCheatNotice>,
+    /// Games that wait until their license agreements are accepted.
+    pub(crate) agreements: VecDeque<crate::agreement::Waiting>,
     /// Games that wait for Proton, a runtime or redistributables.
     pub(crate) tools_notices: VecDeque<crate::builtin::tools::Notice>,
     shared_copy_notices: VecDeque<SharedCopyNotice>,
@@ -715,6 +717,7 @@ impl SteamApp {
             anti_cheat_notices: VecDeque::new(),
             tools_notices: VecDeque::new(),
             shared_copy_notices: VecDeque::new(),
+            agreements: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
@@ -913,6 +916,7 @@ impl SteamApp {
                 self.notify(now, hidden, &e);
             }
             crate::offline_ui::on_event(self, &e, now);
+            crate::agreement::on_event(self, &e);
             if other_account(&self.state, &e) {
                 self.steam.friends.forget_account();
                 self.steam.chat.forget_account();
@@ -947,6 +951,7 @@ impl SteamApp {
                     self.anti_cheat_notices.clear();
                     self.tools_notices.clear();
                     self.shared_copy_notices.clear();
+                    self.agreements.clear();
                     // Questions of the session that is over.
                     crate::steam::menus::stay(ctx);
                     self.activate = None;
@@ -1465,7 +1470,7 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty() || !self.agreements.is_empty()
     }
 
     /// Ask before a link of the web window starts a game.
@@ -2564,6 +2569,7 @@ impl eframe::App for SteamApp {
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
             self.shared_copy_question(&ctx);
+            crate::agreement::question(self, &ctx);
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

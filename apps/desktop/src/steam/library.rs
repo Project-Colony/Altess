@@ -30,7 +30,7 @@ mod settings;
 mod small_mode;
 
 pub(crate) use downloads::WaitingUpdate;
-pub(super) use filter::languages;
+pub(crate) use filter::languages;
 pub(super) use game_menu::custom_menu;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;

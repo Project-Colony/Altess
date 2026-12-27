@@ -44,6 +44,7 @@ mod chat;
 pub mod chat_groups;
 mod chat_attachments;
 mod devices;
+pub mod agreements;
 pub mod broadcast;
 mod notify;
 mod notify_prefs;
@@ -390,6 +391,10 @@ pub enum Command {
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
     /// Ask for the product key of an owned game. Answered with [`Event::CdKey`].
     LoadCdKey { app_id: AppId, key: model::CdKey },
+    /// Ask for the text of an agreement. Answered with [`Event::AgreementText`].
+    LoadAgreement { url: String, language: String },
+    /// The player accepted an agreement of a game.
+    AcceptAgreement { id: String, version: u32 },
     /// Redeem a product key (CD key).
     ActivateKey { key: String },
     /// Install or update a game (queued; one download runs at a time).
@@ -614,6 +619,8 @@ impl std::fmt::Debug for Command {
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::LoadAgreement { url, language } => f.debug_struct("LoadAgreement").field("url", url).field("language", language).finish(),
+            Command::AcceptAgreement { id, version } => f.debug_struct("AcceptAgreement").field("id", id).field("version", version).finish(),
             Command::LoadCdKey { app_id, .. } => f.debug_struct("LoadCdKey").field("app_id", app_id).finish_non_exhaustive(),
             Command::WatchBroadcast(who) => f.debug_tuple("WatchBroadcast").field(who).finish(),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
@@ -768,6 +775,10 @@ pub enum Event {
     /// of a game that isn't yours. Steam tells late, so this is a question: send
     /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
     SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
+    /// A start or a first install paused because the game has license agreements
+    /// that the player hasn't accepted. Send `then` again once they are.
+    AgreementsWait { app_id: AppId, agreements: Vec<model::Agreement>, then: Box<Command> },
+    AgreementText { url: String, language: String, result: Result<agreements::Text, String> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },

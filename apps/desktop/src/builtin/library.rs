@@ -14,6 +14,7 @@ mod news;
 mod props;
 #[path = "../steam/library.rs"]
 mod steam;
+pub(crate) use steam::languages as steam_languages;
 use client::Command;
 use egui::containers::menu::SubMenu;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};

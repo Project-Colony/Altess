@@ -546,12 +546,28 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         newer_linux_runtime: newer_linux_runtime(info),
         no_media_upload: common.u64("disable_user_media_upload") == Some(1),
         cd_key: cd_key(info),
+        agreements: agreements(common),
     })
 }
 
 /// A numbered list of ids: `"store_tags" { "0" "19" "1" "492" }`.
 fn ids(o: &vdf::Obj, key: &str) -> Vec<u32> {
     o.obj(key).map(|l| l.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default()
+}
+
+/// The license agreements for playing. The Workshop has some of its own.
+fn agreements(common: &vdf::Obj) -> Vec<model::Agreement> {
+    let Some(all) = common.obj("eulas") else { return Vec::new() };
+    let one = |o: &vdf::Obj| {
+        let countries = o.str("countries").or(o.str("allowed_countries")).unwrap_or_default();
+        Some(model::Agreement {
+            id: o.str("id")?.to_owned(),
+            url: o.str("url")?.to_owned(),
+            version: o.u64("version").unwrap_or(0) as u32,
+            countries: countries.split([',', ' ']).filter(|c| !c.is_empty()).map(String::from).collect(),
+        })
+    };
+    all.iter().filter_map(|(_, v)| v.as_obj()).filter(|o| o.u64("required") != Some(0)).filter_map(one).collect()
 }
 
 fn cd_key(info: &vdf::Obj) -> Option<model::CdKey> {
@@ -1037,6 +1053,17 @@ mod cache_tests {
         assert_eq!(apps[1].acquired_at, Some(100));
         assert_eq!(apps[2].acquired_at, None);
         assert_eq!(apps[3].acquired_at, None);
+    }
+
+    #[test]
+    fn the_agreements_of_an_app_are_listed_without_those_of_the_workshop() {
+        let app = parse_app(431960, r#""appinfo" { "common" { "name" "x" "eulas" {
+            "0" { "id" "431960_eula_0" "name" "EULA" "url" "https://store.steampowered.com//eula/431960_eula_0" "version" "3" "workshop" "1" "required" "0" }
+            "1" { "id" "431960_eula_1" "url" "http://store.steampowered.com/eula/431960_eula_1" "allowed_countries" "US CA" }
+            "2" { "id" "431960_eula_2" "url" "http://store.steampowered.com/eula/431960_eula_2" "version" "2" "countries" "JP,FR" "required" "1" }
+        } } }"#).unwrap();
+        let read: Vec<_> = app.agreements.iter().map(|a| (a.id.as_str(), a.version, a.countries.join("+"))).collect();
+        assert_eq!(read, [("431960_eula_1", 0, "US+CA".to_owned()), ("431960_eula_2", 2, "JP+FR".to_owned())]);
     }
 
     #[test]
