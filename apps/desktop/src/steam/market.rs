@@ -11,7 +11,7 @@ use client::Command;
 use egui::{Align, Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
 use i18n::t;
-use model::{AppId, ListingStatus, art, format_money};
+use model::{AppId, ListingStatus, art};
 use ui::steam_style::{self as s, hex};
 use ui::widgets as w;
 use ui::{Theme, icons};
@@ -42,6 +42,19 @@ enum View {
     Front,
     Search,
     Item(AppId, String),
+}
+
+/// What a search has found so far, page after page. The memory of the session
+/// forgets old pages; here a long list keeps all of its own.
+#[derive(Default)]
+struct Results {
+    query: Query,
+    goods: Vec<Good>,
+    /// How many pages of thirty that is.
+    pages: u32,
+    total: u64,
+    /// The currency of its prices, 0 before the first answer.
+    currency: i32,
 }
 
 /// How far back the prices go.
@@ -78,15 +91,20 @@ pub struct Market {
     game_words: String,
     /// Groups of tags that are open.
     open: std::collections::BTreeSet<String>,
-    /// How many pages of thirty are shown.
+    /// How many pages of thirty are shown, and what is on them.
     pages: u32,
+    found: Results,
+    /// The next search was asked for on these pages, so it begins without
+    /// filters. Going back to one leaves it as it was.
+    fresh: bool,
     /// The first card of each shelf.
     shelves: std::collections::HashMap<AppId, usize>,
     span: Span,
     all_games: bool,
     /// Offers after the first ones of an item.
     more_offers: u32,
-    asked_mine: bool,
+    /// The account whose own offers were asked for.
+    asked_mine: model::SteamId,
 }
 
 impl Extension for Market {
@@ -100,12 +118,13 @@ impl Extension for Market {
 
     fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
         let (view, query) = parse(arg.unwrap_or_default());
-        if view == View::Search && (self.view != View::Search || query.app_id != self.query.app_id || query.text != self.query.text) {
+        let fresh = std::mem::take(&mut self.fresh) || !query.tags.is_empty();
+        if view == View::Search && (fresh || self.pages == 0 || query.app_id != self.query.app_id || query.text != self.query.text) {
             self.words.clone_from(&query.text);
             self.query = query;
             self.pages = 1;
             (self.least, self.most, self.filter) = Default::default();
-            self.open.clear();
+            self.open = self.query.tags.keys().cloned().collect();
         }
         if view != self.view {
             self.more_offers = 0;
@@ -141,11 +160,22 @@ fn parse(arg: &str) -> (View, Query) {
         ("item", Some(app)) if !rest.is_empty() => (View::Item(app, rest.to_owned()), query),
         ("search", app) => {
             query.app_id = app.unwrap_or(0);
-            query.text = rest.to_owned();
+            let (words, kind) = words_of(rest);
+            query.text = words.to_owned();
+            query.tags = kind.map(|k| (KIND.to_owned(), vec![k.to_owned()])).into_iter().collect();
             (View::Search, query)
         }
         _ => (View::Front, query),
     }
+}
+
+/// The group of tags that says what a thing of the Steam community is.
+const KIND: &str = "item_class";
+
+/// The words in the argument of a search, and the kind of things it is for:
+/// "blue/?item_class=item_class_2".
+pub fn words_of(rest: &str) -> (&str, Option<&str>) {
+    rest.split_once("?item_class=").map_or((rest, None), |(words, kind)| (words, Some(kind)))
 }
 
 /// The page of a place in the market, as [`parse`] reads it.
@@ -153,7 +183,10 @@ pub fn arg_of_url(path: &[&str], query: &str) -> Option<String> {
     let param = |k: &str| reqwest::Url::parse(&format!("https://x/?{query}")).ok().and_then(|u| u.query_pairs().find(|p| p.0 == k).map(|p| p.1.into_owned()));
     match path {
         [] => Some(String::new()),
-        ["search", ..] => Some(format!("search/{}/{}", param("appid").unwrap_or("0".into()), param("q").unwrap_or_default())),
+        ["search", ..] => {
+            let kind = param("category_753_item_class[]").map(|k| format!("?item_class={}", k.trim_start_matches("tag_"))).unwrap_or_default();
+            Some(format!("search/{}/{}{kind}", param("appid").unwrap_or("0".into()), param("q").unwrap_or_default()))
+        }
         ["listings", app, name] => {
             let name = reqwest::Url::parse(&format!("https://x/?n={}", name.replace('+', "%2B"))).ok()?.query_pairs().next()?.1.into_owned();
             Some(format!("item/{}/{name}", app.parse::<AppId>().ok()?))
@@ -162,8 +195,44 @@ pub fn arg_of_url(path: &[&str], query: &str) -> Option<String> {
     }
 }
 
-fn wallet(ctx: &Ctx) -> i32 {
-    ctx.state.wallet.map(|w| w.1).filter(|c| *c > 0).unwrap_or(1)
+fn wallet(ctx: &Ctx) -> Option<i32> {
+    ctx.state.wallet.map(|w| w.1).filter(|c| *c > 0)
+}
+
+/// How Steam's Market writes each currency, by Steam's number from 1 on: its
+/// sign, whether that stands after the number (a) or before it (b), with a
+/// space (s), and whether whole amounts have no cents (w); the decimal mark
+/// and what stands between thousands.
+#[rustfmt::skip]
+const MONEY: [(&str, &str, &str, &str); 47] = [
+    ("$", "b", ".", ","), ("£", "b", ".", ","), ("€", "b", ",", " "), ("CHF", "b", ".", ","), ("руб.", "asw", ",", ""), ("zł", "as", ",", " "),
+    ("R$", "bs", ",", "."), ("¥", "bsw", ".", ","), ("kr", "as", ",", "."), ("Rp", "bsw", ".", " "), ("RM", "b", ".", ","), ("P", "b", ".", ","),
+    ("S$", "b", ".", ","), ("฿", "b", ".", ","), ("₫", "aw", ",", "."), ("₩", "bsw", ".", ","), ("TL", "as", ",", "."), ("₴", "aw", ",", " "),
+    ("Mex$", "bs", ".", ","), ("CDN$", "bs", ".", ","), ("A$", "bs", ".", ","), ("NZ$", "bs", ".", ","), ("¥", "bs", ".", ","), ("₹", "bsw", ".", ","),
+    ("CLP$", "bsw", ",", "."), ("S/.", "b", ".", ","), ("COL$", "bsw", ",", "."), ("R", "bs", ".", " "), ("HK$", "bs", ".", ","), ("NT$", "bsw", ".", ","),
+    ("SR", "as", ".", ","), ("AED", "as", ".", ","), ("kr", "as", ".", ","), ("ARS$", "bs", ",", "."), ("₪", "b", ".", ","), ("Br", "b", ".", ","),
+    ("₸", "aw", ",", " "), ("KD", "as", ".", ","), ("QR", "as", ".", ","), ("₡", "bw", ",", "."), ("$U", "bw", ",", "."), ("лв", "as", ".", ","),
+    ("kn", "as", ".", ","), ("Kč", "as", ".", ","), ("kr.", "as", ".", ","), ("Ft", "as", ".", ","), ("lei", "as", ".", ","),
+];
+
+/// The sign of a currency on the Market's pages.
+fn sign_of(currency: i32) -> &'static str {
+    MONEY.get((currency - 1).max(0) as usize).map_or("", |m| m.0)
+}
+
+/// An amount as the Market's pages write it, which is not how the store does.
+fn money(cents: i64, currency: i32) -> String {
+    let (sign, how, mark, gap) = MONEY.get((currency - 1).max(0) as usize).copied().unwrap_or(("", "b", ".", ","));
+    let all = cents.unsigned_abs();
+    let mut number = (all / 100).to_string();
+    for at in (1..number.len()).rev().filter(|i| (number.len() - i) % 3 == 0).collect::<Vec<_>>() {
+        number.insert_str(at, gap);
+    }
+    if !how.contains('w') || all % 100 != 0 {
+        number.push_str(&format!("{mark}{:02}", all % 100));
+    }
+    let (minus, space) = (if cents < 0 { "-" } else { "" }, if how.contains('s') { " " } else { "" });
+    if how.starts_with('a') { format!("{minus}{number}{space}{sign}") } else { format!("{minus}{sign}{space}{number}") }
 }
 
 /// Ask for a page once, and give what is there.
@@ -215,7 +284,8 @@ fn left_of(ui: &Ui, wide: f32) -> f32 {
 }
 
 impl Market {
-    fn go(&self, ctx: &mut Ctx, arg: String) {
+    fn go(&mut self, ctx: &mut Ctx, arg: String) {
+        self.fresh = arg.starts_with("search/");
         ctx.navigate(PAGE, Some(arg));
     }
 
@@ -256,7 +326,8 @@ impl Market {
     fn front(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let request = Request::MarketFront { language: i18n::language().steam_name().into() };
         let data = ask(ctx, request.clone());
-        if ctx.state.steam_id != 0 && !std::mem::replace(&mut self.asked_mine, true) && ctx.state.my_listings.is_none() {
+        let me = ctx.state.steam_id;
+        if me != 0 && std::mem::replace(&mut self.asked_mine, me) != me && ctx.state.my_listings.is_none() {
             ctx.send(Command::LoadMyListings);
         }
         self.band(ui, ctx);
@@ -374,7 +445,17 @@ impl Market {
             (Some(Ok(l)), _) => t!("{n} sell listings, {m} buy orders", n = l.listings.len(), m = l.buy_orders.len()),
             (None, _) => String::new(),
         };
-        s::galley(ui.painter(), pos2(rect.right() - 24.0, rect.center().y), Align::Max, web::cut(ui.painter(), &words, w::font(15.0), GREY, rect.right() - x - 40.0), GREY);
+        let mut end = rect.right() - 24.0;
+        if matches!(state.my_listings, Some(Err(_))) {
+            let label = t!("Try again");
+            let wide = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), NAME).size().x + 32.0;
+            let button = Rect::from_min_size(pos2(end - wide, rect.top() + 24.0), vec2(wide, 36.0));
+            if flat_at(ui, "mine-again", button, label, FIELD).clicked() {
+                ctx.send(Command::LoadMyListings);
+            }
+            end = button.left() - 16.0;
+        }
+        s::galley(ui.painter(), pos2(end, rect.center().y), Align::Max, web::cut(ui.painter(), &words, w::font(15.0), GREY, end - x - 16.0), GREY);
         let Some(mine) = mine.filter(|_| !empty) else { return };
 
         // The tables, as on Steam's page: what is for sale, then what is asked for.
@@ -400,7 +481,7 @@ impl Market {
                         ListingStatus::NeedsConfirmation => format!("{} · {}", l.game, t!("Waiting for your confirmation")),
                         ListingStatus::OnHold => format!("{} · {}", l.game, t!("On hold")),
                     };
-                    let (price, own) = (format_money(l.buyer_pays as i64, l.currency), format!("({})", format_money(l.you_receive as i64, l.currency)));
+                    let (price, own) = (money(l.buyer_pays as i64, l.currency), format!("({})", money(l.you_receive as i64, l.currency)));
                     let clicked = own_row(ui, ("listing", l.listing_id), line, &l.icon, &l.name, l.name_color.as_deref(), &under, &ui::date(l.created), &price, &own);
                     self.own_click(ctx, clicked, l.app_id, &l.market_hash_name, Command::CancelListing { listing_id: l.listing_id });
                     line = line.translate(vec2(0.0, 62.0));
@@ -408,7 +489,7 @@ impl Market {
             } else {
                 for o in &mine.buy_orders {
                     let game = ctx.state.app_name(o.app_id).unwrap_or_default().to_owned();
-                    let clicked = own_row(ui, ("order", o.order_id), line, &o.icon, &o.name, None, &game, &format!("{} / {}", o.remaining, o.quantity), &format_money(o.price as i64, o.currency), "");
+                    let clicked = own_row(ui, ("order", o.order_id), line, &o.icon, &o.name, None, &game, &format!("{} / {}", o.remaining, o.quantity), &money(o.price as i64, o.currency), "");
                     self.own_click(ctx, clicked, o.app_id, &o.market_hash_name, Command::CancelBuyOrder { order_id: o.order_id });
                     line = line.translate(vec2(0.0, 62.0));
                 }
@@ -416,7 +497,7 @@ impl Market {
         }
     }
 
-    fn own_click(&self, ctx: &mut Ctx, clicked: Option<bool>, app: AppId, hash: &str, cancel: Command) {
+    fn own_click(&mut self, ctx: &mut Ctx, clicked: Option<bool>, app: AppId, hash: &str, cancel: Command) {
         match clicked {
             Some(true) => ctx.send(cancel),
             Some(false) if !hash.is_empty() => self.go(ctx, format!("item/{app}/{hash}")),
@@ -534,8 +615,7 @@ impl Market {
                 w::paint_contain(ui, slot, &icon_url(&good.icon, 360), Align2::CENTER_CENTER);
             }
             if resp.clicked() {
-                self.query.tags = [("item_class".to_owned(), vec![tag.to_owned()])].into();
-                open = Some(format!("search/{COMMUNITY}/"));
+                open = Some(format!("search/{COMMUNITY}/?item_class={tag}"));
             }
         }
         if go {
@@ -550,7 +630,8 @@ impl Market {
 
     fn search(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         plain_ground(ui);
-        self.query.currency = wallet(ctx);
+        // Without a wallet, prices are asked for in the currency of the answers.
+        self.query.currency = wallet(ctx).unwrap_or(if self.query.price != (0, 0) && self.found.currency > 0 { self.found.currency } else { self.query.currency });
         self.band(ui, ctx);
         ui.add_space(12.0);
         let left = left_of(ui, WIDE);
@@ -559,17 +640,20 @@ impl Market {
         feedback(ui, pos2(right, row.top()));
         ui.add_space(40.0);
         let (left, right) = (left + 14.0, right - 14.0);
-        let state = ctx.state;
         // Pages of thirty, as many as were scrolled to.
-        let mut goods: Vec<&Good> = Vec::new();
-        let (mut total, mut waiting, mut error, mut first) = (0, false, None, None);
-        for page in 0..self.pages.max(1) {
-            let request = Request::MarketSearch(Query { start: page * 30, ..self.query.clone() });
+        if self.found.query != self.query {
+            self.found = Results { query: self.query.clone(), currency: self.found.currency, ..Default::default() };
+        }
+        let (mut waiting, mut error, mut first) = (false, None, None);
+        while self.found.pages < self.pages.max(1) {
+            let request = Request::MarketSearch(Query { start: self.found.pages * 30, ..self.query.clone() });
             match ask(ctx, request.clone()) {
                 Some(Ok(Page::MarketSearch(found))) => {
-                    total = found.total;
-                    goods.extend(&found.goods);
-                    first = first.or(Some(found));
+                    first = first.or((self.found.pages == 0).then_some(found));
+                    self.found.total = found.total;
+                    self.found.currency = found.currency;
+                    self.found.goods.extend(found.goods.iter().cloned());
+                    self.found.pages += 1;
                 }
                 Some(Err(e)) => {
                     error = Some((request, e));
@@ -600,10 +684,11 @@ impl Market {
         let mut main = ui.new_child(place(left + 324.0, right));
         main.spacing_mut().item_spacing = Vec2::ZERO;
         let (head, _) = main.allocate_exact_size(vec2(main.available_width(), 44.0), Sense::hover());
-        if first.is_some() {
-            s::line(main.painter(), head.min + vec2(0.0, 18.0), Align::Min, &t!("{n} results found:", n = web::count(total)), w::font(13.0), GREY);
+        if self.found.pages > 0 {
+            s::line(main.painter(), head.min + vec2(0.0, 18.0), Align::Min, &t!("{n} results found:", n = web::count(self.found.total)), w::font(13.0), GREY);
         }
         self.order(&main, head);
+        let goods = &self.found.goods;
         let columns = 3;
         let step = (main.available_width() + 16.0) / columns as f32;
         let mut open = None;
@@ -628,7 +713,7 @@ impl Market {
         } else if goods.is_empty() {
             main.add_space(40.0);
             web::paragraph(&mut main, t!("There were no items matching your search. Try again with different keywords."), w::font(15.0), 22.0, TEXT, 0);
-        } else if (goods.len() as u64) < total && main.cursor().top() < main.clip_rect().bottom() + 600.0 {
+        } else if (self.found.pages as u64 * 30) < self.found.total && main.cursor().top() < main.clip_rect().bottom() + 600.0 {
             self.pages = self.pages.max(1) + 1;
         }
         let bottom = side.min_rect().bottom().max(main.min_rect().bottom());
@@ -636,7 +721,6 @@ impl Market {
         if self.query != before {
             self.pages = 1;
         }
-        let _ = state;
         if let Some(arg) = open {
             self.go(ctx, arg);
         }
@@ -716,12 +800,12 @@ impl Market {
         ui.add_space(17.0);
         // The least and the most it may cost.
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        let sign = format_money(0, self.query.currency).chars().filter(|c| !c.is_ascii_digit() && !matches!(c, '.' | ',' | ' ' | '\u{a0}')).collect::<String>();
+        let sign = sign_of(if self.found.currency > 0 { self.found.currency } else { self.query.currency });
         let mut apply = false;
         for (i, (value, hint)) in [(&mut self.least, t!("Minimum price")), (&mut self.most, t!("Maximum price"))].into_iter().enumerate() {
             let rect = Rect::from_min_size(row.min + vec2(161.5 * i as f32, 0.0), vec2(138.5, 36.0));
             ui.painter().rect_filled(rect, CornerRadius::same(2), FIELD);
-            let end = s::line(ui.painter(), rect.left_center() + vec2(12.0, 0.0), Align::Min, &sign, w::font(13.0), hex(0xe3e3e3)).right();
+            let end = s::line(ui.painter(), rect.left_center() + vec2(12.0, 0.0), Align::Min, sign, w::font(13.0), hex(0xe3e3e3)).right();
             let edit = web::entry(ui, Id::unique(("steam-market-price", i)), Rect::from_min_max(pos2(end + 8.0, rect.top()), rect.max - vec2(6.0, 0.0)), value, (hint, hex(0xafafaf)));
             apply |= edit.lost_focus();
         }
@@ -1087,7 +1171,7 @@ fn order_bar(ui: &mut Ui, item: &ItemPage, url: &str, left: f32, right: f32) {
     }
     let hint = s::line(ui.painter(), pos2(button.left() - 8.0, bar.center().y), Align::Max, t!("Don't see the item or the price you want?"), w::font(13.0), GREY);
     if let Some(book) = item.book.as_ref().filter(|b| !b.buy.is_empty()) {
-        let words = t!("{n} requests to buy at {price} or lower", n = web::count(book.buyers), price = format_money(book.buy[0].0 as i64, book.currency));
+        let words = t!("{n} requests to buy at {price} or lower", n = web::count(book.buyers), price = money(book.buy[0].0 as i64, book.currency));
         s::galley(ui.painter(), pos2(bar.left() + 14.0, bar.center().y), Align::Min, web::cut(ui.painter(), &words, w::font(13.0), GREY, hint.left() - bar.left() - 28.0), GREY);
     }
 }
@@ -1470,7 +1554,7 @@ fn orders(ui: &mut Ui, book: &Book, left: f32, right: f32, url: &str) {
         let half = wide[i];
         let rect = Rect::from_min_size(pos2(left + (wide[0] + 12.0) * i as f32, area.top()), vec2(half, 349.0));
         p.rect_filled(rect, CornerRadius::ZERO, CARD);
-        let money = |v: u64| format_money(v as i64, book.currency);
+        let money = |v: u64| money(v as i64, book.currency);
         let best = ladder.first().map_or(String::new(), |l| money(l.0));
         let words = if selling { t!("{n} for sale starting at {price}", n = web::count(total), price = best) } else { t!("{n} requests to buy at {price} or lower", n = web::count(total), price = best) };
         // The numbers stand out from the words.
@@ -1530,6 +1614,15 @@ fn scale(max: f64) -> f64 {
     (raw / ten / 0.05 - 1e-9).ceil() * 0.05 * ten
 }
 
+/// The mean height of a line around each of its points, `reach` to each side.
+fn means(line: &[Pos2], reach: usize) -> Vec<f32> {
+    let sums: Vec<f64> = std::iter::once(0.0).chain(line.iter().scan(0.0, |sum, p| { *sum += p.y as f64; Some(*sum) })).collect();
+    (0..line.len()).map(|i| {
+        let (from, to) = (i.saturating_sub(reach), (i + reach + 1).min(line.len()));
+        ((sums[to] - sums[from]) / (to - from) as f64) as f32
+    }).collect()
+}
+
 /// The chart: price at the left, how many were sold at the right, days below.
 fn prices(ui: &mut Ui, rect: Rect, points: &[(u64, f64, u32)], currency: i32) {
     let p = ui.painter().clone();
@@ -1553,16 +1646,22 @@ fn prices(ui: &mut Ui, rect: Rect, points: &[(u64, f64, u32)], currency: i32) {
         let left = plot.left() + i as f32;
         p.rect_filled(Rect::from_min_max(pos2(left, plot.bottom() - high), pos2(left + 1.0, plot.bottom())), CornerRadius::ZERO, blue);
     }
-    // The line with its glow under it.
+    // The line with its glow under it. The glow ends 105 points under the price
+    // of the days around, not of the one point: each jump of the line would
+    // leave a stripe.
     let line: Vec<Pos2> = points.iter().map(|q| pos2(x(q.0), y(q.1, price_max))).collect();
     let mut mesh = egui::Mesh::default();
-    for q in &line {
+    for (q, around) in line.iter().zip(means(&line, 20)) {
         let i = mesh.vertices.len() as u32;
-        mesh.colored_vertex(*q, SELL.gamma_multiply(0.42));
-        mesh.colored_vertex(pos2(q.x, (q.y + 105.0).min(plot.bottom())), Color32::TRANSPARENT);
+        let light = |at: f32| SELL.gamma_multiply(0.42 * (1.0 - (at - around) / 105.0).clamp(0.0, 1.0));
+        for at in [q.y, q.y.max(around), (around + 105.0).max(q.y).min(plot.bottom())] {
+            mesh.colored_vertex(pos2(q.x, at), light(at));
+        }
         if i > 0 {
-            mesh.add_triangle(i - 2, i - 1, i);
-            mesh.add_triangle(i, i - 1, i + 1);
+            for row in [0, 1] {
+                mesh.add_triangle(i - 3 + row, i - 2 + row, i + row);
+                mesh.add_triangle(i + row, i - 2 + row, i + 1 + row);
+            }
         }
     }
     p.add(mesh);
@@ -1573,7 +1672,7 @@ fn prices(ui: &mut Ui, rect: Rect, points: &[(u64, f64, u32)], currency: i32) {
         let v = price_step * i as f64;
         let at = y(v, price_max);
         p.hline(plot.left() - 6.0..=plot.left(), at, Stroke::new(1.0, grey));
-        s::line(&p, pos2(plot.left() - 9.0, at.max(plot.top() + 8.0)), Align::Max, &format_money((v * 100.0).round() as i64, currency), w::font(12.0), grey);
+        s::line(&p, pos2(plot.left() - 9.0, at.max(plot.top() + 8.0)), Align::Max, &money((v * 100.0).round() as i64, currency), w::font(12.0), grey);
     }
     for i in 0..=4 {
         let v = sold_step * i as f64;
@@ -1601,7 +1700,7 @@ fn prices(ui: &mut Ui, rect: Rect, points: &[(u64, f64, u32)], currency: i32) {
         p.circle_filled(c, 3.5, SELL);
         resp.on_hover_ui_at_pointer(|ui| {
             ui.label(parts::exact(near.0));
-            ui.label(format_money((near.1 * 100.0).round() as i64, currency));
+            ui.label(money((near.1 * 100.0).round() as i64, currency));
             ui.label(t!("{n} sold", n = web::count(near.2.into())));
         });
     }
@@ -1667,7 +1766,7 @@ fn depth(ui: &mut Ui, book: &Book, left: f32, right: f32) {
         let v = to * i as f64 / 4.0;
         let x = at(v, 0.0).x;
         p.vline(x, plot.y_range(), Stroke::new(1.0, Color32::from_white_alpha(12)));
-        s::line(&p, pos2(x, plot.bottom() + 15.0), Align::Center, &format_money(v.round() as i64, book.currency), w::font(12.0), grey);
+        s::line(&p, pos2(x, plot.bottom() + 15.0), Align::Center, &money(v.round() as i64, book.currency), w::font(12.0), grey);
     }
     for (list, color, out) in [(&buy, BUY, 0.0), (&sell, SELL, to)] {
         let Some((_, all)) = list.last() else { continue };
@@ -1704,6 +1803,26 @@ mod tests {
         assert_eq!(parse("search/0/").1.app_id, 0);
         assert_eq!(parse("item/730/AK-47 | Redline (Field-Tested)").0, View::Item(730, "AK-47 | Redline (Field-Tested)".into()));
         assert_eq!(parse("item/730/").0, View::Front);
+        let kinds = |arg: &str| parse(arg).1.tags.into_iter().collect::<Vec<_>>();
+        assert_eq!(kinds("search/753/?item_class=item_class_2"), [("item_class".to_owned(), vec!["item_class_2".to_owned()])]);
+        assert!(kinds("search/753/what?").is_empty());
+    }
+
+    #[test]
+    fn going_back_to_a_search_leaves_its_filters() {
+        let mut market = Market::default();
+        market.on_navigate(PAGE, Some("search/730/"));
+        market.query.tags.insert("Weapon".into(), vec!["ak".into()]);
+        market.pages = 5;
+        market.on_navigate(PAGE, Some("item/730/Thing"));
+        market.on_navigate(PAGE, Some("search/730/"));
+        assert_eq!((market.query.tags.len(), market.pages), (1, 5));
+        // The same search asked for once more, and another one.
+        market.fresh = true;
+        market.on_navigate(PAGE, Some("search/730/"));
+        assert_eq!((market.query.tags.len(), market.pages), (0, 1));
+        market.on_navigate(PAGE, Some("search/753/?item_class=item_class_2"));
+        assert_eq!((market.query.app_id, market.query.tags.len()), (753, 1));
     }
 
     #[test]
@@ -1713,6 +1832,7 @@ mod tests {
         assert_eq!(arg_of_url(&["listings", "440", "Mann%20Co.%20Key"], "").as_deref(), Some("item/440/Mann Co. Key"));
         assert_eq!(arg_of_url(&["listings", "x", "y"], ""), None);
         assert_eq!(arg_of_url(&["sellitem"], ""), None);
+        assert_eq!(arg_of_url(&["search"], "appid=753&category_753_item_class%5B%5D=tag_item_class_2").as_deref(), Some("search/753/?item_class=item_class_2"));
     }
 
     #[test]
@@ -1727,8 +1847,23 @@ mod tests {
     }
 
     #[test]
+    fn the_glow_follows_the_days_around_a_jump() {
+        let line = |ys: &[f32]| ys.iter().map(|y| pos2(0.0, *y)).collect::<Vec<_>>();
+        assert_eq!(means(&line(&[1.0, 1.0, 10.0, 1.0, 1.0]), 1), [1.0, 4.0, 4.0, 4.0, 1.0]);
+        assert_eq!(means(&line(&[3.0]), 20), [3.0]);
+    }
+
+    #[test]
     fn a_long_fraction_has_nine_places() {
         assert_eq!((fraction("0.36446958780288696").replace(',', "."), fraction("541")), ("0.364469588".to_owned(), "541".to_owned()));
+    }
+
+    #[test]
+    fn money_is_written_as_on_the_market() {
+        // Read off Steam's page: tables, axes and tabs.
+        assert_eq!([(196, 3), (24_000, 3), (2786, 3), (99, 1), (123_456_789, 1)].map(|m| money(m.0, m.1)), ["€1,96", "€240,00", "€27,86", "$0.99", "$1,234,567.89"]);
+        assert_eq!([(10_000, 5), (10_050, 5), (150_000, 37), (-1250, 6)].map(|m| money(m.0, m.1)), ["100 руб.", "100,50 руб.", "1 500₸", "-12,50 zł"]);
+        assert_eq!((money(5, 0), sign_of(3), sign_of(99)), ("$0.05".to_owned(), "€", ""));
     }
 
     #[test]
