@@ -584,15 +584,15 @@ async fn fetch_setup(r: &Release, progress: impl Fn(f32)) -> Result<(PathBuf, St
     Ok((dst, want))
 }
 
-/// Close the app and let the setup replace it, then it starts again.
-fn restart_to_update(app: &mut SteamApp, ctx: &egui::Context, setup: &std::path::Path, expected_sha256: &str) {
-    if let Ok(mut g) = STATE.lock() {
-        g.settings.pending = None;
-        save(&g.settings);
-    }
-    if run_setup(setup, expected_sha256) {
-        app.quit(ctx);
-    }
+/// Let the setup of the update that is ready replace this copy, which exits
+/// now. The new one starts by itself. False if there is no such setup.
+pub(crate) fn install() -> bool {
+    let mut g = STATE.lock().unwrap();
+    let Status::Ready(_, setup, sha256) = g.status.clone() else { return false };
+    g.settings.pending = None;
+    save(&g.settings);
+    drop(g);
+    run_setup(&setup, &sha256)
 }
 
 /// The update window: what's new, and install now or later.
@@ -603,8 +603,8 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
     let t = app.prefs.theme.clone();
     let status = STATE.lock().unwrap().status.clone();
     let (release, ready) = match &status {
-        Status::Available(r) | Status::Downloading(r, _) => (r.clone(), None),
-        Status::Ready(r, p, sha) => (r.clone(), Some((p.clone(), sha.clone()))),
+        Status::Available(r) | Status::Downloading(r, _) => (r.clone(), false),
+        Status::Ready(r, ..) => (r.clone(), true),
         Status::Checking | Status::UpToDate | Status::Failed(_) => {
             // The answer to "Check for updates…".
             let mut close = false;
@@ -663,7 +663,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
             if ui.link(w::text(t!("Release page"), 12.5, t.accent)).clicked() {
                 crate::links::open_http(&release.page);
             }
-            if let (None, Status::Available(r)) = (&ready, &status) {
+            if let (false, Status::Available(r)) = (ready, &status) {
                 ui.label(w::text("·", 12.5, t.text_faint));
                 if ui.link(w::text(t!("Skip this version"), 12.5, t.text_dim)).clicked() {
                     if let Ok(mut g) = STATE.lock() {
@@ -677,17 +677,17 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                match (&ready, &status) {
-                    (Some((setup, sha)), _) => {
+                match (ready, &status) {
+                    (true, _) => {
                         if w::button(ui, &t, Some(icons::REFRESH), t!("Restart and update"), w::Kind::Primary, w::Size::Md).clicked() {
-                            restart_to_update(app, ctx, setup, sha);
+                            app.update_after_saves(ctx);
                             close = true;
                         }
                         if w::button(ui, &t, None, t!("On next start"), w::Kind::Ghost, w::Size::Md).on_hover_text(t!("It installs the next time you open Aurora")).clicked() {
                             close = true;
                         }
                     }
-                    (None, Status::Available(r)) => {
+                    (false, Status::Available(r)) => {
                         if is_installed() {
                             if w::button(ui, &t, Some(icons::DOWNLOAD), t!("Download and install"), w::Kind::Primary, w::Size::Md).clicked() {
                                 download(ctx.clone(), r.clone());
@@ -827,6 +827,16 @@ mod tests {
         assert_eq!(plain(line), "compact Workshop filters (#17)");
         assert_eq!(plain("**bold** and `code`"), "bold and code");
         assert_eq!(plain("no links here"), "no links here");
+    }
+
+    #[test]
+    fn a_restart_for_an_update_needs_its_setup() {
+        let ready = |status| super::STATE.lock().unwrap().status = status;
+        assert!(!super::install(), "nothing was downloaded");
+        let release = super::Release { version: "9.9.9".into(), notes: String::new(), page: String::new(), setup_url: String::new(), setup_name: String::new(), sums_url: None };
+        ready(super::Status::Ready(release, "/nowhere/Aurora-Setup.exe".into(), "0".repeat(64)));
+        assert!(!super::install(), "it has gone, so Aurora stays open");
+        ready(super::Status::Idle);
     }
 
     #[test]

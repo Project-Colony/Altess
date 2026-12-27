@@ -128,10 +128,8 @@ pub(crate) fn show_banner(app: &mut SteamApp, ui: &mut Ui, rect: Rect, laid: &La
             _ => {}
         },
         Some(Picked::Button(Act::Restart)) => {
-            if let Status::Ready(_, setup, sha) = &status {
-                restart_to_update(app, &ctx, setup, sha);
-                STATE.lock().unwrap().open = false;
-            }
+            STATE.lock().unwrap().open = false;
+            app.update_after_saves(&ctx);
         }
         None => {}
     }
