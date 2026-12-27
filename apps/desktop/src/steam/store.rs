@@ -6,6 +6,7 @@ use super::*;
 use crate::steam::glyphs;
 use crate::steam::web_style::{self as web, Look, Mark};
 use egui::{Id, Pos2, Response, Vec2};
+use store::query::{Due, QueryItem};
 use ui::steam_style::{self as s, hex};
 
 #[path = "store_bar.rs"]
@@ -142,6 +143,38 @@ impl Store {
     }
 }
 
+/// When a game came out or is due, as closely as Steam tells it. "" if it does not.
+fn release_day(item: &QueryItem) -> String {
+    if !item.coming_soon {
+        return if item.released > 0 { ui::date(item.released) } else { String::new() };
+    }
+    let (year, month, _) = ui::calendar_date(item.released);
+    match item.due {
+        Due::Day => ui::date(item.released),
+        Due::Month => {
+            let months = [
+                t!("January"), t!("February"), t!("March"), t!("April"), t!("May"), t!("June"),
+                t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December"),
+            ];
+            let name = months[month as usize - 1];
+            match i18n::language() {
+                i18n::Lang::Chinese => format!("{year}年{month}月"),
+                i18n::Lang::French => format!("{} {year}", name.to_lowercase()),
+                i18n::Lang::Spanish => format!("{} de {year}", name.to_lowercase()),
+                _ => format!("{name} {year}"),
+            }
+        }
+        Due::Quarter => match month {
+            1..=3 => t!("Q1 {year}", year = year),
+            4..=6 => t!("Q2 {year}", year = year),
+            7..=9 => t!("Q3 {year}", year = year),
+            _ => t!("Q4 {year}", year = year),
+        },
+        Due::Year => year.to_string(),
+        Due::Words => i18n::tr_dyn(&item.release_text),
+    }
+}
+
 /// `columns` cards side by side in `width`, 12 apart.
 fn card_size(width: f32, columns: usize) -> Vec2 {
     let wide = ((width - 12.0 * (columns as f32 - 1.0)) / columns as f32).floor();
@@ -232,6 +265,17 @@ impl Bench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_is_due_as_closely_as_steam_tells() {
+        // 14 January 2027.
+        let item = |due| QueryItem { released: 1_799_949_600, coming_soon: true, release_text: "Coming soon".into(), due, ..Default::default() };
+        let days = [Due::Day, Due::Month, Due::Quarter, Due::Year, Due::Words].map(|due| release_day(&item(due)));
+        assert_eq!(days, ["14 Jan 2027", "January 2027", "Q1 2027", "2027", "Coming soon"]);
+        // One that is out has its day, whatever was told before.
+        assert_eq!(release_day(&QueryItem { coming_soon: false, ..item(Due::Year) }), "14 Jan 2027");
+        assert_eq!(release_day(&QueryItem { due: Due::Words, ..Default::default() }), "");
+    }
 
     #[test]
     fn cards_have_the_sizes_of_the_front_page() {

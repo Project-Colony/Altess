@@ -667,7 +667,7 @@ impl Store {
             let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_else(|| format!("{} %", item.review_percent));
             fact(52.0, t!("Overall reviews:"), &format!("{words} ({})", web::count(item.review_count)), if item.review_percent >= 70 { web::LINK } else { hex(0xb9a074) });
         }
-        let date = if item.coming_soon { i18n::tr_dyn(&item.release_text) } else if item.released > 0 { ui::date(item.released) } else { String::new() };
+        let date = release_day(item);
         if !date.is_empty() {
             fact(72.0, t!("Release date:"), &date, web::GREY);
         }
@@ -750,7 +750,7 @@ fn result(ui: &Ui, row: Rect, item: &QueryItem, mark: Mark) -> Response {
     if item.review_count > 0 {
         web::verdict(ui, Rect::from_min_size(pos2(row.right() - 201.0, row.top() + 45.0), Vec2::splat(16.0)), item.review_percent);
     }
-    let date = if item.coming_soon { i18n::tr_dyn(&item.release_text) } else if item.released > 0 { ui::date(item.released) } else { String::new() };
+    let date = release_day(item);
     s::line(p, pos2(row.right() - 209.0, y), Align::Max, &date, w::font(12.0), hex(0x4c6c8c));
     if item.review_count > 0 {
         let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_default();

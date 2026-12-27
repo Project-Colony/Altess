@@ -4,7 +4,6 @@
 //! has a sale, its picture and its pattern are behind them.
 
 use super::*;
-use store::query::QueryItem;
 use store::sale::{FrontPage, SaleArt};
 
 /// The tall pictures: 373 x 447 at a width of 1152, 16 apart.
@@ -577,14 +576,11 @@ fn tab_row(ui: &Ui, row: Rect, item: &QueryItem, tags: &str, lit: bool, mark: Ma
     };
     line(18.5, &item.name, 16.0, 1.0);
     line(40.5, tags, 12.0, 0.8);
-    let day = if item.coming_soon {
-        t!("Available: {date}|store", date = i18n::tr_dyn(&item.release_text))
-    } else if item.released > 0 {
-        t!("Released: {date}|store", date = ui::date(item.released))
-    } else {
-        String::new()
-    };
-    line(71.5, &day, 12.0, 0.5);
+    let day = release_day(item);
+    if !day.is_empty() {
+        let words = if item.coming_soon { t!("Available: {date}|store", date = day) } else { t!("Released: {date}|store", date = day) };
+        line(71.5, &words, 12.0, 0.5);
+    }
     resp
 }
 

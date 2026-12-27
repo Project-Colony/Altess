@@ -90,6 +90,18 @@ impl Default for Filters {
     }
 }
 
+/// How closely Steam tells when a game is due.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Due {
+    #[default]
+    Day,
+    Month,
+    Quarter,
+    Year,
+    /// Only the words of `release_text`.
+    Words,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct QueryItem {
     pub app_id: AppId,
@@ -112,7 +124,7 @@ pub struct QueryItem {
     /// How many reviews.
     pub review_count: u64,
     pub platforms: (bool, bool, bool),
-    /// Release date (unix seconds), 0 if unknown.
+    /// Release date (unix seconds in the time of Steam's store, see [`PACIFIC`]), 0 if unknown.
     pub released: u64,
     /// Steam's top user tags (ids), most applied first.
     pub tags: Vec<u32>,
@@ -121,12 +133,19 @@ pub struct QueryItem {
     /// When an unreleased game is due, as Steam shows it ("Q1 2027",
     /// "Dec 2026", "To be announced"); empty if released.
     pub release_text: String,
+    /// What of `released` holds for an unreleased game.
+    pub due: Due,
     pub is_free: bool,
     /// Its demo, if it has one.
     pub demo: Option<AppId>,
     /// When the discount ends (unix seconds, 0 = no end date or no discount).
     pub discount_ends: u64,
 }
+
+/// Steam's store writes the day of a release as it is on the Pacific coast.
+/// shortcut: winter time all year. A game that came out in the first hour of a
+/// summer day has the day before; take a time zone library if that is ever seen.
+const PACIFIC: u64 = 8 * 3600;
 
 /// The query's price filter. Steam ignores fields it doesn't know.
 fn price_filters(f: &Filters) -> serde_json::Map<String, serde_json::Value> {
@@ -367,10 +386,11 @@ impl From<RawItem> for QueryItem {
             review_score: reviews.as_ref().map(|r| r.review_score).unwrap_or(0),
             review_count: reviews.as_ref().map(|r| r.review_count).unwrap_or(0),
             platforms: i.platforms.map(|p| (p.windows, p.mac, p.steamos_linux)).unwrap_or((true, false, false)),
-            released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).unwrap_or(0),
+            released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).unwrap_or(0).saturating_sub(PACIFIC),
             tags: i.tagids,
             coming_soon: i.release.as_ref().and_then(|r| r.is_coming_soon).unwrap_or(false),
             release_text: i.release.as_ref().filter(|r| r.is_coming_soon == Some(true)).map(release_text).unwrap_or_default(),
+            due: i.release.as_ref().map(due).unwrap_or_default(),
             is_free: i.is_free.unwrap_or(false),
             demo: i.related_items.and_then(|r| r.demo_appid.first().copied()),
         }
@@ -421,13 +441,25 @@ struct RawRelease {
     coming_soon_display: Option<String>,
 }
 
+fn due(r: &RawRelease) -> Due {
+    let told = r.custom_release_date_message.as_deref().is_some_and(|m| !m.trim().is_empty());
+    match r.coming_soon_display.as_deref().unwrap_or("date_full") {
+        _ if told || r.steam_release_date.unwrap_or(0) == 0 => Due::Words,
+        "date_year" => Due::Year,
+        "date_quarter" => Due::Quarter,
+        "date_month" => Due::Month,
+        "text_comingsoon" | "text_tba" => Due::Words,
+        _ => Due::Day,
+    }
+}
+
 /// An unreleased game's due date the way Steam words it.
 fn release_text(r: &RawRelease) -> String {
     if let Some(m) = r.custom_release_date_message.as_deref().filter(|m| !m.trim().is_empty()) {
         return m.trim().to_string();
     }
     let Some(t) = r.steam_release_date.filter(|t| *t > 0) else { return "Coming soon".into() };
-    let (y, m, d) = ymd(t);
+    let (y, m, d) = ymd(t.saturating_sub(PACIFIC));
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let month = MONTHS[(m as usize).saturating_sub(1).min(11)];
     match r.coming_soon_display.as_deref().unwrap_or("date_full") {
@@ -457,7 +489,7 @@ fn ymd(t: u64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod release_tests {
-    use super::{RawRelease, release_text, ymd};
+    use super::{Due, RawRelease, due, release_text, ymd};
     fn r(t: u64, display: &str, msg: Option<&str>) -> RawRelease {
         RawRelease { steam_release_date: Some(t), original_release_date: None, is_coming_soon: Some(true), custom_release_date_message: msg.map(String::from), coming_soon_display: Some(display.into()) }
     }
@@ -470,6 +502,11 @@ mod release_tests {
         assert_eq!(release_text(&r(1_700_000_000, "date_year", None)), "2023");
         assert_eq!(release_text(&r(1_700_000_000, "date_full", Some("Early 2027"))), "Early 2027");
         assert_eq!(release_text(&r(0, "date_full", None)), "Coming soon");
+        let kind = |display, message| due(&r(1_700_000_000, display, message));
+        assert_eq!(["date_full", "date_month", "date_quarter", "date_year", "text_tba"].map(|d| kind(d, None)), [Due::Day, Due::Month, Due::Quarter, Due::Year, Due::Words]);
+        assert_eq!([kind("date_full", Some("Early 2027")), due(&r(0, "date_full", None))], [Due::Words; 2]);
+        // The night of the 15th in Europe is the evening of the 14th at Steam.
+        assert_eq!(release_text(&r(1_799_978_400, "date_full", None)), "14 Jan 2027");
     }
 }
 
