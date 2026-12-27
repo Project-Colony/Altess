@@ -1258,15 +1258,21 @@ impl SteamApp {
     pub fn go_back(&mut self) {
         if let Some((p, a)) = self.back.pop() {
             self.forward.push((self.prefs.page.clone(), self.current_arg.clone()));
-            self.go(p, a);
+            self.return_to(p, a);
         }
     }
 
     pub fn go_forward(&mut self) {
         if let Some((p, a)) = self.forward.pop() {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
-            self.go(p, a);
+            self.return_to(p, a);
         }
+    }
+
+    /// Show a page again, without what its link did: ask a friend to be watched, say.
+    fn return_to(&mut self, page: String, arg: Option<String>) {
+        let arg = crate::links::retained_page_arg(&page, arg.as_deref()).map(String::from);
+        self.go(page, arg);
     }
 
     pub fn apply_actions(&mut self, ctx: &egui::Context, actions: Vec<Action>) {

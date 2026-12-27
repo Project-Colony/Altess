@@ -239,6 +239,11 @@ struct StatusBox {
 }
 
 impl CommunityHome {
+    /// Whether the player is open, or waits for a broadcast.
+    pub(crate) fn watches(&self) -> bool {
+        self.broadcast.is_some()
+    }
+
     fn open_broadcast(&mut self, steam_id: u64) {
         self.broadcast = Some(BroadcastModal { steam_id, page_url: format!("https://steamcommunity.com/broadcast/watch/{steam_id}"), state: BroadcastState::New });
     }
@@ -425,23 +430,28 @@ impl CommunityHome {
                     ui.set_width(wdt);
                     ui.set_min_height(hgt);
                     ui.horizontal(|ui| {
-                        let is_live = match &modal.state {
-                            BroadcastState::Playing { player, .. } => player.is_live(),
-                            _ => true,
-                        };
-                        let pill_bg = if is_live { t.danger } else { t.surface };
-                        let pill_fg = if is_live { Color32::WHITE } else { t.text_dim };
-                        let pill_label = match &modal.state {
-                            BroadcastState::Playing { player, .. } if player.is_paused() => t!("Paused").to_string(),
-                            BroadcastState::Playing { player, .. } if !player.is_live() => format!("-{}s", player.behind_secs().round() as u32),
-                            _ => t!("LIVE").to_string(),
-                        };
-                        w::pill(ui, &pill_label, pill_fg, pill_bg);
+                        // Nothing is live before it plays, nor after a refusal.
+                        if let BroadcastState::Playing { player, .. } = &modal.state {
+                            let is_live = player.is_live();
+                            let pill_bg = if is_live { t.danger } else { t.surface };
+                            let pill_fg = if is_live { Color32::WHITE } else { t.text_dim };
+                            let pill_label = if player.is_paused() {
+                                t!("Paused").to_string()
+                            } else if is_live {
+                                t!("LIVE").to_string()
+                            } else {
+                                format!("-{}s", player.behind_secs().round() as u32)
+                            };
+                            w::pill(ui, &pill_label, pill_fg, pill_bg);
+                        }
                         let heading = match &modal.state {
                             BroadcastState::Playing { stream, .. } if !stream.title.is_empty() => stream.title.as_str(),
                             _ => t!("Steam Broadcast"),
                         };
                         ui.add(egui::Label::new(w::text_semibold(heading, 15.0, t.text)).truncate());
+                        if let Some(who) = ctx.state.personas.get(&modal.steam_id) {
+                            ui.label(w::text(who.name.as_str(), 12.5, t.text_dim));
+                        }
                         if let BroadcastState::Playing { stream, .. } = &modal.state
                             && stream.viewers > 0
                         {
