@@ -254,11 +254,7 @@ impl Pager {
 impl Profile {
     /// The comments: how many there are and their pages, the field, then each
     /// with its author.
-    pub(super) fn steam_comments(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool) {
-        let wall = wall(ctx, id);
-        if wall == model::ProfileWall::Closed {
-            return;
-        }
+    pub(super) fn steam_comments(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool, wall: model::ProfileWall) {
         let data = ctx.state.comments.get(&id).cloned();
         let total = data.as_ref().and_then(|d| d.as_ref().ok()).map_or(0, |d| d.total);
         let per = model::COMMENTS_PER_PAGE;
@@ -574,11 +570,11 @@ mod tests {
     fn the_field_for_a_comment_stands_where_steam_takes_one() {
         use model::ProfileWall::*;
         for (wall, field, comments) in [(None, true, true), (Some(Unknown), true, true), (Some(Open), true, true), (Some(ReadOnly), false, true), (Some(Closed), false, false)] {
-            for steam in [true, false] {
+            for (steam, own_layout) in [(true, false), (false, false), (false, true)] {
                 let mut bench = Bench::new();
                 if !steam {
                     bench.theme.widget_style = Default::default();
-                    bench.profile.flags.lock().unwrap().steam_profile_ui = true;
+                    bench.profile.flags.lock().unwrap().steam_profile_ui = !own_layout;
                 }
                 if let Some(wall) = wall {
                     bench.state.profile_pages.insert(2, Ok(model::ProfilePage { wall, ..Default::default() }));
@@ -586,7 +582,7 @@ mod tests {
                 bench.draw();
                 let texts = bench.draw().1;
                 let has = |text: &str| texts.iter().any(|t| t.0 == text);
-                assert_eq!((has("Add a comment") || has("Add a comment…"), has("Nova")), (field, comments), "{wall:?} {steam} {texts:?}");
+                assert_eq!((has("Add a comment") || has("Add a comment…"), has("Nova")), (field, comments), "{wall:?} {steam} {own_layout} {texts:?}");
             }
         }
     }

@@ -100,10 +100,15 @@ impl Profile {
 
     /// Ask once for Steam's profile page data; `None` until it arrives.
     pub(super) fn page_data(&mut self, ctx: &mut Ctx, id: SteamId) -> Option<Result<ProfilePage, String>> {
-        if !ctx.state.profile_pages.contains_key(&id) && self.page_requested.insert(id) {
-            ctx.send(Command::LoadProfilePage { steam_id: id, language: i18n::language().steam_name().into() });
-        }
+        self.load_page(ctx, id);
         ctx.state.profile_pages.get(&id).cloned()
+    }
+
+    pub(super) fn load_page(&mut self, ctx: &Ctx, id: SteamId) {
+        if self.pages.load(ctx.state, id, |c| ctx.send(c)) {
+            self.comment_start.remove(&id);
+            ctx.send(Command::LoadComments { steam_id: id, start: 0 });
+        }
     }
 
     /// The header's right side, as on Steam: Level, the featured badge, the
