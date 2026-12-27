@@ -4,6 +4,7 @@
 //! has a sale, its picture and its pattern are behind them.
 
 use super::*;
+use crate::steam::friends::follow_keyboard;
 use store::sale::{FrontPage, SaleArt};
 
 /// The tall pictures: 373 x 447 at a width of 1152, 16 apart.
@@ -264,29 +265,27 @@ impl Store {
         ui.add_space(20.0);
         let size = card_size(ui.available_width() - 32.0, columns);
         let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 79.0 + size.y + 52.0), Sense::hover());
-        if ui.is_rect_visible(panel) {
-            // The pattern of a sale shows through.
-            let (left, right) = match (self.sale().is_some(), columns) {
-                (false, _) => (hex(0x163b54), hex(0x233a5c)),
-                (true, 3) => (rgba(43, 64, 101, 205), rgba(43, 64, 101, 205)),
-                (true, _) => (rgba(28, 76, 101, 166), rgba(40, 77, 131, 128)),
-            };
-            w::gradient_rounded(ui.painter(), panel, left, right, true, CornerRadius::same(3));
-            let mut head = ui.new_child(egui::UiBuilder::new().max_rect(panel.shrink2(vec2(16.0, 0.0)).translate(vec2(0.0, 15.0))));
-            if web::heading(&mut head, &list.title, Some(t!("See all|store"))) {
-                self.open(View::Section(list.id.clone()));
-            }
-            let pages = list.items.len().div_ceil(columns);
-            let page = self.shelf_page.get(&list.id).copied().unwrap_or(0).min(pages.saturating_sub(1));
-            let row = Rect::from_min_size(panel.min + vec2(16.0, 79.0), vec2(panel.width() - 32.0, size.y));
-            for (i, item) in list.items.iter().skip(page * columns).take(columns).enumerate() {
-                let rect = Rect::from_min_size(row.min + vec2(i as f32 * (size.x + 12.0), 0.0), size);
-                self.steam_card(ui, (&list.id, i), rect, item);
-            }
-            let beside = Rect::from_min_max(pos2(panel.left(), row.top()), pos2(panel.right(), row.bottom() - 28.0));
-            if let Some(page) = turn(ui, &list.id, beside, row.bottom() + 16.0, pages, page) {
-                self.shelf_page.insert(list.id.clone(), page);
-            }
+        // The pattern of a sale shows through.
+        let (left, right) = match (self.sale().is_some(), columns) {
+            (false, _) => (hex(0x163b54), hex(0x233a5c)),
+            (true, 3) => (rgba(43, 64, 101, 205), rgba(43, 64, 101, 205)),
+            (true, _) => (rgba(28, 76, 101, 166), rgba(40, 77, 131, 128)),
+        };
+        w::gradient_rounded(ui.painter(), panel, left, right, true, CornerRadius::same(3));
+        let mut head = ui.new_child(egui::UiBuilder::new().max_rect(panel.shrink2(vec2(16.0, 0.0)).translate(vec2(0.0, 15.0))));
+        if web::heading(&mut head, &list.title, Some(t!("See all|store"))) {
+            self.open(View::Section(list.id.clone()));
+        }
+        let pages = list.items.len().div_ceil(columns);
+        let page = self.shelf_page.get(&list.id).copied().unwrap_or(0).min(pages.saturating_sub(1));
+        let row = Rect::from_min_size(panel.min + vec2(16.0, 79.0), vec2(panel.width() - 32.0, size.y));
+        for (i, item) in list.items.iter().skip(page * columns).take(columns).enumerate() {
+            let rect = Rect::from_min_size(row.min + vec2(i as f32 * (size.x + 12.0), 0.0), size);
+            self.steam_card(ui, (&list.id, i), rect, item);
+        }
+        let beside = Rect::from_min_max(pos2(panel.left(), row.top()), pos2(panel.right(), row.bottom() - 28.0));
+        if let Some(page) = turn(ui, &list.id, beside, row.bottom() + 16.0, pages, page) {
+            self.shelf_page.insert(list.id.clone(), page);
         }
         ui.add_space(20.0);
     }
@@ -331,10 +330,8 @@ impl Store {
         let rows = if games.is_none() { ROWS } else { shown.len() };
         let list = rows as f32 * STEP - 10.0;
         let high = (list + 26.0).max(beside.as_ref().map_or(0.0, |b| b.height)).max(825.0);
+        // What is outside of the window is there for the keyboard, which moves the page to it.
         let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), head + high + 15.0), Sense::hover());
-        if !ui.is_rect_visible(band) {
-            return;
-        }
         w::gradient(ui.painter(), band, paint.band, Color32::TRANSPARENT, false);
         let (left, right) = band.with_max_y(band.top() + 2.0).split_left_right_at_fraction(0.5);
         w::gradient(ui.painter(), left, Color32::TRANSPARENT, paint.line, true);
@@ -349,9 +346,6 @@ impl Store {
         let (mut open, mut on) = (None, None);
         for i in 0..rows {
             let row = Rect::from_min_size(place.min + vec2(0.0, i as f32 * STEP), vec2(place.width(), ROW));
-            if !ui.is_rect_visible(row) {
-                continue;
-            }
             let Some((item, true)) = shown.get(i).copied() else {
                 ui.painter().rect_filled(row, web::SQUARE, paint.row);
                 continue;
@@ -368,7 +362,9 @@ impl Store {
             }
         }
         self.point(ui, on, picked.map(|p| p.app_id));
-        if let (Some(item), Some(beside)) = (picked, beside) {
+        if let (Some(item), Some(beside)) = (picked, beside)
+            && ui.is_rect_visible(band)
+        {
             // It stays in the window while the list goes by.
             let down = (ui.clip_rect().top() - place.top()).clamp(0.0, high - beside.height);
             let area = Rect::from_min_size(pos2(place.right() + 10.0, place.top() + down), vec2(side, beside.height));
@@ -425,6 +421,7 @@ impl Store {
                 p.rect_filled(rect.with_min_y(rect.bottom() - 3.0), web::SQUARE, paint.mark);
             }
             s::focus(ui, &resp, rect, web::SQUARE);
+            follow_keyboard(ui, &resp);
             if resp.clicked() {
                 let home = &mut self.steam.home;
                 (home.tab, home.picked) = (Some(tab), None);
@@ -463,6 +460,7 @@ impl Store {
             }
             s::galley(ui.painter(), pos2(rect.left() + 18.0, end.y), Align::Min, text, web::TEXT);
             s::focus(ui, &resp, rect, web::SQUARE);
+            follow_keyboard(ui, &resp);
             if resp.clicked() {
                 match name {
                     "free" => self.steam.home.no_free = on,
@@ -615,6 +613,9 @@ struct Beside {
 /// A game in a list under a tab: its small picture, its name, tags and day at the left, the price in the lower right corner.
 fn tab_row(ui: &Ui, row: Rect, item: &QueryItem, tags: &str, lit: bool, mark: Mark, paint: &Paint) -> Response {
     let resp = web::spot(ui, ("tab game", item.app_id), row, &item.name);
+    if !ui.is_rect_visible(row) {
+        return resp;
+    }
     let p = ui.painter();
     p.rect_filled(row, web::SQUARE, w::mix(paint.row, paint.lit, if lit { 1.0 } else { web::over(ui, &resp) }));
     let picture = row.with_max_x(row.left() + 231.0);
@@ -911,6 +912,32 @@ mod tests {
         }
         bench.frame(tabs);
         assert_eq!(bench.store.steam.home.picked, Some(102));
+    }
+
+    #[test]
+    fn the_keyboard_reaches_every_game_of_a_list_in_a_low_window() {
+        // 658 points as in a window of 1280 x 800, with a page above the lists.
+        let mut bench = tabbed(None);
+        let page = |store: &mut Store, ui: &mut Ui, _: &Theme, _: &mut Ctx| {
+            egui::ScrollArea::vertical().max_height(658.0).show(ui, |ui| {
+                web::spot(ui, "above", Rect::from_min_size(ui.cursor().min, vec2(100.0, 20.0)), "above");
+                ui.add_space(2000.0);
+                store.tabs(ui, &Default::default(), true);
+            });
+        };
+        let mut seen = Vec::new();
+        for _ in 0..17 {
+            bench.events = vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+            bench.frame(page);
+            // The page moves to what has the focus.
+            for _ in 0..3 {
+                bench.frame(page);
+            }
+            seen.extend(bench.store.steam.home.picked);
+        }
+        seen.dedup();
+        // The one above, four tabs and two boxes to tick, then ten games. The first shows from the start.
+        assert_eq!(seen, (102..=110).collect::<Vec<_>>());
     }
 
     #[test]

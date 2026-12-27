@@ -97,6 +97,7 @@ pub fn spot(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, nam
 fn named(ui: &Ui, resp: Response, role: Role, name: &str) -> Response {
     resp.widget_info(|| WidgetInfo::labeled(role, ui.is_enabled(), name));
     s::focus(ui, &resp, resp.rect, ROUND);
+    super::friends::follow_keyboard(ui, &resp);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

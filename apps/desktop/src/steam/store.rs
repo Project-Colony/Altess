@@ -135,9 +135,6 @@ impl Store {
         let size = card_size(ui.available_width(), columns);
         for (r, row) in items.chunks(columns).enumerate() {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y + 12.0), Sense::hover());
-            if !ui.is_rect_visible(line) {
-                continue;
-            }
             for (i, item) in row.iter().enumerate() {
                 let rect = Rect::from_min_size(line.min + vec2(i as f32 * (size.x + 12.0), 0.0), size);
                 self.steam_card(ui, (id, r, i), rect, item);
