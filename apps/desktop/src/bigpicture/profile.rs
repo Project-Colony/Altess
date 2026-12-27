@@ -334,7 +334,7 @@ impl ProfileState {
             self.social_requested.remove(&id);
         } else if self.social_requested.insert(id) {
             if !have_badges {
-                client.send(Command::LoadBadges { steam_id: id });
+                client.send(Command::LoadBadges { steam_id: id, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
             }
             if !have_comments {
                 client.send(Command::LoadComments { steam_id: id, start: 0 });
@@ -1524,7 +1524,7 @@ pub(super) fn badges_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: 
 pub(super) fn cards_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, raw_id: SteamId, app: AppId, foil: bool) -> f32 {
     let id = if raw_id == 0 { f.app.state.steam_id } else { raw_id };
     if bp.profile.lists_requested.insert((id, 4, app * 2 + u32::from(foil))) {
-        f.app.client.send(Command::LoadCardSet { steam_id: id, app_id: app, foil });
+        f.app.client.send(Command::LoadCardSet { steam_id: id, app_id: app, foil, language: i18n::language().steam_name().into() });
     }
     let s = f.s;
     let left = f.view.left() + f.pad;
@@ -2582,7 +2582,7 @@ fn edit_badge(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f32, mut y:
     let badges = f.app.state.badges.get(&me).cloned();
     if badges.is_none() && !bp.profile.edit.badges_asked {
         bp.profile.edit.badges_asked = true;
-        f.app.client.send(Command::LoadBadges { steam_id: me });
+        f.app.client.send(Command::LoadBadges { steam_id: me, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
     }
     let mut d = match bp.profile.edit.draft.clone() {
         Some(d) => d,

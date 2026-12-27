@@ -76,6 +76,11 @@ pub struct State {
     pub ignored_apps: std::collections::HashSet<AppId>,
     /// Your Steam Points Shop balance, when loaded.
     pub points_balance: Option<u64>,
+    /// The community items of the games that were asked about: the number of
+    /// each by its number among those of its game.
+    pub owned_items: HashMap<AppId, HashMap<u32, u64>>,
+    /// The games whose emoticons and backgrounds the account may buy with points.
+    pub reward_apps: Option<std::collections::HashSet<AppId>>,
     /// Games you follow in the store.
     pub followed_apps: std::collections::HashSet<AppId>,
     /// Games marked as private (`None`: unknown, Steam hasn't said).
@@ -421,7 +426,22 @@ impl State {
             Event::PointsBalance(Ok(pts)) => {
                 self.points_balance = Some(*pts);
             }
-            Event::PointsBalance(Err(_)) => {}
+            // An older number would be wrong after a purchase.
+            Event::PointsBalance(Err(_)) => self.points_balance = None,
+            Event::OwnedItems { apps, result: Ok(items) } => {
+                for app in apps {
+                    self.owned_items.insert(*app, items.iter().filter(|i| i.0 == *app).map(|i| (i.1, i.2)).collect());
+                }
+            }
+            Event::RewardApps(Ok(apps)) => self.reward_apps = Some(apps.iter().copied().collect()),
+            Event::OwnedItems { .. } | Event::RewardApps(_) | Event::RewardBought { .. } | Event::Gift { .. } | Event::RewardEquipped { .. } | Event::BadgeCrafted { .. } => {}
+            // Steam sends the new licenses too; until they are read the game would still be listed.
+            Event::GameGivenUp { app_id, result: Ok(()) } => {
+                if let Some(apps) = &mut self.apps {
+                    apps.remove(app_id);
+                }
+            }
+            Event::GameGivenUp { .. } => {}
             Event::AppIgnored { app_id, ignored, result } => {
                 if result.is_ok() && *ignored {
                     self.ignored_apps.insert(*app_id);

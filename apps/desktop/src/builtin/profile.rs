@@ -618,7 +618,7 @@ impl Profile {
             self.social_requested.remove(&id);
         } else if self.social_requested.insert(id) {
             if !have_badges {
-                ctx.send(Command::LoadBadges { steam_id: id });
+                ctx.send(Command::LoadBadges { steam_id: id, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
             }
             if !have_comments {
                 ctx.send(Command::LoadComments { steam_id: id, start: 0 });

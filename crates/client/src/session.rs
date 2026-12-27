@@ -1904,8 +1904,8 @@ async fn online(
                         }
                     });
                 }
-                Some(Command::LoadBadges { steam_id }) => st.with_web(sink, move |web, sink| async move {
-                    let result = crate::social::badges(web.as_deref().ok(), steam_id).await;
+                Some(Command::LoadBadges { steam_id, language, order, page }) => st.with_web(sink, move |web, sink| async move {
+                    let result = crate::social::badges(web.as_deref().ok(), steam_id, &language, order, page).await;
                     sink(Event::Badges { steam_id, result });
                 }),
                 Some(Command::LoadReviews { steam_id, page }) => st.with_web(sink, move |web, sink| async move {
@@ -1978,9 +1978,20 @@ async fn online(
                     };
                     sink(Event::TradeOfferSent { partner, result });
                 }),
-                Some(Command::LoadCardSet { steam_id, app_id, foil }) => st.with_web(sink, move |web, sink| async move {
-                    let result = crate::social::card_set(web.as_deref().ok(), steam_id, app_id, foil).await;
+                Some(Command::LoadCardSet { steam_id, app_id, foil, language }) => st.with_web(sink, move |web, sink| async move {
+                    let result = crate::social::card_set(web.as_deref().ok(), steam_id, app_id, foil, &language).await;
                     sink(Event::CardSet { steam_id, app_id, foil, result });
+                }),
+                Some(Command::CraftBadge { app_id, foil, craft }) => st.with_web(sink, move |web, sink| async move {
+                    let result = match web {
+                        Ok(web) => crate::once::craft(&web, app_id, foil, &craft).await,
+                        // Without a sign-in nothing was sent.
+                        Err(_) => Err(crate::once::Miss::Nothing),
+                    };
+                    if let Err(e) = &result {
+                        tracing::warn!("craft the badge of {app_id}: {e:?}");
+                    }
+                    sink(Event::BadgeCrafted { app_id, foil, result });
                 }),
                 Some(Command::LoadNotifications) => st.load_notifications(sink),
                 Some(Command::MarkNotificationsRead { ids }) => st.mark_read(ids, sink),
@@ -2276,6 +2287,60 @@ async fn online(
                     tokio::spawn(async move {
                         let res = fetch_points_balance(&conn, &refresh, me).await;
                         sink(Event::PointsBalance(res));
+                    });
+                }
+                Some(Command::LoadOwnedItems { apps }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::owned(&conn, &apps).await.inspect_err(|e| tracing::warn!("community items: {e}"));
+                        sink(Event::OwnedItems { apps, result });
+                    });
+                }
+                Some(Command::LoadRewardApps) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::RewardApps(crate::once::reward_apps(&conn).await)) });
+                }
+                Some(Command::BuyReward(order)) => {
+                    let (conn, sink, refresh, me) = (conn.clone(), sink.clone(), st.refresh_token.clone(), st.me);
+                    tokio::spawn(async move {
+                        let (result, has) = crate::once::buy(&conn, &order).await;
+                        if let Err(e) = &result {
+                            tracing::warn!("buy item {} of the Points Shop: {e:?}", order.defid);
+                        }
+                        sink(Event::PointsBalance(fetch_points_balance(&conn, &refresh, me).await));
+                        sink(Event::OwnedItems { apps: order.gives.iter().map(|g| g.0).collect(), result: has });
+                        sink(Event::RewardBought { defid: order.defid, result });
+                    });
+                }
+                Some(Command::LoadGift { language }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::gift(&conn, &language).await.map_err(|_| crate::once::Miss::Unknown);
+                        sink(Event::Gift { taken: false, result });
+                    });
+                }
+                Some(Command::TakeGift { language }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::take_gift(&conn, &language).await.inspect_err(|e| tracing::warn!("free item: {e:?}"));
+                        if let Some(app) = result.as_ref().ok().and_then(|g| g.item.as_ref()).map(|i| i.app_id) {
+                            sink(Event::OwnedItems { apps: vec![app], result: crate::once::owned(&conn, &[app]).await });
+                        }
+                        sink(Event::Gift { taken: true, result });
+                    });
+                }
+                Some(Command::EquipReward { class, app_id, id }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::equip(&conn, class, app_id, id).await.inspect_err(|e| tracing::warn!("equip item {id}: {e}"));
+                        sink(Event::RewardEquipped { id, result });
+                    });
+                }
+                Some(Command::GiveUpGame { app_id }) => {
+                    let (conn, sink) = (conn.clone(), sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::once::give_up(&conn, app_id).await.inspect_err(|e| tracing::warn!("give up {app_id}: {e:?}"));
+                        sink(Event::GameGivenUp { app_id, result });
                     });
                 }
                 Some(Command::SkipDiscoveryQueueItem { app_id }) => {

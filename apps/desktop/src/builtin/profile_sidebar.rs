@@ -144,7 +144,7 @@ impl Profile {
                     ui.label(w::text(&b.detail, 12.5, t.text_dim));
                 });
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), unlocked: String::new(), url: b.url.clone() });
+                    super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
                 }
             });
         } else if mine && page.is_some() {
@@ -221,7 +221,7 @@ impl Profile {
                         }
                         let tip = if b.detail.is_empty() { b.name.clone() } else { format!("{}\n{}", b.name, b.detail) };
                         if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), unlocked: String::new(), url: b.url.clone() });
+                            super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
                         }
                     }
                 });
@@ -729,7 +729,7 @@ fn game_badge(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, b: &model::Pag
     ui.painter().galley(pos2(x, top + name.size().y + 2.0), detail, t.text);
     let tip = if b.detail.is_empty() { b.name.clone() } else { format!("{}\n{}", b.name, b.detail) };
     if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), unlocked: String::new(), url: b.url.clone() });
+        super::open_badge(ctx, id, &model::Badge { title: b.name.clone(), icon: Some(b.icon.clone()), detail: b.detail.clone(), url: b.url.clone(), ..Default::default() });
     }
 }
 

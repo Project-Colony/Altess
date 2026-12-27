@@ -574,7 +574,7 @@ impl Profile {
         let badges = ctx.state.badges.get(&me).cloned();
         if badges.is_none() && !self.edit.badges_asked {
             self.edit.badges_asked = true;
-            ctx.send(Command::LoadBadges { steam_id: me });
+            ctx.send(Command::LoadBadges { steam_id: me, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
         }
         let Some(d) = self.edit.draft.as_mut() else { return };
         section_title(

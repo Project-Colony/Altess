@@ -1669,6 +1669,48 @@ pub struct CardSet {
     /// e.g. "No card drops remaining" (only on your own profile).
     pub drops: String,
     pub cards: Vec<Card>,
+    /// What the first craft gives, while there is no badge: its name and, as its level, the XP.
+    pub first: Option<CardBadge>,
+    /// The badge of the next level (only on your own profile), and the words over it.
+    pub next: Option<CardBadge>,
+    pub progress: String,
+    /// What can be crafted now: one level, and as many as there are cards for.
+    pub craft: Vec<Craft>,
+}
+
+/// A button of a badge's page that makes its cards into the badge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Craft {
+    /// The words on it, in the language of the page.
+    pub label: String,
+    pub series: u32,
+    pub levels: u32,
+}
+
+/// A badge that was just made, and what Steam gave with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crafted {
+    pub name: String,
+    pub icon: String,
+    /// e.g. "Stardew Valley Badge".
+    pub game: String,
+    pub xp: String,
+    /// Unix seconds.
+    pub time: u64,
+    pub gifts: Vec<CraftGift>,
+    /// The Steam level that was reached with it.
+    pub level: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftGift {
+    /// What kind of thing it is, over the box ("" for none).
+    pub label: String,
+    pub title: String,
+    pub about: String,
+    pub image: String,
+    /// 2 to 6 for what is given seldom.
+    pub rarity: u8,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1689,6 +1731,8 @@ pub struct Card {
     pub count: u32,
     /// e.g. "1 of 8, Series 1".
     pub series: String,
+    /// Its page in the Market, which Steam names for the missing cards of your own set.
+    pub market: String,
 }
 
 /// A badge on a profile.
@@ -1701,6 +1745,13 @@ pub struct Badge {
     /// e.g. "Unlocked Oct 14 @ 10:06am".
     pub unlocked: String,
     pub url: String,
+    /// The words on the button when the next level can be crafted.
+    pub craft: String,
+    /// On your own profile: the lines at the right of the title (hours, card
+    /// drops), how many cards are there, and their pictures.
+    pub notes: Vec<String>,
+    pub progress: String,
+    pub cards: Vec<(String, bool)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1712,6 +1763,22 @@ pub struct Badges {
     /// 0..1 progress to the next level.
     pub progress: f32,
     pub items: Vec<Badge>,
+    pub order: BadgeOrder,
+    /// Steam lists 150 at a time. With more than those: this page (from 1), how
+    /// many there are, and e.g. "Showing 1-150 of 3,090 badges".
+    pub page: u32,
+    pub pages: u32,
+    pub showing: String,
+}
+
+/// How Steam sorts the badges of a profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BadgeOrder {
+    /// What can be crafted, then what is complete.
+    #[default]
+    Completed,
+    Name,
+    Rarity,
 }
 
 /// A Steam download region with the download speed (and connection time)

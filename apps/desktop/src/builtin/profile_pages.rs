@@ -91,7 +91,7 @@ impl Profile {
     fn card_set(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId) {
         let (app, foil) = self.cards;
         if self.lists_requested.insert((id, Section::Cards, app * 2 + u32::from(foil))) {
-            ctx.send(Command::LoadCardSet { steam_id: id, app_id: app, foil });
+            ctx.send(Command::LoadCardSet { steam_id: id, app_id: app, foil, language: i18n::language().steam_name().into() });
         }
         let set = match ctx.state.card_sets.get(&(id, app, foil)).cloned() {
             None => {
