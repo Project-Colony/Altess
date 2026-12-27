@@ -33,6 +33,8 @@ pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
 pub mod system_info;
+pub mod voice;
+pub mod voice_web;
 pub mod web_style;
 
 /// What the views remember between frames, one structure per file.
@@ -49,6 +51,7 @@ pub struct State {
     pub login: login::State,
     pub launch: launch::State,
     pub small_mode: small_mode::State,
+    pub voice: voice::State,
 }
 
 /// A time of the day in seconds: "2:44", in English "2:44 AM".
@@ -65,8 +68,10 @@ pub fn clock(time: u64) -> String {
 /// up over every page. Called on every frame, also while the main window is
 /// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    voice::follow(app, ctx);
     let steam = ui::steam(&app.prefs.theme);
     if steam {
+        voice::questions(app, ctx);
         settings_window::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);

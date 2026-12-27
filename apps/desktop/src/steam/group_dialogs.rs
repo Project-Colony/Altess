@@ -67,11 +67,12 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
         }
         GroupModal::InviteFriends { group_id, chat_id, filter, selected } => {
             let Some(g) = state.chat_groups.get(group_id) else { return true };
-            s::dialog_title(ui, t!("Invite to Group Chat"), false);
+            let voice = chat_id.and_then(|c| g.channel(c)).is_some_and(|r| r.voice_allowed);
+            s::dialog_title(ui, if voice { t!("Invite Friend to Voice") } else { t!("Invite to Group Chat") }, false);
             s::dialog_text(ui, &state.group_display_name(g));
             s::field_title(ui, t!("Select from your Friends List"));
             s::search(ui, filter, t!("Search Friends"), ui.available_width(), 32.0);
-            tick_friends(ui, state, filter, selected, |id| !g.members.iter().any(|m| m.steam_id == id), 330.0);
+            tick_friends(ui, state, filter, selected, |id| voice || !g.members.iter().any(|m| m.steam_id == id), 330.0);
             answer(ui, (t!("Invite Friends|steam"), Look::Blue, !selected.is_empty()), false, || {
                 for friend in selected.iter().copied() {
                     client.send(Command::InviteToChatGroup { group_id: *group_id, chat_id: *chat_id, friend });

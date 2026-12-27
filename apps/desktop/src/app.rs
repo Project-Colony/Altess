@@ -842,7 +842,7 @@ impl SteamApp {
 
     /// "Do Not Disturb" from the menu of one's own state. Only the Steam
     /// interface has that menu, so it does not count in another.
-    fn do_not_disturb(&self) -> bool {
+    pub(crate) fn do_not_disturb(&self) -> bool {
         self.prefs.steam_friends.do_not_disturb && ui::steam(&self.prefs.theme)
     }
 
@@ -1054,11 +1054,15 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
+                // A session has begun, which knows nothing yet.
+                Event::Voice(VoiceEvent::Ready(_)) => self.steam.voice.told = None,
                 Event::Voice(VoiceEvent::Line { friend, line: CallLine::Calls, .. }) => {
                     let name = self.state.persona(*friend).display_name();
                     self.alert(now, hidden, name, i18n::t!("Voice Chat Request").into(), TrayCmd::Chat(ChatTarget::Friend(*friend)), News::Call(*friend));
+                    crate::steam::chat::ring(self, ctx, *friend);
                 }
                 Event::Voice(VoiceEvent::Problem(why) | VoiceEvent::Ended(CallEnd::Failed(why))) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
+                Event::Voice(VoiceEvent::Ended(CallEnd::Idle)) => crate::steam::voice::left(self, now),
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
                         let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));

@@ -5,7 +5,7 @@
 
 use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
 use super::picker::{self, Completion, Picked};
-use super::{effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
+use super::{effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window, voice};
 use crate::app::SteamApp;
 use crate::builtin::chat_render;
 use crate::builtin::community::{Attach, Sender, attach, game_invite_card};
@@ -33,7 +33,7 @@ const TAB: Vec2 = vec2(189.0, 36.0);
 /// Height of the row with the tabs.
 const TABS_HIGH: f32 = 45.0;
 /// The channels at the left of a group and its members at the right.
-const CHANNELS_WIDE: f32 = 200.0;
+pub(super) const CHANNELS_WIDE: f32 = 200.0;
 const MEMBERS_WIDE: f32 = 220.0;
 /// Text of a message, and of one's own in a group.
 const TEXT: Color32 = hex(0xc1c6cf);
@@ -99,6 +99,8 @@ impl State {
     fn unread(&self, state: &Client, target: ChatTarget, front: bool) -> bool {
         let seen = front && self.read;
         match target {
+            // Somebody who calls waits too.
+            ChatTarget::Friend(id) if voice::calls(state, id) => true,
             ChatTarget::Friend(id) => !seen && state.unread.get(&id).is_some_and(|n| *n > 0),
             ChatTarget::Group(id) => state.chat_groups.get(&id).is_some_and(|g| {
                 let channel = self.groups.get(&id).and_then(|s| s.chat_id).filter(|_| seen);
@@ -163,6 +165,22 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
     ctx.request_repaint_of(ViewportId::ROOT);
     ctx.request_repaint_of(window_id());
     true
+}
+
+/// A friend calls: as in Steam their chat opens, behind the one that is in front.
+/// Not over a game, where the overlay tells of it.
+pub fn ring(app: &mut SteamApp, ctx: &egui::Context, friend: SteamId) {
+    if !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() {
+        return;
+    }
+    let target = ChatTarget::Friend(friend);
+    if !app.steam.chat.tabs.contains(&target) {
+        app.steam.chat.tabs.push(target);
+        app.client.send(Command::LoadHistory { friend });
+    }
+    app.friends_window.chat.get_or_insert(target);
+    ctx.request_repaint_of(ViewportId::ROOT);
+    ctx.request_repaint_of(window_id());
 }
 
 /// Chooses the channel that a chat with a group shows.
@@ -231,6 +249,7 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let mut view = std::mem::take(&mut app.steam.chat);
     let mut asked = Vec::new();
     let mut picked = Some(front);
+    let before = view.tabs.clone();
     let focused = ui.input(|i| i.viewport().focused != Some(false));
     if ctx.memory(|m| m.top_modal_layer().is_none()) {
         keys(ui, &mut view.tabs, &mut picked);
@@ -295,7 +314,7 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         actions.extend(seen.join);
         // The name over a message has the card and the menu of its author.
         with_cx(app, actions, &mut asked, |cx| {
-            for (p, resp) in &seen.people {
+            for (p, resp) in seen.people.iter().chain(&seen.voices) {
                 view.card.hover(ui, p.steam_id, resp.rect, resp.hovered(), false);
                 menu::person_in_chat(resp, cx, p, front == ChatTarget::Friend(p.steam_id), |_, _| {});
             }
@@ -309,6 +328,10 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
         view.tabs.clear();
         picked = None;
     }
+    let closed: Vec<ChatTarget> = before.into_iter().filter(|t| !view.tabs.contains(t)).collect();
+    // The question stands where the player still is.
+    let window = if !view.tabs.is_empty() { window_id() } else if app.friends_window.open { list::window_id() } else { ViewportId::ROOT };
+    voice::closed(app, &closed, window);
     if picked != Some(front) {
         // The title follows the tab, and it is the main window that sets it.
         view.read = false;
@@ -320,6 +343,7 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     app.steam.chat = view;
     finish(app, &ctx, asked, actions);
     dialogs::show(app, &ctx);
+    voice::questions(app, &ctx);
     chat_render::show_lightbox(&ctx, &theme);
 }
 
@@ -533,7 +557,11 @@ fn tab(ui: &mut Ui, cx: &mut Cx, target: ChatTarget, front: bool, new: bool, lin
         }
     }
     let y = rect.center().y;
-    let face = Rect::from_min_size(pos2(rect.left() + 10.0, y - 12.0), Vec2::splat(24.0));
+    let call = cx.state.voice.call.as_ref().filter(|c| voice::chat_of(c) == target);
+    if let Some(call) = call {
+        voice::on_tab(ui, rect, call, front);
+    }
+    let face = Rect::from_min_size(pos2(rect.left() + if call.is_some() { 26.0 } else { 10.0 }, y - 12.0), Vec2::splat(24.0));
     let cross = Rect::from_center_size(pos2(rect.right() - 18.0, y), Vec2::splat(12.0));
     let (left, person) = match target {
         ChatTarget::Friend(id) => {
@@ -789,6 +817,17 @@ fn notice(ui: &mut Ui, text: &str) {
     ui.painter().galley(pos2(rect.right() - 16.0, rect.top() + 1.5), words, Color32::PLACEHOLDER);
 }
 
+/// What the chat tells of a call, at the right in slanted letters.
+fn told_of_call(ui: &mut Ui, text: &str) {
+    let format = egui::TextFormat { line_height: Some(18.0), italics: true, ..egui::TextFormat::simple(w::font(14.0), hex(0x5097b4)) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = ui.available_width() - 44.0;
+    job.halign = Align::Max;
+    let words = ui.painter().layout_job(job);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), words.size().y + 3.0), Sense::hover());
+    ui.painter().galley(pos2(rect.right() - 44.0, rect.top()), words, Color32::PLACEHOLDER);
+}
+
 /// The place of a message under the name of who wrote it.
 fn under_author(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new().inner_margin(Margin { left: 32, right: 16, top: 1, bottom: 2 }).show(ui, |ui| {
@@ -835,9 +874,11 @@ struct Seen {
     end: bool,
     /// Who wrote them, with the places of the names.
     people: Vec<(Persona, egui::Response)>,
+    /// Who is in a voice chat here, with the places of the names or pictures.
+    voices: Vec<(Persona, egui::Response)>,
     /// Something was sent.
     sent: bool,
-    /// A game to join.
+    /// A game to join, or a page to open.
     join: Option<Action>,
 }
 
@@ -1184,13 +1225,16 @@ pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend
     Some(with_friend(ui, t, state, client, friend, input, height, in_overlay, None).join)
 }
 
+/// The bar of a voice chat stands over the messages while there is one.
 /// `more`: there is a button over the messages for a group chat with this friend.
 /// It is set to true by a click.
 #[allow(clippy::too_many_arguments)]
 fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool, more: Option<&mut bool>) -> Seen {
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let id = ui.scope_id().with(("steam-body", friend));
-    let mut join = None;
+    let k = voice::over_chat(ui, id, state, friend);
+    let (talks, mut join) = if k > 0.0 { voice::friend_bar(ui, all.with_max_y(all.top() + voice::OVER_CHAT), state, client, friend, k) } else { (None, None) };
+    let all = all.with_min_y((all.top() + voice::OVER_CHAT * k).round());
     let loaded = state.chats.get(&friend);
     let msgs: Vec<Said> = loaded.into_iter().flatten().map(Said::by_friend).filter(|m| !m.is_empty()).collect();
     let field = entry(ui, id, all, input, true, ChatRecipient::Friend(friend), t, state, client, in_overlay, |_, _| {});
@@ -1206,17 +1250,29 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
     let round = Rect::from_min_size(pos2(messages.right() - 48.0, messages.top() + 8.0), Vec2::splat(32.0));
     let shown = Shown::new(id, t, state, client, Room::Friend(friend), more.is_some().then_some(round));
     let mut people = Vec::new();
+    // What is told of calls stands between the messages.
+    enum Row<'a, 'm> {
+        Said(&'m Said<'a>),
+        Call(u64, model::voice::CallLine),
+    }
+    let calls = state.call_lines.get(&friend).into_iter().flatten().map(|(time, line)| Row::Call(*time, *line));
+    let mut rows: Vec<Row> = msgs.iter().map(Row::Said).chain(calls).collect();
+    let time = |row: &Row| match row { Row::Said(m) => m.name.0, Row::Call(time, _) => *time };
+    rows.sort_by_key(time);
+    let mark = |row: &Row| match row { Row::Said(m) => m.mark(false), Row::Call(time, _) => Mark { from: 0, time: *time, notice: true, alone: false, deed: false } };
     let end = history(ui, id, messages, typing, |ui| {
-        for part in arrange(msgs.iter().map(|m| m.mark(false)), now(), local) {
+        for part in arrange(rows.iter().map(mark), now(), local) {
             match part {
                 Part::Day(day) => day_line(ui, day),
-                Part::Author(n) => {
-                    let p = state.persona(msgs[n].from);
-                    let resp = author(ui, &p, msgs[n].name.0, false);
-                    people.push((p, resp));
-                }
-                Part::Notice(_) => {}
-                Part::Message(n) => shown.message(ui, &msgs[n], &mut join, &mut people),
+                Part::Author(n) | Part::Message(n) | Part::Notice(n) => match (&rows[n], part) {
+                    (Row::Said(m), Part::Author(_)) => {
+                        let p = state.persona(m.from);
+                        let resp = author(ui, &p, m.name.0, false);
+                        people.push((p, resp));
+                    }
+                    (Row::Said(m), _) => shown.message(ui, m, &mut join, &mut people),
+                    (Row::Call(_, line), _) => told_of_call(ui, &voice::told(state, friend, *line)),
+                },
             }
         }
     });
@@ -1225,7 +1281,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
         *more = add_another(ui, round);
     }
     shown.buttons(ui, messages, &msgs);
-    Seen { messages, end, people, sent, join }
+    Seen { messages, end, people, voices: talks.into_iter().collect(), sent, join }
 }
 
 // ---------- the field ----------
@@ -1249,8 +1305,11 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
     let block = all.with_min_y((all.bottom() - high - 14.0).max(all.top() + 20.0));
     ui.painter().rect_filled(block, SQUARE, BLOCK);
     let inside = Rect::from_min_max(block.min + vec2(6.0, 6.0), pos2(block.right() - if in_overlay { 6.0 } else { 24.0 }, block.bottom() - 8.0));
-    // The buttons for emoticons and pictures at the right, in a hollow of their own.
-    let hollow = Rect::from_min_max(pos2(inside.right() - 99.0, inside.bottom() - 50.0), inside.max);
+    // The buttons for emoticons and pictures at the right, in a hollow of their
+    // own, and voice chat in another one.
+    let talk = Rect::from_min_max(pos2(inside.right() - voice::beside_field(ui, id, state, &to), inside.bottom() - 50.0), inside.max);
+    voice::toggle(ui, id, talk, state, client, &to);
+    let hollow = Rect::from_min_size(pos2(talk.left() - 8.0 - 99.0, talk.top()), vec2(99.0, 50.0));
     let field = inside.with_max_x(hollow.left() - 8.0);
     for rect in [field, hollow] {
         ui.painter().rect_filled(rect, SQUARE, SUNK);
@@ -1374,7 +1433,7 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
 }
 
 /// The shadow of a hollow: dark at its edges.
-fn sunk(ui: &Ui, rect: Rect) {
+pub(super) fn sunk(ui: &Ui, rect: Rect) {
     let (dark, clear) = (Color32::from_black_alpha(130), Color32::TRANSPARENT);
     let p = ui.painter();
     w::gradient(p, rect.with_max_y(rect.top() + 3.0), dark, clear, false);
@@ -1455,17 +1514,18 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let Some(g) = state.chat_groups.get(&group) else {
         s::line(ui.painter(), all.center(), Align::Center, t!("Group chat closed"), w::font(14.0), s::TEXT_DIM);
-        return Seen { messages: all, end: false, people: Vec::new(), sent: false, join: None };
+        return Seen { messages: all, end: false, people: Vec::new(), voices: Vec::new(), sent: false, join: None };
     };
     let channel = group_chat::follow_channel(state, client, g, ui_state);
     let perms = g.effective_permissions(steam_id_to_account(state.steam_id));
     // A chat without a name has one channel: Steam leaves out the column.
     let mut middle = all;
+    let mut voices = Vec::new();
     if g.is_saved() || g.voice_channels().next().is_some() {
         let wide = if in_overlay || all.width() < 520.0 { 0.0 } else { CHANNELS_WIDE };
         if wide > 0.0 {
             middle.min.x += wide;
-            channels(ui, client, g, channel, perms.can_create_rename_delete_channel, ui_state, all.with_max_x(middle.left()));
+            voices = channels(ui, state, client, g, channel, perms.can_create_rename_delete_channel, ui_state, all.with_max_x(middle.left()));
         } else {
             middle.min.y += 32.0;
             channel_row(ui, g, channel, ui_state, all.with_max_y(middle.top()));
@@ -1529,7 +1589,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     if let Some(((time, ordinal), from)) = shown.delete.take() {
         ui_state.modal = Some(GroupModal::ConfirmDelete { group_id: g.id, chat_id: channel, message: (time as u32, ordinal), name: state.persona(from).display_name() });
     }
-    Seen { messages, end, people, sent, join: None }
+    Seen { messages, end, people, voices, sent, join: None }
 }
 
 /// The names that "@" offers, over the field.
@@ -1544,8 +1604,10 @@ fn suggestions(ui: &mut Ui, t: &Theme, state: &Client, g: &ChatGroup, all: bool,
     });
 }
 
-/// The column with the channels.
-fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, front: ChatRoomId, can_manage: bool, ui_state: &mut GroupUiState, rect: Rect) {
+/// The column with the channels. Returns who is in those for voice.
+#[allow(clippy::too_many_arguments)]
+fn channels(ui: &mut Ui, state: &Client, client: &impl Sender, g: &ChatGroup, front: ChatRoomId, can_manage: bool, ui_state: &mut GroupUiState, rect: Rect) -> Vec<(Persona, egui::Response)> {
+    let mut voices = Vec::new();
     ui.painter().rect_filled(rect, SQUARE, hex(0x1e2025));
     let mut inner = ui.new_child(UiBuilder::new().id_salt("channels").max_rect(rect));
     inner.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -1555,7 +1617,8 @@ fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, front: ChatRoomId,
     let texts = rooms.iter().filter(|r| !r.voice_allowed).count();
     ScrollArea::vertical().id_salt("channels").auto_shrink(false).show(&mut inner, |ui| {
         ui.add_space(6.0);
-        if channel_title(ui, t!("Text Channels"), can_manage) {
+        let (title, tip) = if can_manage { (t!("Add Text Channel"), t!("Create new text channel")) } else { (t!("Text Channel"), t!("You do not have permission to create channels in this group chat")) };
+        if channel_title(ui, title, tip, can_manage) {
             ui_state.modal = Some(GroupModal::CreateChannel { group_id: g.id, name: String::new(), allow_voice: false });
         }
         for room in rooms.iter().filter(|r| !r.voice_allowed) {
@@ -1589,43 +1652,32 @@ fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, front: ChatRoomId,
                 ui.data_mut(|d| d.insert_temp(wants_field(), true));
             }
         }
-        if rooms.iter().any(|r| r.voice_allowed) {
-            ui.add_space(12.0);
-            channel_title(ui, t!("Voice channels"), false);
-        }
-        // Aurora cannot speak in them: these rows only tell who is there.
+        ui.add_space(12.0);
+        voice::add_channel(ui, state, client, g.id);
         for room in rooms.iter().filter(|r| r.voice_allowed) {
-            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 14.0, 28.0), Sense::hover());
-            glyphs::paint(ui, Rect::from_center_size(pos2(row.left() + 26.0, row.center().y), Vec2::splat(15.0)), glyphs::SPEAKER, hex(0x686e73));
-            let words = cut(ui, channel_name(&room.name), w::font(12.0), row.width() - 80.0);
-            s::galley(ui.painter(), pos2(row.left() + 44.0, row.center().y), Align::Min, words, hex(0x7c8287));
-            let there = room.members_in_voice.len();
-            if there > 0 {
-                s::line(ui.painter(), pos2(row.right() - 6.0, row.center().y), Align::Max, &there.to_string(), w::font(12.0), hex(0x74c069));
-                resp.on_hover_text(t!("{n} in voice", n = there));
-            }
+            voices.extend(voice::channel(ui, state, client, g, room, ui_state, false));
         }
+        ui.add_space(32.0);
     });
     // The column throws a shadow on the messages.
     w::gradient(ui.painter(), Rect::from_min_size(rect.right_top(), vec2(10.0, rect.height())), Color32::from_black_alpha(40), Color32::TRANSPARENT, true);
+    voices
 }
 
 fn channel_name(name: &str) -> &str {
     if name.trim().is_empty() { t!("Home channel") } else { name }
 }
 
-/// The title over a kind of channels. True when a new one was asked for.
-fn channel_title(ui: &mut Ui, title: &str, add: bool) -> bool {
+/// The title over a kind of channels, which makes a new one. `on`: one may.
+pub(super) fn channel_title(ui: &mut Ui, title: &str, tip: &str, on: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width() - 14.0, 30.0), Sense::hover());
-    let color = hex(0x7a8d99);
-    s::line(ui.painter(), pos2(row.left() + 12.0, row.center().y), Align::Min, title, w::font(14.0), color);
-    if !add {
-        return false;
-    }
-    let button = spot(ui, "new-channel", Rect::from_center_size(pos2(row.right() - 2.0, row.center().y), Vec2::splat(20.0)), t!("Create new text channel"));
-    glyphs::paint(ui, button.rect.shrink(3.0), glyphs::ADD_ROUND, w::mix(color, Color32::WHITE, over(ui, &button)));
-    s::focus(ui, &button, button.rect, 2);
-    s::tip_under(hand(button), t!("Create new text channel")).clicked()
+    let words = cut(ui, title, w::font(14.0), row.width() - 12.0);
+    let place = Rect::from_min_size(pos2(row.left() + 12.0, row.top() + 3.0), vec2(words.size().x, 24.0));
+    let resp = spot(ui, title, place, title);
+    let k = if on { over(ui, &resp) } else { 0.0 };
+    s::galley(ui.painter(), pos2(place.left(), row.center().y), Align::Min, words, w::mix(hex(0x7a8d99), hex(0xa3bdce), k));
+    s::focus(ui, &resp, place, 2);
+    s::tip_under(if on { hand(resp) } else { resp }, tip).clicked() && on
 }
 
 /// The channels side by side, where there is no room for the column.
@@ -1959,6 +2011,36 @@ mod tests {
     }
 
     #[test]
+    fn a_call_stands_over_the_messages_and_between_them() {
+        use model::voice::{CallLine, VoiceState};
+        let mut b = Bench::new();
+        let at = now();
+        b.state.friends.insert(2, Relationship::Friend);
+        b.state.voice_ready = true;
+        b.state.chats.insert(2, vec![message(2, "before", at - 30), message(2, "after", at - 10)]);
+        let size = vec2(740.0, 600.0);
+        let still = |b: &mut Bench| (0..8).map(|_| b.chat(size, vec![])).last().unwrap();
+        let first = place(&still(&mut b), "before").top();
+        b.state.call_lines.insert(2, vec![(at - 20, CallLine::Calls), (at - 5, CallLine::EndedBy(2))]);
+        let texts = still(&mut b);
+        let y = |text: &str| place(&texts, text).center().y;
+        let called = "Wren has opened voice chat. Waiting on Me to join.";
+        assert!(y("before") < y(called) && y(called) < y("after") && y("after") < y("Wren has ended voice chat."), "{texts:?}");
+        assert!((place(&texts, called).right() - (740.0 - 44.0)).abs() < 2.0, "{:?}", place(&texts, called));
+        assert_eq!(texts.iter().filter(|t| t.0 == "Wren").count(), 2, "such a line ends a block");
+        // The bar takes 40 points from the messages.
+        b.state.voice = VoiceState { incoming: vec![2], ..Default::default() };
+        let texts = still(&mut b);
+        assert_eq!(place(&texts, "before").top() - first, 40.0);
+        b.sent.take();
+        b.click(size, place(&texts, "Start Talking").center(), PointerButton::Primary);
+        assert_eq!(b.sent.take(), ["Voice(Accept(2))"]);
+        // The tab tells of it too, also in front.
+        let state = State { read: true, ..Default::default() };
+        assert!(state.unread(&b.state, Friend(2), true));
+    }
+
+    #[test]
     fn a_list_offers_the_emoticons_that_one_owns() {
         let mut b = Bench::new();
         b.owns(&["steamhappy", "steamsad"]);
@@ -2046,8 +2128,9 @@ mod tests {
         b.owns(&["steamhappy", "steamsad"]);
         let size = vec2(740.0, 600.0);
         b.chat(size, vec![]);
-        // The button is 46 wide, in a hollow of 99 that ends 24 before the edge.
-        let faces = pos2(size.x - 24.0 - 99.0 + 2.0 + 23.0, size.y - 8.0 - 25.0);
+        // The button is 46 wide, in a hollow of 99 that ends 8 before the one for
+        // voice chat, which has 50 and ends 24 before the edge.
+        let faces = pos2(size.x - 24.0 - 58.0 - 99.0 + 2.0 + 23.0, size.y - 8.0 - 25.0);
         b.click(size, faces, PointerButton::Primary);
         b.chat(size, vec![egui::Event::Text("sad".into())]);
         place(&b.chat(size, vec![]), "EMOTICONS");
@@ -2209,12 +2292,12 @@ mod tests {
             texts.into_iter().map(|t| t.0).collect::<Vec<_>>()
         };
         let wide = seen(&mut b, 1000.0);
-        for text in ["Text Channels", "General", "Home channel", "hi all", "Group members"] {
+        for text in ["Text Channel", "General", "Home channel", "hi all", "Group members"] {
             assert!(wide.iter().any(|t| t == text), "no {text} in {wide:?}");
         }
         assert_eq!(b.sent.take(), ["OpenChatGroup { group_id: 7 }", "LoadGroupHistory { group_id: 7, chat_id: 1, before: None }"].map(|s| s.to_owned()).to_vec());
         let narrow = seen(&mut b, 420.0);
-        assert!(narrow.iter().any(|t| t == "General") && !narrow.iter().any(|t| t == "Text Channels" || t == "Group members"), "{narrow:?}");
+        assert!(narrow.iter().any(|t| t == "General") && !narrow.iter().any(|t| t == "Text Channel" || t == "Group members"), "{narrow:?}");
     }
 
     #[test]

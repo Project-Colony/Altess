@@ -3,7 +3,7 @@
 
 use super::friends::{Ask, Cx, game_icon};
 use super::friends_dialogs::Dialog;
-use super::glyphs;
+use super::{glyphs, voice};
 use crate::builtin::group_chat::ChatTarget;
 use client::Command;
 use egui::containers::menu::{MenuConfig, SubMenu, menu_style};
@@ -185,6 +185,15 @@ impl Rows<'_> {
         self.pick(label, Row::default())
     }
 
+    /// An entry with a note under it. One that is not `on` only shows the note.
+    pub fn explained(&mut self, label: &str, help: &str, on: bool) -> bool {
+        if on {
+            return self.pick(label, Row { help, ..Row::default() });
+        }
+        self.off(label, Row { help, ..Row::default() });
+        false
+    }
+
     fn pick(&mut self, label: &str, look: Row) -> bool {
         let picked = self.row(label, look).clicked();
         if picked {
@@ -347,6 +356,7 @@ pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bo
     if !in_chat && !asks && !asked && !blocked && rows.item(t!("Send Message")) {
         cx.asked.push(Ask::Chat(ChatTarget::Friend(id)));
     }
+    voice::entries(rows, cx, p, in_chat);
     rows.group();
     if rows.item(t!("View Profile")) {
         cx.go("profile", id.to_string());
@@ -449,13 +459,17 @@ fn names(rows: &mut Rows, cx: &mut Cx, id: SteamId) {
 impl Rows<'_> {
     /// A line that only tells something.
     fn dead(&mut self, label: &str) {
+        self.off(label, Row::default());
+    }
+
+    fn off(&mut self, label: &str, look: Row) {
         let Rows { ui, line, inset } = self;
         let mut line = line.take();
         ui.add_enabled_ui(false, |ui| {
             let mut rows = Rows { ui, line: line.take(), inset: *inset };
             // Its words are as bright as those of an entry.
             rows.ui.visuals_mut().disabled_alpha = 1.0;
-            rows.row(label, Row::default());
+            rows.row(label, look);
         });
         self.line = Some(hex(0x464c52));
     }
@@ -513,9 +527,14 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
 }
 
 /// The menu of a person inside a chat: a tab, a message, the list of members.
-/// `more` adds what only that place has, before everything else.
+/// `more` adds what only that place has, before everything else. Over it stands
+/// the volume of somebody who is in a voice chat with me.
 pub(super) fn person_in_chat(resp: &Response, cx: &mut Cx, p: &Persona, in_chat: bool, more: impl FnOnce(&mut Rows, &mut Cx)) {
     context(resp, |rows| {
+        if p.steam_id != cx.state.steam_id && cx.state.voice.call.as_ref().is_some_and(|c| c.people.iter().any(|one| one.steam_id == p.steam_id)) {
+            rows.place(|ui| voice::volume(ui, cx.state, cx.client, p.steam_id));
+            rows.line = Some(hex(0x464c52));
+        }
         more(rows, cx);
         person_rows(rows, cx, p, in_chat);
     });
