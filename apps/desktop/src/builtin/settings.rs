@@ -111,6 +111,8 @@ pub struct AppFlags {
     pub smooth_scroll: bool,
     /// Draw the main window at most 60 times a second.
     pub cap_fps: bool,
+    /// Room effects of the chats are told, but do not fly.
+    pub still_room_effects: bool,
     /// The status to sign in with (`None`: the one used last).
     pub startup_status: Option<model::PersonaState>,
     /// The one-time Steam-DRM launch notice has been shown and accepted.
@@ -680,10 +682,15 @@ fn accessibility(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
     row(ui, t!("Limit to 60 fps"), t!("Draw the window at most 60 times a second, even on faster monitors. Uses less CPU and GPU while scrolling or animating."), &mut |ui| {
         ui.add(toggle(&mut f.cap_fps));
     });
+    ui.add_space(8.0);
+    row(ui, t!("Disable animated room effects"), "", &mut |ui| {
+        ui.add(toggle(&mut f.still_room_effects));
+    });
     let mut stored = flags.lock().unwrap();
     stored.scroll_speed = f.scroll_speed;
     stored.smooth_scroll = f.smooth_scroll;
     stored.cap_fps = f.cap_fps;
+    stored.still_room_effects = f.still_room_effects;
 }
 
 /// The interface size slider. Zooming rescales the slider itself, so a
