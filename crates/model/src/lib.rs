@@ -245,7 +245,7 @@ pub struct CloudReport {
     pub conflicts: Vec<CloudConflict>,
     /// Files that couldn't be synced, with the reason.
     pub errors: Vec<(String, String)>,
-    /// Files that only this PC has, because Steam takes no more for this game.
+    /// Files whose newest state only this PC has, because Steam takes no more for this game.
     #[serde(default)]
     pub left_out: Vec<String>,
     /// Files here that Steam Cloud still has to get, those with a conflict included.
@@ -255,12 +255,15 @@ pub struct CloudReport {
     /// change of a file there gives a new one.
     #[serde(default)]
     pub change: u64,
+    /// How many files Steam has, second copies included, and how many it takes (0: not known).
     pub cloud_files: u32,
+    #[serde(default)]
+    pub max_files: u32,
     pub cloud_bytes: u64,
     pub quota_bytes: u64,
     /// Unix seconds.
     pub finished: u64,
-    /// Every file in the cloud, for the file list in Properties.
+    /// Every save in the cloud, for the file list in Properties.
     #[serde(default)]
     pub files: Vec<CloudFile>,
     /// Computers that aren't done with their saves of this game. Steam only

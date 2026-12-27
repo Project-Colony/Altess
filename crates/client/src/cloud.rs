@@ -262,6 +262,11 @@ impl Target {
                     name.push('/');
                 }
                 name.push_str(&slashes(rel));
+                // Steam's own client makes a folder that is really called `{64BitSteamID}`
+                // when it fetches a second copy (see `cloud_key`). The game doesn't know it.
+                if self.expand(&name) != name {
+                    continue;
+                }
                 out.insert(name, file);
             }
         }
@@ -607,17 +612,20 @@ fn snapshot_path(t: &Target) -> PathBuf {
     crate::store::config_dir().join("cloud").join(t.account().to_string()).join(format!("{}.json", t.app_id))
 }
 
-fn load_snapshot(t: &Target) -> Snapshot {
+fn load_snapshot(t: &Target, remote: &Listing) -> Snapshot {
     let snap: Snapshot = std::fs::read_to_string(snapshot_path(t)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    // Older records may hold `dir//file` names (see `rule_dir`); the clean
-    // name wins when both are there.
+    // Older records may hold `dir//file` names (see `rule_dir`) and names with a
+    // placeholder (see `cloud_key`); the proper name wins when both are there.
+    let (proper, others): (BTreeMap<_, _>, BTreeMap<_, _>) = snap.files.into_iter().partition(|(k, _)| cloud_key(t, k) == *k);
     let mut files = BTreeMap::new();
-    for (k, v) in snap.files.iter().filter(|(k, _)| clean_name(k) != **k) {
-        files.insert(clean_name(k), v.clone());
+    for (k, v) in others {
+        let key = cloud_key(t, &k);
+        // With another save under the proper name, the record is only about the second copy.
+        if remote.get(&key).is_none_or(|r| r.raw != key || r.doubles.iter().all(|d| d.sha == r.sha)) {
+            files.insert(key, v);
+        }
     }
-    for (k, v) in snap.files.into_iter().filter(|(k, _)| clean_name(k) == *k) {
-        files.insert(k, v);
-    }
+    files.extend(proper);
     Snapshot { files }
 }
 
@@ -643,19 +651,30 @@ fn cloud_key(t: &Target, name: &str) -> String {
     clean_name(&if name.starts_with('%') { t.expand(name) } else { name.to_string() })
 }
 
-/// Put `file` among the others. Of one save under several names the newest
-/// counts, and the proper name when nothing else tells them apart.
+/// Put `file` among the others. The one under the proper name is the save,
+/// whatever the times say: they come from the clocks of several computers.
+/// Without it a name with single slashes counts, which later versions gave.
 fn add_remote(remote: &mut Listing, key: String, mut file: RemoteFile) {
     if let Some(mut other) = remote.remove(&key) {
-        let rank = |f: &RemoteFile| (f.time, f.raw == key);
-        let other_counts = if other.sha == file.sha { other.raw == key } else { rank(&other) > rank(&file) };
-        if other_counts {
+        let rank = |f: &RemoteFile| (f.raw == key, clean_name(&f.raw) == f.raw, f.time);
+        if rank(&other) >= rank(&file) {
             std::mem::swap(&mut file, &mut other);
         }
         file.doubles.append(&mut other.doubles);
         file.doubles.push(other);
     }
     remote.insert(key, file);
+}
+
+/// Each second copy that Aurora made, with the save that it is a copy of. A
+/// plain name is the game's own, and stays.
+fn second_copies(remote: &Listing) -> impl Iterator<Item = (&RemoteFile, &RemoteFile)> {
+    remote.values().flat_map(|r| r.doubles.iter().map(move |d| (r, d))).filter(|(_, d)| d.raw.starts_with('%'))
+}
+
+/// Whether [`tidy`] has something to do.
+pub(crate) fn untidy(remote: &Listing) -> bool {
+    remote.iter().any(|(name, r)| r.raw != *name && r.raw.starts_with('%')) || second_copies(remote).next().is_some()
 }
 
 fn save_snapshot(t: &Target, s: &Snapshot) {
@@ -692,9 +711,21 @@ fn backup_into(dir: &Path, name: &str, path: &Path) -> Result<(), String> {
 }
 
 fn backup_place(dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let segs = safe_rel_segments(&clean_name(name)).ok_or("invalid cloud backup path")?;
+    let segs = backup_segments(name)?;
     crate::store::ensure_private_dir(dir).map_err(|e| e.to_string())?;
     prepare_parent_under_root(dir, &segs)
+}
+
+/// `dir//file` and `dir/file` are two files of the cloud, with a place each.
+fn backup_segments(name: &str) -> Result<Vec<String>, String> {
+    let name: Vec<&str> = name.split('/').map(|seg| if seg.is_empty() { "__" } else { seg }).collect();
+    safe_rel_segments(&name.join("/")).ok_or_else(|| "invalid cloud backup path".into())
+}
+
+/// The time under which a sync keeps what it replaces. No two share a folder.
+fn new_stamp(t: &Target) -> u64 {
+    let dir = backups_dir(t.app_id);
+    (now()..).find(|stamp| !dir.join(stamp.to_string()).exists()).expect("a free second")
 }
 
 pub fn backups_dir(app_id: AppId) -> PathBuf {
@@ -761,14 +792,15 @@ fn read_for_upload(path: &Path, expected: &str) -> Result<(Vec<u8>, Vec<u8>), St
 pub async fn sync(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>) -> CloudReport {
     let mut report = report(t);
     if let Some(list) = list(conn, t, &mut report).await {
-        apply(conn, t, mode, keep, list, &AtomicBool::new(false), &mut report).await;
+        apply(conn, t, mode, keep, &list, &AtomicBool::new(false), &mut report).await;
         usage(conn, t, &mut report).await;
     }
     report
 }
 
 pub(crate) fn report(t: &Target) -> CloudReport {
-    CloudReport { app_id: t.app_id, finished: now(), quota_bytes: t.config.as_ref().map(|c| c.quota).unwrap_or(0), ..Default::default() }
+    let (quota_bytes, max_files) = t.config.as_ref().map(|c| (c.quota, c.max_files)).unwrap_or_default();
+    CloudReport { app_id: t.app_id, finished: now(), quota_bytes, max_files, ..Default::default() }
 }
 
 /// The files in a game's cloud, by their clean names.
@@ -800,8 +832,7 @@ pub(crate) async fn list(conn: &Connection, t: &Target, report: &mut CloudReport
         add_remote(&mut remote, cloud_key(t, &file.raw), file);
     }
     report.change = list.current_change_number();
-    let row = |name: &str, r: &RemoteFile| model::CloudFile { raw: r.raw.clone(), name: name.into(), size: r.size, time: r.time };
-    report.files = remote.iter().flat_map(|(name, r)| std::iter::once(row(name, r)).chain(r.doubles.iter().map(|d| row(&d.raw, d)))).collect();
+    report.files = remote.iter().map(|(name, r)| model::CloudFile { raw: r.raw.clone(), name: name.clone(), size: r.size, time: r.time }).collect();
     report.files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Some(remote)
 }
@@ -816,9 +847,19 @@ pub(crate) async fn usage(conn: &Connection, t: &Target, report: &mut CloudRepor
     }
 }
 
+/// An error once the cloud isn't any more as [`list`] found it: another
+/// computer may have sent its saves while the ones here were read.
+async fn unchanged(conn: &Connection, t: &Target, change: u64) -> Result<(), String> {
+    match changelist(conn, t).await {
+        Ok(l) if l.current_change_number() == change => Ok(()),
+        Ok(_) => Err("Steam Cloud changed during the sync. Try again.".into()),
+        Err(e) => Err(format!("Couldn't reach Steam Cloud: {e}")),
+    }
+}
+
 /// Bring this PC and the cloud, as [`list`] found it, in step. Once `stop` is
-/// set, no other file is begun.
-pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>, remote: Listing, stop: &AtomicBool, report: &mut CloudReport) {
+/// set, no other file is begun. Returns how many second copies left the cloud.
+pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Option<Keep>, remote: &Listing, stop: &AtomicBool, report: &mut CloudReport) -> usize {
     // What's on this PC.
     let mut local: BTreeMap<String, PathBuf> = t.scan_local();
     for name in remote.keys() {
@@ -828,15 +869,13 @@ pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Optio
             }
         }
     }
-    let mut snap = load_snapshot(t);
-    let stamp = now();
+    let mut snap = load_snapshot(t, remote);
+    let stamp = new_stamp(t);
     // The saves of this PC replace the ones that the question showed. If the
     // cloud has others by now, the question comes again.
     let keep = keep.filter(|keep| *keep == Keep::Cloud || *keep == Keep::Here(report.change));
     let mut downloads: Vec<(&String, &PathBuf)> = Vec::new();
     let mut uploads: Vec<(String, PathBuf, String)> = Vec::new();
-    // Saves that the cloud has, but not under their proper name.
-    let mut renamed: Vec<(String, PathBuf, String)> = Vec::new();
 
     for (name, path) in &local {
         let input = path.clone();
@@ -863,10 +902,6 @@ pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Optio
             Plan::Same => {
                 report.up_to_date += 1;
                 if let Some(sha) = local_sha {
-                    // Steam's own client only looks under the proper name.
-                    if r.is_some_and(|r| r.raw != *name && r.doubles.iter().all(|d| d.raw != *name || d.sha != sha)) {
-                        renamed.push((name.clone(), path.clone(), sha.clone()));
-                    }
                     snap.files.insert(name.clone(), sha);
                 }
             }
@@ -880,7 +915,7 @@ pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Optio
         }
     }
     report.waiting += (uploads.len() + report.conflicts.len()) as u32;
-    leave_out(t, &remote, &mut uploads, &mut renamed, report);
+    let in_the_way = leave_out(t, remote, &mut uploads, report);
     // The files of a game belong together: until the player has answered, all
     // of them stay as they are, here and there.
     if !report.conflicts.is_empty() || !matches!(mode, Mode::Download | Mode::Sync) {
@@ -909,84 +944,62 @@ pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Optio
             }
         }
     }
-    let sends = report.conflicts.is_empty() && matches!(mode, Mode::Upload | Mode::Sync) && !stop.load(Ordering::Relaxed);
-    if !sends {
-        uploads.clear();
-        renamed.clear();
-    }
-    // Second copies go, as Steam's own client drops files that match no rule.
-    // One stays as long as the proper name doesn't have the newest save.
-    let mut drop = Vec::new();
-    for (name, r) in remote.iter().filter(|(name, r)| sends && r.raw == **name) {
-        for double in &r.doubles {
-            if double.sha != r.sha
-                && let Err(e) = backup_cloud(conn, t, &double.raw, stamp).await
-            {
-                tracing::warn!("a second copy of {name} stays in the cloud: {e}");
-                continue;
-            }
-            drop.push(double.raw.clone());
-        }
-    }
-    // An older save under the proper name gives way to the newest one.
-    for i in (0..renamed.len()).rev() {
-        let name = &renamed[i].0;
-        if remote[name].doubles.iter().any(|d| d.raw == *name)
-            && let Err(e) = backup_cloud(conn, t, name, stamp).await
-        {
-            tracing::warn!("the newest save of {name} keeps its other name in the cloud: {e}");
-            renamed.remove(i);
-        }
-    }
     // What the player gives up in the cloud is kept here.
     for (name, ..) in &uploads {
         let Some(r) = remote.get(name).filter(|r| snap.files.get(name) != Some(&r.sha)) else { continue };
-        if let Err(e) = backup_cloud(conn, t, &r.raw, stamp).await {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Err(e) = backup_cloud(conn, t, r, stamp).await {
             report.errors.push((name.clone(), e));
             uploads.clear();
             break;
         }
     }
-    // Another computer may have sent its saves while the ones here were read.
-    // Those are never written over: the next sync finds the conflict.
-    let renames = renamed.len();
-    uploads.append(&mut renamed);
-    if !uploads.is_empty() || !drop.is_empty() {
-        let changed = match changelist(conn, t).await {
-            Ok(l) if l.current_change_number() == report.change => None,
-            Ok(_) => Some("Steam Cloud changed during the sync. Try again.".to_string()),
-            Err(e) => Some(format!("Couldn't reach Steam Cloud: {e}")),
-        };
-        if let Some(why) = changed {
-            uploads.clear();
-            drop.clear();
-            report.errors.push((String::new(), why));
-        }
+    let first = if uploads.is_empty() { Vec::new() } else { set_aside(conn, t, remote, in_the_way, stamp, stop).await };
+    if stop.load(Ordering::Relaxed) {
+        uploads.clear();
     }
-    if !uploads.is_empty() || !drop.is_empty() {
-        let asked = uploads.len() - renames.min(uploads.len());
-        match send(conn, t.app_id, t.cell_id, &uploads, &drop).await {
+    // Saves that came meanwhile are never written over: the next sync finds the conflict.
+    if !uploads.is_empty()
+        && let Err(why) = unchanged(conn, t, report.change).await
+    {
+        uploads.clear();
+        report.errors.push((String::new(), why));
+    }
+    let mut dropped = 0;
+    if !uploads.is_empty() {
+        // The player's answer goes over the record. If the save doesn't arrive, the question comes back.
+        for (name, _, sha) in &uploads {
+            if snap.files.get(name) == Some(sha) {
+                snap.files.remove(name);
+            }
+        }
+        let misnamed = |name: &String| remote.get(name).filter(|r| r.raw != *name && r.raw.starts_with('%')).map(|r| (name.clone(), r.raw.clone()));
+        let old_names = uploads.iter().filter_map(|(name, ..)| misnamed(name)).collect();
+        match send(conn, t.app_id, t.cell_id, &uploads, &first, &old_names).await {
             Ok(sent) => {
                 for (name, sha) in sent.done {
-                    // One that only got its proper name was never waiting.
-                    if uploads[..asked].iter().any(|(n, ..)| *n == name) {
-                        report.uploaded += 1;
-                        report.waiting -= 1;
-                    }
+                    report.uploaded += 1;
+                    report.waiting -= 1;
+                    report.cloud_files += u32::from(remote.get(&name).is_none_or(|r| r.raw != name));
                     snap.files.insert(name, sha);
                 }
                 for (name, e) in sent.failed {
                     match e {
                         // More than the limit of the library says, or the bytes are used up.
-                        Refused::Full if uploads[..asked].iter().any(|(n, ..)| *n == name) => {
-                            report.waiting -= 1;
+                        Refused::Full => {
+                            // An older one is in the cloud: the other computers have to know that it isn't the newest.
+                            if !remote.contains_key(&name) {
+                                report.waiting -= 1;
+                            }
                             report.left_out.push(name);
                         }
-                        Refused::Full => {}
                         Refused::Other(e) => report.errors.push((name, e)),
                     }
                 }
-                report.cloud_files = report.cloud_files.saturating_sub(sent.dropped as u32);
+                dropped = sent.dropped;
+                report.cloud_files = report.cloud_files.saturating_sub(dropped as u32);
             }
             Err(e) => report.errors.push((String::new(), e)),
         }
@@ -995,33 +1008,102 @@ pub(crate) async fn apply(conn: &Connection, t: &Target, mode: Mode, keep: Optio
         save_snapshot(t, &snap);
     }
     report.finished = now();
+    dropped
 }
 
 /// Steam takes a certain number of files for each game and refuses the rest
-/// one by one. Those stay here without a try; the ones saved last go first.
-fn leave_out(t: &Target, remote: &Listing, uploads: &mut Vec<(String, PathBuf, String)>, renamed: &mut Vec<(String, PathBuf, String)>, report: &mut CloudReport) {
-    let Some(most) = t.config.as_ref().map(|c| c.max_files as usize).filter(|most| *most > 0) else { return };
-    let there: std::collections::HashSet<&str> = remote.values().flat_map(|r| std::iter::once(r).chain(&r.doubles)).map(|r| r.raw.as_str()).collect();
-    // These make room, see `apply`.
-    let doubles: usize = remote.iter().filter(|(name, r)| r.raw == **name).map(|(_, r)| r.doubles.len()).sum();
-    let mut room = most.saturating_sub(there.len() - doubles);
-    uploads.sort_by_key(|(_, path, _)| std::cmp::Reverse(mtime(path)));
-    let mut fits = |(name, ..): &(String, PathBuf, String)| {
-        there.contains(name.as_str()) || {
-            let fits = room > 0;
-            room = room.saturating_sub(1);
-            fits
+/// one by one. Those stay here without a try. Saves that the cloud has go
+/// first, as they need no other place, then the ones saved last. Returns how
+/// many second copies are in the way of the new ones.
+fn leave_out(t: &Target, remote: &Listing, uploads: &mut Vec<(String, PathBuf, String)>, report: &mut CloudReport) -> usize {
+    let Some(most) = t.config.as_ref().map(|c| c.max_files as usize).filter(|most| *most > 0) else { return 0 };
+    let there = report.cloud_files as usize;
+    let room = most.saturating_sub(there - second_copies(remote).count());
+    let mut new = 0;
+    uploads.sort_by_key(|(name, path, _)| (!remote.contains_key(name), std::cmp::Reverse(mtime(path))));
+    uploads.retain(|(name, ..)| {
+        // A plain name that differs in its slashes is another file to Steam.
+        if remote.get(name).is_some_and(|r| r.raw == *name || r.raw.starts_with('%')) {
+            return true;
         }
-    };
-    uploads.retain(|file| {
-        let fits = fits(file);
-        if !fits {
-            report.waiting -= 1;
-            report.left_out.push(file.0.clone());
+        let fits = new < room;
+        if fits {
+            new += 1;
+        } else {
+            if !remote.contains_key(name) {
+                report.waiting -= 1;
+            }
+            report.left_out.push(name.clone());
         }
         fits
     });
-    renamed.retain(|file| fits(file));
+    (there + new).saturating_sub(most)
+}
+
+/// The names of second copies that may leave the cloud, at most `most`. A copy
+/// with other bytes than the save is kept here first, or it stays there.
+async fn set_aside(conn: &Connection, t: &Target, remote: &Listing, most: usize, stamp: u64, stop: &AtomicBool) -> Vec<String> {
+    let mut copies: Vec<_> = second_copies(remote).collect();
+    copies.sort_by_key(|(save, copy)| (copy.sha != save.sha, &copy.raw));
+    let mut out = Vec::new();
+    for (save, copy) in copies {
+        if out.len() == most || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if copy.sha != save.sha
+            && let Err(e) = backup_cloud(conn, t, copy, stamp).await
+        {
+            tracing::warn!("a second copy of a save of {} stays in the cloud: {e}", t.app_id);
+            // Steam wouldn't answer for the next one either.
+            if e == timed_out() {
+                break;
+            }
+            continue;
+        }
+        out.push(copy.raw.clone());
+    }
+    out
+}
+
+/// Second copies leave the cloud, as Steam's own client drops files that match
+/// no rule, and a save that is only there under another name goes up under its
+/// proper one if there is room for both. The other name goes at the next sync.
+/// Nobody waits for any of it, so what fails is only written to the log and
+/// tried again. Returns how many files left.
+pub(crate) async fn tidy(conn: &Connection, t: &Target, report: &mut CloudReport) -> usize {
+    let mut look = self::report(t);
+    let Some(remote) = list(conn, t, &mut look).await else { return 0 };
+    let drop = set_aside(conn, t, &remote, usize::MAX, new_stamp(t), &AtomicBool::new(false)).await;
+    let room = match look.max_files as usize {
+        0 => usize::MAX,
+        most => most.saturating_sub(look.cloud_files as usize - drop.len()),
+    };
+    let snap = load_snapshot(t, &remote);
+    // Those that are the same here and there. `send` looks again at the file.
+    let in_step = |(name, r): (&String, &RemoteFile)| {
+        let path = t.local_path(name).filter(|path| r.raw != *name && r.raw.starts_with('%') && snap.files.get(name) == Some(&r.sha) && path.exists())?;
+        Some((name.clone(), path, r.sha.clone()))
+    };
+    let files: Vec<_> = remote.iter().filter_map(in_step).take(room).collect();
+    if drop.is_empty() && files.is_empty() {
+        return 0;
+    }
+    let sent = match unchanged(conn, t, look.change).await {
+        Ok(()) => send(conn, t.app_id, t.cell_id, &files, &drop, &HashMap::new()).await,
+        Err(e) => Err(e),
+    };
+    let sent = sent.unwrap_or_else(|e| {
+        tracing::warn!("the names in the cloud of {} stay as they are: {e}", t.app_id);
+        Sent::default()
+    });
+    for (name, why) in &sent.failed {
+        let why = if let Refused::Other(why) = why { why } else { "there is no room" };
+        tracing::warn!("{name} keeps its other name in the cloud: {why}");
+    }
+    report.cloud_files = look.cloud_files + sent.done.len() as u32 - sent.dropped as u32;
+    // What Steam counts itself is higher as long as a copy is left, see `usage`.
+    report.cloud_bytes = remote.values().map(|r| r.size).sum();
+    sent.dropped
 }
 
 /// The error of a call that Steam didn't answer.
@@ -1085,10 +1167,19 @@ async fn read_cloud(conn: &Connection, t: &Target, name: &str) -> Result<(Vec<u8
     Ok((data, sha, r.time_stamp()))
 }
 
-/// Copy a file of the cloud aside before it's replaced, to the place of [`backup`].
-async fn backup_cloud(conn: &Connection, t: &Target, name: &str, stamp: u64) -> Result<(), String> {
-    let (data, ..) = read_cloud(conn, t, name).await?;
-    let place = backup_place(&backups_dir(t.app_id).join(stamp.to_string()), name)?;
+/// Copy a file of the cloud aside before it's replaced, to the place of
+/// [`backup`], unless an earlier copy there has the same bytes.
+async fn backup_cloud(conn: &Connection, t: &Target, file: &RemoteFile, stamp: u64) -> Result<(), String> {
+    let (dir, segs, sha) = (backups_dir(t.app_id), backup_segments(&file.raw)?, file.sha.clone());
+    let kept = move || {
+        let times = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        times.map(|time| time.path().join(segs.join("/"))).any(|copy| hash_local(&copy).is_ok_and(|(there, _)| there == sha))
+    };
+    if tokio::task::spawn_blocking(kept).await.map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let (data, ..) = read_cloud(conn, t, &file.raw).await?;
+    let place = backup_place(&backups_dir(t.app_id).join(stamp.to_string()), &file.raw)?;
     crate::store::write_private(&place, &data).map_err(|e| e.to_string())
 }
 
@@ -1101,7 +1192,7 @@ async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp:
         return Err("Cloud file target path mismatch".into());
     }
     let (data, sha, time) = read_cloud(conn, t, name).await?;
-    backup(t, name, path, stamp)?;
+    backup(t, &cloud_key(t, name), path, stamp)?;
     let verified = prepare_parent_under_root(&base, &segs)?;
     let mut tmp = cloud_temp(verified.parent().ok_or("missing cloud target parent")?).map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut tmp, &data).map_err(|e| e.to_string())?;
@@ -1119,11 +1210,23 @@ async fn download(conn: &Connection, t: &Target, name: &str, path: &Path, stamp:
     Ok(hex(&sha))
 }
 
-/// Delete files from the game's cloud, by the names Steam stores them
-/// under (`CloudFile::raw`). Copies on this PC stay, and aren't uploaded
-/// again until they change: the last-sync record still knows them, so the next
-/// sync treats them as deleted in the cloud on purpose. Returns the names deleted.
+/// Delete saves from the game's cloud, by a name Steam stores them under
+/// (`CloudFile::raw`), and every second copy with them, or the save would come
+/// back from it. Copies on this PC stay, and aren't uploaded again until they
+/// change: the last-sync record has them as they are now, so the next sync
+/// treats them as deleted in the cloud on purpose. Returns the names deleted.
 pub async fn delete(conn: &Connection, t: &Target, names: &[String]) -> Result<Vec<String>, String> {
+    let mut look = report(t);
+    let Some(remote) = list(conn, t, &mut look).await else { return Err(look.errors.remove(0).1) };
+    let keys: std::collections::BTreeSet<String> = names.iter().map(|name| cloud_key(t, name)).collect();
+    let saves: Vec<(String, Vec<String>)> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let r = remote.get(&key)?;
+            Some((key, std::iter::once(r).chain(&r.doubles).map(|r| r.raw.clone()).collect()))
+        })
+        .collect();
+    let names: Vec<String> = saves.iter().flat_map(|(_, names)| names.clone()).collect();
     if names.is_empty() {
         return Ok(Vec::new());
     }
@@ -1134,7 +1237,7 @@ pub async fn delete(conn: &Connection, t: &Target, names: &[String]) -> Result<V
                 appid: Some(t.app_id),
                 machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: Vec::new(),
-                files_to_delete: names.to_vec(),
+                files_to_delete: names.clone(),
                 client_id: Some(crate::cloud_game::client_id()),
                 app_build_id: Some(0),
             },
@@ -1143,7 +1246,7 @@ pub async fn delete(conn: &Connection, t: &Target, names: &[String]) -> Result<V
         .map_err(|e| e.to_string())?;
     let mut done = Vec::new();
     let mut failed = Vec::new();
-    for name in names {
+    for name in &names {
         let r = conn
             .call::<_, CCloudClientDeleteFileResponse>(
                 "Cloud.ClientDeleteFile#1",
@@ -1155,6 +1258,13 @@ pub async fn delete(conn: &Connection, t: &Target, names: &[String]) -> Result<V
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
+    let mut snap = load_snapshot(t, &remote);
+    for (key, _) in saves.iter().filter(|(_, names)| names.iter().all(|name| done.contains(name))) {
+        if let Some(Ok(sha)) = t.local_path(key).map(|path| checksum(&path)) {
+            snap.files.insert(key.clone(), sha);
+        }
+    }
+    save_snapshot(t, &snap);
     let completion = conn
         .call::<_, CCloudCompleteAppUploadBatchResponse>(
             "Cloud.CompleteAppUploadBatchBlocking#1",
@@ -1194,12 +1304,33 @@ struct Sent {
     failed: Vec<(String, Refused)>,
     /// How many files left the cloud.
     dropped: usize,
+    /// Steam didn't answer when a file had to go. It isn't asked for the next one.
+    silent: bool,
+}
+
+impl Sent {
+    /// Take a second copy of a save out of the cloud. One that stays takes a
+    /// place and does no other harm, and the next sync tries again.
+    async fn forget(&mut self, conn: &Connection, app_id: AppId, upload_batch_id: Option<u64>, name: &str) -> bool {
+        if self.silent {
+            return false;
+        }
+        // Not an explicit deletion: Steam's client on other computers leaves its file alone.
+        let request = CCloudClientDeleteFileRequest { appid: Some(app_id), filename: Some(name.into()), is_explicit_delete: Some(false), upload_batch_id };
+        let gone = conn.call::<_, CCloudClientDeleteFileResponse>("Cloud.ClientDeleteFile#1", &request).await;
+        if let Err(e) = &gone {
+            tracing::warn!("Steam Cloud keeps the second copy {name}: {e}");
+            self.silent = matches!(e, net::Error::Timeout);
+        }
+        self.dropped += usize::from(gone.is_ok());
+        gone.is_ok()
+    }
 }
 
 /// Send files up in one batch: their names, paths and [`checksum`]s. All of
 /// them have to arrive.
 pub(crate) async fn upload(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, PathBuf, String)]) -> Result<Vec<(String, String)>, String> {
-    let sent = send(conn, app_id, cell_id, files, &[]).await?;
+    let sent = send(conn, app_id, cell_id, files, &[], &HashMap::new()).await?;
     let errors = sent.failed.into_iter().map(|(name, e)| match e {
         Refused::Full => format!("{name}: {}", net::eresult::describe(net::eresult::LIMIT_EXCEEDED, "")),
         Refused::Other(e) => format!("{name}: {e}"),
@@ -1207,9 +1338,11 @@ pub(crate) async fn upload(conn: &Connection, app_id: AppId, cell_id: u32, files
     finish_batch(sent.done, errors.collect(), Ok(()))
 }
 
-/// One batch: first the files that leave the cloud, which makes room, then
-/// the ones that go up. A file that fails doesn't stop the others.
-async fn send(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, PathBuf, String)], drop: &[String]) -> Result<Sent, String> {
+/// One batch: first the files of `drop` leave the cloud, which makes room, then
+/// `files` go up. One that is there under another name so far, see `old_names`,
+/// loses that name once it has arrived, or before if there is no room for both.
+/// A file that fails doesn't stop the others.
+async fn send(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, PathBuf, String)], drop: &[String], old_names: &HashMap<String, String>) -> Result<Sent, String> {
     let batch: CCloudBeginAppUploadBatchResponse = conn
         .call(
             "Cloud.BeginAppUploadBatch#1",
@@ -1217,7 +1350,7 @@ async fn send(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, 
                 appid: Some(app_id),
                 machine_name: Some(crate::cloud_game::machine_name()),
                 files_to_upload: files.iter().map(|f| f.0.clone()).collect(),
-                files_to_delete: drop.to_vec(),
+                files_to_delete: drop.iter().chain(old_names.values()).cloned().collect(),
                 client_id: Some(crate::cloud_game::client_id()),
                 app_build_id: Some(0),
             },
@@ -1226,13 +1359,7 @@ async fn send(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, 
         .map_err(|e| e.to_string())?;
     let mut sent = Sent::default();
     for name in drop {
-        // Not an explicit deletion: Steam's client on other computers leaves its file alone.
-        let request = CCloudClientDeleteFileRequest { appid: Some(app_id), filename: Some(name.clone()), is_explicit_delete: Some(false), upload_batch_id: batch.batch_id };
-        match conn.call::<_, CCloudClientDeleteFileResponse>("Cloud.ClientDeleteFile#1", &request).await {
-            Ok(_) => sent.dropped += 1,
-            // It takes a place and does no other harm. The next sync tries again.
-            Err(e) => tracing::warn!("Steam Cloud keeps the second copy {name}: {e}"),
-        }
+        sent.forget(conn, app_id, batch.batch_id, name).await;
     }
     for (name, path, expected) in files {
         let (input, hash) = (path.clone(), expected.clone());
@@ -1244,24 +1371,27 @@ async fn send(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, 
                 continue;
             }
         };
-        let begin: Result<CCloudClientBeginFileUploadResponse, _> = conn
-            .call(
-                "Cloud.ClientBeginFileUpload#1",
-                &CCloudClientBeginFileUploadRequest {
-                    appid: Some(app_id),
-                    file_size: Some(data.len() as u32),
-                    raw_file_size: Some(data.len() as u32),
-                    file_sha: Some(sha.clone()),
-                    time_stamp: Some(mtime(path)),
-                    filename: Some(name.clone()),
-                    cell_id: Some(cell_id),
-                    can_encrypt: Some(false),
-                    is_shared_file: Some(false),
-                    upload_batch_id: batch.batch_id,
-                    ..Default::default()
-                },
-            )
-            .await;
+        let request = CCloudClientBeginFileUploadRequest {
+            appid: Some(app_id),
+            file_size: Some(data.len() as u32),
+            raw_file_size: Some(data.len() as u32),
+            file_sha: Some(sha.clone()),
+            time_stamp: Some(mtime(path)),
+            filename: Some(name.clone()),
+            cell_id: Some(cell_id),
+            can_encrypt: Some(false),
+            is_shared_file: Some(false),
+            upload_batch_id: batch.batch_id,
+            ..Default::default()
+        };
+        let mut old_name = old_names.get(name);
+        let mut begin: Result<CCloudClientBeginFileUploadResponse, _> = conn.call("Cloud.ClientBeginFileUpload#1", &request).await;
+        if let (Err(net::Error::EResult(net::eresult::LIMIT_EXCEEDED, _)), Some(old)) = (&begin, old_name)
+            && sent.forget(conn, app_id, batch.batch_id, old).await
+        {
+            old_name = None;
+            begin = conn.call("Cloud.ClientBeginFileUpload#1", &request).await;
+        }
         let ok = match begin {
             Ok(b) => send_blocks(&b, &data).await.map_err(Refused::Other),
             Err(net::Error::Timeout) => {
@@ -1277,7 +1407,12 @@ async fn send(conn: &Connection, app_id: AppId, cell_id: u32, files: &[(String, 
             )
             .await;
         match (ok, commit) {
-            (Ok(()), Ok(c)) if c.file_committed() => sent.done.push((name.clone(), hex(&sha))),
+            (Ok(()), Ok(c)) if c.file_committed() => {
+                sent.done.push((name.clone(), hex(&sha)));
+                if let Some(old) = old_name {
+                    sent.forget(conn, app_id, batch.batch_id, old).await;
+                }
+            }
             (Err(e), _) => sent.failed.push((name.clone(), e)),
             (_, Err(e)) => sent.failed.push((name.clone(), e.into())),
             _ => sent.failed.push((name.clone(), Refused::Other("Steam didn't accept the file".into()))),

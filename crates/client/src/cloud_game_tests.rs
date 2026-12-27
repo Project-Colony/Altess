@@ -42,6 +42,8 @@ struct Steam {
     app: AppId,
     /// Name to checksum.
     files: BTreeMap<String, Vec<u8>>,
+    /// Name to the time that the computer gave with it.
+    times: BTreeMap<String, u64>,
     change: u64,
     /// The other computer isn't done.
     pending: Option<CCloudPendingRemoteOperation>,
@@ -59,6 +61,8 @@ struct Steam {
     lender: Option<SteamId>,
     /// How many files it takes for the game, if there is a limit.
     most: Option<usize>,
+    /// Files that it doesn't take, because their bytes are too many.
+    too_big: Vec<String>,
 }
 
 impl Steam {
@@ -71,6 +75,11 @@ impl Steam {
         STORED.lock().unwrap().insert(path_of(&sha(data)), data.to_vec());
         self.files.insert(name.into(), sha(data));
         self.change += 1;
+    }
+
+    fn put_at(&mut self, name: &str, data: &str, time: u64) {
+        self.put_as(name, data.as_bytes());
+        self.times.insert(name.into(), time);
     }
 
     fn family(&self, method: &str, body: &[u8]) -> Option<Vec<u8>> {
@@ -108,7 +117,7 @@ impl Steam {
         match name {
             "GetAppFileChangelist" => {
                 note(name.into());
-                let files = self.files.iter().map(|(name, sha)| CCloudAppFileInfo { file_name: Some(name.clone()), sha_file: Some(sha.clone()), raw_file_size: Some(3), ..Default::default() }).collect();
+                let files = self.files.iter().map(|(name, sha)| CCloudAppFileInfo { file_name: Some(name.clone()), sha_file: Some(sha.clone()), raw_file_size: Some(3), time_stamp: self.times.get(name).copied(), ..Default::default() }).collect();
                 let list = CCloudGetAppFileChangelistResponse { current_change_number: Some(self.change), files, ..Default::default() };
                 if let Some(data) = self.meanwhile.take() {
                     self.put(data);
@@ -146,10 +155,12 @@ impl Steam {
             // The file itself has nowhere to go: Steam asks for no part of it.
             "ClientBeginFileUpload" => {
                 let m = CCloudClientBeginFileUploadRequest::decode(body).unwrap();
-                if self.most.is_some_and(|most| self.files.len() >= most) && !self.files.contains_key(m.filename()) {
+                let no_place = self.most.is_some_and(|most| self.files.len() >= most) && !self.files.contains_key(m.filename());
+                if no_place || self.too_big.iter().any(|name| name == m.filename()) {
                     note(format!("{name} refused"));
                     return (net::eresult::LIMIT_EXCEEDED, Vec::new());
                 }
+                self.times.insert(m.filename().into(), m.time_stamp());
                 ok(CCloudClientBeginFileUploadResponse::default().encode_to_vec())
             }
             "ClientCommitFileUpload" => {
@@ -178,7 +189,8 @@ impl Steam {
             }
             "ClientDeleteFile" => {
                 let m = CCloudClientDeleteFileRequest::decode(body).unwrap();
-                assert!(m.filename().contains('{') && !m.is_explicit_delete(), "no save is ever deleted here");
+                let copy = m.filename().contains('{') || m.filename().contains("//");
+                assert!(m.is_explicit_delete() || copy && m.filename().starts_with('%'), "only the player deletes a save");
                 note(format!("{name} {}", m.filename()));
                 self.files.remove(m.filename()).expect("a file that is there");
                 self.change += 1;
@@ -1066,29 +1078,50 @@ fn with_a_folder_per_account(pc: &Pc, most: u32) -> (cloud::Target, PathBuf, [St
     (t, dir, names(&pc.me.to_string()), names("{64BitSteamID}"))
 }
 
+/// Write a file with this time. Its bytes can be fetched once Steam has it.
+fn write_at(path: &Path, data: &str, time: u64) {
+    std::fs::write(path, data).unwrap();
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(time)).unwrap();
+    STORED.lock().unwrap().insert(path_of(&sha(data.as_bytes())), data.into());
+}
+
+/// The record of the last sync, with these names and bytes.
+fn record(t: &cloud::Target, files: &[(&str, &str)]) {
+    let files: BTreeMap<&str, String> = files.iter().map(|(name, data)| (*name, path_of(&sha(data.as_bytes()))[1..].into())).collect();
+    let path = store::config_dir().join(format!("cloud/{}/{}.json", t.steam_id & 0xFFFF_FFFF, t.app_id));
+    store::write_private(&path, serde_json::json!({ "files": files }).to_string().as_bytes()).unwrap();
+}
+
+async fn start(conn: &Connection, t: &cloud::Target) -> (CloudReport, bool) {
+    before(conn, t, Mode::Download, None, false, &AtomicBool::new(false)).await
+}
+
+fn text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
 #[tokio::test]
 async fn a_second_copy_makes_room_for_a_new_save() {
-    let pc = Pc::new(40, false).await;
+    let pc = Pc::new(39, false).await;
     let (t, dir, [a, b], [double, _]) = with_a_folder_per_account(&pc, 2);
-    for (name, data) in [("a", "one"), ("b", "two")] {
-        std::fs::write(dir.join(format!("{name}.sav")), data).unwrap();
-    }
+    write_at(&dir.join("a.sav"), "one", 1);
+    write_at(&dir.join("b.sav"), "two", 2);
     for name in [&a, &double] {
         pc.steam.lock().unwrap().put_as(name, b"one");
     }
     let (conn, _events) = connect(&pc.steam);
     let look = after(&conn, &t, Mode::Check, None).await;
-    assert_eq!((look.cloud_files, look.files.len(), look.waiting), (2, 2, 1));
+    assert_eq!((look.cloud_files, look.max_files, look.files.len(), look.waiting), (2, 2, 1, 1), "one line for each save");
     assert!(look.conflicts.is_empty() && look.left_out.is_empty(), "there will be room: {look:?}");
     assert!(pc.cloud_has_as(&double, "one"), "a look changes nothing");
     pc.calls();
 
     let report = after(&conn, &t, Mode::Upload, None).await;
     assert!(settled(&report) && report.left_out.is_empty(), "{report:?}");
-    assert_eq!((report.uploaded, report.waiting), (1, 0));
+    assert_eq!((report.uploaded, report.waiting, report.cloud_files), (1, 0, 2));
     assert!(pc.cloud_has_as(&a, "one") && pc.cloud_has_as(&b, "two") && !pc.cloud_has_as(&double, "one"));
     let delete = format!("ClientDeleteFile {double}");
-    assert_eq!(pc.calls(), [UPLOADED[0], UPLOADED[1], UPLOADED[2], &delete, UPLOADED[3], UPLOADED[4], UPLOADED[5]]);
+    assert_eq!(pc.calls()[..7], [UPLOADED[0], UPLOADED[1], UPLOADED[2], &delete, UPLOADED[3], UPLOADED[4], UPLOADED[5]]);
     assert_eq!(pc.backups(), Vec::<String>::new(), "the same bytes are still there");
 }
 
@@ -1096,14 +1129,17 @@ async fn a_second_copy_makes_room_for_a_new_save() {
 async fn an_older_second_copy_never_comes_down_over_the_save() {
     let pc = Pc::new(41, false).await;
     let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
-    std::fs::write(dir.join("a.sav"), "new").unwrap();
-    pc.steam.lock().unwrap().put_as(&double, b"old");
-    pc.steam.lock().unwrap().put_as(&a, b"new");
+    write_at(&dir.join("a.sav"), "new", 50);
+    // The clock of the computer that sent it was ahead.
+    pc.steam.lock().unwrap().put_at(&double, "old", 100);
+    pc.steam.lock().unwrap().put_at(&a, "new", 50);
     let (conn, _events) = connect(&pc.steam);
-    // The answer to a question that would have fetched the old one.
-    let report = after(&conn, &t, Mode::Sync, Some(Keep::Cloud)).await;
-    assert!(settled(&report) && report.downloaded == 0, "{report:?}");
-    assert_eq!(std::fs::read_to_string(dir.join("a.sav")).unwrap(), "new");
+    // The answer to a question that would have fetched the old one. No start waits until the copy is gone.
+    let (report, go) = before(&conn, &t, Mode::Sync, Some(Keep::Cloud), false, &AtomicBool::new(false)).await;
+    assert!(go && report.downloaded == 0 && pc.cloud_has_as(&double, "old"), "{report:?}");
+    let report = after(&conn, &t, Mode::Sync, None).await;
+    assert!(settled(&report) && report.downloaded == 0 && report.cloud_files == 1, "{report:?}");
+    assert_eq!(text(&dir.join("a.sav")), "new");
     assert!(pc.cloud_has_as(&a, "new") && !pc.cloud_has_as(&double, "old"));
     assert_eq!(pc.backups(), ["old"]);
 }
@@ -1115,13 +1151,284 @@ async fn a_save_that_only_has_the_wrong_name_gets_the_right_one_first() {
     pc.steam.lock().unwrap().put_as(&double, b"one");
     let (conn, _events) = connect(&pc.steam);
     let report = after(&conn, &t, Mode::Sync, None).await;
-    assert_eq!((report.downloaded, settled(&report)), (1, true), "{report:?}");
-    assert_eq!(std::fs::read_to_string(dir.join("a.sav")).unwrap(), "one");
-    let report = after(&conn, &t, Mode::Sync, None).await;
-    assert_eq!((report.uploaded, report.waiting, settled(&report)), (0, 0, true), "{report:?}");
+    assert_eq!((report.downloaded, report.uploaded, report.waiting, settled(&report)), (1, 0, 0, true), "{report:?}");
+    assert_eq!(text(&dir.join("a.sav")), "one");
     assert!(pc.cloud_has_as(&a, "one") && pc.cloud_has_as(&double, "one"), "both until the new one is there");
     after(&conn, &t, Mode::Sync, None).await;
     assert!(pc.cloud_has_as(&a, "one") && !pc.cloud_has_as(&double, "one"));
+    // From now on there is nothing to put right.
+    pc.calls();
+    after(&conn, &t, Mode::Sync, None).await;
+    assert_eq!(pc.calls(), [UPLOADED[0], "SignalAppExitSyncDone required=false completed=true"]);
+}
+
+#[tokio::test]
+async fn a_clock_that_is_ahead_brings_no_old_save_back() {
+    let pc = Pc::new(44, false).await;
+    let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    pc.steam.lock().unwrap().put_at(&double, "level 1", 1000);
+    let (conn, _events) = connect(&pc.steam);
+    assert!(start(&conn, &t).await.1);
+    write_at(&dir.join("a.sav"), "level 2", 900);
+    // The old name goes with the batch that brings the new one.
+    assert_eq!(after(&conn, &t, Mode::Upload, None).await.uploaded, 1);
+    assert_eq!(pc.steam.lock().unwrap().files.keys().collect::<Vec<_>>(), [&a]);
+    let (report, go) = start(&conn, &t).await;
+    assert_eq!((go, report.downloaded, text(&dir.join("a.sav"))), (true, 0, "level 2".into()));
+}
+
+#[tokio::test]
+async fn the_saves_that_the_player_kept_stay_and_the_others_are_backed_up() {
+    for (number, proper) in [(45, None), (46, Some("steam"))] {
+        let pc = Pc::new(number, false).await;
+        let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+        write_at(&dir.join("a.sav"), "mine", 50);
+        if let Some(data) = proper {
+            pc.steam.lock().unwrap().put_at(&a, data, 90);
+        }
+        pc.steam.lock().unwrap().put_at(&double, "theirs", 100);
+        let (conn, _events) = connect(&pc.steam);
+        let (asked, go) = start(&conn, &t).await;
+        assert_eq!((asked.conflicts.len(), go), (1, false));
+        assert_eq!(after(&conn, &t, Mode::Sync, Some(Keep::Here(asked.change))).await.uploaded, 1);
+        let (report, go) = start(&conn, &t).await;
+        assert_eq!((go, report.downloaded, text(&dir.join("a.sav"))), (true, 0, "mine".into()));
+        assert!(pc.cloud_has_as(&a, "mine") && !pc.cloud_has_as(&double, "theirs"));
+        assert_eq!(pc.backups(), proper.into_iter().chain(["theirs"]).collect::<Vec<_>>());
+    }
+}
+
+#[tokio::test]
+async fn the_time_does_not_choose_between_two_names() {
+    // Another computer has sent a save with an earlier time under the proper name, or nothing has changed.
+    for (number, there, downloaded) in [(47, "theirs", 1), (48, "old", 0)] {
+        let pc = Pc::new(number, false).await;
+        let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+        write_at(&dir.join("a.sav"), "old", 50);
+        record(&t, &[(&a, "old")]);
+        pc.steam.lock().unwrap().put_at(&a, there, 40);
+        pc.steam.lock().unwrap().put_at(&double, "before", 100);
+        let (conn, _events) = connect(&pc.steam);
+        let (report, go) = start(&conn, &t).await;
+        assert_eq!((go, report.downloaded, report.conflicts.len()), (true, downloaded, 0));
+        after(&conn, &t, Mode::Upload, None).await;
+        assert_eq!(text(&dir.join("a.sav")), there);
+        assert!(pc.cloud_has_as(&a, there));
+    }
+}
+
+#[tokio::test]
+async fn a_changed_save_takes_the_place_of_its_copy_in_a_full_cloud() {
+    let pc = Pc::new(49, false).await;
+    let (t, dir, [a, b], doubles) = with_a_folder_per_account(&pc, 2);
+    for (name, double) in ["a", "b"].into_iter().zip(&doubles) {
+        write_at(&dir.join(format!("{name}.sav")), "one", 50);
+        pc.steam.lock().unwrap().put_at(double, "one", 50);
+    }
+    let (conn, _events) = connect(&pc.steam);
+    assert!(start(&conn, &t).await.1);
+    // Later than the changed one, but it is new and there is no place.
+    write_at(&dir.join("c.sav"), "new", 90);
+    for data in ["two", "three"] {
+        write_at(&dir.join("a.sav"), data, 60);
+        let report = after(&conn, &t, Mode::Upload, None).await;
+        assert_eq!((report.uploaded, report.waiting, report.left_out.len()), (1, 0, 1), "{report:?}");
+        assert!(pc.cloud_has_as(&a, data));
+    }
+    let files = pc.steam.lock().unwrap().files.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(files, [a, doubles[1].clone()], "one that didn't change keeps its place and its name");
+    write_at(&dir.join("b.sav"), "two", 70);
+    after(&conn, &t, Mode::Upload, None).await;
+    assert!(pc.cloud_has_as(&b, "two") && !pc.cloud_has_as(&doubles[1], "one"));
+}
+
+#[tokio::test]
+async fn a_save_that_grew_too_big_is_known_to_the_other_computers() {
+    let pc = Pc::new(51, false).await;
+    let (t, dir, [a, _], _) = with_a_folder_per_account(&pc, 20);
+    write_at(&dir.join("a.sav"), "more", 60);
+    record(&t, &[(&a, "one")]);
+    pc.steam.lock().unwrap().put_at(&a, "one", 50);
+    pc.steam.lock().unwrap().too_big = vec![a.clone()];
+    let (conn, _events) = connect(&pc.steam);
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert_eq!((report.waiting, &report.left_out, settled(&report)), (1, &vec![a], true), "no error, and no try every hour");
+    assert_eq!(pc.calls().last().unwrap(), "SignalAppExitSyncDone required=true completed=false");
+}
+
+#[tokio::test]
+async fn a_deleted_save_does_not_come_back_from_its_second_copy() {
+    let pc = Pc::new(53, false).await;
+    let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    write_at(&dir.join("a.sav"), "one", 50);
+    for name in [&a, &double] {
+        pc.steam.lock().unwrap().put_at(name, "one", 50);
+    }
+    let (conn, _events) = connect(&pc.steam);
+    assert_eq!(cloud::delete(&conn, &t, &[a.clone()]).await.unwrap(), [a, double]);
+    assert_eq!(after(&conn, &t, Mode::Sync, None).await.waiting, 0);
+    assert!(pc.steam.lock().unwrap().files.is_empty());
+}
+
+#[tokio::test]
+async fn names_that_differ_in_their_slashes_have_a_backup_each() {
+    let pc = Pc::new(54, false).await;
+    let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    write_at(&dir.join("a.sav"), "mine", 70);
+    pc.steam.lock().unwrap().put_at(&a, "theirs", 100);
+    for (name, data) in [(&a, "1"), (&double, "2")] {
+        pc.steam.lock().unwrap().put_at(&name.replace("/a.sav", "//a.sav"), data, 10);
+    }
+    pc.steam.lock().unwrap().put_at(&double, "3", 10);
+    let (conn, _events) = connect(&pc.steam);
+    // Steam doesn't let go of them at first. One backup of each is enough.
+    pc.steam.lock().unwrap().broken = vec!["ClientDeleteFile"];
+    let report = after(&conn, &t, Mode::Sync, Some(Keep::Cloud)).await;
+    assert_eq!((report.downloaded, settled(&report), report.cloud_files), (1, true, 4), "{report:?}");
+    after(&conn, &t, Mode::Sync, None).await;
+    assert_eq!(pc.steam.lock().unwrap().files.len(), 4);
+    assert_eq!(pc.backups(), ["1", "2", "3", "mine"]);
+    pc.steam.lock().unwrap().broken.clear();
+    after(&conn, &t, Mode::Sync, None).await;
+    assert_eq!(pc.steam.lock().unwrap().files.len(), 1);
+    assert_eq!(pc.backups(), ["1", "2", "3", "mine"]);
+}
+
+#[tokio::test]
+async fn nobody_waits_for_second_copies() {
+    let pc = Pc::new(55, false).await;
+    let (t, dir, _, _) = with_a_folder_per_account(&pc, 20);
+    let name = |of: &str, n: &str| format!("%GameInstall%saves/{of}/{n}.sav");
+    let me = pc.me.to_string();
+    for n in ["1", "2", "3"] {
+        write_at(&dir.join(format!("{n}.sav")), n, 50);
+        pc.steam.lock().unwrap().put_at(&name(&me, n), n, 50);
+        // The storage doesn't answer for them.
+        pc.steam.lock().unwrap().files.insert(name("{64BitSteamID}", n), sha(b"in no storage"));
+    }
+    write_at(&dir.join("new.sav"), "new", 60);
+    let (conn, _events) = connect(&pc.steam);
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert!(settled(&report) && report.uploaded == 1, "{report:?}");
+    let mut expected = UPLOADED.to_vec();
+    expected.extend([UPLOADED[0], "ClientFileDownload"]);
+    assert_eq!(pc.calls(), expected, "the new save goes first, and a silent storage is asked once");
+    assert_eq!(pc.steam.lock().unwrap().files.len(), 7, "without a backup they stay");
+
+    // Steam is busy when only copies would go: that is no error of the sync.
+    pc.steam.lock().unwrap().broken = vec!["BeginAppUploadBatch"];
+    for n in ["1", "2", "3"] {
+        pc.steam.lock().unwrap().put_as(&name("{64BitSteamID}", n), n.as_bytes());
+    }
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert!(settled(&report) && report.cloud_files == 7, "{report:?}");
+}
+
+#[tokio::test]
+async fn the_record_of_an_older_aurora_counts() {
+    // Only this PC has changed the save, or only the other one.
+    for (number, here, there) in [(56, "two", "one"), (57, "one", "two")] {
+        let pc = Pc::new(number, false).await;
+        let (t, dir, _, [double, _]) = with_a_folder_per_account(&pc, 20);
+        write_at(&dir.join("a.sav"), here, 60);
+        record(&t, &[(&double, "one")]);
+        pc.steam.lock().unwrap().put_at(&double, there, 50);
+        let (conn, _events) = connect(&pc.steam);
+        let report = after(&conn, &t, Mode::Sync, None).await;
+        assert_eq!((report.conflicts.len(), report.uploaded + report.downloaded), (0, 1), "{report:?}");
+        assert_eq!(text(&dir.join("a.sav")), "two");
+    }
+    // It is about the second copy when the cloud has another save under the proper name.
+    let pc = Pc::new(58, false).await;
+    let (t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    write_at(&dir.join("a.sav"), "one", 60);
+    record(&t, &[(&double, "one")]);
+    pc.steam.lock().unwrap().put_at(&double, "one", 50);
+    pc.steam.lock().unwrap().put_at(&a, "theirs", 50);
+    let (conn, _events) = connect(&pc.steam);
+    assert_eq!(start(&conn, &t).await.0.conflicts.len(), 1);
+}
+
+#[tokio::test]
+async fn a_name_that_the_game_gave_stays() {
+    let pc = Pc::new(59, false).await;
+    let (mut t, ..) = with_a_folder_per_account(&pc, 20);
+    t.steam_root = Some(pc.game.join("steam"));
+    let remote = pc.game.join(format!("steam/userdata/{}/{}/remote/dir", pc.me & 0xFFFF_FFFF, pc.app));
+    std::fs::create_dir_all(&remote).unwrap();
+    write_at(&remote.join("x"), "one", 50);
+    pc.steam.lock().unwrap().put_at("dir//x", "one", 50);
+    let (conn, _events) = connect(&pc.steam);
+    for _ in 0..2 {
+        after(&conn, &t, Mode::Upload, None).await;
+    }
+    assert_eq!(pc.steam.lock().unwrap().files.keys().collect::<Vec<_>>(), ["dir//x"]);
+}
+
+#[tokio::test]
+async fn a_folder_with_the_placeholder_as_its_name_is_no_save() {
+    let pc = Pc::new(60, false).await;
+    let (mut t, dir, [a, _], [double, _]) = with_a_folder_per_account(&pc, 20);
+    t.config.as_mut().unwrap().save_files.push(SaveRule { root: "GameInstall".into(), path: "saves".into(), pattern: "*".into(), recursive: true });
+    // Steam's own client has fetched the second copy.
+    let literal = pc.game.join("saves/{64BitSteamID}");
+    std::fs::create_dir_all(&literal).unwrap();
+    write_at(&literal.join("a.sav"), "old", 10);
+    write_at(&dir.join("a.sav"), "new", 50);
+    pc.steam.lock().unwrap().put_at(&a, "new", 50);
+    pc.steam.lock().unwrap().put_at(&double, "old", 10);
+    let (conn, _events) = connect(&pc.steam);
+    for _ in 0..3 {
+        assert_eq!(after(&conn, &t, Mode::Upload, None).await.uploaded, 0);
+        assert_eq!(pc.steam.lock().unwrap().files.keys().collect::<Vec<_>>(), [&a]);
+    }
+}
+
+#[tokio::test]
+async fn as_many_new_saves_go_up_as_there_are_places() {
+    // Places (0: no limit known), saves in the cloud, second copies, new saves, how many of these stay here.
+    let cases = [(3, 3, 0, 1, 1), (3, 2, 0, 1, 0), (3, 2, 0, 2, 1), (2, 3, 0, 1, 1), (3, 2, 1, 2, 1), (4, 2, 2, 2, 0), (2, 3, 2, 1, 1), (0, 3, 1, 3, 0)];
+    for (number, (most, there, copies, new, stay)) in (61..).zip(cases) {
+        let pc = Pc::new(number, false).await;
+        let (t, dir, _, _) = with_a_folder_per_account(&pc, most);
+        pc.steam.lock().unwrap().most = Some(most as usize).filter(|most| *most > 0);
+        for n in 0..there {
+            write_at(&dir.join(format!("{n}.sav")), &n.to_string(), 50);
+            let of = [pc.me.to_string(), "{64BitSteamID}".into()];
+            for of in &of[..if n < copies { 2 } else { 1 }] {
+                pc.steam.lock().unwrap().put_at(&format!("%GameInstall%saves/{of}/{n}.sav"), &n.to_string(), 50);
+            }
+        }
+        for n in 0..new {
+            write_at(&dir.join(format!("new{n}.sav")), "new", 60 + n);
+        }
+        let (conn, _events) = connect(&pc.steam);
+        let report = after(&conn, &t, Mode::Upload, None).await;
+        let case = format!("{most} {there} {copies} {new}: {report:?}");
+        assert_eq!((report.left_out.len(), u64::from(report.uploaded), report.waiting, settled(&report)), (stay, new - stay as u64, 0, true), "{case}");
+        assert_eq!(pc.steam.lock().unwrap().files.len() as u64, there + new - stay as u64, "{case}");
+        assert_eq!(report.cloud_files as usize, pc.steam.lock().unwrap().files.len(), "{case}");
+        // The ones saved last go first.
+        assert!((0..stay).all(|n| report.left_out.iter().any(|name| name.ends_with(&format!("new{n}.sav")))), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_steam_refused_goes_up_after_the_second_copies_went() {
+    let pc = Pc::new(70, false).await;
+    let (mut t, dir, [a, b], [double, _]) = with_a_folder_per_account(&pc, 2);
+    // The library doesn't know the limit.
+    t.config.as_mut().unwrap().max_files = 0;
+    write_at(&dir.join("a.sav"), "one", 50);
+    write_at(&dir.join("b.sav"), "two", 60);
+    for name in [&a, &double] {
+        pc.steam.lock().unwrap().put_at(name, "one", 50);
+    }
+    let (conn, _events) = connect(&pc.steam);
+    let report = after(&conn, &t, Mode::Upload, None).await;
+    assert_eq!((report.uploaded, report.left_out.len(), report.waiting), (1, 0, 0), "{report:?}");
+    assert_eq!(pc.steam.lock().unwrap().files.keys().collect::<Vec<_>>(), [&a, &b]);
+    assert_eq!(pc.calls().last().unwrap(), UPLOADED[5]);
 }
 
 #[tokio::test]
