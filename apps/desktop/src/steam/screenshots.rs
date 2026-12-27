@@ -14,8 +14,10 @@ use crate::steam::glyphs::{self, Glyph};
 use crate::steam::settings_window;
 use client::{ChatAttachment, ChatRecipient};
 use egui::{Context, Id, Key, Pos2, Response as Resp, Role, UiBuilder, ViewportId, WidgetInfo, pos2};
-use std::rc::Rc;
 use extensions::{Action, Env};
+use i18n::Lang;
+use std::rc::Rc;
+use std::task::Poll;
 use ui::steam_style::{self as s, Look, hex};
 
 /// The smallest window.
@@ -30,6 +32,10 @@ const SIDE: f32 = 24.0;
 const GAP: f32 = 8.0;
 /// The least room that a picture takes in a row.
 const TILE: f32 = 312.0;
+/// The list of games with its arrow and hardly a letter, and the date of a
+/// session without its text. They get that narrow when the window does.
+const LIST_LEAST: f32 = 52.0;
+const CHIP: f32 = 46.0;
 const SQUARE: CornerRadius = CornerRadius::ZERO;
 const ROUND: CornerRadius = CornerRadius::same(2);
 const GROUND: Color32 = hex(0x202228);
@@ -103,26 +109,48 @@ pub struct View {
     fresh: bool,
     by_day: bool,
     /// One day of one game, from the list by day.
-    session: Option<(u64, u64)>,
+    session: Option<Session>,
     choosing: bool,
     chosen: HashSet<String>,
     /// The last one that was clicked, for a choice with Shift.
     last: Option<usize>,
     opened: Option<String>,
-    /// The file name of a picture to open as soon as it is read.
+    /// The file name of a picture to open as soon as it is read. The page of
+    /// the game reads its pictures more often than this window.
     wanted: Option<String>,
     search: String,
     sheet: Option<Sheet>,
     /// The bin in the bar asks beside itself; the others ask in a dialog.
     bin: Option<Rect>,
     send: Option<(ChatRecipient, String, Item)>,
+    /// A picture that is copied as soon as its file is here.
+    copy: Option<(Item, Pos2)>,
     /// A word where something was done, and since when.
     said: Option<(Pos2, f64, String)>,
 }
 
+/// What was taken of a game on one day.
+struct Session {
+    game: u64,
+    day: u64,
+    /// When the picture was taken whose time stands in the list by day.
+    time: u64,
+    /// The list of the profile that the row came from. It has them all.
+    list: Option<Option<AppId>>,
+}
+
+/// A picture on its way to a file. The one of the profile may have to arrive first.
+pub struct Save {
+    item: Item,
+    to: PathBuf,
+    /// The player was asked whether a file of that name may go.
+    replace: bool,
+    egui: Context,
+}
+
 /// What a picture can be shared with, beside the button that asked.
 struct Sheet {
-    keys: Vec<String>,
+    items: Vec<Item>,
     at: Rect,
     /// The list of all chats, with its search.
     chats: Option<String>,
@@ -159,6 +187,15 @@ fn sessions(items: &[Item], day: impl Fn(u64) -> u64) -> Vec<(u64, u64, usize)> 
     out
 }
 
+/// What the list of games and the date of a session get of the room in the bar.
+/// The list gives way first, then the date. That one goes when there is no room
+/// for its cross.
+fn shares(room: f32, date: Option<f32>) -> (f32, Option<f32>) {
+    let left = room - LIST_LEAST - GAP;
+    let date = date.filter(|_| left >= CHIP).map(|wide| wide.min(left));
+    (room - date.map_or(0.0, |wide| wide + GAP), date)
+}
+
 /// Columns, and the size of a picture, in a window `width` wide.
 fn grid(width: f32) -> (usize, egui::Vec2) {
     let columns = ((width + GAP - 2.0 * SIDE) / TILE).floor().max(1.0);
@@ -169,6 +206,9 @@ fn grid(width: f32) -> (usize, egui::Vec2) {
 impl Screenshots {
     /// The list that the filter asks of the profile. A game that isn't from Steam has none.
     fn asked_of_profile(&self) -> Option<Option<AppId>> {
+        if let Some(session) = &self.view.session {
+            return session.list;
+        }
         match self.filter_app {
             None => Some(None),
             Some(game) => Shot { game, ..Default::default() }.app().map(Some),
@@ -178,10 +218,10 @@ impl Screenshots {
     fn load_profile(&mut self, ctx: &Ctx, more: bool) {
         let Some(game) = self.asked_of_profile().filter(|_| ctx.state.online()) else { return };
         let list = self.profile.entry(game).or_default();
-        let due = list.page == 0 || more && u64::from(list.page) * 50 < list.total;
-        if due && !list.waiting && !list.failed {
+        let page = if list.page == 0 || list.again { 1 } else { list.page + 1 };
+        if (page == 1 || more && list.more()) && !list.waiting && !list.failed {
             list.waiting = true;
-            ctx.send(Command::Screenshots(Request::List { game, page: list.page + 1 }));
+            ctx.send(Command::Screenshots(Request::List { game, page }));
         }
     }
 
@@ -191,28 +231,26 @@ impl Screenshots {
         }
         let list = self.asked_of_profile().and_then(|game| self.profile.get(&game));
         let mut items = merge(self.shots.as_deref().unwrap_or_default(), list.map_or(&[], |l| &l.items), self.filter_app);
-        // The rest of the profile comes when the player gets there. Until then
-        // the list ends where that one does, so that nothing is put in between.
-        if let Some(l) = list.filter(|l| !l.failed && l.page > 0 && u64::from(l.page) * 50 < l.total)
-            && let Some(oldest) = l.items.iter().map(|o| o.file.created).min()
-        {
-            items.retain(|i| i.created() >= oldest);
-        }
-        if let Some((game, on)) = self.view.session {
-            items.retain(|i| (i.game(), day(i.created())) == (game, on));
-        }
-        if let Some(name) = &self.view.wanted
-            && self.shots.is_some()
+        if self.view.opened.is_none()
+            && let Some(name) = &self.view.wanted
         {
             self.view.opened = items.iter().find(|i| i.shot.as_ref().is_some_and(|s| s.name == *name)).map(Item::key);
-            self.view.wanted = None;
         }
-        self.view.chosen.retain(|key| items.iter().any(|i| i.key() == *key));
+        if let Some(session) = &self.view.session {
+            items.retain(|i| (i.game(), day(i.created())) == (session.game, session.day));
+        } else if let Some(l) = list.filter(|l| !l.failed && l.page > 0 && l.more())
+            && let Some(oldest) = l.items.iter().map(|o| o.file.created).min()
+        {
+            // The rest of the profile comes when the player gets there. Until then
+            // the list ends where that one does, so that nothing is put in between.
+            // The picture that is open stays all the same.
+            items.retain(|i| i.created() >= oldest || self.view.opened.as_ref().is_some_and(|key| i.key() == *key));
+        }
+        if !self.view.chosen.is_empty() {
+            let there: HashSet<String> = items.iter().map(Item::key).collect();
+            self.view.chosen.retain(|key| there.contains(key));
+        }
         self.view.items = Rc::new(items);
-    }
-
-    fn picked(&self, keys: &[String]) -> Vec<Item> {
-        self.view.items.iter().filter(|i| keys.contains(&i.key())).cloned().collect()
     }
 
     pub(super) fn steam_page(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
@@ -230,7 +268,11 @@ impl Screenshots {
         // One that is gone leads back to the others.
         let opened = self.view.opened.as_ref().and_then(|key| items.iter().position(|i| i.key() == *key));
         if let Some(at) = opened {
+            self.view.wanted = None;
             self.one(ui, ctx, &items, at, quiet);
+            if self.view.opened.is_none() {
+                self.view.stale();
+            }
         } else {
             self.view.opened = None;
             let all = ui.max_rect();
@@ -249,6 +291,9 @@ impl Screenshots {
             self.bar(ui, ctx, &items);
         }
         self.dialogs(ui, ctx);
+        if let Some((item, at)) = self.view.copy.take() {
+            self.copy(ui, item, at);
+        }
         self.word(ui);
     }
 
@@ -271,7 +316,20 @@ impl Screenshots {
         let left = all.left() + SIDE + 3.0;
         s::line(ui.painter(), pos2(left, all.top() + 35.0), Align::Min, &t!("Screenshots|steam").to_uppercase(), w::font_bold(17.0), s::BLUE);
 
+        // The buttons at the right have their full width. What stands at the left gives way.
         let y = all.top() + TOOLS;
+        let mut end = all.right() - SIDE - 1.0;
+        let mut place = |wide: f32| {
+            let rect = Rect::from_min_size(pos2(end - wide, y), vec2(wide, BUTTON));
+            end = rect.left() - GAP;
+            rect
+        };
+        let some = !self.view.chosen.is_empty();
+        let choose = if self.view.choosing { t!("Cancel") } else { t!("Select…") };
+        let every = if some { t!("Deselect All") } else { t!("Select All") };
+        let settings = place(48.0);
+        let grid = (!self.view.by_day).then(|| (place(text_width(ui, choose, 12.0)), self.view.choosing.then(|| place(text_width(ui, every, 12.0))), place(48.0), place(48.0)));
+
         let mut x = left;
         for (by_day, glyph, tip) in [(false, glyphs::GRID_9, t!("Grid View")), (true, glyphs::LINES, t!("Session View"))] {
             let button = Rect::from_min_size(pos2(x, y), vec2(48.0, BUTTON));
@@ -285,11 +343,12 @@ impl Screenshots {
             }
             x = button.right() + GAP;
         }
-        x = self.game_list(ui, ctx, pos2(x, y)) + GAP;
-        if let Some((_, on)) = self.view.session {
-            let shown = ui::date(on * 86_400);
-            let text = ui.painter().layout_no_wrap(shown.clone(), w::font(12.0), Color32::WHITE);
-            let chip = Rect::from_min_size(pos2(x, y), vec2(text.size().x + 24.0 + 6.0 + 16.0, BUTTON));
+        let session = self.view.session.as_ref().map(|s| ui.painter().layout_no_wrap(moment(s.time), w::font(12.0), Color32::WHITE).size().x.ceil() + CHIP);
+        let (list, session) = shares(end - x, session);
+        x = self.game_list(ui, ctx, pos2(x, y), list) + GAP;
+        if let Some((s, wide)) = self.view.session.as_ref().zip(session) {
+            let text = s::cut(ui.painter(), &moment(s.time), w::font(12.0), Color32::WHITE, wide - CHIP);
+            let chip = Rect::from_min_size(pos2(x, y), vec2(wide, BUTTON));
             ui.painter().rect_filled(chip, ROUND, s::MENU);
             s::galley(ui.painter(), pos2(chip.left() + 12.0, chip.center().y), Align::Min, text, Color32::WHITE);
             let cross = Rect::from_center_size(pos2(chip.right() - 20.0, chip.center().y), egui::Vec2::splat(16.0));
@@ -301,55 +360,43 @@ impl Screenshots {
             glyphs::paint(ui, cross.shrink(3.0), glyphs::CLOSE, Color32::WHITE);
             s::focus(ui, &resp, cross, ROUND);
             if resp.clicked() {
+                // The other days of the game are there again.
                 self.view.session = None;
                 self.view.stale();
             }
         }
 
-        let mut right = all.right() - SIDE - 1.0;
-        let mut place = |wide: f32| {
-            let rect = Rect::from_min_size(pos2(right - wide, y), vec2(wide, BUTTON));
-            right = rect.left() - GAP;
-            rect
-        };
-        if glyph_button(ui, place(48.0), glyphs::COG, t!("Settings"), false, true).clicked() {
+        if glyph_button(ui, settings, glyphs::COG, t!("Settings"), false, true).clicked() {
             ctx.navigate("settings", Some("overlay".into()));
         }
-        if self.view.by_day {
-            return;
-        }
-        let label = if self.view.choosing { t!("Cancel") } else { t!("Select…") };
-        if text_button(ui, place(text_width(ui, label, 12.0)), label, 12.0, true).clicked() {
+        let Some((select, all_of_them, bin, share)) = grid else { return };
+        if text_button(ui, select, choose, 12.0, true).clicked() {
             self.choose(!self.view.choosing);
         }
-        let some = !self.view.chosen.is_empty();
-        if self.view.choosing {
-            let label = if some { t!("Deselect All") } else { t!("Select All") };
-            if text_button(ui, place(text_width(ui, label, 12.0)), label, 12.0, true).clicked() {
-                self.view.chosen = if some { HashSet::new() } else { items.iter().map(Item::key).collect() };
-            }
+        if let Some(rect) = all_of_them
+            && text_button(ui, rect, every, 12.0, true).clicked()
+        {
+            self.view.chosen = if some { HashSet::new() } else { items.iter().map(Item::key).collect() };
         }
         let chosen = || items.iter().filter(|i| self.view.chosen.contains(&i.key()));
-        let bin = place(48.0);
         if glyph_button(ui, bin, glyphs::BIN, t!("Delete"), false, some).clicked() {
             let ask = self.delete.is_none();
             self.delete = ask.then(|| chosen().cloned().collect());
             self.view.bin = ask.then_some(bin);
         }
-        let share = place(48.0);
         if glyph_button(ui, share, glyphs::UPLOAD, t!("Share|steam"), false, some).clicked() {
-            self.view.sheet = Some(Sheet { keys: chosen().map(Item::key).collect(), at: share, chats: None });
+            self.view.sheet = Some(Sheet { items: chosen().cloned().collect(), at: share, chats: None });
         }
     }
 
-    /// The list of the games. Returns its right end.
-    fn game_list(&mut self, ui: &mut Ui, ctx: &Ctx, at: Pos2) -> f32 {
+    /// The list of the games in the room that is left. Returns its right end.
+    fn game_list(&mut self, ui: &mut Ui, ctx: &Ctx, at: Pos2, room: f32) -> f32 {
         let all = t!("All Games - Most Recent");
         let shown = match self.filter_app {
             None => all.to_owned(),
             Some(game) => self.game_name(ctx.state, game, self.shortcut(game)),
         };
-        let field = choice(ui, at, &shown, 240.0, true);
+        let field = choice(ui, at, &shown, (room - 42.0).clamp(0.0, 240.0), true);
         let mut games: BTreeMap<u64, Option<&str>> = self.shots.iter().flatten().map(|s| (s.game, s.shortcut.as_deref())).collect();
         self.profile_games.keys().for_each(|id| _ = games.entry(u64::from(*id)).or_default());
         let mut names: Vec<(Option<u64>, String)> = games.iter().map(|(game, shortcut)| (Some(*game), self.game_name(ctx.state, *game, *shortcut))).collect();
@@ -368,7 +415,8 @@ impl Screenshots {
             }
             names.retain(|n| n.1.to_lowercase().contains(&wanted));
             if names.is_empty() {
-                s::text(ui, t!("No matches found"), 14.0, 30.0, s::TEXT_DIM);
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+                s::line(ui.painter(), pos2(line.left() + 21.0, line.center().y), Align::Min, t!("No matches found"), w::font(14.0), SOFT);
             }
             for (game, name) in &names {
                 if choice_row(ui, name).clicked() {
@@ -378,7 +426,7 @@ impl Screenshots {
             }
         });
         self.view.search = search;
-        if let Some(game) = picked.filter(|g| *g != self.filter_app) {
+        if let Some(game) = picked.filter(|g| *g != self.filter_app || self.view.session.is_some()) {
             self.filter_app = game;
             self.view.show_game(None);
         }
@@ -438,12 +486,21 @@ impl Screenshots {
                 }
             }
             // The one under the pointer lies over its neighbours.
-            if let Some((rect, item, resp)) = lifted {
-                self.tile(ui, rect, item, &resp, true);
-                self.tile_tip(&resp, ctx, item);
+            if let Some((rect, item, mut resp)) = lifted {
+                let cloud = self.tile(ui, rect, item, &resp, true);
+                if let Some(o) = &item.online
+                    && cloud.contains(resp.hover_pos().unwrap_or_default())
+                {
+                    let (date, time) = when(o.file.created);
+                    (resp.rect, resp.id) = (cloud, resp.id.with("cloud"));
+                    s::tip_under(resp, &t!("Uploaded: {date} @ {time}", date = date, time = time));
+                } else {
+                    self.tile_tip(&resp, ctx, item);
+                }
             }
         });
-        if end {
+        // What belongs to a session was there when it was opened.
+        if end && self.view.session.is_none() {
             self.load_profile(ctx, true);
         }
         if let Some((at, keys)) = clicked {
@@ -467,7 +524,8 @@ impl Screenshots {
         }
     }
 
-    fn tile(&self, ui: &Ui, rect: Rect, item: &Item, resp: &Resp, lifted: bool) {
+    /// A picture of the grid. Returns where the mark of an uploaded one is.
+    fn tile(&self, ui: &Ui, rect: Rect, item: &Item, resp: &Resp, lifted: bool) -> Rect {
         let on = self.view.choosing && self.view.chosen.contains(&item.key());
         let k = ui.ctx().animate_bool_with_time(resp.id, lifted && !on, 0.1);
         let rect = rect.expand2(rect.size() * 0.01 * k);
@@ -483,8 +541,8 @@ impl Screenshots {
             p.rect_filled(picture, SQUARE, Color32::from_black_alpha(0xa0));
             s::busy_ring(ui, picture.center(), 14.0, 3.0);
         }
+        let cloud = Rect::from_min_size(picture.right_bottom() - vec2(26.0, 24.0), egui::Vec2::splat(20.0));
         if item.uploaded() {
-            let cloud = Rect::from_min_size(picture.right_bottom() - vec2(26.0, 24.0), egui::Vec2::splat(20.0));
             glyphs::paint(ui, cloud.translate(vec2(1.0, 1.0)), glyphs::CLOUD_DONE, s::DIALOG);
             glyphs::paint(ui, cloud, glyphs::CLOUD_DONE, Color32::WHITE);
         }
@@ -499,6 +557,7 @@ impl Screenshots {
             p.rect_stroke(rect, SQUARE, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
         }
         s::focus(ui, resp, rect, SQUARE);
+        cloud
     }
 
     /// The card of a picture: its game, what it is and how old.
@@ -530,7 +589,7 @@ impl Screenshots {
                 ui.close();
             }
             if s::menu_item(ui, t!("Share…|steam")).clicked() {
-                self.view.sheet = Some(Sheet { keys: vec![item.key()], at: resp.rect, chats: None });
+                self.view.sheet = Some(Sheet { items: vec![item.clone()], at: resp.rect, chats: None });
                 ui.close();
             }
             if let Some(shot) = &item.shot
@@ -596,13 +655,13 @@ impl Screenshots {
                 for rect in [when, what] {
                     ui.painter().rect_filled(rect, SQUARE, fill);
                 }
-                let time = crate::steam::clock(crate::bigpicture::system::local_time(first.created()) % 86_400);
+                let (date, time) = (short_date(first.created()), clock(crate::bigpicture::system::local_time(first.created())));
                 let x = when.left() + 16.0;
-                if on == day(now()) {
-                    s::line(ui.painter(), pos2(x, when.center().y), Align::Min, &time, w::font(14.0), DIM);
-                } else {
-                    s::line(ui.painter(), pos2(x, when.center().y - 9.0), Align::Min, &ui::date(on * 86_400), w::font_bold(14.0), DIM);
+                if let Some(date) = date {
+                    s::line(ui.painter(), pos2(x, when.center().y - 9.0), Align::Min, &date, w::font_bold(14.0), DIM);
                     s::line(ui.painter(), pos2(x, when.center().y + 9.0), Align::Min, &time, w::font(14.0), DIM);
+                } else {
+                    s::line(ui.painter(), pos2(x, when.center().y), Align::Min, &time, w::font(14.0), DIM);
                 }
                 let fits = ((what.width() - 32.0) / 148.0).floor().max(1.0) as usize;
                 let shown = if count > fits { fits - 1 } else { count };
@@ -625,7 +684,7 @@ impl Screenshots {
                     }
                     s::focus(ui, &resp, rect, SQUARE);
                     if resp.clicked() {
-                        open = Some(if more { Err((game, on)) } else { Ok(rest[at].key()) });
+                        open = Some(if more { Err(Session { game, day: on, time: first.created(), list: self.asked_of_profile() }) } else { Ok(rest[at].key()) });
                     }
                 }
             }
@@ -637,6 +696,7 @@ impl Screenshots {
         match open {
             Some(Ok(key)) => self.view.opened = Some(key),
             Some(Err(session)) => {
+                self.filter_app = Some(session.game);
                 (self.view.session, self.view.by_day) = (Some(session), false);
                 self.view.stale();
             }
@@ -671,7 +731,6 @@ impl Screenshots {
         let frame = Rect::from_min_max(pos2(all.left(), all.top() + 52.0), pos2(all.right(), foot - 4.0));
         ui.painter().rect_filled(frame, SQUARE, Color32::from_black_alpha(0x99));
         let resp = ui.interact(frame, ui.scope_id().with("picture"), Sense::click());
-        fetch(ui, item);
         if !paint(ui, frame, item) && missing(ui, item) {
             ui.painter().rect_filled(frame, SQUARE, s::MENU);
             let mark = Rect::from_center_size(frame.center() - vec2(0.0, 30.0), egui::Vec2::splat((frame.height() / 3.0).min(120.0)));
@@ -680,7 +739,7 @@ impl Screenshots {
         }
         resp.context_menu(|ui| {
             if s::menu_item(ui, t!("Copy to Clipboard")).clicked() {
-                self.copy(ui, item, frame.center());
+                self.view.copy = Some((item.clone(), frame.center()));
                 ui.close();
             }
             if let Some(shot) = &item.shot
@@ -834,7 +893,7 @@ impl Screenshots {
         };
         let share = place(text_width(ui, t!("Share|steam"), size));
         if text_button(ui, share, t!("Share|steam"), size, true).clicked() {
-            self.view.sheet = Some(Sheet { keys: vec![item.key()], at: share, chats: None });
+            self.view.sheet = Some(Sheet { items: vec![item.clone()], at: share, chats: None });
         }
         if let Some(page) = page.filter(|_| item.uploaded())
             && text_button(ui, place(text_width(ui, t!("View on my Profile"), size)), t!("View on my Profile"), size, true).clicked()
@@ -854,18 +913,22 @@ impl Screenshots {
     /// The menu of a "Share" button: Steam, the clipboard, a file, a chat.
     fn sheet(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
         let Some(mut sheet) = self.view.sheet.take() else { return };
-        let items = self.picked(&sheet.keys);
-        if items.is_empty() {
-            return;
-        }
-        items.iter().for_each(|i| fetch(ui, i));
+        let items = &sheet.items;
+        // The pictures of the profile only come once one of the lines needs them.
+        let single = if let [item] = &items[..] { Some(item) } else { None };
+        // Steam's own reasons against sharing: one for the game, two for the chats.
+        let refused = single.and_then(|i| super::refused(ctx.state, i.game()));
+        let no_chat = match single {
+            None => Some(t!("Sharing multiple items to chat at once is not supported")),
+            Some(_) => refused.or(ctx.state.limited.then(|| t!("Limited accounts do not support sharing screenshots"))),
+        };
         let mut open = true;
         let mut done = false;
         let popup = egui::Popup::new(ui.scope_id().with(("share", sheet.chats.is_some())), ui.ctx().clone(), sheet.at, ui.layer_id());
         // The list of all chats is 250 wide, a menu as wide as its longest line or as four chats beside each other.
         let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), w::font(13.0), s::TEXT).size().x + 58.0;
         let lines = [t!("Share on Steam…"), t!("Copy to Clipboard"), t!("Save Image…"), t!("Save Images…")];
-        let width = if sheet.chats.is_some() { 242.0 } else { lines.map(wide).into_iter().fold(if items.len() == 1 { 288.0 } else { 0.0 }, f32::max).ceil() };
+        let width = if sheet.chats.is_some() { 242.0 } else { lines.map(wide).into_iter().fold(288.0, f32::max).ceil() };
         let popup = popup.width(width).open_bool(&mut open).align(egui::RectAlign::BOTTOM_START).gap(2.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let shadow = egui::Shadow { offset: [0, 0], blur: 12, spread: 0, color: Color32::from_black_alpha(0x77) };
         popup.frame(s::menu_frame(4).corner_radius(ROUND).shadow(shadow)).show(|ui| {
@@ -873,48 +936,57 @@ impl Screenshots {
             ui.set_width(width);
             if let Some(search) = &mut sheet.chats {
                 if let Some(to) = all_chats(ui, ctx.state, search) {
-                    self.view.send = Some((to.0, to.1, items[0].clone()));
+                    self.view.send = Some((to.0, to.1, sheet.items[0].clone()));
                     done = true;
                 }
                 return;
             }
+            let rule = |ui: &mut Ui| {
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width().max(1.0), 17.0), Sense::hover());
+                ui.painter().hline(line.shrink2(vec2(8.0, 0.0)).x_range(), line.center().y, Stroke::new(1.0, s::TEXT_DEAD));
+            };
+            if single.is_none() {
+                egui::Frame::new().inner_margin(14).show(ui, |ui| {
+                    ui.set_width(260.0);
+                    ui.add(egui::Label::new(w::text(no_chat.unwrap_or_default(), 12.0, hex(0xffc82c)).italics()).wrap());
+                });
+                rule(ui);
+            }
             // One that is there already isn't shared again.
-            if (items.len() > 1 || items[0].can_share()) && share_row(ui, glyphs::UPLOAD, t!("Share on Steam…")).clicked() {
-                self.share = Some(Share::new(&items));
+            if single.is_none_or(Item::can_share) && share_row(ui, glyphs::UPLOAD, t!("Share on Steam…"), refused).clicked() {
+                self.share = Some(Share::new(items, self.visibility));
                 ctx.send(Command::Screenshots(Request::Space));
                 done = true;
             }
-            if let [item] = &items[..] {
-                if share_row(ui, glyphs::COPY, t!("Copy to Clipboard")).clicked() {
-                    self.copy(ui, item, sheet.at.center_bottom());
-                    done = true;
-                }
-            }
-            let save = if items.len() == 1 { t!("Save Image…") } else { t!("Save Images…") };
-            if share_row(ui, glyphs::SAVE, save).clicked() {
+            if let Some(item) = single
+                && share_row(ui, glyphs::COPY, t!("Copy to Clipboard"), None).clicked()
+            {
+                self.view.copy = Some((item.clone(), sheet.at.center_bottom()));
                 done = true;
-                if let Err(e) = save_images(ui, &items) {
-                    ctx.toast(e);
+            }
+            let save = if single.is_some() { t!("Save Image…") } else { t!("Save Images…") };
+            if share_row(ui, glyphs::SAVE, save, None).clicked() {
+                done = true;
+                match choose_files(ui, items) {
+                    Ok(saves) => self.saves.extend(saves),
+                    Err(e) => ctx.toast(e),
                 }
             }
-            if let [item] = &items[..] {
-                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width().max(1.0), 17.0), Sense::hover());
-                ui.painter().hline(line.shrink2(vec2(8.0, 0.0)).x_range(), line.center().y, Stroke::new(1.0, s::TEXT_DEAD));
-                let (head, _) = ui.allocate_exact_size(vec2(240.0, 25.0), Sense::hover());
-                s::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 13.0), Align::Min, &t!("Share to a chat").to_uppercase(), w::font_bold(12.0), s::TEXT);
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    for (to, name, picture) in recent_chats(ctx.state).into_iter().take(3) {
-                        if chat_tile(ui, &name, picture.as_deref(), glyphs::PEOPLE).clicked() {
-                            self.view.send = Some((to, name, item.clone()));
-                            done = true;
-                        }
+            rule(ui);
+            let (head, _) = ui.allocate_exact_size(vec2(240.0, 25.0), Sense::hover());
+            s::line(ui.painter(), pos2(head.left() + 12.0, head.top() + 13.0), Align::Min, &t!("Share to a chat").to_uppercase(), w::font_bold(12.0), s::TEXT);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                for (to, name, picture) in recent_chats(ctx.state).into_iter().take(3) {
+                    if chat_tile(ui, &name, picture.as_deref(), glyphs::PEOPLE, no_chat).clicked() {
+                        self.view.send = Some((to, name, items[0].clone()));
+                        done = true;
                     }
-                    if chat_tile(ui, t!("All chats"), None, glyphs::BUBBLE).clicked() {
-                        sheet.chats = Some(String::new());
-                    }
-                });
-            }
+                }
+                if chat_tile(ui, t!("All chats"), None, glyphs::BUBBLE, no_chat).clicked() {
+                    sheet.chats = Some(String::new());
+                }
+            });
         });
         if open && !done {
             self.view.sheet = Some(sheet);
@@ -923,8 +995,13 @@ impl Screenshots {
         }
     }
 
-    fn copy(&mut self, ui: &Ui, item: &Item, at: Pos2) {
-        let word = match image_bytes(ui, item).and_then(|bytes| decode(&bytes)) {
+    /// Copies a picture, or goes on waiting for its file.
+    fn copy(&mut self, ui: &Ui, item: Item, at: Pos2) {
+        let Poll::Ready(bytes) = image_bytes(ui.ctx(), &item) else {
+            self.view.copy = Some((item, at));
+            return;
+        };
+        let word = match bytes.and_then(|bytes| decode(&bytes)) {
             Ok(picture) => {
                 ui.ctx().copy_image(picture);
                 t!("Copied!").to_owned()
@@ -932,6 +1009,29 @@ impl Screenshots {
             Err(e) => e,
         };
         self.view.said = Some((at, ui.input(|i| i.time), word));
+    }
+
+    /// Writes the next pictures to the files that were chosen, on every frame of
+    /// the program, so also when the window is closed again. A few at a time:
+    /// the disk doesn't hold up the program, and no more than these are fetched.
+    pub(super) fn save_some(&mut self, ctx: &mut Ctx) {
+        const AT_ONCE: usize = 4;
+        let Some(egui) = self.saves.first().map(|s| s.egui.clone()) else { return };
+        let rest = self.saves.split_off(self.saves.len().min(AT_ONCE));
+        self.saves.retain(|save| match image_bytes(&save.egui, &save.item) {
+            Poll::Pending => true,
+            Poll::Ready(bytes) => {
+                if let Err(e) = bytes.and_then(|bytes| write_file(&save.to, &bytes, save.replace)) {
+                    ctx.toast(e);
+                }
+                false
+            }
+        });
+        let next = self.saves.len() < AT_ONCE && !rest.is_empty();
+        self.saves.extend(rest);
+        if !self.saves.is_empty() {
+            egui.request_repaint_after(std::time::Duration::from_millis(if next { 0 } else { 100 }));
+        }
     }
 
     /// The word that was said where something was done. It stays for a second.
@@ -1153,7 +1253,10 @@ impl Screenshots {
                 self.send_next(ctx);
             }
             Some(false) => self.choose(false),
-            None => self.share = Some(share),
+            None => {
+                self.visibility = share.note.visibility;
+                self.share = Some(share);
+            }
         }
     }
 }
@@ -1168,10 +1271,53 @@ fn ago(time: u64) -> String {
     crate::steam::ago(now().saturating_sub(time))
 }
 
-/// The date and the time of a picture on the clock of this computer.
+/// The date and the time of a picture on the clock of this computer. Steam
+/// takes both from the browser, in the form of the language.
 fn when(time: u64) -> (String, String) {
     let there = crate::bigpicture::system::local_time(time);
-    (ui::date(there), crate::steam::clock(there % 86_400))
+    (date(there, true), clock(there))
+}
+
+fn clock(there: u64) -> String {
+    clock_in(i18n::language(), crate::steam::clock(there % 86_400))
+}
+
+/// "2:24" in the form of a language.
+fn clock_in(lang: Lang, text: String) -> String {
+    match lang {
+        Lang::French | Lang::Russian | Lang::Chinese => format!("{text:0>5}"),
+        Lang::English | Lang::Spanish => text,
+    }
+}
+
+fn date(there: u64, year: bool) -> String {
+    date_in(i18n::language(), ui::date(there), ui::calendar_date(there).0, year)
+}
+
+/// What [`ui::date`] says, in the form of the browser. Without its year when `year` is false.
+fn date_in(lang: Lang, text: String, y: i64, year: bool) -> String {
+    let short = text.trim_start_matches(&format!("{y}年")).trim_end_matches(&format!(" {y}"));
+    match (lang, year) {
+        (Lang::English, _) => {
+            let (day, month) = short.split_once(' ').unwrap_or((short, ""));
+            if year { format!("{month} {day}, {y}") } else { format!("{month} {day}") }
+        }
+        (Lang::Russian, true) => format!("{text} г."),
+        (_, true) => text,
+        (_, false) => short.to_owned(),
+    }
+}
+
+/// The day of a session, with its year only when that isn't this one. None for today.
+fn short_date(time: u64) -> Option<String> {
+    let (there, today) = (crate::bigpicture::system::local_time(time), crate::bigpicture::system::local_time(now()));
+    (there / 86_400 != today / 86_400).then(|| date(there, ui::calendar_date(there).0 != ui::calendar_date(today).0))
+}
+
+/// [`short_date`] and the time in one line.
+fn moment(time: u64) -> String {
+    let time_of_day = clock(crate::bigpicture::system::local_time(time));
+    short_date(time).map_or(time_of_day.clone(), |date| format!("{date} {time_of_day}"))
 }
 
 fn icon(state: &client::State, game: u64) -> Option<String> {
@@ -1199,7 +1345,7 @@ pub(super) fn meaning(v: Visibility) -> &'static str {
 
 /// The whole picture inside `rect`. False until it is loaded.
 fn paint(ui: &Ui, rect: Rect, item: &Item) -> bool {
-    let uri = item.picture();
+    let uri = item.drawn(rect.width() * ui.ctx().pixels_per_point());
     let there = w::paint_contain(ui, rect, &uri, egui::Align2::CENTER_CENTER);
     if !there && w::image_state(ui, &uri) == w::ImageState::Missing {
         ui.painter().rect_filled(rect, SQUARE, s::MENU);
@@ -1210,7 +1356,7 @@ fn paint(ui: &Ui, rect: Rect, item: &Item) -> bool {
 }
 
 fn paint_filled(ui: &Ui, rect: Rect, item: &Item) {
-    w::paint_cover(ui, rect, &item.picture(), SQUARE);
+    w::paint_cover(ui, rect, &item.drawn(rect.width() * ui.ctx().pixels_per_point()), SQUARE);
 }
 
 fn missing(ui: &Ui, item: &Item) -> bool {
@@ -1223,21 +1369,15 @@ fn show_folder(shot: &Shot) {
     }
 }
 
-/// Has the file of a picture that is only on the profile at hand for [`image_bytes`].
-fn fetch(ui: &Ui, item: &Item) {
-    if item.shot.is_none() {
-        let _ = ui.ctx().try_load_bytes(&item.picture());
-    }
-}
-
-/// The file of a picture. The window has the one of the profile, see [`fetch`].
-fn image_bytes(ui: &Ui, item: &Item) -> Result<Vec<u8>, String> {
+/// The file of a picture. One that is only on the profile is fetched.
+fn image_bytes(egui: &Context, item: &Item) -> Poll<Result<Vec<u8>, String>> {
     if let Some(shot) = &item.shot {
-        return std::fs::read(&shot.path).map_err(|e| e.to_string());
+        return Poll::Ready(std::fs::read(&shot.path).map_err(|e| e.to_string()));
     }
-    match ui.ctx().try_load_bytes(&item.picture()) {
-        Ok(egui::load::BytesPoll::Ready { bytes, .. }) => Ok(bytes.to_vec()),
-        _ => Err(t!("There was a problem loading this screenshot").to_owned()),
+    match egui.try_load_bytes(&item.picture()) {
+        Ok(egui::load::BytesPoll::Ready { bytes, .. }) => Poll::Ready(Ok(bytes.to_vec())),
+        Ok(egui::load::BytesPoll::Pending { .. }) => Poll::Pending,
+        Err(_) => Poll::Ready(Err(t!("There was a problem loading this screenshot").to_owned())),
     }
 }
 
@@ -1250,30 +1390,39 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     Ok(egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw()))
 }
 
-fn save_images(ui: &Ui, items: &[Item]) -> Result<(), String> {
+/// Asks where pictures go.
+fn choose_files(ui: &Ui, items: &[Item]) -> Result<Vec<Save>, String> {
     let name = |item: &Item| match (&item.shot, &item.online) {
         (Some(shot), _) => shot.name.clone(),
         (None, online) => format!("{}.jpg", online.as_ref().map_or(0, |o| o.file.id)),
     };
-    let write = |item: &Item, to: &Path| match &item.shot {
-        Some(shot) if shot.path == to => Ok(()),
-        Some(shot) => std::fs::copy(&shot.path, to).map(|_| ()).map_err(|e| e.to_string()),
-        None => std::fs::write(to, image_bytes(ui, item)?).map_err(|e| e.to_string()),
-    };
+    let save = |item: &Item, to: PathBuf, replace: bool| Save { item: item.clone(), to, replace, egui: ui.ctx().clone() };
     if let [item] = items {
-        let Some(to) = rfd::FileDialog::new().set_title(t!("Save Image")).set_file_name(name(item)).save_file() else { return Ok(()) };
-        return write(item, &to);
+        let to = rfd::FileDialog::new().set_title(t!("Save Image")).set_file_name(name(item)).save_file();
+        return Ok(to.map(|to| save(item, to, true)).into_iter().collect());
     }
-    let Some(dir) = rfd::FileDialog::new().pick_folder() else { return Ok(()) };
-    for item in items {
-        // A file of that name is never replaced here: nobody was asked.
-        let to = dir.join(name(item));
-        if to.exists() {
-            return Err(t!("{file} is already there.", file = to.display()));
-        }
-        write(item, &to)?;
+    let Some(dir) = rfd::FileDialog::new().pick_folder() else { return Ok(Vec::new()) };
+    let saves: Vec<Save> = items.iter().map(|item| save(item, dir.join(name(item)), false)).collect();
+    // Nothing is written when one of them is there: nobody was asked about replacing it.
+    saves.iter().try_for_each(|s| free(&s.to))?;
+    Ok(saves)
+}
+
+fn free(to: &Path) -> Result<(), String> {
+    if to.exists() { Err(t!("{file} is already there.", file = to.display())) } else { Ok(()) }
+}
+
+/// Puts a file in its place in one step. The place can be that of the picture
+/// itself, by another path, and an open file would lose what is read from it.
+fn write_file(to: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
+    if !replace {
+        free(to)?;
     }
-    Ok(())
+    let part = to.with_file_name(format!(".{}.part", to.file_name().unwrap_or_default().to_string_lossy()));
+    std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, to)).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("{}: {e}", to.display())
+    })
 }
 
 /// The ground of a button: dark, white under the pointer. Returns the color of
@@ -1331,7 +1480,7 @@ fn flat_button(ui: &Ui, rect: Rect, label: &str, fill: Color32) -> Resp {
 /// The closed list of a choice: a button with an arrow, as wide as its text up to `most`.
 fn choice(ui: &Ui, at: Pos2, shown: &str, most: f32, enabled: bool) -> Resp {
     let text = s::cut(ui.painter(), shown, w::font(12.0), Color32::PLACEHOLDER, most);
-    let rect = Rect::from_min_size(at, vec2((text.size().x + 18.0).max(52.0).ceil() + 24.0, BUTTON));
+    let rect = Rect::from_min_size(at, vec2((text.size().x + 18.0).max((most + 18.0).min(52.0)).ceil() + 24.0, BUTTON));
     let resp = touch(ui, rect, shown, enabled);
     let color = button(ui, rect, &resp, false, enabled);
     s::galley(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), Align::Min, text, color);
@@ -1423,20 +1572,24 @@ fn progress(ui: &mut Ui, at: usize, count: usize) {
     ui.painter().rect_filled(rect.with_max_x(rect.left() + rect.width() * part), ROUND, s::BLUE);
 }
 
-fn share_row(ui: &mut Ui, glyph: Glyph, label: &str) -> Resp {
+/// A line of the share menu. One that isn't possible says why.
+fn share_row(ui: &mut Ui, glyph: Glyph, label: &str, why_not: Option<&str>) -> Resp {
     let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), Color32::PLACEHOLDER);
     let natural = text.size().x + 12.0 + 18.0 + 10.0 + 18.0;
     let wide = if ui.is_sizing_pass() { natural } else { ui.available_width().max(natural) };
-    let (rect, resp) = ui.allocate_exact_size(vec2(wide, 33.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, label));
-    let lit = resp.hovered() || resp.has_focus();
+    let (rect, resp) = ui.allocate_exact_size(vec2(wide, 33.0), if why_not.is_none() { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, why_not.is_none(), label));
+    let lit = why_not.is_none() && (resp.hovered() || resp.has_focus());
     if lit {
         ui.painter().rect_filled(rect, SQUARE, s::LIT);
     }
-    let color = if lit { s::MENU } else { s::TEXT };
+    let color = if why_not.is_some() { s::TEXT_DEAD } else if lit { s::MENU } else { s::TEXT };
     glyphs::paint(ui, Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 9.0), egui::Vec2::splat(18.0)), glyph, color);
     s::galley(ui.painter(), pos2(rect.left() + 40.0, rect.center().y), Align::Min, text, color);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    match why_not {
+        Some(why) => s::tip_under(resp, why),
+        None => resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+    }
 }
 
 /// A chat, its name and the address of its picture.
@@ -1469,22 +1622,30 @@ fn recent_chats(state: &client::State) -> Vec<Chat> {
 }
 
 /// A chat of the share menu. `empty` stands for one without a picture.
-fn chat_tile(ui: &mut Ui, name: &str, picture: Option<&str>, empty: Glyph) -> Resp {
-    let (rect, resp) = ui.allocate_exact_size(vec2(70.0, 68.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, name));
-    let lit = resp.hovered() || resp.has_focus();
+fn chat_tile(ui: &mut Ui, name: &str, picture: Option<&str>, empty: Glyph, why_not: Option<&str>) -> Resp {
+    let (rect, resp) = ui.allocate_exact_size(vec2(70.0, 68.0), if why_not.is_none() { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, why_not.is_none(), name));
+    let lit = why_not.is_none() && (resp.hovered() || resp.has_focus());
     if lit {
         ui.painter().rect_filled(rect, SQUARE, s::LIT);
     }
-    let color = if lit { s::MENU } else { s::TEXT };
+    let color = if why_not.is_some() { s::TEXT_DEAD } else if lit { s::MENU } else { s::TEXT };
     let face = Rect::from_center_size(pos2(rect.center().x, rect.top() + 24.0), egui::Vec2::splat(32.0));
     match picture {
-        Some(url) => _ = w::paint_cover(ui, face, url, SQUARE),
+        Some(url) => {
+            ui.scope(|ui| {
+                ui.set_opacity(if why_not.is_some() { 0.2 } else { 1.0 });
+                w::paint_cover(ui, face, url, SQUARE);
+            });
+        }
         None => glyphs::paint(ui, face.shrink(4.0), empty, color),
     }
     let text = s::cut(ui.painter(), name, w::font(12.0), color, 54.0);
     s::galley(ui.painter(), pos2(rect.center().x, rect.top() + 53.0), Align::Center, text, color);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    match why_not {
+        Some(why) => s::tip_under(resp, why),
+        None => resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+    }
 }
 
 /// All friends and groups, with a search by name.
@@ -1537,6 +1698,7 @@ mod tests {
     use egui::{Event as Input, PointerButton, RawInput};
 
     const PAGE: egui::Vec2 = vec2(1014.0, 1107.0);
+    const DAY: u64 = 86_400;
 
     /// The window with invented pictures, and what it asks the client for.
     struct Bench {
@@ -1545,20 +1707,24 @@ mod tests {
         state: client::State,
         theme: ui::Theme,
         sent: Vec<Request>,
+        said: Vec<String>,
         time: f64,
+        size: egui::Vec2,
     }
 
     impl Bench {
         fn new(shots: Vec<Shot>) -> Self {
             let egui = Context::default();
             egui_extras::install_image_loaders(&egui);
+            crate::local_art::install(&egui);
+            crate::sized_images::SizedLoader::install(&egui);
             ui::install_fonts(&egui);
             egui.add_plugin(settings_window::Wheel::new(Default::default()));
             let theme = ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() };
             theme.apply(&egui);
             let mut state = client::State::default();
             state.apply(&Event::LoggedIn { steam_id: 76561197960265729, account: "a".into() });
-            let mut bench = Self { page: Screenshots::default(), egui, state, theme, sent: Vec::new(), time: 0.0 };
+            let mut bench = Self { page: Screenshots::default(), egui, state, theme, sent: Vec::new(), said: Vec::new(), time: 0.0, size: PAGE };
             bench.answer(Response::Local(shots));
             bench
         }
@@ -1569,6 +1735,7 @@ mod tests {
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
             let out = f(&mut self.page, &mut Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions));
             self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|c| if let Command::Screenshots(r) = c { Some(r) } else { None }));
+            self.said.extend(actions.into_iter().filter_map(|a| if let Action::Toast(text) = a { Some(text) } else { None }));
             out
         }
 
@@ -1578,9 +1745,10 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Input>) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.4;
-            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PAGE)), time: Some(self.time), events, ..Default::default() };
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
             let egui = self.egui.clone();
-            let mut out = self.with(|page, ctx| egui.run_ui(input, |ui| page.steam_page(ui, ctx)));
+            let mut out = self.with(|page, ctx| egui.run_ui(input, |ui| if ui::steam(ctx.theme) { page.steam_page(ui, ctx) } else { page.page("screenshots", ui, ctx) }));
+            self.with(|page, ctx| page.tick(ctx));
             out.textures_delta.clear();
             out.shapes
         }
@@ -1601,6 +1769,41 @@ mod tests {
 
         fn has(&mut self, text: &str) -> bool {
             settings_window::texts(&self.frame(vec![])).iter().any(|t| t.0 == text)
+        }
+
+        /// Draws until every picture that is asked for has arrived. How many
+        /// textures of files there are then, and their bytes.
+        fn settle(&mut self) -> (usize, usize) {
+            self.frame(vec![]);
+            for _ in 0..1000 {
+                self.frame(vec![]);
+                if !self.egui.has_pending_images() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            self.frame(vec![]);
+            let textures = self.egui.tex_manager();
+            let textures = textures.read();
+            let files = textures.allocated().filter(|(_, t)| t.name.starts_with("file://"));
+            files.fold((0, 0), |sum, (_, t)| (sum.0 + 1, sum.1 + t.bytes_used()))
+        }
+
+        /// The buttons with their names, for a program that reads the screen.
+        fn buttons(&mut self) -> Vec<(String, Rect)> {
+            self.frame(vec![]);
+            self.time += 0.4;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), ..Default::default() };
+            let egui = self.egui.clone();
+            egui.enable_accesskit();
+            let out = self.with(|page, ctx| egui.run_ui(input, |ui| page.steam_page(ui, ctx)));
+            egui.disable_accesskit();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let button = |node: &egui::accesskit::Node| {
+                let b = node.bounds()?;
+                (node.role() == egui::accesskit::Role::Button).then(|| (node.label().unwrap_or_default().to_owned(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))))
+            };
+            nodes.iter().filter_map(|(_, node)| button(node)).collect()
         }
 
         /// What was asked for, without the lists.
@@ -1630,11 +1833,134 @@ mod tests {
         assert!(bar(s::BLUE), "the grid is the view that is on");
     }
 
+    /// Real pictures in a folder of their own, which goes when this is dropped.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("aurora-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("thumbnails")).unwrap();
+            Self(dir)
+        }
+
+        fn shots(&self, count: u64, size: (u32, u32)) -> Vec<Shot> {
+            let picture = |(w, h): (u32, u32), to: &Path| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([x as u8, y as u8, 90])).save(to).unwrap();
+            let (first, small) = (self.0.join("0.jpg"), self.0.join("thumbnails/0.jpg"));
+            picture(size, &first);
+            picture((200, 112), &small);
+            let copy = |from: &Path, name: &str| {
+                let to = from.with_file_name(name);
+                std::fs::copy(from, &to).unwrap();
+                to
+            };
+            (1..=count).map(|n| (n, format!("p{n}.jpg"))).map(|(n, name)| Shot { path: copy(&first, &name), thumbnail: Some(copy(&small, &name)), ..shot(620, &name, 1_000 * DAY - n * 600) }).collect()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn only_what_is_seen_is_decoded_and_no_larger_than_it_is_drawn() {
+        let folder = Folder::new("many-screenshots");
+        let shots = folder.shots(120, (1920, 1080));
+        // One of them in full takes 8 MB. The window shows six rows of three.
+        let mut bench = Bench::new(shots.clone());
+        let (count, bytes) = bench.settle();
+        assert!((18..=21).contains(&count) && bytes < count * 300_000, "{count} textures, {bytes} bytes");
+        // The rows by day get along with the small copies: two rows, with two pictures each.
+        (bench.page.view.by_day, bench.size.x) = (true, 1700.0);
+        bench.egui.forget_all_images();
+        let (count, bytes) = bench.settle();
+        assert!(count == 4 && bytes <= count * 200 * 112 * 4, "{count} textures, {bytes} bytes");
+        // The page of the other themes: five rows of three.
+        let mut bench = Bench::new(shots);
+        bench.theme.widget_style = Default::default();
+        bench.theme.apply(&bench.egui);
+        let (count, bytes) = bench.settle();
+        assert!((15..=18).contains(&count) && bytes < count * 300_000, "{count} textures, {bytes} bytes");
+    }
+
     #[test]
     fn a_row_is_a_day_of_a_game() {
         let at = |game, created| Item { shot: Some(shot(game, "a.jpg", created)), online: None };
         let items = [at(620, 290), at(620, 210), at(440, 205), at(620, 201), at(620, 150)];
         assert_eq!(sessions(&items, |t| t / 100), [(620, 2, 2), (440, 2, 1), (620, 2, 1), (620, 1, 1)]);
+    }
+
+    #[test]
+    fn dates_and_times_have_the_form_of_the_browser() {
+        let date = |lang, text: &str| (date_in(lang, text.into(), 2026, true), date_in(lang, text.into(), 2026, false));
+        for (lang, ours, long, short) in [
+            (Lang::French, "26 déc. 2026", "26 déc. 2026", "26 déc."),
+            (Lang::Spanish, "26 dic 2026", "26 dic 2026", "26 dic"),
+            (Lang::Russian, "26 дек. 2026", "26 дек. 2026 г.", "26 дек."),
+            (Lang::Chinese, "2026年12月26日", "2026年12月26日", "12月26日"),
+            (Lang::English, "26 Dec 2026", "Dec 26, 2026", "Dec 26"),
+        ] {
+            assert_eq!(date(lang, ours), (long.into(), short.into()));
+        }
+        let clock = |lang, text: &str| clock_in(lang, text.into());
+        assert_eq!([clock(Lang::French, "2:24"), clock(Lang::Russian, "12:24"), clock(Lang::Spanish, "2:24"), clock(Lang::English, "2:24 AM")], ["02:24", "12:24", "2:24", "2:24 AM"]);
+        // Today has no date, and only another year has its number.
+        let time = now();
+        assert_eq!(short_date(time), None);
+        assert!(moment(time).ends_with("M") && !moment(time).contains(','));
+        assert!(short_date(time - 800 * DAY).unwrap().contains(", 20"));
+    }
+
+    #[test]
+    fn a_session_is_a_choice_of_its_game() {
+        let long_ago = now() - 800 * DAY;
+        let mut shots: Vec<Shot> = (0..6).map(|n| shot(620, &format!("{n}.jpg"), long_ago - n)).collect();
+        shots.push(shot(620, "other-day.jpg", long_ago - 5 * DAY));
+        shots.push(shot(440, "other-game.jpg", long_ago - 5 * DAY));
+        let mut bench = Bench::new(shots);
+        bench.page.profile_games = [(620, "Portal 2".into()), (440, "Team Fortress 2".into())].into();
+        bench.page.view.by_day = true;
+        let all = bench.text("View All 6");
+        bench.click(all);
+        assert_eq!((bench.page.view.items.len(), bench.page.filter_app), (6, Some(620)));
+        assert!(bench.has("Portal 2") && bench.has(&moment(long_ago)));
+        let (_, cross) = bench.buttons().into_iter().find(|b| b.0 == "Close").unwrap();
+        bench.click(cross.center());
+        assert_eq!((bench.page.view.items.len(), bench.page.filter_app), (7, Some(620)), "the other day of the game, too");
+        assert!(!bench.has(&moment(long_ago)));
+    }
+
+    #[test]
+    fn the_controls_of_the_bar_never_lie_on_each_other() {
+        // The list gives way, then the date, and at last there is no date.
+        assert_eq!(shares(400.0, None), (400.0, None));
+        assert_eq!(shares(400.0, Some(120.0)), (272.0, Some(120.0)));
+        assert_eq!(shares(115.0, Some(120.0)), (52.0, Some(55.0)));
+        assert_eq!(shares(100.0, Some(120.0)), (100.0, None));
+        let long_ago = now() - 800 * DAY;
+        let mut bench = Bench::new((0..4).map(|n| shot(620, &format!("{n}.jpg"), long_ago - n)).collect());
+        bench.size = LEAST.into();
+        bench.page.profile_games = [(620, "A game with a name that is longer than the room for it".into())].into();
+        for session in [false, true] {
+            for choosing in [false, true] {
+                bench.page.view.session = session.then(|| Session { game: 620, day: day(long_ago), time: long_ago, list: Some(None) });
+                bench.page.filter_app = Some(620);
+                bench.page.view.stale();
+                bench.page.choose(choosing);
+                bench.frame(vec![]);
+                bench.page.view.chosen = bench.page.view.items.iter().take(usize::from(choosing)).map(Item::key).collect();
+                let bar: Vec<_> = bench.buttons().into_iter().filter(|b| b.1.center().y < BAR).collect();
+                assert!(bar.len() >= if choosing { 8 } else { 7 }, "{bar:?}");
+                for (at, a) in bar.iter().enumerate() {
+                    assert!(a.1.left() >= 24.0 && a.1.right() <= LEAST[0] - 24.0, "{a:?}");
+                    for b in &bar[at + 1..] {
+                        assert!(!a.1.shrink(0.5).intersects(b.1), "{a:?} {b:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1664,10 +1990,14 @@ mod tests {
         assert_eq!(bench.asked().len(), 1);
         bench.answer(Response::Uploaded { path: "/shots/620/a.jpg".into(), result: Ok(()) });
         assert!(!bench.has("Upload"));
-        // The next one is for oneself again.
+        // The next one starts with the last choice, as in Steam, and says who will see it.
         bench.answer(Response::Local(vec![shot(620, "b.jpg", 900_000)]));
-        bench.page.share = Some(Share::new(&bench.page.view.items));
-        assert!(bench.has("Private"));
+        bench.page.share = Some(Share::new(&bench.page.view.items, bench.page.visibility));
+        assert!(bench.has("Friends Only") && bench.has("This item will only be visible to you and your friends."));
+        let mut next = Screenshots::default();
+        assert_eq!(next.visibility, Visibility::Private, "the first time");
+        next.load(&bench.page.save().unwrap());
+        assert_eq!(next.visibility, Visibility::Friends, "also after a new start");
     }
 
     #[test]
@@ -1762,11 +2092,209 @@ mod tests {
         bench.page.on_navigate("screenshots", Some("620/2.jpg"));
         bench.frame(vec![]);
         assert_eq!((bench.page.filter_app, opened(&bench).as_deref()), (Some(620), Some("2.jpg")));
+        // One that was taken since then is opened when the next reading brings it.
+        bench.page.on_navigate("screenshots", Some("620/new.jpg"));
+        bench.frame(vec![]);
+        assert_eq!(opened(&bench), None);
+        bench.answer(Response::Local(["new.jpg", "2.jpg"].into_iter().map(|name| shot(620, name, 950_000)).collect()));
+        bench.frame(vec![]);
+        assert_eq!(opened(&bench).as_deref(), Some("new.jpg"));
+        // Once somebody has left it, it doesn't come up again.
+        bench.frame(vec![]);
+        bench.frame(press(Key::Escape));
+        bench.answer(Response::Local(vec![shot(620, "new.jpg", 950_000)]));
+        bench.frame(vec![]);
+        assert_eq!(opened(&bench), None);
+    }
+
+    fn online(id: u64, name: &str, created: u64) -> Online {
+        Online { file: client::hub::FileEntry { id, app_id: 620, created, image: Some(format!("https://pictures.invalid/{id}.jpg")), ..Default::default() }, handle: id, name: format!("620/screenshots/{name}"), ..Default::default() }
+    }
+
+    #[test]
+    fn an_older_picture_stays_open_when_the_profile_is_read_again() {
+        let page = |from: u64, count: u64| Ok(client::screenshots::Page { total: 60, items: (from..from + count).map(|n| online(n, &format!("n{n}.jpg"), 8_000 - n)).collect(), games: vec![] });
+        let mut bench = Bench::new(vec![shot(620, "old.jpg", 10)]);
+        bench.state.apply(&Event::Link(client::Link::Online));
+        // It was opened before the first page arrived, which doesn't reach that far back.
+        bench.frame(vec![]);
+        bench.click(pos2(180.0, 230.0));
+        let old = Some("/shots/620/old.jpg".to_owned());
+        assert_eq!(bench.page.view.opened, old);
+        bench.answer(Response::List { game: None, page: 1, result: page(0, 50) });
+        bench.frame(vec![]);
+        assert_eq!(bench.page.view.opened, old);
+        bench.answer(Response::List { game: None, page: 2, result: page(50, 10) });
+        bench.frame(vec![]);
+        assert_eq!(bench.page.view.items.len(), 61);
+        // It is shared. The list has all pages as before, and the picture is still open.
+        bench.sent.clear();
+        bench.page.share = Some(Share { at: Some(0), ..Share::new(&[Item { shot: Some(shot(620, "old.jpg", 10)), online: None }], Visibility::Friends) });
+        bench.answer(Response::Uploaded { path: "/shots/620/old.jpg".into(), result: Ok(()) });
+        bench.frame(vec![]);
+        assert!(bench.sent.iter().any(|r| matches!(r, Request::List { page: 1, .. })));
+        assert_eq!((bench.page.view.items.len(), &bench.page.view.opened), (61, &old));
+        let mut first = page(0, 49).unwrap();
+        first.items.insert(0, online(99, "old.jpg", 9_000));
+        first.total = 61;
+        bench.answer(Response::List { game: None, page: 1, result: Ok(first) });
+        bench.frame(vec![]);
+        let items = bench.page.view.items.clone();
+        assert_eq!((items.len(), &bench.page.view.opened), (61, &old));
+        assert!(items[60].online.is_some() && !items[60].can_share(), "it is the same picture, by its name");
+    }
+
+    #[test]
+    fn the_profile_loses_what_was_deleted_elsewhere() {
+        let ids = |list: &Profile| list.items.iter().map(|o| o.file.id).collect::<Vec<_>>();
+        let page = |ids: &[u64], total| client::screenshots::Page { total, items: ids.iter().map(|id| online(*id, "x.jpg", 1_000 - id)).collect(), games: vec![] };
+        let mut list = Profile::default();
+        list.arrived(1, &page(&(0..50).collect::<Vec<_>>(), 120));
+        list.arrived(2, &page(&(50..100).collect::<Vec<_>>(), 120));
+        assert!(list.page == 2 && list.more());
+        // Two of the first page are gone, and two moved up from the second.
+        let first: Vec<u64> = (2..52).collect();
+        list.arrived(1, &page(&first, 118));
+        assert_eq!(ids(&list), (2..100).collect::<Vec<_>>());
+        assert_eq!(list.page, 1, "what is on the second page now isn't known: it is read once more");
+        list.arrived(2, &page(&(52..102).collect::<Vec<_>>(), 118));
+        assert_eq!((ids(&list), list.page), ((2..102).collect::<Vec<_>>(), 2));
+        // All that is left fits on one page.
+        list.arrived(1, &page(&[7, 8], 2));
+        assert_eq!((ids(&list), list.more()), (vec![7, 8], false));
+    }
+
+    #[test]
+    fn many_pictures_are_shared_without_fetching_them() {
+        // Nobody asked for the files of the profile yet.
+        #[derive(Default)]
+        struct Slow(std::sync::Mutex<Vec<String>>);
+        impl egui::load::BytesLoader for Slow {
+            fn id(&self) -> &str {
+                "slow"
+            }
+            fn load(&self, _: &Context, uri: &str) -> egui::load::BytesLoadResult {
+                if !uri.starts_with("https://pictures.invalid/") {
+                    return Err(egui::load::LoadError::NotSupported);
+                }
+                let mut asked = self.0.lock().unwrap();
+                let again = asked.iter().any(|a| a == uri);
+                asked.push(uri.to_owned());
+                Ok(if again { egui::load::BytesPoll::Ready { size: None, bytes: egui::load::Bytes::Static(b"picture"), mime: None } } else { egui::load::BytesPoll::Pending { size: None } })
+            }
+            fn forget(&self, _: &str) {}
+            fn forget_all(&self) {}
+            fn byte_size(&self) -> usize {
+                0
+            }
+        }
+        let folder = Folder::new("saved-screenshots");
+        let mut bench = Bench::new(folder.shots(1, (64, 36)));
+        let slow = std::sync::Arc::new(Slow::default());
+        bench.egui.add_bytes_loader(slow.clone());
+        let mut items: Vec<Item> = (0..9).map(|id| Item { shot: None, online: Some(online(id, "x.jpg", 5)) }).collect();
+        items.push(bench.page.view.items.first().cloned().unwrap_or_else(|| Item { shot: bench.page.shots.as_ref().unwrap().first().cloned(), online: None }));
+        bench.page.view.sheet = Some(Sheet { items: items.clone(), at: Rect::from_min_size(pos2(600.0, 61.0), vec2(48.0, 36.0)), chats: None });
+        bench.frame(vec![]);
+        assert!(bench.has("Save Images…") && bench.has("Sharing multiple items to chat at once is not supported"));
+        let chats = bench.text("All chats");
+        bench.click(chats);
+        assert!(bench.page.view.sheet.as_ref().unwrap().chats.is_none(), "it is dead for more than one");
+        assert!(slow.0.lock().unwrap().is_empty(), "nothing is fetched for the menu");
+        // They arrive one after the other, and four are on their way at a time.
+        let egui = bench.egui.clone();
+        bench.page.saves = items.iter().enumerate().map(|(n, item)| Save { item: item.clone(), to: folder.0.join(format!("saved-{n}.jpg")), replace: false, egui: egui.clone() }).collect();
+        std::fs::write(folder.0.join("saved-3.jpg"), b"mine").unwrap();
+        bench.with(|page, ctx| page.tick(ctx));
+        assert_eq!(slow.0.lock().unwrap().len(), 4);
+        for _ in 0..8 {
+            bench.with(|page, ctx| page.tick(ctx));
+        }
+        assert!(bench.page.saves.is_empty());
+        let saved = |n: usize| std::fs::read(folder.0.join(format!("saved-{n}.jpg"))).unwrap();
+        assert_eq!((saved(0), saved(8), saved(9)), (b"picture".to_vec(), b"picture".to_vec(), std::fs::read(folder.0.join("p1.jpg")).unwrap()));
+        assert_eq!((saved(3), bench.said.len()), (b"mine".to_vec(), 1), "a file that is there isn't replaced, and that is said");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_can_be_saved_onto_itself() {
+        let folder = Folder::new("a-screenshot-itself");
+        let shot = folder.shots(1, (64, 36)).remove(0);
+        let before = std::fs::read(&shot.path).unwrap();
+        let link = folder.0.with_extension("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&folder.0, &link).unwrap();
+        let mut bench = Bench::new(vec![shot.clone()]);
+        let egui = bench.egui.clone();
+        bench.page.saves.push(Save { to: link.join(&shot.name), item: Item { shot: Some(shot.clone()), online: None }, replace: true, egui });
+        bench.with(|page, ctx| page.tick(ctx));
+        std::fs::remove_file(&link).unwrap();
+        assert!(bench.page.saves.is_empty() && !before.is_empty());
+        assert_eq!(std::fs::read(&shot.path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 3, "nothing is left beside it: the two pictures and the small ones");
+    }
+
+    #[test]
+    fn steams_reasons_against_sharing_stand_on_the_lines() {
+        let app = |no_media_upload| BTreeMap::from([(620, model::OwnedApp { no_media_upload, ..Default::default() })]);
+        let mut bench = Bench::new(vec![shot(620, "a.jpg", 900_000)]);
+        let share = |bench: &mut Bench| {
+            bench.page.view.sheet = None;
+            let items = vec![Item { shot: Some(shot(620, "a.jpg", 900_000)), online: None }];
+            bench.page.view.sheet = Some(Sheet { items, at: Rect::from_min_size(pos2(600.0, 61.0), vec2(48.0, 36.0)), chats: None });
+        };
+        for (no_media_upload, limited, uploads, chats) in [(false, false, true, true), (true, false, false, false), (false, true, true, false)] {
+            bench.state.apps = Some(app(no_media_upload));
+            bench.state.limited = limited;
+            share(&mut bench);
+            let line = bench.text("Share on Steam…");
+            bench.click(line);
+            assert_eq!(bench.page.share.take().is_some(), uploads);
+            share(&mut bench);
+            let line = bench.text("All chats");
+            bench.click(line);
+            assert_eq!(bench.page.view.sheet.as_ref().unwrap().chats.is_some(), chats);
+        }
+        // The word for it comes with the pointer.
+        share(&mut bench);
+        let line = bench.text("All chats");
+        for events in [vec![Input::PointerMoved(line)], vec![], vec![], vec![]] {
+            bench.frame(events);
+        }
+        assert!(bench.has("Limited accounts do not support sharing screenshots"));
+    }
+
+    #[test]
+    fn the_cloud_on_a_picture_tells_when_it_was_uploaded() {
+        let mut bench = Bench::new(vec![shot(620, "a.jpg", 900_000)]);
+        bench.answer(Response::List { game: None, page: 1, result: Ok(client::screenshots::Page { total: 1, items: vec![online(1, "a.jpg", 1_000_000)], games: vec![] }) });
+        let (date, time) = when(1_000_000);
+        let word = format!("Uploaded: {date} @ {time}");
+        for (at, on_the_cloud) in [(pos2(180.0, 230.0), false), (pos2(338.0 - 16.0, 311.0 - 14.0), true)] {
+            for events in [vec![Input::PointerMoved(at)], vec![], vec![], vec![]] {
+                bench.frame(events);
+            }
+            assert_eq!((bench.has(&word), bench.has("Screenshot")), (on_the_cloud, !on_the_cloud));
+        }
+    }
+
+    #[test]
+    fn a_search_without_a_result_says_so_beside_the_edge() {
+        let mut bench = Bench::new(vec![shot(620, "a.jpg", 900_000)]);
+        let list = bench.text("All Games - Most Recent");
+        bench.click(list);
+        bench.frame(vec![Input::Text("zz".into())]);
+        bench.frame(vec![]);
+        let texts = settings_window::texts(&bench.frame(vec![]));
+        let left = |text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text}")).1.left();
+        // The button and its menu begin 12 before its text.
+        assert!((left("No matches found") - (left("All Games - Most Recent") - 12.0) - 21.0).abs() < 1.5);
     }
 
     #[test]
     fn the_profile_is_read_as_far_as_one_looks() {
-        let online = |id: u64, created| Online { file: client::hub::FileEntry { id, app_id: 620, created, ..Default::default() }, handle: id, ..Default::default() };
+        let online = |id: u64, created| super::tests::online(id, &format!("{id}.jpg"), created);
         let mut bench = Bench::new(vec![shot(620, "new.jpg", 9_000), shot(620, "old.jpg", 10)]);
         bench.state.apply(&Event::Link(client::Link::Online));
         bench.frame(vec![]);

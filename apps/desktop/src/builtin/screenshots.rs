@@ -5,7 +5,7 @@
 //! Steam interface has a window for them (`steam/screenshots.rs`), with the ones
 //! on the profile too. The files are read and changed by [`client::screenshots`].
 
-use client::screenshots::{Online, Request, Response};
+use client::screenshots::{Online, Request, Response, cloud_name};
 use client::{Command, Event};
 use egui::{Align, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
@@ -60,7 +60,16 @@ impl Item {
         self.shot.as_ref().map(|s| s.bytes).or_else(|| self.online.as_ref().map(|o| o.file.size)).unwrap_or(0)
     }
 
-    /// The address to draw it with.
+    /// The address to draw it with, `wide` pixels wide.
+    fn drawn(&self, wide: f32) -> String {
+        // The small copies that Steam and Aurora make are 200 pixels wide.
+        match self.shot.as_ref().and_then(|s| s.thumbnail.as_ref()).filter(|_| wide <= 200.0) {
+            Some(small) => crate::local_art::picture(small),
+            None => self.picture(),
+        }
+    }
+
+    /// The address of the whole picture.
     fn picture(&self) -> String {
         let online = |o: &Online| o.file.image.clone().or_else(|| o.file.preview.clone());
         self.shot.as_ref().map(|s| crate::local_art::picture(&s.path)).or_else(|| online(self.online.as_ref()?)).unwrap_or_default()
@@ -89,14 +98,19 @@ impl Item {
 
 /// The screenshots of this computer and of the profile in one list, the newest
 /// first. One that is in both is one item.
+/// Which one belongs to which is what [`Online::is`] says, for thousands of them.
 fn merge(shots: &[Shot], online: &[Online], game: Option<u64>) -> Vec<Item> {
     let mut left: Vec<Option<&Online>> = online.iter().map(Some).collect();
+    let pages: HashMap<u64, usize> = online.iter().enumerate().map(|(at, o)| (o.file.id, at)).collect();
+    let handles: HashMap<u64, usize> = online.iter().enumerate().map(|(at, o)| (o.handle, at)).collect();
+    let names: HashMap<&str, usize> = online.iter().enumerate().map(|(at, o)| (o.name.as_str(), at)).collect();
     let mut out: Vec<Item> = shots
         .iter()
         .filter(|s| game.is_none_or(|g| s.game == g))
         .map(|shot| {
-            let same = |o: &Online| shot.note.published == Some(o.file.id) || shot.note.handle == Some(o.handle);
-            let online = left.iter_mut().find(|o| o.is_some_and(same)).and_then(Option::take).cloned();
+            let (page, handle) = (shot.note.published.and_then(|id| pages.get(&id)), shot.note.handle.and_then(|id| handles.get(&id)));
+            let at = page.or(handle).or_else(|| names.get(cloud_name(shot).as_str()));
+            let online = at.and_then(|at| left[*at].take()).cloned();
             Item { shot: Some(shot.clone()), online }
         })
         .collect();
@@ -113,9 +127,46 @@ struct Profile {
     total: u64,
     /// The last page that has arrived.
     page: u32,
+    /// The first page is due once more: something may have changed.
+    again: bool,
     waiting: bool,
     failed: bool,
 }
+
+impl Profile {
+    /// Whether there are pages that weren't read.
+    fn more(&self) -> bool {
+        u64::from(self.page) * PER_PAGE < self.total && (self.items.len() as u64) < self.total
+    }
+
+    /// A page has arrived. When it is the first one once more, the older
+    /// pictures stay: the player may be looking at one.
+    fn arrived(&mut self, page: u32, new: &client::screenshots::Page) {
+        self.total = new.total;
+        let known: HashSet<u64> = new.items.iter().map(|o| o.file.id).collect();
+        self.items.retain(|o| !known.contains(&o.file.id));
+        if page > 1 {
+            self.items.extend(new.items.iter().cloned());
+            self.page = page;
+            return;
+        }
+        // What isn't older than this page and not in it either was deleted.
+        let oldest = new.items.iter().map(|o| o.file.created).min().filter(|_| new.total > PER_PAGE);
+        self.items.retain(|o| oldest.is_some_and(|t| o.file.created <= t));
+        self.items.splice(..0, new.items.iter().cloned());
+        self.again = false;
+        self.count();
+    }
+
+    /// The pages that the pictures known by now are for sure. A page that is
+    /// read twice does no harm, one that is left out would.
+    fn count(&mut self) {
+        self.page = ((self.items.len() as u64 / PER_PAGE) as u32).max(1);
+    }
+}
+
+/// How many pictures Steam puts on a page of the profile.
+const PER_PAGE: u64 = 50;
 
 /// The question before screenshots go to the profile, and their way there.
 #[derive(Default)]
@@ -123,7 +174,7 @@ struct Share {
     shots: Vec<Shot>,
     /// How many of the chosen ones are there already.
     skipped: usize,
-    /// Its visibility is "only me" until the player chooses another one.
+    /// Its visibility is the one of the last time, and the first time "only me".
     note: Note,
     /// The one that is on its way; as many as there are when all are done.
     at: Option<usize>,
@@ -133,9 +184,9 @@ struct Share {
 }
 
 impl Share {
-    fn new(items: &[Item]) -> Self {
+    fn new(items: &[Item], visibility: Visibility) -> Self {
         let shots: Vec<Shot> = items.iter().filter(|i| i.can_share()).filter_map(|i| i.shot.clone()).collect();
-        Self { skipped: items.len() - shots.len(), shots, ..Default::default() }
+        Self { skipped: items.len() - shots.len(), shots, note: Note { visibility, ..Default::default() }, ..Default::default() }
     }
 
     fn sending(&self) -> bool {
@@ -180,11 +231,17 @@ pub struct Screenshots {
     filter_app: Option<u64>,
     sort: ShotSort,
     share: Option<Share>,
+    /// The visibility that was chosen last. Steam remembers it too.
+    visibility: Visibility,
+    /// Pictures on their way to files that were chosen.
+    saves: Vec<steam::Save>,
     /// What the player is asked to delete.
     delete: Option<Vec<Item>>,
     /// What is being deleted.
     deleting: HashSet<String>,
     viewer: Option<PathBuf>,
+    /// How much higher than its picture a card of the page is. The theme says.
+    card: f32,
     view: steam::View,
 }
 
@@ -251,13 +308,7 @@ impl Screenshots {
                 let list = self.profile.entry(*game).or_default();
                 (list.waiting, list.failed) = (false, result.is_err());
                 if let Ok(new) = result {
-                    if *page <= 1 {
-                        list.items.clear();
-                    }
-                    (list.page, list.total) = (*page, new.total);
-                    // A page moves down when something was uploaded in between.
-                    let known: HashSet<u64> = list.items.iter().map(|o| o.file.id).collect();
-                    list.items.extend(new.items.iter().filter(|o| !known.contains(&o.file.id)).cloned());
+                    list.arrived(*page, new);
                     self.profile_games.extend(new.games.iter().cloned());
                 }
             }
@@ -272,7 +323,7 @@ impl Screenshots {
                 self.send_next(ctx);
                 if !self.share.as_ref().is_some_and(Share::sending) {
                     self.read(ctx);
-                    self.profile.values_mut().for_each(|list| list.page = 0);
+                    self.profile.values_mut().for_each(|list| list.again = true);
                     self.space = None;
                 }
             }
@@ -285,7 +336,11 @@ impl Screenshots {
                         for list in self.profile.values_mut() {
                             let before = list.items.len();
                             list.items.retain(|o| Some(o.file.id) != *published);
-                            list.total = list.total.saturating_sub((before - list.items.len()) as u64);
+                            let gone = (before - list.items.len()) as u64;
+                            if gone > 0 {
+                                list.total = list.total.saturating_sub(gone);
+                                list.count();
+                            }
                         }
                     }
                     Err(e) => {
@@ -374,9 +429,18 @@ impl Screenshots {
                 self.send_next(ctx);
             }
             Some(false) => {}
-            None => self.share = Some(share),
+            None => {
+                self.visibility = share.note.visibility;
+                self.share = Some(share);
+            }
         }
     }
+}
+
+/// Why a picture of this game can't be shared: Steam's own words for it.
+fn refused(state: &client::State, game: u64) -> Option<&'static str> {
+    let app = state.apps.as_ref()?.get(&u32::try_from(game).ok()?)?;
+    app.no_media_upload.then(|| t!("This game does not support sharing screenshots"))
 }
 
 impl Extension for Screenshots {
@@ -400,8 +464,20 @@ impl Extension for Screenshots {
         let (game, picture) = arg.map_or(("", None), |a| a.split_once('/').map_or((a, None), |(game, name)| (game, Some(name))));
         self.filter_app = game.parse().ok();
         self.loaded_once = false;
-        self.profile.values_mut().for_each(|list| (list.page, list.failed) = (0, false));
+        self.profile.values_mut().for_each(|list| (list.again, list.failed) = (true, false));
         self.view.show_game(picture);
+    }
+
+    fn save(&self) -> Option<String> {
+        serde_json::to_string(&self.visibility).ok()
+    }
+
+    fn load(&mut self, data: &str) {
+        self.visibility = serde_json::from_str(data).unwrap_or_default();
+    }
+
+    fn tick(&mut self, ctx: &mut Ctx) {
+        self.save_some(ctx);
     }
 
     fn on_event(&mut self, event: &Event, ctx: &mut Ctx) {
@@ -413,7 +489,7 @@ impl Extension for Screenshots {
                 if std::mem::replace(&mut self.account, *steam_id) != *steam_id {
                     self.forget();
                 }
-                self.profile.values_mut().for_each(|list| (list.page, list.waiting, list.failed) = (0, false, false));
+                self.profile.values_mut().for_each(|list| (list.again, list.waiting, list.failed) = (true, false, false));
                 self.read(ctx);
             }
             Event::LoggedOut { .. } => self.forget(),
@@ -500,10 +576,13 @@ impl Extension for Screenshots {
             let card_w = ((ui.available_width() - 12.0 * (cols as f32 - 1.0)) / cols as f32).clamp(180.0, 280.0);
             let img_h = (card_w * 9.0 / 16.0).round();
 
-            egui::ScrollArea::vertical().id_salt("shots-grid").auto_shrink([false, false]).show(ui, |ui| {
-                for row in visible.chunks(cols) {
+            let gap = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = gap + 12.0;
+            // Only the rows in sight: a picture that is asked for is decoded and kept.
+            egui::ScrollArea::vertical().id_salt("shots-grid").auto_shrink([false, false]).show_rows(ui, img_h + self.card, visible.len().div_ceil(cols), |ui, rows| {
+                for row in visible.chunks(cols).skip(rows.start).take(rows.len()) {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
+                        ui.spacing_mut().item_spacing = vec2(12.0, gap);
                         for (shot, mine) in row {
                             let game_name = self.game_name(ctx.state, shot.game, shot.shortcut.as_deref());
                             let item = Item { shot: Some(shot.clone()), online: None };
@@ -515,7 +594,7 @@ impl Extension for Screenshots {
                                 .show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(card_w - 16.0);
                                     let (img_rect, img_resp) = ui.allocate_exact_size(vec2(card_w - 16.0, img_h), Sense::click());
-                                    picture(ui, &t, img_rect, &shot.path);
+                                    picture(ui, &t, img_rect, &item.drawn(img_rect.width() * ui.ctx().pixels_per_point()));
                                     if img_resp.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
                                         open_shot = Some(shot.path.clone());
                                     }
@@ -529,8 +608,8 @@ impl Extension for Screenshots {
                                             if *mine && !busy && w::icon_button(ui, &t, icons::TRASH, t!("Delete"), false, 0).clicked() {
                                                 self.delete = Some(vec![item.clone()]);
                                             }
-                                            if *mine && item.can_share() && w::icon_button(ui, &t, icons::SEND, t!("Share on Steam"), false, 0).clicked() {
-                                                self.share = Some(Share::new(std::slice::from_ref(&item)));
+                                            if *mine && item.can_share() && refused(ctx.state, shot.game).is_none() && w::icon_button(ui, &t, icons::SEND, t!("Share on Steam"), false, 0).clicked() {
+                                                self.share = Some(Share::new(std::slice::from_ref(&item), self.visibility));
                                             }
                                             if w::icon_button(ui, &t, icons::FOLDER, t!("Open folder"), false, 0).clicked() {
                                                 if let Some(dir) = shot.path.parent() {
@@ -541,12 +620,15 @@ impl Extension for Screenshots {
                                     });
                                 }))
                                 .response;
+                            let card = frame_resp.rect.height() - img_h;
+                            if (std::mem::replace(&mut self.card, card) - card).abs() > 0.1 {
+                                ui.ctx().request_repaint();
+                            }
                             if frame_resp.hovered() {
                                 ui.painter().rect_stroke(frame_resp.rect, t.corner_small(), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
                             }
                         }
                     });
-                    ui.add_space(12.0);
                 }
             });
         });
@@ -583,7 +665,7 @@ impl Extension for Screenshots {
                 });
                 ui.add_space(8.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(820.0, 480.0), Sense::hover());
-                picture(ui, &t, rect, &view_path);
+                picture(ui, &t, rect, &crate::local_art::picture(&view_path));
             });
             if close {
                 self.viewer = None;
@@ -593,10 +675,9 @@ impl Extension for Screenshots {
 }
 
 /// A picture of this computer inside `rect`, as large as fits.
-fn picture(ui: &Ui, t: &ui::Theme, rect: Rect, path: &Path) {
-    let uri = crate::local_art::picture(path);
-    if !w::paint_contain(ui, rect, &uri, egui::Align2::CENTER_CENTER) {
-        match w::image_state(ui, &uri) {
+fn picture(ui: &Ui, t: &ui::Theme, rect: Rect, uri: &str) {
+    if !w::paint_contain(ui, rect, uri, egui::Align2::CENTER_CENTER) {
+        match w::image_state(ui, uri) {
             w::ImageState::Missing => w::placeholder(ui, t, rect, t!("There was a problem loading this screenshot"), t.corner_small()),
             _ => w::skeleton(ui, t, rect, t.corner_small()),
         }
@@ -640,8 +721,8 @@ mod tests {
         let mut there = shot(620, "there.jpg", 1);
         there.note.published = Some(1);
         let items: Vec<Item> = [shot(620, "a.jpg", 3), there, shot(620, "b.jpg", 2)].map(|s| Item { shot: Some(s), online: None }).into();
-        let mut share = Share::new(&items);
-        assert_eq!((share.shots.len(), share.skipped, share.note.visibility), (2, 1, Visibility::Private));
+        let mut share = Share::new(&items, Visibility::default());
+        assert_eq!((share.shots.len(), share.skipped, share.note.visibility), (2, 1, Visibility::Private), "the first time");
         assert!(share.next(Path::new("")).is_none(), "nothing before the click");
         share.at = Some(0);
         let sent = |share: &Share| if let Some(Request::Upload { shot, note, .. }) = share.next(Path::new("")) { (shot.name, note.visibility) } else { panic!("nothing is sent") };
@@ -652,7 +733,7 @@ mod tests {
         assert!(!share.arrived(Path::new("/shots/620/b.jpg"), &Ok(())), "it stays open to say what failed");
         assert_eq!((share.failed, share.sending(), share.error.as_deref()), (1, false, Some("busy")));
         // A single one can be tried again, and closes the question when it is there.
-        let mut one = Share { at: Some(0), ..Share::new(&items[..1]) };
+        let mut one = Share { at: Some(0), ..Share::new(&items[..1], Visibility::Friends) };
         assert!(!one.arrived(Path::new("/shots/620/a.jpg"), &Err("busy".into())) && one.at.is_none());
         (one.at, one.failed) = (Some(0), 0);
         assert!(one.arrived(Path::new("/shots/620/a.jpg"), &Ok(())));

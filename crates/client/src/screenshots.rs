@@ -94,7 +94,7 @@ impl Online {
 }
 
 /// A picture in the cloud for screenshots: "440/screenshots/20261108142500_1.jpg".
-fn cloud_name(shot: &Shot) -> String {
+pub fn cloud_name(shot: &Shot) -> String {
     format!("{}/screenshots/{}", shot.game, shot.name)
 }
 
