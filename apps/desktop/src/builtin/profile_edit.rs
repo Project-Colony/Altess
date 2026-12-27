@@ -665,7 +665,23 @@ impl Profile {
                 if let Ok(e) = res {
                     self.edit.draft = Some(e.clone());
                 }
+            } else if let (Some(d), Ok(e)) = (&mut self.edit.draft, res) {
+                // What was changed and not saved stays. The lists are Steam's.
+                d.backgrounds.clone_from(&e.backgrounds);
+                d.mini_backgrounds.clone_from(&e.mini_backgrounds);
+                d.frames.clone_from(&e.frames);
+                d.animated_avatars.clone_from(&e.animated_avatars);
             }
+            return;
+        }
+        // The Points Shop has brought an item, or put one on the profile.
+        let brought = matches!(
+            event,
+            client::Event::RewardBought { result: Ok(()), .. } | client::Event::RewardEquipped { result: Ok(()), .. } | client::Event::Gift { taken: true, result: Ok(_) }
+        );
+        if brought && self.edit.asked {
+            self.edit.reloading |= self.edit.draft == original(ctx);
+            ctx.send(Command::LoadProfileEdit { language: lang() });
             return;
         }
         let client::Event::ProfileSaved { what, result } = event else { return };
@@ -1117,5 +1133,28 @@ mod tests {
         assert_eq!(community_badge_id("https://steamcommunity.com/profiles/76561197960265729/badges/2"), Some(2));
         assert_eq!(community_badge_id("https://steamcommunity.com/id/x/badges/13/"), Some(13));
         assert_eq!(community_badge_id("https://steamcommunity.com/profiles/1/gamecards/413150/"), None);
+    }
+
+    #[test]
+    fn a_bought_item_joins_the_lists_and_unsaved_changes_stay() {
+        let bought = client::Event::RewardBought { defid: 5, result: Ok(()) };
+        let of = |frames: &[u64]| ProfileEdit { persona_name: "Me".into(), frames: frames.iter().map(|id| ProfileItemChoice { id: *id, ..Default::default() }).collect(), ..Default::default() };
+        let mut state = client::State { profile_edit: Some(Ok(of(&[1]))), ..Default::default() };
+        for name in ["Me", "Somebody else"] {
+            let mut profile = Profile::new(Default::default());
+            profile.edit.asked = true;
+            profile.edit.draft = Some(ProfileEdit { persona_name: name.into(), ..of(&[1]) });
+            state.profile_edit = Some(Ok(of(&[1])));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(tx);
+            for event in [bought.clone(), client::Event::ProfileEdit(Ok(of(&[1, 2])))] {
+                state.apply(&event);
+                let (t, local, mut registry, mut actions) = (Theme::nevko(), local::LocalState::default(), extensions::Registry::default(), Vec::new());
+                profile.edit_event(&event, &mut Ctx::new(&state, &local, &t, 1.0, &client, &mut registry, &mut actions));
+            }
+            assert!(matches!(rx.try_recv(), Ok(Command::LoadProfileEdit { .. })));
+            assert_eq!(profile.edit.draft, Some(ProfileEdit { persona_name: name.into(), ..of(&[1, 2]) }));
+            assert!(!profile.edit.reloading);
+        }
     }
 }
