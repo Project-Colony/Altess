@@ -363,15 +363,19 @@ pub enum Command {
     /// Install or update a game (queued; one download runs at a time).
     Install(download::InstallRequest),
     PauseDownload { app_id: AppId },
+    /// Go on after a pause that Aurora made by itself. For the player it is
+    /// `StartDownload`: what was asked for doesn't wait for any hours.
     ResumeDownload { app_id: AppId },
     CancelDownload { app_id: AppId },
     /// Delete an installed Proton, runtime or the redistributables.
     RemoveTool { tool: model::InstalledGame },
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
-    ReorderDownloads(Vec<AppId>),
-    /// Start this queued game at once. The one that is downloading comes next,
-    /// and goes on from what it has. Ends a pause of all downloads.
+    /// `moved`: the one that the player has given another place.
+    ReorderDownloads { order: Vec<AppId>, moved: AppId },
+    /// Start this queued game at once, or go on with the one that is paused. Another
+    /// one that is downloading comes next, and goes on from what it has. Ends
+    /// a pause of all downloads.
     StartDownload { app_id: AppId },
     /// Pause all downloads, or let them go on: while they are paused the
     /// queue doesn't move either.
@@ -379,8 +383,11 @@ pub enum Command {
     /// Forget these finished or failed downloads.
     ClearDownloads(Vec<AppId>),
     /// Whether downloads may resume by themselves on startup ("Automatic
-    /// updates"). Sent at launch and whenever the setting changes.
+    /// updates"), and whether updates that Aurora has queued by itself may run.
+    /// Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
+    /// When these updates may run otherwise.
+    UpdateRules(download::UpdateRules),
     /// Measure every download region from this PC.
     ProbeRegions,
     /// Download from this Steam region (`None` = automatic), or prefer one
@@ -594,11 +601,12 @@ impl std::fmt::Debug for Command {
             Command::ResumeDownload { app_id } => f.debug_struct("ResumeDownload").field("app_id", app_id).finish(),
             Command::CancelDownload { app_id } => f.debug_struct("CancelDownload").field("app_id", app_id).finish(),
             Command::RemoveTool { tool } => f.debug_struct("RemoveTool").field("app_id", &tool.app_id).finish(),
-            Command::ReorderDownloads(ids) => f.debug_tuple("ReorderDownloads").field(ids).finish(),
+            Command::ReorderDownloads { order, moved } => f.debug_struct("ReorderDownloads").field("order", order).field("moved", moved).finish(),
             Command::StartDownload { app_id } => f.debug_struct("StartDownload").field("app_id", app_id).finish(),
             Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
             Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
+            Command::UpdateRules(rules) => f.debug_tuple("UpdateRules").field(rules).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),

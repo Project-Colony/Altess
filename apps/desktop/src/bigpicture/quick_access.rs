@@ -489,7 +489,7 @@ fn live_banner(
         if !d.verifying() {
             let app_id = d.app_id;
             let (icon, label, command) = if d.paused {
-                (icons::PLAY, t!("Resume"), Command::ResumeDownload { app_id })
+                (icons::PLAY, t!("Resume"), Command::StartDownload { app_id })
             } else {
                 (icons::STOP, t!("Pause"), Command::PauseDownload { app_id })
             };

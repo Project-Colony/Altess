@@ -304,6 +304,16 @@ pub struct Row {
     pub depots: Vec<u32>,
 }
 
+/// Whether Steam has a newer build in the branch of an installed tool. Aurora's
+/// app info is up to an hour old. The official client may have installed a newer
+/// build since, and an update would undo that.
+pub fn outdated(tool: &InstalledGame, app: Option<&OwnedApp>) -> bool {
+    let (build, branch) = local::manage::installed_build(tool);
+    let latest = app.and_then(|a| a.branches.iter().find(|b| b.name == branch)).map_or(0, |b| b.build_id);
+    let required = tool.state == InstallState::UpdateRequired;
+    if build == 0 || latest == 0 { required } else { latest > build || latest == build && required }
+}
+
 /// Every tool that can be installed or is. `games` are the installed games.
 pub fn rows(apps: &BTreeMap<AppId, OwnedApp>, tools: &[Tool], root: &Path, games: &[InstalledGame]) -> Vec<Row> {
     let mut installed = local::installed_tools(&local::library_folders(root).unwrap_or_default());
@@ -314,20 +324,12 @@ pub fn rows(apps: &BTreeMap<AppId, OwnedApp>, tools: &[Tool], root: &Path, games
     let row = |app_id: AppId, name: &str, legacy: bool, depots: Vec<u32>| {
         let app = apps.get(&app_id);
         let now = installed.iter().find(|t| t.app_id == app_id);
-        // Aurora's app info is up to an hour old. The official client may have
-        // installed a newer build since, and an update would undo that.
-        let update = now.is_some_and(|t| {
-            let (build, branch) = local::manage::installed_build(t);
-            let latest = app.and_then(|a| a.branches.iter().find(|b| b.name == branch)).map_or(0, |b| b.build_id);
-            let required = t.state == InstallState::UpdateRequired;
-            if build == 0 || latest == 0 { required } else { latest > build || latest == build && required }
-        });
         Row {
             app_id,
             name: name.to_string(),
             size: now.map_or_else(|| app.map(|a| install_size(a, &depots)).unwrap_or(0), |t| t.size_on_disk),
             installed: now.cloned(),
-            update,
+            update: now.is_some_and(|t| outdated(t, app)),
             legacy,
             needed_by: runtimes.iter().find(|r| r.0 == app_id).map(|r| r.1.clone()),
             depots,
