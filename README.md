@@ -127,10 +127,11 @@ version. On Windows, games run natively.
 
 Aurora installs, updates and removes Proton, the Steam Linux Runtimes and the
 common redistributables (Visual C++, DirectX) itself: see **Settings ›
-Library**. The files go into your Steam folder with the same records, so the
-official client uses them too. When a game needs one that isn't there, Aurora
-asks before its first start and names the size. While the official client is
-open, Aurora leaves the installed ones to it.
+Library**. Proton and the runtimes can be moved to another library folder in
+**Settings › Storage**. The files go into your Steam folder with the same
+records, so the official client uses them too. When a game needs one that isn't
+there, Aurora asks before its first start and names the size. While the
+official client is open, Aurora leaves the installed ones to it.
 
 Games with anti-cheat start through the official Steam client. **Manage ›
 Launch route** changes that for one game; the first launch on the windowless

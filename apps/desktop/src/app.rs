@@ -895,7 +895,7 @@ impl SteamApp {
         // workspace, so the pop-ups stay in it there; when winit tells, add it here.
         let hidden = self.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
         while let Ok(e) = self.events.try_recv() {
-            if matches!(e, Event::Apps(_) | Event::SteamTools(_) | Event::DownloadFinished { .. } | Event::ToolRemoved { .. }) {
+            if matches!(e, Event::Apps(_) | Event::SteamTools(_) | Event::DownloadFinished { .. } | Event::ToolRemoved { .. } | Event::MoveFinished { .. }) {
                 crate::builtin::tools::changed(ctx);
             }
             // Toast-worthy things are decided before state changes.

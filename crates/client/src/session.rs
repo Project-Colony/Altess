@@ -64,17 +64,60 @@ fn spawn_storage_ticker(
     });
 }
 
+/// Move something of a game to the library `to` on a thread of its own, and tell
+/// how far it is. `size` is a guess until `work` knows better.
+fn run_move(jobs: &SharedStorageJobs, sink: &Sink, app_id: AppId, to: std::path::PathBuf, size: u64, work: impl FnOnce(&local::manage::Progress) -> Vec<Event> + Send + 'static) {
+    let progress = std::sync::Arc::new(local::manage::Progress::default());
+    progress.total_bytes.store(size.max(1), std::sync::atomic::Ordering::Relaxed);
+    jobs.lock().unwrap().moving.insert(app_id, progress.clone());
+    sink(Event::MoveProgress { app_id, to: to.clone(), done_bytes: 0, total_bytes: size.max(1) });
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tick = sink.clone();
+    spawn_storage_ticker(progress.clone(), done.clone(), move |done_bytes, total_bytes| {
+        tick(Event::MoveProgress { app_id, to: to.clone(), done_bytes, total_bytes });
+    });
+    let (jobs, sink) = (jobs.clone(), sink.clone());
+    tokio::task::spawn_blocking(move || {
+        let events = work(&progress);
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        jobs.lock().unwrap().moving.remove(&app_id);
+        events.into_iter().for_each(|event| sink(event));
+    });
+}
+
+/// The saves of a game that has moved wait in its new folder, and may be others
+/// than the ones that were synced last.
+fn saves_moved(result: &Result<local::manage::MoveReport, String>) {
+    if let Ok(report) = result {
+        offline::game_moved(report.app_id, &report.new_install_dir);
+        // What downloads have left has moved along.
+        let [from, to] = [&report.from_library, &report.to_library].map(|library| local::manage::download_traces(library, report.app_id));
+        if std::fs::copy(&from, to).is_ok() {
+            let _ = std::fs::remove_file(from);
+        }
+        if report.other_prefix {
+            crate::cloud::forget_snapshots(report.app_id);
+        }
+    }
+}
+
 fn handle_storage_command(
     cmd: Command,
     jobs: &SharedStorageJobs,
     is_running: impl FnOnce(AppId) -> bool,
     is_downloading: impl FnOnce(AppId) -> bool,
     is_verifying: impl FnOnce(AppId) -> bool,
+    playing: bool,
     sink: &Sink,
 ) -> Option<Command> {
     match cmd {
         Command::MoveGame { game, dest_library } => {
             let app_id = game.app_id;
+            let tool = local::is_tool(app_id, &game.name);
+            if tool && crate::tools::stays_with_steam(app_id) {
+                sink(Event::MoveFinished { app_id, result: Err("Steam keeps this in its own folder.".into()) });
+                return None;
+            }
             if is_running(app_id) {
                 sink(Event::MoveFinished { app_id, result: Err("Close the game before moving it.".into()) });
                 return None;
@@ -91,33 +134,21 @@ fn handle_storage_command(
                 sink(Event::MoveFinished { app_id, result: Err("Steam Cloud is already syncing this game.".into()) });
                 return None;
             };
-            let progress = std::sync::Arc::new(local::manage::Progress::default());
-            progress.total_bytes.store(game.size_on_disk.max(1), std::sync::atomic::Ordering::Relaxed);
-            jobs.lock().unwrap().moving.insert(app_id, progress.clone());
-            sink(Event::MoveProgress { app_id, to: dest_library.clone(), done_bytes: 0, total_bytes: game.size_on_disk.max(1) });
-            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (p_tick, d_tick, s_tick, to) = (progress.clone(), done.clone(), sink.clone(), dest_library.clone());
-            spawn_storage_ticker(p_tick, d_tick, move |done_bytes, total_bytes| {
-                s_tick(Event::MoveProgress { app_id, to: to.clone(), done_bytes, total_bytes });
-            });
-            let (jobs2, sink2) = (jobs.clone(), sink.clone());
-            tokio::task::spawn_blocking(move || {
-                let result = local::manage::move_game(&game, &dest_library, &progress, &launch::in_use);
-                if let Ok(report) = &result {
-                    offline::game_moved(app_id, &report.new_install_dir);
-                    // What downloads have left has moved along.
-                    let [from, to] = [&report.from_library, &report.to_library].map(|library| local::manage::download_traces(library, app_id));
-                    if std::fs::copy(&from, to).is_ok() {
-                        let _ = std::fs::remove_file(from);
+            // Until a tool is there, no game starts with it.
+            let changing = tool.then(|| crate::tools::Changing::start(app_id, crate::tools::MOVING));
+            run_move(jobs, sink, app_id, dest_library.clone(), game.size_on_disk, move |progress| {
+                // Any game may use a tool.
+                let free = if tool { crate::tools::may_change(&game.library, app_id, launch::steam_running(), playing) } else { Ok(()) };
+                let result = free.and_then(|()| {
+                    if tool {
+                        crate::tools::clear_runs(&game);
                     }
-                    if report.other_prefix {
-                        crate::cloud::forget_snapshots(app_id);
-                    }
-                }
+                    local::manage::move_game(&game, &dest_library, progress, &launch::in_use)
+                });
+                drop(changing);
+                saves_moved(&result);
                 drop(saves);
-                done.store(true, std::sync::atomic::Ordering::Relaxed);
-                jobs2.lock().unwrap().moving.remove(&app_id);
-                sink2(Event::MoveFinished { app_id, result });
+                vec![Event::MoveFinished { app_id, result }]
             });
             None
         }
@@ -231,7 +262,7 @@ pub async fn run(mut cmds: Cmds, sink: Sink) {
                 None => return,
             },
         };
-        let Some(cmd) = handle_storage_command(cmd, &storage, |_| false, |_| false, |_| false, &sink) else {
+        let Some(cmd) = handle_storage_command(cmd, &storage, |_| false, |_| false, |_| false, false, &sink) else {
             continue;
         };
         let login = match cmd {
@@ -2202,6 +2233,7 @@ async fn online(
                         |id| st.busy(id) || !launch_rx.is_empty() || st.left_running(id),
                         |id| st.holds_files(id) || backup && st.half_updated(id),
                         |id| st.verifying.contains_key(&id),
+                        st.playing(),
                         sink,
                     ) {
                         tracing::debug!("ignored while signed in: {unhandled:?}");
@@ -6897,6 +6929,49 @@ mod reorder_tests {
             assert_eq!(app_id, s.proton);
             assert!(result.unwrap_err().contains("has started to update"));
             assert!(rx.try_recv().is_err() && s.st.queue.len() == 1);
+        }
+
+        #[tokio::test]
+        async fn a_tool_moves_while_no_game_uses_it() {
+            let mut s = steam(4_100_000_070);
+            let to = s.root.join("other");
+            std::fs::create_dir_all(to.join("steamapps")).unwrap();
+            // What a container left, with the full path of its runtime.
+            s.install(s.runtime, "Steam Linux Runtime 4.0", "");
+            let old = s.root.join("steamapps/common/Steam Linux Runtime 4.0");
+            s.file("common/Steam Linux Runtime 4.0/run", "#!/bin/sh");
+            s.file("common/Steam Linux Runtime 4.0/var/.ref", "");
+            s.file("common/Steam Linux Runtime 4.0/var/tmp-1/usr/lib/a", "");
+            std::os::unix::fs::symlink(old.join("run"), old.join("var/tmp-1/run")).unwrap();
+            let ask = async |s: &Steam, app_id, playing| {
+                let (log, seen) = events();
+                let before = seen.clone();
+                let sink: Sink = Arc::new(move |e| {
+                    if before.lock().unwrap().is_empty() && matches!(e, Event::MoveProgress { .. }) {
+                        assert_eq!(crate::tools::changing(app_id), Some(crate::tools::MOVING), "no game starts with it meanwhile");
+                    }
+                    log(e);
+                });
+                let tool = local::installed_in(&s.root, app_id).unwrap();
+                let left = super::super::handle_storage_command(crate::Command::MoveGame { game: tool, dest_library: to.clone() }, &s.st.storage, |_| false, |_| false, |_| false, playing, &sink);
+                assert!(left.is_none());
+                for _ in 0..200 {
+                    if let Some(Event::MoveFinished { result, .. }) = seen.lock().unwrap().iter().find(|e| matches!(e, Event::MoveFinished { .. })) {
+                        return result.as_ref().map(|r| r.left_behind.len()).map_err(String::clone);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                panic!("the move doesn't end");
+            };
+            assert_eq!(ask(&s, s.runtime, true).await.unwrap_err(), "Close your game first: it may be using this tool.");
+            assert!(old.join("var/tmp-1/run").exists());
+            s.install(REDIST, "Steamworks Shared", "");
+            assert!(ask(&s, REDIST, false).await.unwrap_err().contains("its own folder"));
+
+            assert_eq!(ask(&s, s.runtime, false).await, Ok(0));
+            let new = to.join("steamapps/common/Steam Linux Runtime 4.0");
+            assert!(new.join("run").exists() && new.join("var/.ref").exists() && !new.join("var/tmp-1").exists() && !old.exists());
+            assert!(crate::tools::changing(s.runtime).is_none());
         }
 
         #[tokio::test]
