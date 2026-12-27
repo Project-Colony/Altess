@@ -150,7 +150,7 @@ fn a_search_asks_only_for_what_was_chosen() {
 
 #[test]
 fn reads_the_page_of_an_item_of_the_market() {
-    let d = |name: &str, commodity: bool| json!({ "market_name": name, "type": "Rifle", "name_color": "d32ce6", "icon_url": "small", "icon_url_large": "", "commodity": commodity, "descriptions": [{ "type": "html", "value": "[container_item index=\"0\"]Phoenix[/container_item] [old]", "color": "9da1a9" }], "tags": [{ "localized_category_name": "Weapon", "localized_tag_name": "AK-47" }] });
+    let d = |name: &str, commodity: bool| json!({ "market_name": name, "type": "Rifle", "market_bucket_group_id": "G18", "name_color": "d32ce6", "icon_url": "small", "icon_url_large": "", "commodity": commodity, "descriptions": [{ "type": "html", "value": "[container_item index=\"0\"]Phoenix[/container_item] [old]", "color": "9da1a9" }], "tags": [{ "localized_category_name": "Weapon", "localized_tag_name": "AK-47" }] });
     let offer = json!({ "listingid": "34", "strSubtotal": "20,49 €", "description": { "market_name": "Red", "icon_url": "i" }, "asset": { "asset_properties": [{ "propertyid": 1, "int_value": "141" }, { "propertyid": 9, "int_value": "1" }] } });
     let queries = json!([
         asked(json!(["market_item_search", { "appid": 730, "strItemName": "G18" }]), json!({ "pages": [{ "total_count": 1448, "listings": [offer, { "listingid": "0" }] }] })),
@@ -177,6 +177,8 @@ fn reads_the_page_of_an_item_of_the_market() {
     assert_eq!((item.variants[1].label.as_str(), item.variants[1].wear.as_str(), item.variants[1].hash_name.as_str()), ("Usée", "WearCategory4", ""));
     // Its offers are asked for under the group, for this state only.
     assert_eq!((item.stall.name.as_str(), item.stall.filters.len(), item.stall.notes.as_slice()), ("G18", 2, [(1, "Pattern".to_owned())].as_slice()));
+    let busy: Answers = all.iter().filter(|a| a.0[0] != "market_item_search").cloned().collect();
+    assert_eq!(market::read_item(&body, &busy, 730, "Red (New)").unwrap().stall.name, "G18");
     assert!(market::read_item("", &Answers::new(), 730, "x").is_err());
 }
 
@@ -204,10 +206,11 @@ fn saved_web_pages() {
     println!("games {:?}", parse_game_forums(&read("disc2")).iter().map(|g| (&g.name, g.topics, g.newest.len())).collect::<Vec<_>>());
     let front = market::read_front(&answers(&read("market")).unwrap()).unwrap();
     println!("market {:?} shelves {:?} community {}", front.games.iter().map(|g| &g.name).collect::<Vec<_>>(), front.shelves.iter().map(|s| (&s[0].game, s.len(), &s[0].name, &s[0].price)).collect::<Vec<_>>(), front.community.len());
-    for (file, app, name) in [("commodity", 440, "Mann Co. Supply Crate Key"), ("listing", 730, "G1807209A023004")] {
+    for (file, app, name) in [("commodity", 440, "Mann Co. Supply Crate Key"), ("listing", 730, "G1807209A023004"), ("ak", 730, "AK-47 | Redline (Field-Tested)")] {
         let body = read(file);
         let i = market::read_item(&body, &answers(&body).unwrap(), app, name).unwrap();
         println!("{} ({}) commodity {} history {} book {:?} offers {} of {} variants {:?} lines {:?}", i.good.name, i.good.game, i.commodity, i.history.len(), i.book.map(|b| (b.sellers, b.buyers, b.sell[0], b.buy[0])), i.listing.offers.len(), i.listing.total, i.variants, i.lines);
         println!("  {:?}", i.listing.offers.first());
+        println!("  {:?}", i.stall);
     }
 }

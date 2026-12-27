@@ -270,7 +270,8 @@ pub struct Guide {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Forum {
     pub name: String,
-    /// Path after `/app/<id>/`, e.g. `discussions/0/`.
+    /// Path after `/app/<id>/`, e.g. `discussions/0/`. The forum of a game's
+    /// Workshop stands elsewhere: it has its whole address here.
     pub path: String,
     pub threads: u64,
 }
@@ -1112,10 +1113,12 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
             if crate::market::validate_steam_url(href, "steamcommunity.com").is_err() {
                 continue;
             }
-            let Some(path) = href.strip_prefix(&base) else { continue };
-            if path.contains('?') || path.contains('#') {
-                continue;
-            }
+            let path = match href.strip_prefix(&base) {
+                Some(path) if path.contains(['?', '#']) => continue,
+                Some(path) => path,
+                None if href.starts_with("https://steamcommunity.com/workshop/discussions/") => href,
+                None => continue,
+            };
             let name = between(block, "\">", "</a>").map(strip_tags).unwrap_or_default();
             let name = block.find("<a ").and_then(|i| between(&block[i..], ">", "</a>")).map(strip_tags).unwrap_or(name);
             forums.push(Forum { name, path: path.to_string(), threads });
@@ -1285,6 +1288,9 @@ mod tests {
     <div class="forum_list_postcount">1,203</div>
     <div class="forum_list_name"><a class="whiteLink" href="https://steamcommunity.com/app/413150/tradingforum/">Trading</a></div>
   </div></div>
+  <div class="rightbox_list_option "><div class="rightbox_list_option_content">
+    <div class="forum_list_postcount">7</div><a class="whiteLink" href="https://steamcommunity.com/workshop/discussions/18446744073709551615/?appid=413150">Workshop Discussions</a>
+  </div></div>
 </div></div>
 <script>InitializeForum({"forum_display_name":"General Discussions"})</script>
 <div class="forum_paging_summary ellipsis">Showing <span id="x_pagestart">1</span>-<span id="x_pageend">15</span> of <span id="x_pagetotal">247</span> active topics</div>
@@ -1314,6 +1320,7 @@ mod tests {
         assert_eq!(p.forums, vec![
             Forum { name: "General Discussions".into(), path: "discussions/0/".into(), threads: 50411 },
             Forum { name: "Trading".into(), path: "tradingforum/".into(), threads: 1203 },
+            Forum { name: "Workshop Discussions".into(), path: "https://steamcommunity.com/workshop/discussions/18446744073709551615/?appid=413150".into(), threads: 7 },
         ]);
         assert_eq!(p.topics.len(), 2);
         let t = &p.topics[0];

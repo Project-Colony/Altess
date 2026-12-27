@@ -362,9 +362,11 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
             }
         }
     }
-    // The page asked for its offers under this name.
-    let asked = all.iter().find(|(key, _)| key[0] == "market_item_search").map(|a| text(&a.0[1], "strItemName")).filter(|n| !n.is_empty());
-    let stall = Stall { app_id: app, name: asked.unwrap_or_else(|| item.clone()), filters: variants.iter().find(|v| v.hash_name == item).map(|v| v.filters.clone()).unwrap_or_default(), notes };
+    // The page asked for its offers under this name. When Steam was busy it did not,
+    // but the item still names its group.
+    let asked = all.iter().find(|(key, _)| key[0] == "market_item_search").map(|a| text(&a.0[1], "strItemName"));
+    let name = asked.into_iter().chain([text(d, "market_bucket_group_id")]).find(|n| !n.is_empty()).unwrap_or_else(|| item.clone());
+    let stall = Stall { app_id: app, name, filters: variants.iter().find(|v| v.hash_name == item).map(|v| v.filters.clone()).unwrap_or_default(), notes };
     Ok(ItemPage {
         stall,
         title: [text(d, "name"), text(d, "market_name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default(),
