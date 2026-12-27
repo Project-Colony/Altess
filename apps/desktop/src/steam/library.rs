@@ -22,6 +22,8 @@ mod filter;
 mod game;
 #[path = "library_game_menu.rs"]
 mod game_menu;
+#[path = "library_give_up.rs"]
+mod give_up;
 #[path = "library_home.rs"]
 mod home;
 #[path = "library_recent.rs"]
@@ -36,6 +38,7 @@ mod small_mode;
 pub(crate) use downloads::WaitingUpdate;
 pub(crate) use filter::languages;
 pub(super) use game_menu::custom_menu;
+pub(crate) use give_up::offered as removal_offered;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
 
@@ -52,6 +55,7 @@ pub(super) struct State {
     collections: collections::State,
     game: game::State,
     game_menu: game_menu::State,
+    give_up: give_up::State,
     dialogs: dialogs::State,
     small_mode: small_mode::State,
     recent: recent::State,

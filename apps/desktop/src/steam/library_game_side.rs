@@ -603,7 +603,7 @@ fn steam_cards(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
         question_mark(ui, "about cards", mark, &format!("{}\n\n{}", t!("Trading cards drop as you play. You can trade with friends (or the Steam Community Market) the cards that won't drop for you."), t!("Complete a full set of trading cards and craft them into Badges.  Badges raise your Steam level and unlock benefits to your profile and account.")));
     }
     if clicked.is_some() {
-        crate::links::open_http(&format!("https://steamcommunity.com/my/gamecards/{}/", game.id));
+        ctx.navigate("profile", Some(format!("{}/cards/{}", ctx.state.steam_id, game.id)));
     }
 }
 
@@ -629,7 +629,7 @@ fn steam_media(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
                 words(ui, t!("You haven't taken any screenshots yet"), LINK);
                 ui.add_space(10.0);
                 words(ui, &t!("You can take a screenshot by pressing {keys} while in game.", keys = crate::overlay_keys::current().screenshot.label()), LINK);
-                ui.add_space(10.0);
+                ui.add_space(16.0);
             });
             if clicked.is_some() {
                 ctx.navigate("settings", Some("overlay".into()));

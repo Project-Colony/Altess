@@ -221,7 +221,7 @@ impl Default for Prefs {
             startup_status: None,
             favorite_friends: Vec::new(),
             steam_friends: Default::default(),
-            scroll_speed: 2.0,
+            scroll_speed: SCROLL_SPEED,
             smooth_scroll: true,
             cap_fps: false,
             still_room_effects: false,
@@ -1228,6 +1228,7 @@ impl SteamApp {
                         crate::links::open_in_browser(url);
                     }
                 }
+                Event::WebBeside(url) => _ = crate::links::open_http(url),
                 Event::WebPageFailed(url) => {
                     crate::links::open_in_browser(url);
                     self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
@@ -1327,6 +1328,7 @@ impl SteamApp {
         if let Some((p, a)) = self.back.pop() {
             self.forward.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.return_to(p, a);
+            crate::steam::web_page::turned(self, true);
         }
     }
 
@@ -1334,6 +1336,7 @@ impl SteamApp {
         if let Some((p, a)) = self.forward.pop() {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.return_to(p, a);
+            crate::steam::web_page::turned(self, false);
         }
     }
 
@@ -2375,6 +2378,9 @@ fn instant_wheel(raw_input: &mut egui::RawInput, line_points: f32) {
     }
 }
 
+/// How much farther than the desktop says the wheel goes, unless the settings say otherwise.
+pub(crate) const SCROLL_SPEED: f32 = 2.0;
+
 /// The scroll settings, and scrolling with the middle button, for the input of one window.
 pub(crate) fn scroll_input(ctx: &egui::Context, raw_input: &mut egui::RawInput, autoscroll: Option<&mut crate::autoscroll::AutoScroll>, speed: f32, smooth: bool) {
     if (speed - 1.0).abs() >= f32::EPSILON {
@@ -2401,6 +2407,7 @@ impl eframe::App for SteamApp {
     /// in-game overlay and handles the window overlay's shortcut.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         crate::voice_keys::look_at_focus(ctx);
+        crate::builtin::profile::backdrop::drop_hidden(ctx);
         let mut actions = Vec::new();
         self.drain_events(ctx, &mut actions);
         self.tick_music(ctx);
@@ -2472,8 +2479,13 @@ impl eframe::App for SteamApp {
         if self.bigpicture.active {
             self.autoscroll.stop();
         }
-        let autoscroll = (!self.bigpicture.active).then_some(&mut self.autoscroll);
-        scroll_input(ctx, raw_input, autoscroll, self.prefs.scroll_speed, self.prefs.smooth_scroll);
+        // A page of the website has its own use for the middle button, and its own way of scrolling.
+        let on_web = crate::steam::web_page::under_pointer(self);
+        if on_web {
+            self.autoscroll.stop();
+        }
+        let autoscroll = (!self.bigpicture.active && !on_web).then_some(&mut self.autoscroll);
+        scroll_input(ctx, raw_input, autoscroll, self.prefs.scroll_speed, self.prefs.smooth_scroll || on_web);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -2607,6 +2619,7 @@ impl eframe::App for SteamApp {
             crate::overlay::show(self, &ctx, &mut actions);
             crate::launch_popup::show(self, &ctx);
             crate::tray::show(self, &ctx);
+            crate::steam::web_page::end(self);
             let env = Env {
                 state: &self.state,
                 local: &self.local,
@@ -2874,6 +2887,7 @@ impl eframe::App for SteamApp {
             crate::tray::show(self, &ctx);
         }
         crate::links::follow(&ctx, &mut actions);
+        crate::steam::web_page::follow(self);
 
         let env = Env {
             state: &self.state,

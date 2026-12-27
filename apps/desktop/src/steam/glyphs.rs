@@ -65,6 +65,7 @@ glyph!(RETRY, r##"<path d="M12.9 5.2A5.9 5.9 0 1 0 13.9 9" fill="none" stroke="#
 glyph!(PAPER, r##"<path d="M2.6 1h7.6l3.2 3.2V15H2.6zM4.6 5v1.4h6.8V5zM4.6 7.8v1.4h6.8V7.8zM4.6 10.6V12h4.6v-1.4z"/>"##);
 glyph!(ALERT, r##"<path d="M8 1l7.5 13.5H.5zM7.1 6v4.4h1.8V6zM7.1 11.5v1.7h1.8v-1.7z"/>"##);
 glyph!(RELOAD, r##"<path d="M13.2 8.9A5.3 5.3 0 1 1 11.6 4" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/><path d="M9.2 5.5h5.3V.2z"/>"##);
+glyph!(RELOAD_PAGE, r##"<path d="M8 3C5.2 3.100 3.500 5 3.500 8.400M8 13c2.800-.1 4.500-2 4.500-5.400" fill="none" stroke="#fff" stroke-width="2"/><path d="M.3 8h6.4L3.500 12zM9.300 8h6.400L12.500 4z"/>"##);
 glyph!(PHONE, r##"<path d="M4.6.6h6.8c.8 0 1.4.6 1.4 1.4v12c0 .8-.6 1.4-1.4 1.4H4.6c-.8 0-1.4-.6-1.4-1.4V2c0-.8.6-1.4 1.4-1.4zM4.7 2.6v9.2h6.6V2.6zM8 12.7a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z"/><path d="m6 7.2 1.5 1.5L10.2 5.6" fill="none" stroke="#fff" stroke-width="1"/>"##);
 glyph!(MAIL, r##"<path d="M.6 3.4 8 8.9l7.4-5.5v9.2H.6z"/><path d="M1.2 2.6h13.6L8 7.6z"/>"##);
 
@@ -89,6 +90,8 @@ glyph!(PIN_ASLANT, r##"<g transform="rotate(45 8 8)"><path d="M4 1h8v1.6h-1.2l.6
 glyph!(RIBBON, r##"<path d="M8 .4a4.8 4.8 0 1 1 0 9.6A4.8 4.8 0 0 1 8 .4zm0 2.1a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z"/><path d="M5 9.8c.9.7 1.9 1 3 1s2.1-.3 3-1V16l-3-2-3 2z"/>"##);
 glyph!(FLAG, r##"<path d="M1.6 1.6H3V15H1.6zM4 2.6c1.8-1 3.4-.8 4.8 0s3 .8 5.4 0v6.6c-2.4.8-4 .8-5.4 0S5.8 8.200 4 9.200z"/>"##);
 glyph!(BUBBLE, r##"<path d="M2.4 1.6h11.2c1 0 1.6.6 1.6 1.6v6.2c0 1-.6 1.6-1.6 1.6H8.6L4.4 14.8V11h-2C1.4 11 .8 10.4.8 9.4V3.2c0-1 .6-1.6 1.6-1.6z"/>"##);
+glyph!(WATCH, r##"<path d="M3 2.600h10c1.700 0 2.600.9 2.600 2.600v5.600c0 1.700-.9 2.600-2.600 2.600H3c-1.700 0-2.600-.9-2.600-2.600V5.200c0-1.700.9-2.600 2.600-2.600zM6.400 5.200v5.600L11 8z"/>"##);
+glyph!(LENS, r##"<path d="M4.400 1h7.200C13.800 1 15 2.200 15 4.400v7.200c0 2.200-1.200 3.400-3.400 3.400H4.400C2.200 15 1 13.800 1 11.600V4.400C1 2.200 2.200 1 4.400 1zm.2 1.500c-1.400 0-2.100.7-2.100 2.100v6.800c0 1.400.7 2.100 2.100 2.100h6.800c1.400 0 2.100-.7 2.100-2.100V4.600c0-1.400-.7-2.100-2.100-2.100zM8 4.600a3.400 3.400 0 1 1 0 6.800 3.400 3.400 0 0 1 0-6.800zm0 1.500a1.900 1.900 0 1 0 0 3.800 1.900 1.900 0 0 0 0-3.800z"/>"##);
 glyph!(NOTE, r##"<path d="M4.4 2.4 15.2.4v10.9h-1.7V4L6.1 5.4v8H4.4z"/><path d="M.8 13.2a2.65 2.4 0 1 0 5.3 0 2.65 2.4 0 1 0-5.3 0zM9.9 11.2a2.65 2.4 0 1 0 5.3 0 2.65 2.4 0 1 0-5.3 0z"/>"##);
 glyph!(SEARCH, r##"<path d="M6.6 1.4a5.2 5.2 0 1 1 0 10.4 5.2 5.2 0 0 1 0-10.4z" fill="none" stroke="#fff" stroke-width="2.4"/><path d="m10.4 10.4 4.4 4.4" fill="none" stroke="#fff" stroke-width="2.8"/>"##);
 glyph!(CALENDAR, r##"<path d="M3.4.8h1.8v1.6h5.6V.8h1.8v1.6h2.2v12.8H1.2V2.4h2.2zM2.7 6v7.7h10.6V6z"/><path d="M4 7.2h1.8v1.6H4zM7.1 7.2h1.8v1.6H7.1zM10.2 7.2H12v1.6h-1.8zM4 10.6h1.8v1.6H4zM7.1 10.6h1.8v1.6H7.1z"/>"##);
@@ -161,6 +164,8 @@ glyph!(FACE, r##"<path d="M8 .8a7.2 7.2 0 1 1 0 14.4A7.2 7.2 0 0 1 8 .8zM5.4 4.9
 glyph!(RECENT, r##"<circle cx="8" cy="8" r="6.9" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M8 4v4.4l2.7 1.6" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>"##);
 glyph!(STICKER, r##"<path d="M3.2 1.2h9.6c1.2 0 2 .8 2 2v5.2h-3.4c-1.8 0-3 1.2-3 3v3.4H3.2c-1.2 0-2-.8-2-2V3.2c0-1.2.8-2 2-2z"/><path d="M14.6 9.8 9.8 14.6v-3c0-1.1.7-1.8 1.8-1.8z"/>"##);
 glyph!(COPY_LINK, r##"<path fill-rule="evenodd" d="M5.5 1H14.5V11H12V9.6H13.1V2.4H6.9V3.6H5.5zM1.5 5H10.5V15H1.5zM2.9 6.4V13.6H9.1V6.4z"/>"##);
+// Two links of a chain.
+glyph!(CHAIN, r##"<path d="m6.4 9.6 3.2-3.2M7.2 4.4l1.9-1.9a3.1 3.1 0 0 1 4.4 4.4l-1.9 1.9M8.8 11.6l-1.9 1.9a3.1 3.1 0 0 1-4.4-4.4l1.9-1.9" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>"##);
 glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3.8zM5.5 7.2l.4 6.2h1.2l-.3-6.2zM9.200 7.2l-.3 6.2h1.2l.4-6.2z"/>"##);
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
@@ -235,12 +240,12 @@ mod tests {
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
-            RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
+            RELOAD, RELOAD_PAGE, WATCH, LENS, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
             HOUSE, CURVE, PLAY_ROUND, SONG_PLAY, SONG_PAUSE, SONG_BACK, SONG_NEXT, SONG_SHUFFLE, SONG_REPEAT, SONG_REPEAT_ONE, DISC, SPEAKER_MUTE,
             VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
             PLAY, PAUSE, BACK_10, ON_10, TO_MARK_BACK, TO_MARK_ON, FULL, FULL_OFF, QUIET, MUTED, SCISSORS, CUT_START, CUT_END, FROM_CUT, ZOOM_IN, ZOOM_OUT, FILM, REC, PICTURE, MARK, FOLDER,
-            SMILE, FACE, RECENT, STICKER, COPY_LINK, TRASH, SPARKLES,
+            SMILE, FACE, RECENT, STICKER, COPY_LINK, CHAIN, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

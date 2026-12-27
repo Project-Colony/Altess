@@ -690,7 +690,7 @@ fn review(r: &RecommendationDetails) -> AppReview {
 
 /// The address of an achievement's icon; Steam only sends the file name.
 fn achievement_image(app_id: AppId, file: &str) -> String {
-    if file.is_empty() { String::new() } else { format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{app_id}/{file}") }
+    if file.is_empty() { String::new() } else { format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{app_id}/{file}") }
 }
 
 #[cfg(test)]

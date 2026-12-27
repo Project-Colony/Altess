@@ -60,8 +60,16 @@ message CUserAccount_GetWalletDetails_Response {
 	optional int32 currency_code = 7;
 }
 
+message CUserAccount_CancelLicenseForApp_Request {
+	optional uint32 appid = 1;
+}
+
+message CUserAccount_CancelLicenseForApp_Response {
+}
+
 service UserAccount {
 	rpc GetOptOutEmailOptions (.CUserAccount_GetOptOutEmailOptions_Request) returns (.CUserAccount_GetOptOutEmailOptions_Response);
 	rpc SetOptOutEmailOptions (.CUserAccount_SetOptOutEmailOptions_Request) returns (.CUserAccount_SetOptOutEmailOptions_Response);
 	rpc GetClientWalletDetails (.CUserAccount_GetClientWalletDetails_Request) returns (.CUserAccount_GetWalletDetails_Response);
+	rpc CancelLicenseForApp (.CUserAccount_CancelLicenseForApp_Request) returns (.CUserAccount_CancelLicenseForApp_Response);
 }

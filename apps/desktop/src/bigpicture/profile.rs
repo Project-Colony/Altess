@@ -6,12 +6,12 @@ use super::osk;
 use super::paint::{self, Kind};
 use super::screens::{button, empty, heading};
 use super::{BigPicture, ChatTarget, Frame, Page, Tab};
-use crate::builtin::profile::{card_set_of, edit::community_badge_id, themes};
+use crate::builtin::profile::{Pages, card_set_of, edit::community_badge_id, themes, wall};
 use client::{Command, Event};
 use egui::{Align2, Color32, CornerRadius, Id, Rect, Stroke, Ui, pos2, vec2};
 use extensions::Action;
 use i18n::t;
-use model::{AppId, ProfileEdit, ProfileItemChoice, ProfilePrivacy, ProfileSave, Relationship, SteamId, Visibility, art};
+use model::{AppId, ProfileEdit, ProfileItemChoice, ProfilePrivacy, ProfileSave, ProfileWall, Relationship, SteamId, Visibility, art};
 use std::collections::{HashMap, HashSet};
 use ui::{Theme, icons, widgets as w};
 
@@ -141,6 +141,7 @@ pub(crate) struct ProfileState {
     lists_requested: HashSet<(SteamId, u8, u32)>,
     showcase_requested: HashSet<SteamId>,
     social_requested: HashSet<SteamId>,
+    pages: Pages,
     pub games_search: String,
     pub games_search_open: bool,
     pub games_sort: ProfileGameSort,
@@ -246,6 +247,7 @@ impl ProfileState {
     }
 
     pub(crate) fn on_event(&mut self, event: &Event, client: &client::Client, my_id: SteamId, actions: &mut Vec<Action>) {
+        self.pages.on_event(event);
         match event {
             Event::Profile(p) => {
                 self.requested.remove(&p.steam_id);
@@ -334,7 +336,7 @@ impl ProfileState {
             self.social_requested.remove(&id);
         } else if self.social_requested.insert(id) {
             if !have_badges {
-                client.send(Command::LoadBadges { steam_id: id });
+                client.send(Command::LoadBadges { steam_id: id, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
             }
             if !have_comments {
                 client.send(Command::LoadComments { steam_id: id, start: 0 });
@@ -1110,6 +1112,17 @@ fn profile_friends_preview(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left
 
 fn profile_comments(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f32, mut y: f32, width: f32, id: SteamId, mine: bool) -> f32 {
     let s = f.s;
+    if bp.profile.pages.load(&f.app.state, id, |c| f.app.client.send(c)) {
+        bp.profile.comment_start.remove(&id);
+        f.app.client.send(Command::LoadComments { steam_id: id, start: 0 });
+    }
+    let wall = wall(&f.app.state, id);
+    if matches!(wall, ProfileWall::Closed | ProfileWall::ReadOnly) {
+        bp.profile.comment_open = false;
+    }
+    if wall == ProfileWall::Closed {
+        return y;
+    }
     let total = match f.app.state.comments.get(&id) {
         Some(Ok(c)) => c.total,
         _ => 0,
@@ -1152,65 +1165,67 @@ fn profile_comments(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f32, 
         Some(Ok(c)) => c,
     };
 
-    // Comment composer toggle (overlay OSK opens on A/click or X when focused)
-    let hint = if mine { t!("Write a comment on your profile…") } else { t!("Add a comment…") };
-    let post_w = paint::pill_width(ui, true, t!("Post comment"), s);
-    let composer_w = (width - post_w - 16.0 * s).max(200.0 * s);
-    let composer_r = Rect::from_min_size(pos2(left, y), vec2(composer_w, 64.0 * s));
-    if bp.profile.comment_open {
-        bp.osk.field_rect = Some(composer_r);
-    }
-    let comp_hit = bp.focus.item(ui, Id::unique(("bp-prof-c-input", id)), composer_r, ui.clip_rect(), Place::Page);
-    if composer_r.intersects(ui.clip_rect()) {
-        let p = ui.painter();
-        p.rect_filled(composer_r, paint::radius(12.0 * s), w::mix(f.t.chrome.gamma_multiply(0.86), f.t.raised, comp_hit.glow));
-        p.rect_stroke(composer_r, paint::radius(12.0 * s), Stroke::new(1.5 * s, if bp.profile.comment_open { f.t.accent } else { Color32::from_white_alpha(28) }), egui::StrokeKind::Inside);
-        let inner = Rect::from_min_max(
-            pos2(composer_r.left() + 18.0 * s, composer_r.top() + 8.0 * s),
-            pos2(composer_r.right() - 88.0 * s, composer_r.bottom() - 8.0 * s),
-        );
-        osk::paint_single_line_field(
-            p,
-            inner,
-            &bp.profile.comment_draft,
-            hint,
-            w::font(18.5 * s),
-            &f.t,
-            f.now,
-            bp.profile.comment_open || comp_hit.focused,
-            if bp.profile.comment_open { bp.osk.caret } else { bp.profile.comment_draft.chars().count() },
-            bp.profile.comment_open && bp.osk.selected_all,
-        );
-        p.text(pos2(composer_r.right() - 16.0 * s, composer_r.center().y), Align2::RIGHT_CENTER, format!("{}/1000", bp.profile.comment_draft.chars().count()), w::font(14.5 * s), f.t.text_faint);
-    }
-    if comp_hit.focused {
-        bp.focus.ring_around(composer_r, 12.0 * s);
-    }
-    if comp_hit.activated || (comp_hit.focused && f.x && !bp.profile.comment_open) {
-        bp.profile.comment_open = !bp.profile.comment_open;
+    if wall != ProfileWall::ReadOnly {
+        // Comment composer toggle (overlay OSK opens on A/click or X when focused)
+        let hint = if mine { t!("Write a comment on your profile…") } else { t!("Add a comment…") };
+        let post_w = paint::pill_width(ui, true, t!("Post comment"), s);
+        let composer_w = (width - post_w - 16.0 * s).max(200.0 * s);
+        let composer_r = Rect::from_min_size(pos2(left, y), vec2(composer_w, 64.0 * s));
         if bp.profile.comment_open {
-            bp.osk.reset_focus();
+            bp.osk.field_rect = Some(composer_r);
         }
-    }
+        let comp_hit = bp.focus.item(ui, Id::unique(("bp-prof-c-input", id)), composer_r, ui.clip_rect(), Place::Page);
+        if composer_r.intersects(ui.clip_rect()) {
+            let p = ui.painter();
+            p.rect_filled(composer_r, paint::radius(12.0 * s), w::mix(f.t.chrome.gamma_multiply(0.86), f.t.raised, comp_hit.glow));
+            p.rect_stroke(composer_r, paint::radius(12.0 * s), Stroke::new(1.5 * s, if bp.profile.comment_open { f.t.accent } else { Color32::from_white_alpha(28) }), egui::StrokeKind::Inside);
+            let inner = Rect::from_min_max(
+                pos2(composer_r.left() + 18.0 * s, composer_r.top() + 8.0 * s),
+                pos2(composer_r.right() - 88.0 * s, composer_r.bottom() - 8.0 * s),
+            );
+            osk::paint_single_line_field(
+                p,
+                inner,
+                &bp.profile.comment_draft,
+                hint,
+                w::font(18.5 * s),
+                &f.t,
+                f.now,
+                bp.profile.comment_open || comp_hit.focused,
+                if bp.profile.comment_open { bp.osk.caret } else { bp.profile.comment_draft.chars().count() },
+                bp.profile.comment_open && bp.osk.selected_all,
+            );
+            p.text(pos2(composer_r.right() - 16.0 * s, composer_r.center().y), Align2::RIGHT_CENTER, format!("{}/1000", bp.profile.comment_draft.chars().count()), w::font(14.5 * s), f.t.text_faint);
+        }
+        if comp_hit.focused {
+            bp.focus.ring_around(composer_r, 12.0 * s);
+        }
+        if comp_hit.activated || (comp_hit.focused && f.x && !bp.profile.comment_open) {
+            bp.profile.comment_open = !bp.profile.comment_open;
+            if bp.profile.comment_open {
+                bp.osk.reset_focus();
+            }
+        }
 
-    let trimmed = bp.profile.comment_draft.trim().to_string();
-    let can_post = !trimmed.is_empty() && trimmed.chars().count() <= 1000;
-    let (post_r, post_hit) = button(
-        bp,
-        ui,
-        f,
-        Id::unique(("bp-prof-c-post", id)),
-        pos2(composer_r.right() + 16.0 * s, y),
-        post_w,
-        Some(icons::SEND),
-        t!("Post comment"),
-        if can_post { Kind::Primary } else { Kind::Secondary },
-        None,
-    );
-    if post_hit.activated && can_post {
-        f.app.client.send(Command::PostComment { steam_id: id, text: trimmed });
+        let trimmed = bp.profile.comment_draft.trim().to_string();
+        let can_post = !trimmed.is_empty() && trimmed.chars().count() <= 1000;
+        let (post_r, post_hit) = button(
+            bp,
+            ui,
+            f,
+            Id::unique(("bp-prof-c-post", id)),
+            pos2(composer_r.right() + 16.0 * s, y),
+            post_w,
+            Some(icons::SEND),
+            t!("Post comment"),
+            if can_post { Kind::Primary } else { Kind::Secondary },
+            None,
+        );
+        if post_hit.activated && can_post {
+            f.app.client.send(Command::PostComment { steam_id: id, text: trimmed });
+        }
+        y = composer_r.bottom().max(post_r.bottom()) + 18.0 * s;
     }
-    y = composer_r.bottom().max(post_r.bottom()) + 18.0 * s;
 
     if data.items.is_empty() {
         paint::line(ui.painter(), pos2(left, y + 6.0 * s), Align2::LEFT_TOP, t!("No comments yet."), w::font(18.0 * s), f.t.text_faint, width);
@@ -1524,7 +1539,7 @@ pub(super) fn badges_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: 
 pub(super) fn cards_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, raw_id: SteamId, app: AppId, foil: bool) -> f32 {
     let id = if raw_id == 0 { f.app.state.steam_id } else { raw_id };
     if bp.profile.lists_requested.insert((id, 4, app * 2 + u32::from(foil))) {
-        f.app.client.send(Command::LoadCardSet { steam_id: id, app_id: app, foil });
+        f.app.client.send(Command::LoadCardSet { steam_id: id, app_id: app, foil, language: i18n::language().steam_name().into() });
     }
     let s = f.s;
     let left = f.view.left() + f.pad;
@@ -2582,7 +2597,7 @@ fn edit_badge(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, left: f32, mut y:
     let badges = f.app.state.badges.get(&me).cloned();
     if badges.is_none() && !bp.profile.edit.badges_asked {
         bp.profile.edit.badges_asked = true;
-        f.app.client.send(Command::LoadBadges { steam_id: me });
+        f.app.client.send(Command::LoadBadges { steam_id: me, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
     }
     let mut d = match bp.profile.edit.draft.clone() {
         Some(d) => d,

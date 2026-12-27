@@ -468,6 +468,11 @@ pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32, password: 
     entry(ui, vec2(width, 42.0), value, hint, [10.0, 10.0], password).0
 }
 
+/// An [`input`] of this size, for a small bar.
+pub fn field_sized(ui: &mut Ui, value: &mut String, size: Vec2) -> Response {
+    entry(ui, size, value, "", [8.0, 8.0], false).0
+}
+
 /// A field of `size` with its text `sides` points from the left and right edge, and where it is.
 fn entry(ui: &mut Ui, size: Vec2, value: &mut String, hint: &str, sides: [f32; 2], password: bool) -> (Response, Rect) {
     let (rect, spot) = ui.allocate_exact_size(size, Sense::hover());
@@ -1351,6 +1356,22 @@ pub fn dialog_choice(ui: &mut Ui, buttons: &[(&str, Look, bool)], focus: Option<
         }
     });
     clicked
+}
+
+/// Whether the button of something that can't be undone may be pressed: from half
+/// a second after it came up. The second click of a double click on what stood
+/// there before does nothing. Ask in each frame in which the button shows; `key`
+/// tells what it is about.
+pub fn settled(ui: &Ui, key: impl std::hash::Hash + std::fmt::Debug) -> bool {
+    const WAIT: f64 = 0.5;
+    let (id, now, pass) = (egui::Id::unique(("settled", key)), ui.input(|i| i.time), ui.ctx().cumulative_pass_nr());
+    let since = ui.data(|d| d.get_temp::<(f64, u64)>(id)).filter(|(_, last)| pass <= last + 1).map_or(now, |(since, _)| since);
+    ui.data_mut(|d| d.insert_temp(id, (since, pass)));
+    let left = since + WAIT - now;
+    if left > 0.0 {
+        ui.ctx().request_repaint_after_secs(left as f32);
+    }
+    left <= 0.0
 }
 
 /// The cross at the top right of a dialog or a small window. `corner` is that

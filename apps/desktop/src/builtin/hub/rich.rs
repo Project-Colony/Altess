@@ -18,9 +18,19 @@ pub enum Block {
     Image(String),
     /// A YouTube video id.
     Video(String),
+    Film(Film),
     Quote(Vec<Block>),
     Code(String),
     Hr,
+}
+
+/// A short film of a store page, which plays by itself: its first picture and
+/// the files that hold it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Film {
+    pub poster: String,
+    pub files: Vec<String>,
+    pub size: [f32; 2],
 }
 
 /// What the user clicked inside rendered rich content.
@@ -49,6 +59,8 @@ pub struct Style {
     pub color: Option<Color32>,
     /// The text is the name of a Steam emoticon, between colons.
     pub emoticon: bool,
+    /// The dot or the number before an entry of a list.
+    pub mark: bool,
     /// Index into [`Doc::links`].
     pub link: Option<usize>,
 }
@@ -57,6 +69,8 @@ pub struct Style {
 pub struct Doc {
     pub blocks: Vec<Block>,
     pub links: Vec<String>,
+    /// The sizes that pictures have in the text, by their address.
+    pub sizes: Vec<(String, [f32; 2])>,
 }
 
 /// The empty line between two paragraphs of HTML. The mark in it is never
@@ -90,6 +104,7 @@ struct Parser {
     style: Style,
     open: Vec<Open>,
     links: Vec<String>,
+    sizes: Vec<(String, [f32; 2])>,
 }
 
 impl Parser {
@@ -112,7 +127,7 @@ impl Parser {
             while s.contains("  ") {
                 s = s.replace("  ", " ");
             }
-            let at_line_start = self.para.last().map(|p| p.text.ends_with('\n')).unwrap_or(true);
+            let at_line_start = self.para.last().map(|p| p.style.mark || p.text.ends_with('\n')).unwrap_or(true);
             if at_line_start {
                 s = s.trim_start().to_string();
             }
@@ -237,7 +252,7 @@ impl Parser {
             _ => "•  ".to_string(),
         };
         let style = self.style;
-        self.style = Style { link: None, ..style };
+        self.style = Style { link: None, mark: true, ..style };
         self.text_raw(&bullet);
         self.style = style;
     }
@@ -309,6 +324,12 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
+/// The width and height that a tag gives.
+fn size_of(tag: &str) -> Option<[f32; 2]> {
+    let side = |name| attr(tag, name)?.trim_end_matches('/').parse::<f32>().ok().filter(|n| (1.0..=8192.0).contains(n));
+    Some([side("width")?, side("height")?])
+}
+
 fn youtube_id(s: &str) -> Option<String> {
     for key in ["youtube.com/embed/", "youtube.com/watch?v=", "youtu.be/", "youtube-nocookie.com/embed/"] {
         if let Some(i) = s.find(key) {
@@ -331,8 +352,8 @@ fn parse_color(v: &str) -> Option<Color32> {
 /// `[table]`, `[previewyoutube]`) and the HTML Steam renders it to.
 pub fn parse(src: &str) -> Doc {
     let lower_src = src.to_ascii_lowercase();
-    let html = ["<br", "<div", "<p>", "<a ", "<img", "<span", "<blockquote", "<ul"].iter().any(|t| lower_src.contains(t));
-    let mut p = Parser { html, frames: vec![Vec::new()], para: Vec::new(), style: Style::default(), open: Vec::new(), links: Vec::new() };
+    let html = ["<br", "<div", "<p>", "<p ", "<a ", "<img", "<video", "<span", "<blockquote", "<ul", "<h2 "].iter().any(|t| lower_src.contains(t));
+    let mut p = Parser { html, frames: vec![Vec::new()], para: Vec::new(), style: Style::default(), open: Vec::new(), links: Vec::new(), sizes: Vec::new() };
     let mut rest = src;
     while !rest.is_empty() {
         let Some(at) = rest.find(['[', '<']) else {
@@ -375,7 +396,14 @@ pub fn parse(src: &str) -> Doc {
         let inner = p.frames.pop().unwrap();
         p.block(Block::Quote(inner));
     }
-    Doc { blocks: p.frames.pop().unwrap_or_default(), links: p.links }
+    Doc { blocks: p.frames.pop().unwrap_or_default(), links: p.links, sizes: p.sizes }
+}
+
+/// The paragraph of an entry begins beside its mark: how long the tag is that
+/// opens it. The texts of the store have the two languages mixed.
+fn beside_mark(after: &str) -> usize {
+    let opens = ["[p]", "<p>", "<p "].iter().any(|tag| after.starts_with(tag));
+    if opens { after.find([']', '>']).map_or(0, |end| end + 1) } else { 0 }
 }
 
 /// Handles one BBCode tag; returns how much of `after` it used, or `None`
@@ -505,8 +533,7 @@ fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &s
         }
         "*" => {
             p.list_item();
-            // The paragraph of an entry begins beside its mark.
-            return Some(if after.starts_with("[p]") { "[p]".len() } else { 0 });
+            return Some(beside_mark(after));
         }
         "hr" => p.push_block(Block::Hr),
         "table" => p.line(),
@@ -557,7 +584,17 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
                     p.emoticon(&name);
                 }
             } else if crate::links::validate_http_url(&src).is_some() {
+                p.sizes.extend(size_of(tag).map(|size| (src.clone(), size)));
                 p.push_block(Block::Image(src));
+            }
+        }
+        "video" => {
+            let poster = attr(tag, "poster").filter(|url| crate::links::validate_http_url(url).is_some());
+            p.push_block(Block::Film(Film { poster: poster.unwrap_or_default(), files: Vec::new(), size: size_of(tag).unwrap_or_default() }));
+        }
+        "source" => {
+            if let Some(Block::Film(film)) = p.frames.last_mut().and_then(|f| f.last_mut()) {
+                film.files.extend(attr(tag, "src").filter(|url| crate::links::validate_http_url(url).is_some()));
             }
         }
         "iframe" => {
@@ -612,10 +649,7 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
         }
         "li" => {
             p.list_item();
-            // The paragraph of an entry begins beside its mark.
-            if after.starts_with("<p>") || after.starts_with("<p ") {
-                return after.find('>').map_or(0, |end| end + 1);
-            }
+            return beside_mark(after);
         }
         "tr" => p.line(),
         "td" => {
@@ -935,6 +969,11 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: 
                     *clicked = Some(Click::Link(format!("https://www.youtube.com/watch?v={id}")));
                 }
             }
+            Block::Film(film) => {
+                let wide = film.size[0].min(ui.available_width());
+                let (rect, _) = ui.allocate_exact_size(vec2(wide, wide * film.size[1] / film.size[0].max(1.0)), Sense::hover());
+                w::image_or_skeleton(ui, t, rect, &film.poster, CornerRadius::same(4));
+            }
             Block::Quote(inner) if ui::steam(t) => {
                 let frame = egui::Frame::new().stroke(Stroke::new(1.0, Color32::from_rgb(0x56, 0x70, 0x7f))).corner_radius(CornerRadius::same(3));
                 frame.inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
@@ -985,7 +1024,8 @@ mod tests {
                 Block::Para(s) => s.iter().map(|s| s.text.as_str()).collect::<String>(),
                 Block::Image(u) => format!("[img {u}]"),
                 Block::Video(v) => format!("[video {v}]"),
-                Block::Quote(q) => format!("[quote {}]", text(&Doc { blocks: q.clone(), links: vec![] })),
+                Block::Film(f) => format!("[film {}]", f.files.join(" ")),
+                Block::Quote(q) => format!("[quote {}]", text(&Doc { blocks: q.clone(), ..Default::default() })),
                 Block::Code(c) => format!("[code {c}]"),
                 Block::Hr => "[hr]".into(),
             })

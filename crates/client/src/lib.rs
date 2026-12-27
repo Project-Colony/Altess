@@ -22,6 +22,7 @@ pub mod shaders;
 mod installscript;
 pub mod market;
 pub mod web_pages;
+pub mod web_view;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
@@ -66,6 +67,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod once;
 pub mod recordings;
 pub mod screenshots;
 mod friend_categories;
@@ -294,6 +296,9 @@ pub enum Command {
     /// Community Market price of an item in your wallet currency. `full` also
     /// reads the order book (highest buy order, cheapest listing in cents).
     MarketPrice { app_id: AppId, hash_name: String, currency: i32, country: String, full: bool },
+    /// The cheapest offers for many items of one game, a page of them at a time.
+    /// Ends with [`Event::MarketPricesDone`], also when some were not found.
+    MarketPrices { app_id: AppId, names: Vec<String>, currency: i32 },
     /// List an item on the Community Market. `receive` is what you get, in cents.
     /// Steam then asks for confirmation in the Steam Mobile app.
     SellItem { app_id: AppId, context_id: u64, asset_id: u64, amount: u64, receive: u64 },
@@ -337,7 +342,8 @@ pub enum Command {
     PostComment { steam_id: SteamId, text: String },
     /// Delete a comment (on your profile, or one you wrote).
     DeleteComment { steam_id: SteamId, comment_id: u64 },
-    LoadBadges { steam_id: SteamId },
+    /// Its level and a page (from 1) of its badges. `language` is Steam's name.
+    LoadBadges { steam_id: SteamId, language: String, order: model::BadgeOrder, page: u32 },
     /// A page (1-based) of a profile's reviews.
     LoadReviews { steam_id: SteamId, page: u32 },
     /// A game's reviews (Steam language name or "all"). `cursor`: the next
@@ -347,6 +353,18 @@ pub enum Command {
     LoadDiscoveryQueue { country: String, rebuild: bool },
     /// Load your Steam Points Shop balance.
     LoadPointsBalance,
+    /// What the account has of the community items of these games.
+    LoadOwnedItems { apps: Vec<AppId> },
+    /// The games whose emoticons and backgrounds the account may buy with points.
+    LoadRewardApps,
+    /// Spend points: only for a click of the user on the price.
+    BuyReward(once::Order),
+    /// Whether a sale gives an item away today. `language` is Steam's name.
+    LoadGift { language: String },
+    /// Take it: only for a click of the user.
+    TakeGift { language: String },
+    /// Use an item of the Points Shop that the account has. `class`: [`store::points::class`].
+    EquipReward { class: u32, app_id: AppId, id: u64 },
     /// Mark a game in your discovery queue as seen ("Next in queue").
     SkipDiscoveryQueueItem { app_id: AppId },
     /// "Not interested" (or undo it) on a store game.
@@ -370,7 +388,9 @@ pub enum Command {
     /// The groups a profile belongs to.
     LoadGroups { steam_id: SteamId },
     /// A game's trading-card collection on a profile (`foil`: the foil set).
-    LoadCardSet { steam_id: SteamId, app_id: AppId, foil: bool },
+    LoadCardSet { steam_id: SteamId, app_id: AppId, foil: bool, language: String },
+    /// Make the cards of your set into its badge: only for a click of the user.
+    CraftBadge { app_id: AppId, foil: bool, craft: model::Craft },
     LoadNotifications,
     /// Mark notifications as read (empty = all).
     MarkNotificationsRead { ids: Vec<u64> },
@@ -440,6 +460,9 @@ pub enum Command {
     /// game's achievements. Send it again now and then while the page stays
     /// open: only what is no longer fresh goes to Steam.
     LoadGamePage { app_id: AppId, language: String },
+    /// Only your friends in the game, for its store page. Answers like the
+    /// command above, with [`game_page::Part::Friends`].
+    LoadFriendsOfGame { app_id: AppId },
     /// More of a game's activity (`before`: [`game_page::GameActivity::older`]).
     /// Ignored while the same page is on its way. [`game_page::GamePage::more`]
     /// says how it goes: a view that sends this by itself while the end of the
@@ -524,6 +547,8 @@ pub enum Command {
     /// Add a free-to-play game to the account, like Steam's "Play Game" /
     /// "Add to Library" on a free game's store page.
     RequestFreeLicense { app_id: AppId },
+    /// Take a game off the account for good: only for a click of the user.
+    GiveUpGame { app_id: AppId },
     /// Download every subscribed Workshop item of an installed game that
     /// is missing or outdated (also done before each launch, like Steam).
     SyncWorkshop { app_id: AppId },
@@ -534,6 +559,8 @@ pub enum Command {
     /// The game's own Workshop tag groups (for filters).
     LoadWorkshopTags { app_id: AppId, language: String },
     LoadWishlist,
+    /// The wishlist of somebody else.
+    LoadUserWishlist { steam_id: SteamId },
     WishlistAdd { app_id: AppId },
     WishlistRemove { app_id: AppId },
     /// Put wishlisted `app_id` at `to` (0-based in "Your rank" order).
@@ -560,6 +587,8 @@ pub enum Command {
     WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
+    /// Show a page of Steam's website inside Aurora's own window, signed in.
+    OpenWebView { door: web_view::Door, page: web_window::WebPage },
     /// Voice chat: calls, its settings and the microphone test.
     Voice(model::voice::VoiceOp),
     LogOut,
@@ -650,6 +679,7 @@ impl std::fmt::Debug for Command {
             Command::LoadInventory { steam_id, app_id, context_id, language } => f.debug_struct("LoadInventory").field("steam_id", steam_id).field("app_id", app_id).field("context_id", context_id).field("language", language).finish(),
             Command::SendTradeOffer { partner, token, message, give, take } => f.debug_struct("SendTradeOffer").field("partner", partner).field("token", &token.as_ref().map(|_| "[REDACTED]")).field("message", message).field("give", give).field("take", take).finish(),
             Command::LoadInventoryApps { steam_id } => f.debug_struct("LoadInventoryApps").field("steam_id", steam_id).finish(),
+            Command::MarketPrices { app_id, names, currency } => f.debug_struct("MarketPrices").field("app_id", app_id).field("names", names).field("currency", currency).finish(),
             Command::MarketPrice { app_id, hash_name, currency, country, full } => f.debug_struct("MarketPrice").field("app_id", app_id).field("hash_name", hash_name).field("currency", currency).field("country", country).field("full", full).finish(),
             Command::SellItem { app_id, context_id, asset_id, amount, receive } => f.debug_struct("SellItem").field("app_id", app_id).field("context_id", context_id).field("asset_id", asset_id).field("amount", amount).field("receive", receive).finish(),
             Command::LoadMyListings => f.write_str("LoadMyListings"),
@@ -673,13 +703,19 @@ impl std::fmt::Debug for Command {
             Command::ClearAliases => f.write_str("ClearAliases"),
             Command::PostComment { steam_id, text } => f.debug_struct("PostComment").field("steam_id", steam_id).field("text", text).finish(),
             Command::DeleteComment { steam_id, comment_id } => f.debug_struct("DeleteComment").field("steam_id", steam_id).field("comment_id", comment_id).finish(),
-            Command::LoadBadges { steam_id } => f.debug_struct("LoadBadges").field("steam_id", steam_id).finish(),
+            Command::LoadBadges { steam_id, language, order, page } => f.debug_struct("LoadBadges").field("steam_id", steam_id).field("language", language).field("order", order).field("page", page).finish(),
             Command::LoadReviews { steam_id, page } => f.debug_struct("LoadReviews").field("steam_id", steam_id).field("page", page).finish(),
             Command::LoadAppReviews { app_id, language, cursor, filter } => {
                 f.debug_struct("LoadAppReviews").field("app_id", app_id).field("language", language).field("cursor", cursor).field("filter", filter).finish()
             }
             Command::LoadDiscoveryQueue { country, rebuild } => f.debug_struct("LoadDiscoveryQueue").field("country", country).field("rebuild", rebuild).finish(),
             Command::LoadPointsBalance => write!(f, "LoadPointsBalance"),
+            Command::LoadOwnedItems { apps } => f.debug_struct("LoadOwnedItems").field("apps", apps).finish(),
+            Command::LoadRewardApps => f.write_str("LoadRewardApps"),
+            Command::BuyReward(order) => f.debug_tuple("BuyReward").field(order).finish(),
+            Command::LoadGift { language } => f.debug_struct("LoadGift").field("language", language).finish(),
+            Command::TakeGift { language } => f.debug_struct("TakeGift").field("language", language).finish(),
+            Command::EquipReward { class, app_id, id } => f.debug_struct("EquipReward").field("class", class).field("app_id", app_id).field("id", id).finish(),
             Command::SkipDiscoveryQueueItem { app_id } => f.debug_struct("SkipDiscoveryQueueItem").field("app_id", app_id).finish(),
             Command::IgnoreApp { app_id, ignore } => f.debug_struct("IgnoreApp").field("app_id", app_id).field("ignore", ignore).finish(),
             Command::FollowApp { app_id, follow } => f.debug_struct("FollowApp").field("app_id", app_id).field("follow", follow).finish(),
@@ -691,7 +727,8 @@ impl std::fmt::Debug for Command {
             Command::VoteReview { review, vote } => f.debug_struct("VoteReview").field("review", review).field("vote", vote).finish(),
             Command::LoadStoreRecommendations { language } => f.debug_struct("LoadStoreRecommendations").field("language", language).finish(),
             Command::LoadGroups { steam_id } => f.debug_struct("LoadGroups").field("steam_id", steam_id).finish(),
-            Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
+            Command::LoadCardSet { steam_id, app_id, foil, language } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).field("language", language).finish(),
+            Command::CraftBadge { app_id, foil, craft } => f.debug_struct("CraftBadge").field("app_id", app_id).field("foil", foil).field("craft", craft).finish(),
             Command::LoadNotifications => f.write_str("LoadNotifications"),
             Command::MarkNotificationsRead { ids } => f.debug_struct("MarkNotificationsRead").field("ids", ids).finish(),
             Command::SetNotifyPrefs(prefs) => f.debug_tuple("SetNotifyPrefs").field(prefs).finish(),
@@ -736,6 +773,7 @@ impl std::fmt::Debug for Command {
             Command::LoadAchievementProgress { app_ids } => f.debug_struct("LoadAchievementProgress").field("app_ids", app_ids).finish(),
             Command::LoadAchievements { app_id, language } => f.debug_struct("LoadAchievements").field("app_id", app_id).field("language", language).finish(),
             Command::LoadGamePage { app_id, language } => f.debug_struct("LoadGamePage").field("app_id", app_id).field("language", language).finish(),
+            Command::LoadFriendsOfGame { app_id } => f.debug_struct("LoadFriendsOfGame").field("app_id", app_id).finish(),
             Command::LoadGameActivity { app_id, language, before } => f.debug_struct("LoadGameActivity").field("app_id", app_id).field("language", language).field("before", before).finish(),
             Command::CheckAchievementUnlocks { app_id, .. } => f.debug_struct("CheckAchievementUnlocks").field("app_id", app_id).finish(),
             Command::ActivateKey { .. } => f.debug_struct("ActivateKey").field("key", &"[REDACTED]").finish(),
@@ -769,12 +807,14 @@ impl std::fmt::Debug for Command {
             Command::RestoreGame { backup_dir, dest_library } => f.debug_struct("RestoreGame").field("backup_dir", backup_dir).field("dest_library", dest_library).finish(),
             Command::CancelRestore => f.write_str("CancelRestore"),
             Command::RequestFreeLicense { app_id } => f.debug_struct("RequestFreeLicense").field("app_id", app_id).finish(),
+            Command::GiveUpGame { app_id } => f.debug_struct("GiveUpGame").field("app_id", app_id).finish(),
             Command::SyncWorkshop { app_id } => f.debug_struct("SyncWorkshop").field("app_id", app_id).finish(),
             Command::InspectInputConfig { key, .. } => f.debug_tuple("InspectInputConfig").field(key).finish(),
             Command::QueryControllerLayouts { key, .. } => f.debug_tuple("QueryControllerLayouts").field(key).finish(),
             Command::DownloadControllerLayout { key, id } => f.debug_tuple("DownloadControllerLayout").field(key).field(id).finish(),
             Command::LoadWorkshopTags { app_id, language } => f.debug_struct("LoadWorkshopTags").field("app_id", app_id).field("language", language).finish(),
             Command::LoadWishlist => f.write_str("LoadWishlist"),
+            Command::LoadUserWishlist { steam_id } => f.debug_struct("LoadUserWishlist").field("steam_id", steam_id).finish(),
             Command::WishlistAdd { app_id } => f.debug_struct("WishlistAdd").field("app_id", app_id).finish(),
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
@@ -792,6 +832,7 @@ impl std::fmt::Debug for Command {
             Command::Recordings(_) => f.write_str("Recordings"),
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
+            Command::OpenWebView { .. } => f.write_str("OpenWebView"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
@@ -803,6 +844,9 @@ pub enum Event {
     /// An address in the web window that isn't Steam's, a file or `steam://`; or
     /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
+    /// An address for the web window, or for the browser, from a page inside
+    /// Aurora's window: something is paid there, or it is to open beside the page.
+    WebBeside(String),
     /// Valve's programs did not get this, and why.
     HandOverFailed { errand: Errand, error: String },
     /// The web window can't show this page, so it is for the browser.
@@ -971,6 +1015,8 @@ pub enum Event {
     LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
+    /// `busy`: Steam refused a page of the search, and refuses more for a while.
+    MarketPricesDone { app_id: AppId, busy: bool },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),
@@ -1002,7 +1048,8 @@ pub enum Event {
     RecentPlayers(Result<Vec<model::RecentPlayer>, String>),
     CoplayRecorded { steam_id: SteamId, app_id: AppId, time: u64 },
     Blocked { steam_id: SteamId, result: Result<bool, String> },
-    Badges { steam_id: SteamId, result: Result<model::Badges, String> },
+    /// Answer to [`Command::LoadBadges`].
+    Badges { steam_id: SteamId, order: model::BadgeOrder, page: u32, result: Result<model::Badges, String> },
     Reviews { steam_id: SteamId, page: u32, result: Result<model::UserReviews, String> },
     /// A page of a game's reviews (`more`: added after the loaded ones).
     AppReviews { app_id: AppId, filter: model::ReviewFilter, more: bool, result: Result<model::AppReviews, String> },
@@ -1010,6 +1057,16 @@ pub enum Event {
     DiscoveryQueue(Result<Vec<AppId>, String>),
     /// Your Steam Points Shop balance.
     PointsBalance(Result<u64, String>),
+    /// What the account has of the community items of these games.
+    OwnedItems { apps: Vec<AppId>, result: Result<Vec<once::OwnedItem>, String> },
+    /// The games whose emoticons and backgrounds the account may buy.
+    RewardApps(Result<Vec<AppId>, String>),
+    /// Answer to [`Command::BuyReward`]. [`Event::OwnedItems`] and the balance come before it.
+    RewardBought { defid: u64, result: Result<(), once::Miss> },
+    /// Answer to [`Command::LoadGift`] and [`Command::TakeGift`] (`taken`).
+    Gift { taken: bool, result: Result<once::Gift, once::Miss> },
+    /// Answer to [`Command::EquipReward`].
+    RewardEquipped { id: u64, result: Result<(), String> },
     /// "Not interested" was saved (or reverted if `result.is_err()`).
     AppIgnored { app_id: AppId, ignored: bool, result: Result<(), String> },
     /// Games you follow on Steam.
@@ -1027,6 +1084,8 @@ pub enum Event {
     TradeOfferSent { partner: SteamId, result: Result<model::TradeOfferSent, String> },
     Groups { steam_id: SteamId, result: Result<Vec<model::UserGroup>, String> },
     CardSet { steam_id: SteamId, app_id: AppId, foil: bool, result: Result<model::CardSet, String> },
+    /// Answer to [`Command::CraftBadge`].
+    BadgeCrafted { app_id: AppId, foil: bool, result: Result<model::Crafted, once::Miss> },
     /// The full notification list (replaces the old one).
     Notifications(model::Notifications),
     /// New notifications just arrived (for a toast).
@@ -1108,6 +1167,8 @@ pub enum Event {
     RestoreFinished { result: Result<local::manage::RestoreReport, String> },
     /// Answer to [`Command::RequestFreeLicense`].
     FreeLicense { app_id: AppId, result: Result<(), String> },
+    /// Answer to [`Command::GiveUpGame`].
+    GameGivenUp { app_id: AppId, result: Result<(), once::Miss> },
     /// Workshop items were downloaded (or failed) for a game.
     WorkshopSync { app_id: AppId, result: Result<crate::workshop::Report, String> },
     /// Controller bindings / action sets inspected for a game.
@@ -1119,6 +1180,8 @@ pub enum Event {
     WorkshopTags { app_id: AppId, result: Result<Vec<model::WorkshopTagCategory>, String> },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// Empty also when Steam does not show it to this account.
+    UserWishlist { steam_id: SteamId, result: Result<Vec<(AppId, u64)>, String> },
     /// The games marked as private; `None` when Steam didn't give the list.
     PrivateApps(Option<Vec<AppId>>),
     /// A change of that list is in flight ([`Event::PrivateApps`] follows).

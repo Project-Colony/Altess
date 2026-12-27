@@ -112,6 +112,8 @@ pub struct QueryItem {
     /// 231x87, and the tall one of the front page, 374x448.
     pub small: Option<String>,
     pub tall: Option<String>,
+    /// The small square one, as in the library.
+    pub icon: Option<String>,
     pub price: Price,
     pub formatted_price: Option<String>,
     /// The price before the discount, as Steam formats it (sales only).
@@ -138,6 +140,10 @@ pub struct QueryItem {
     pub is_free: bool,
     /// Its demo, if it has one.
     pub demo: Option<AppId>,
+    /// Steam's number for what it is: 0 a game, 1 a demo, 4 an add-on, 11 a soundtrack.
+    pub kind: u32,
+    /// It can be played in virtual reality; `Some(true)`: only there.
+    pub vr: Option<bool>,
     /// When the discount ends (unix seconds, 0 = no end date or no discount).
     pub discount_ends: u64,
 }
@@ -390,6 +396,7 @@ impl From<RawItem> for QueryItem {
             None => (i.is_free.unwrap_or(false).then_some(0), None, 0),
         };
         let reviews = i.reviews.and_then(|r| r.summary_filtered);
+        let vr = i.platforms.as_ref().map(|p| &p.vr_support).filter(|vr| vr.vrhmd || vr.vrhmd_only).map(|vr| vr.vrhmd_only);
         QueryItem {
             app_id: i.appid,
             name: i.name,
@@ -397,6 +404,7 @@ impl From<RawItem> for QueryItem {
             capsule,
             small,
             tall,
+            icon: assets.and_then(|a| a.community_icon.as_deref()).map(|hash| model::art::icon(i.appid, hash)),
             price: Price {
                 initial: initial.or(final_),
                 final_,
@@ -423,6 +431,8 @@ impl From<RawItem> for QueryItem {
             due: i.release.as_ref().map(due).unwrap_or_default(),
             is_free: i.is_free.unwrap_or(false),
             demo: i.related_items.and_then(|r| r.demo_appid.first().copied()),
+            kind: i.kind,
+            vr,
         }
     }
 }
@@ -449,6 +459,8 @@ struct RawMeta {
 pub(crate) struct RawItem {
     #[serde(default)]
     appid: AppId,
+    #[serde(default, rename = "type")]
+    kind: u32,
     #[serde(default)]
     name: String,
     assets: Option<RawAssets>,
@@ -565,6 +577,7 @@ struct RawRelated {
 struct RawAssets {
     asset_url_format: Option<String>,
     header: Option<String>,
+    community_icon: Option<String>,
     main_capsule: Option<String>,
     small_capsule: Option<String>,
     hero_capsule: Option<String>,
@@ -636,11 +649,31 @@ struct RawPlatforms {
     mac: bool,
     #[serde(default)]
     steamos_linux: bool,
+    #[serde(default)]
+    vr_support: RawVr,
+}
+
+#[derive(Deserialize, Default)]
+struct RawVr {
+    #[serde(default)]
+    vrhmd: bool,
+    #[serde(default)]
+    vrhmd_only: bool,
 }
 
 #[cfg(test)]
 mod package_tests {
     use super::*;
+
+    #[test]
+    fn an_item_says_what_it_is_and_whether_it_is_for_a_headset() {
+        // Cut down from the answers for a soundtrack, for SUPERHOT VR and for one that has both.
+        let read = |json: &str| QueryItem::from(serde_json::from_str::<RawItem>(json).unwrap());
+        let music = read(r#"{"appid":1,"type":11,"platforms":{"windows":true,"vr_support":{}}}"#);
+        assert_eq!((music.kind, music.vr), (11, None));
+        assert_eq!(read(r#"{"appid":1,"platforms":{"windows":true,"vr_support":{"vrhmd":true,"vrhmd_only":true}}}"#).vr, Some(true));
+        assert_eq!(read(r#"{"appid":1,"platforms":{"windows":true,"vr_support":{"vrhmd":true}}}"#).vr, Some(false));
+    }
 
     #[test]
     fn only_free_items_are_free() {
