@@ -392,8 +392,13 @@ fn segment(ui: &Ui, resp: &Response, text: Arc<Galley>, lead: f32, rest: Color32
 
 /// Two or more choices side by side in a tray. True when the choice changed.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    segments_on(ui, value, options, hex(0x2a2e36))
+}
+
+/// [`segments`] on a tray of another color.
+pub fn segments_on<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], tray: Color32) -> bool {
     let mut changed = false;
-    Frame::new().fill(hex(0x2a2e36)).corner_radius(RADIUS).inner_margin(6).show(ui, |ui| {
+    Frame::new().fill(tray).corner_radius(RADIUS).inner_margin(6).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for &(option, label) in options {

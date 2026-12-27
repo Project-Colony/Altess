@@ -185,7 +185,8 @@ Get the latest build from
 > Steam engine for the headless launch path. Use a native package or AppImage
 > for the smoothest host Steam, Proton, and in-game overlay integration.
 
-Store trailers on Linux need `ffmpeg`, and `libpulse` for sound. Pages that
+Store trailers and game recordings on Linux need `ffmpeg`, and `libpulse` for
+sound. Making a video file of a clip needs `ffmpeg` on Windows too. Pages that
 only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
 installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
 Ubuntu), otherwise in your browser. The cart and adding funds are among them:
@@ -226,7 +227,7 @@ and package.
 | Steam Broadcast | 0.25 | Aurora can watch live broadcasts and the games of friends on Linux. Hosting broadcasts is unavailable. |
 | Big Picture | 0.75 | Fullscreen Library, Store, Downloads, Friends, text chat, and settings with controller and keyboard navigation. |
 | Remote Play | 0.25 | Invitations to Remote Play Together and Steam Link open in Valve's own programs. Aurora streams no games. |
-| Game Recording | 0 | No gameplay clip recording. |
+| Game Recording | 0.25 | In the Steam Desktop theme: plays what Steam recorded on this computer, cuts clips and exports them to MP4. Recording itself is Steam's, for games started through the official client. Not tried yet with a recording of Steam's own. |
 
 Open Big Picture with the monitor button, the app menu, the controller's
 Guide button while Aurora is focused, or `aurora --bigpicture`. Use

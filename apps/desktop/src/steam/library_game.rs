@@ -326,18 +326,28 @@ fn title(ui: &mut Ui, text: &str) {
 }
 
 /// A link of 13 points with a fill under the pointer. `right`: its right edge
-/// is at `at`, otherwise its left one; `at.y` is its middle.
+/// is at `at`, otherwise its left one; `at.y` is its middle. It wraps where it
+/// is wider than `ui`.
 fn link(ui: &Ui, id: impl AsIdSalt, at: Pos2, right: bool, label: &str, rest: Color32) -> Response {
-    let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), Color32::PLACEHOLDER);
-    let size = vec2(text.size().x.ceil() + 24.0, 24.0);
+    let (text, more) = link_text(ui, label);
+    let size = vec2(text.size().x.ceil() + 24.0, 24.0 + more);
     let left = if right { at.x - size.x } else { at.x };
-    let rect = Rect::from_min_size(pos2(left, at.y - 12.0), size);
+    let rect = Rect::from_min_size(pos2(left, at.y - size.y / 2.0), size);
     let resp = spot(ui, id, rect, label);
     let k = over(ui, &resp, 0.2);
     ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x65, 0x71, 0x80, (0x5b as f32 * k) as u8));
-    s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(rest, Color32::WHITE, k));
+    // Placed by the middle of its first line.
+    s::galley(ui.painter(), rect.center() - vec2(0.0, more / 2.0), Align::Center, text, w::mix(rest, Color32::WHITE, k));
     s::focus(ui, &resp, rect, 2);
     resp
+}
+
+/// The text of a [`link`], and what it is higher than one line.
+fn link_text(ui: &Ui, label: &str) -> (Arc<egui::Galley>, f32) {
+    let text = ui.painter().layout(label.to_owned(), w::font(13.0), Color32::PLACEHOLDER, (ui.max_rect().width() - 24.0).max(60.0));
+    let rows = text.rows.len().max(1) as f32;
+    let more = text.size().y * (rows - 1.0) / rows;
+    (text, more)
 }
 
 /// One line of text that ends in three dots where `width` does.
@@ -1706,6 +1716,7 @@ pub(super) mod tests {
         pub local: local::LocalState,
         pub library: Library,
         pub egui: egui::Context,
+        pub registry: extensions::Registry,
         pub size: Vec2,
         time: f64,
     }
@@ -1717,7 +1728,7 @@ pub(super) mod tests {
             ui::install_fonts(&egui);
             steam().apply(&egui);
             let local = with_ctx(&steam(), if installed { &[620] } else { &[] }, |cx| cx.local.clone());
-            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, size: vec2(1008.0, 1254.0), time: 0.0 };
+            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, registry: Default::default(), size: vec2(1008.0, 1254.0), time: 0.0 };
             bench.sign_in(20);
             bench
         }
@@ -1738,8 +1749,8 @@ pub(super) mod tests {
         pub fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<String> {
             let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
             let client = client::Client::from_sender(tx);
-            let (theme, mut registry, mut actions) = (steam(), extensions::Registry::default(), Vec::new());
-            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut registry, &mut actions));
+            let (theme, mut actions) = (steam(), Vec::new());
+            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut self.registry, &mut actions));
             let sent = std::iter::from_fn(|| commands.try_recv().ok()).map(|c| format!("{c:?}"));
             sent.chain(actions.iter().filter_map(|a| if let extensions::Action::Navigate { page, .. } = a { Some(format!("open {page}")) } else { None })).collect()
         }

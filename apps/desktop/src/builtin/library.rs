@@ -61,6 +61,8 @@ struct GameSettings {
     cloud_off: bool,
     /// Per-game launch route override (default: Auto).
     launch_route: client::LaunchRoute,
+    /// The one before "Record with Steam" was switched on.
+    route_before: client::LaunchRoute,
     /// The name that the lists sort the game by, "" = its own.
     #[serde(skip_serializing_if = "String::is_empty")]
     sort_name: String,
@@ -87,6 +89,7 @@ impl Default for GameSettings {
             notes: String::new(),
             cloud_off: false,
             launch_route: client::LaunchRoute::Auto,
+            route_before: client::LaunchRoute::Auto,
             sort_name: String::new(),
             logo: None,
         }
