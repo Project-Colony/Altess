@@ -124,7 +124,7 @@ pub struct QueryItem {
     /// How many reviews.
     pub review_count: u64,
     pub platforms: (bool, bool, bool),
-    /// Release date (unix seconds in the time of Steam's store, see [`PACIFIC`]), 0 if unknown.
+    /// Release date (unix seconds in the time of Steam's store, see [`pacific`]), 0 if unknown.
     pub released: u64,
     /// Steam's top user tags (ids), most applied first.
     pub tags: Vec<u32>,
@@ -142,10 +142,25 @@ pub struct QueryItem {
     pub discount_ends: u64,
 }
 
-/// Steam's store writes the day of a release as it is on the Pacific coast.
-/// shortcut: winter time all year. A game that came out in the first hour of a
-/// summer day has the day before; take a time zone library if that is ever seen.
-const PACIFIC: u64 = 8 * 3600;
+/// Unix seconds moved to the time of the Pacific coast, where Steam's store
+/// takes the day of a release from. Many games come out in the first hour of a
+/// day there, so summer time counts: from the second Sunday of March to the
+/// first of November, until 2006 from the first of April to the last of October.
+fn pacific(t: u64) -> u64 {
+    let winter = t.saturating_sub(8 * 3600);
+    let (year, month, day) = ymd(winter);
+    // The date of the last Sunday, 0 or less when it was in the month before.
+    let sunday = i64::from(day) - (winter / 86_400 + 4) as i64 % 7;
+    let summer = match month {
+        3 => year >= 2007 && sunday >= 8,
+        4 => year >= 2007 || sunday >= 1,
+        5..=9 => true,
+        10 => year >= 2007 || sunday < 25,
+        11 => year >= 2007 && sunday < 1,
+        _ => false,
+    };
+    if summer { winter + 3600 } else { winter }
+}
 
 /// The query's price filter. Steam ignores fields it doesn't know.
 fn price_filters(f: &Filters) -> serde_json::Map<String, serde_json::Value> {
@@ -386,7 +401,7 @@ impl From<RawItem> for QueryItem {
             review_score: reviews.as_ref().map(|r| r.review_score).unwrap_or(0),
             review_count: reviews.as_ref().map(|r| r.review_count).unwrap_or(0),
             platforms: i.platforms.map(|p| (p.windows, p.mac, p.steamos_linux)).unwrap_or((true, false, false)),
-            released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).unwrap_or(0).saturating_sub(PACIFIC),
+            released: i.release.as_ref().and_then(|r| r.steam_release_date.or(r.original_release_date)).map_or(0, pacific),
             tags: i.tagids,
             coming_soon: i.release.as_ref().and_then(|r| r.is_coming_soon).unwrap_or(false),
             release_text: i.release.as_ref().filter(|r| r.is_coming_soon == Some(true)).map(release_text).unwrap_or_default(),
@@ -459,7 +474,7 @@ fn release_text(r: &RawRelease) -> String {
         return m.trim().to_string();
     }
     let Some(t) = r.steam_release_date.filter(|t| *t > 0) else { return "Coming soon".into() };
-    let (y, m, d) = ymd(t.saturating_sub(PACIFIC));
+    let (y, m, d) = ymd(pacific(t));
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let month = MONTHS[(m as usize).saturating_sub(1).min(11)];
     match r.coming_soon_display.as_deref().unwrap_or("date_full") {
@@ -489,7 +504,7 @@ fn ymd(t: u64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod release_tests {
-    use super::{Due, RawRelease, due, release_text, ymd};
+    use super::{Due, RawRelease, due, pacific, release_text, ymd};
     fn r(t: u64, display: &str, msg: Option<&str>) -> RawRelease {
         RawRelease { steam_release_date: Some(t), original_release_date: None, is_coming_soon: Some(true), custom_release_date_message: msg.map(String::from), coming_soon_display: Some(display.into()) }
     }
@@ -507,6 +522,19 @@ mod release_tests {
         assert_eq!([kind("date_full", Some("Early 2027")), due(&r(0, "date_full", None))], [Due::Words; 2]);
         // The night of the 15th in Europe is the evening of the 14th at Steam.
         assert_eq!(release_text(&r(1_799_978_400, "date_full", None)), "14 Jan 2027");
+    }
+
+    #[test]
+    fn a_release_has_the_day_of_the_pacific_coast() {
+        // Portal and Clair Obscur came out in the first minute of a summer day, Cyberpunk 2077 on a winter afternoon.
+        assert_eq!([1_191_999_660, 1_745_478_027, 1_607_558_400].map(|t| ymd(pacific(t))), [(2007, 10, 10), (2025, 4, 24), (2020, 12, 9)]);
+        // 23:30 in winter time belongs to the next day while it is summer time.
+        let day = |t: u64| ymd(pacific(t)).2;
+        // 7 and 8 March, 31 October and 1 November 2026.
+        assert_eq!([1_772_955_000, 1_773_041_400, 1_793_518_200, 1_793_604_600].map(day), [7, 9, 1, 1]);
+        // 1 and 2 April, 28 and 29 October 2006.
+        assert_eq!([1_143_963_000, 1_144_049_400, 1_162_107_000, 1_162_193_400].map(day), [1, 3, 29, 29]);
+        assert_eq!(pacific(0), 0);
     }
 }
 
