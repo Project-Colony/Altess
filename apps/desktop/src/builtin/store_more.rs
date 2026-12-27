@@ -54,6 +54,8 @@ impl WishSort {
 
 #[derive(Default)]
 pub struct WishView {
+    /// Whose list the filters are for, unless it is the account's own.
+    of: Option<SteamId>,
     pub sort: WishSort,
     pub grid: bool,
     pub query: String,
@@ -75,6 +77,13 @@ pub struct WishView {
 }
 
 impl WishView {
+    fn clear_filters(&mut self) {
+        self.query.clear();
+        self.platform = 0;
+        self.max_price = None;
+        self.on_sale = false;
+    }
+
     /// Whether the filters let `item` through.
     pub(super) fn keeps(&self, item: &QueryItem) -> bool {
         let (windows, mac, linux) = item.platforms;
@@ -641,6 +650,9 @@ impl Store {
 
     pub(super) fn wishlist_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let of = if let View::WishlistOf(id) = self.view { Some(id) } else { None };
+        if std::mem::replace(&mut self.wish.of, of) != of {
+            self.wish.clear_filters();
+        }
         if !ui::steam(t) {
             let title = of.map_or_else(|| t!("Your wishlist").to_owned(), |id| t!("{name}'s wishlist", name = ctx.state.persona(id).name));
             w::page_title(ui, t, &title, None);
@@ -779,10 +791,7 @@ impl Store {
                     }
                 });
                 if reset {
-                    v.query.clear();
-                    v.platform = 0;
-                    v.max_price = None;
-                    v.on_sale = false;
+                    v.clear_filters();
                 }
             });
             ui.vertical(|ui| {

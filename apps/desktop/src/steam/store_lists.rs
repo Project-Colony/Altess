@@ -930,6 +930,19 @@ mod tests {
         bench.state.wishlist = Some(vec![(9, 0), (5, 0), (3, 0)]);
         let texts = draw(&mut bench);
         assert!(["1", "2", "Your rank", "In library"].iter().all(|t| texts.iter().any(|x| x == t)), "{texts:?}");
+
+        // Its filters stay behind when another list opens, the order does not.
+        bench.store.wish.query = "nine".into();
+        bench.store.wish.on_sale = true;
+        bench.store.wish.sort = more::WishSort::Name;
+        assert!(draw(&mut bench).contains(&"No results".to_owned()));
+        bench.store.on_navigate("store", Some("wishlist/7"));
+        let texts = draw(&mut bench);
+        assert!(["Three", "Five", "Nine", "Name"].iter().all(|t| texts.iter().any(|x| x == t)), "{texts:?}");
+        bench.store.wish.max_price = Some(500);
+        assert!(draw(&mut bench).contains(&"No results".to_owned()));
+        bench.store.on_navigate("store", Some("wishlist"));
+        assert!(draw(&mut bench).contains(&"Nine".to_owned()));
     }
 
     #[test]
