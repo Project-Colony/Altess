@@ -493,7 +493,10 @@ impl State {
                     devices.retain(|d| d.id != *id);
                 }
             }
-            Event::RemotePcs(pcs) => self.remote_pcs = pcs.clone(),
+            Event::RemotePcs(pcs) => {
+                self.remote_pcs = pcs.clone();
+                self.forget_remote_games();
+            }
             Event::RemotePcAsked { .. } => {}
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
@@ -1007,6 +1010,7 @@ impl State {
                 self.link = *l;
                 if !self.online() {
                     self.family_running.clear();
+                    self.forget_remote_games();
                 }
             }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
@@ -1043,6 +1047,14 @@ impl State {
     /// Connected to Steam (not offline mode, not reconnecting).
     pub fn online(&self) -> bool {
         self.link == crate::Link::Online
+    }
+
+    /// Without a connection nobody knows what the other computers do. They stay
+    /// listed: only Steam's next list says which of them have gone.
+    fn forget_remote_games(&mut self) {
+        if !self.online() {
+            self.remote_pcs.iter_mut().for_each(|pc| (pc.apps, pc.error) = (None, None));
+        }
     }
 
     /// Whether this running game can be told to join somebody. It can on our

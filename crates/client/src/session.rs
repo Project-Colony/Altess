@@ -7218,6 +7218,14 @@ mod reorder_tests {
             state.apply(&event);
             assert_eq!(state.remote_pcs.len(), left);
         }
+
+        // The connection drops: they stay listed, and what they do is not known until Steam says so again.
+        let known = |state: &crate::State| state.remote_pcs.iter().map(|p| p.apps.is_some()).collect::<Vec<_>>();
+        let attic = crate::client_comm::Pc { id: 7, apps: Some(Default::default()), ..Default::default() };
+        for (event, games) in [(crate::Event::RemotePcs(vec![attic.clone()]), true), (crate::Event::Link(crate::Link::Reconnecting { attempt: 1, retry_in: 0 }), false), (crate::Event::RemotePcs(vec![attic.clone()]), false), (crate::Event::Link(crate::Link::Online), false), (crate::Event::RemotePcs(vec![attic]), true)] {
+            state.apply(&event);
+            assert_eq!(known(&state), [games]);
+        }
     }
 
     #[tokio::test]
