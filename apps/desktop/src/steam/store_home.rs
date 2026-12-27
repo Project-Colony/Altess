@@ -369,7 +369,9 @@ impl Store {
             // It stays in the window while the list goes by.
             let down = (ui.clip_rect().top() - place.top()).clamp(0.0, high - beside.height);
             let area = Rect::from_min_size(pos2(place.right() + 10.0, place.top() + down), vec2(side, beside.height));
-            self.paint_beside(ui, area, item, &beside, on == Some(item.app_id), &paint);
+            // Over to the box to look at it: the way between counts too.
+            let looked_at = ui.rect_contains_pointer(area.with_min_x(place.right()));
+            self.paint_beside(ui, area, item, &beside, looked_at || on == Some(item.app_id), &paint);
         }
         if let (Some(games), true) = (&games, shown.is_empty()) {
             let page = self.steam.home.page.as_ref().and_then(|p| lists::snapshot(p)?.err());
@@ -548,7 +550,7 @@ impl Store {
     }
 
     /// The name of a game, its reviews, five of its tags and four pictures of
-    /// it. While the pointer is `on` the game, its short trailer runs in the first.
+    /// it. While the pointer is `on` the game or the box, its short trailer runs in the first.
     fn paint_beside(&mut self, ui: &mut Ui, area: Rect, item: &QueryItem, size: &Beside, on: bool, paint: &Paint) {
         let p = ui.painter().clone();
         p.rect_filled(area, web::SQUARE, paint.lit);
@@ -967,6 +969,22 @@ mod tests {
         bench.click(at("Try again"), tabs);
         assert!(bench.store.steam.home.page.as_ref().is_some_and(|p| lists::snapshot(p).is_none()), "asked for again");
         assert!(bench.store.steam.home.lists.is_empty());
+    }
+
+    #[test]
+    fn the_trailer_runs_while_the_box_beside_the_list_is_looked_at() {
+        if !video::supported() {
+            return;
+        }
+        let mut bench = tabbed(None);
+        // Its address is asked for when it is about to run. Under the lists, then in the box.
+        for (at, runs) in [(pos2(500.0, 1200.0), false), (pos2(1000.0, 600.0), true)] {
+            bench.events = vec![egui::Event::PointerMoved(at)];
+            for _ in 0..3 {
+                bench.frame(tabs);
+            }
+            assert_eq!(bench.store.browse.contains_key(&101), runs);
+        }
     }
 
     #[test]
