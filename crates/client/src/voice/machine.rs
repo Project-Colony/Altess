@@ -206,6 +206,11 @@ impl Machine {
         self.active.is_some()
     }
 
+    /// The call is in a channel of a group.
+    pub fn in_room(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| matches!(a.target, CallTarget::Room { .. }))
+    }
+
     /// What there is to hear and to read since the last time.
     pub fn take_news(&mut self) -> Vec<News> {
         std::mem::take(&mut self.news)

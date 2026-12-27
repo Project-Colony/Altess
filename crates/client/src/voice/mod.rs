@@ -35,7 +35,7 @@ const RING_TIMEOUT: Duration = Duration::from_secs(300);
 /// shortcut: Aurora does not know when the player last did something in another
 /// program. When it does, go by that, also with others in the call.
 const ALONE_TIMEOUT: Duration = Duration::from_secs(3600);
-/// Right after joining, Steam names everybody who was there before.
+/// Right after joining a channel, Steam names everybody who was there before.
 const SETTLE: Duration = Duration::from_secs(1);
 const SETTINGS_FILE: &str = "voice.json";
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -355,13 +355,16 @@ impl Runner {
     }
 
     fn news(&self, news: Vec<News>, m: &Machine) {
+        // Also before the call counts as on: the notices overtake the answer
+        // that makes it so.
+        let arrives = m.in_room() && self.since.is_none_or(|t| t.elapsed() < SETTLE);
         for n in news {
             match n {
                 News::Line(friend, line) => {
                     let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                     (self.sink)(Event::Voice(VoiceEvent::Line { friend, line, time }));
                 }
-                News::Sound(_) if self.since.is_some_and(|t| t.elapsed() < SETTLE) => {}
+                News::Sound(_) if arrives => {}
                 News::Sound(chime) => {
                     let stream = chime.play((self.parts.sound)().as_ref(), m.settings.output.as_deref());
                     tokio::spawn(async move {

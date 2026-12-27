@@ -654,24 +654,27 @@ async fn a_new_channel_is_joined_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn somebody_who_comes_or_goes_is_heard() {
     let steam = Steam::new();
-    let (a, b) = (steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0));
-    // Two silent people, so that the notes are all there is.
-    for u in [&a, &b] {
-        u.voice.op(VoiceOp::SetMuted(true));
-    }
+    let all = [steam.sign_in(1, 440.0), steam.sign_in(2, 1000.0), steam.sign_in(3, 700.0)];
+    let [a, b, c] = &all;
+    // Silent people, so that the notes are all there is.
+    all.iter().for_each(|u| u.voice.op(VoiceOp::SetMuted(true)));
     a.voice.op(ROOM);
     wait(|| a.in_call(), "in the channel");
     tokio::time::sleep(SETTLE).await;
-    assert!(a.hears_nothing());
     let notes = |from: usize| a.sound.heard()[from..].iter().any(|s| s.abs() > 0.02);
+    assert!(!notes(0));
     b.voice.op(ROOM);
     wait(|| notes(0), "the notes for somebody new");
     wait(|| b.in_call(), "both in the channel");
-    assert!(b.hears_nothing(), "who was there before makes no sound");
-    assert!(a.hears_nothing(), "they are over");
+    c.voice.op(ROOM);
+    wait(|| c.in_call() && c.state().call.unwrap().people.len() == 3, "three in the channel");
+    tokio::time::sleep(SETTLE).await;
+    // All that they have heard since the start.
+    assert!(c.sound.heard().iter().all(|s| s.abs() < 0.02), "who was there before makes no sound");
+    assert!(a.hears_nothing(), "the notes are over");
     let before = a.sound.heard().len();
     b.voice.op(VoiceOp::Leave);
-    wait(|| a.sees(&b).is_none() && notes(before), "the notes for somebody who leaves");
+    wait(|| a.sees(b).is_none() && notes(before), "the notes for somebody who leaves");
 }
 
 #[tokio::test(flavor = "multi_thread")]
