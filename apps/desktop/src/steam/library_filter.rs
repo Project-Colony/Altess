@@ -79,7 +79,7 @@ const AUDIO: [Choice; 4] = [Eased(68), Eased(69), Eased(70), Eased(71)];
 const INPUT: [Choice; 7] = [Eased(75), Eased(76), Eased(77), Eased(74), Eased(80), Eased(72), Eased(73)];
 
 /// Steam's languages in its order: the name in the app info, the one to show.
-fn languages() -> [(&'static str, &'static str); 31] {
+pub(in crate::builtin::library) fn languages() -> [(&'static str, &'static str); 31] {
     [
         ("english", t!("English")),
         ("german", t!("German")),
@@ -777,6 +777,12 @@ impl Library {
             _ => None,
         };
         own.unwrap_or_else(|| choice.label().to_owned())
+    }
+
+    /// Only the games that a friend has too.
+    pub(crate) fn steam_games_with(&mut self, friend: Option<SteamId>) {
+        self.steam.filter.choices = friend.map(Friend).into_iter().collect();
+        self.steam.filter.open = false;
     }
 
     fn set_choice(&mut self, ctx: &Ctx, choice: Choice, on: bool) {

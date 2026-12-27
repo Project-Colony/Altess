@@ -1984,7 +1984,7 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, id: model::SteamId, ac
         }
     });
     if let Some(invite) = invite {
-        crate::shell::send_invite(app, p, invite, actions);
+        crate::shell::send_invite(&app.state, &app.client, p, invite, actions);
     }
 }
 

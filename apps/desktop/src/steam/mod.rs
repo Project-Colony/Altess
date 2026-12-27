@@ -18,7 +18,11 @@ use extensions::Action;
 pub mod chat;
 pub mod cover;
 pub mod friends;
+mod friends_card;
+mod friends_dialogs;
+mod friends_menu;
 pub mod glyphs;
+pub mod group_dialogs;
 pub mod launch;
 pub mod login;
 pub mod menus;
@@ -44,11 +48,23 @@ pub struct State {
     pub small_mode: small_mode::State,
 }
 
-/// The views that have a window of their own. Called on every frame, also
-/// while the main window is hidden in the tray.
+/// A time of the day in seconds: "2:44", in English "2:44 AM".
+pub fn clock(time: u64) -> String {
+    let (h, m) = (time / 3600 % 24, time / 60 % 60);
+    if i18n::language() == i18n::Lang::English {
+        format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
+    } else {
+        format!("{h}:{m:02}")
+    }
+}
+
+/// The views that have a window of their own, and the questions that can come
+/// up over every page. Called on every frame, also while the main window is
+/// hidden in the tray.
 pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     if ui::steam(&app.prefs.theme) {
         settings_window::show(app, ctx, actions);
+        menus::leaving(app, ctx);
     } else if std::mem::take(&mut app.steam.settings.open) {
         // Another theme was chosen in the window: the settings go on as a page.
         actions.push(Action::Navigate { page: "settings".into(), arg: None });

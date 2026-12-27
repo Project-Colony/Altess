@@ -79,7 +79,7 @@ impl Profile {
                 p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, format!("{}  {}", t!("Card collection"), icons::CARET_RIGHT), w::font_medium(12.5), t.text_dim);
             }
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let resp = if cards || badge.url.is_empty() { resp } else { resp.on_hover_text(t!("Opens in your browser")) };
+            let resp = if cards || badge.url.is_empty() { resp } else { resp.on_hover_text(crate::links::where_it_opens()) };
             if resp.clicked() || icon_clicked {
                 open_badge(ctx, id, badge);
             }
@@ -236,7 +236,7 @@ impl Profile {
             p.text(pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &g.name, w::font_semibold(14.5), t.text);
             p.text(pos2(x, r.top() + 42.0), Align2::LEFT_CENTER, sub, w::font(12.5), t.text_dim);
             p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, icons::EXTERNAL, w::font(12.0), t.text_faint);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Opens in your browser")).clicked() {
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::links::where_it_opens()).clicked() {
                 crate::links::open_http(&g.url);
             }
         }

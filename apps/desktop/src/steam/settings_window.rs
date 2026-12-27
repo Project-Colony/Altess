@@ -86,15 +86,14 @@ pub fn show(app: &mut SteamApp, ctx: &Context, actions: &mut Vec<Action>) {
         return;
     }
     let title = t!("Aurora Settings");
-    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && !crate::chrome::to_front(ctx, app.tray.wayland(), window_id(), title) {
-        // A new window opens in front: this one is closed for the length of a frame.
-        reopen(ctx, window_id());
+    if std::mem::take(&mut app.steam.settings.asked) && app.steam.settings.seen && raise(ctx, app.tray.wayland(), window_id(), title) {
         return;
     }
     let mut asked = Vec::new();
     let open = window(ctx, window_id(), title, SIZE, |ui| {
         let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut asked };
         app.registry.show_page("settings", ui, env);
+        super::menus::leaving(app, ui.ctx());
     });
     (app.steam.settings.open, app.steam.settings.seen) = (open, open);
     for action in asked {
@@ -155,6 +154,17 @@ fn place_id(id: ViewportId) -> egui::Id {
     egui::Id::unique(("steam-window", id))
 }
 
+/// Brings an open window to the front. Where the desktop does not let a program
+/// do that, the window has to close for the length of a frame, because a new one
+/// opens in front: then this is true, and it is not to be drawn now.
+pub fn raise(ctx: &Context, wayland: bool, id: ViewportId, title: &str) -> bool {
+    let close = !crate::chrome::to_front(ctx, wayland, id, title);
+    if close {
+        reopen(ctx, id);
+    }
+    close
+}
+
 /// Lets a window that is not drawn in this frame open again with the size it has.
 fn reopen(ctx: &Context, id: ViewportId) {
     ctx.data_mut(|d| {
@@ -170,42 +180,65 @@ fn reopen(ctx: &Context, id: ViewportId) {
 /// buttons, the edges to resize it by. `size` is the first size and the
 /// smallest one. False once it has been closed.
 pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
-    let first = ctx.data(|d| d.get_temp::<Place>(place_id(id))).map_or(Vec2::from(size), |place| place.first);
     ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(id).or_default());
-    let builder = ViewportBuilder::default()
-        .with_title(title)
-        .with_inner_size(first)
-        .with_min_inner_size(size)
-        .with_decorations(crate::chrome::system_frame(ctx))
-        .with_icon(std::sync::Arc::new(ui::brand::window_icon(64)));
     let mut open = true;
-    ctx.show_viewport_immediate(id, builder, |ui, _| {
-        open &= !ui.input(|i| i.viewport().close_requested());
-        let all = ui.max_rect();
-        keep_size(ui.ctx(), place_id(id), Place { first, size: all.size(), zoom: ui.ctx().zoom_factor() }, size.into());
-        crate::chrome::drag_area(ui, all.with_max_y(all.top() + 32.0), true);
-        add(ui);
-        ui.ctx().with_plugin(|wheel: &mut Wheel| wheel.windows.get(&id).inspect(|scroll| scroll.paint(ui.ctx(), s::BLUE)).is_some());
-        let p = ui.painter();
-        // Steam has a shadow inside the window along its top edge.
-        w::gradient(p, all.with_max_y(all.top() + 8.0), Color32::from_black_alpha(24), Color32::TRANSPARENT, false);
-        if ui.input(|i| i.viewport().focused != Some(false)) {
-            w::gradient(p, all.with_max_y(all.top() + 1.0), hex(0x00b5e4), hex(0x2d5be4), true);
-        }
-        if crate::chrome::system_frame(ui.ctx()) {
-            return;
-        }
-        shell::window_buttons(ui, all.right_top());
-        if !crate::chrome::fills_screen(ui.ctx()) {
-            shell::grip(ui.painter(), all.right_bottom());
-        }
-        crate::chrome::resize_edges(ui);
+    ctx.show_viewport_immediate(id, builder(ctx, id, title, size, size), |ui, _| {
+        open &= framed(ui, id, size, 1.0, |ui| {
+            crate::chrome::drag_area(ui, ui.max_rect().with_max_y(32.0), true);
+            add(ui);
+        });
     });
     if !open {
-        ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
-        ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
+        closed(ctx, id);
     }
     open
+}
+
+/// What a window of the Steam interface asks the system for. `first` is its
+/// size when it opens, which does not follow it while it is open.
+pub fn builder(ctx: &Context, id: ViewportId, title: &str, first: [f32; 2], least: [f32; 2]) -> ViewportBuilder {
+    let new = Place { first: first.into(), size: first.into(), zoom: ctx.zoom_factor() };
+    let first = ctx.data_mut(|d| d.get_temp_mut_or(place_id(id), new).first);
+    ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size(first)
+        .with_min_inner_size(least)
+        .with_decorations(crate::chrome::system_frame(ctx))
+        .with_icon(std::sync::Arc::new(ui::brand::window_icon(64)))
+}
+
+/// The inside of a window made with [`builder`]: `add`, and over it the light,
+/// the buttons and the edges. `light` is how strong the light of the top edge
+/// is, 0 to 1. False once it has been closed.
+pub fn framed(ui: &mut Ui, id: ViewportId, least: [f32; 2], light: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    let open = !ui.input(|i| i.viewport().close_requested());
+    let all = ui.max_rect();
+    let first = ui.data(|d| d.get_temp::<Place>(place_id(id))).map_or(all.size(), |place| place.first);
+    keep_size(ui.ctx(), place_id(id), Place { first, size: all.size(), zoom: ui.ctx().zoom_factor() }, least.into());
+    add(ui);
+    ui.ctx().with_plugin(|wheel: &mut Wheel| wheel.windows.get(&id).inspect(|scroll| scroll.paint(ui.ctx(), s::BLUE)).is_some());
+    let p = ui.painter();
+    // Steam has a shadow inside the window along its top edge.
+    w::gradient(p, all.with_max_y(all.top() + 8.0), Color32::from_black_alpha(24), Color32::TRANSPARENT, false);
+    if ui.input(|i| i.viewport().focused != Some(false)) {
+        let color = |c: u32| w::mix(Color32::BLACK, hex(c), light);
+        w::gradient(p, all.with_max_y(all.top() + 1.0), color(0x00b5e4), color(0x2d5be4), true);
+    }
+    if crate::chrome::system_frame(ui.ctx()) {
+        return open;
+    }
+    shell::window_buttons(ui, all.right_top());
+    if !crate::chrome::fills_screen(ui.ctx()) {
+        shell::grip(ui.painter(), all.right_bottom());
+    }
+    crate::chrome::resize_edges(ui);
+    open
+}
+
+/// Forgets a window that is not drawn any more. The next one opens anew.
+pub fn closed(ctx: &Context, id: ViewportId) {
+    ctx.data_mut(|d| d.remove::<Place>(place_id(id)));
+    ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.remove(&id));
 }
 
 /// With another scale of the interface a window keeps its pixels, so the pages
@@ -308,16 +341,33 @@ pub fn list<T: Copy + PartialEq>(ui: &mut Ui, heading: &str, entries: &[Entry<T>
 /// With `back` there is an arrow before the title, named by it; true when it
 /// was clicked.
 pub fn page(ui: &mut Ui, title: &str, back: Option<&str>, add: impl FnOnce(&mut Ui)) -> bool {
-    page_with(ui, title, back, true, add)
+    page_with(ui, title, back, Body::Faded, add)
+}
+
+/// The page of a game's properties. It begins 2 points higher than one of the
+/// settings, and what scrolls away is cut off there.
+pub fn plain_page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    page_with(ui, title, None, Body::Plain, add);
 }
 
 /// A page that does not scroll as a whole: `add` gets the space from under the
 /// title to the edge of the window and scrolls a part of it.
 pub fn fixed_page(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    page_with(ui, title, None, false, add);
+    page_with(ui, title, None, Body::Fixed, add);
 }
 
-fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: impl FnOnce(&mut Ui)) -> bool {
+/// What is under the title of a page.
+#[derive(PartialEq)]
+enum Body {
+    /// It scrolls, and fades out under the title.
+    Faded,
+    /// It scrolls.
+    Plain,
+    /// It scrolls a part of itself.
+    Fixed,
+}
+
+fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, kind: Body, add: impl FnOnce(&mut Ui)) -> bool {
     let (_, all) = split(ui.max_rect());
     ui.painter().rect_filled(all, SQUARE, PAGE);
     let key = egui::Id::unique(title);
@@ -338,7 +388,8 @@ fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: i
     ui.set_opacity(k);
     let from = ui.data(|d| d.get_temp::<f32>(way())).unwrap_or(1.0);
     let shift = vec2(0.0, (from * 0.12 * all.height() * (1.0 - k)).round());
-    let body = all.with_min_y(all.top() + SCROLL_TOP).translate(shift);
+    let scrolls = kind != Body::Fixed;
+    let body = all.with_min_y(all.top() + if kind == Body::Plain { SCROLL_TOP + 10.0 } else { SCROLL_TOP }).translate(shift);
     // The cards keep the place of the scroll bar free, also without one.
     let sides = (all.left() + 24.0)..=(all.right() - 26.0);
     let inside = body.with_min_y(body.top() + if scrolls { 0.0 } else { 10.0 });
@@ -353,7 +404,9 @@ fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: i
             area = area.vertical_scroll_offset(0.0);
         }
         w::page_scroll(&inner, area).show(&mut inner, |ui| {
-            ui.add_space(12.0);
+            if kind == Body::Faded {
+                ui.add_space(12.0);
+            }
             let content = Rect::from_x_y_ranges(sides, ui.cursor().top()..=f32::INFINITY);
             let cards = ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
                 add(ui);
@@ -361,9 +414,10 @@ fn page_with(ui: &mut Ui, title: &str, back: Option<&str>, scrolls: bool, add: i
             ui.advance_cursor_after_rect(cards.response.rect);
             ui.add_space(24.0);
         });
-        // What scrolls away fades out under the title.
-        let fade = Rect::from_min_max(body.min, pos2(all.right() - 14.0, body.top() + 24.0));
-        w::gradient(ui.painter(), fade, PAGE, Color32::TRANSPARENT, false);
+        if kind == Body::Faded {
+            let fade = Rect::from_min_max(body.min, pos2(all.right() - 14.0, body.top() + 24.0));
+            w::gradient(ui.painter(), fade, PAGE, Color32::TRANSPARENT, false);
+        }
     }
 
     let mut at = pos2(all.left() + 24.0, all.top() + 46.0) + shift;

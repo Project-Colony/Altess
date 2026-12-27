@@ -185,7 +185,10 @@ Get the latest build from
 > Steam engine for the headless launch path. Use a native package or AppImage
 > for the smoothest host Steam, Proton, and in-game overlay integration.
 
-Store trailers on Linux need `ffmpeg`, and `libpulse` for sound.
+Store trailers on Linux need `ffmpeg`, and `libpulse` for sound. Pages that
+only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
+installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
+Ubuntu), otherwise in your browser.
 
 ## Status
 
@@ -243,7 +246,7 @@ Needs [Rust](https://rustup.rs). On Linux, install the libudev development packa
 ```sh
 git clone https://github.com/mollie2999/Aurora.git
 cd Aurora
-cargo build --release -p aurora -p steamhost
+cargo build --release -p aurora -p steamhost -p html_helper
 target/release/aurora            # sign in with your account
 target/release/aurora --demo     # sample data, no sign-in
 ```

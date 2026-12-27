@@ -651,6 +651,14 @@ impl Persona {
     }
 }
 
+/// A category of friends ("Raid team"), kept by Steam.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendCategory {
+    pub id: i32,
+    pub name: String,
+    pub members: Vec<SteamId>,
+}
+
 /// Safe `host` / `host:port` / `[ipv6]:port` token for `+connect`.
 pub fn is_safe_host_port(s: &str) -> bool {
     !s.is_empty()

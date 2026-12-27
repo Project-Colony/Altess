@@ -71,7 +71,7 @@ impl Order {
     /// Games that are equal in this order stay by name.
     pub(super) fn sort(self, games: &mut [&Game]) {
         use std::cmp::Reverse;
-        games.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        games.sort_by(|a, b| model::cmp_ignore_case(a.sorts_as(), b.sorts_as()));
         match self {
             Self::Name => {}
             Self::Friends => games.sort_by_key(|g| Reverse(g.friends.len())),
@@ -235,6 +235,8 @@ struct Held {
 pub(super) struct Game {
     pub(super) id: AppId,
     pub(super) name: String,
+    /// Another name to sort it by.
+    sort_name: Option<String>,
     pub(super) kind: Kind,
     /// Not from Steam.
     custom: bool,
@@ -263,6 +265,10 @@ pub(super) struct Game {
 }
 
 impl Game {
+    fn sorts_as(&self) -> &str {
+        self.sort_name.as_deref().unwrap_or(&self.name)
+    }
+
     /// When something last happened with it.
     fn active(&self) -> u64 {
         self.played.max(self.added)
@@ -707,6 +713,7 @@ impl Library {
                 players.entry(game).or_default().push((art::avatar(p.avatar_hash.as_deref()), color));
             }
         }
+        let names = self.sort_names();
         rows.iter()
             .map(|e| {
                 let (own, here) = (mine.get(&e.id), e.installed);
@@ -715,6 +722,7 @@ impl Library {
                 Game {
                     id: e.id,
                     name: e.name.to_string(),
+                    sort_name: names.get(&e.id).map(|n| n.to_string()),
                     kind: e.kind,
                     custom: e.custom.is_some(),
                     installed: e.here(),
@@ -2418,6 +2426,25 @@ mod tests {
         assert_eq!(names(Order::Name), "Abc");
         assert_eq!(names(Order::Hours), "cAb");
         assert_eq!(names(Order::Size), "cbA", "what is not installed takes no room, whatever is known about it");
+    }
+
+    #[test]
+    fn a_game_stands_where_its_sort_name_belongs() {
+        let mut bench = Bench::new(&[(1, 0, 0), (2, 0, 0), (3, 0, 0)], 3);
+        bench.library.games.entry(3).or_default().sort_name = "a".into();
+        // The next session, and the lists of the other themes. Without `load`,
+        // which would disturb the tests of what the client is told.
+        let saved: super::super::super::Saved = serde_json::from_str(&bench.library.save().unwrap()).unwrap();
+        bench.library = Library { games: saved.games, ..Default::default() };
+        let ids = bench.with(|library, ctx| (library.rows(ctx).iter().map(|r| r.id).collect::<Vec<_>>(), library.filtered(ctx).iter().map(|e| e.app_id).collect::<Vec<_>>()));
+        assert_eq!(ids, (vec![3, 1, 2], vec![3, 1, 2]));
+        bench.library.steam.home.saved.shelves = vec![shelf(1, Show::All)];
+        bench.frame(vec![]);
+        let page = bench.with(|library, ctx| library.steam_stock(ctx));
+        let mut games: Vec<&Game> = page.iter().rev().collect();
+        Order::Name.sort(&mut games);
+        assert_eq!(games.iter().map(|g| g.id).collect::<Vec<_>>(), [3, 1, 2]);
+        assert_eq!(games[0].name, "Game 3", "its own name is what shows");
     }
 
     #[test]

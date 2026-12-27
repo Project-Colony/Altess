@@ -113,6 +113,8 @@ fn known_kinds<'de, D: serde::Deserializer<'de>>(from: D) -> Result<BTreeSet<Kin
 /// What these views remember between frames.
 #[derive(Default)]
 pub(super) struct State {
+    /// Drawn in the window of Small Mode, see `library_small_mode.rs`.
+    pub(super) small: bool,
     search: String,
     /// The order of [`Library::rows`] the last time.
     order: std::cell::RefCell<Vec<AppId>>,
@@ -394,9 +396,13 @@ impl Library {
         }
         self.steam.side.hidden_page = page_of_hidden;
 
-        self.pages(ui, t, column.with_max_y(column.top() + 42.0));
-        self.types(ui, ctx, column.with_min_y(column.top() + 50.0));
-        let mut y = column.top() + 88.0 + self.search_box(ui, t, ctx, column.with_min_y(column.top() + 88.0)) + 10.0;
+        let mut head = column.top();
+        if !self.steam.side.small {
+            head += 42.0;
+            self.pages(ui, t, column.with_max_y(head));
+        }
+        self.types(ui, ctx, column.with_min_y(head + 8.0));
+        let mut y = head + 46.0 + self.search_box(ui, t, ctx, column.with_min_y(head + 46.0)) + 10.0;
         if self.steam.side.only.is_some() && !self.searching() {
             let text = ui.painter().layout_no_wrap(t!("Show all collections").to_owned(), w::font(13.0), Color32::WHITE);
             let rect = Rect::from_min_size(pos2(column.left() + 32.0, y + 6.0), vec2(text.size().x.ceil() + 12.0, 22.0));
@@ -654,7 +660,7 @@ impl Library {
     /// The search field, or the filters that are on, and the filter button. Returns its height.
     fn search_box(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, room: Rect) -> f32 {
         let line = Rect::from_min_size(room.min + vec2(6.0, 0.0), vec2(room.width() - 12.0, 32.0));
-        let (field, knob) = line.split_left_right_at_x(line.right() - 32.0);
+        let (field, knob) = line.split_left_right_at_x(line.right() - if self.steam.side.small { 0.0 } else { 32.0 });
         let id = Id::unique("steam-library-search");
         let (writing, filtering) = (!self.steam.side.search.is_empty(), !self.steam.filter.choices.is_empty());
         let mut height = line.height();
@@ -704,6 +710,10 @@ impl Library {
             }
         }
 
+        // Small Mode has no room for the panel of filters.
+        if self.steam.side.small {
+            return height;
+        }
         // The knob: dead while a name is searched.
         let open = self.steam.filter.open;
         let resp = ui.interact(knob, id.with("knob"), if writing { Sense::hover() } else { Sense::click() });
@@ -739,7 +749,8 @@ impl Library {
         let mut order = self.steam.side.order.borrow_mut();
         let place: HashMap<AppId, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
         rows.sort_by_cached_key(|r| place.get(&r.id).copied().unwrap_or(usize::MAX));
-        rows.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
+        let names = self.sort_names();
+        rows.sort_by(|a, b| model::cmp_ignore_case(sort_name(&names, a.id, &a.name), sort_name(&names, b.id, &b.name)));
         *order = rows.iter().map(|r| r.id).collect();
         rows
     }
@@ -1593,7 +1604,10 @@ impl Library {
 
         let icon = Rect::from_min_size(rect.min + vec2(25.0, 2.0), Vec2::splat(20.0));
         let round = CornerRadius::same(if standing.ring.is_some() { 10 } else { 2 });
-        let url = row.owned.and_then(|o| o.icon.as_deref()).map(|h| art::icon(row.id, h));
+        let url = match row.custom {
+            Some(_) => props::custom_art(row.id, "icon"),
+            None => row.owned.and_then(|o| o.icon.as_deref()).map(|h| art::icon(row.id, h)),
+        };
         // The big header only when the game has no icon at all.
         let header = row.custom.is_none().then(|| art::header(row.id));
         let urls: Vec<&str> = url.as_deref().into_iter().chain(header.as_deref()).collect();
@@ -1931,6 +1945,16 @@ pub(super) mod tests {
 
         /// The next picture, `after` seconds later: its rectangles and their colors.
         pub fn frame(&mut self, after: f64, events: Vec<Event>) -> Vec<(Rect, Color32)> {
+            let page = Rect::from_min_max(pos2(1.0, 78.0), pos2(1267.0, 1334.0));
+            self.paint(after, events, page, Library::steam_page)
+        }
+
+        /// The same for the list of Small Mode in a window of its own.
+        pub fn small(&mut self, list: Rect) -> Vec<(Rect, Color32)> {
+            self.paint(0.1, vec![], list, Library::steam_small_mode)
+        }
+
+        fn paint(&mut self, after: f64, events: Vec<Event>, page: Rect, view: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool) -> Vec<(Rect, Color32)> {
             fn walk(shape: &egui::Shape, found: &mut Vec<(Rect, Color32)>) {
                 match shape {
                     egui::Shape::Rect(r) => found.push((r.rect, r.fill)),
@@ -1943,9 +1967,8 @@ pub(super) mod tests {
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0));
             let input = RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
             let mut out = egui.run_ui(input, |ui| {
-                let page = Rect::from_min_max(pos2(1.0, 78.0), pos2(1267.0, 1334.0));
                 let mut page = ui.new_child(UiBuilder::new().max_rect(page));
-                self.with_ctx(|library, ctx| assert!(library.steam_page(&mut page, &theme, ctx)));
+                self.with_ctx(|library, ctx| assert!(view(library, &mut page, &theme, ctx)));
             });
             out.textures_delta.clear();
             let mut found = Vec::new();

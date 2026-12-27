@@ -20,6 +20,7 @@ mod launch;
 pub mod shaders;
 mod installscript;
 pub mod market;
+pub mod web_window;
 pub mod profile_edit;
 pub mod social;
 pub mod showcases;
@@ -53,6 +54,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+mod friend_categories;
 pub mod support;
 mod pics;
 mod session;
@@ -162,6 +164,12 @@ pub enum Command {
     RemoveFriend { steam_id: SteamId },
     /// Set (or clear, with `None`) your nickname for someone.
     SetNickname { steam_id: SteamId, nickname: Option<String> },
+    /// Make a category of friends, with its first members.
+    CreateFriendCategory { name: String, friends: Vec<SteamId> },
+    /// Name a category, put friends in it and take friends out of it.
+    EditFriendCategory { id: i32, name: String, add: Vec<SteamId>, remove: Vec<SteamId> },
+    /// Delete a category. Its friends stay friends.
+    DeleteFriendCategory { id: i32 },
     /// Block (or unblock) all communication with someone.
     BlockFriend { steam_id: SteamId, block: bool },
     /// Ask a game server about itself ("ip:port").
@@ -427,6 +435,8 @@ pub enum Command {
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Show a page of Steam's website in a window of Aurora, signed in.
+    OpenWebPage(web_window::WebPage),
     LogOut,
 }
 
@@ -458,6 +468,11 @@ impl std::fmt::Debug for Command {
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
             Command::RemoveFriend { steam_id } => f.debug_struct("RemoveFriend").field("steam_id", steam_id).finish(),
             Command::SetNickname { steam_id, nickname } => f.debug_struct("SetNickname").field("steam_id", steam_id).field("nickname", nickname).finish(),
+            Command::CreateFriendCategory { name, friends } => f.debug_struct("CreateFriendCategory").field("name", name).field("friends", friends).finish(),
+            Command::EditFriendCategory { id, name, add, remove } => {
+                f.debug_struct("EditFriendCategory").field("id", id).field("name", name).field("add", add).field("remove", remove).finish()
+            }
+            Command::DeleteFriendCategory { id } => f.debug_struct("DeleteFriendCategory").field("id", id).finish(),
             Command::BlockFriend { steam_id, block } => f.debug_struct("BlockFriend").field("steam_id", steam_id).field("block", block).finish(),
             Command::QueryServer { addr } => f.debug_struct("QueryServer").field("addr", addr).finish(),
             Command::BrowseGameServers { request_id, filter, max } => f.debug_struct("BrowseGameServers").field("request_id", request_id).field("filter", filter).field("max", max).finish(),
@@ -612,6 +627,7 @@ impl std::fmt::Debug for Command {
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -619,6 +635,14 @@ impl std::fmt::Debug for Command {
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// An address in the web window that isn't Steam's, a file or `steam://`.
+    WebLink(String),
+    /// The web window can't show this page, so it is for the browser.
+    WebPageFailed(String),
+    /// The page for the web window still waits for Steam's web sign-in.
+    WebPageWaits,
+    /// The web window with this title was open already and has a new page.
+    WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).
@@ -648,6 +672,11 @@ pub enum Event {
     Friends(Vec<(SteamId, Relationship)>),
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
+    /// All your categories of friends.
+    FriendCategories(Vec<model::FriendCategory>),
+    /// A category is new or has changed. Without a name it keeps the one it has.
+    FriendCategoryChanged { id: i32, name: Option<String>, add: Vec<SteamId>, remove: Vec<SteamId> },
+    FriendCategoryDeleted(i32),
     /// Names of games outside your library (e.g. what friends are playing).
     AppNames(Vec<(AppId, String)>),
     /// A game has been asked to launch and is preparing (workshop/cloud/host startup).

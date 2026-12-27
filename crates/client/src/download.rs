@@ -19,6 +19,9 @@ pub struct InstallRequest {
     pub branch: String,
     /// Steam language name, e.g. "english", "russian".
     pub language: String,
+    /// The player chose the language for this game, so the files of another one go.
+    #[serde(default)]
+    pub language_chosen: bool,
     pub skip_dlc: Vec<AppId>,
     /// DLC the user turned on after installing: added on this update.
     #[serde(default)]
@@ -38,6 +41,17 @@ pub struct InstallRequest {
     /// for another download.
     #[serde(default)]
     pub fetched: (u64, u64),
+    /// It took the place of a request for other files, which may have left some.
+    #[serde(default)]
+    pub recheck: bool,
+}
+
+impl InstallRequest {
+    /// Whether it asks for all that `before` did, and maybe for more DLC.
+    pub(crate) fn covers(&self, before: &Self) -> bool {
+        let of = |r: &Self| (r.branch.clone(), r.platform.clone(), r.language.clone(), r.language_chosen);
+        of(self) == of(before) && before.add_dlc.iter().all(|d| self.add_dlc.contains(d)) && self.skip_dlc.iter().all(|d| before.skip_dlc.contains(d))
+    }
 }
 
 /// The build an install or update downloads: the one asked for, else the
@@ -71,10 +85,12 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     let lang_ok = |d: &&model::DepotInfo| d.language.is_empty() || d.language == req.language;
     // An update keeps every depot already installed (its language, 32 or
     // 64-bit), like Steam; the OS/language/arch choice is for new content.
-    let was = |d: &&model::DepotInfo| installed.contains(&d.id);
+    // Only a language that the player chose replaces another one.
+    let was = |d: &&model::DepotInfo| installed.contains(&d.id) && (lang_ok(d) || !req.language_chosen);
+    let has_part = |dlc| app.depots.iter().any(|d| d.dlc_app == Some(dlc) && installed.contains(&d.id));
     let base_ok = |d: &&model::DepotInfo| !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
     let dlc_ok = |d: &&model::DepotInfo| match d.dlc_app {
-        Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc)),
+        Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc) || req.language_chosen && has_part(dlc)),
         None => true,
     };
     let mut out: Vec<&model::DepotInfo> = app
@@ -104,16 +120,24 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     out
 }
 
+/// The depots that `req` takes, with what is on the disk now.
+pub(crate) fn depots_of(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest) -> HashSet<u32> {
+    let on_disk = installed_manifests(req).into_iter().map(|d| d.0).collect();
+    pick_depots(app, owned, req, &on_disk).iter().map(|d| d.id).collect()
+}
+
 /// Depots installed before that should be removed on this update: DLC the user
-/// turned off / no longer owns, or depots restricted to another Steam realm
-/// (such as Steam China depots installed by an older version). Anything else
-/// not picked (e.g. unknown to Steam's current app info) is left alone.
+/// turned off / no longer owns, a language they replaced, or depots restricted
+/// to another Steam realm (such as Steam China depots installed by an older
+/// version). Anything else not picked (e.g. unknown to Steam's current app
+/// info) is left alone.
 fn dropped_depots(app: &OwnedApp, owned: &HashSet<AppId>, req: &InstallRequest, old: &[(u32, u64)], picked: &HashSet<u32>) -> Vec<(u32, u64)> {
     old.iter()
         .filter(|(d, _)| !picked.contains(d))
         .filter(|(d, _)| {
             app.depots.iter().find(|x| x.id == *d).is_some_and(|x| {
-                !x.is_global_realm() || x.dlc_app.is_some_and(|dlc| req.skip_dlc.contains(&dlc) || !owned.contains(&dlc))
+                let replaced = req.language_chosen && !x.language.is_empty() && x.language != req.language;
+                replaced || !x.is_global_realm() || x.dlc_app.is_some_and(|dlc| req.skip_dlc.contains(&dlc) || !owned.contains(&dlc))
             })
         })
         .copied()
@@ -286,13 +310,11 @@ pub async fn run(
         let system = if platform_for(&app, &req, &on_disk) == "linux" { "Linux" } else { "Windows" };
         return Err(format!("{} has no downloadable content for {system}", app.name));
     }
-    let mut servers = content_servers(&conn, cell_id).await?;
-    // A host the player picked goes first (the others stay as fallbacks).
-    if let Some(host) = preferred_host.filter(|h| depot::cdn::valid_host(h)) {
-        servers.retain(|s| s.host != host);
-        servers.insert(0, depot::Server { host, https: true, load: 0.0 });
+    let mut cdn = depot::Cdn::new(content_servers(&conn, cell_id).await?);
+    if let Some(host) = preferred_host {
+        cdn = cdn.prefer(&host);
     }
-    let cdn = Arc::new(depot::Cdn::new(servers));
+    let cdn = Arc::new(cdn);
     if cdn.server_count() == 0 {
         return Err("Steam returned no HTTPS content servers".into());
     }
@@ -345,12 +367,7 @@ pub async fn run(
 
     // Make sure it fits (a rough upper bound: the full new size).
     let need: u64 = jobs.iter().map(|j| j.manifest.original_size).sum();
-    if let Ok(free) = fs4::available_space(&req.library) {
-        let have: u64 = dir_size(&dir);
-        if need > free + have {
-            return Err(format!("Not enough disk space: needs {} MB more", (need - free - have) / 1_048_576));
-        }
-    }
+    check_size(need, old.is_empty(), fs4::available_space(&req.library).ok().map(|free| free + dir_size(&dir)))?;
 
     let manifests: Vec<depot::Manifest> = jobs.iter().map(|j| j.manifest.clone()).collect();
     let dropped = dropped_depots(&app, &owned, &req, &old, &picked);
@@ -364,9 +381,17 @@ pub async fn run(
     // A new install creates its folder; an update writes into the game's.
     let fresh = (req.fresh || !dir.exists()) && !recorded(&req);
     progress.fresh.store(fresh, Ordering::Relaxed);
+    // Files of the language that goes may stand in place of the game's own.
+    let other_language = dropped.iter().any(|(id, _)| app.depots.iter().any(|d| d.id == *id && !d.language.is_empty()));
+    progress.recheck.store(req.recheck || other_language, Ordering::Relaxed);
     let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
-        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => return Err(SET_ASIDE.into()),
+        Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => {
+            if let Some(next) = &*progress.next.lock().unwrap() {
+                remove_unwanted(&req, &dir, &manifests, &old, next);
+            }
+            return Err(SET_ASIDE.into());
+        }
         Err(depot::Error::Cancelled) => {
             // The official client may have installed the game in the meantime.
             let fresh = fresh && !recorded(&req);
@@ -396,11 +421,33 @@ pub async fn run(
     let cache = req.steam_root.join("depotcache");
     let _ = std::fs::create_dir_all(&cache);
     for m in &manifests {
-        let _ = std::fs::write(cache.join(format!("{}_{}.manifest", m.depot, m.gid)), m.to_bytes());
+        cache_manifest(&cache, m);
     }
     let scripts = install_scripts(&req, &manifests, &kept);
     write_app_manifest(&req, &app, &folder, &installed, &scripts, need, owner).map_err(|e| e.to_string())?;
     Ok(report)
+}
+
+/// Keep a manifest in Steam's `depotcache`. One that is there already is
+/// Steam's own or as good, unless an older version of Aurora wrote it: those
+/// lack the time the manifest was made, among other things.
+fn cache_manifest(cache: &Path, m: &depot::Manifest) {
+    let path = cache.join(format!("{}_{}.manifest", m.depot, m.gid));
+    if !std::fs::read(&path).is_ok_and(|b| depot::Manifest::parse(&b).is_ok_and(|there| there.created != 0)) {
+        let _ = std::fs::write(path, m.to_bytes());
+    }
+}
+
+/// Whether `need` bytes are something to install, and fit into `room`. A new
+/// install of nothing would show the game as installed, and it wouldn't start.
+fn check_size(need: u64, new: bool, room: Option<u64>) -> Result<(), String> {
+    if need == 0 && new {
+        return Err("Steam has no files of this version of the game for your account. If the game has a version for the other system (Windows or Linux), install that one.".into());
+    }
+    match room {
+        Some(room) if need > room => Err(format!("Not enough disk space: needs {} MB more", (need - room) / 1_048_576)),
+        _ => Ok(()),
+    }
 }
 
 /// Delete the files of depots that are no longer installed (a DLC turned
@@ -422,6 +469,17 @@ fn remove_dropped(req: &InstallRequest, dir: &Path, dropped: &[(u32, u64)], kept
             removed += usize::from(depot::install::remove_entry(dir, f));
         }
         tracing::info!("depot {depot} no longer installed: removed {removed} files");
+    }
+}
+
+/// Another choice takes the place of a download: delete the files of depots it
+/// was adding that are not in `next`.
+/// shortcut: files that a new version adds to a depot that was installed before
+/// stay, as after a cancelled update.
+fn remove_unwanted(req: &InstallRequest, dir: &Path, manifests: &[depot::Manifest], before: &[(u32, u64)], next: &HashSet<u32>) {
+    let given_up: Vec<&depot::Manifest> = manifests.iter().filter(|m| !next.contains(&m.depot) && !before.iter().any(|(d, _)| *d == m.depot)).collect();
+    if !given_up.is_empty() {
+        remove_added(req, dir, &given_up, before);
     }
 }
 
@@ -583,24 +641,44 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
     if req.branch != "public" {
         user = user.with("BetaKey", &req.branch);
     }
-    let mut state = vdf::Obj::default()
-        .with("appid", app.app_id.to_string())
-        .with("universe", "1")
+    let path = req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id));
+    // The player's choices and the last start, as Steam or we wrote them before.
+    let old = std::fs::read_to_string(&path).ok().and_then(|t| vdf::parse(&t).ok());
+    let old = |key: &str| old.as_ref().and_then(|d| d.obj("AppState")?.str(key));
+    let mut state = vdf::Obj::default().with("appid", app.app_id.to_string()).with("universe", "1");
+    if let Some(launcher) = old("LauncherPath") {
+        state = state.with("LauncherPath", launcher);
+    }
+    state = state
         .with("name", &app.name)
         .with("StateFlags", "4")
         .with("installdir", install_dir)
         .with("LastUpdated", now.to_string())
+        .with("LastPlayed", old("LastPlayed").unwrap_or("0"))
         .with("SizeOnDisk", size.to_string())
+        .with("StagingSize", "0")
         .with("buildid", build.to_string())
         .with("LastOwner", owner.to_string())
-        .with("AutoUpdateBehavior", "0")
+        .with("UpdateResult", "0")
+        .with("BytesToDownload", "0")
+        .with("BytesDownloaded", "0")
+        .with("BytesToStage", "0")
+        .with("BytesStaged", "0")
+        .with("TargetBuildID", build.to_string())
+        .with("AutoUpdateBehavior", old("AutoUpdateBehavior").unwrap_or("0"))
+        .with("AllowOtherDownloadsWhileRunning", old("AllowOtherDownloadsWhileRunning").unwrap_or("0"))
+        .with("ScheduledAutoUpdate", "0")
         .with_obj("InstalledDepots", installed);
     if !scripts.0.is_empty() {
         state = state.with_obj("InstallScripts", scripts.clone());
     }
     let state = state.with_obj("UserConfig", user.clone()).with_obj("MountedConfig", user);
     let doc = vdf::Obj::default().with_obj("AppState", state);
-    std::fs::write(req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id)), vdf::write(&doc))
+    // Never half a file under the name that both clients read.
+    let tmp = path.with_extension("acf.tmp");
+    std::fs::write(&tmp, vdf::write(&doc)).and_then(|()| std::fs::rename(&tmp, &path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -678,6 +756,27 @@ mod tests {
     }
 
     #[test]
+    fn a_language_the_player_chose_replaces_the_installed_one() {
+        let d = |id, lang: &str, dlc| model::DepotInfo { id, language: lang.into(), dlc_app: dlc, manifests: vec![("public".into(), 1, 1)], ..Default::default() };
+        let app = OwnedApp { app_id: 10, depots: vec![d(11, "", None), d(12, "french", None), d(13, "german", None), d(14, "french", Some(99)), d(15, "german", Some(99)), d(16, "german", Some(98))], ..Default::default() };
+        let owned: HashSet<u32> = [98, 99].into();
+        let old = [(11, 1), (12, 1), (14, 1)];
+        let on_disk: HashSet<u32> = old.iter().map(|d| d.0).collect();
+        let change = |language: &str, language_chosen| {
+            let req = InstallRequest { app_id: 10, branch: "public".into(), language: language.into(), language_chosen, ..Default::default() };
+            let picked: Vec<u32> = pick_depots(&app, &owned, &req, &on_disk).iter().map(|d| d.id).collect();
+            let gone: Vec<u32> = dropped_depots(&app, &owned, &req, &old, &picked.iter().copied().collect()).iter().map(|d| d.0).collect();
+            (picked, gone)
+        };
+        // The DLC that is there changes too. The other one is not fetched for that.
+        assert_eq!(change("german", true), (vec![11, 13, 15], vec![12, 14]));
+        // The files of English have no mark of their own in this game.
+        assert_eq!(change("english", true), (vec![11], vec![12, 14]));
+        // Aurora's own language is no reason to remove anything.
+        assert_eq!(change("english", false), (vec![11, 12, 14], vec![]));
+    }
+
+    #[test]
     fn redistributables_are_picked_one_by_one() {
         let depot = |id| model::DepotInfo { id, os: "windows".into(), manifests: vec![("public".into(), 1, 1)], ..Default::default() };
         let app = OwnedApp { app_id: local::REDISTRIBUTABLES, depots: vec![depot(228988), depot(228989), depot(228990)], ..Default::default() };
@@ -710,7 +809,7 @@ mod tests {
         let manifest = |depot, file: &str| depot::Manifest {
             depot,
             gid: 9,
-            files: vec![depot::manifest::FileEntry { name: file.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: true, link: None }],
+            files: vec![depot::manifest::FileEntry { name: file.into(), install_script: true, ..Default::default() }],
             ..Default::default()
         };
         let write = |depots: &[(u32, u64, u64, Option<AppId>)], manifests: &[depot::Manifest], kept: &[(u32, u64, u64, Option<AppId>)]| {
@@ -730,6 +829,100 @@ mod tests {
         assert!(state.obj("UserConfig").unwrap().0.is_empty(), "a tool has no language");
         assert_eq!(crate::tools::redistributables(&root).unwrap().size_on_disk, 131);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_version_is_no_install() {
+        assert!(check_size(0, true, Some(9)).unwrap_err().starts_with("Steam has no files of this version"));
+        // An update may leave a game without files.
+        assert_eq!(check_size(0, false, Some(9)), Ok(()));
+        assert_eq!(check_size(9, true, Some(9)), Ok(()));
+        assert_eq!(check_size(9, true, None), Ok(()));
+        assert_eq!(check_size(5 << 20, true, Some(2 << 20)).unwrap_err(), "Not enough disk space: needs 3 MB more");
+    }
+
+    #[test]
+    fn a_manifest_that_steam_wrote_stays() {
+        let cache = tempfile::tempdir().unwrap();
+        let path = cache.path().join("11_42.manifest");
+        let of = |file: &str, created| depot::Manifest { depot: 11, gid: 42, created, files: vec![depot::manifest::FileEntry { name: file.into(), ..Default::default() }], ..Default::default() };
+        let there = |before: &[u8]| {
+            std::fs::write(&path, before).unwrap();
+            cache_manifest(cache.path(), &of("ours", 9));
+            depot::Manifest::parse(&std::fs::read(&path).unwrap()).unwrap().files[0].name.clone()
+        };
+        assert_eq!(there(&of("steam's", 9).to_bytes()), "steam's");
+        // Incomplete, as older versions wrote them, or cut short.
+        assert_eq!(there(&of("old", 0).to_bytes()), "ours");
+        assert_eq!(there(&of("steam's", 9).to_bytes()[..20]), "ours");
+        std::fs::remove_file(&path).unwrap();
+        cache_manifest(cache.path(), &of("ours", 9));
+        assert!(path.is_file());
+    }
+
+    /// The names that only Windows refuses are files like any other here, for
+    /// the download, the check of the installed game, and for moving it or
+    /// backing it up.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_game_with_names_that_windows_refuses_is_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let app = OwnedApp { app_id: 10, name: "Game".into(), ..Default::default() };
+        let req = crate::tools::request(10, root.path(), vec![]);
+        for folder in ["steamapps/common", "depotcache"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        // The SHA-1 of nothing: the files are empty.
+        let sha = vec![0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55, 0xbf, 0xef, 0x95, 0x60, 0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09];
+        let files = ["lua/aux.lua", "shot 12:30.png", "plain.txt"].map(|n| depot::manifest::FileEntry { name: n.into(), sha: sha.clone(), ..Default::default() });
+        let manifest = depot::Manifest { depot: 11, gid: 42, created: 9, files: files.to_vec(), ..Default::default() };
+        let job = depot::DepotJob { depot: 11, manifest: manifest.clone(), key: vec![0; 32], old: None };
+        depot::install(Arc::new(depot::Cdn::new(vec![])), &game_folder(&req, &app).unwrap(), vec![job], Default::default()).await.unwrap();
+        cache_manifest(&root.path().join("depotcache"), &manifest);
+        write_app_manifest(&req, &app, "Game", &[(11, 42, 0, None)], &vdf::Obj::default(), 0, 7).unwrap();
+        let game = local::scan_library(root.path()).pop().unwrap();
+        let report = local::manage::verify(root.path(), &game, &Default::default());
+        assert_eq!((report.files, report.ok, report.corrupt, report.missing), (3, 3, vec![], vec![]));
+        // It can also be backed up, moved and restored.
+        let [moved, restored] = ["moved", "restored"].map(|name| root.path().join(name));
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(&restored).unwrap();
+        local::manage::backup_game(&game, &root.path().join("backup"), &Default::default()).unwrap();
+        local::manage::move_game(&game, &moved, &Default::default(), &|_| false).unwrap();
+        local::manage::restore_game(&root.path().join("backup"), &restored, &Default::default()).unwrap();
+        for library in [moved, restored] {
+            assert!(["lua/aux.lua", "shot 12:30.png", "plain.txt"].iter().all(|f| library.join("steamapps/common/Game").join(f).is_file()), "{library:?}");
+        }
+    }
+
+    /// An update keeps what the player chose in Steam, and leaves nothing that
+    /// says that one is under way.
+    #[test]
+    fn an_update_keeps_the_choices_in_the_app_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let acf = root.path().join("steamapps/appmanifest_10.acf");
+        std::fs::create_dir_all(acf.parent().unwrap()).unwrap();
+        let app = OwnedApp { app_id: 10, name: "Game".into(), branches: vec![model::Branch { name: "public".into(), build_id: 222, ..Default::default() }], ..Default::default() };
+        let req = crate::tools::request(10, root.path(), vec![]);
+        let keys = [
+            "LauncherPath", "LastPlayed", "AutoUpdateBehavior", "AllowOtherDownloadsWhileRunning", "StateFlags", "buildid", "TargetBuildID", "ScheduledAutoUpdate",
+            "UpdateResult", "StagingSize", "BytesToDownload", "BytesDownloaded", "BytesToStage", "BytesStaged",
+        ];
+        let write = || {
+            write_app_manifest(&req, &app, "Game", &[(11, 42, 100, None)], &vdf::Obj::default(), 100, 7).unwrap();
+            let doc = vdf::parse(&std::fs::read_to_string(&acf).unwrap()).unwrap();
+            assert_eq!(std::fs::read_dir(acf.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
+            keys.map(|k| doc.obj("AppState").unwrap().str(k).unwrap_or("-").to_string())
+        };
+        assert_eq!(write(), ["-", "0", "0", "0", "4", "222", "222", "0", "0", "0", "0", "0", "0", "0"]);
+        std::fs::write(
+            &acf,
+            r#""AppState" { "LauncherPath" "C:\\Steam\\steam.exe" "StateFlags" "1030" "LastPlayed" "1700000000" "StagingSize" "5" "buildid" "111" "UpdateResult" "4"
+                "BytesToDownload" "9" "BytesDownloaded" "3" "BytesToStage" "8" "BytesStaged" "2" "TargetBuildID" "222" "AutoUpdateBehavior" "2"
+                "AllowOtherDownloadsWhileRunning" "1" "ScheduledAutoUpdate" "1700000999" }"#,
+        )
+        .unwrap();
+        assert_eq!(write(), [r"C:\Steam\steam.exe", "1700000000", "2", "1", "4", "222", "222", "0", "0", "0", "0", "0", "0", "0"]);
     }
 
     #[test]
@@ -892,21 +1085,13 @@ mod cancel_tests {
                     name: "../victim.txt".into(),
                     size: 8,
                     sha: vec![0; 20],
-                    chunks: vec![],
-                    directory: false,
-                    executable: false,
-                    install_script: false,
-                    link: None,
+                    ..Default::default()
                 },
                 depot::manifest::FileEntry {
                     name: "dlc.pak".into(),
                     size: 3,
                     sha: vec![0; 20],
-                    chunks: vec![],
-                    directory: false,
-                    executable: false,
-                    install_script: false,
-                    link: None,
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -935,6 +1120,24 @@ mod cancel_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn only_the_dlc_that_is_given_up_goes() {
+        let root = std::env::temp_dir().join(format!("sir-unwanted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let game = root.join("steamapps/common/Game");
+        std::fs::create_dir_all(&game).unwrap();
+        let depot_of = |depot, name: &str| {
+            std::fs::write(game.join(name), b"x").unwrap();
+            let file = depot::manifest::FileEntry { name: name.into(), size: 1, ..Default::default() };
+            depot::Manifest { depot, gid: 1, files: vec![file], ..Default::default() }
+        };
+        let all = [depot_of(11, "game.exe"), depot_of(71, "first.pak"), depot_of(72, "second.pak")];
+        // The game was there before, the first DLC is still wanted.
+        remove_unwanted(&crate::tools::request(1, &root, vec![]), &game, &all, &[(11, 1)], &[71].into());
+        assert!(game.join("game.exe").exists() && game.join("first.pak").exists() && !game.join("second.pak").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_dropped_depot_takes_its_links_along() {
@@ -944,7 +1147,7 @@ mod cancel_tests {
         std::fs::create_dir_all(&game).unwrap();
         std::fs::create_dir_all(root.join("depotcache")).unwrap();
         let file = |name: &str, link: Option<&str>| depot::manifest::FileEntry {
-            name: name.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: link.map(Into::into),
+            name: name.into(), link: link.map(Into::into), ..Default::default()
         };
         let dlc = depot::Manifest { depot: 77, gid: 1, files: vec![file("libdlc.so.1.2", None), file("libdlc.so", Some("libdlc.so.1.2"))], ..Default::default() };
         std::fs::write(root.join("depotcache/77_1.manifest"), dlc.to_bytes()).unwrap();
@@ -963,12 +1166,14 @@ mod cancel_tests {
             name: name.into(),
             ..Default::default()
         };
-        for bad in ["..", ".", "../outside", "a/b", r"a\b", "/etc", r"C:\Windows", "CON", "game.sirpart"] {
+        for bad in ["..", ".", "../outside", "a/b", r"a\b", "/etc", r"C:\Windows", "game.sirpart"] {
             assert!(install_folder_name(&mk(bad, "Good")).is_err(), "accepted {bad:?}");
         }
+        // Only Windows can't have a folder of this name.
+        assert_eq!(install_folder_name(&mk("CON", "Good")).is_err(), cfg!(windows));
         assert!(install_folder_name(&mk("", "..")).is_err());
         assert!(install_folder_name(&mk("", "../outside")).is_err());
-        assert!(install_folder_name(&mk("", "NUL")).is_err());
+        assert_eq!(install_folder_name(&mk("", "NUL")).is_err(), cfg!(windows));
         assert_eq!(install_folder_name(&mk("Half-Life 2", "HL2")).unwrap(), "Half-Life 2");
         assert_eq!(install_folder_name(&mk("", "Half-Life: Source")).unwrap(), "Half-Life_ Source");
     }
