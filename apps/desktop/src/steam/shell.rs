@@ -662,7 +662,7 @@ fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
     let mut again = false;
     if state.web.is_some() {
         let rect = Rect::from_min_size(row.min, vec2(24.0, 22.0));
-        let resp = spot(ui, "reload", rect, t!("Reload"));
+        let resp = spot(ui, "reload", rect, t!("Reload|steam"));
         let k = over(ui, &resp, 0.15);
         ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
         glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyphs::RELOAD, w::mix(IDLE, SOFT, k));

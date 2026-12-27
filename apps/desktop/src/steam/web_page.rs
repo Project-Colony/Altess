@@ -447,7 +447,7 @@ impl WebPage {
                 hit
             };
             if menu.selection {
-                if entry(ui, t!("Copy"), true) {
+                if entry(ui, t!("Copy|steam"), true) {
                     self.say(Input::Copy);
                 }
             } else if let Some(link) = &menu.link {
@@ -463,13 +463,13 @@ impl WebPage {
                     ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
             } else {
-                if entry(ui, t!("Back"), seen.back) {
+                if entry(ui, t!("Back|page"), seen.back) {
                     self.say(Input::Back);
                 }
-                if entry(ui, t!("Forward"), seen.forward) {
+                if entry(ui, t!("Forward|page"), seen.forward) {
                     self.say(Input::Forward);
                 }
-                if entry(ui, t!("Reload"), true) {
+                if entry(ui, t!("Reload|steam"), true) {
                     self.say(Input::Reload);
                 }
                 if entry(ui, t!("Copy page URL|steam"), true) {
