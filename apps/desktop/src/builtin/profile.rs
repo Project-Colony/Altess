@@ -107,6 +107,8 @@ pub struct Profile {
     comment_start: std::collections::HashMap<SteamId, u32>,
     /// Editing your profile ("Edit profile" pages).
     edit: edit::EditState,
+    /// The pages of badges in the Steam interface.
+    badges: pages::steam_badges::State,
 }
 
 impl Profile {
@@ -142,6 +144,7 @@ impl Extension for Profile {
             _ => {}
         }
         self.edit_event(event, ctx);
+        self.steam_badges_event(event, ctx);
         if let client::Event::AliasesCleared(result) = event {
             match result {
                 Ok(()) => ctx.toast(t!("Name history cleared")),
@@ -182,6 +185,7 @@ impl Extension for Profile {
         if self.section == Section::Cards {
             self.cards = (parts.next().and_then(|a| a.parse().ok()).unwrap_or(0), parts.next() == Some("foil"));
         }
+        self.badges.opened();
         self.games_search.clear();
     }
 
@@ -242,7 +246,7 @@ impl Extension for Profile {
             Section::Reviews => "recommended/",
             Section::Groups => "groups/",
             Section::CommonGroups => "groupscommon/",
-            Section::Cards => "badges/",
+            Section::Cards => &format!("gamecards/{}/{}", self.cards.0, if self.cards.1 { "?border=1" } else { "" }),
             Section::Edit => "edit/info",
             Section::Profile => "",
         };
@@ -310,7 +314,8 @@ impl Extension for Profile {
                         return self.edit_page(ui, &t, ctx);
                     }
                     other => {
-                        ui.add_space(40.0);
+                        // The badges of the Steam interface begin with a head of their own.
+                        ui.add_space(if ui::steam(&t) && matches!(other, Section::Badges | Section::Cards) { 0.0 } else { 40.0 });
                         return self.list_page(ui, &t, ctx, id, &display_name, mine, other);
                     }
                 }
@@ -661,7 +666,7 @@ impl Profile {
             self.social_requested.remove(&id);
         } else if self.social_requested.insert(id) {
             if !have_badges {
-                ctx.send(Command::LoadBadges { steam_id: id });
+                ctx.send(Command::LoadBadges { steam_id: id, language: i18n::language().steam_name().into(), order: Default::default(), page: 1 });
             }
             if !have_comments {
                 ctx.send(Command::LoadComments { steam_id: id, start: 0 });

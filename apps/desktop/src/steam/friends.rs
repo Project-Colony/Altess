@@ -168,6 +168,18 @@ pub fn open(app: &mut SteamApp) {
     app.steam.friends.asked = true;
 }
 
+/// [`open`] for a page, which doesn't have the app at hand: it is done in the next frame.
+pub fn open_later(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("steam-open-friends"), true));
+    ctx.request_repaint();
+}
+
+pub fn open_asked(app: &mut SteamApp, ctx: &egui::Context) {
+    if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("steam-open-friends"))).is_some() {
+        open(app);
+    }
+}
+
 /// The questions that another part of Aurora asks about a friend, in place of
 /// `shell::friend_dialogs`.
 pub fn questions(app: &mut SteamApp, ctx: &egui::Context) -> bool {

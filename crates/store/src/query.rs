@@ -112,6 +112,8 @@ pub struct QueryItem {
     /// 231x87, and the tall one of the front page, 374x448.
     pub small: Option<String>,
     pub tall: Option<String>,
+    /// The small square one, as in the library.
+    pub icon: Option<String>,
     pub price: Price,
     pub formatted_price: Option<String>,
     /// The price before the discount, as Steam formats it (sales only).
@@ -402,6 +404,7 @@ impl From<RawItem> for QueryItem {
             capsule,
             small,
             tall,
+            icon: assets.and_then(|a| a.community_icon.as_deref()).map(|hash| model::art::icon(i.appid, hash)),
             price: Price {
                 initial: initial.or(final_),
                 final_,
@@ -574,6 +577,7 @@ struct RawRelated {
 struct RawAssets {
     asset_url_format: Option<String>,
     header: Option<String>,
+    community_icon: Option<String>,
     main_capsule: Option<String>,
     small_capsule: Option<String>,
     hero_capsule: Option<String>,

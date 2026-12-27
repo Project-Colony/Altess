@@ -7,6 +7,7 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod account;
 mod chat;
 mod cloud;
 mod extras;
@@ -80,6 +81,10 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ];
         let depot = |id, language: &str, dlc_app, size| model::DepotInfo { id, language: language.into(), dlc_app, manifests: vec![("public".into(), 1, size)], ..Default::default() };
         a.depots = vec![depot(621, "", None, 11 << 30), depot(622, "french", None, 640 << 20), depot(623, "german", None, 655 << 20), depot(624, "", Some(6202), 267_900_000)];
+    }
+    // Free to play: these can be taken off the account again.
+    for a in apps.iter_mut().filter(|a| [440, 570, 730].contains(&a.app_id)) {
+        a.removal = model::Removal::Free;
     }
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
@@ -540,36 +545,7 @@ fn inventory(me: u64, now: u64) -> Vec<Event> {
     out.push(Event::Locations { country: None, state: None, result: Ok(demo_locations(None, None)) });
     out.push(Event::Locations { country: Some("US".into()), state: None, result: Ok(demo_locations(Some("US"), None)) });
     out.push(Event::Locations { country: Some("US".into()), state: Some("WA".into()), result: Ok(demo_locations(Some("US"), Some("WA"))) });
-    let badge = |title: &str, detail: &str, unlocked: &str| model::Badge { title: title.into(), detail: detail.into(), unlocked: unlocked.into(), ..Default::default() };
-    out.push(Event::Badges {
-        steam_id: me,
-        result: Ok(model::Badges {
-            level: 18,
-            xp: "1,915 XP".into(),
-            next: "85 XP to reach Level 19".into(),
-            progress: 0.6,
-            items: vec![
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/gamecards/413150/"), ..badge("Stardew Valley Badge", "Level 2, 200 XP", "Unlocked 9 Mar, 2023") },
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/badges/1"), ..badge("Years of Service", "300 XP", "Unlocked 3 Feb, 2019") },
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/badges/2"), ..badge("Community Leader", "100 XP", "Unlocked 14 Jun, 2021") },
-                model::Badge { url: format!("https://steamcommunity.com/profiles/{me}/badges/13"), ..badge("Game Collector", "250 XP", "Unlocked 2 Jan, 2024") },
-            ],
-        }),
-    });
-    // Its card collection (`--page=profile --arg=<id>/cards/413150`).
-    let card = |name: &str, n: u32, count: u32| model::Card { name: name.into(), count, series: format!("{n} of 6, Series 1"), image: model::art::header(413150) };
-    out.push(Event::CardSet {
-        steam_id: me,
-        app_id: 413150,
-        foil: false,
-        result: Ok(model::CardSet {
-            title: "Stardew Valley Badge".into(),
-            badge: Some(model::CardBadge { name: "Farmhand".into(), icon: None, level: "Level 2, 200 XP".into(), unlocked: "Unlocked 9 Mar, 2023".into() }),
-            playtime: "212 hrs on record".into(),
-            drops: "No card drops remaining".into(),
-            cards: vec![card("Abigail", 1, 2), card("Linus", 2, 0), card("Shane", 3, 1), card("Krobus", 4, 0), card("Pierre's Shop", 5, 3), card("Spring Festival", 6, 1)],
-        }),
-    });
+    out.extend(account::Account::new(me).events());
     let review = |app_id, recommended, hours: &str, text: &str| model::UserReview {
         app_id,
         recommended,
@@ -859,6 +835,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
         let mut agreed: Vec<String> = Vec::new();
+        let mut account = account::Account::new(me);
         loop {
             let next = voice.next();
             let cmd = tokio::select! {
@@ -869,7 +846,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
             };
             let Some(cmd) = cmd else { break };
-            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
+            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).chain(account.answer(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
                     ordinal += 1;

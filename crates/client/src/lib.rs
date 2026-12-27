@@ -65,6 +65,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod once;
 pub mod recordings;
 pub mod screenshots;
 mod friend_categories;
@@ -336,7 +337,8 @@ pub enum Command {
     PostComment { steam_id: SteamId, text: String },
     /// Delete a comment (on your profile, or one you wrote).
     DeleteComment { steam_id: SteamId, comment_id: u64 },
-    LoadBadges { steam_id: SteamId },
+    /// Its level and a page (from 1) of its badges. `language` is Steam's name.
+    LoadBadges { steam_id: SteamId, language: String, order: model::BadgeOrder, page: u32 },
     /// A page (1-based) of a profile's reviews.
     LoadReviews { steam_id: SteamId, page: u32 },
     /// A game's reviews (Steam language name or "all"). `cursor`: the next
@@ -346,6 +348,18 @@ pub enum Command {
     LoadDiscoveryQueue { country: String, rebuild: bool },
     /// Load your Steam Points Shop balance.
     LoadPointsBalance,
+    /// What the account has of the community items of these games.
+    LoadOwnedItems { apps: Vec<AppId> },
+    /// The games whose emoticons and backgrounds the account may buy with points.
+    LoadRewardApps,
+    /// Spend points: only for a click of the user on the price.
+    BuyReward(once::Order),
+    /// Whether a sale gives an item away today. `language` is Steam's name.
+    LoadGift { language: String },
+    /// Take it: only for a click of the user.
+    TakeGift { language: String },
+    /// Use an item of the Points Shop that the account has. `class`: [`store::points::class`].
+    EquipReward { class: u32, app_id: AppId, id: u64 },
     /// Mark a game in your discovery queue as seen ("Next in queue").
     SkipDiscoveryQueueItem { app_id: AppId },
     /// "Not interested" (or undo it) on a store game.
@@ -369,7 +383,9 @@ pub enum Command {
     /// The groups a profile belongs to.
     LoadGroups { steam_id: SteamId },
     /// A game's trading-card collection on a profile (`foil`: the foil set).
-    LoadCardSet { steam_id: SteamId, app_id: AppId, foil: bool },
+    LoadCardSet { steam_id: SteamId, app_id: AppId, foil: bool, language: String },
+    /// Make the cards of your set into its badge: only for a click of the user.
+    CraftBadge { app_id: AppId, foil: bool, craft: model::Craft },
     LoadNotifications,
     /// Mark notifications as read (empty = all).
     MarkNotificationsRead { ids: Vec<u64> },
@@ -526,6 +542,8 @@ pub enum Command {
     /// Add a free-to-play game to the account, like Steam's "Play Game" /
     /// "Add to Library" on a free game's store page.
     RequestFreeLicense { app_id: AppId },
+    /// Take a game off the account for good: only for a click of the user.
+    GiveUpGame { app_id: AppId },
     /// Download every subscribed Workshop item of an installed game that
     /// is missing or outdated (also done before each launch, like Steam).
     SyncWorkshop { app_id: AppId },
@@ -680,13 +698,19 @@ impl std::fmt::Debug for Command {
             Command::ClearAliases => f.write_str("ClearAliases"),
             Command::PostComment { steam_id, text } => f.debug_struct("PostComment").field("steam_id", steam_id).field("text", text).finish(),
             Command::DeleteComment { steam_id, comment_id } => f.debug_struct("DeleteComment").field("steam_id", steam_id).field("comment_id", comment_id).finish(),
-            Command::LoadBadges { steam_id } => f.debug_struct("LoadBadges").field("steam_id", steam_id).finish(),
+            Command::LoadBadges { steam_id, language, order, page } => f.debug_struct("LoadBadges").field("steam_id", steam_id).field("language", language).field("order", order).field("page", page).finish(),
             Command::LoadReviews { steam_id, page } => f.debug_struct("LoadReviews").field("steam_id", steam_id).field("page", page).finish(),
             Command::LoadAppReviews { app_id, language, cursor, filter } => {
                 f.debug_struct("LoadAppReviews").field("app_id", app_id).field("language", language).field("cursor", cursor).field("filter", filter).finish()
             }
             Command::LoadDiscoveryQueue { country, rebuild } => f.debug_struct("LoadDiscoveryQueue").field("country", country).field("rebuild", rebuild).finish(),
             Command::LoadPointsBalance => write!(f, "LoadPointsBalance"),
+            Command::LoadOwnedItems { apps } => f.debug_struct("LoadOwnedItems").field("apps", apps).finish(),
+            Command::LoadRewardApps => f.write_str("LoadRewardApps"),
+            Command::BuyReward(order) => f.debug_tuple("BuyReward").field(order).finish(),
+            Command::LoadGift { language } => f.debug_struct("LoadGift").field("language", language).finish(),
+            Command::TakeGift { language } => f.debug_struct("TakeGift").field("language", language).finish(),
+            Command::EquipReward { class, app_id, id } => f.debug_struct("EquipReward").field("class", class).field("app_id", app_id).field("id", id).finish(),
             Command::SkipDiscoveryQueueItem { app_id } => f.debug_struct("SkipDiscoveryQueueItem").field("app_id", app_id).finish(),
             Command::IgnoreApp { app_id, ignore } => f.debug_struct("IgnoreApp").field("app_id", app_id).field("ignore", ignore).finish(),
             Command::FollowApp { app_id, follow } => f.debug_struct("FollowApp").field("app_id", app_id).field("follow", follow).finish(),
@@ -698,7 +722,8 @@ impl std::fmt::Debug for Command {
             Command::VoteReview { review, vote } => f.debug_struct("VoteReview").field("review", review).field("vote", vote).finish(),
             Command::LoadStoreRecommendations { language } => f.debug_struct("LoadStoreRecommendations").field("language", language).finish(),
             Command::LoadGroups { steam_id } => f.debug_struct("LoadGroups").field("steam_id", steam_id).finish(),
-            Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
+            Command::LoadCardSet { steam_id, app_id, foil, language } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).field("language", language).finish(),
+            Command::CraftBadge { app_id, foil, craft } => f.debug_struct("CraftBadge").field("app_id", app_id).field("foil", foil).field("craft", craft).finish(),
             Command::LoadNotifications => f.write_str("LoadNotifications"),
             Command::MarkNotificationsRead { ids } => f.debug_struct("MarkNotificationsRead").field("ids", ids).finish(),
             Command::SetNotifyPrefs(prefs) => f.debug_tuple("SetNotifyPrefs").field(prefs).finish(),
@@ -777,6 +802,7 @@ impl std::fmt::Debug for Command {
             Command::RestoreGame { backup_dir, dest_library } => f.debug_struct("RestoreGame").field("backup_dir", backup_dir).field("dest_library", dest_library).finish(),
             Command::CancelRestore => f.write_str("CancelRestore"),
             Command::RequestFreeLicense { app_id } => f.debug_struct("RequestFreeLicense").field("app_id", app_id).finish(),
+            Command::GiveUpGame { app_id } => f.debug_struct("GiveUpGame").field("app_id", app_id).finish(),
             Command::SyncWorkshop { app_id } => f.debug_struct("SyncWorkshop").field("app_id", app_id).finish(),
             Command::InspectInputConfig { key, .. } => f.debug_tuple("InspectInputConfig").field(key).finish(),
             Command::QueryControllerLayouts { key, .. } => f.debug_tuple("QueryControllerLayouts").field(key).finish(),
@@ -1017,7 +1043,8 @@ pub enum Event {
     RecentPlayers(Result<Vec<model::RecentPlayer>, String>),
     CoplayRecorded { steam_id: SteamId, app_id: AppId, time: u64 },
     Blocked { steam_id: SteamId, result: Result<bool, String> },
-    Badges { steam_id: SteamId, result: Result<model::Badges, String> },
+    /// Answer to [`Command::LoadBadges`].
+    Badges { steam_id: SteamId, order: model::BadgeOrder, page: u32, result: Result<model::Badges, String> },
     Reviews { steam_id: SteamId, page: u32, result: Result<model::UserReviews, String> },
     /// A page of a game's reviews (`more`: added after the loaded ones).
     AppReviews { app_id: AppId, filter: model::ReviewFilter, more: bool, result: Result<model::AppReviews, String> },
@@ -1025,6 +1052,16 @@ pub enum Event {
     DiscoveryQueue(Result<Vec<AppId>, String>),
     /// Your Steam Points Shop balance.
     PointsBalance(Result<u64, String>),
+    /// What the account has of the community items of these games.
+    OwnedItems { apps: Vec<AppId>, result: Result<Vec<once::OwnedItem>, String> },
+    /// The games whose emoticons and backgrounds the account may buy.
+    RewardApps(Result<Vec<AppId>, String>),
+    /// Answer to [`Command::BuyReward`]. [`Event::OwnedItems`] and the balance come before it.
+    RewardBought { defid: u64, result: Result<(), once::Miss> },
+    /// Answer to [`Command::LoadGift`] and [`Command::TakeGift`] (`taken`).
+    Gift { taken: bool, result: Result<once::Gift, once::Miss> },
+    /// Answer to [`Command::EquipReward`].
+    RewardEquipped { id: u64, result: Result<(), String> },
     /// "Not interested" was saved (or reverted if `result.is_err()`).
     AppIgnored { app_id: AppId, ignored: bool, result: Result<(), String> },
     /// Games you follow on Steam.
@@ -1042,6 +1079,8 @@ pub enum Event {
     TradeOfferSent { partner: SteamId, result: Result<model::TradeOfferSent, String> },
     Groups { steam_id: SteamId, result: Result<Vec<model::UserGroup>, String> },
     CardSet { steam_id: SteamId, app_id: AppId, foil: bool, result: Result<model::CardSet, String> },
+    /// Answer to [`Command::CraftBadge`].
+    BadgeCrafted { app_id: AppId, foil: bool, result: Result<model::Crafted, once::Miss> },
     /// The full notification list (replaces the old one).
     Notifications(model::Notifications),
     /// New notifications just arrived (for a toast).
@@ -1123,6 +1162,8 @@ pub enum Event {
     RestoreFinished { result: Result<local::manage::RestoreReport, String> },
     /// Answer to [`Command::RequestFreeLicense`].
     FreeLicense { app_id: AppId, result: Result<(), String> },
+    /// Answer to [`Command::GiveUpGame`].
+    GameGivenUp { app_id: AppId, result: Result<(), once::Miss> },
     /// Workshop items were downloaded (or failed) for a game.
     WorkshopSync { app_id: AppId, result: Result<crate::workshop::Report, String> },
     /// Controller bindings / action sets inspected for a game.

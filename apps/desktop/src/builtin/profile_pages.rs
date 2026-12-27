@@ -9,6 +9,9 @@ use i18n::t;
 use model::SteamId;
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/badges.rs"]
+pub(super) mod steam_badges;
+
 /// Reviews per page on Steam.
 const REVIEWS_PER_PAGE: u32 = 10;
 
@@ -16,6 +19,9 @@ impl Profile {
     /// Badges, reviews or groups, with a way back to the profile.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn list_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, name: &str, mine: bool, section: Section) {
+        if self.steam_badges(ui, t, ctx, id, name, mine, section) {
+            return;
+        }
         ui.horizontal(|ui| {
             // A card collection is reached from the badges.
             let (label, to) = if section == Section::Cards { (t!("Back to badges"), format!("{id}/{}", Section::Badges.slug())) } else { (t!("Back to profile"), id.to_string()) };
@@ -91,7 +97,7 @@ impl Profile {
     fn card_set(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId) {
         let (app, foil) = self.cards;
         if self.lists_requested.insert((id, Section::Cards, app * 2 + u32::from(foil))) {
-            ctx.send(Command::LoadCardSet { steam_id: id, app_id: app, foil });
+            ctx.send(Command::LoadCardSet { steam_id: id, app_id: app, foil, language: i18n::language().steam_name().into() });
         }
         let set = match ctx.state.card_sets.get(&(id, app, foil)).cloned() {
             None => {
