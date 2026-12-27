@@ -4319,6 +4319,11 @@ impl Library {
         }
     }
 
+    /// "Exit game?" for a game whose page may not be open.
+    pub(crate) fn ask_stop(&mut self, id: AppId) {
+        self.dialog = Some(Dialog::Stop(id));
+    }
+
     /// Whether the questions before an install and an uninstall come from
     /// [`Library::background_dialogs`]. The in-game overlay shows the library
     /// too, in a window of its own, and asks there.

@@ -753,7 +753,7 @@ impl Library {
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
         self.steam_pc_question(ui, ctx);
         let (title, text, yes) = match self.dialog {
-            Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
+            Some(Dialog::Stop(id)) if ctx.state.running.contains(&id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
             Some(Dialog::RemoveCustom(id)) if let Some(i) = self.custom_index(id) => (
                 t!("Remove non-Steam game from your library"),
                 t!("The pictures and the Proton version that you chose for {name} are lost.", name = self.custom[i].name),

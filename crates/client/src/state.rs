@@ -206,6 +206,8 @@ pub struct State {
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
     pub launching: Option<AppId>,
     pub playing: Option<AppId>,
+    /// Everything that Aurora has started and that runs: SteamVR goes on behind its games.
+    pub running: std::collections::HashSet<AppId>,
     /// The running game's lobby, if it's in one ("Invite to lobby").
     pub game_lobby: Option<u64>,
     /// The running game's join string, rich presence `connect` ("Invite to game").
@@ -911,6 +913,7 @@ impl State {
                     self.launching = None;
                 }
                 self.playing = Some(*app_id);
+                self.running.insert(*app_id);
                 self.game_lobby = None;
                 self.game_connect = None;
                 // Show it on our own status right away, like Steam (unless
@@ -922,6 +925,7 @@ impl State {
                 }
             }
             Event::GameStopped { app_id } => {
+                self.running.remove(app_id);
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }

@@ -9,7 +9,7 @@ use crate::builtin::community_home;
 use crate::login;
 use client::{Command, Link};
 use egui::{Align, Color32, Ui};
-use extensions::Action;
+use extensions::{Action, Env};
 use i18n::t;
 use model::{Persona, PersonaState, SteamId};
 use ui::Theme;
@@ -255,11 +255,15 @@ const STEAM_VR: model::AppId = 250820;
 /// Whether SteamVR runs, `None` while it is not installed. Steam also waits for
 /// a headset; only SteamVR itself could tell Aurora about that.
 pub fn steam_vr(local: &local::LocalState, state: &client::State) -> Option<bool> {
-    local.games.iter().any(|g| g.app_id == STEAM_VR).then(|| [state.playing, state.launching].contains(&Some(STEAM_VR)))
+    local.games.iter().any(|g| g.app_id == STEAM_VR).then(|| state.running.contains(&STEAM_VR) || state.launching == Some(STEAM_VR))
 }
 
 pub fn toggle_steam_vr(app: &mut SteamApp, ctx: &egui::Context, runs: bool, actions: &mut Vec<Action>) {
-    if runs {
+    // A game in the headset ends with it, so that is asked first. Steam does not ask.
+    if runs && app.state.playing.is_some_and(|id| id != STEAM_VR) {
+        let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions };
+        app.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.ask_stop(STEAM_VR));
+    } else if runs {
         app.client.send(Command::StopGame { app_id: STEAM_VR });
     } else {
         app.route_link(ctx, &format!("steam://run/{STEAM_VR}"), actions);
@@ -447,8 +451,13 @@ mod tests {
             last_updated: None, last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
         });
         assert_eq!(steam_vr(&local, &state), Some(false));
-        state.playing = Some(STEAM_VR);
-        assert_eq!(steam_vr(&local, &state), Some(true));
+        // It runs on behind the games in the headset, and after them.
+        for event in [client::Event::GameStarted { app_id: STEAM_VR }, client::Event::GameStarted { app_id: 546560 }, client::Event::GameStopped { app_id: 546560 }] {
+            state.apply(&event);
+            assert_eq!(steam_vr(&local, &state), Some(true), "{event:?}");
+        }
+        state.apply(&client::Event::GameStopped { app_id: STEAM_VR });
+        assert_eq!(steam_vr(&local, &state), Some(false));
     }
 
     #[test]
