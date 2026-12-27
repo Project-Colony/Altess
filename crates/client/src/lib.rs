@@ -47,6 +47,8 @@ pub mod chat_groups;
 mod chat_attachments;
 pub use chat_attachments::ChatPicture;
 mod devices;
+pub mod agreements;
+pub mod broadcast;
 pub mod client_comm;
 mod notify;
 mod notify_prefs;
@@ -92,7 +94,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{Errand, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -381,6 +383,9 @@ pub enum Command {
     LoadDevices,
     /// Sign one of them out, by its [`model::SignedInDevice::id`].
     SignOutDevice { id: u64 },
+    /// Watch the Steam broadcast of somebody, who is asked first if need be.
+    /// Answered with [`Event::Broadcast`], also more than once. `None` stops.
+    WatchBroadcast(Option<SteamId>),
     /// A page that shows the other computers of the account is open. Send it
     /// again now and then while it stays open: only what is due goes to Steam.
     LoadRemotePcs,
@@ -435,6 +440,12 @@ pub enum Command {
     /// list is visible has to stop at `Failed`, or it asks on every frame.
     LoadGameActivity { app_id: AppId, language: String, before: u64 },
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
+    /// Ask for the product key of an owned game. Answered with [`Event::CdKey`].
+    LoadCdKey { app_id: AppId, key: model::CdKey },
+    /// Ask for the text of an agreement. Answered with [`Event::AgreementText`].
+    LoadAgreement { url: String, language: String },
+    /// The player accepted an agreement of a game.
+    AcceptAgreement { id: String, version: u32 },
     /// Redeem a product key (CD key).
     ActivateKey { key: String },
     /// Install or update a game (queued; one download runs at a time).
@@ -682,6 +693,10 @@ impl std::fmt::Debug for Command {
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::LoadAgreement { url, language } => f.debug_struct("LoadAgreement").field("url", url).field("language", language).finish(),
+            Command::AcceptAgreement { id, version } => f.debug_struct("AcceptAgreement").field("id", id).field("version", version).finish(),
+            Command::LoadCdKey { app_id, .. } => f.debug_struct("LoadCdKey").field("app_id", app_id).finish_non_exhaustive(),
+            Command::WatchBroadcast(who) => f.debug_tuple("WatchBroadcast").field(who).finish(),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
             Command::LoadRemotePcs => f.write_str("LoadRemotePcs"),
             Command::AskRemotePc { pc, ask } => f.debug_struct("AskRemotePc").field("pc", pc).field("ask", ask).finish(),
@@ -865,6 +880,17 @@ pub enum Event {
     SavesElsewhere { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, from: PathBuf },
     /// They are where the game is now, and it can be launched.
     SavesBrought { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
+    /// A start or a first install paused because the game has license agreements
+    /// that the player hasn't accepted. Send `then` again once they are.
+    AgreementsWait { app_id: AppId, agreements: Vec<model::Agreement>, then: Box<Command> },
+    /// A start paused because the game has several launch entries. Choose one with
+    /// [`choose_launch_entry`] or [`set_app_launch_entry`], then send the launch
+    /// again with [`LaunchArgs::entry_chosen`].
+    LaunchChoice { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, entries: Vec<model::LaunchOption> },
+    /// A start paused because the game may ask for its product key. Show that, then
+    /// send the launch again with [`LaunchArgs::key_shown`].
+    CdKeyFirst { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
+    AgreementText { url: String, language: String, result: Result<agreements::Text, String> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
@@ -1003,6 +1029,10 @@ pub enum Event {
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),
     Devices(Result<Vec<model::SignedInDevice>, String>),
+    Broadcast { steam_id: SteamId, answer: broadcast::Answer },
+    /// The product key of a game, or why there is none. [`State`] doesn't keep
+    /// it: it belongs to the dialog that asked.
+    CdKey { app_id: AppId, result: Result<model::Secret, String> },
     /// Answer to [`Command::SignOutDevice`].
     DeviceSignedOut { id: u64, result: Result<(), String> },
     /// The other computers that are signed in to the account (full list).

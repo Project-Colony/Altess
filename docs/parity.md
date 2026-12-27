@@ -81,6 +81,7 @@ adding funds included.
 | Queue, pause, resume, cancel; the download survives a restart and resumes | Done |
 | Separate network and disk speeds, and what it's doing (downloading, writing to disk, verifying) | Done |
 | Every Steam download region and partner CDNs, sorted by measured speed | Done |
+| A cache server on the home network (LanCache), found as Steam finds it | Done, but not tried with a real cache yet. Only parts of games come from it, over plain HTTP, and each is checked against the manifest |
 | Bandwidth limit, update schedule, downloads while playing, automatic updates | Done |
 | Ask before quitting during a download | Done |
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |

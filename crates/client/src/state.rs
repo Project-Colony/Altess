@@ -213,6 +213,8 @@ pub struct State {
     pub group_member_search: HashMap<GroupChatId, Vec<Persona>>,
     pub launching: Option<AppId>,
     pub playing: Option<AppId>,
+    /// Everything that Aurora has started and that runs: SteamVR goes on behind its games.
+    pub running: std::collections::HashSet<AppId>,
     /// The running game's lobby, if it's in one ("Invite to lobby").
     pub game_lobby: Option<u64>,
     /// The running game's join string, rich presence `connect` ("Invite to game").
@@ -372,7 +374,7 @@ impl State {
             Event::Locations { country, state, result: Ok(l) } => {
                 self.locations.insert((country.clone(), state.clone()), l.clone());
             }
-            Event::Locations { .. } | Event::ProfileSaved { .. } => {}
+            Event::Locations { .. } | Event::ProfileSaved { .. } | Event::Broadcast { .. } | Event::CdKey { .. } | Event::AgreementText { .. } => {}
             Event::Comments { steam_id, result } => {
                 self.comments.insert(*steam_id, result.clone());
             }
@@ -928,6 +930,7 @@ impl State {
                     self.launching = None;
                 }
                 self.playing = Some(*app_id);
+                self.running.insert(*app_id);
                 self.game_lobby = None;
                 self.game_connect = None;
                 // Show it on our own status right away, like Steam (unless
@@ -939,6 +942,7 @@ impl State {
                 }
             }
             Event::GameStopped { app_id } => {
+                self.running.remove(app_id);
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -954,7 +958,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::SavesElsewhere { app_id, .. } | Event::LaunchCancelled { app_id } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::AgreementsWait { app_id, .. } | Event::LaunchChoice { app_id, .. } | Event::CdKeyFirst { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::SavesElsewhere { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }

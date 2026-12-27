@@ -46,20 +46,13 @@ pub(crate) fn norm(name: &str) -> String {
     name.replace('\\', "/").to_lowercase()
 }
 
-/// Whether another game of the library is installed in the folder `dir` too, as
-/// Half-Life and Counter-Strike are in one.
-pub(crate) fn shared(req: &InstallRequest, dir: &Path) -> bool {
-    let same = |other: &Path| other.file_name().zip(dir.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
-    local::scan_library(&req.library).iter().any(|g| g.app_id != req.app_id && same(&g.install_dir))
-}
-
 /// Delete the files that only the given up `versions` have, and none of those in
 /// `now`. A file with another content is the player's own and stays. Returns the
 /// versions that may still be there in part: in a file that both have with another
 /// content, or anywhere if nobody can tell which files are theirs alone.
 pub(crate) fn clear(req: &InstallRequest, dir: &Path, versions: impl IntoIterator<Item = Version>, now: &[Version], list: &dyn Fn(Version) -> Option<depot::Manifest>) -> BTreeSet<Version> {
     let versions: BTreeSet<Version> = versions.into_iter().filter(|v| !now.contains(v)).collect();
-    if versions.is_empty() || shared(req, dir) {
+    if versions.is_empty() || local::manage::shares_folder(&req.library, req.app_id, dir) {
         return versions;
     }
     let mut keep: HashMap<String, Vec<u8>> = HashMap::new();

@@ -765,7 +765,14 @@ impl Downloads {
                 let on_disk = d.disk_done as f32 / d.disk_total.max(1) as f32;
                 let mut rows = Vec::new();
                 if matches!(d.phase, DownloadPhase::Downloading | DownloadPhase::Finishing) && d.download_total > 0 {
-                    let text = if d.downloaded >= d.download_total { t!("Downloading complete") } else { t!("Downloading data") };
+                    let text = if d.downloaded >= d.download_total {
+                        t!("Downloading complete")
+                    } else if d.from_cache {
+                        // Steam uses such a server too, but doesn't say so.
+                        t!("From a cache on your network")
+                    } else {
+                        t!("Downloading data")
+                    };
                     rows.push((text, sizes_short(d.shown()), part, blue));
                 }
                 let step = match d.phase {
@@ -1602,6 +1609,17 @@ mod tests {
         assert_eq!(bench.click(pos2(1268.0 - 24.0 - 18.0, 200.0 - 14.0 - 18.0)), ["hold true"]);
         let row = bench.row("App 3");
         assert_eq!(bench.click(pos2(MAIN, row)), ["start 3"]);
+    }
+
+    #[test]
+    fn a_cache_on_the_home_network_is_named() {
+        let mut state = client::State::default();
+        state.downloads.insert(1, DownloadStatus { from_cache: true, ..status(1, DownloadPhase::Downloading) });
+        let mut bench = Bench::new(state, Default::default());
+        assert!(bench.texts().iter().any(|t| t.0 == "From a cache on your network"));
+        bench.state.downloads.get_mut(&1).unwrap().from_cache = false;
+        bench.frame(vec![]);
+        assert!(bench.texts().iter().any(|t| t.0 == "Downloading data"));
     }
 
     #[test]

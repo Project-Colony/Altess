@@ -250,6 +250,7 @@ pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<
         ("library", Some(("friend", _))) => None,
         ("library", Some((_, id))) => Some(id),
         ("servers", Some(("connect", _))) => None,
+        (crate::builtin::community_home::PAGE, Some(("watch", _))) => None,
         ("library", _) if matches!(arg, "restore" | "add") => None,
         _ => Some(arg),
     }
@@ -274,8 +275,11 @@ pub enum Link {
     Install(u32),
     Uninstall(u32),
     Validate(u32),
+    CdKeys(u32),
     Store(u32),
     Connect { addr: String, password: Option<String> },
+    /// The broadcast of somebody.
+    Watch(u64),
     Page(&'static str),
     /// The friends list: a window in the Steam interface, a page elsewhere.
     Friends,
@@ -341,11 +345,13 @@ fn parse_command(command: &str) -> Option<Link> {
         "install" => Link::Install(id()?),
         "uninstall" => Link::Uninstall(id()?),
         "validate" => Link::Validate(id()?),
+        "cdkeys" => Link::CdKeys(id()?),
         "store" | "advertise" => Link::Store(id()?),
         "connect" => Link::Connect {
             addr: valid_connect_addr(parts.next()?)?,
             password: valid_connect_password(parts.next()),
         },
+        "broadcast" if parts.next() == Some("watch") => Link::Watch(parts.next()?.parse().ok()?),
         "nav" | "open" => match parts.next().unwrap_or_default() {
             "downloads" => Link::Page("downloads"),
             "friends" => Link::Friends,
@@ -1154,6 +1160,9 @@ mod tests {
             parse("steam://connect/play.example.com:27015/secret"),
             Some(Link::Connect { addr: "play.example.com:27015".into(), password: Some("secret".into()) })
         );
+        assert_eq!(parse("steam://broadcast/watch/76561198000000001"), Some(Link::Watch(76561198000000001)));
+        assert_eq!(parse("steam://broadcast/watch/me"), Some(Link::Unsupported));
+        assert_eq!(parse("steam://cdkeys/17330"), Some(Link::CdKeys(17330)));
         let connect = |addr: &str| Some(Link::Connect { addr: addr.into(), password: None });
         assert_eq!(parse("steam://connect/1.2.3.4"), connect("1.2.3.4:27015"));
         assert_eq!(parse("steam://connect/play.example.com/"), connect("play.example.com:27015"));

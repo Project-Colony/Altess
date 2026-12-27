@@ -13,7 +13,7 @@ struct Plan {
     app_id: AppId,
     /// The new library.
     to: PathBuf,
-    /// The folder of the game in `common`.
+    /// The folder of the game in `common`, or of a soundtrack in `music`.
     folder: String,
     tag: String,
     pieces: Vec<Piece>,
@@ -23,10 +23,15 @@ struct Plan {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Piece {
-    /// The folder in `steamapps`: `common` or one of [`BESIDE`].
+    /// The folder in `steamapps`: `common`, `music` or one of [`BESIDE`].
     kind: String,
     /// What was in it, see [`print_of`]. `None`: it is renamed, not copied.
     copied: Option<String>,
+}
+
+/// Whether a piece of this kind is the game itself, or a soundtrack.
+fn is_content(kind: &str) -> bool {
+    kind == "common" || kind == crate::MUSIC
 }
 
 /// The line under the plan once everything is in its new place.
@@ -82,7 +87,7 @@ fn print_of_tree(tree: &WalkedTree) -> String {
 
 impl Plan {
     fn place(&self, library: &Path, kind: &str) -> PathBuf {
-        let name = if kind == "common" { self.folder.clone() } else { self.app_id.to_string() };
+        let name = if is_content(kind) { self.folder.clone() } else { self.app_id.to_string() };
         library.join("steamapps").join(kind).join(name)
     }
 
@@ -95,7 +100,7 @@ impl Plan {
         crate::is_valid_folder_name(&self.folder)
             && !self.tag.is_empty()
             && self.tag.chars().all(|c| c.is_ascii_digit() || c == '-')
-            && self.pieces.iter().all(|p| p.kind == "common" || BESIDE.contains(&p.kind.as_str()))
+            && self.pieces.iter().all(|p| is_content(&p.kind) || BESIDE.contains(&p.kind.as_str()))
     }
 
     fn record(&self, library: &Path) -> PathBuf {
@@ -339,11 +344,11 @@ impl CutOffMove {
             left_behind.extend(noted.err());
             may_stop_here();
             // Without the game itself only its saves were on their way.
-            plan.pieces.iter().any(|p| p.kind == "common").then(|| Ok(MoveReport {
+            plan.pieces.iter().find(|p| is_content(&p.kind)).map(|content| Ok(MoveReport {
                 app_id: plan.app_id,
                 from_library: self.library.clone(),
                 to_library: plan.to.clone(),
-                new_install_dir: plan.place(&plan.to, "common"),
+                new_install_dir: plan.place(&plan.to, &content.kind),
                 bytes_moved: 0,
                 files_moved: 0,
                 workshop_moved: plan.pieces.iter().any(|p| p.kind == "workshop/content"),

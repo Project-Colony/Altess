@@ -782,6 +782,8 @@ struct Online {
     /// The library being asked from Steam (again after a failure), stopped
     /// when a newer request, a new connection or a sign-out replaces it.
     library_load: tokio::task::JoinSet<()>,
+    /// The broadcast on show: asks for it and tells Steam that it is watched.
+    broadcast: tokio::task::JoinSet<()>,
     /// Games whose files are being verified, with the check's progress.
     verifying: HashMap<AppId, std::sync::Arc<local::manage::Progress>>,
     limit_kbps: u64,
@@ -990,6 +992,7 @@ async fn online(
         without_tools: HashSet::new(),
         licenses: Vec::new(),
         library_load: Default::default(),
+        broadcast: Default::default(),
         verifying: HashMap::new(),
         active: None,
         with_steam: Default::default(),
@@ -1075,7 +1078,7 @@ async fn online(
         // the fresh one from Steam replaces it in a few seconds.
         if let Some(cache) = offline::load_account(me).filter(|c| !c.apps.is_empty()) {
             tracing::info!("showing the saved library ({} apps) while Steam sends the current one", cache.apps.len());
-            st.apps = cache.apps.iter().map(|a| (a.app_id, a.clone())).collect();
+            st.keep_apps(&cache.apps);
             sink(Event::Apps(cache.apps));
         }
         // Play time and stats from an earlier offline run go to Steam now.
@@ -1363,6 +1366,25 @@ async fn online(
                         // (or updated) before the game starts, then cloud saves.
                         let sync = if let Some(app) = st.apps.get(&app_id) {
                             let mode = st.game_launch_mode(app, &install_dir, args.controller);
+                            // The official client asks by itself.
+                            let agreements = if matches!(mode, crate::LaunchMode::OfficialSteam { .. }) { Vec::new() } else { st.agreements_left(app) };
+                            if !agreements.is_empty() {
+                                sink(Event::AgreementsWait { app_id, agreements, then: Box::new(Command::Launch { app_id, install_dir, args }) });
+                                continue;
+                            }
+                            let starts_here = !matches!(mode, crate::LaunchMode::OfficialSteam { .. }) && !st.running.contains_key(&app_id);
+                            if !args.entry_chosen && starts_here {
+                                let entries = launch::entries_to_choose(app, &install_dir, |dlc| st.apps.contains_key(&dlc));
+                                if !entries.is_empty() {
+                                    sink(Event::LaunchChoice { app_id, install_dir, args, entries });
+                                    continue;
+                                }
+                            }
+                            // Only Steam knows the key.
+                            if !args.key_shown && starts_here && st.link == Link::Online && app.cd_key.as_ref().is_some_and(|k| k.start) {
+                                sink(Event::CdKeyFirst { app_id, install_dir, args });
+                                continue;
+                            }
                             if !st.running.contains_key(&app_id) && launch::needs_anti_cheat_warning(app, &install_dir, &mode) {
                                 sink(Event::AntiCheatWarning { app_id, install_dir, args, skip_cloud: false });
                                 continue;
@@ -1569,11 +1591,21 @@ async fn online(
                             continue;
                         };
                         sink(Event::CloudSyncing { app_id, sends: false });
-                        let (conn, sink) = (conn.clone(), sink.clone());
+                        let (conn, sink, me) = (conn.clone(), sink.clone(), st.me);
+                        let by_itself = !st.cloud_off.contains(&app_id);
                         tokio::spawn(async move {
                             let _guard = guard;
                             let deleted = crate::cloud::delete(&conn, &target, &names).await;
                             let mut report = crate::cloud::sync(&conn, &target, crate::cloud::Mode::Check, None).await;
+                            // A save that found no room before may fit now.
+                            if by_itself && report.waiting > 0 && crate::cloud_game::settled(&report) {
+                                sink(Event::CloudSyncing { app_id, sends: true });
+                                report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
+                                if !crate::cloud_game::settled(&report) {
+                                    offline::add_cloud_pending(me, app_id, &install_dir);
+                                    sink(cloud_pending(me));
+                                }
+                            }
                             if let Err(e) = deleted {
                                 report.errors.push((String::new(), format!("Couldn't delete from Steam Cloud: {e}")));
                             }
@@ -2061,6 +2093,26 @@ async fn online(
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
                 }
+                Some(Command::LoadAgreement { url, language }) => {
+                    let sink = sink.clone();
+                    tokio::spawn(async move {
+                        let result = crate::agreements::text(&url, &language).await;
+                        sink(Event::AgreementText { url, language, result });
+                    });
+                }
+                Some(Command::AcceptAgreement { id, version }) => crate::agreements::accept(st.me, id, version),
+                Some(Command::LoadCdKey { app_id, key }) => st.load_cd_key(app_id, &key, sink),
+                Some(Command::WatchBroadcast(who)) => {
+                    st.broadcast.abort_all();
+                    if let Some(steam_id) = who {
+                        let (conn, sink, me, refresh, cache) = (st.conn.clone(), sink.clone(), st.me, st.refresh_token.clone(), st.web.clone());
+                        st.broadcast.spawn(async move {
+                            // A public one can be watched without the sign-in.
+                            let web = crate::market::web(&conn, me, &refresh, &cache).await.unwrap_or_else(|_| std::sync::Arc::new(crate::market::Web::anonymous()));
+                            crate::broadcast::watch(&web, steam_id, |answer| sink(Event::Broadcast { steam_id, answer })).await;
+                        });
+                    }
+                }
                 Some(Command::SignOutDevice { id }) => {
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::DeviceSignedOut { id, result: crate::devices::sign_out(&conn, id).await }) });
@@ -2235,6 +2287,11 @@ async fn online(
                         if !req.auto {
                             sink(Event::DownloadFinished { app_id: req.app_id, result: Err("The official Steam client was asked to install this game. Let it finish there first.".into()) });
                         }
+                    } else if !req.auto
+                        && !crate::download::recorded(&req)
+                        && let Some(agreements) = st.apps.get(&req.app_id).map(|app| st.agreements_left(app)).filter(|a| !a.is_empty())
+                    {
+                        sink(Event::AgreementsWait { app_id: req.app_id, agreements, then: Box::new(Command::Install(req)) });
                     } else {
                         st.add_download(req);
                         st.pump(sink, &dl_tx);
@@ -2422,7 +2479,7 @@ async fn online(
                 }
             },
             Some(apps) = apps_rx.recv() => {
-                st.apps = apps.iter().map(|a| (a.app_id, a.clone())).collect();
+                st.keep_apps(&apps);
                 sink(Event::Apps(apps));
                 // Installs queued while the saved library was showing go now.
                 if !st.apps_fresh {
@@ -3066,6 +3123,11 @@ impl Online {
             emsg::CLIENT_EMAIL_ADDR_INFO => {
                 let e: CMsgClientEmailAddrInfo = p.body()?;
                 sink(Event::Email { address: e.email_address().to_string(), validated: e.email_is_validated() });
+            }
+            emsg::CLIENT_GET_LEGACY_GAME_KEY_RESPONSE => {
+                if let Some((app_id, result)) = cd_key(&p.body) {
+                    sink(Event::CdKey { app_id, result });
+                }
             }
             emsg::CLIENT_IS_LIMITED_ACCOUNT => sink(Event::LimitedAccount(p.body::<CMsgClientIsLimitedAccount>()?.bis_limited_account())),
             emsg::CLIENT_WALLET_INFO_UPDATE => {
@@ -4049,6 +4111,25 @@ impl Online {
                 Err(e) => sink(Event::StoreError(e.to_string())),
             }
         });
+    }
+
+    /// What has to be accepted before `app` can be installed or played. Their
+    /// texts can only be read online: offline a game starts without the question,
+    /// which comes with the next start.
+    fn agreements_left(&self, app: &OwnedApp) -> Vec<model::Agreement> {
+        if self.link != Link::Online || app.agreements.is_empty() || self.running.contains_key(&app.app_id) {
+            return Vec::new();
+        }
+        let root = self.steam_root.clone().or_else(local::find_steam_root);
+        crate::agreements::waiting(app, self.me, root.as_deref(), &self.country)
+    }
+
+    fn load_cd_key(&self, app_id: AppId, key: &model::CdKey, sink: &Sink) {
+        let of = key.of.unwrap_or(app_id);
+        let body: Vec<u8> = [of.to_le_bytes(), key.system.to_le_bytes()].concat();
+        if let Err(e) = self.conn.send_struct(emsg::CLIENT_GET_LEGACY_GAME_KEY, &body) {
+            sink(Event::CdKey { app_id: of, result: Err(e.to_string()) });
+        }
     }
 
     fn activate_key(&self, key: String, sink: &Sink) {
@@ -5624,10 +5705,16 @@ impl Online {
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
 
+    /// The library, from Steam or as it was saved.
+    fn keep_apps(&mut self, apps: &[OwnedApp]) {
+        self.apps = apps.iter().map(|a| (a.app_id, a.clone())).collect();
+        local::know_apps(apps.iter().map(|a| (a.app_id, a.kind == "music")));
+    }
+
     /// Offline mode: the library and friends as they were at the last sign-in.
     fn start_offline(&mut self, cache: offline::AccountCache, sink: &Sink) {
         tracing::info!("starting {} in offline mode ({} apps from {})", self.account, cache.apps.len(), cache.saved);
-        self.apps = cache.apps.iter().map(|a| (a.app_id, a.clone())).collect();
+        self.keep_apps(&cache.apps);
         self.friends = cache.friends.iter().copied().collect();
         self.country = cache.country.clone();
         for mut p in cache.personas {
@@ -5939,6 +6026,18 @@ fn relationship_code(r: Relationship) -> u32 {
     }
 }
 
+/// The answer with a product key: the app, a result, and the length of the
+/// text that follows, which ends in a zero byte.
+fn cd_key(body: &[u8]) -> Option<(AppId, Result<model::Secret, String>)> {
+    let number = |at: usize| Some(u32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?));
+    let (app_id, code, length) = (number(0)?, number(4)? as i32, number(8)? as usize);
+    if code != eresult::OK {
+        return Some((app_id, Err(eresult::describe(code, "product key"))));
+    }
+    let text = body.get(12..12usize.checked_add(length)?)?;
+    let text = String::from_utf8_lossy(text.split(|b| *b == 0).next().unwrap_or_default()).trim().to_owned();
+    Some((app_id, if text.is_empty() { Err("Steam has no product key for this game".into()) } else { Ok(model::Secret(text)) }))
+}
 
 /// Steam's purchase result details for key activation (EPurchaseResultDetail).
 fn key_error(detail: i32, result: i32) -> String {
@@ -6536,6 +6635,7 @@ mod reorder_tests {
         super::Online {
             licenses: Vec::new(),
             library_load: Default::default(),
+            broadcast: Default::default(),
             conn: conn.clone(),
             me,
             account: "tester".into(),
@@ -7503,6 +7603,17 @@ mod reorder_tests {
             st.handle(net::Packet::decode(&raw).unwrap().unwrap(), &sink, &apps_tx).unwrap();
             assert_eq!((due(&st, 440, Block::Dlc), due(&st, 440, Block::Friends)), (again, false), "{why}");
         }
+    }
+
+    #[test]
+    fn a_product_key_is_read_out_of_its_struct() {
+        let answer = |code: u32, text: &str| [&440u32.to_le_bytes(), &code.to_le_bytes(), &(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+        assert_eq!(super::cd_key(&answer(1, "AAAA-BBBB\0")), Some((440, Ok(model::Secret("AAAA-BBBB".into())))));
+        assert!(matches!(super::cd_key(&answer(2, "")), Some((440, Err(_)))));
+        assert!(matches!(super::cd_key(&answer(1, "\0")), Some((440, Err(_)))));
+        // Shorter than it says.
+        assert_eq!(super::cd_key(&answer(1, "AAAA-BBBB\0")[..15]), None);
+        assert_eq!(super::cd_key(&[1, 0]), None);
     }
 
     /// Hands the session a packet from Steam.

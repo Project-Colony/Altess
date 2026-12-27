@@ -238,8 +238,23 @@ pub fn download_traces(library: &Path, app_id: AppId) -> PathBuf {
     library.join("steamapps").join(format!(".aurora-download-{app_id}.json"))
 }
 
+/// Several games can share a folder: Half-Life and Counter-Strike do.
+/// shortcut: the depot manifests say which files belong to which game; with
+/// them one game could go and leave the others.
+pub const SAME_FOLDER: &str = "Another installed game is in the same folder, so Aurora can't uninstall or move this one alone. Use the official Steam client.";
+
+/// Whether another app of the library is installed in `dir`, the folder of this one.
+pub fn shares_folder(library: &Path, app_id: AppId, dir: &Path) -> bool {
+    crate::scan_apps(library).into_iter().any(|g| g.app_id != app_id && crate::same_path(&g.install_dir, dir))
+}
+
+fn alone_in_folder(game: &InstalledGame) -> Result<(), String> {
+    if shares_folder(&game.library, game.app_id, &game.install_dir) { Err(SAME_FOLDER.into()) } else { Ok(()) }
+}
+
 /// Delete a game's files and its app manifest. Refuses anything that isn't
-/// a folder inside `<library>/steamapps/common`.
+/// a folder inside `<library>/steamapps/common`, or `music` for a soundtrack,
+/// and a folder that another game is in as well.
 pub fn uninstall(game: &InstalledGame) -> Result<(), String> {
     uninstall_with(game, &Progress::default())
 }
@@ -247,9 +262,10 @@ pub fn uninstall(game: &InstalledGame) -> Result<(), String> {
 /// Uninstall file by file, counting deleted bytes in `progress` (run it
 /// off the UI thread: a big game takes a while).
 pub fn uninstall_with(game: &InstalledGame, progress: &Progress) -> Result<(), String> {
-    let common = game.library.join("steamapps").join("common");
+    let common = game.library.join("steamapps").join(crate::content_folder(&game.install_dir));
     let dir = &game.install_dir;
     crate::validate_common_child(&common, dir)?;
+    alone_in_folder(game)?;
 
     match fs::symlink_metadata(&common) {
         Ok(cm) => {
@@ -1038,7 +1054,7 @@ fn validate_game_source(game: &InstalledGame) -> Result<ValidatedSource, String>
     ensure_safe_input_path(&game.install_dir, "install folder")?;
 
     let src_steamapps = game.library.join("steamapps");
-    let src_common = src_steamapps.join("common");
+    let src_common = src_steamapps.join(crate::content_folder(&game.install_dir));
     crate::validate_common_child(&src_common, &game.install_dir)?;
     let folder_name = game
         .install_dir
@@ -1166,16 +1182,18 @@ struct DstTargets {
     dst_ws_content: Option<PathBuf>,
 }
 
+/// `content`: the folder of `steamapps` for it, `common` or `music`.
 fn prepare_dst_targets(
     dst_library: &Path,
     canon_dst_lib: &Path,
     app_id: AppId,
+    content: &str,
     folder_name: &str,
     has_ws_acf: bool,
     has_ws_content: bool,
 ) -> Result<DstTargets, String> {
     let (dst_steamapps, canon_dst_steamapps) = ensure_real_subdir(dst_library, canon_dst_lib, "steamapps", "destination steamapps")?;
-    let (dst_common, canon_dst_common) = ensure_real_subdir(&dst_steamapps, &canon_dst_steamapps, "common", "destination common")?;
+    let (dst_common, canon_dst_common) = ensure_real_subdir(&dst_steamapps, &canon_dst_steamapps, content, "destination common")?;
     let dst_dir = dst_common.join(folder_name);
     crate::validate_common_child(&dst_common, &dst_dir)?;
     ensure_not_exists_or_symlink(&dst_dir, "destination game folder")?;
@@ -1495,6 +1513,7 @@ pub fn move_game(game: &InstalledGame, dst_library: &Path, progress: &Progress, 
 /// [`move_game`]. `may_rename`: whether a folder may be renamed if it can be.
 fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_use: &dyn Fn(&Path) -> bool, may_rename: &dyn Fn(&Path) -> bool) -> Result<MoveReport, String> {
     let src = validate_game_source(game)?;
+    alone_in_folder(game)?;
     ensure_safe_input_path(dst_library, "destination library")?;
     let canon_dst_lib = ensure_real_dir(dst_library, "destination library")?;
     if canon_dst_lib == src.canon_lib {
@@ -1511,13 +1530,14 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
     let [old_prefix, prefix] = [&src_steamapps, &dst_steamapps].map(|apps| apps.join("compatdata").join(game.app_id.to_string()));
     let other_prefix = has_content(&prefix) && !same_folder(&old_prefix, &prefix);
     let (has_ws_acf, has_ws_content) = (src.ws_acf.is_some(), src.ws_content.is_some());
-    parts.push(Part::new(game.install_dir.clone(), dst_steamapps.join("common").join(&src.folder_name), src.game_tree));
+    let content = crate::content_folder(&game.install_dir);
+    parts.push(Part::new(game.install_dir.clone(), dst_steamapps.join(content).join(&src.folder_name), src.game_tree));
     if let Some((dir, tree)) = src.ws_content {
         parts.push(Part::new(dir, dst_steamapps.join("workshop/content").join(game.app_id.to_string()), tree));
     }
     check_links(&parts)?;
 
-    let targets = prepare_dst_targets(dst_library, &canon_dst_lib, game.app_id, &src.folder_name, has_ws_acf, has_ws_content)?;
+    let targets = prepare_dst_targets(dst_library, &canon_dst_lib, game.app_id, content, &src.folder_name, has_ws_acf, has_ws_content)?;
     let mut records: Vec<_> = src.ws_acf.zip(targets.dst_ws_acf).map(|((old, bytes), new)| (old, new, bytes)).into_iter().collect();
     records.push((src.src_manifest, targets.dst_manifest, src.manifest_bytes));
     let what = Carry { app_id: game.app_id, from: &game.library, to: dst_library, folder: &src.folder_name, parts, records, prefixes: [prefix_stayed, other_prefix] };
@@ -1575,7 +1595,7 @@ struct Carry<'a> {
     app_id: AppId,
     from: &'a Path,
     to: &'a Path,
-    /// The folder of the game in `common`.
+    /// The folder of the game in `common`, or of a soundtrack in `music`.
     folder: &'a str,
     parts: Vec<Part>,
     /// Steam's records: where each is, where it goes and what it says. With the
@@ -2304,6 +2324,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 dst_library,
                 &canon_dst_lib,
                 manifest.app_id,
+                if crate::is_soundtrack(manifest.app_id) == Some(true) { crate::MUSIC } else { "common" },
                 &manifest.install_dir,
                 ws_acf_path.is_some(),
                 ws_content_dir.is_some(),
@@ -2437,6 +2458,7 @@ pub fn restore_game(backup_dir: &Path, dst_library: &Path, progress: &Progress) 
                 dst_library,
                 &canon_dst_lib,
                 app_id,
+                if crate::is_soundtrack(app_id) == Some(true) { crate::MUSIC } else { "common" },
                 &install_dir,
                 ws_acf.is_some(),
                 ws_tree.is_some(),
@@ -3314,6 +3336,31 @@ mod tests {
             if let Some(whole) = whole {
                 assert!(whole.is_err());
                 assert!(steps > 20, "{steps}");
+                break;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_off_move_of_a_soundtrack_is_settled_too() {
+        for steps in 0.. {
+            let root = temp_root("cut-music");
+            let libs = [root.join("lib1"), root.join("lib2")];
+            fs::create_dir_all(&libs[1]).unwrap();
+            fs::create_dir_all(libs[0].join("steamapps/music/Songs")).unwrap();
+            fs::write(libs[0].join("steamapps/music/Songs/1.mp3"), b"la").unwrap();
+            fs::write(libs[0].join("steamapps/appmanifest_7.acf"), r#""AppState" { "appid" "7" "name" "Songs" "installdir" "Songs" "StateFlags" "4" }"#).unwrap();
+            let game = crate::scan_library(&libs[0]).remove(0);
+            let whole = cut_after(steps, || move_game_impl(&game, &libs[1], &Progress::default(), false));
+            let told = settle(&libs);
+            let there: Vec<_> = libs.iter().map(|lib| (lib.join("steamapps/music/Songs/1.mp3").exists(), crate::scan_library(lib).len())).collect();
+            let moved = whole.is_some() || told[0].is_ok();
+            assert_eq!(there, if moved { [(false, 0), (true, 1)] } else { [(true, 1), (false, 0)] }, "cut after {steps}");
+            assert!(told.iter().flatten().all(|report| report.new_install_dir == libs[1].join("steamapps/music/Songs")));
+            assert_eq!(leftovers(&root), Vec::<PathBuf>::new());
+            fs::remove_dir_all(&root).unwrap();
+            if whole.is_some() {
                 break;
             }
         }

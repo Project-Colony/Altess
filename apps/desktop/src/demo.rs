@@ -9,6 +9,7 @@ use model::{
 
 mod chat;
 mod cloud;
+mod extras;
 mod friends;
 mod game_page;
 pub mod groups;
@@ -17,6 +18,9 @@ mod remote;
 mod screenshots;
 mod tools;
 mod voice;
+
+/// `--demo --music`: the player as it looks in the middle of a track.
+pub use extras::play as play_music;
 
 const BASE: u64 = 76561197960265728;
 const ME: u64 = BASE + 1;
@@ -77,6 +81,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
     apps.extend(tools::apps());
+    extras::traits(&mut apps);
 
     let friends = [
         ("Ferris", PersonaState::Online, Some(620)),
@@ -846,6 +851,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let mut pcs = remote::Pcs::new(now());
         let mut shots = screenshots::Screenshots::new(now());
+        let mut agreed: Vec<String> = Vec::new();
         loop {
             let next = voice.next();
             let cmd = tokio::select! {
@@ -867,6 +873,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
+                Command::Launch { app_id, install_dir, args } if app_id == extras::PORTAL_2 && !args.entry_chosen => sink(extras::launch_choice(install_dir, args)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
                 Command::BringSaves { app_id, install_dir, args, .. } => sink(Event::SavesBrought { app_id, install_dir, args: client::LaunchArgs { without_saves: true, ..args } }),
@@ -950,6 +957,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::Install(req) if let Some(wait) = extras::agreement(&req, &agreed) => sink(wait),
+                Command::AcceptAgreement { id, .. } => agreed.push(id),
+                Command::LoadAgreement { url, language } => sink(Event::AgreementText { result: Ok(extras::agreement_text(&language)), url, language }),
+                Command::LoadCdKey { app_id, .. } => sink(Event::CdKey { app_id, result: Ok(extras::cd_key(app_id)) }),
+                Command::WatchBroadcast(Some(steam_id)) => sink(Event::Broadcast { steam_id, answer: client::broadcast::Answer::Wait(client::broadcast::Wait::Approval) }),
                 Command::LoadRemotePcs => sink(pcs.list()),
                 Command::AskRemotePc { pc, ask } => pcs.ask(pc, ask).into_iter().for_each(|e| sink(e)),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
