@@ -16,7 +16,6 @@ use ui::{Theme, widgets as w};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chord {
     pub mods: u8,
-    /// 0 when only Shift, Ctrl or Alt is held.
     pub vk: u32,
 }
 
@@ -77,7 +76,6 @@ impl Chord {
             0x30..=0x39 => format!("Digit{name}"),
             0x41..=0x5A => format!("Key{name}"),
             0x25..=0x28 => format!("Arrow{name}"),
-            0xC0 => "Backquote".into(),
             _ => name.into(),
         };
         HotKey::new(Some(mods), code.parse().unwrap_or(Code::Tab))
@@ -86,21 +84,26 @@ impl Chord {
     /// Why this cannot be chosen beside `other`, the keys of the other action.
     pub fn refusal(self, other: Chord) -> Option<&'static str> {
         // Those that both overlays find on a keyboard; the shorter list is
-        // `vk_to_keysym` in crates/vk_overlay/src/input.rs.
-        let known = matches!(self.vk, 0x08 | 0x09 | 0x0D | 0x20..=0x28 | 0x2D | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x7B | 0xC0);
+        // `vk_to_keysym` in crates/vk_overlay/src/input.rs. The key left of 1
+        // is not among them: egui calls it Backtick on every keyboard, but only
+        // a few, such as the American one, have that character there.
+        let known = matches!(self.vk, 0x08 | 0x09 | 0x0D | 0x20..=0x28 | 0x2D | 0x2E | 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x7B);
         // Written in a chat or held to run: Backspace, Enter, Space, arrows, digits, letters.
         let played = matches!(self.vk, 0x08 | 0x0D | 0x20 | 0x25..=0x28 | 0x30..=0x39 | 0x41..=0x5A);
-        let bare = self.mods & (MOD_CTRL | MOD_ALT) == 0;
-        if self.vk == 0 {
-            Some(t!("Shift, Ctrl and Alt are not enough. Press another key with them."))
-        } else if self.vk == 0x1B {
+        let (ctrl, alt) = (self.mods & MOD_CTRL != 0, self.mods & MOD_ALT != 0);
+        let bare = !ctrl && !alt;
+        // Alt+Tab, Alt+F4, Ctrl+Alt+Delete, Ctrl+Alt+F1 to F12.
+        let system = alt && (matches!(self.vk, 0x09 | 0x73) || ctrl && matches!(self.vk, 0x2E | 0x70..=0x7B));
+        if self.vk == 0x1B {
             Some(t!("Esc already closes the overlay."))
         } else if !known {
             Some(t!("Aurora can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home."))
         } else if bare && played {
             Some(t!("Games need this key all the time. Hold Ctrl or Alt with it."))
         } else if self.mods == 0 && self.vk == 0x09 {
-            Some(t!("Many games show the score with Tab. Hold Shift, Ctrl or Alt with it."))
+            Some(t!("Many games show the score with Tab. Hold Shift or Ctrl with it."))
+        } else if system {
+            Some(t!("The system keeps these keys for itself. Take others."))
         } else if self == other {
             Some(t!("The overlay and the screenshot need different keys."))
         } else {
@@ -109,23 +112,24 @@ impl Chord {
     }
 }
 
-/// The last keys pressed in this frame.
+/// The last keys pressed in this frame. As in Steam, Shift, Ctrl, Alt and the
+/// system key count only with another one.
 ///
 /// shortcut: Ctrl with C, X or V arrives as Copy, Cut or Paste and is not seen
-/// here; to allow it the window would have to report the keys itself.
+/// here, and a digit of the numpad arrives as the one over the letters. The
+/// overlays inside of the games take either of them, the one in a window of
+/// its own does not hear the numpad. To know better, the window would have to
+/// report the keys itself.
 fn pressed(events: &[Event]) -> Option<Chord> {
     events.iter().rev().find_map(|event| {
         let Event::Key { key, pressed: true, modifiers, .. } = event else { return None };
-        let held = match key {
-            Key::ShiftLeft | Key::ShiftRight => MOD_SHIFT,
-            Key::ControlLeft | Key::ControlRight => MOD_CTRL,
-            Key::AltLeft | Key::AltRight => MOD_ALT,
-            _ => 0,
-        };
+        if matches!(key, Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight) {
+            return None;
+        }
         let bit = |on: bool, bit| if on { bit } else { 0 };
-        let mods = held | bit(modifiers.shift, MOD_SHIFT) | bit(modifiers.ctrl, MOD_CTRL) | bit(modifiers.alt, MOD_ALT);
+        let mods = bit(modifiers.shift, MOD_SHIFT) | bit(modifiers.ctrl, MOD_CTRL) | bit(modifiers.alt, MOD_ALT);
         // A key without a number of its own counts as one that is not known.
-        let vk = if held != 0 { 0 } else { (1..0xFF).find(|vk| key_from_vk(*vk) == Some(*key)).unwrap_or(0xFF) };
+        let vk = (1..0xFF).find(|vk| key_from_vk(*vk) == Some(*key)).unwrap_or(0xFF);
         Some(Chord { mods, vk })
     })
 }
@@ -208,12 +212,13 @@ fn contents(ui: &mut Ui, t: &Theme, ask: &mut Ask, keys: &OverlayKeys) -> Option
         if field.clicked() {
             ask.listening = true;
         }
-        if ask.listening {
+        let all = ask.listening;
+        if all {
             field.request_focus();
-            // Tab and the arrows are keys to choose here.
-            ui.memory_mut(|m| m.set_focus_lock_filter(field.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         }
-        let edge = if ask.listening { egui::Stroke::new(2.0, t.accent) } else { egui::Stroke::new(1.0, t.border) };
+        // Tab and the arrows are keys to choose here, and lead to the buttons again after that.
+        ui.memory_mut(|m| m.set_focus_lock_filter(field.id, egui::EventFilter { tab: all, horizontal_arrows: all, vertical_arrows: all, escape: all }));
+        let edge = egui::Stroke::new(if all { 2.0 } else { 1.0 }, if field.has_focus() { t.accent } else { t.border });
         ui.painter().rect(rect, 3.0, t.surface, edge, egui::StrokeKind::Outside);
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, shown, w::font(14.0), t.text);
         ui.add_space(10.0);
@@ -251,10 +256,15 @@ mod tests {
     fn each_choice_that_cannot_work_is_refused() {
         let usual = OverlayKeys::default();
         let why = |mods, vk| chord(mods, vk).refusal(usual.screenshot).unwrap_or("");
-        assert!(why(MOD_CTRL | MOD_SHIFT, 0).starts_with("Shift, Ctrl and Alt are not enough"));
+        assert!(why(MOD_SHIFT, 0).starts_with("Aurora can't notice"), "Shift alone, in a broken file");
         assert!(why(0, 0x1B).starts_with("Esc already"));
         assert!(why(MOD_CTRL, 0xBC).starts_with("Aurora can't notice"), "a comma");
         assert!(why(MOD_CTRL, 0xFF).starts_with("Aurora can't notice"), "a key without a number");
+        assert!(why(0, 0xC0).starts_with("Aurora can't notice"), "the key left of 1");
+        let system = [(MOD_ALT, 0x09), (MOD_ALT | MOD_SHIFT, 0x09), (MOD_ALT, 0x73), (MOD_CTRL | MOD_ALT, 0x2E), (MOD_CTRL | MOD_ALT, 0x70), (MOD_CTRL | MOD_ALT, 0x7B)];
+        for (mods, vk) in system {
+            assert!(why(mods, vk).starts_with("The system keeps"), "{}", chord(mods, vk).label());
+        }
         for vk in [0x57, 0x31, 0x20, 0x26, 0x0D, 0x08] {
             assert!(why(0, vk).starts_with("Games need"), "{vk:#x}");
             assert!(why(MOD_SHIFT, vk).starts_with("Games need"), "Shift and {vk:#x}");
@@ -262,7 +272,8 @@ mod tests {
         }
         assert!(why(0, 0x09).starts_with("Many games"));
         assert!(why(0, 0x7B).starts_with("The overlay and the screenshot"));
-        assert_eq!((why(MOD_SHIFT, 0x7B), why(0, 0x79), why(0, 0x24), why(MOD_ALT, 0x09)), ("", "", "", ""));
+        assert_eq!((why(MOD_SHIFT, 0x7B), why(0, 0x79), why(0, 0x24), why(MOD_CTRL, 0x09)), ("", "", "", ""));
+        assert_eq!((why(MOD_ALT, 0x70), why(MOD_CTRL, 0x73), why(MOD_ALT, 0x2E), why(MOD_CTRL | MOD_ALT, 0x4F)), ("", "", "", ""));
         // The usual keys pass their own test, and a broken file gives them back.
         assert_eq!(usual.checked(), usual);
         let own = OverlayKeys { overlay: chord(MOD_CTRL, 0x4F), ..usual };
@@ -276,7 +287,6 @@ mod tests {
     fn every_key_that_can_be_chosen_has_a_name_and_a_code() {
         assert_eq!(OverlayKeys::default().overlay.label(), "Shift+Tab");
         assert_eq!(chord(MOD_CTRL | MOD_ALT | MOD_SHIFT, 0x4F).label(), "Ctrl+Alt+Shift+O");
-        assert_eq!(chord(MOD_SHIFT, 0).label(), "Shift+…");
         assert_eq!(OverlayKeys::default().overlay.hotkey(), HotKey::new(Some(Modifiers::SHIFT), Code::Tab));
         let mut codes = std::collections::HashSet::new();
         for vk in (1..0xFF).filter(|vk| chord(MOD_CTRL, *vk).refusal(chord(0, 0)).is_none()) {
@@ -284,36 +294,63 @@ mod tests {
             assert!(codes.insert(hotkey.key), "{vk:#x} is {} like another one", hotkey.key);
             assert!(key_from_vk(vk).is_some(), "{vk:#x}");
         }
-        assert_eq!(codes.len(), 63);
+        assert_eq!(codes.len(), 62);
     }
 
-    #[test]
-    fn the_dialog_takes_the_keys_for_itself() {
+    /// The dialog about the overlay with a keyboard. Each call is one frame with
+    /// at most one key, and gives the texts that it shows.
+    fn dialog(theme: Theme) -> impl FnMut(Option<(Key, egui::Modifiers)>, &mut Option<Ask>, &mut OverlayKeys) -> String {
         let ctx = egui::Context::default();
         ui::install_fonts(&ctx);
-        let (theme, mut keys) = (Theme::default(), OverlayKeys::default());
-        let mut open = Some(Ask::new(Which::Overlay, keys));
         let mut time = 0.0;
-        let mut frame = |events: Vec<(Key, egui::Modifiers)>, open: &mut Option<Ask>, keys: &mut OverlayKeys| {
+        move |key, open, keys| {
             time += 0.1;
-            let events = events.into_iter().map(|(key, modifiers)| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }).collect();
+            let events = key.into_iter().map(|(key, modifiers)| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }).collect();
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(850.0, 700.0));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| ask(ui.ctx(), &theme, open, keys));
             out.textures_delta.clear();
             crate::steam::settings_window::texts(&out.shapes).into_iter().map(|t| t.0).collect::<Vec<_>>().join(" | ")
-        };
-        frame(vec![], &mut open, &mut keys);
-        assert!(frame(vec![], &mut open, &mut keys).contains("Shift+Tab"));
-        let shown = frame(vec![(Key::ShiftLeft, egui::Modifiers::NONE)], &mut open, &mut keys);
-        assert!(shown.contains("Shift+…") && shown.contains("not enough"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_dialog_takes_the_keys_for_itself() {
+        let (mut frame, mut keys) = (dialog(Theme::default()), OverlayKeys::default());
+        let mut open = Some(Ask::new(Which::Overlay, keys));
+        frame(None, &mut open, &mut keys);
+        assert!(frame(None, &mut open, &mut keys).contains("Shift+Tab"));
         // Space is a key like others and presses no button.
-        let shown = frame(vec![(Key::Space, egui::Modifiers::CTRL)], &mut open, &mut keys);
+        let shown = frame(Some((Key::Space, egui::Modifiers::CTRL)), &mut open, &mut keys);
         assert!(open.is_some() && shown.contains("Ctrl+Space") && !shown.contains("Games need"), "{shown}");
+        // Shift, Ctrl, Alt and the system key alone leave the choice as it is.
+        for (key, held) in [(Key::ShiftLeft, egui::Modifiers::SHIFT), (Key::ControlRight, egui::Modifiers::CTRL), (Key::AltLeft, egui::Modifiers::ALT), (Key::SuperLeft, egui::Modifiers::NONE)] {
+            let shown = frame(Some((key, held)), &mut open, &mut keys);
+            assert!(shown.contains("Ctrl+Space"), "{key:?}: {shown}");
+        }
         // The first Esc ends the listening, the next one closes without a change.
-        frame(vec![(Key::Escape, egui::Modifiers::NONE)], &mut open, &mut keys);
+        frame(Some((Key::Escape, egui::Modifiers::NONE)), &mut open, &mut keys);
         assert!(open.as_ref().is_some_and(|ask| !ask.listening && ask.chord == chord(MOD_CTRL, 0x20)));
-        frame(vec![(Key::Escape, egui::Modifiers::NONE)], &mut open, &mut keys);
+        frame(Some((Key::Escape, egui::Modifiers::NONE)), &mut open, &mut keys);
         assert!(open.is_none());
         assert_eq!(keys, OverlayKeys::default());
+    }
+
+    #[test]
+    fn a_keyboard_alone_chooses_the_keys_and_confirms_them() {
+        for theme in [Theme::default(), Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }] {
+            let (mut frame, mut keys) = (dialog(theme), OverlayKeys::default());
+            let mut open = Some(Ask::new(Which::Overlay, keys));
+            for _ in 0..2 {
+                frame(None, &mut open, &mut keys);
+            }
+            // Esc, then Enter on the field: it listens again.
+            for key in [Key::F9, Key::Escape, Key::Enter, Key::F10, Key::Escape, Key::Tab, Key::Tab, Key::Enter] {
+                assert!(open.is_some(), "closed before {key:?}");
+                frame(Some((key, egui::Modifiers::NONE)), &mut open, &mut keys);
+                frame(None, &mut open, &mut keys);
+            }
+            assert!(open.is_none());
+            assert_eq!(keys.overlay, chord(0, 0x79));
+        }
     }
 }
