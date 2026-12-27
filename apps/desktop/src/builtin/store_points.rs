@@ -92,6 +92,12 @@ pub(super) struct Points {
 }
 
 impl Store {
+    /// The page was opened: what the account has can be something else by now.
+    pub(super) fn points_opened(&mut self) {
+        self.points.balance_asked = false;
+        self.points.front.opened();
+    }
+
     pub(super) fn open_points_game(&mut self, id: AppId) {
         self.points.shelf = Shelf::Game(id);
         self.points.key = None;

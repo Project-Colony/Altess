@@ -3114,7 +3114,7 @@
 "Points spent on this item don't come back." = "Les points dépensés pour cet item ne sont pas rendus."
 "This item is for people who own {game}." = "Cet item est réservé à ceux qui possèdent {game}."
 "its game" = "son jeu"
-"You are {n} points short of this item." = "Il vous manque {n} points pour cet item."
+"This item costs {n} points. You are {short} points short of it." = "Cet item coûte {n} points. Il vous en manque {short}."
 "Points left after this: {n}" = "Points restants après l'achat : {n}"
 "Ask Steam what I own" = "Vérifier auprès de Steam"
 "Steam hasn't said which items you own. It has to before anything is bought." = "Steam n'a pas indiqué quels items vous possédez. Il faut le savoir avant tout achat."

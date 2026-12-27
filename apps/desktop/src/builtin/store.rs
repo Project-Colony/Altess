@@ -535,6 +535,9 @@ impl Store {
         if let View::Charts(_) = view {
             self.steam_charts_opened();
         }
+        if view == View::Points {
+            self.points_opened();
+        }
         if let View::App(_) | View::Discovery(_) = view {
             self.shot = 0;
             self.shot_centered = None;

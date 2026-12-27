@@ -3114,7 +3114,7 @@
 "Points spent on this item don't come back." = "花费在此物品上的点数不予退还。"
 "This item is for people who own {game}." = "此物品仅供拥有 {game} 的用户获取。"
 "its game" = "对应的游戏"
-"You are {n} points short of this item." = "还差 {n} 点数才能获得此物品。"
+"This item costs {n} points. You are {short} points short of it." = "此物品需要 {n} 点数，您还差 {short} 点数。"
 "Points left after this: {n}" = "兑换后剩余点数：{n}"
 "Ask Steam what I own" = "向 Steam 查询"
 "Steam hasn't said which items you own. It has to before anything is bought." = "Steam 尚未告知您拥有哪些物品，购买前需要先确认。"

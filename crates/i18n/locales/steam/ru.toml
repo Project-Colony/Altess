@@ -3114,7 +3114,7 @@
 "Points spent on this item don't come back." = "Очки, потраченные на этот предмет, не возвращаются."
 "This item is for people who own {game}." = "Этот предмет только для тех, у кого есть {game}."
 "its game" = "эта игра"
-"You are {n} points short of this item." = "До этого предмета не хватает очков: {n}."
+"This item costs {n} points. You are {short} points short of it." = "Цена предмета в очках: {n}. Не хватает: {short}."
 "Points left after this: {n}" = "Останется очков: {n}"
 "Ask Steam what I own" = "Проверить в Steam"
 "Steam hasn't said which items you own. It has to before anything is bought." = "Steam не сообщил, какие предметы у вас есть. Без этого покупать нельзя."

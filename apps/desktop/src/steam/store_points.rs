@@ -73,9 +73,28 @@ pub(super) struct Front {
     at: [usize; 9],
     /// The item that is being bought.
     asked: Option<question::Asked>,
-    /// The free item of a sale, once Steam was asked about it.
+    /// The free item of a sale, once Steam was asked about it, and when that was.
     gift: Option<client::once::Gift>,
+    gift_asked: u64,
+    /// The account that all this is about.
+    me: model::SteamId,
+    /// The games whose items the page has asked for, to mark what is owned.
+    looked: std::collections::HashSet<model::AppId>,
     bundles: std::collections::HashMap<u64, Shared<Arc<Contents>>>,
+}
+
+impl Front {
+    pub(super) fn opened(&mut self) {
+        self.looked.clear();
+    }
+
+    /// Ask what the account has of these games, once while the page is open.
+    fn look(&mut self, ctx: &Ctx, apps: impl IntoIterator<Item = model::AppId>) {
+        let apps: Vec<_> = apps.into_iter().filter(|app| ctx.state.steam_id != 0 && self.looked.insert(*app)).collect();
+        if !apps.is_empty() {
+            ctx.send(client::Command::LoadOwnedItems { apps });
+        }
+    }
 }
 
 fn ready<T>(slot: &Shared<Arc<T>>) -> Option<Result<Arc<T>, String>> {
@@ -98,6 +117,7 @@ impl Store {
             let (x, y) = ((at.x - sky.center().x) / (wide * 0.64), (at.y - from.y - 150.0) / 1024.0);
             w::mix(hex(0x213d68), hex(0x161a1f), (x * x + y * y).sqrt().min(1.0))
         }));
+        self.points.front.me = ctx.state.steam_id;
         if !self.points.balance_asked && ctx.state.steam_id != 0 {
             self.points.balance_asked = true;
             ctx.send(client::Command::LoadPointsBalance);
@@ -115,7 +135,7 @@ impl Store {
                 let free = RewardItem { name: t!("Free Item").into(), class: class::STICKER, ..Default::default() };
                 self.ask_points(ctx, &free, true);
             }
-            self.points_front(&mut child, t)
+            self.points_front(&mut child, t, ctx)
         } else {
             self.points_shelf(&mut child, t, ctx)
         };
@@ -215,14 +235,14 @@ impl Store {
         let place = Rect::from_min_size(pos2(all.right() - CARD.x - 20.0, all.top() + 20.0), CARD);
         let ready = gift.ready;
         let shown = gift.item.clone().filter(|_| !ready).unwrap_or_else(|| RewardItem { name: t!("Random Sticker").into(), class: class::STICKER, ..Default::default() });
-        let clicked = card(ui, t, "points-gift", place, &shown, Some(if ready { t!("Free") } else { t!("Claimed|points") }));
+        let clicked = card(ui, t, "points-gift", place, &shown, Some(if ready { t!("Free") } else { t!("Claimed|points") }), false);
         ui.add_space(24.0);
         clicked && ready
     }
 
     /// A row of each kind with arrows, as Steam's front has them under its
     /// events. Returns the item that was clicked.
-    fn points_front(&mut self, ui: &mut Ui, t: &Theme) -> Option<RewardItem> {
+    fn points_front(&mut self, ui: &mut Ui, t: &Theme, ctx: &Ctx) -> Option<RewardItem> {
         if self.points.front.rows.is_empty() {
             for (kind, ..) in rows() {
                 let api = self.api.clone();
@@ -241,6 +261,7 @@ impl Store {
             }
             return None;
         }
+        self.points.front.look(ctx, pages.iter().flatten().flatten().flat_map(|p| p.items.iter().map(|i| i.app_id)));
         let mut picked = None;
         for (i, ((kind, title, under), page)) in rows().into_iter().zip(pages).enumerate() {
             let page = match page {
@@ -283,7 +304,7 @@ impl Store {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD.y + 52.0), Sense::hover());
             if ui.is_rect_visible(line) {
                 for (c, item) in page.items.iter().skip(*at).take(fit).enumerate() {
-                    if card(ui, t, ("points-row", i, c), Rect::from_min_size(line.min + vec2(178.0 * c as f32, 0.0), CARD), item, None) {
+                    if card(ui, t, ("points-row", i, c), Rect::from_min_size(line.min + vec2(178.0 * c as f32, 0.0), CARD), item, None, question::owns(ctx.state, item)) {
                         picked = Some(item.clone());
                     }
                 }
@@ -325,6 +346,7 @@ impl Store {
             }
             return None;
         }
+        self.points.front.look(ctx, items.iter().map(|i| i.app_id));
         let mut picked = None;
         // The cards of bundles are wider than the others.
         let (room, mut x) = (ui.available_width() + 10.0, f32::INFINITY);
@@ -350,7 +372,7 @@ impl Store {
                     let contents = self.points_bundle(ctx, item);
                     bundle_card(ui, id, Rect::from_min_size(at, BUNDLE), item, contents.as_deref(), ctx.state)
                 } else {
-                    card(ui, t, id, Rect::from_min_size(at, CARD), item, None)
+                    card(ui, t, id, Rect::from_min_size(at, CARD), item, None, question::owns(ctx.state, item))
                 };
                 if clicked {
                     picked = Some(item.clone());
@@ -376,18 +398,18 @@ impl Store {
                 Ok(Arc::new((parts, api.items(&[app]).await?.into_iter().next())))
             });
             self.points.front.bundles.insert(item.defid, slot);
-            if !ctx.state.owned_items.contains_key(&app) {
-                ctx.send(client::Command::LoadOwnedItems { apps: vec![app] });
-            }
         }
-        ready(&self.points.front.bundles[&item.defid])?.ok()
+        let contents = ready(&self.points.front.bundles[&item.defid])?.ok()?;
+        // Some of its items can be from other games.
+        self.points.front.look(ctx, contents.0.iter().map(|p| p.app_id));
+        Some(contents)
     }
 }
 
 /// A bundle: five of its items in a fan, how many it has, and its price without
 /// what the account owns. True when it was clicked.
 fn bundle_card(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, item: &RewardItem, contents: Option<&Contents>, state: &client::State) -> bool {
-    let has = |p: &&RewardItem| state.owned_items.get(&p.app_id).is_some_and(|o| o.contains_key(&p.item_type));
+    let has = |p: &&RewardItem| question::owns(state, p);
     let (parts, game) = contents.map_or((&[][..], None), |c| (&c.0[..], c.1.as_ref()));
     let title = if !item.name.is_empty() { item.name.clone() } else { t!("{game} Complete Item Bundle", game = game.map_or("", |g| &g.name)) };
     let title = format!("{title} ({})", item.items.len());
@@ -404,14 +426,15 @@ fn bundle_card(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, 
         let turn = egui::emath::Rot2::from_angle(0.42 * side);
         let corners = [(-57.0, -57.0), (57.0, -57.0), (57.0, 57.0), (-57.0, 57.0)].map(|(x, y)| at + turn * vec2(x, y));
         p.add(Shape::convex_polygon(corners.into(), hex(0x1a386a), Stroke::new(1.0, Color32::from_black_alpha(40))));
+        let picture = egui::Image::new(part.in_use()).show_loading_spinner(false);
         // Startup movies have pictures that Aurora doesn't read.
         if part.in_use().ends_with(".avif") {
             s::play_glyph(p, Rect::from_center_size(at, Vec2::splat(28.0)), hex(0x5f87b0));
-            continue;
-        }
-        let picture = egui::Image::new(part.in_use()).show_loading_spinner(false);
-        if let Some(size) = picture.load_and_calc_size(ui, Vec2::splat(72.0)) {
+        } else if let Some(size) = picture.load_and_calc_size(ui, Vec2::splat(72.0)) {
             picture.rotate(0.42 * side, Vec2::splat(0.5)).paint_at(ui, Rect::from_center_size(at, size * (72.0 / size.max_elem())));
+        }
+        if has(&part) {
+            question::owned_sign(p, Rect::from_center_size(at + turn * vec2(-43.0, 43.0), Vec2::splat(16.0)), hex(0x1a386a));
         }
     }
     if let Some(icon) = game.and_then(|g| g.icon.as_ref()) {
@@ -471,8 +494,8 @@ fn see_all(ui: &Ui, i: usize, at: egui::Pos2, total: u64) -> bool {
 }
 
 /// An item: its picture, name, kind and what it costs, or `instead` of the
-/// price. True when it was clicked.
-fn card(ui: &mut Ui, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, item: &RewardItem, instead: Option<&str>) -> bool {
+/// price. An `owned` one has a sign, and its price is faint. True when it was clicked.
+fn card(ui: &mut Ui, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, item: &RewardItem, instead: Option<&str>, owned: bool) -> bool {
     // Steam names the bundles it has made itself after their game, which the box does.
     let title = if item.name.is_empty() { t!("Item Bundle") } else { &item.name };
     let resp = web::spot(ui, id, rect, title);
@@ -510,9 +533,15 @@ fn card(ui: &mut Ui, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, rect
     let kind = s::cut_job(&p, egui::text::LayoutJob::single_section(kind_word(item).to_owned(), egui::TextFormat { extra_letter_spacing: 1.0, ..egui::TextFormat::simple(w::font(9.5), TEXT) }), CARD.x - 46.0);
     s::galley(&p, pos2(left + 22.0, y + 38.5), Align::Min, kind, TEXT);
     let price = instead.map(str::to_owned).or_else(|| item.bundle.map(|percent| format!("-{percent}%"))).unwrap_or_else(|| web::count(item.cost));
-    let cost = s::line(&p, pos2(rect.right() - 8.0, rect.bottom() - 15.0), Align::Max, &price, w::font(12.0), hex(0xd7e9f1));
+    let y = rect.bottom() - 15.0;
+    let mut p = p;
+    if owned {
+        question::owned_sign(&p, Rect::from_center_size(pos2(left + 8.0, y), Vec2::splat(16.0)), hex(0x233a5e));
+        p.multiply_opacity(0.3);
+    }
+    let cost = s::line(&p, pos2(rect.right() - 8.0, y), Align::Max, &price, w::font(12.0), hex(0xd7e9f1));
     if instead.is_none() {
-        question::coin(&p, pos2(cost.left() - 11.0, rect.bottom() - 15.0), 7.5);
+        question::coin(&p, pos2(cost.left() - 11.0, y), 7.5);
     }
     let resp = if item.description.is_empty() { resp } else { resp.on_hover_text(&item.description) };
     resp.clicked()
@@ -553,8 +582,26 @@ mod tests {
         let item = RewardItem { name: "Snow".into(), cost: 1000, class: class::EMOTICON, ..Default::default() };
         let rect = Rect::from_min_size(pos2(10.0, 10.0), CARD);
         let found = web::painted(|ui| {
-            card(ui, &Theme::nevko(), "item", rect, &item, None);
+            card(ui, &Theme::nevko(), "item", rect, &item, None, false);
         });
         assert!(found.iter().any(|f| f.0 == rect && f.1 != Color32::TRANSPARENT));
+    }
+
+    #[test]
+    fn what_is_owned_has_a_sign_and_a_faint_price() {
+        let item = RewardItem { name: "Snow".into(), app_id: 440, item_type: 9, cost: 1000, class: class::EMOTICON, ..Default::default() };
+        let mut state = client::State::default();
+        let card = |state: &client::State| {
+            let egui = egui::Context::default();
+            ::ui::install_fonts(&egui);
+            let mut out = egui.run_ui(Default::default(), |ui| _ = super::card(ui, &Theme::nevko(), "item", Rect::from_min_size(pos2(10.0, 10.0), CARD), &item, None, question::owns(state, &item)));
+            out.textures_delta.clear();
+            let circles: Vec<_> = out.shapes.iter().filter_map(|s| if let Shape::Circle(c) = s.shape { Some(c) } else { None }).collect();
+            let sign = circles.iter().any(|c| c.fill == question::GREEN && c.radius == 8.0 && c.center == pos2(30.0, 251.0));
+            (sign, circles.iter().find(|c| c.radius == 7.5).unwrap().fill.a())
+        };
+        assert_eq!(card(&state), (false, 255));
+        state.owned_items.insert(440, [(9, 1)].into());
+        assert_eq!(card(&state), (true, 77));
     }
 }

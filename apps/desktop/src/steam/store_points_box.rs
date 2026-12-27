@@ -17,11 +17,15 @@ const SMALL: Color32 = hex(0x69707c);
 const WALL: Color32 = hex(0x373a42);
 const DARK: Color32 = hex(0x24272c);
 const BAR: Color32 = hex(0x4a4f59);
+pub(super) const GREEN: Color32 = hex(0x5b7e0f);
 /// The client waits 30 seconds for each of the three answers. This is for a
 /// connection that went away with the request.
 const LONGEST: f64 = 100.0;
 /// Steam's results that its own page has words for.
 const PRICE_CHANGED: i32 = 11;
+/// Seconds between two questions about the free item, for a computer whose clock
+/// is ahead of Steam's: the time of the next one has come here and not there.
+const GIFT_AGAIN: u64 = 300;
 
 /// What was sent and has no answer yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -31,6 +35,18 @@ enum Sent {
     Equip,
     /// What the account has.
     Look,
+}
+
+/// What Steam has to tell before anything is sold. What it told before the box
+/// opened can be old: a game that was bought brings points, and a purchase whose
+/// answer was lost can have brought the item.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Wait {
+    Points,
+    /// The games whose emoticons and backgrounds may be bought.
+    Games,
+    /// The items of this game that the account has.
+    Items(AppId),
 }
 
 /// The item that the box is about.
@@ -53,6 +69,9 @@ pub(super) struct Asked {
     equipped: bool,
     /// The games whose items were asked for.
     apps: Vec<AppId>,
+    /// What was asked for and isn't there yet, and whether an answer was lost.
+    waits: Vec<Wait>,
+    failed: bool,
 }
 
 /// What the box shows, worked out in each frame from what Steam has said.
@@ -74,7 +93,55 @@ enum Step {
 
 impl Asked {
     pub(super) fn new(item: RewardItem, free: bool) -> Self {
-        Self { item, parts: None, game: None, free, sent: None, error: None, unsure: false, stale: false, reload: None, bought: false, equipped: false, apps: Vec::new() }
+        Self { item, parts: None, game: None, free, sent: None, error: None, unsure: false, stale: false, reload: None, bought: false, equipped: false, apps: Vec::new(), waits: Vec::new(), failed: false }
+    }
+
+    /// Ask Steam what the account has.
+    fn look(&mut self, ctx: &Ctx) {
+        ctx.send(Command::LoadPointsBalance);
+        ctx.send(Command::LoadRewardApps);
+        self.waits = vec![Wait::Points, Wait::Games];
+        let apps = std::mem::take(&mut self.apps);
+        self.look_for(ctx, apps);
+    }
+
+    fn look_for(&mut self, ctx: &Ctx, apps: Vec<AppId>) {
+        self.waits.extend(apps.iter().map(|app| Wait::Items(*app)));
+        self.apps.extend(&apps);
+        ctx.send(Command::LoadOwnedItems { apps });
+    }
+
+    /// An answer to [`Self::look`]. With the last one it is known what can be sold.
+    fn heard(&mut self, event: &client::Event) {
+        use client::Event::{OwnedItems, PointsBalance, RewardApps};
+        let before = self.waits.len();
+        let ok = match event {
+            PointsBalance(result) => {
+                self.waits.retain(|w| *w != Wait::Points);
+                result.is_ok()
+            }
+            RewardApps(result) => {
+                self.waits.retain(|w| *w != Wait::Games);
+                result.is_ok()
+            }
+            OwnedItems { apps, result } => {
+                self.waits.retain(|w| !matches!(w, Wait::Items(app) if apps.contains(app)));
+                result.is_ok()
+            }
+            _ => return,
+        };
+        if self.waits.len() == before {
+            return;
+        }
+        self.failed |= !ok;
+        if !self.waits.is_empty() {
+            return;
+        }
+        self.unsure = std::mem::take(&mut self.failed);
+        if self.sent.take_if(|s| s.0 == Sent::Look).is_some() && !self.unsure && self.error.is_some() {
+            // Without an error nothing was bought before: this was the first look.
+            self.error = Some(words_for(Miss::Nothing));
+        }
     }
 
     /// The loaded items of a bundle, or of a game profile.
@@ -125,7 +192,7 @@ impl Asked {
         if self.stale {
             return Step::NewPrice;
         }
-        let known = match self.item.bundle {
+        let known = self.waits.is_empty() && match self.item.bundle {
             None => owned.is_some(),
             Some(_) => parts.as_ref().is_some_and(|parts| parts.iter().all(|p| self::owned(state, p.app_id, p.item_type).is_some())),
         };
@@ -167,7 +234,8 @@ impl Asked {
     }
 
     fn event(&mut self, event: &client::Event) {
-        use client::Event::{Gift, OwnedItems, RewardBought, RewardEquipped};
+        use client::Event::{Gift, RewardBought, RewardEquipped};
+        self.heard(event);
         let waits = self.sent.map(|s| s.0);
         match event {
             RewardBought { defid, result } if *defid == self.item.defid && waits == Some(Sent::Buy) => {
@@ -207,14 +275,6 @@ impl Asked {
                     Err(_) => self.unsure = true,
                 }
             }
-            OwnedItems { result, .. } if waits == Some(Sent::Look) => {
-                self.sent = None;
-                // Without an error nothing was bought before: this was the first look.
-                if result.is_ok() && self.error.is_some() {
-                    self.error = Some(words_for(Miss::Nothing));
-                }
-                self.unsure = result.is_err();
-            }
             RewardEquipped { result, .. } if waits == Some(Sent::Equip) => {
                 self.sent = None;
                 self.equipped = result.is_ok();
@@ -228,6 +288,10 @@ impl Asked {
 /// Whether the account has an item of a game. `None`: Steam hasn't said.
 fn owned(state: &client::State, app: AppId, item: u32) -> Option<bool> {
     Some(state.owned_items.get(&app)?.contains_key(&item))
+}
+
+pub(super) fn owns(state: &client::State, item: &RewardItem) -> bool {
+    owned(state, item.app_id, item.item_type) == Some(true)
 }
 
 /// Whether the profile shows this item already, told by the file of its picture.
@@ -325,6 +389,12 @@ pub(super) fn coin(p: &egui::Painter, center: egui::Pos2, radius: f32) {
     p.circle_filled(center, radius * 0.33, hex(0x5f87b0));
 }
 
+/// The sign of an item that the account has.
+pub(super) fn owned_sign(p: &egui::Painter, rect: Rect, tick: Color32) {
+    p.circle_filled(rect.center(), rect.width() / 2.0, GREEN);
+    s::tick(p, rect.shrink(rect.width() / 4.0), (rect.width() / 11.0).max(1.8), tick, 1.0);
+}
+
 /// The three kinds of buttons at the end of the box.
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
@@ -379,22 +449,28 @@ fn preview(ui: &Ui, t: &Theme, ctx: &Ctx, rect: Rect, item: &RewardItem) {
     let me = model::art::avatar_full(ctx.state.persona(ctx.state.steam_id).avatar_hash.as_deref());
     match item.class {
         class::BACKGROUND => {
-            show(at(96.0, 23.0, 524.0, 272.0), &item.image);
+            // It hangs over into the space before the words.
+            show(at(96.0, 23.0, 524.0, 295.0), &item.image);
             p.rect_filled(at(105.0, 1.0, 508.0, 21.0), CornerRadius::ZERO, DARK);
             p.rect_filled(at(242.0, 22.0, 234.0, 273.0), CornerRadius::ZERO, WALL);
             bars(&p, from, &[(250.0, 34.0, 43.0, 43.0), (405.0, 48.0, 65.0, 22.0), (250.0, 96.0, 148.0, 62.0), (250.0, 165.0, 148.0, 118.0), (405.0, 74.0, 65.0, 183.0)], DARK);
             bars(&p, from, &[(304.0, 38.0, 41.0, 8.0), (304.0, 52.0, 59.0, 4.0), (404.0, 34.0, 26.0, 8.0), (260.0, 115.0, 22.0, 22.0), (296.0, 115.0, 22.0, 22.0), (331.0, 115.0, 22.0, 22.0), (366.0, 115.0, 22.0, 22.0), (257.0, 183.0, 63.0, 22.0), (328.0, 183.0, 63.0, 22.0), (257.0, 213.0, 63.0, 22.0), (328.0, 213.0, 63.0, 22.0)], BAR);
         }
         class::AVATAR | class::AVATAR_FRAME => {
+            // Around a frame Steam's drawing is narrower. The pictures stay as they are.
+            let narrow = if item.class == class::AVATAR_FRAME { 0.945 } else { 1.0 };
+            let place = at;
+            let at = |x: f32, y: f32, w: f32, h: f32| place(287.5 + (x - 287.5) * narrow, y, w * narrow, h);
+            let bars = |all: &[(f32, f32, f32, f32)], color| all.iter().for_each(|b| _ = p.rect_filled(at(b.0, b.1, b.2, b.3), CornerRadius::same(2), color));
             p.rect_filled(at(44.0, 6.0, 487.0, 383.0), CornerRadius::ZERO, WALL);
             p.rect_filled(at(44.0, 6.0, 487.0, 23.0), CornerRadius::ZERO, DARK);
-            bars(&p, from, &[(229.0, 71.0, 102.0, 19.0), (229.0, 103.0, 147.0, 10.0), (229.0, 120.0, 147.0, 10.0), (90.0, 206.0, 90.0, 12.0)], BAR);
+            bars(&[(229.0, 71.0, 102.0, 19.0), (229.0, 103.0, 147.0, 10.0), (229.0, 120.0, 147.0, 10.0), (90.0, 206.0, 90.0, 12.0)], BAR);
             let card = at(178.0, 197.0, 377.0, 249.0);
             p.rect_filled(card, CornerRadius::ZERO, WALL);
             p.rect_filled(at(178.0, 272.0, 377.0, 63.0), CornerRadius::ZERO, hex(0x17191c));
             p.rect_stroke(card, CornerRadius::ZERO, Stroke::new(1.0, hex(0x202226)), egui::StrokeKind::Inside);
-            bars(&p, from, &[(300.0, 236.0, 90.0, 21.0), (304.0, 285.0, 90.0, 8.0), (304.0, 303.0, 207.0, 8.0), (304.0, 320.0, 86.0, 8.0), (260.0, 354.0, 207.0, 8.0), (260.0, 374.0, 86.0, 8.0), (260.0, 399.0, 207.0, 8.0), (260.0, 415.0, 86.0, 8.0)], BAR);
-            for place in [at(65.0, 51.0, 134.0, 134.0), at(210.0, 208.0, 77.0, 77.0)] {
+            bars(&[(300.0, 236.0, 90.0, 21.0), (304.0, 285.0, 90.0, 8.0), (304.0, 303.0, 207.0, 8.0), (304.0, 320.0, 86.0, 8.0), (260.0, 354.0, 207.0, 8.0), (260.0, 374.0, 86.0, 8.0), (260.0, 399.0, 207.0, 8.0), (260.0, 415.0, 86.0, 8.0)], BAR);
+            for place in [place(65.0, 51.0, 134.0, 134.0), place(210.0, 208.0, 77.0, 77.0)] {
                 if item.class == class::AVATAR {
                     show(place, &item.small);
                 } else {
@@ -444,14 +520,29 @@ fn preview(ui: &Ui, t: &Theme, ctx: &Ctx, rect: Rect, item: &RewardItem) {
             }
         }
         class::MINI_BACKGROUND => {
-            p.rect_filled(at(18.0, 0.0, 384.0, 403.0), CornerRadius::same(4), hex(0x1f2227));
-            bars(&p, from, &[(34.0, 20.0, 34.0, 34.0)], BAR);
-            bars(&p, from, &[(80.0, 24.0, 120.0, 10.0), (80.0, 42.0, 70.0, 8.0)], WALL);
-            let card = at(46.0, 100.0, 356.0, 251.0);
+            p.rect_filled(at(18.0, 0.0, 347.0, 403.0), CornerRadius::ZERO, hex(0x1e2125));
+            bars(&p, from, &[(31.0, 12.0, 176.0, 18.0), (54.0, 46.0, 26.0, 26.0), (89.0, 46.0, 57.0, 11.0), (89.0, 65.0, 171.0, 6.0), (89.0, 87.0, 57.0, 11.0)], WALL);
+            // The card of the person lies over the edge of the list.
+            let card = at(53.0, 100.0, 365.0, 251.0);
             show(card, &item.image);
-            p.rect_filled(card.with_min_y(card.top() + 108.0), CornerRadius::ZERO, Color32::from_black_alpha(130));
-            show(Rect::from_min_size(card.min + vec2(18.0, 8.0), Vec2::splat(87.0)), &me);
-            bars(&p, card.min, &[(120.0, 30.0, 110.0, 14.0), (120.0, 54.0, 70.0, 9.0), (18.0, 130.0, 54.0, 54.0), (86.0, 136.0, 160.0, 10.0), (86.0, 156.0, 90.0, 8.0)], Color32::from_white_alpha(60));
+            // Under the name the picture is blurred.
+            const NAME: f32 = 76.0;
+            let low = card.with_min_y(card.top() + NAME);
+            if let Some(soft) = w::blurred_texture(ui, &item.image, card.size()) {
+                let mut part = w::cover_uv(soft.size, card.size());
+                part.min.y += part.height() * NAME / card.height();
+                p.image(soft.id, low, part, Color32::WHITE);
+            }
+            p.rect_filled(low.with_max_y(low.top() + 64.0), CornerRadius::ZERO, Color32::from_black_alpha(130));
+            p.rect_filled(low.with_min_y(low.top() + 64.0), CornerRadius::ZERO, Color32::from_black_alpha(70));
+            let person = Rect::from_min_size(card.min + vec2(33.0, 13.0), Vec2::splat(74.0));
+            p.rect_filled(person, CornerRadius::ZERO, hex(0x373c42));
+            glyphs::paint(ui, person.shrink(6.0), glyphs::PERSON, hex(0x4f555c));
+            bars(&p, card.min, &[(118.0, 39.0, 87.0, 22.0), (33.0, 98.0, 74.0, 26.0), (122.0, 89.0, 86.0, 8.0), (122.0, 107.0, 200.0, 8.0), (122.0, 124.0, 82.0, 8.0)], hex(0x4f555c));
+            for y in [174.0, 217.0] {
+                p.circle_filled(card.min + vec2(50.0, y), 17.0, hex(0x4f555c));
+                bars(&p, card.min, &[(79.0, y - 14.0, 200.0, 8.0), (79.0, y + 5.0, 83.0, 8.0)], hex(0x4f555c));
+            }
         }
         class::PROFILE => show(at(5.0, 0.0, 690.0, 250.0), &item.image),
         class::KEYBOARD => _ = w::paint_contain(ui, at(90.0, 0.0, 540.0, 250.0), &item.image, egui::Align2::CENTER_TOP),
@@ -466,11 +557,12 @@ fn preview(ui: &Ui, t: &Theme, ctx: &Ctx, rect: Rect, item: &RewardItem) {
 }
 
 impl Store {
-    /// Whether a sale gives something away today, asked once a day.
+    /// Whether a sale gives something away today: asked when the shop is first seen,
+    /// and once the time of the next item has come.
     pub(super) fn ask_gift(&mut self, ctx: &Ctx, now: u64) {
-        // The next one is there once its time has come.
-        if self.points.front.gift.as_ref().is_none_or(|g| !g.ready && g.next != 0 && g.next <= now) {
-            self.points.front.gift = Some(Default::default());
+        let front = &mut self.points.front;
+        if front.gift.as_ref().is_none_or(|g| !g.ready && g.next != 0 && g.next <= now && now.abs_diff(front.gift_asked) >= GIFT_AGAIN) {
+            (front.gift, front.gift_asked) = (Some(Default::default()), now);
             ctx.send(Command::LoadGift { language: i18n::language().steam_name().into() });
         }
     }
@@ -488,13 +580,7 @@ impl Store {
         }
         if !free {
             asked.apps = vec![item.app_id];
-            ctx.send(Command::LoadOwnedItems { apps: asked.apps.clone() });
-            if ctx.state.reward_apps.is_none() {
-                ctx.send(Command::LoadRewardApps);
-            }
-            if ctx.state.points_balance.is_none() {
-                ctx.send(Command::LoadPointsBalance);
-            }
+            asked.look(ctx);
         }
         self.points.front.asked = Some(asked);
     }
@@ -505,15 +591,20 @@ impl Store {
         match event {
             // The profile shows it from now on.
             client::Event::RewardEquipped { result: Ok(()), .. } => ctx.send(Command::LoadProfile { steam_id: ctx.state.steam_id }),
-            client::Event::LoggedIn { .. } => (front.asked, front.gift) = (None, None),
-            client::Event::Gift { result: Ok(gift), .. } => front.gift = Some(gift.clone()),
-            client::Event::OwnedItems { result: Err(_), .. } | client::Event::PointsBalance(Err(_)) | client::Event::RewardApps(Err(_)) => {
-                if let Some(asked) = front.asked.as_mut().filter(|a| a.sent.is_none()) {
-                    asked.unsure = true;
-                }
+            // The same account signs in again after each break of the connection: a
+            // purchase that was asked about stays on screen.
+            client::Event::LoggedIn { steam_id, .. } if *steam_id != front.me => {
+                (front.me, front.asked, front.gift) = (*steam_id, None, None);
+                front.looked.clear();
             }
+            client::Event::Gift { result: Ok(gift), .. } => front.gift = Some(gift.clone()),
             _ => {}
         }
+        // The chat lists what the account has. It asks by itself when it never has.
+        if matches!(event, client::Event::RewardBought { result: Ok(()), .. } | client::Event::Gift { taken: true, result: Ok(_) }) && ctx.state.emoticons.is_some() {
+            ctx.send(Command::LoadEmoticons);
+        }
+        let front = &mut self.points.front;
         if let Some(asked) = &mut front.asked {
             asked.event(event);
         }
@@ -525,8 +616,7 @@ impl Store {
         // The items of a bundle can come from other games.
         let more: Vec<AppId> = asked.contents().unwrap_or_default().iter().map(|p| p.app_id).filter(|a| !asked.apps.contains(a)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         if !more.is_empty() && !asked.free {
-            ctx.send(Command::LoadOwnedItems { apps: more.clone() });
-            asked.apps.extend(more);
+            asked.look_for(ctx, more);
         }
         if let Some(slot) = asked.reload.take() {
             match &*slot.clone().lock().unwrap() {
@@ -558,7 +648,16 @@ impl Store {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let ground = ui.painter().add(Shape::Noop);
             let from = ui.max_rect().left_top();
-            egui::ScrollArea::vertical().id_salt("points-box").max_height((window.y - 160.0).max(80.0)).auto_shrink([false, true]).show(ui, |ui| to_game = self.points_box_text(ui, t, ctx, &asked, step));
+            // What it costs stands with the button, also where the rest has to be scrolled.
+            let cost = points_box_cost(ui, ctx.state, &asked, step);
+            let high: f32 = cost.iter().map(|(gap, text)| gap + text.size().y).sum();
+            egui::ScrollArea::vertical().id_salt("points-box").max_height((window.y - 160.0 - high).max(80.0)).auto_shrink([false, true]).show(ui, |ui| to_game = self.points_box_text(ui, t, ctx, &asked, step));
+            for (gap, text) in cost {
+                ui.add_space(gap);
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text.job.text));
+                ui.painter().galley(rect.min, text, BODY);
+            }
             ui.add_space(30.0);
             let picked = self.points_box_buttons(ui, ctx, &mut asked, step, time);
             let all = Rect::from_min_max(from - vec2(40.0, 20.0), ui.min_rect().max + vec2(40.0, 20.0));
@@ -583,17 +682,25 @@ impl Store {
     fn points_box_text(&self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, asked: &Asked, step: Step) -> bool {
         let mut to_game = false;
         let item = &asked.item;
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::hover());
         let p = ui.painter().clone();
         let points = ctx.state.points_balance;
         let side = if points.is_some() { 190.0 } else { 0.0 };
         let (game, game_icon) = asked.game(ctx.state);
         let name = if item.name.is_empty() { t!("{game} Complete Item Bundle", game = game.as_deref().unwrap_or_default()) } else { item.name.clone() };
         let title = egui::TextFormat { extra_letter_spacing: 2.4, ..egui::TextFormat::simple(s::font_light(24.0), TEXT) };
-        let title = s::cut_job(&p, egui::text::LayoutJob::single_section(name.to_uppercase(), title), head.width() - side - 28.0);
+        let mut title = egui::text::LayoutJob::single_section(name.to_uppercase(), title);
+        // Beside the points a long name goes on in a second line.
+        title.wrap = egui::text::TextWrapping { max_width: ui.available_width() - side - 28.0, max_rows: 2, ..Default::default() };
+        let title = p.layout_job(title);
+        let (last, elided) = (title.rows.last().map_or(Rect::ZERO, |r| r.rect()), title.elided);
+        let more = last.top();
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0 + more), Sense::hover());
         let title = s::galley(&p, pos2(head.left(), head.top() + 17.5), Align::Min, title, TEXT);
+        if elided {
+            ui.interact(title, ui.scope_id().with("points-name"), Sense::hover()).on_hover_text(&name);
+        }
         if item.defid != 0 {
-            let sign = Rect::from_center_size(pos2(title.right() + 14.0, head.top() + 18.5), Vec2::splat(16.0));
+            let sign = Rect::from_center_size(pos2(title.left() + last.right() + 14.0, head.top() + more + 18.5), Vec2::splat(16.0));
             let resp = web::spot(ui, "points-link", sign.expand(4.0), t!("Copy link to clipboard"));
             glyphs::paint(ui, sign, glyphs::CHAIN, w::mix(TEXT, Color32::WHITE, web::over(ui, &resp)));
             if resp.clicked() {
@@ -602,9 +709,9 @@ impl Store {
             }
             resp.on_hover_text(t!("Copy link to clipboard"));
         }
-        s::line(&p, pos2(head.left(), head.top() + 46.5), Align::Min, kind_word(item), s::font_light(16.0), TEXT);
+        s::line(&p, pos2(head.left(), head.top() + more + 46.5), Align::Min, kind_word(item), s::font_light(16.0), TEXT);
         if let Some(game) = &game {
-            let icon = Rect::from_min_size(head.min + vec2(0.0, 64.0), Vec2::splat(24.0));
+            let icon = Rect::from_min_size(head.min + vec2(0.0, more + 64.0), Vec2::splat(24.0));
             w::paint_cover(ui, icon, game_icon.as_deref().unwrap_or(&model::art::header(item.app_id)), CornerRadius::same(3));
             let words = p.layout_no_wrap(game.clone(), s::font_light(12.8), Color32::PLACEHOLDER);
             let link = web::spot(ui, "points-game", icon.with_max_x(icon.right() + 6.0 + words.size().x), game);
@@ -613,10 +720,11 @@ impl Store {
         }
         if let Some(points) = points {
             let label = p.layout_no_wrap(t!("Your Balance|points").to_owned(), w::font(12.0), hex(0x4a9ce7));
+            let y = head.top() + 44.0;
             let left = head.right() - label.size().x.max(p.layout_no_wrap(web::count(points), w::font(18.0), TEXT).size().x + 8.0);
-            coin(&p, pos2(left - 24.0, head.center().y), 15.0);
-            s::galley(&p, pos2(left, head.center().y - 12.0), Align::Min, label, hex(0x4a9ce7));
-            s::galley(&p, pos2(left, head.center().y + 8.0), Align::Min, s::capitals(&p, &web::count(points), w::font(18.0), 1.3, hex(0xe6f1f7)), hex(0xe6f1f7));
+            coin(&p, pos2(left - 24.0, y), 15.0);
+            s::galley(&p, pos2(left, y - 12.0), Align::Min, label, hex(0x4a9ce7));
+            s::galley(&p, pos2(left, y + 8.0), Align::Min, s::capitals(&p, &web::count(points), w::font(18.0), 1.3, hex(0xe6f1f7)), hex(0xe6f1f7));
         }
         if let Some(error) = &asked.error {
             ui.add_space(10.0);
@@ -631,9 +739,7 @@ impl Store {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
             preview(ui, t, ctx, rect, item);
             if matches!(step, Step::Own | Step::Equipped) {
-                let mark = Rect::from_min_size(rect.min, Vec2::splat(32.0));
-                ui.painter().circle_filled(mark.center(), 16.0, hex(0x5b7e0f));
-                s::tick(ui.painter(), mark.shrink(8.0), 3.0, Color32::WHITE, 1.0);
+                owned_sign(ui.painter(), Rect::from_min_size(rect.min, Vec2::splat(32.0)), Color32::WHITE);
             }
         }
         if item.class == class::PROFILE && !item.items.is_empty() {
@@ -662,23 +768,6 @@ impl Store {
             _ => about(item).to_owned(),
         };
         light(ui, &words, 16.0, 23.0, BODY);
-        ui.add_space(15.0);
-        match step {
-            Step::NeedGame => _ = light(ui, &t!("This item is for people who own {game}.", game = game.as_deref().unwrap_or(t!("its game"))), 16.0, 23.0, BODY.gamma_multiply(0.5)),
-            Step::TooFew(n) => _ = light(ui, &t!("You are {n} points short of this item.", n = web::count(n)), 16.0, 23.0, BODY.gamma_multiply(0.5)),
-            _ => {}
-        }
-        if matches!(step, Step::NeedGame | Step::TooFew(_)) {
-            ui.add_space(15.0);
-        }
-        if step != Step::Take {
-            light(ui, t!("Points spent on this item don't come back."), 14.4, 20.0, SMALL);
-        }
-        // Steam leaves the sum to the reader.
-        if let (Step::Buy, Some(points)) = (step, points) {
-            ui.add_space(4.0);
-            light(ui, &t!("Points left after this: {n}", n = web::count(points.saturating_sub(asked.cost(ctx.state)))), 14.4, 20.0, BODY);
-        }
         to_game
     }
 
@@ -715,8 +804,10 @@ impl Store {
             Step::Loading => false,
             Step::Buy | Step::Take => {
                 let closed = last(ui, &mut x, t!("Cancel"));
+                // The second click on the card that opened the box falls on the price.
+                let ready = s::settled(ui, ("points", item.defid)) && online;
                 let label = if step == Step::Take { t!("Get My Sticker!").to_owned() } else { t!("{n} Points", n = web::count(asked.cost(ctx.state))) };
-                if ui.add_enabled_ui(online, |ui| act(ui, &mut x, y, &label, Look::Blue, step == Step::Buy)).inner.clicked() {
+                if ui.add_enabled_ui(ready, |ui| act(ui, &mut x, y, &label, Look::Blue, step == Step::Buy)).inner.clicked() {
                     ctx.send(if step == Step::Take { Command::TakeGift { language: i18n::language().steam_name().into() } } else { Command::BuyReward(asked.order(ctx.state)) });
                     (asked.sent, asked.error) = (Some((Sent::Buy, time)), None);
                 }
@@ -728,11 +819,7 @@ impl Store {
                     if asked.free {
                         ctx.send(Command::LoadGift { language: i18n::language().steam_name().into() });
                     } else {
-                        ctx.send(Command::LoadPointsBalance);
-                        if ctx.state.reward_apps.is_none() {
-                            ctx.send(Command::LoadRewardApps);
-                        }
-                        ctx.send(Command::LoadOwnedItems { apps: asked.apps.clone() });
+                        asked.look(ctx);
                     }
                     asked.sent = Some((Sent::Look, time));
                 }
@@ -780,12 +867,36 @@ impl Store {
     }
 }
 
-/// Thin text that wraps. Returns where it is.
-fn light(ui: &mut Ui, text: &str, size: f32, height: f32, color: Color32) -> Rect {
+/// What the item costs, each line with the space over it.
+fn points_box_cost(ui: &Ui, state: &client::State, asked: &Asked, step: Step) -> Vec<(f32, Arc<egui::Galley>)> {
+    let faint = |text: &str| thin(ui, text, 16.0, 23.0, BODY.gamma_multiply(0.5));
+    let mut lines = Vec::new();
+    match step {
+        Step::NeedGame => lines.push((15.0, faint(&t!("This item is for people who own {game}.", game = asked.game(state).0.as_deref().unwrap_or(t!("its game")))))),
+        Step::TooFew(short) => lines.push((15.0, faint(&t!("This item costs {n} points. You are {short} points short of it.", n = web::count(asked.cost(state)), short = web::count(short))))),
+        _ => {}
+    }
+    if step != Step::Take {
+        lines.push((15.0, thin(ui, t!("Points spent on this item don't come back."), 14.4, 20.0, SMALL)));
+    }
+    // Steam leaves the sum to the reader.
+    if let (Step::Buy, Some(points)) = (step, state.points_balance) {
+        lines.push((4.0, thin(ui, &t!("Points left after this: {n}", n = web::count(points.saturating_sub(asked.cost(state)))), 14.4, 20.0, BODY)));
+    }
+    lines
+}
+
+/// Thin text that wraps.
+fn thin(ui: &Ui, text: &str, size: f32, height: f32, color: Color32) -> Arc<egui::Galley> {
     let format = egui::TextFormat { line_height: Some(height), ..egui::TextFormat::simple(s::font_light(size), color) };
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
     job.wrap.max_width = ui.available_width();
-    let galley = ui.painter().layout_job(job);
+    ui.painter().layout_job(job)
+}
+
+/// [`thin`] text in its place. Returns where it is.
+fn light(ui: &mut Ui, text: &str, size: f32, height: f32, color: Color32) -> Rect {
+    let galley = thin(ui, text, size, height, color);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     ui.painter().galley(rect.min, galley, color);
@@ -864,7 +975,7 @@ mod tests {
     fn a_lost_answer_sells_nothing_until_steam_has_told_what_is_there() {
         let mut asked = Asked::new(sticker(), false);
         let mut now = state(4000, &[]);
-        let mut hear = |asked: &mut Asked, state: &mut client::State, event: Event| {
+        let hear = |asked: &mut Asked, state: &mut client::State, event: Event| {
             state.apply(&event);
             asked.event(&event);
             asked.step(state)
@@ -878,13 +989,14 @@ mod tests {
         assert_eq!(hear(&mut asked, &mut now, no_answer()), Step::Buy);
         assert!(asked.sent.is_some());
         assert_eq!(hear(&mut asked, &mut now, bought(Err(Miss::Unknown))), Step::Unsure);
-        asked.sent = Some((Sent::Look, 0.0));
+        let look = |asked: &mut Asked| (asked.sent, asked.waits) = (Some((Sent::Look, 0.0)), vec![Wait::Items(440)]);
+        look(&mut asked);
         assert_eq!(hear(&mut asked, &mut now, no_answer()), Step::Unsure);
-        asked.sent = Some((Sent::Look, 0.0));
+        look(&mut asked);
         assert_eq!(hear(&mut asked, &mut now, has(&[1])), Step::Buy, "it isn't there: the price can be pressed again");
         assert_eq!(asked.error, Some(words_for(Miss::Nothing)));
         (asked.unsure, asked.error) = (true, None);
-        asked.sent = Some((Sent::Look, 0.0));
+        look(&mut asked);
         assert_eq!(hear(&mut asked, &mut now, has(&[9])), Step::Own);
 
         let mut asked = Asked::new(sticker(), false);
@@ -928,5 +1040,177 @@ mod tests {
         asked.sent = Some((Sent::Buy, 0.0));
         asked.event(&Event::Gift { taken: true, result: Ok(client::once::Gift { ready: false, next: 9, item: Some(sticker()) }) });
         assert_eq!((asked.step(&now), asked.item.name.as_str()), (Step::Own, "Owl"));
+    }
+
+    /// The shop with what was sent to Steam. Nothing goes over the network.
+    struct Shop {
+        store: Store,
+        state: client::State,
+        egui: egui::Context,
+        time: f64,
+        sent: Vec<Command>,
+        _rt: tokio::runtime::Runtime,
+    }
+
+    impl Shop {
+        fn new(state: client::State) -> Self {
+            let egui = egui::Context::default();
+            ::ui::install_fonts(&egui);
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let mut store = Store::new(rt.handle().clone(), egui.clone());
+            store.points.front.me = state.steam_id;
+            Self { store, state: client::State { link: client::Link::Online, ..state }, egui, time: 0.0, sent: Vec::new(), _rt: rt }
+        }
+
+        fn with(&mut self, f: impl FnOnce(&mut Store, &Theme, &mut Ctx)) {
+            let t = Theme { widget_style: ::ui::WidgetStyle::Steam, ..Theme::nevko() };
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let client = client::Client::from_sender(tx);
+            let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
+            f(&mut self.store, &t, &mut Ctx::new(&self.state, &local, &t, 1.0, &client, &mut registry, &mut actions));
+            self.sent.extend(std::iter::from_fn(|| rx.try_recv().ok()));
+        }
+
+        fn hear(&mut self, event: Event) {
+            self.state.apply(&event);
+            self.with(|store, _, ctx| store.steam_points_event(&event, ctx));
+        }
+
+        /// Everything that an open box asks about the account, which has the items with these numbers.
+        fn answer(&mut self, points: u64, items: &[u32]) {
+            self.hear(Event::PointsBalance(Ok(points)));
+            self.hear(Event::RewardApps(Ok(vec![440])));
+            self.hear(Event::OwnedItems { apps: vec![440], result: Ok(items.iter().map(|i| (440, *i, 1)).collect()) });
+        }
+
+        /// A frame of the box so much later: its texts and where they are.
+        fn frame(&mut self, after: f64, size: Vec2, events: Vec<egui::Event>) -> Vec<(Rect, String)> {
+            self.time += after;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(self.time), events, ..Default::default() };
+            let egui = self.egui.clone();
+            let mut out = egui::FullOutput::default();
+            self.with(|store, t, ctx| out = egui.run_ui(input, |ui| store.points_box(ui, t, ctx)));
+            out.textures_delta.clear();
+            fn walk(shape: &Shape, clip: Rect, texts: &mut Vec<(Rect, String)>) {
+                match shape {
+                    Shape::Text(t) if clip.contains_rect(t.visual_bounding_rect()) => texts.push((t.visual_bounding_rect(), t.galley.job.text.clone())),
+                    Shape::Vec(all) => all.iter().for_each(|s| walk(s, clip, texts)),
+                    _ => {}
+                }
+            }
+            let mut texts = Vec::new();
+            out.shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut texts));
+            texts
+        }
+
+        fn click(&mut self, at: egui::Pos2, held: f64) {
+            for (after, pressed) in [(0.06, true), (held, false)] {
+                self.frame(after, SCREEN, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+        }
+
+        fn bought(&self) -> usize {
+            self.sent.iter().filter(|c| matches!(c, Command::BuyReward(_) | Command::TakeGift { .. })).count()
+        }
+
+        fn step(&self) -> Step {
+            self.store.points.front.asked.as_ref().unwrap().step(&self.state)
+        }
+    }
+
+    const SCREEN: Vec2 = Vec2::new(1268.0, 1384.0);
+
+    fn at(texts: &[(Rect, String)], text: &str) -> Rect {
+        texts.iter().find(|t| t.1 == text).unwrap_or_else(|| panic!("no {text:?} in {texts:?}")).0
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_buys_nothing() {
+        for (item, free, label) in [(sticker(), false, "1,000 Points"), (RewardItem { app_id: 0, defid: 0, ..sticker() }, true, "Get My Sticker!")] {
+            let mut shop = Shop::new(state(4000, &[]));
+            let open = |shop: &mut Shop| {
+                shop.with(|store, _, ctx| store.ask_points(ctx, &item, free));
+                if !free {
+                    shop.answer(4000, &[]);
+                }
+            };
+            open(&mut shop);
+            // It takes some frames to find its height.
+            (0..3).for_each(|_| _ = shop.frame(0.1, SCREEN, vec![]));
+            let price = at(&shop.frame(1.0, SCREEN, vec![]), label).center();
+            // The last click begins too early and ends late.
+            for held in [0.03, 0.5] {
+                shop.store.points.front.asked = None;
+                shop.frame(0.1, SCREEN, vec![egui::Event::PointerMoved(price)]);
+                open(&mut shop);
+                shop.click(price, held);
+                assert_eq!(shop.bought(), 0, "{:?}", shop.sent);
+                assert!(shop.store.points.front.asked.is_some());
+            }
+            shop.frame(0.6, SCREEN, vec![]);
+            shop.click(price, 0.1);
+            shop.click(price, 0.1);
+            assert_eq!(shop.bought(), 1);
+        }
+    }
+
+    #[test]
+    fn the_price_waits_for_what_the_account_has_now() {
+        let mut shop = Shop::new(state(300, &[]));
+        shop.with(|store, _, ctx| store.ask_points(ctx, &sticker(), false));
+        assert!(matches!(shop.sent[..], [Command::LoadPointsBalance, Command::LoadRewardApps, Command::LoadOwnedItems { .. }]), "{:?}", shop.sent);
+        assert_eq!(shop.step(), Step::Loading, "the numbers from before are there, and may be old");
+        shop.answer(4000, &[]);
+        assert_eq!(shop.step(), Step::Buy);
+        // One answer is lost: the box says so and asks again when the user wants it.
+        shop.with(|store, _, ctx| store.ask_points(ctx, &sticker(), false));
+        shop.hear(Event::PointsBalance(Err("closed".into())));
+        shop.hear(Event::RewardApps(Ok(vec![440])));
+        assert_eq!(shop.step(), Step::Loading);
+        shop.hear(Event::OwnedItems { apps: vec![440], result: Ok(vec![]) });
+        assert_eq!(shop.step(), Step::Unsure);
+    }
+
+    #[test]
+    fn a_new_connection_leaves_the_warning_of_a_lost_purchase() {
+        let mut shop = Shop::new(state(4000, &[]));
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "me".into() };
+        shop.with(|store, _, ctx| store.ask_points(ctx, &sticker(), false));
+        shop.answer(4000, &[]);
+        shop.store.points.front.asked.as_mut().unwrap().sent = Some((Sent::Buy, 0.0));
+        for event in [Event::PointsBalance(Err("closed".into())), Event::OwnedItems { apps: vec![440], result: Err("closed".into()) }, Event::RewardBought { defid: 5, result: Err(Miss::Unknown) }, login(7)] {
+            shop.hear(event);
+        }
+        assert_eq!(shop.step(), Step::Unsure);
+        assert_eq!(shop.store.points.front.asked.as_ref().unwrap().error, Some(words_for(Miss::Unknown)));
+        shop.hear(login(8));
+        assert!(shop.store.points.front.asked.is_none(), "another account");
+    }
+
+    #[test]
+    fn a_clock_that_is_ahead_asks_for_the_free_item_every_five_minutes() {
+        let mut shop = Shop::new(state(300, &[]));
+        // Taken. The next one comes at 1000 by Steam's clock, and this one says 1300.
+        for now in 1300..1900 {
+            shop.with(|store, _, ctx| store.ask_gift(ctx, now));
+            shop.hear(Event::Gift { taken: false, result: Ok(client::once::Gift { ready: false, next: 1000, item: None }) });
+        }
+        assert_eq!(shop.sent.len(), 2);
+    }
+
+    #[test]
+    fn the_cost_and_a_long_name_are_seen_in_a_low_window() {
+        let long = RewardItem { name: "Le domaine la nuit".into(), class: class::MINI_BACKGROUND, cost: 1000, ..sticker() };
+        for (points, line) in [(4000, "Points left after this: 3,000"), (300, "This item costs 1,000 points. You are 700 points short of it.")] {
+            let mut shop = Shop::new(state(points, &[]));
+            shop.with(|store, _, ctx| store.ask_points(ctx, &long, false));
+            shop.answer(points, &[]);
+            shop.frame(0.0, vec2(1010.0, 600.0), vec![]);
+            let texts = shop.frame(1.0, vec2(1010.0, 600.0), vec![]);
+            assert!(at(&texts, line).bottom() < at(&texts, "Cancel").top());
+            at(&texts, "Points spent on this item don't come back.");
+            let name = at(&texts, "LE DOMAINE LA NUIT");
+            assert!(name.height() > 40.0 && name.bottom() < at(&texts, kind_word(&long)).top() + 4.0, "{texts:?}");
+        }
     }
 }
