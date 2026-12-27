@@ -6,6 +6,8 @@ use super::{Entry, entries};
 
 #[path = "library_cloud.rs"]
 pub(crate) mod cloud;
+#[path = "library_private.rs"]
+pub(crate) mod private;
 #[path = "library_game_data.rs"]
 mod game_data;
 #[path = "library_news.rs"]
@@ -41,6 +43,10 @@ struct GameSettings {
     enabled_dlc: BTreeSet<AppId>,
     /// Version branch ("" = installed/public).
     branch: String,
+    /// The version that was installed when the player picked `branch` instead of
+    /// it, until another one is there. See [`Library::private_version`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    left: String,
     beta_code: String,
     /// 0 as the settings say, 1 on launch, 2 high priority, 3 always.
     auto_update: u8,
@@ -79,6 +85,7 @@ impl Default for GameSettings {
             disabled_dlc: BTreeSet::new(),
             enabled_dlc: BTreeSet::new(),
             branch: String::new(),
+            left: String::new(),
             beta_code: String::new(),
             auto_update: 0,
             background: 0,
@@ -496,6 +503,7 @@ pub struct Library {
     cloud_hold: Option<CloudHold>,
     /// The other questions about saves, before a game starts.
     cloud_question: Option<cloud::Question>,
+    private_question: Option<private::Question>,
     /// One of these questions was just answered: the game, and whether it starts.
     pub(crate) launch_answer: Option<(AppId, bool)>,
     /// Games whose conflict the player has heard of.
@@ -1676,6 +1684,7 @@ impl Library {
             && !ctx.state.downloads.contains_key(&id)
             && !ctx.state.download_queue.contains(&id)
             && !self.auto_queued.contains(&id)
+            && self.private_version(ctx, id).is_none()
     }
 
     /// The games that are sorted by another name than their own.
@@ -3724,6 +3733,9 @@ impl Library {
             ctx.toast(t!("Added to downloads"));
             return;
         }
+        if self.holds_private(ctx, id, &library, &platform, auto) {
+            return;
+        }
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
@@ -3732,8 +3744,8 @@ impl Library {
         let branch = Some(s.branch.clone()).filter(|b| !b.is_empty()).or_else(|| {
             let installed = local::manage::installed_build(ctx.local.games.iter().find(|g| g.app_id == id)?).1;
             let app = ctx.state.apps.as_ref()?.get(&id)?;
-            // One that needs a code can't be fetched, and one that Steam took away isn't there.
-            app.branches.iter().any(|b| b.name == installed && !b.password).then_some(installed)
+            // One that Steam took away isn't there.
+            app.branches.iter().any(|b| b.name == installed).then_some(installed)
         });
         ctx.send(Command::Install(client::download::InstallRequest {
             app_id: id,
@@ -4316,7 +4328,7 @@ impl Library {
 
     /// Hidden from the library by the user.
     pub(crate) fn launch_dialog_pending(&self) -> bool {
-        self.cloud_hold.is_some() || self.cloud_question.is_some() || self.steam.key_before_start() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
+        self.cloud_hold.is_some() || self.cloud_question.is_some() || self.private_question.is_some() || self.steam.key_before_start() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
     /// "Uninstall?" for a game whose page may not be open.
@@ -4368,6 +4380,7 @@ impl Library {
         self.steam_end_renaming(ui);
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.cloud_question(ui, &t, ctx);
+        self.ask_private(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
         if ui::steam(&t) {
             self.steam_cd_keys(ui, ctx);
@@ -4389,9 +4402,14 @@ impl Library {
         }
     }
 
+    /// Whether Aurora has a newer build for a game.
+    fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
+        self.outdated(ctx, g) && self.private_version(ctx, g.app_id).is_none()
+    }
+
     /// Is a newer build of the installed version out? (Cached: it reads the
     /// game's manifest from disk.)
-    fn needs_update(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
+    fn outdated(&mut self, ctx: &Ctx, g: &InstalledGame) -> bool {
         if g.state == model::InstallState::UpdateRequired {
             return true;
         }
@@ -4399,6 +4417,7 @@ impl Library {
         let stale = self.builds.get(&g.app_id).is_none_or(|(t, _, _)| now.duration_since(*t).as_secs() > 10);
         if stale {
             let (build, branch) = local::manage::installed_build(g);
+            self.version_there(g.app_id, &branch);
             self.builds.insert(g.app_id, (now, build, branch));
         }
         let (_, build, branch) = &self.builds[&g.app_id];
@@ -7146,8 +7165,23 @@ impl Library {
         self.games.entry(id).or_default().background = mode.min(2);
     }
 
-    pub(crate) fn set_game_branch(&mut self, id: AppId, branch: String) {
-        self.games.entry(id).or_default().branch = branch;
+    /// The player has picked a version in place of the one that is `installed`.
+    pub(crate) fn set_game_branch(&mut self, id: AppId, branch: String, installed: &str) {
+        let s = self.games.entry(id).or_default();
+        (s.branch, s.left) = (branch, installed.into());
+    }
+
+    /// This version is installed. A choice of it has been carried out, and what
+    /// was said about another one no longer counts: Steam may put the game on
+    /// that one again.
+    fn version_there(&mut self, id: AppId, installed: &str) {
+        let Some(s) = self.games.get_mut(&id) else { return };
+        if s.branch == installed {
+            s.branch.clear();
+        }
+        if s.left != installed {
+            s.left.clear();
+        }
     }
 
     pub(crate) fn toggle_game_dlc(&mut self, id: AppId, dlc_id: AppId, enable: bool) {

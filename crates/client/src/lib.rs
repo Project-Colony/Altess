@@ -9,6 +9,7 @@
 //! can render, so extensions see exactly the same data as built-in pages.
 
 pub mod download;
+mod given_up;
 pub mod feed;
 pub mod workshop;
 pub mod hub;
@@ -500,6 +501,15 @@ pub enum Command {
     /// Move an installed game (and its manifest / workshop content) to another library folder.
     MoveGame { game: model::InstalledGame, dest_library: PathBuf },
     CancelMove { app_id: AppId },
+    /// Look now which games have closed that an earlier Aurora left running, and
+    /// send their saves: somebody waits for them.
+    LookAtLeftGames,
+    /// Finish or undo the moves in these libraries that were cut off when Aurora
+    /// or the computer stopped. Each one ends with [`Event::MoveFinished`].
+    SettleMoves { libraries: Vec<PathBuf> },
+    /// The answer to [`Event::SavesElsewhere`]: move them to the library of the
+    /// game first. [`Event::SavesBrought`] follows, or a failed move.
+    BringSaves { app_id: AppId, install_dir: PathBuf, from: PathBuf, args: LaunchArgs },
     /// Back up an installed game's manifest and files into `dest_dir`.
     BackupGame { game: model::InstalledGame, dest_dir: PathBuf },
     CancelBackup { app_id: AppId },
@@ -745,6 +755,9 @@ impl std::fmt::Debug for Command {
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
             Command::MoveGame { game, dest_library } => f.debug_struct("MoveGame").field("app_id", &game.app_id).field("dest_library", dest_library).finish(),
+            Command::LookAtLeftGames => f.write_str("LookAtLeftGames"),
+            Command::SettleMoves { libraries } => f.debug_struct("SettleMoves").field("libraries", libraries).finish(),
+            Command::BringSaves { app_id, from, .. } => f.debug_struct("BringSaves").field("app_id", app_id).field("from", from).finish(),
             Command::CancelMove { app_id } => f.debug_struct("CancelMove").field("app_id", app_id).finish(),
             Command::BackupGame { game, dest_dir } => f.debug_struct("BackupGame").field("app_id", &game.app_id).field("dest_dir", dest_dir).finish(),
             Command::CancelBackup { app_id } => f.debug_struct("CancelBackup").field("app_id", app_id).finish(),
@@ -864,6 +877,13 @@ pub enum Event {
     /// of a game that isn't yours. Steam tells late, so this is a question: send
     /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
     SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
+    /// Launch paused because the game would start with a new Proton prefix while
+    /// the library `from` still has one: an earlier Aurora moved games without
+    /// it. Send [`Command::BringSaves`], or the launch again with
+    /// [`LaunchArgs::without_saves`].
+    SavesElsewhere { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, from: PathBuf },
+    /// They are where the game is now, and it can be launched.
+    SavesBrought { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
     /// A start or a first install paused because the game has license agreements
     /// that the player hasn't accepted. Send `then` again once they are.
     AgreementsWait { app_id: AppId, agreements: Vec<model::Agreement>, then: Box<Command> },

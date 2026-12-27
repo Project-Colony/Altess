@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mollie2999/Aurora/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/mollie2999/Aurora?style=flat-square&color=F07A4A"></a>
+  <a href="https://github.com/Project-Colony/Aurora/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Project-Colony/Aurora?style=flat-square&color=F07A4A"></a>
   <img alt="Linux and Windows" src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows-F07A4A?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2FB36B?style=flat-square">
 </p>
@@ -127,10 +127,11 @@ version. On Windows, games run natively.
 
 Aurora installs, updates and removes Proton, the Steam Linux Runtimes and the
 common redistributables (Visual C++, DirectX) itself: see **Settings ›
-Library**. The files go into your Steam folder with the same records, so the
-official client uses them too. When a game needs one that isn't there, Aurora
-asks before its first start and names the size. While the official client is
-open, Aurora leaves the installed ones to it.
+Library**. Proton and the runtimes can be moved to another library folder in
+**Settings › Storage**. The files go into your Steam folder with the same
+records, so the official client uses them too. When a game needs one that isn't
+there, Aurora asks before its first start and names the size. While the
+official client is open, Aurora leaves the installed ones to it.
 
 Games with anti-cheat start through the official Steam client. **Manage ›
 Launch route** changes that for one game; the first launch on the windowless
@@ -167,7 +168,7 @@ Full methodology, script, and every individual run:
 ## Download
 
 Get the latest build from
-[GitHub Releases](https://github.com/mollie2999/Aurora/releases/latest):
+[GitHub Releases](https://github.com/Project-Colony/Aurora/releases/latest):
 
 | File | Platform & install |
 | --- | --- |
@@ -248,7 +249,7 @@ details and the [changelog](CHANGELOG.md) for release history.
 Needs [Rust](https://rustup.rs). On Linux, install the libudev development package (`libudev-dev` on Debian and Ubuntu).
 
 ```sh
-git clone https://github.com/mollie2999/Aurora.git
+git clone https://github.com/Project-Colony/Aurora.git
 cd Aurora
 cargo build --release -p aurora -p steamhost -p html_helper
 target/release/aurora            # sign in with your account
