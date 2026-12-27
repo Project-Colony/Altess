@@ -38,6 +38,7 @@ pub enum GroupModal {
     ConfirmBan { group_id: GroupChatId, steam_id: SteamId, name: String },
     /// `message`: its time and ordinal. `name`: who wrote it.
     ConfirmDelete { group_id: GroupChatId, chat_id: ChatRoomId, message: (u32, u32), name: String },
+    ConfirmDeleteChannel { group_id: GroupChatId, chat_id: ChatRoomId },
 }
 
 impl GroupModal {
@@ -1233,7 +1234,7 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                 });
             }
             // Only the Steam interface asks this. It can still be open when the theme changes.
-            GroupModal::ConfirmDelete { .. } => close = true,
+            GroupModal::ConfirmDelete { .. } | GroupModal::ConfirmDeleteChannel { .. } => close = true,
         }
     });
     if close {

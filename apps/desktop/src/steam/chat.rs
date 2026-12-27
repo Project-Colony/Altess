@@ -1580,7 +1580,7 @@ fn channels(ui: &mut Ui, client: &impl Sender, g: &ChatGroup, front: ChatRoomId,
                         ui_state.modal = Some(GroupModal::RenameChannel { group_id: g.id, chat_id: room.id, name: name.to_owned() });
                     }
                     if texts > 1 && rows.item(t!("Delete Channel|steam")) {
-                        client.send(Command::DeleteChatChannel { group_id: g.id, chat_id: room.id });
+                        ui_state.modal = Some(GroupModal::ConfirmDeleteChannel { group_id: g.id, chat_id: room.id });
                     }
                 });
             }
