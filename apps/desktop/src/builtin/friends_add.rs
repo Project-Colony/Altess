@@ -57,6 +57,8 @@ impl AddFriend {
     pub fn on_event(&mut self, event: &Event) {
         match event {
             Event::LoggedOut { .. } => *self = Self::default(),
+            // What was asked for before the sign-in stays.
+            Event::LoggedIn { steam_id, .. } if self.me == 0 => self.me = *steam_id,
             Event::LoggedIn { steam_id, .. } if self.me != *steam_id => *self = Self { me: *steam_id, ..Default::default() },
             Event::ProfileFound { who, result } if self.asked.as_ref() == Some(who) => self.found = Some((who.clone(), result.clone())),
             Event::PeopleFound { text, page, result } if self.searching.as_ref() == Some(&(text.clone(), *page)) => {
@@ -628,6 +630,10 @@ mod tests {
     #[test]
     fn a_new_link_is_made_by_a_click() {
         let mut b = Bench::new(Theme::default());
+        b.page.look_at("https://s.team/p/fcvd-whbd/kjqgknfr");
+        b.page.on_event(&Event::LoggedIn { steam_id: ME, account: "me".into() });
+        assert_eq!(b.page.text, "https://s.team/p/fcvd-whbd/kjqgknfr", "a link that was opened before the sign-in stays");
+        b.page.look_at("");
         b.frame(vec![]);
         b.page.on_event(&Event::FriendInvite(Ok(None)));
         b.sent();
