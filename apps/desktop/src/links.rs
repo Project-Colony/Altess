@@ -5,7 +5,8 @@
 //!   restored with one click.
 //! - Only one copy runs, the one that holds the lock: a second launch (e.g.
 //!   from a link or shortcut) forwards its link to the running window over
-//!   localhost and exits.
+//!   localhost and exits. The lock belongs to the settings folder, so two
+//!   people on one computer each have their own copy.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -13,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::sync::{Mutex, mpsc};
 
+/// Where a copy listens as long as nobody else on this computer has the port.
+/// An older Aurora knows no other.
 const PORT: u16 = 47_630;
 
 /// Validate an external web URL, allowing only `https://` and `http://` URLs
@@ -315,9 +318,9 @@ const LISTEN_TIMEOUT: Duration = Duration::from_millis(500);
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_LINE_BYTES: u64 = 2048;
 
-fn token_path() -> PathBuf {
-    client::store::config_dir().join("links.token")
-}
+const TOKEN_FILE: &str = "links.token";
+/// The token again, and the port that belongs to it.
+const PORT_FILE: &str = "links.port";
 
 fn generate_token() -> String {
     client::ipc::os_random_hex(32)
@@ -383,14 +386,26 @@ fn write_token_file(path: &Path, token: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_token_file(path: &Path) -> Option<String> {
+fn read_private_file(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return None;
     }
-    let tok = std::fs::read_to_string(path).ok()?;
+    std::fs::read_to_string(path).ok()
+}
+
+fn read_token_file(path: &Path) -> Option<String> {
+    let tok = read_private_file(path)?;
     let tok = tok.trim();
     (tok.len() >= 32 && tok.bytes().all(|b| b.is_ascii_hexdigit())).then(|| tok.to_string())
+}
+
+/// The port of the copy that wrote the token in `dir`. `None`: an older Aurora
+/// wrote it, which listens on [`PORT`] and leaves the file of a later one as it is.
+fn read_port(dir: &Path) -> Option<u16> {
+    let file = read_private_file(&dir.join(PORT_FILE))?;
+    let (token, port) = file.trim().split_once(' ')?;
+    (read_token_file(&dir.join(TOKEN_FILE))? == token).then(|| port.parse().ok())?
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -400,7 +415,8 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Sent by a second start that shows no window (`--tray`): nothing to do.
+/// Sent by a second start that shows no window (`--tray`), and by any other one
+/// to see whether the running copy answers: nothing to do.
 pub(crate) const STAY_HIDDEN: &str = "tray";
 pub(crate) const BIG_PICTURE: &str = "bigpicture";
 pub(crate) const BIG_PICTURE_WINDOW: &str = "bigpicture-window";
@@ -499,8 +515,10 @@ fn accept_one(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<Lin
     Some(())
 }
 
+/// Whether the running copy took the line. After a time-out it hasn't said so
+/// yet: the line is in its socket, and it reads it later.
 fn forward_line(addr: SocketAddr, line: &str) -> std::io::Result<bool> {
-    let mut stream = TcpStream::connect_timeout(&addr, FORWARD_TIMEOUT)?;
+    let mut stream = TcpStream::connect_timeout(&addr, FORWARD_TIMEOUT).map_err(|e| std::io::Error::new(std::io::ErrorKind::NotConnected, e))?;
     stream.set_read_timeout(Some(FORWARD_TIMEOUT))?;
     stream.set_write_timeout(Some(FORWARD_TIMEOUT))?;
     stream.write_all(line.as_bytes())?;
@@ -513,8 +531,8 @@ fn forward_line(addr: SocketAddr, line: &str) -> std::io::Result<bool> {
     }
 }
 
-fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token: Option<&str>) -> bool {
-    let Some(token) = read_token_file(token_file) else { return false };
+fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token: Option<&str>) -> std::io::Result<bool> {
+    let Some(token) = read_token_file(token_file) else { return Ok(false) };
     let fits = |arg: &str| (token.len() + arg.len() + 2) as u64 <= MAX_LINE_BYTES;
     // What the running copy wouldn't take brings up its window: starting a
     // second Aurora on the same settings is worse than losing the link.
@@ -527,16 +545,26 @@ fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token
             match forward_line(addr, &line) {
                 // Older listeners close an unrecognized request without an acknowledgement.
                 Ok(false) => {}
-                result => return result.unwrap_or(false),
+                result => return result,
             }
         }
     }
-    forward_line(addr, &format!("{token} {arg}\n")).unwrap_or(false)
+    forward_line(addr, &format!("{token} {arg}\n"))
 }
 
-/// Try to hand `arg` to an already-running copy. Returns true if it did.
-fn forward_to_running(arg: &str, activation_token: Option<&str>) -> bool {
-    forward_with(SocketAddr::from(([127, 0, 0, 1], PORT)), &token_path(), arg, activation_token)
+/// Try to hand `arg` to the copy that runs on the settings in `dir`. Returns
+/// true if it did.
+fn forward_to_running(dir: &Path, arg: &str, activation_token: Option<&str>) -> bool {
+    let (port, token_file) = (read_port(dir), dir.join(TOKEN_FILE));
+    let send = |arg, activation_token| forward_with(SocketAddr::from(([127, 0, 0, 1], port.unwrap_or(PORT))), &token_file, arg, activation_token);
+    if port.is_none() {
+        return send(arg, activation_token).unwrap_or(false);
+    }
+    // A copy that gets no processor time reads every line once it does, and
+    // this is tried again and again. So the link goes out only after an answer,
+    // and once: a copy that stops right then still has it in its socket.
+    send(STAY_HIDDEN, None).unwrap_or(false)
+        && send(arg, activation_token).unwrap_or_else(|e| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
 }
 
 /// What this launch should do: run as the app (holding the lock that says
@@ -556,7 +584,8 @@ const CLAIM_PATIENCE: Duration = Duration::from_secs(20);
 
 /// Hand `arg` to a running copy, or become the one running copy.
 pub fn claim_instance(arg: &str, activation_token: Option<&str>) -> Instance {
-    claim(&client::store::config_dir().join("instance.lock"), CLAIM_PATIENCE, || forward_to_running(arg, activation_token))
+    let dir = client::store::config_dir();
+    claim(&dir.join("instance.lock"), CLAIM_PATIENCE, || forward_to_running(&dir, arg, activation_token))
 }
 
 /// A copy that is still starting holds the lock before it can take links, so
@@ -604,24 +633,6 @@ fn lock_instance(path: &Path) -> Result<std::fs::File, LockError> {
     }
 }
 
-const BIND_RETRY_ATTEMPTS: usize = 20;
-const BIND_RETRY_DELAY: Duration = Duration::from_millis(150);
-
-fn bind_listener_with_retry(addr: SocketAddr, attempts: usize, delay: Duration) -> std::io::Result<TcpListener> {
-    let mut last_err = None;
-    for attempt in 0..attempts.max(1) {
-        match TcpListener::bind(addr) {
-            Ok(listener) => return Ok(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempt + 1 < attempts => {
-                last_err = Some(e);
-                std::thread::sleep(delay);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, "address in use")))
-}
-
 fn serve_listener(listener: TcpListener, token: String, tx: mpsc::Sender<LinkRequest>, ctx: egui::Context) {
     for stream in listener.incoming().flatten() {
         if accept_one(stream, &token, &tx).is_some() {
@@ -630,37 +641,24 @@ fn serve_listener(listener: TcpListener, token: String, tx: mpsc::Sender<LinkReq
     }
 }
 
+/// Listen on `port`, or on another one when somebody else on this computer has
+/// it, and leave the number and a new token in `dir` for later launches.
+fn open_listener(dir: &Path, port: u16) -> std::io::Result<(TcpListener, String)> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).or_else(|_| TcpListener::bind(("127.0.0.1", 0)))?;
+    let token = generate_token();
+    write_token_file(&dir.join(PORT_FILE), &format!("{token} {}", listener.local_addr()?.port()))?;
+    write_token_file(&dir.join(TOKEN_FILE), &token)?;
+    Ok((listener, token))
+}
+
 /// Listen for authenticated links from later launches. Each line received
 /// carries `<token> <link|show>` or `<token> activate ["<link|show>","<activation token>"]`.
+/// Only the copy that holds the lock may, because the links are for that one.
 pub fn listen(ctx: egui::Context) -> mpsc::Receiver<LinkRequest> {
     let (tx, rx) = mpsc::channel();
-    let addr = SocketAddr::from(([127, 0, 0, 1], PORT));
-    match TcpListener::bind(addr) {
-        Ok(listener) => {
-            let token = generate_token();
-            if let Err(e) = write_token_file(&token_path(), &token) {
-                tracing::warn!("links listener disabled: couldn't write instance token: {e}");
-                return rx;
-            }
-            std::thread::spawn(move || serve_listener(listener, token, tx, ctx));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            // A previous instance may still be shutting down; retry briefly in the background.
-            std::thread::spawn(move || {
-                match bind_listener_with_retry(addr, BIND_RETRY_ATTEMPTS, BIND_RETRY_DELAY) {
-                    Ok(listener) => {
-                        let token = generate_token();
-                        if let Err(e) = write_token_file(&token_path(), &token) {
-                            tracing::warn!("links listener disabled: couldn't write instance token: {e}");
-                            return;
-                        }
-                        serve_listener(listener, token, tx, ctx);
-                    }
-                    Err(e) => tracing::warn!("links listener disabled: couldn't bind {addr}: {e}"),
-                }
-            });
-        }
-        Err(e) => tracing::warn!("links listener disabled: couldn't bind {addr}: {e}"),
+    match open_listener(&client::store::config_dir(), PORT) {
+        Ok((listener, token)) => _ = std::thread::spawn(move || serve_listener(listener, token, tx, ctx)),
+        Err(e) => tracing::warn!("links listener disabled: {e}"),
     }
     rx
 }
@@ -845,7 +843,7 @@ mod ipc_auth_tests {
             assert!(request.activation_token.is_none());
         });
 
-        assert!(forward_with(addr, &path, "show", Some("desktop-123")));
+        assert!(forward_with(addr, &path, "show", Some("desktop-123")).unwrap());
         receiver.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -894,11 +892,11 @@ mod ipc_auth_tests {
         let idle = TcpStream::connect(addr).unwrap();
         let t0 = std::time::Instant::now();
 
-        assert!(forward_with(addr, &tok_path, "show", None));
+        assert!(forward_with(addr, &tok_path, "show", None).unwrap());
         assert!(t0.elapsed() < Duration::from_secs(3), "idle client hung listener!");
         drop(idle);
-        assert!(forward_with(addr, &tok_path, "steam://rungameid/570", Some("desktop-123")));
-        assert!(forward_with(addr, &tok_path, "https://evil.example", None));
+        assert!(forward_with(addr, &tok_path, "steam://rungameid/570", Some("desktop-123")).unwrap());
+        assert!(forward_with(addr, &tok_path, "https://evil.example", None).unwrap());
 
         let legacy = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(legacy.arg, "show");
@@ -923,7 +921,7 @@ mod ipc_auth_tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
         let gets = |link: &str| {
-            assert!(forward_with(addr, &path, link, None), "a second Aurora would start for {link:?}");
+            assert!(forward_with(addr, &path, link, None).unwrap(), "a second Aurora would start for {link:?}");
             rx.recv_timeout(Duration::from_secs(1)).unwrap().arg
         };
 
@@ -946,8 +944,8 @@ mod ipc_auth_tests {
 
         // A copy that is closing takes nothing more: the later one goes on.
         drop(rx);
-        assert!(!forward_with(addr, &path, "steam://run/440", None));
-        assert!(!forward_with(addr, &path, "show", Some("desktop-123")));
+        assert!(!forward_with(addr, &path, "steam://run/440", None).unwrap());
+        assert!(!forward_with(addr, &path, "show", Some("desktop-123")).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -987,16 +985,60 @@ mod ipc_auth_tests {
     }
 
     #[test]
-    fn bind_listener_retries_until_previous_instance_releases_port() {
-        let holder = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = holder.local_addr().unwrap();
-        let releaser = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            drop(holder);
+    fn two_people_on_one_computer_each_reach_their_own_copy() {
+        let base = std::env::temp_dir().join(format!("sir-links-two-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // Taken by the copy of the first one, or by another program.
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let open = |name: &str| {
+            let (dir, (tx, rx)) = (base.join(name), mpsc::channel());
+            let (listener, token) = open_listener(&dir, taken).unwrap();
+            std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
+            (dir, rx)
+        };
+        let (first, second) = (open("first"), open("second"));
+        assert_eq!(read_port(&first.0), Some(taken));
+        assert_ne!(read_port(&second.0).unwrap(), taken);
+        let gets = |rx: &mpsc::Receiver<LinkRequest>| rx.recv_timeout(Duration::from_secs(1)).unwrap().arg;
+        assert!(forward_to_running(&second.0, "steam://run/620", Some("desktop-1")));
+        assert_eq!([gets(&second.1), gets(&second.1)], [STAY_HIDDEN, "steam://run/620"]);
+        assert!(first.1.try_recv().is_err() && second.1.try_recv().is_err());
+
+        // An older Aurora ran on these settings since: it leaves a token alone.
+        write_token_file(&second.0.join(TOKEN_FILE), &generate_token()).unwrap();
+        assert_eq!(read_port(&second.0), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_copy_that_was_slow_gets_no_link_that_was_given_up() {
+        let dir = std::env::temp_dir().join(format!("sir-links-slow-test-{}", std::process::id()));
+        let (listener, token) = open_listener(&dir, 0).unwrap();
+        // It gets no processor time: the lines wait in its socket.
+        assert!(!forward_to_running(&dir, "steam://run/620", None));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || serve_listener(listener, token, tx, egui::Context::default()));
+        assert!(forward_to_running(&dir, "steam://run/620", None));
+        let got: Vec<_> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(300)).ok()).map(|r| r.arg).collect();
+        assert_eq!(got, [STAY_HIDDEN, STAY_HIDDEN, "steam://run/620"], "once, although it was tried twice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_whose_answer_is_late_is_not_sent_again() {
+        let dir = std::env::temp_dir().join(format!("sir-links-late-test-{}", std::process::id()));
+        let (listener, token) = open_listener(&dir, 0).unwrap();
+        let (tx, rx) = mpsc::channel();
+        // It answers the first question, then stops.
+        let copy = std::thread::spawn(move || {
+            accept_one(listener.accept().unwrap().0, &token, &tx).unwrap();
+            (listener, token, tx)
         });
-        let listener = bind_listener_with_retry(addr, 20, Duration::from_millis(20));
-        releaser.join().unwrap();
-        assert!(listener.is_ok(), "should bind once port is released: {:?}", listener.err());
+        assert!(forward_to_running(&dir, "steam://run/620", None), "the copy has it");
+        let (listener, token, tx) = copy.join().unwrap();
+        accept_one(listener.accept().unwrap().0, &token, &tx).unwrap();
+        assert_eq!(rx.try_iter().map(|r| r.arg).collect::<Vec<_>>(), [STAY_HIDDEN, "steam://run/620"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

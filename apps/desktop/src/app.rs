@@ -669,7 +669,8 @@ impl SteamApp {
             flags,
             friends_window: Default::default(),
             steam: Default::default(),
-            links: crate::links::listen(cc.egui_ctx.clone()),
+            // `--separate` leaves the links to the copy that holds the lock.
+            links: if std::env::args().any(|a| a == "--separate") { mpsc::channel().1 } else { crate::links::listen(cc.egui_ctx.clone()) },
             launch_popup: None,
             anti_cheat_notices: VecDeque::new(),
             tools_notices: VecDeque::new(),
