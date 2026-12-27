@@ -2124,7 +2124,7 @@ mod tests {
 
         let mut download = model::DownloadStatus {
             app_id: 2, phase: model::DownloadPhase::Downloading, downloaded: 40, download_total: 100, disk_done: 40, disk_total: 100, speed: 9, paused: false, error: None, reused: 0,
-            notes: vec![], install_dir: None, disk_speed: 0, ended: None,
+            notes: vec![], install_dir: None, disk_speed: 0, ended: None, from_cache: false,
         };
         bench.state.downloads.insert(2, download.clone());
         bench.sent.clear();
