@@ -746,7 +746,18 @@ pub fn drop_row(ui: &mut Ui, list: List, label: &str, current: bool) -> Response
 
 /// A drop list for one of `options`, as settings have it. True when the choice changed.
 pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+    match pick(ui, *value, options) {
+        Some(option) if option != *value => {
+            *value = option;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// [`choose`] that gives the row that was clicked, also when it is the one shown.
+pub fn pick<T: PartialEq + Copy>(ui: &mut Ui, value: T, options: &[(T, &str)]) -> Option<T> {
+    let shown = options.iter().find(|o| o.0 == value).map_or("", |o| o.1);
     let field = drop_field(ui, shown);
     // A long list scrolls, ten rows at a time, or as many as fit over or under the field.
     let window = ui.ctx().content_rect();
@@ -756,7 +767,7 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
     drop_list(&field, List::SETTINGS, |ui| {
         let mut rows = |ui: &mut Ui| {
             for &(option, label) in options {
-                let on = option == *value;
+                let on = option == value;
                 let row = drop_row(ui, List::SETTINGS, label, on);
                 if on && field.clicked() {
                     row.scroll_to_me(Some(Align::Center));
@@ -773,13 +784,7 @@ pub fn choose<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &s
             rows(ui);
         }
     });
-    match picked {
-        Some(option) if option != *value => {
-            *value = option;
-            true
-        }
-        _ => false,
-    }
+    picked
 }
 
 /// A row as wide as its menu, or as wide as it needs while egui measures the menu.
