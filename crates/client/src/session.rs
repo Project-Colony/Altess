@@ -1105,8 +1105,11 @@ async fn online(
                     let _ = set_persona(&conn, s);
                 }
                 Some(Command::JoinRunningGame { app_id, friend, connect }) => {
-                    let lobby = lobby_of(&connect);
-                    st.ipc.push(app_id, crate::ipc::protocol::GameEvent::JoinRequested { lobby, friend, connect });
+                    if let Err(e) = launch::safe_connect_args(&connect) {
+                        sink(Event::Error(e));
+                    } else {
+                        st.join_running(app_id, friend, &connect);
+                    }
                 }
                 Some(Command::AttachGame { app_id, install_dir }) => {
                     st.launched_dirs.insert(app_id, install_dir);
@@ -4208,7 +4211,9 @@ impl Online {
             return Ok(());
         };
         if self.running.contains_key(&app_id) {
-            sink(Event::Error(format!("{} is already running", app.name)));
+            if !self.join_running(app_id, 0, &args.connect) {
+                sink(Event::Error(format!("{} is already running", app.name)));
+            }
             return Ok(());
         }
         let mode = self.game_launch_mode(app, dir, args.controller);
@@ -4971,6 +4976,24 @@ impl Online {
 
     fn my_name(&self) -> String {
         self.personas.get(&self.me).map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| self.account.clone())
+    }
+
+    /// Hand a join to a game that runs, like Steam does. `false` when there is
+    /// nothing to join or the game doesn't use our steamclient.
+    fn join_running(&self, app_id: AppId, friend: SteamId, connect: &str) -> bool {
+        if connect.trim().is_empty() || !self.ipc.running_apps().contains(&app_id) {
+            return false;
+        }
+        // An invite or a link doesn't say whose game it is.
+        let friend = if friend != 0 {
+            friend
+        } else {
+            let there = |p: &&Persona| p.game_app_id == Some(app_id) && p.join_args().as_deref() == Some(connect);
+            self.personas.values().find(there).map_or(0, |p| p.steam_id)
+        };
+        let event = crate::ipc::protocol::GameEvent::JoinRequested { lobby: lobby_of(connect), friend, connect: connect.into() };
+        self.ipc.push(app_id, event);
+        true
     }
 
     /// A friend as the game `app_id` sees them. Rich presence is shared between
@@ -6741,6 +6764,39 @@ mod reorder_tests {
         // A game that starts now hears the same at once; another one no rich presence.
         assert_eq!(serde_json::to_string(&st.ipc_session(526870).friends).unwrap(), serde_json::to_string(&[f]).unwrap());
         assert!(st.ipc_session(480).friends[0].rich.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_running_game_gets_the_join() {
+        use crate::ipc::protocol::GameEvent;
+        let (me, friend) = (76561198000000123, 76561198000000999);
+        let mut st = session(&net::Connection::loopback().0, me, friend);
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: crate::Sink = std::sync::Arc::new({
+            let told = told.clone();
+            move |e| told.lock().unwrap().push(format!("{e:?}"))
+        });
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::unbounded_channel();
+        let p = st.personas.get_mut(&friend).unwrap();
+        (p.game_app_id, p.lobby) = (Some(730), Some(42));
+        st.apps.insert(730, model::OwnedApp { app_id: 730, name: "Game".into(), ..Default::default() });
+        let play = |st: &mut super::Online, connect: &str| {
+            st.launch(730, "/nowhere".as_ref(), &crate::LaunchArgs::connect(connect), &sink, &exit_tx).unwrap();
+            std::mem::take(&mut *told.lock().unwrap())
+        };
+        // On the windowless host only the overlay has a token: nobody would hear it.
+        let host = st.ipc.register_overlay(730);
+        assert!(!st.join_running(730, friend, "+connect_lobby 42"));
+        assert!(play(&mut st, "+connect_lobby 42")[0].contains("already running"));
+        st.ipc.forget(&host);
+
+        let game = st.ipc.register(730);
+        assert!(play(&mut st, "")[0].contains("already running"), "a second Play is no join");
+        assert!(play(&mut st, "+connect_lobby 42").is_empty());
+        assert!(st.join_running(730, 7, "+connect 10.0.0.1:27015"));
+        let events = st.ipc.waiting(&game);
+        let [GameEvent::JoinRequested { lobby: 42, friend: f, .. }, GameEvent::JoinRequested { lobby: 0, friend: 7, connect }] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((*f, connect.as_str()), (friend, "+connect 10.0.0.1:27015"));
     }
 
     #[tokio::test]

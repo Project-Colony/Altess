@@ -323,9 +323,10 @@ While developing, the launcher also finds
   back empty.
 - **The overlay**: Aurora's own Shift+Tab overlay, not Steam's. Global
   stats (`RequestGlobalStats`): "failed".
-- **Joining from the friends list** (`GameLobbyJoinRequested_t`,
-  `+connect_lobby`) isn't wired to Aurora's friends list yet; join from
-  the game's own lobby browser.
+- **Joining while the game runs** (`GameLobbyJoinRequested_t`,
+  `GameRichPresenceJoinRequested_t`): "Join game" in Aurora's friends list and
+  in the overlay reaches the running game. On the windowless host and with the
+  official client it doesn't; join from the game's own menu there.
 
 ## 2. Anti-cheat and the official Steam fallback
 

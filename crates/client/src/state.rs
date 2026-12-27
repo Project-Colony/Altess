@@ -1005,6 +1005,12 @@ impl State {
         self.link == crate::Link::Online
     }
 
+    /// Whether this running game can be told to join somebody. It can on our
+    /// steamclient, but not on Valve's (the windowless host, the official client).
+    pub fn hears_joins(&self, app_id: AppId) -> bool {
+        self.launch_modes.get(&app_id) == Some(&crate::LaunchMode::Aurora)
+    }
+
     pub fn me(&self) -> Option<&Persona> {
         self.personas.get(&self.steam_id)
     }
@@ -1298,6 +1304,22 @@ mod family_tests {
         assert_eq!(seen(&state), [(7, "Zen".into(), vec![2])]);
         state.apply(&Event::LoggedIn { steam_id: 30, account: "other".into() });
         assert!(state.friend_categories.is_empty());
+    }
+
+    #[test]
+    fn only_games_on_our_steamclient_hear_a_join() {
+        use crate::LaunchMode;
+        let mut state = State::default();
+        assert!(!state.hears_joins(10));
+        for (mode, hears) in [
+            (LaunchMode::Aurora, true),
+            (LaunchMode::HeadlessHost { steam_drm: false }, false),
+            (LaunchMode::OfficialSteam { anti_cheat: "Steam".into() }, false),
+            (LaunchMode::NoSteam { reason: String::new() }, false),
+        ] {
+            state.apply(&Event::LaunchMode { app_id: 10, mode });
+            assert_eq!(state.hears_joins(10), hears);
+        }
     }
 
     #[test]

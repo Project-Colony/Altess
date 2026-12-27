@@ -2003,6 +2003,14 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, id: model::SteamId, ac
             open_chat(app, p.steam_id, actions);
             ui.close();
         }
+        // In the same game, in a lobby or a match: the running game gets the join.
+        let here = app.overlay.game.is_some_and(|(id, _)| p.game_app_id == Some(id) && app.state.hears_joins(id));
+        if let Some((app_id, connect)) = p.game_app_id.filter(|_| here).zip(p.join_args()) {
+            if ui.button(format!("{}  {}", icons::PLAY, t!("Join game"))).on_hover_text(&connect).clicked() {
+                app.client.send(Command::JoinRunningGame { app_id, friend: p.steam_id, connect });
+                ui.close();
+            }
+        }
         for (option, label) in &options {
             if ui.button(format!("{}  {}", icons::USER_PLUS, label)).clicked() {
                 invite = Some(option.clone());
