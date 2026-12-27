@@ -18,6 +18,12 @@ const BASE: u64 = 76561197960265728;
 const HADES: u32 = 1145360;
 const STARDEW: u32 = 413150;
 
+/// What the account of the demo has to do with files: a few of each kind.
+pub fn marks(ids: &[u64]) -> Vec<(u64, client::hub::Mark)> {
+    let vote = |id: u64| if id % 7 == 0 { Some(true) } else if id % 13 == 0 { Some(false) } else { None };
+    ids.iter().map(|id| (*id, client::hub::Mark { subscribed: Some(id % 5 == 0), vote: vote(*id), reported: id % 23 == 0 })).collect()
+}
+
 fn entry(id: u64, app: u32, title: &str, pic: String, creator: u64, up: u32, down: u32, desc: &str, now: u64) -> FileEntry {
     FileEntry {
         id,
@@ -97,6 +103,7 @@ pub fn events() -> Vec<Event> {
     let mut item = entry(1001, STARDEW, "Cozy Farmhouse Interiors", art::hero(STARDEW), friend(0), 2_480, 61, "", now);
     item.tags = vec!["Furniture".into(), "Decor".into(), "Content Patcher".into()];
     item.views = 182_440;
+    item.awards = vec![(24, 7), (26, 1), (29, 3), (17, 31), (7, 12)];
     let required = vec![entry(1002, STARDEW, "Content Patcher", art::header(STARDEW), friend(2), 9_000, 40, "", now), entry(1003, STARDEW, "SMAPI Helpers", art::capsule(STARDEW), friend(3), 4_100, 22, "", now)];
     out.push(Event::Hub(Response::Item {
         file_id: 1001,
@@ -122,6 +129,7 @@ pub fn events() -> Vec<Event> {
     let collected = titles.iter().enumerate().map(|(i, title)| entry(1001 + i as u64, STARDEW, title, [art::hero, art::header, art::capsule][i % 3](STARDEW), friend(i as u64), 900 - 140 * i as u32, 12, "New furniture and a few quiet corners for the farm, with settings for each season.", now)).collect();
     let mut set = entry(1010, STARDEW, "A Calmer Farm: Complete Collection", art::capsule(STARDEW), friend(0), 312, 9, "", now);
     set.tags = vec!["Decor".into()];
+    set.awards = vec![(24, 2)];
     out.push(Event::Hub(Response::Item {
         file_id: 1010,
         result: Ok(Item {

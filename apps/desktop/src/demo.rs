@@ -848,6 +848,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     let sink = sink.clone();
                     tokio::spawn(async move { sink(Event::WebPage(client::web_pages::handle(client::market::Web::anonymous().into(), req).await)) });
                 }
+                Command::Hub(client::hub::Request::Marks { file_ids, .. }) => sink(Event::Hub(client::hub::Response::Marks { marks: crate::builtin::hub::demo::marks(&file_ids) })),
                 Command::Hub(req) => {
                     let sink = sink.clone();
                     tokio::spawn(async move {

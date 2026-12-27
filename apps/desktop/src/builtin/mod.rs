@@ -7,6 +7,8 @@ pub mod community;
 pub mod community_home;
 mod chat_image_picker;
 pub mod chat_render;
+#[cfg(test)]
+mod community_tests;
 pub mod emoticons;
 pub mod group_chat;
 pub(crate) mod downloads;
