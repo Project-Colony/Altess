@@ -52,8 +52,13 @@ impl Support {
         let words = self.search.trim().to_lowercase();
         let mut games = crate::builtin::entries(ctx.state, ctx.local);
         games.retain(|e| words.is_empty() || e.name.to_lowercase().contains(&words));
-        let last = |app: AppId| ctx.state.player_games.get(&ctx.state.steam_id).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|g| g.app_id == app)).map_or(0, |g| g.playtime_2weeks);
-        games.sort_by_key(|e| std::cmp::Reverse((e.installed.and_then(|g| g.last_played).unwrap_or(0), last(e.app_id))));
+        let played = ctx.state.player_games.get(&ctx.state.steam_id).and_then(|r| r.as_ref().ok());
+        let played: std::collections::HashMap<AppId, (u64, u64)> = played.into_iter().flatten().map(|g| (g.app_id, (g.last_played.unwrap_or(0), g.playtime_2weeks))).collect();
+        // The day it was played, here or on another computer, then the minutes of two weeks.
+        games.sort_by_cached_key(|e| {
+            let (day, minutes) = played.get(&e.app_id).copied().unwrap_or_default();
+            std::cmp::Reverse((e.installed.and_then(|g| g.last_played).unwrap_or(0).max(day), minutes))
+        });
         let shown: Vec<(AppId, String, Option<String>)> = games.iter().take(4).map(|e| (e.app_id, e.name.to_owned(), e.owned.and_then(|o| o.icon.as_ref()).map(|hash| art::icon(e.app_id, hash)))).collect();
         if !shown.is_empty() {
             label(ui, if words.is_empty() { t!("Recent products") } else { t!("Products") });
