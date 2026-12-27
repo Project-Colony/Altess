@@ -893,7 +893,9 @@ impl Store {
         }
         let article = Article::Package(package);
         // Having the game does not mean having the edition that is sold in its place.
-        let owned = if *name == d.name { owned } else { self.owns(ctx.state, article, &[]) };
+        // "Civilization® VI" and "Civilization VI" are the same, though.
+        let plain = |name: &str| name.to_lowercase().replace(|c: char| !c.is_alphanumeric(), "");
+        let owned = if plain(name) == plain(&d.name) { owned } else { self.owns(ctx.state, article, &[]) };
         let there = in_cart(ctx, article);
         let label = if there { t!("In cart|steam") } else { t!("Add to cart|steam") };
         if web::purchase(ui, "buy", corner, price, label, Look::Buy).clicked() {
@@ -1902,10 +1904,10 @@ mod tests {
         let named = |article, name: &str, addon| Offer { name: name.into(), addon, ..four(article) };
         let list = vec![named(Article::Package(7), "Deluxe", false), named(Article::Package(8), "Upgrade", true)];
         let game = Details { name: "Game".into(), package_id: Some(6), price: Some(price(1000, 1000, 0)), dlc: vec![2], ..Default::default() };
-        let main = Some(("Game: Starter Edition".to_owned(), price(1000, 800, 20)));
+        let mut offers = Offers { main: Some(("Game: Starter Edition".to_owned(), price(1000, 800, 20))), list, bundles: 0 };
         let mut bench = Bench::new();
         bench.store.owned.insert(1);
-        bench.store.steam.game.offers = Some((1, shared(Arc::new(Offers { main, list, bundles: 0 }))));
+        bench.store.steam.game.offers = Some((1, shared(Arc::new(offers.clone()))));
         bench.store.steam.game.items = Some((1, shared(Arc::from([QueryItem { app_id: 2, name: "Map".into(), ..Default::default() }]))));
         let draw = |store: &mut Store, ui: &mut Ui, t: &Theme, ctx: &mut Ctx| store.game_main(ui, t, ctx, 1, &game);
         let texts = bench.frame(draw).1;
@@ -1916,6 +1918,13 @@ mod tests {
         // The game is in the library, the edition in the first box is not.
         bench.click(texts.iter().find(|t| t.1 == "Add to cart").unwrap().0.center(), draw);
         assert!(bench.sent.iter().any(|c| matches!(c, Command::CartAdd { article: Article::Package(6), gift: false, .. })), "{:?}", bench.sent);
+        // Another spelling of the game is still the game.
+        offers.main = Some(("GAME™".to_owned(), price(1000, 800, 20)));
+        bench.store.steam.game.offers = Some((1, shared(Arc::new(offers))));
+        bench.sent.clear();
+        let texts = bench.frame(draw).1;
+        bench.click(texts.iter().find(|t| t.1 == "Add to cart").unwrap().0.center(), draw);
+        assert!(bench.sent.iter().any(|c| matches!(c, Command::CartAdd { article: Article::Package(6), gift: true, .. })), "{:?}", bench.sent);
     }
 
     #[test]
