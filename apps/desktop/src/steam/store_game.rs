@@ -840,7 +840,7 @@ impl Store {
             self.offers(ui, ctx, id, &editions, offers.bundles);
         }
         if let Some(items) = &items {
-            self.addons(ui, ctx, id, d.demo, items, d.dlc.len(), page, around.addon);
+            self.addons(ui, ctx, id, d.demo, items, d.dlc.len(), page, around.addon.as_ref());
         }
         if !upgrades.is_empty() {
             self.offers(ui, ctx, id, &upgrades, 0);
@@ -1277,7 +1277,7 @@ impl Store {
 
     /// The add-ons of the game with their prices: five, or all once they were asked for.
     #[allow(clippy::too_many_arguments)]
-    fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page, highlight: Option<AppId>) {
+    fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page, first: Option<&(AppId, String)>) {
         const FOLDED: usize = 5;
         let all = ready(&self.steam.game.addons, id);
         let mut list: Vec<&QueryItem> = all.as_deref().unwrap_or(items).iter().filter(|i| i.app_id != id && Some(i.app_id) != demo && self.shown_now(i.app_id)).collect();
@@ -1285,9 +1285,7 @@ impl Store {
             return;
         }
         // The one that Steam puts first has a picture, and mostly a word that says why.
-        let why = |app: AppId| page.addons_first.iter().find(|a| a.0 == app).map(|a| a.1);
-        let first = highlight.or(page.addons_first.first().map(|a| a.0));
-        list.sort_by_key(|i| Some(i.app_id) != first);
+        list.sort_by_key(|i| first.is_none_or(|f| f.0 != i.app_id));
         let folded = all.is_none() && total > FOLDED;
         if folded {
             list.truncate(FOLDED);
@@ -1301,12 +1299,12 @@ impl Store {
         let shown = list.len();
         // Steam can name an add-on twice, so its place is a part of the id.
         for (place, item) in list.into_iter().enumerate() {
-            let big = place == 0 && Some(item.app_id) == first;
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if big { 78.0 } else { 26.0 }), Sense::hover());
+            let big = first.filter(|f| place == 0 && f.0 == item.app_id);
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if big.is_some() { 78.0 } else { 26.0 }), Sense::hover());
             if !ui.is_rect_visible(row) {
                 continue;
             }
-            let row = row.with_max_y(row.bottom() - if big { 1.0 } else { 3.0 });
+            let row = row.with_max_y(row.bottom() - if big.is_some() { 1.0 } else { 3.0 });
             let resp = web::spot(ui, ("addon", place, item.app_id), row, &item.name);
             let k = web::over(ui, &resp);
             let p = ui.painter();
@@ -1342,18 +1340,11 @@ impl Store {
                 }
             }
             let mut at = row.left_center() + vec2(12.0, 0.0);
-            if big {
+            if let Some((_, word)) = big {
                 let picture = Rect::from_min_size(row.min + Vec2::splat(4.0), vec2(184.0, 69.0));
                 w::paint_cover_first(ui, picture, &[item.small.as_deref().unwrap_or(&item.header), &item.header], web::SQUARE);
                 at.x = picture.right() + 8.0;
-                let word = match why(item.app_id) {
-                    Some(1) => Some(t!("New|addon")),
-                    Some(2) => Some(t!("Coming Soon|addon")),
-                    Some(3) => Some(t!("Player Favorite|addon")),
-                    Some(4) => Some(t!("Recommended|addon")),
-                    _ => None,
-                };
-                if let Some(word) = word {
+                if !word.is_empty() {
                     let words = s::capitals(p, word, w::font(11.0), 1.0, Color32::WHITE);
                     let flag = Rect::from_min_size(pos2(at.x, row.top() + 22.0), vec2(words.size().x + 8.0, 16.0));
                     p.rect_filled(flag, CornerRadius::same(3), hex(0x417a9b));
@@ -2369,8 +2360,9 @@ mod tests {
         let mut bench = Bench::new();
         bench.state.steam_id = 1;
         bench.store.steam.game.items = Some((1, Arc::new(std::sync::Mutex::new(Load::Ready(Arc::from(items.clone()))))));
-        let page = Page { addons: vec![2, 4], addons_price: Some("$10.00".into()), addons_first: vec![(7, 2)], ..Default::default() };
-        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.addons(ui, ctx, 1, None, &items, 7, &page, None);
+        let page = Page { addons: vec![2, 4], addons_price: Some("$10.00".into()), ..Default::default() };
+        let first = (7, "Coming Soon".to_owned());
+        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.addons(ui, ctx, 1, None, &items, 7, &page, Some(&first));
         let texts = bench.frame(draw).1;
         let count = |texts: &[(Rect, String)], text: &str| texts.iter().filter(|t| t.1 == text).count();
         let first = texts.iter().find(|t| t.1.starts_with("Map")).unwrap();

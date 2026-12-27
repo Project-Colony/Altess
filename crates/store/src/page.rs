@@ -107,8 +107,6 @@ pub struct Page {
     pub metacritic: Option<String>,
     /// The packages of the add-ons on sale, and what they cost together.
     pub addons: Vec<u32>,
-    /// The add-ons that Steam puts first: 1 is new, 4 recommended.
-    pub addons_first: Vec<(AppId, u32)>,
     pub addons_price: Option<String>,
     /// When it comes out (unix seconds), where Steam names the day.
     pub unlocks: Option<u64>,
@@ -155,8 +153,8 @@ pub struct Around {
     pub awards: Vec<Award>,
     /// The anti-cheat stays on the computer when the game goes.
     pub anticheat_stays: bool,
-    /// The add-on that stands first, with a picture.
-    pub addon: Option<AppId>,
+    /// The add-on that stands first, with a picture, and the word that says why. That can be empty.
+    pub addon: Option<(AppId, String)>,
 }
 
 impl StoreClient {
@@ -236,7 +234,10 @@ fn around(page: &str) -> Around {
         curators: digits.parse().unwrap_or(0),
         awards: awards.filter(|a| !a.titles.is_empty()).collect(),
         anticheat_stays: page.contains("class=\"anticheat_uninstalls\""),
-        addon: page.split_once("game_area_dlc_row dlc_highlight").and_then(|(_, rest)| rest.split_once("id=\"dlc_row_")?.1.split_once('"')?.0.parse().ok()),
+        addon: page.split_once("game_area_dlc_row dlc_highlight").and_then(|(_, rest)| {
+            let row = rest.split_once("id=\"dlc_row_")?.1.split_once("</a>")?.0;
+            Some((row.split_once('"')?.0.parse().ok()?, between(row, "class=\"dlc_highlight_reason\"", "</div>").unwrap_or_default()))
+        }),
     }
 }
 
@@ -362,7 +363,6 @@ impl RawPage {
             legal: marked(&extra["legal_notice_bbcode"]),
             metacritic: web(&extra["metacritic"]["url"]),
             addons,
-            addons_first: list(&dlc["dlc"]).iter().map(|d| (number(&d["appid"]), number(&d["highlight_reason"]))).filter(|d| matches!(d.1, 1 | 4)).collect(),
             addons_price: some(&dlc["formatted_total_price"]),
             unlocks: (coming && released > 0 && self.release["coming_soon_display"] == "date_full").then_some(released),
         }
@@ -433,7 +433,7 @@ mod tests {
         let rating = page.rating.unwrap();
         assert_eq!((rating.board, rating.class.as_str(), rating.image.as_deref()), (2, "16", Some("https://store.akamai.steamstatic.com/public/shared/images/game_ratings/PEGI/16.png")));
         assert_eq!((page.anticheat, page.account), (Some(Anticheat { name: "BattlEye".into(), kernel: true }), Some(("Account".to_owned(), false))));
-        assert_eq!((page.deck_tests, page.addons_first), (vec![(3, "InterfaceTextIsNotLegible".to_owned())], vec![(2, 1)]));
+        assert_eq!(page.deck_tests, [(3, "InterfaceTextIsNotLegible".to_owned())]);
         assert_eq!((page.addons, page.addons_price.as_deref(), page.stats.as_deref(), page.manual, page.unlocks), (vec![20], Some("5,85€"), Some("https://a.example/stats"), None, None));
         let files = format!("{APP_IMAGES}/1/extras/a");
         assert_eq!(page.sections[0].1, format!("<p><video poster=\"{files}.avif\" width=\"600\" height=\"300\"><source src=\"{files}.webm\"><source src=\"\"></video></p>Text<br>more"));
@@ -463,7 +463,7 @@ mod tests {
             <div class="no_curators_followed">
                 1,852 groupes de curation ont évalué ce produit. Cliquez <a href="https://store.steampowered.com/curators/">ici</a> pour les voir. </div>
             <a class="game_area_dlc_row dlc_highlight odd ds_collapse_flag" id="dlc_row_4898900"
-                href="https://store.steampowered.com/app/4898900/"></a><a class="game_area_dlc_row  even" id="dlc_row_4091290"></a>"##;
+                href="https://store.steampowered.com/app/4898900/"><div class="dlc_highlight_reason_container"><div class="dlc_highlight_reason">Nouveauté</div></div></a><a class="game_area_dlc_row  even" id="dlc_row_4091290"></a>"##;
         let found = around(page);
         assert_eq!(found.opinions.len(), 2);
         assert_eq!((found.opinions[0].label.as_str(), found.opinions[0].class.as_str(), found.opinions[0].count.as_str(), found.opinions[0].good), ("Évaluations récentes :", "très positives", "1 081", 1));
@@ -472,7 +472,7 @@ mod tests {
         let similar = found.similar.unwrap();
         assert_eq!((similar.more.as_str(), similar.apps, found.curators, found.anticheat_stays), ("https://store.steampowered.com/recommended/morelike/app/1145350/", vec![2322010], 1852, false));
         let award = Award { year: 2022, titles: vec!["Jeu de l'année".into(), "Nullité".into()], trophy: Some("https://cdn.akamai.steamstatic.com/trophy_2022.png?v=3".into()) };
-        assert_eq!((found.awards.as_slice(), found.addon), (&[award][..], Some(4898900)));
+        assert_eq!((found.awards.as_slice(), found.addon), (&[award][..], Some((4898900, "Nouveauté".to_owned()))));
         assert_eq!(around("another page"), Around::default());
     }
 }
