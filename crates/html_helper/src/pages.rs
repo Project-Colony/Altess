@@ -139,6 +139,8 @@ library! {
     webkit_cookie_manager_add_cookie(Ptr, Ptr, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
     webkit_web_view_new_with_context(Ptr) -> Ptr;
     webkit_web_view_new_with_related_view(Ptr) -> Ptr;
+    webkit_web_view_get_settings(Ptr) -> Ptr;
+    webkit_settings_set_javascript_can_open_windows_automatically(Ptr, c_int);
     webkit_web_view_get_user_content_manager(Ptr) -> Ptr;
     webkit_user_content_manager_add_style_sheet(Ptr, Ptr);
     webkit_user_style_sheet_new(Str, c_int, c_int, *const Str, *const Str) -> Ptr;
@@ -591,10 +593,12 @@ fn new_page(app: &App, opener: Option<&Page>) -> &'static Page {
         (api.gtk_box_pack_start)(bar, address, 1, 1, 0);
 
         let view = if let Some(opener) = opener {
-            // It takes over the style sheet as well.
+            // It takes over the settings and the style sheet as well.
             (api.webkit_web_view_new_with_related_view)(opener.view)
         } else {
             let view = (api.webkit_web_view_new_with_context)(app.context.get());
+            // Whether a script may do so without a click is up to `on_create`.
+            (api.webkit_settings_set_javascript_can_open_windows_automatically)((api.webkit_web_view_get_settings)(view), 1);
             let (top_frame, user) = (1, 0);
             let steams: Vec<CString> = app.hosts.borrow().iter().filter_map(|host| CString::new(format!("https://{host}/*")).ok()).collect();
             let steams: Vec<Str> = steams.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect();
@@ -846,9 +850,16 @@ unsafe extern "C" fn on_address(view: Ptr, _: Ptr, page: &Page) {
 
 /// A window that a page opens. It is shown once its size is known. The click
 /// that opened it goes along: it may lead to an address for the app.
+///
+/// Without a click only Steam's page of a payment gets one, or a frame in it:
+/// it opens the window for the bank when the server has answered, seconds later.
 unsafe extern "C" fn on_create(_: Ptr, action: Ptr, opener: &Page) -> Ptr {
+    let clicked = unsafe { (api().webkit_navigation_action_is_user_gesture)(action) } != 0;
+    if !clicked && (opener.payment.get() != Payment::On || abroad(opener)) {
+        return std::ptr::null_mut();
+    }
     let page = APP.with(|app| new_page(app, Some(opener)));
-    page.acted.set(unsafe { (api().webkit_navigation_action_is_user_gesture)(action) } != 0 && opener.acted.take());
+    page.acted.set(clicked && opener.acted.take());
     page.view
 }
 
