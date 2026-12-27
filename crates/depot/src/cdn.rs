@@ -69,6 +69,8 @@ const MIN_SAMPLE: usize = 64 << 10;
 /// The name that Steam looks up to find a cache. A home network that has one
 /// answers with its address. Elsewhere it leads to servers of Valve.
 const CACHE_NAME: &str = "lancache.steamcontent.com";
+/// A name that no cache keeps anything of.
+const STORE_NAME: &str = "store.steampowered.com";
 const CACHE_FAILURES: u32 = 4;
 /// How long a server may send nothing.
 const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
@@ -100,6 +102,30 @@ fn client() -> reqwest::ClientBuilder {
         // Downloads spread over many connections; HTTP/2 would put them
         // all on one.
         .http1_only()
+}
+
+async fn look_up(name: &str) -> Vec<SocketAddr> {
+    let answers = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((name, 80))).await;
+    answers.ok().and_then(|a| a.ok()).map(Iterator::collect).unwrap_or_default()
+}
+
+/// The addresses of the cache among `answers`, which is what [`CACHE_NAME`] leads
+/// to. It is asked over plain HTTP, so all of them have to be private.
+///
+/// The IPv6 ones count only when there is no other: dnsmasq gives the address
+/// that was set for IPv4 and passes the question for IPv6 on, whose answer is
+/// Valve's. `store` is what [`STORE_NAME`] leads to. A router that answers every
+/// name with its own address is no cache.
+fn cache_among(answers: &[SocketAddr], store: &[SocketAddr]) -> Vec<SocketAddr> {
+    let (v4, v6): (Vec<SocketAddr>, Vec<_>) = answers.iter().partition(|a| a.ip().to_canonical().is_ipv4());
+    let found = if v4.is_empty() { v6 } else { v4 };
+    if found.iter().all(|a| is_private(a.ip())) && !found.iter().any(|a| store.contains(a)) {
+        return found;
+    }
+    if answers.iter().any(|a| is_private(a.ip())) {
+        tracing::warn!("no cache server is used: {CACHE_NAME} leads to {answers:?}, {STORE_NAME} to {store:?}");
+    }
+    Vec::new()
 }
 
 fn chunk_path(depot: u32, sha: &[u8]) -> String {
@@ -147,21 +173,19 @@ impl Cdn {
     }
 
     /// Use the cache server of the home network, if it has one, as Steam's
-    /// client does. It is asked over plain HTTP, so every address that comes
-    /// back has to be a private one.
+    /// client does.
     pub async fn find_cache(self) -> Self {
-        let answers = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((CACHE_NAME, 80))).await;
-        let answers: Vec<SocketAddr> = answers.ok().and_then(|a| a.ok()).map(Iterator::collect).unwrap_or_default();
-        self.with_cache(&answers)
+        let (answers, store) = tokio::join!(look_up(CACHE_NAME), look_up(STORE_NAME));
+        self.with_cache(&cache_among(&answers, &store))
     }
 
-    /// `answers` is what [`CACHE_NAME`] leads to. The name isn't looked up
-    /// again, so later answers can't lead anywhere else.
-    pub(crate) fn with_cache(mut self, answers: &[SocketAddr]) -> Self {
-        if !answers.is_empty() && answers.iter().all(|a| is_private(a.ip())) {
-            tracing::info!("cache server on the home network: {answers:?}");
+    /// `addrs` comes from [`cache_among`]. The name isn't looked up again, so
+    /// later answers can't lead anywhere else.
+    pub(crate) fn with_cache(mut self, addrs: &[SocketAddr]) -> Self {
+        if !addrs.is_empty() {
+            tracing::info!("cache server on the home network: {addrs:?}");
             // Neither a proxy nor a redirect may lead out of the network.
-            let http = client().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(CACHE_NAME, answers).build().expect("http client");
+            let http = client().no_proxy().redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(CACHE_NAME, addrs).build().expect("http client");
             self.cache = Some(Cache { http, failures: AtomicU32::new(0), works: AtomicBool::new(false) });
         }
         self
@@ -666,21 +690,33 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_counts_only_when_all_its_addresses_are_private() {
-        let found = |answers: &[&str]| {
-            let answers: Vec<SocketAddr> = answers.iter().map(|a| SocketAddr::new(a.parse().unwrap(), 80)).collect();
-            cdn(&["a"]).with_cache(&answers).cache.is_some()
-        };
-        for ip in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.20", "127.0.0.1", "::1", "fd12:3456::1", "fe80::1", "::ffff:10.0.0.1"] {
-            assert!(found(&[ip]), "{ip}");
-            assert!(found(&["192.168.1.20", ip]), "{ip}");
+    fn a_cache_counts_only_when_its_addresses_are_private() {
+        let addrs = |ips: &[&str]| -> Vec<SocketAddr> { ips.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 80)).collect() };
+        let found = |answers: &[&str]| cache_among(&addrs(answers), &addrs(&["23.1.2.3"]));
+        for ip in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.30", "127.0.0.1", "::ffff:10.0.0.1"] {
+            assert_eq!(found(&[ip]), addrs(&[ip]));
+            assert_eq!(found(&["192.168.1.20", ip]), addrs(&["192.168.1.20", ip]));
         }
-        for ip in ["1.1.1.1", "172.15.0.1", "172.32.0.1", "192.169.0.1", "100.64.0.1", "169.254.1.1", "198.18.0.1", "0.0.0.0", "::", "2606:4700::1", "::ffff:1.1.1.1", "64:ff9b::a00:1"] {
-            assert!(!found(&[ip]), "{ip}");
-            assert!(!found(&["10.0.0.1", ip]), "{ip}");
-            assert!(!found(&[ip, "10.0.0.1"]), "{ip}");
+        for ip in ["::1", "fd12:3456::1", "fe80::1"] {
+            assert_eq!(found(&[ip, "fd12::2"]), addrs(&[ip, "fd12::2"]));
         }
-        assert!(!found(&[]));
+        for ip in ["1.1.1.1", "172.15.0.1", "172.32.0.1", "192.169.0.1", "100.64.0.1", "169.254.1.1", "198.18.0.1", "0.0.0.0", "::ffff:1.1.1.1"] {
+            assert_eq!(found(&[ip]), []);
+            assert_eq!(found(&["10.0.0.1", ip]), []);
+            assert_eq!(found(&[ip, "10.0.0.1"]), []);
+        }
+        for ip in ["::", "2606:4700::1", "64:ff9b::a00:1"] {
+            assert_eq!(found(&[ip]), []);
+            assert_eq!(found(&["fd12::2", ip]), []);
+            // dnsmasq passes the question for IPv6 on. That address is not asked.
+            assert_eq!(found(&[ip, "192.168.1.20"]), addrs(&["192.168.1.20"]));
+        }
+        assert_eq!(found(&["1.1.1.1", "fd12::2"]), []);
+        assert_eq!(found(&[]), []);
+        // A router that answers every name with its own address.
+        assert_eq!(cache_among(&addrs(&["10.0.0.1"]), &addrs(&["10.0.0.1"])), []);
+        // The store's name leads nowhere, for example without a connection.
+        assert_eq!(cache_among(&addrs(&["10.0.0.1"]), &[]), addrs(&["10.0.0.1"]));
     }
 
     #[tokio::test]
@@ -698,10 +734,6 @@ mod tests {
         let c = cdn(&["cache1.invalid"]).prefer("cache2.invalid").with_cache(&[cache.addr()]);
         c.cached_chunk(7, &[9; 20]).await.unwrap();
         assert!(cache.requests()[1].to_lowercase().contains("\r\nhost: cache2.invalid\r\n"));
-        // With one public address among them no request leaves.
-        let c = cdn(&["cache1.invalid"]).with_cache(&[cache.addr(), "203.0.113.1:80".parse().unwrap()]);
-        assert!(c.cached_chunk(7, &[9; 20]).await.is_none());
-        assert_eq!(cache.asked(), 2);
     }
 
     #[tokio::test]
