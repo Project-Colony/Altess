@@ -32,7 +32,8 @@ impl Library {
         };
         // An update that has begun, but now waits for its hours or for the player.
         let waits = |id: AppId| ctx.state.download_requests.iter().any(|r| r.app_id == id && r.waits);
-        let mut list: Vec<WaitingUpdate> = ctx.local.games.iter().filter(due).map(|g| WaitingUpdate {
+        let tools = old_tools(ctx).filter(|t| matches!(setup_state(ctx, t.app_id, true), Setup::Installed));
+        let mut list: Vec<WaitingUpdate> = ctx.local.games.iter().filter(due).chain(tools).map(|g| WaitingUpdate {
             id: g.app_id,
             name: ctx.state.app_name(g.app_id).unwrap_or(&g.name).to_owned(),
             rule: self.update_rule(g.app_id),
@@ -58,7 +59,7 @@ impl Library {
     /// asked where to install it; `now`: it then goes before the others.
     /// Returns whether it is in the queue already.
     pub(crate) fn steam_fetch(&mut self, ctx: &mut Ctx, id: AppId, now: bool) -> bool {
-        let library = ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.library.clone());
+        let library = ctx.local.installed(id).map(|g| g.library.clone());
         let there = library.is_some();
         if there {
             self.queue_install(ctx, id, library);
@@ -226,6 +227,36 @@ mod tests {
         assert!(matches!(&bench.sent.drain(..).collect::<Vec<_>>()[..], [Command::Install(r)] if r.app_id == 2 && !r.auto));
         bench.with(|library, ctx| library.apply_menu(ctx, 4, MenuAct::Play));
         assert!(matches!(&bench.sent[..], [Command::Launch { app_id: 4, .. }]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tool_is_updated_like_a_game() {
+        const PROTON: AppId = 1493710;
+        let mut bench = Bench::new(&[(2, 0, 0)], 0);
+        let top = outdated("tool", &mut bench);
+        let write = |at: u64| {
+            let record = format!(r#""AppState" {{ "appid" "{PROTON}" "name" "Proton Experimental" "installdir" "Proton - Experimental" "StateFlags" "6" "buildid" "5" "BytesToDownload" "9" "ScheduledAutoUpdate" "{at}" }}"#);
+            std::fs::write(top.join(format!("steamapps/appmanifest_{PROTON}.acf")), record).unwrap();
+        };
+        let far = unix_now() + 9 * 86_400;
+        write(far);
+        (bench.local.steam_root, bench.local.tools) = (top.clone(), local::installed_tools(std::slice::from_ref(&top)));
+        let list = bench.with(|library, ctx| library.steam_updates(ctx).into_iter().map(|u| (u.id, u.name, u.size, u.by_itself, u.at)).collect::<Vec<_>>());
+        assert_eq!(list, [(PROTON, "Proton Experimental".into(), Some((0, 9)), true, Some(far))]);
+        assert!(by_themselves(&mut bench).is_empty() && bench.library.next_planned == Some(far));
+        // The button in its row, and that of its page.
+        assert!(bench.with(|library, ctx| library.main_action(ctx, PROTON) == MainAction::Update && library.steam_fetch(ctx, PROTON, true)));
+        assert!(matches!(&bench.sent.drain(..).collect::<Vec<_>>()[..], [Command::Install(r)] if r.app_id == PROTON && !r.auto && r.library == top && r.language == "english"));
+        // The time comes. One for which Aurora knows an older build only is left alone.
+        write(unix_now() - 1);
+        let branch = |build_id| vec![model::Branch { name: "public".into(), build_id, ..Default::default() }];
+        let proton = |build_id| model::OwnedApp { app_id: PROTON, name: "Proton Experimental".into(), kind: "tool".into(), branches: branch(build_id), ..Default::default() };
+        bench.state.apps.as_mut().unwrap().insert(PROTON, proton(4));
+        assert!(by_themselves(&mut bench).is_empty());
+        bench.state.apps.as_mut().unwrap().insert(PROTON, proton(6));
+        assert_eq!(by_themselves(&mut bench), [PROTON]);
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]

@@ -385,11 +385,11 @@ impl Downloads {
     fn shown(&mut self, ctx: &mut Ctx) -> Shown {
         let state = ctx.state;
         let mut out = Shown { paused: state.downloads_held, ..Default::default() };
-        let name = |id| state.app_name(id).map(String::from).or_else(|| ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.name.clone())).unwrap_or_else(|| format!("App {id}"));
+        let name = |id| state.app_name(id).map(String::from).or_else(|| ctx.local.installed(id).map(|g| g.name.clone())).unwrap_or_else(|| format!("App {id}"));
         let item = |id, status: Option<DownloadStatus>| Item {
             id,
             name: name(id),
-            installed: ctx.local.games.iter().any(|g| g.app_id == id),
+            installed: ctx.local.installed(id).is_some(),
             size: status.as_ref().map(DownloadStatus::shown).filter(|s| s.1 > 0),
             status,
             ..Default::default()
@@ -445,7 +445,7 @@ impl Downloads {
 
         // Posts are asked for the first rows only.
         let month = now().saturating_sub(30 * 86_400);
-        let since = |i: &Item| ctx.local.games.iter().find(|g| g.app_id == i.id).and_then(|g| g.last_updated).filter(|_| i.status.is_none()).unwrap_or(month);
+        let since = |i: &Item| ctx.local.installed(i.id).and_then(|g| g.last_updated).filter(|_| i.status.is_none()).unwrap_or(month);
         let checked = |i: &Item| i.status.as_ref().is_some_and(DownloadStatus::verifying);
         let updates = out.top.iter_mut().chain(out.lists.iter_mut().flatten()).filter(|i| i.installed && !checked(i)).take(10);
         let asked: Vec<(AppId, u64)> = updates.map(|i| (i.id, since(i))).collect();
@@ -466,7 +466,7 @@ impl Downloads {
             if let Some(req) = req.filter(|r| r.fetched.1 > 0) {
                 return Some(req.fetched);
             }
-            if let Some(game) = ctx.local.games.iter().find(|g| g.app_id == *id) {
+            if let Some(game) = ctx.local.installed(*id) {
                 return local::manage::pending_update(game);
             }
             let apps = ctx.state.apps.as_ref()?;
@@ -499,7 +499,7 @@ impl Downloads {
                     ctx.send(Command::HoldDownloads(false));
                 }
                 // An update waits for the player from now on.
-                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                if ctx.local.installed(id).is_some() {
                     self.act(ctx, Act::LeaveOut(id));
                 }
             }
@@ -1568,7 +1568,8 @@ mod tests {
         for (id, more) in games {
             std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "name" "App {id}" "installdir" "{id}" {more} }}"#)).unwrap();
         }
-        let local = local::LocalState { games: local::scan_library(&top), libraries: vec![top.clone()], ..Default::default() };
+        let tools = local::installed_tools(std::slice::from_ref(&top));
+        let local = local::LocalState { steam_root: top.clone(), games: local::scan_library(&top), tools, libraries: vec![top.clone()], ..Default::default() };
         (top, local)
     }
 
@@ -1660,6 +1661,27 @@ mod tests {
         assert!(bench.text("Scheduled").bottom() < soon && soon < later && later < bench.text("Unscheduled").top() && bench.text("Unscheduled").bottom() < any);
         let day = when(super::local(at), super::local(now())).to_uppercase();
         assert!((bench.text(&day).center().y - soon).abs() < 2.0);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The only update that Steam has planned is often that of a tool.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_tools_are_in_the_lists_too() {
+        const PROTON: AppId = 1493710;
+        let at = now() + 9 * 86_400;
+        let (top, local) = library("tools", &[(PROTON, &format!(r#""StateFlags" "6" "BytesToDownload" "4096" "ScheduledAutoUpdate" "{at}""#))]);
+        assert!(local.games.is_empty() && local.tools.len() == 1);
+        let mut bench = Bench::new(client::State::default(), local);
+        let row = bench.row("App 1493710");
+        assert!(bench.text("Scheduled").bottom() < row);
+        let day = when(super::local(at), super::local(now())).to_uppercase();
+        assert!((bench.text(&day).center().y - row).abs() < 2.0);
+        assert_eq!(bench.click(pos2(MAIN, row)), ["install 1493710", "start 1493710"]);
+        // In the queue it is an update, not a new install.
+        bench.state.apply(&client::Event::DownloadQueue(vec![client::download::InstallRequest { app_id: PROTON, ..Default::default() }]));
+        bench.frame(vec![]);
+        assert!(bench.text("Up Next").bottom() < bench.row("App 1493710"));
         let _ = std::fs::remove_dir_all(&top);
     }
 

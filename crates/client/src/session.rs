@@ -2915,7 +2915,9 @@ impl Online {
         }
         let rules = &self.update_rules;
         let alone = |game: &AppId| !rules.beside_game.get(game).copied().unwrap_or(rules.beside);
-        let free = || !self.busy(r.app_id) && !self.running.keys().any(alone) && !self.left_running(r.app_id);
+        // Any game may use a tool, and the official client updates it while it is open.
+        let tool_held = || self.apps.get(&r.app_id).is_some_and(crate::tools::is_tool) && (self.playing() || launch::steam_running());
+        let free = || !self.busy(r.app_id) && !self.running.keys().any(alone) && !self.left_running(r.app_id) && !tool_held();
         !r.auto || !self.waits(r) && free() && crate::download::recorded(r)
     }
 
@@ -2931,11 +2933,14 @@ impl Online {
     }
 
     /// Automatic updates go with their games to another library, and are
-    /// dropped when the game has gone. True if anything has changed.
+    /// dropped when the game has gone or the official client has updated it.
+    /// True if anything has changed.
     fn follow_games(&mut self) -> bool {
         let mut changed = false;
+        let apps = &self.apps;
         self.queue.retain_mut(|r| {
-            let there = if r.auto { crate::download::follow(r) } else { Some(false) };
+            let due = |r: &crate::download::InstallRequest| apps.get(&r.app_id).is_none_or(|app| crate::download::still_due(r, app));
+            let there = if r.auto { crate::download::follow(r).filter(|_| due(r)) } else { Some(false) };
             changed |= there.unwrap_or(true);
             there.is_some()
         });
@@ -6139,6 +6144,15 @@ mod reorder_tests {
         *st.storage.lock().unwrap() = Default::default();
         st.keep_update_hours(12, &sink, &tx);
         assert_eq!((&st.queue[0].library, st.queue[0].fetched), (&new, (40, 100)));
+        // The official client is at work on the update, and then it has done it.
+        let record = |flags| std::fs::write(new.join("steamapps/appmanifest_1.acf"), format!(r#""AppState" {{ "appid" "1" "name" "Game 1" "installdir" "Game 1" "StateFlags" "{flags}" }}"#)).unwrap();
+        record(1026);
+        assert!(!st.follow_games());
+        record(4);
+        let one = st.queue[0].clone();
+        assert!(st.follow_games() && st.queue.iter().all(|r| r.app_id == 2));
+        record(6);
+        st.queue.push_front(one);
         // Moved, and then asked for by hand.
         move_record(2);
         st.add_download(crate::download::InstallRequest { auto: false, library: new.clone(), ..auto(2) });
@@ -6468,6 +6482,31 @@ mod reorder_tests {
             assert_eq!(app_id, s.proton);
             assert!(result.unwrap_err().contains("has started to update"));
             assert!(rx.try_recv().is_err() && s.st.queue.len() == 1);
+        }
+
+        #[tokio::test]
+        async fn the_update_of_a_tool_waits_until_no_game_can_use_it() {
+            let mut s = steam(4_100_000_040);
+            let (sink, _) = events();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (root, proton) = (s.root.clone(), s.proton);
+            let update = || crate::download::InstallRequest { auto: true, ..request(proton, &root, vec![]) };
+            let build = |s: &mut Steam, id| s.st.apps.get_mut(&proton).unwrap().branches = vec![model::Branch { name: "public".into(), build_id: id, ..Default::default() }];
+            build(&mut s, 2);
+            s.st.update_rules.beside = true;
+            s.st.running.insert(570, 1);
+            s.st.queue = [update()].into();
+            s.st.pump(&sink, &tx);
+            assert_eq!((s.st.active.is_none(), s.st.queue.len()), (true, 1));
+            s.st.running.clear();
+            s.st.pump(&sink, &tx);
+            assert_eq!(s.st.active.as_ref().map(|a| a.0), Some(proton));
+            // The official client has done it since, also while a game runs.
+            (s.st.active, s.st.active_req, s.st.queue) = (None, None, [update()].into());
+            s.st.running.insert(570, 1);
+            build(&mut s, 1);
+            s.st.keep_update_hours(12, &sink, &tx);
+            assert!(s.st.active.is_none() && s.st.queue.is_empty());
         }
 
         #[tokio::test]

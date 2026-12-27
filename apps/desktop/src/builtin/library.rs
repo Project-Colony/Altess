@@ -391,6 +391,15 @@ pub(crate) enum MainAction {
     StorePage,
 }
 
+/// The installed tools with a newer build. Aurora looks after them on Linux only.
+fn old_tools<'a>(ctx: &Ctx<'a>) -> impl Iterator<Item = &'a InstalledGame> + use<'a> {
+    let apps = ctx.state.apps.as_ref();
+    ctx.local.tools.iter().filter(move |t| {
+        let app = apps.and_then(|a| a.get(&t.app_id));
+        cfg!(target_os = "linux") && app.is_none_or(client::tools::is_tool) && client::tools::outdated(t, app)
+    })
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -649,6 +658,8 @@ impl Extension for Library {
                 }
                 Err(e) => ctx.toast(i18n::tr_dyn(e)),
             },
+            // It is in `LocalState::tools`.
+            client::Event::ToolRemoved { result: Ok(()), .. } => ctx.act(extensions::Action::ReloadLocal),
             client::Event::LoggedIn { steam_id, .. } => {
                 self.family_loading = false;
                 self.preferred_copy = None;
@@ -1457,7 +1468,7 @@ impl Library {
             MenuAct::CancelDownload => {
                 ctx.send(Command::CancelDownload { app_id: id });
                 // An update that was taken out doesn't come back by itself.
-                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                if ctx.local.installed(id).is_some() {
                     self.auto_queued.insert(id);
                 }
             }
@@ -1570,7 +1581,7 @@ impl Library {
         }
         // The one of a game that runs is looked at when it ends.
         let due = |g: &&InstalledGame| g.state == model::InstallState::UpdateRequired && ctx.state.playing != Some(g.app_id) && self.updates_by_itself(ctx, g.app_id);
-        let mine = ctx.local.games.iter().filter(due);
+        let mine = ctx.local.games.iter().chain(old_tools(ctx)).filter(due);
         let (later, now): (Vec<_>, Vec<_>) = mine.map(|g| (g, self.planned(g))).partition(|(_, at)| at.is_some());
         self.next_planned = later.iter().filter_map(|(_, at)| *at).min();
         let mut due: Vec<(AppId, std::path::PathBuf)> = now.into_iter().map(|(g, _)| (g.app_id, g.library.clone())).collect();
@@ -3665,6 +3676,13 @@ impl Library {
 
     /// `auto`: an update that nobody asked for. It keeps to its hours.
     fn queue_request(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String, auto: bool) {
+        // There is nothing to choose for a tool, not even its folder.
+        if ctx.local.tools.iter().any(|t| t.app_id == id) {
+            let request = client::tools::request(id, &ctx.local.steam_root, Vec::new());
+            ctx.send(Command::Install(client::download::InstallRequest { auto, ..request }));
+            ctx.toast(t!("Added to downloads"));
+            return;
+        }
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
@@ -4236,6 +4254,7 @@ impl Library {
             Some(g) if self.needs_update(ctx, &g) => MainAction::Update,
             Some(_) if ctx.state.cloud_syncing.contains(&id) => MainAction::Syncing,
             Some(_) => MainAction::Play,
+            None if ctx.local.tools.iter().any(|t| t.app_id == id) && old_tools(ctx).any(|t| t.app_id == id) => MainAction::Update,
             None if ctx.state.apps.as_ref().is_some_and(|a| a.contains_key(&id)) => MainAction::Install,
             None => MainAction::StorePage,
         }
@@ -4247,7 +4266,7 @@ impl Library {
         match (self.main_action(ctx, id), installed) {
             (MainAction::Play, Some(g)) => self.launch_or_notice(ctx, id, g.install_dir, self.launch_args_for(id)),
             (MainAction::Running, _) => ctx.send(Command::StopGame { app_id: id }),
-            (MainAction::Update, Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
+            (MainAction::Update, game) => self.queue_install(ctx, id, game.map(|g| g.library)),
             (MainAction::Busy { paused: true, .. }, _) => ctx.send(Command::StartDownload { app_id: id }),
             (MainAction::Busy { verifying: false, .. }, _) => ctx.send(Command::PauseDownload { app_id: id }),
             _ => {}
@@ -4360,7 +4379,7 @@ impl Library {
     fn launch_or_notice(&mut self, ctx: &mut Ctx, id: AppId, install_dir: PathBuf, args: client::LaunchArgs) {
         // The rest of the update comes first.
         if ctx.state.half_updated(id) {
-            let library = ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.library.clone());
+            let library = ctx.local.installed(id).map(|g| g.library.clone());
             return self.queue_install(ctx, id, library);
         }
         let is_drm = ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));

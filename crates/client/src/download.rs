@@ -281,6 +281,12 @@ pub(crate) fn follow(req: &mut InstallRequest) -> Option<bool> {
     (!req.library.join("steamapps").is_dir()).then_some(false)
 }
 
+/// Whether an update that has waited is still to be done: the official client may
+/// have done it since. Yes, as long as the record of the game can't be read.
+pub(crate) fn still_due(req: &InstallRequest, app: &OwnedApp) -> bool {
+    local::installed_in(&req.library, req.app_id).is_none_or(|g| if crate::tools::is_tool(app) { crate::tools::outdated(&g, Some(app)) } else { g.state != model::InstallState::Installed })
+}
+
 /// The folder of the game that `req` installs or updates.
 pub(crate) fn game_folder(req: &InstallRequest, app: &OwnedApp) -> Result<PathBuf, String> {
     Ok(req.library.join("steamapps").join("common").join(install_folder_name(app)?))
