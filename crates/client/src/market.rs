@@ -528,6 +528,70 @@ pub async fn price(web: Option<&Web>, app: AppId, hash_name: &str, currency: i32
     Ok(out)
 }
 
+/// Between two pages of the search. How fast Steam lets one ask is not known.
+const SEARCH_PAUSE: Duration = Duration::from_millis(1300);
+
+/// The prices of many items at once, as browser extensions read them: the search
+/// of the Market lists a hundred items at a time, each with its cheapest offer.
+/// `found` gets the prices of `names` as they come. What the search does not
+/// list has to be asked for by [`price`].
+pub async fn price_pages(web: Option<&Web>, app: AppId, names: &[String], currency: i32, found: impl FnMut(String, model::MarketPrice)) -> Result<(), String> {
+    let http = &web.map_or_else(crate::http, |w| w.http.clone());
+    let page = |args: Value| async move { query_action(http, "Search", &[args], "").await };
+    search_prices(page, SEARCH_PAUSE, app, names, currency, found).await
+}
+
+async fn search_prices<F: Future<Output = Result<Value, String>>>(page: impl Fn(Value) -> F, pause: Duration, app: AppId, names: &[String], currency: i32, mut found: impl FnMut(String, model::MarketPrice)) -> Result<(), String> {
+    use std::collections::{BTreeSet, HashSet};
+    let mut left: HashSet<&str> = names.iter().map(String::as_str).collect();
+    // What to look for, and how many pages at most. The cards, backgrounds and
+    // emoticons of Steam are found by their game, which begins their name. For
+    // other games the search has what sells best first.
+    let queries: Vec<(Value, u32)> = if app == 753 {
+        let games: BTreeSet<&str> = names.iter().filter_map(|n| n.split_once('-')).map(|n| n.0).filter(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_digit())).collect();
+        games.into_iter().map(|g| (serde_json::json!({ "Game": [format!("app_{g}")] }), 4)).collect()
+    } else {
+        vec![(serde_json::json!({}), 10)]
+    };
+    let currency = if currency > 0 { currency } else { 1 };
+    let mut first = true;
+    for (filters, pages) in queries {
+        let mut start = 0;
+        for _ in 0..pages {
+            if left.is_empty() {
+                return Ok(());
+            }
+            if !std::mem::take(&mut first) {
+                tokio::time::sleep(pause).await;
+            }
+            let answer = page(serde_json::json!({ "appid": app, "count": 100, "start": start, "filters": filters, "accessoryFilters": {}, "price": { "eCurrency": currency } })).await?;
+            let rows = answer["results"].as_array().map_or(&[][..], |r| r);
+            for (name, price) in rows.iter().filter_map(|r| search_price(r, currency)) {
+                if left.remove(name.as_str()) {
+                    found(name, price);
+                }
+            }
+            start += rows.len() as u64;
+            if rows.is_empty() || start >= num(&answer["total_count"]).unwrap_or(0) {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A row of the search as the name of an item and its price. Without the
+/// account's sign-in Steam answers in dollars, whatever was asked for: such a
+/// row is left out.
+fn search_price(row: &Value, currency: i32) -> Option<(String, model::MarketPrice)> {
+    let (name, text) = (str_of(row, "strHash"), str_of(row, "strMinSellSubtotal"));
+    let offers = num(&row["cSellOrders"]).filter(|n| *n > 0)?;
+    if num(&row["eCurrency"]) != Some(currency as u64) || name.is_empty() || text.is_empty() {
+        return None;
+    }
+    Some((name, model::MarketPrice { lowest_sell: model::parse_money(&text), lowest: Some(text), sell_count: Some(offers), currency, ..Default::default() }))
+}
+
 /// List an item. Returns whether Steam wants a mobile/email confirmation.
 /// Send a trade offer: `give` from your inventory, `take` from theirs.
 /// `token` is the partner's trade URL token (needed when you aren't friends).
@@ -837,6 +901,55 @@ mod tests {
         assert_eq!(why(500, "null"), "Steam answered 500");
         assert_eq!(why(200, "null"), "Steam didn't return this inventory");
         assert_eq!(why(200, r#"{"success":false,"error":"No such app"}"#), "No such app");
+    }
+
+    #[tokio::test]
+    async fn many_prices_come_from_the_pages_of_the_search() {
+        use std::cell::RefCell;
+        let row = |name: &str, price: &str, currency: i32| serde_json::json!({ "strHash": name, "cSellOrders": 406795, "eCurrency": currency, "strMinSellSubtotal": price });
+        let names = ["Revolution Case", "Fever Case", "Sticker"].map(String::from);
+        let asked = RefCell::new(Vec::new());
+        let mut prices = Vec::new();
+        // Two pages of two rows. Of the items that were not asked for nothing is said.
+        let pages = [[row("Revolution Case", "0,16€", 3), row("Glove Case", "1,00€", 3)], [row("Fever Case", "1.234,76€", 3), row("Sticker", "$0.30", 1)]];
+        let page = |args: serde_json::Value| {
+            asked.borrow_mut().push((args["start"].as_u64().unwrap(), args["filters"].clone(), args["price"]["eCurrency"].as_i64().unwrap()));
+            let answer = serde_json::json!({ "total_count": 4, "results": pages[asked.borrow().len() - 1] });
+            async move { Ok(answer) }
+        };
+        super::search_prices(page, std::time::Duration::ZERO, 730, &names, 3, |name, p| prices.push((name, p.lowest_sell, p.lowest, p.sell_count))).await.unwrap();
+        assert_eq!(*asked.borrow(), [(0, serde_json::json!({}), 3), (2, serde_json::json!({}), 3)]);
+        // Dollars are not passed off as euros.
+        assert_eq!(prices, [("Revolution Case".to_owned(), Some(16), Some("0,16€".to_owned()), Some(406795)), ("Fever Case".to_owned(), Some(123476), Some("1.234,76€".to_owned()), Some(406795))]);
+
+        // Items of Steam by their game. It ends once there is nothing left to find.
+        let names = ["620-GLaDOS", "620-Chell", "440-Scout", "Mystery"].map(String::from);
+        let asked = RefCell::new(Vec::new());
+        let page = |args: serde_json::Value| {
+            let game = args["filters"]["Game"][0].as_str().unwrap().to_owned();
+            let rows: Vec<_> = if game == "app_620" { vec![row("620-GLaDOS", "$0.07", 1), row("620-Chell", "$0.06", 1)] } else { vec![row("440-Scout", "$0.05", 1)] };
+            asked.borrow_mut().push(game);
+            async move { Ok(serde_json::json!({ "total_count": rows.len(), "results": rows })) }
+        };
+        let mut count = 0;
+        super::search_prices(page, std::time::Duration::ZERO, 753, &names, 0, |_, _| count += 1).await.unwrap();
+        assert_eq!((asked.borrow().join(" "), count), ("app_440 app_620".to_owned(), 3));
+        super::search_prices(page, std::time::Duration::ZERO, 753, &names[2..3], 1, |_, _| count += 1).await.unwrap();
+        assert_eq!((asked.borrow().join(" "), count), ("app_440 app_620 app_440".to_owned(), 4));
+        // Steam refuses: what was found stays, the rest is asked for one by one.
+        let refused = super::search_prices(|_| async { Err(super::MARKET_BUSY.to_owned()) }, std::time::Duration::ZERO, 730, &names, 1, |_, _| count += 1).await;
+        assert_eq!((refused, count), (Err(super::MARKET_BUSY.to_owned()), 4));
+    }
+
+    #[tokio::test]
+    #[ignore = "asks Steam's public Market"]
+    async fn live_prices_of_cards_and_cases() {
+        for (app, names) in [(753, ["620-Chell", "440-HEAVY (Trading Card)"]), (730, ["Fever Case", "Kilowatt Case"])] {
+            let mut prices = Vec::new();
+            super::price_pages(None, app, &names.map(String::from), 1, |name, p| prices.push((name, p.lowest_sell, p.lowest))).await.unwrap();
+            println!("{prices:?}");
+            assert!(prices.len() == 2 && prices.iter().all(|p| p.1 > Some(0)), "{prices:?}");
+        }
     }
 
     #[test]

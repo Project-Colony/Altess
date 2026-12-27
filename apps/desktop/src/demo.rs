@@ -958,6 +958,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadRemotePcs => sink(pcs.list()),
                 Command::AskRemotePc { pc, ask } => pcs.ask(pc, ask).into_iter().for_each(|e| sink(e)),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
+                Command::MarketPrices { app_id, .. } => sink(Event::MarketPricesDone { app_id }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {

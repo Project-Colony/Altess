@@ -285,6 +285,9 @@ pub enum Command {
     /// Community Market price of an item in your wallet currency. `full` also
     /// reads the order book (highest buy order, cheapest listing in cents).
     MarketPrice { app_id: AppId, hash_name: String, currency: i32, country: String, full: bool },
+    /// The cheapest offers for many items of one game, a page of them at a time.
+    /// Ends with [`Event::MarketPricesDone`], also when some were not found.
+    MarketPrices { app_id: AppId, names: Vec<String>, currency: i32 },
     /// List an item on the Community Market. `receive` is what you get, in cents.
     /// Steam then asks for confirmation in the Steam Mobile app.
     SellItem { app_id: AppId, context_id: u64, asset_id: u64, amount: u64, receive: u64 },
@@ -623,6 +626,7 @@ impl std::fmt::Debug for Command {
             Command::LoadInventory { steam_id, app_id, context_id, language } => f.debug_struct("LoadInventory").field("steam_id", steam_id).field("app_id", app_id).field("context_id", context_id).field("language", language).finish(),
             Command::SendTradeOffer { partner, token, message, give, take } => f.debug_struct("SendTradeOffer").field("partner", partner).field("token", &token.as_ref().map(|_| "[REDACTED]")).field("message", message).field("give", give).field("take", take).finish(),
             Command::LoadInventoryApps { steam_id } => f.debug_struct("LoadInventoryApps").field("steam_id", steam_id).finish(),
+            Command::MarketPrices { app_id, names, currency } => f.debug_struct("MarketPrices").field("app_id", app_id).field("names", names).field("currency", currency).finish(),
             Command::MarketPrice { app_id, hash_name, currency, country, full } => f.debug_struct("MarketPrice").field("app_id", app_id).field("hash_name", hash_name).field("currency", currency).field("country", country).field("full", full).finish(),
             Command::SellItem { app_id, context_id, asset_id, amount, receive } => f.debug_struct("SellItem").field("app_id", app_id).field("context_id", context_id).field("asset_id", asset_id).field("amount", amount).field("receive", receive).finish(),
             Command::LoadMyListings => f.write_str("LoadMyListings"),
@@ -919,6 +923,7 @@ pub enum Event {
     LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
+    MarketPricesDone { app_id: AppId },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),

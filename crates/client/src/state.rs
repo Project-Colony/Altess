@@ -37,7 +37,7 @@ pub struct State {
     /// Loaded inventories by (account, app, context).
     pub inventories: crate::read_cache::ReadCache<(SteamId, AppId, u64), model::Inventory, 32>,
     /// Market prices by (app, market hash name).
-    pub market_prices: crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 128>,
+    pub market_prices: crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 4096>,
     pub my_listings: Option<Result<model::MyListings, String>>,
     /// Why the last request for them failed. The list from before stays in `my_listings`.
     pub my_listings_error: Option<String>,
@@ -350,19 +350,31 @@ impl State {
                 self.inventories.insert((inv.steam_id, inv.app_id, inv.context_id), inv.clone());
             }
             Event::MarketPrice { app_id, hash_name, result } => {
-                // Keep order-book numbers from an earlier full load.
+                // Keep what only a full load has, whichever came first.
                 let mut result = result.clone();
                 if let (Ok(new), Some(Ok(old))) = (&mut result, self.market_prices.get(&(*app_id, hash_name.clone()))) {
                     new.lowest_sell = new.lowest_sell.or(old.lowest_sell);
                     new.highest_buy = new.highest_buy.or(old.highest_buy);
                     new.sell_count = new.sell_count.or(old.sell_count);
                     new.buy_count = new.buy_count.or(old.buy_count);
+                    new.median = new.median.take().or_else(|| old.median.clone());
+                    new.volume = new.volume.or(old.volume);
+                    new.fee_rules = new.fee_rules.or(old.fee_rules);
+                    for (new, old) in [(&mut new.sell_ladder, &old.sell_ladder), (&mut new.buy_ladder, &old.buy_ladder)] {
+                        if new.is_empty() {
+                            new.clone_from(old);
+                        }
+                    }
+                    if new.history.is_empty() {
+                        new.history.clone_from(&old.history);
+                    }
                 }
                 if let Ok(Some(r)) = result.as_ref().map(|p| p.fee_rules) {
                     self.fee_rules = r;
                 }
                 self.market_prices.insert((*app_id, hash_name.clone()), result);
             }
+            Event::MarketPricesDone { .. } => {}
             Event::MyListings(r) => {
                 // A failed reload leaves the list from before.
                 self.my_listings_error = r.as_ref().err().cloned();
@@ -1389,6 +1401,17 @@ mod family_tests {
             ..Default::default()
         };
         Event::Family { steam_id, result: Ok(FamilyStatus { family: Some(family), ..Default::default() }) }
+    }
+
+    #[test]
+    fn a_price_from_a_list_leaves_what_the_page_of_the_item_had() {
+        let mut state = State::default();
+        let mut price = |p: model::MarketPrice| state.apply(&Event::MarketPrice { app_id: 730, hash_name: "Case".into(), result: Ok(p) });
+        price(model::MarketPrice { lowest_sell: Some(16), median: Some("0,17€".into()), volume: Some(9), history: vec![(1, 0.2, 3)], sell_ladder: vec![(16, 2)], ..Default::default() });
+        price(model::MarketPrice { lowest_sell: Some(15), lowest: Some("0,15€".into()), ..Default::default() });
+        let Some(Ok(p)) = state.market_prices.get(&(730, "Case".into())) else { panic!() };
+        assert_eq!((p.lowest_sell, p.lowest.as_deref(), p.median.as_deref(), p.volume), (Some(15), Some("0,15€"), Some("0,17€"), Some(9)));
+        assert_eq!((p.history.len(), p.sell_ladder.len()), (1, 1));
     }
 
     #[test]

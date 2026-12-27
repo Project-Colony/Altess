@@ -71,6 +71,8 @@ pub struct Inventory {
     tags: BTreeMap<String, HashSet<String>>,
     group: bool,
     show_prices: bool,
+    /// The items that a search of the Market is looking for now.
+    price_search: Vec<String>,
     price_queue: VecDeque<(AppId, String)>,
     price_asked: HashSet<(AppId, String)>,
     full_asked: HashSet<(AppId, String)>,
@@ -379,24 +381,8 @@ impl Extension for Inventory {
                 self.selected = items.first().map(|(i, _)| i.asset_id);
             }
 
-            // Price lookups, throttled: Steam blocks fast repeated requests.
             if self.show_prices {
-                for (i, _) in &items {
-                    let key = (app, i.market_hash_name.clone());
-                    if i.marketable && !i.market_hash_name.is_empty() && !prices.contains_key(&key) && self.price_asked.insert(key.clone()) {
-                        self.price_queue.push_back(key);
-                    }
-                }
-                let now = ui.input(|i| i.time);
-                if now >= self.next_price_at {
-                    if let Some((a, h)) = self.price_queue.pop_front() {
-                        ctx.send(Command::MarketPrice { app_id: a, hash_name: h, currency: wallet_currency(ctx), country: ctx.state.country.clone(), full: false });
-                        self.next_price_at = now + 3.2;
-                    }
-                }
-                if !self.price_queue.is_empty() {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                }
+                self.ask_prices(ui, ctx, app, items.iter().map(|i| i.0));
                 let (mut total, mut priced, mut marketable) = (0u64, 0usize, 0usize);
                 for (i, n) in &items {
                     if i.marketable {
@@ -466,6 +452,10 @@ impl Extension for Inventory {
             Event::LoggedOut { .. } => *self = Self { owner: self.owner, view: self.view, ..Self::default() },
             Event::Inventory(inv) => _ = self.requested.remove(&(inv.steam_id, inv.app_id, inv.context_id)),
             Event::MyListings(_) => self.listings_loading = false,
+            Event::MarketPricesDone { app_id } => {
+                let missed = std::mem::take(&mut self.price_search).into_iter().map(|name| (*app_id, name));
+                self.price_queue.extend(missed.filter(|key| !ctx.state.market_prices.contains_key(key)));
+            }
             Event::TradeOfferSent { result, .. } => self.trade_sent(ctx, result),
             Event::ItemListed { result, .. } => {
                 match result {
@@ -500,6 +490,44 @@ impl Inventory {
         if self.requested.insert(key) {
             let (steam_id, app_id, context_id) = key;
             ctx.send(Command::LoadInventory { steam_id, app_id, context_id, language: i18n::language().steam_name().to_string() });
+        }
+    }
+
+    /// Asks for the prices of `items` that are not known: together, and one by one
+    /// for what the search did not find. Steam blocks fast repeated requests.
+    fn ask_prices<'a>(&mut self, ui: &Ui, ctx: &Ctx, app: AppId, items: impl Iterator<Item = &'a InventoryItem>) {
+        let known = &ctx.state.market_prices;
+        // One search after the other. What is new meanwhile waits for its end.
+        if self.price_search.is_empty() {
+            let mut new = Vec::new();
+            for i in items.filter(|i| i.marketable && !i.market_hash_name.is_empty()) {
+                let key = (app, i.market_hash_name.clone());
+                if !known.contains_key(&key) && self.price_asked.insert(key) {
+                    new.push(i.market_hash_name.clone());
+                }
+            }
+            // A search takes up to 13 s, as long as four questions. For items of Steam
+            // it is a page for each of their games.
+            if app == 753 && !new.is_empty() || new.len() > 4 {
+                ctx.send(Command::MarketPrices { app_id: app, names: new.clone(), currency: wallet_currency(ctx) });
+                self.price_search = new;
+            } else {
+                self.price_queue.extend(new.into_iter().map(|name| (app, name)));
+            }
+        }
+        let now = ui.input(|i| i.time);
+        if now >= self.next_price_at {
+            while let Some(key) = self.price_queue.pop_front() {
+                if known.contains_key(&key) {
+                    continue;
+                }
+                ctx.send(Command::MarketPrice { app_id: key.0, hash_name: key.1, currency: wallet_currency(ctx), country: ctx.state.country.clone(), full: false });
+                self.next_price_at = now + 3.2;
+                break;
+            }
+        }
+        if !self.price_queue.is_empty() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
     }
 
@@ -796,6 +824,39 @@ mod tests {
 
     fn pens(count: u32) -> Result<Vec<model::InventoryApp>, String> {
         Ok(vec![model::InventoryApp { app_id: 730, name: "Pens".into(), icon: None, contexts: vec![(2, "Items".into(), count)] }])
+    }
+
+    #[test]
+    fn prices_come_from_one_search_and_the_rest_one_by_one() {
+        let mut bench = Bench::new(Theme::default(), pens(7));
+        let item = |n: u64| InventoryItem { asset_id: n, class_id: n, name: format!("Pen {n}"), market_hash_name: format!("Pen {n}"), marketable: n != 7, context_id: 2, ..Default::default() };
+        bench.event(Event::Inventory(model::Inventory { steam_id: 2, app_id: 730, context_id: 2, total: 7, items: (1..=7).map(item).collect(), error: None }));
+        bench.event(Event::Wallet { balance: 0, currency: 3, pending: 0 });
+        let sent = |bench: &mut Bench| -> Vec<String> {
+            bench.draw(vec![]);
+            let of_market = |c| match c {
+                Command::MarketPrices { app_id, names, currency } => Some(format!("{app_id} {currency}: {}", names.join(", "))),
+                Command::MarketPrice { hash_name, full: false, .. } => Some(hash_name),
+                _ => None,
+            };
+            std::iter::from_fn(|| bench.sent.try_recv().ok()).filter_map(of_market).collect()
+        };
+        assert!(sent(&mut bench).is_empty());
+        bench.press("Show prices");
+        assert_eq!(sent(&mut bench), ["730 3: Pen 1, Pen 2, Pen 3, Pen 4, Pen 5, Pen 6"]);
+        for n in [1, 2, 4, 6] {
+            let price = model::MarketPrice { lowest_sell: Some(100 * n), currency: 3, ..Default::default() };
+            bench.event(Event::MarketPrice { app_id: 730, hash_name: format!("Pen {n}"), result: Ok(price) });
+        }
+        assert!(sent(&mut bench).is_empty(), "nothing else while the search runs");
+        assert!(bench.has("priced 4 of 6"));
+        bench.event(Event::MarketPricesDone { app_id: 730 });
+        assert_eq!(sent(&mut bench), ["Pen 3"]);
+        assert!(sent(&mut bench).is_empty(), "the next one after 3.2 s");
+        bench.page.next_price_at = 0.0;
+        assert_eq!(sent(&mut bench), ["Pen 5"]);
+        bench.page.next_price_at = 0.0;
+        assert!(sent(&mut bench).is_empty(), "each once");
     }
 
     #[test]

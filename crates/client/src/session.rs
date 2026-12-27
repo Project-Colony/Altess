@@ -1598,6 +1598,13 @@ async fn online(
                 Some(Command::LoadInventory { steam_id, app_id, context_id, language }) => st.load_inventory(steam_id, app_id, context_id, language, sink),
                 Some(Command::LoadInventoryApps { steam_id }) => st.load_inventory_apps(steam_id, sink),
                 Some(Command::MarketPrice { app_id, hash_name, currency, country, full }) => st.market_price(app_id, hash_name, currency, country, full, sink),
+                Some(Command::MarketPrices { app_id, names, currency }) => st.with_web(sink, move |web, sink| async move {
+                    let found = |hash_name, price| sink(Event::MarketPrice { app_id, hash_name, result: Ok(price) });
+                    if let Err(e) = crate::market::price_pages(web.as_deref().ok(), app_id, &names, currency, found).await {
+                        tracing::info!("market prices of {app_id}: {e}");
+                    }
+                    sink(Event::MarketPricesDone { app_id });
+                }),
                 Some(Command::SellItem { app_id, context_id, asset_id, amount, receive }) => st.sell_item(app_id, context_id, asset_id, amount, receive, sink),
                 Some(Command::LoadMyListings) => st.my_listings(sink),
                 Some(Command::LoadProfileEdit { language }) => {
