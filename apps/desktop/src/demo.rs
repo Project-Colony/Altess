@@ -864,7 +864,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
-                Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
+                Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
                 // The real page, signed out.
                 Command::OpenWebPage(page) => {
                     if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {
