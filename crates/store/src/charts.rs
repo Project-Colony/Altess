@@ -163,6 +163,8 @@ pub struct Entry {
     pub peak: u64,
     /// Steam's category for the Steam Deck: 3 verified, 2 playable, 1 unsupported.
     pub deck: u32,
+    /// The picture behind its store page, or an empty text.
+    pub background: String,
 }
 
 /// What the list at the left of the pages names.
@@ -207,7 +209,7 @@ struct Rank {
     rank: u32,
     #[serde(default)]
     appid: AppId,
-    item: Option<Listed>,
+    item: Option<serde_json::Value>,
     /// Below 1 when it was not in the list.
     last_week_rank: Option<i64>,
     last_period_rank: Option<i64>,
@@ -221,19 +223,23 @@ struct Rank {
     peak_in_game: u64,
 }
 
-#[derive(Deserialize)]
+/// A game as the store lists it, with what only the charts look at.
+#[derive(Default)]
 struct Listed {
-    #[serde(default)]
+    item: QueryItem,
     visible: bool,
-    platforms: Option<Deck>,
-    #[serde(flatten)]
-    item: RawItem,
+    deck: u32,
+    background: String,
 }
 
-#[derive(Deserialize)]
-struct Deck {
-    #[serde(default)]
-    steam_deck_compat_category: u32,
+impl From<serde_json::Value> for Listed {
+    fn from(v: serde_json::Value) -> Self {
+        let text = |name: &str| v["assets"][name].as_str();
+        let background = text("asset_url_format").zip(text("raw_page_background")).map(|(folder, file)| crate::query::picture(folder, file)).unwrap_or_default();
+        let (visible, deck) = (v["visible"].as_bool() == Some(true), v["platforms"]["steam_deck_compat_category"].as_u64().unwrap_or(0) as u32);
+        let item = serde_json::from_value::<RawItem>(v).map(QueryItem::from);
+        Self { visible: visible && item.is_ok(), item: item.unwrap_or_default(), deck, background }
+    }
 }
 
 #[derive(Deserialize)]
@@ -277,16 +283,12 @@ fn entries(ranks: Vec<Rank>, change: bool) -> Vec<Entry> {
     let mut list: Vec<Entry> = ranks
         .into_iter()
         .map(|r| {
-            let (mut item, mut away, mut deck) = (QueryItem::default(), true, 0);
-            if let Some(listed) = r.item {
-                (away, deck) = (!listed.visible, listed.platforms.map_or(0, |p| p.steam_deck_compat_category));
-                item = listed.item.into();
-            }
-            item.app_id = r.appid;
+            let mut listed = r.item.map(Listed::from).unwrap_or_default();
+            listed.item.app_id = r.appid;
             // Only the best sellers tell a new game from one that is back.
             let first = r.first_top100 || r.consecutive_weeks == 0;
             let change = if change { Change::of(r.rank, r.last_week_rank.or(r.last_period_rank), first) } else { Change::None };
-            Entry { rank: r.rank, item, away, change, weeks: r.consecutive_weeks, now: r.concurrent_in_game, peak: r.peak_in_game, deck }
+            Entry { rank: r.rank, item: listed.item, away: !listed.visible, change, weeks: r.consecutive_weeks, now: r.concurrent_in_game, peak: r.peak_in_game, deck: listed.deck, background: listed.background }
         })
         .collect();
     list.sort_by_key(|e| e.rank);
@@ -294,16 +296,17 @@ fn entries(ranks: Vec<Rank>, change: bool) -> Vec<Entry> {
 }
 
 /// The list of this moment beside the one of a week: what changed since then.
-fn since(now: &[AppId], mut items: HashMap<AppId, (QueryItem, bool)>, week: &[Rank]) -> Vec<Entry> {
+fn since(now: &[AppId], mut items: HashMap<AppId, Listed>, week: &[Rank]) -> Vec<Entry> {
     let before: HashMap<AppId, &Rank> = week.iter().map(|r| (r.appid, r)).collect();
     now.iter()
         .enumerate()
         .map(|(i, id)| {
             let rank = i as u32 + 1;
             let old = before.get(id);
-            let (item, visible) = items.remove(id).unwrap_or_else(|| (QueryItem { app_id: *id, ..Default::default() }, false));
+            let mut listed = items.remove(id).unwrap_or_default();
+            listed.item.app_id = *id;
             let change = if week.is_empty() { Change::None } else { Change::of(rank, old.map(|r| r.rank.into()), true) };
-            Entry { rank, item, away: !visible, change, weeks: old.map_or(0, |r| r.consecutive_weeks) + 1, ..Default::default() }
+            Entry { rank, item: listed.item, away: !listed.visible, change, weeks: old.map_or(0, |r| r.consecutive_weeks) + 1, background: listed.background, ..Default::default() }
         })
         .collect()
 }
@@ -377,8 +380,8 @@ impl StoreClient {
         let now: Vec<AppId> = found.ids.into_iter().map(|i| i.appid).filter(|id| *id != 0).collect();
         // The prices are those of the account's own country.
         let ids = now.iter().map(|id| serde_json::json!({ "appid": id })).collect();
-        let listed: Vec<Listed> = self.get_items(ids, serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_release": true })).await?;
-        let items = listed.into_iter().map(|l| (l.visible, QueryItem::from(l.item))).map(|(visible, item)| (item.app_id, (item, visible))).collect();
+        let listed: Vec<serde_json::Value> = self.get_items(ids, serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_release": true })).await?;
+        let items = listed.into_iter().map(Listed::from).map(|l| (l.item.app_id, l)).collect();
         // Steam's page compares with the week before the newest one. Without
         // that list, which not every country has, nobody knows what changed.
         let week = match self.weekly(country, None, 1).await {
@@ -425,7 +428,8 @@ mod tests {
     }
 
     const RANKS: &str = r#"{"start_date":1797292800,"ranks":[
-        {"rank":2,"appid":20,"item":{"appid":20,"name":"B","visible":true,"is_free":true,"platforms":{"steam_deck_compat_category":3}},"last_week_rank":1,"consecutive_weeks":7},
+        {"rank":2,"appid":20,"item":{"appid":20,"name":"B","visible":true,"is_free":true,"platforms":{"windows":true,"steam_deck_compat_category":3},
+            "assets":{"asset_url_format":"steam/apps/20/${FILENAME}?t=1","raw_page_background":"ab/page_bg_raw.jpg"}},"last_week_rank":1,"consecutive_weeks":7},
         {"rank":1,"appid":10,"item":{"appid":10,"name":"A","visible":false},"last_week_rank":4,"consecutive_weeks":18},
         {"rank":3,"appid":30,"item":{"appid":30,"name":"C","visible":true},"consecutive_weeks":1,"first_top100":true},
         {"rank":4,"appid":40,"last_week_rank":0,"consecutive_weeks":1}]}"#;
@@ -439,13 +443,14 @@ mod tests {
             ("C", false, Change::New, 1, 0),
             ("", true, Change::Returning, 1, 0),
         ]);
-        assert!(list[1].item.is_free && list[3].item.app_id == 40);
+        assert!(list[1].item.is_free && list[1].item.platforms.0 && list[3].item.app_id == 40);
+        assert!(list[1].background.ends_with("steam/apps/20/ab/page_bg_raw.jpg?t=1") && list[0].background.is_empty(), "{}", list[1].background);
     }
 
     #[test]
     fn what_sells_now_is_compared_with_the_week_before() {
         let week = serde_json::from_str::<Ranks>(RANKS).unwrap().ranks;
-        let item = |id| (id, (QueryItem { app_id: id, ..Default::default() }, true));
+        let item = |id| (id, Listed { item: QueryItem { app_id: id, ..Default::default() }, visible: true, ..Default::default() });
         let list = since(&[20, 50, 10], [item(20), item(50)].into(), &week);
         assert_eq!(list.iter().map(|e| (e.rank, e.item.app_id, e.away, e.change, e.weeks)).collect::<Vec<_>>(), [
             (1, 20, false, Change::By(1), 8),

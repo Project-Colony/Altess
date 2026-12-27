@@ -4,6 +4,7 @@
 
 use super::*;
 use store::charts::{Change, Chart, Entry, Index, Online, Span, WEEK};
+use store::query::QueryItem;
 
 /// The list of charts at the left.
 const SIDE: f32 = 200.0;
@@ -24,6 +25,8 @@ pub(in super::super) struct State {
     index: Option<Shared<Arc<Index>>>,
     online: Option<Shared<Arc<Online>>>,
     lists: HashMap<String, Shared<Arc<Vec<Entry>>>>,
+    /// Games of the newest month, for their pictures.
+    month: Option<Shared<Arc<Vec<QueryItem>>>>,
     /// When all of them were asked for.
     asked: Option<std::time::Instant>,
 }
@@ -142,7 +145,8 @@ impl Store {
         };
         let side = side_list(ui, page.min, chart, index.as_deref(), &own, &mut to);
         let bottom = end.max(side).max(page.top() + 0.8 * ui.clip_rect().height());
-        ui.painter().set(ground, egui::Shape::rect_filled(page.with_max_y(bottom), web::SQUARE, GROUND));
+        // It goes on behind the space before the links, which have a ground of their own.
+        ui.painter().set(ground, egui::Shape::rect_filled(page.with_max_y(bottom + ui.clip_rect().height()), web::SQUARE, GROUND));
         ui.allocate_rect(page.with_max_y(bottom), Sense::hover());
         if let Some(to) = to {
             self.open(to);
@@ -156,8 +160,8 @@ impl Store {
         let list = self.chart_list(chart, 100);
         let entries = list.as_ref().and_then(|l| l.as_ref().ok());
         // The picture of the first one stands behind the head.
-        if let Some(first) = entries.and_then(|l| l.first()).filter(|e| !e.away && self.safe(e.item.app_id) == Some(true)) {
-            behind(ui, page.with_min_x(page.left() + SIDE), &model::art::hero(first.item.app_id));
+        if let Some(first) = entries.and_then(|l| l.first()).filter(|e| !e.background.is_empty() && self.safe(e.item.app_id) == Some(true)) {
+            behind(ui, page.with_min_x(page.left() + SIDE), &first.background);
         }
         let (title, about) = match chart {
             Chart::Selling(_) => (t!("Top Sellers|charts"), t!("Top 100 selling games right now, by revenue")),
@@ -298,7 +302,6 @@ impl Store {
                 if safe.is_none() || !w::paint_cover_first(ui, picture, &urls, web::SQUARE) {
                     p.rect_filled(picture, web::SQUARE, hex(0x16283a));
                 }
-                web::mark_square(ui, picture, self.steam_mark(entry.item.app_id));
                 end = price(&p, pos2(right(table.price), y), entry) - 12.0;
                 x = picture.right() + 8.0;
                 let name = web::cut(&p, name, w::font(15.0), Color32::WHITE, end - x);
@@ -378,7 +381,7 @@ impl Store {
         let down = 478.0 + tall;
         if let Some(index) = index {
             let weekly = Chart::Weekly(own.to_owned(), index.week);
-            let games: Vec<AppId> = self.chart_list(&weekly, 100).and_then(Result::ok).map(|l| l.iter().filter(|e| !e.away).map(|e| e.item.app_id).collect()).unwrap_or_default();
+            let games: Vec<(AppId, String)> = self.chart_list(&weekly, 100).and_then(Result::ok).map(|l| l.iter().filter(|e| !e.away).take(12).map(|e| (e.item.app_id, e.item.header.clone())).collect()).unwrap_or_default();
             label(columns[0], down + 59.0, t!("WEEKLY|charts"), &ui::date(index.week));
             let tile = |x: f32| Rect::from_min_size(pos2(x, y(down + 77.0)), vec2(half, 192.0));
             if self.tile(ui, tile(columns[0]), t!("Weekly Top Sellers"), &games, false) {
@@ -386,7 +389,12 @@ impl Store {
             }
             if let Some((from, path)) = index.months.first() {
                 label(columns[1], down + 59.0, t!("MONTHLY|charts"), &month(*from));
-                if self.tile(ui, tile(columns[1]), t!("TOP NEW RELEASES"), &index.month, true) {
+                if self.steam.charts.month.is_none() {
+                    let (api, ids) = (self.api.clone(), index.month[..index.month.len().min(12)].to_vec());
+                    self.steam.charts.month = Some(self.fetch(async move { api.items(&ids).await.map(Arc::new) }));
+                }
+                let games: Vec<(AppId, String)> = ready(&self.steam.charts.month).and_then(Result::ok).map(|l| l.iter().map(|i| (i.app_id, i.header.clone())).collect()).unwrap_or_default();
+                if self.tile(ui, tile(columns[1]), t!("TOP NEW RELEASES"), &games, true) {
                     website(&format!("topnewreleases/{path}"));
                 }
             }
@@ -467,20 +475,19 @@ impl Store {
     }
 
     /// A picture made of the games of a list, slanted, with `label` over it. True when it was clicked.
-    fn tile(&mut self, ui: &mut Ui, rect: Rect, label: &str, games: &[AppId], releases: bool) -> bool {
+    fn tile(&mut self, ui: &mut Ui, rect: Rect, label: &str, games: &[(AppId, String)], releases: bool) -> bool {
         let resp = web::spot(ui, ("chart-tile", releases), rect, label);
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, web::SQUARE, hex(0x1c2630));
-        let shown: Vec<AppId> = games.iter().copied().filter(|id| self.safe(*id) == Some(true)).take(9).collect();
+        let shown: Vec<&str> = games.iter().filter(|g| self.safe(g.0) == Some(true)).take(9).map(|g| g.1.as_str()).collect();
         // Three in a row, turned by 23 degrees and larger than the tile.
         let (sin, cos) = (-23f32).to_radians().sin_cos();
         let size = vec2(0.33 * 3.04 * rect.width(), 0.33 * 3.04 * rect.width() * 215.0 / 460.0) * if releases { 0.45 } else { 0.55 };
         let turn = |v: Vec2| vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-        for (i, id) in shown.iter().enumerate() {
+        for (i, url) in shown.iter().enumerate() {
             let at = vec2((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0) * size;
             let corners = [vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(0.5, 0.5), vec2(-0.5, 0.5)].map(|c| rect.center() + turn(at + c * size));
-            let url = model::art::header(*id);
-            let Some(picture) = w::cover_texture(ui, &[&url], size * 0.35) else { continue };
+            let Some(picture) = w::cover_texture(ui, &[url], size * 0.35) else { continue };
             let mut mesh = egui::Mesh::with_texture(picture.id);
             for (pos, uv) in corners.into_iter().zip([pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]) {
                 mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::from_rgb(0x99, 0x92, 0x84) });
@@ -509,7 +516,7 @@ fn website(path: &str) {
 /// The ground of the boxes: a little lighter than the page.
 fn soft_box(p: &egui::Painter, rect: Rect) {
     let grey = |a: u8| Color32::from_rgba_unmultiplied(0x90, 0x99, 0xa1, a);
-    p.add(s::shaded(rect, 8, 1, 3.0, |at| w::mix(grey(0x1a), grey(0x0f), (at.x - rect.left()) / rect.width())));
+    p.add(s::shaded(rect, 8, 1, 0.0, |at| w::mix(grey(0x1a), grey(0x0f), (at.x - rect.left()) / rect.width())));
 }
 
 /// The names of the charts at the left. Returns where the list ends.
@@ -587,8 +594,8 @@ fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, ow
 /// `url` behind the head of a list, pale, brightest at the top in the middle.
 fn behind(ui: &Ui, area: Rect, url: &str) {
     let wide = area.width().min(1900.0);
-    let rect = Rect::from_min_size(pos2(area.center().x - wide / 2.0, area.top()), vec2(wide, (wide * 620.0 / 1920.0).round()));
-    let Some(picture) = w::cover_texture(ui, &[url], rect.size()) else { return };
+    let Some(picture) = w::cover_texture(ui, &[url], vec2(wide, wide * 9.0 / 16.0)) else { return };
+    let rect = Rect::from_min_size(pos2(area.center().x - wide / 2.0, area.top()), vec2(wide, (wide * picture.size.y / picture.size.x).round()));
     const STEPS: u32 = 16;
     let mut mesh = egui::Mesh::with_texture(picture.id);
     for i in 0..=STEPS {
@@ -700,7 +707,7 @@ fn table_head(ui: &mut Ui, area: Rect, table: &Table) -> f32 {
             s::line(&p, mark, Align::Center, "?", w::font_bold(10.0), Color32::WHITE);
             let spot = Rect::from_center_size(mark, Vec2::splat(15.0)).with_min_x(right - 18.0 - words.size().x);
             ui.interact(spot, ui.scope_id().with(("chart-help", name)), Sense::hover()).on_hover_text(help);
-            right -= 18.0;
+            right -= 19.0;
         }
         p.galley(pos2(right, middle - words.size().y / 2.0), words, Color32::WHITE);
     }
@@ -722,7 +729,7 @@ fn price(p: &egui::Painter, at: Pos2, entry: &Entry) -> f32 {
         return at.x;
     }
     let dark = |left: f32| p.rect_filled(Rect::from_min_max(pos2(left, at.y - 19.0), pos2(at.x, at.y + 19.0)), CornerRadius { ne: 3, se: 3, ..CornerRadius::ZERO }, Color32::from_black_alpha(0x1a));
-    let new = p.layout_no_wrap(label, w::font(15.0), web::TEXT);
+    let new = p.layout_no_wrap(label, w::font(15.0), Color32::PLACEHOLDER);
     let wide = new.size().x;
     let Some(old) = web::before(price) else {
         let left = (at.x - wide - 16.0).round();
@@ -879,7 +886,6 @@ fn yearly(ui: &mut Ui, rect: Rect, year: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use store::query::QueryItem;
 
     fn entry(rank: u32, id: AppId, name: &str) -> Entry {
         let price = store::Price { final_: Some(1839), initial: Some(2299), discount: 20, currency: "EUR".into(), ..Default::default() };
