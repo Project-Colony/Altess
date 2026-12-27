@@ -2083,6 +2083,16 @@ impl Library {
         }
     }
 
+    /// Nothing stays open of a game that the limits of the account close.
+    pub(crate) fn leave_closed(&mut self, ctx: &Ctx) {
+        if self.props.as_ref().is_some_and(|p| ctx.state.hides(p.app)) {
+            self.props = None;
+        }
+        if self.selected.is_some_and(|id| ctx.state.hides(id)) {
+            self.return_home();
+        }
+    }
+
     fn return_home(&mut self) {
         self.selected = None;
         self.custom_selected = None;
