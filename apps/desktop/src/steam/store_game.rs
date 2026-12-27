@@ -103,8 +103,18 @@ fn feature(id: u32) -> glyphs::Glyph {
     }
 }
 
+/// The color of a round-up of reviews, by Steam's score from 1 to 9; 0 is none.
+pub(super) fn opinion(score: u32) -> Color32 {
+    match score {
+        0 => hex(0x929396),
+        1..=4 => hex(0xa34c25),
+        5 => hex(0xb9a074),
+        _ => web::LINK,
+    }
+}
+
 /// How many of these widths, `gap` apart, stand in each row of `room`.
-fn rows_of(widths: &[f32], gap: f32, room: f32) -> Vec<usize> {
+pub(super) fn rows_of(widths: &[f32], gap: f32, room: f32) -> Vec<usize> {
     let (mut rows, mut end) = (Vec::new(), f32::INFINITY);
     for wide in widths {
         if end + gap + wide > room {
@@ -481,7 +491,7 @@ impl Store {
         r.add_space(18.0);
         if let Some(reviews) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
             let words = i18n::tr_dyn(&reviews.label);
-            let color = if reviews.score >= 6 { web::LINK } else if reviews.score >= 5 { hex(0xb9a074) } else { hex(0xa34c25) };
+            let color = opinion(reviews.score);
             let resp = fact(r, t!("All reviews:"), |ui, at| {
                 let end = s::line(ui.painter(), at, Align::Min, &words, w::font(13.0), color).right();
                 let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT, 200.0);

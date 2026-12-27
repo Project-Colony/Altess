@@ -294,11 +294,11 @@ pub fn old_price(p: &Painter, at: Pos2, text: &str, size: f32, color: Color32) -
 }
 
 /// The price under a card: a black bar 28 high that ends at `corner`, its
-/// right top, with the discount in black on green before it.
-pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) {
+/// right top, with the discount in black on green before it. Returns its left edge.
+pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) -> f32 {
     let label = price_text(price);
     if label.is_empty() {
-        return;
+        return corner.x;
     }
     let new = laid(p, &label, w::font(14.0), Color32::WHITE);
     let old = before(price).map(|o| laid(p, &o, w::font(12.0), GREY).size().x);
@@ -313,12 +313,16 @@ pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) {
     }
     if price.lowest.is_some() {
         sale_tag(p, Rect::from_min_size(bar.min - vec2(28.0, 0.0), Vec2::splat(28.0)), 20.0, hex(0xa1cd44), Color32::BLACK);
-    } else if price.discount > 0 {
+        return bar.left() - 28.0;
+    }
+    if price.discount > 0 {
         let text = laid(p, &format!("-{}%", price.discount), bold(14.0), Color32::BLACK);
         let block = Rect::from_min_max(pos2((bar.left() - text.size().x - 6.0).round(), bar.top()), bar.left_bottom());
         p.rect_filled(block, SQUARE, hex(0xa1cd44));
         s::galley(p, block.center(), Align::Center, text, Color32::BLACK);
+        return block.left();
     }
+    bar.left()
 }
 
 /// The price in a row of a list, right aligned with its middle at `at`: a green
@@ -451,7 +455,7 @@ impl Mark {
 
 /// The mark in words on a card: a blue strip 18 high, 5 points under its top.
 /// A card narrower than 250 has only the glyph.
-fn mark_strip(ui: &Ui, card: Rect, mark: Mark) {
+pub fn mark_strip(ui: &Ui, card: Rect, mark: Mark) {
     let Some((glyph, words)) = mark.glyph() else { return };
     let p = ui.painter();
     let at = card.min + vec2(0.0, 5.0);

@@ -122,7 +122,7 @@ struct Answer {
 }
 
 /// The apps of the rows, each once. A bundle names several ("10,20"): the first is its main app.
-fn row_ids(page: &str) -> Vec<AppId> {
+pub(crate) fn row_ids(page: &str) -> Vec<AppId> {
     let mut ids = Vec::new();
     for part in page.split("data-ds-appid=\"").skip(1) {
         if let Ok(id) = part.split(['"', ',']).next().unwrap_or_default().parse::<AppId>()

@@ -60,7 +60,7 @@ impl Store {
         }
         self.steam_bar(ui, t, ctx);
         match self.view.clone() {
-            View::Home => self.steam_home(ui),
+            View::Home => self.steam_home(ui, ctx.state.steam_id != 0),
             View::App(id) => match if self.allowed.contains(&id) { Some(false) } else { self.gated(id) } {
                 Some(false) => self.app_page(ui, t, ctx, id),
                 gate => {

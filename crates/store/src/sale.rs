@@ -1,7 +1,36 @@
 //! What only the front page of the store itself tells: the artwork it wears
-//! during a sale. Steam has no other answer that names it.
+//! during a sale and the lists under its tabs. Steam's other answers name no
+//! artwork, and their lists of new and coming games are other ones.
 
-use crate::{Result, StoreClient};
+use crate::{Result, StoreClient, search};
+use model::AppId;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FrontPage {
+    pub art: Option<SaleArt>,
+    /// The games under each tab in Steam's order, by the name that the same
+    /// kind of list has in [`StoreClient::front`]; "free" has none there.
+    pub tabs: Vec<(&'static str, Vec<AppId>)>,
+}
+
+impl FrontPage {
+    fn read(html: &str) -> Self {
+        let list = |tab: &str| {
+            let rest = &html[html.find(&format!("id=\"tab_{tab}_content\""))?..];
+            Some(search::row_ids(&rest[..rest.find("see_more_link")?]))
+        };
+        let tabs = [("new_releases", "newreleases"), ("top_sellers", "topsellers"), ("coming_soon", "upcoming"), ("free", "trendingfree")];
+        Self {
+            art: SaleArt::from_page(html),
+            tabs: tabs.into_iter().filter_map(|(id, tab)| Some((id, list(tab)?))).filter(|t| !t.1.is_empty()).collect(),
+        }
+    }
+
+    /// The games under the tab `id`, none if the page has no such tab.
+    pub fn tab(&self, id: &str) -> &[AppId] {
+        self.tabs.iter().find(|t| t.0 == id).map_or(&[], |t| &t.1)
+    }
+}
 
 /// The front page's artwork during a sale: the picture behind the top of the
 /// page and the pattern that repeats under all of it.
@@ -30,18 +59,36 @@ fn from_steam(url: &str) -> bool {
 }
 
 impl StoreClient {
-    /// The artwork of a sale, `None` on an ordinary day. The page is large
-    /// (1.4 MB): ask once, not for each visit.
-    pub async fn sale_art(&self) -> Result<Option<SaleArt>> {
+    /// What the front page tells. It is large (1.4 MB): ask once, not for each visit.
+    pub async fn front_page(&self) -> Result<FrontPage> {
         let q = [("cc", &self.country), ("l", &self.language)];
         let html = self.http.get("https://store.steampowered.com/").query(&q).send().await?.error_for_status()?.text().await?;
-        Ok(SaleArt::from_page(&html))
+        Ok(FrontPage::read(&html))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::SaleArt;
+    use super::{FrontPage, SaleArt};
+
+    #[test]
+    fn the_lists_stand_under_their_tabs() {
+        let row = |id: &str| format!("<a class=\"tab_row_item\" data-ds-appid=\"{id}\"><div class=\"tab_item_title\">Game</div></a>");
+        let list = |tab: &str, rows: &str| format!("<div class=\"home_tab_content\" id=\"tab_{tab}_content\">{rows}<div class=\"see_more_link\">{}</div></div>", row("99"));
+        let html = format!(
+            "<a id=\"tab_newreleases_content_trigger\" href=\"#tab_newreleases_content_trigger\">{}</a>{}{}{}",
+            row("98"),
+            list("newreleases", &(row("30") + &row("10") + &row("30"))),
+            list("topsellers", &(row("20,21") + &row("10"))),
+            list("upcoming", ""),
+        );
+        let page = FrontPage::read(&html);
+        // Each game once, a bundle by its first one, and nothing that stands outside of the list.
+        assert_eq!(page.tab("new_releases"), [30, 10]);
+        assert_eq!(page.tab("top_sellers"), [20, 10]);
+        assert!(page.tab("coming_soon").is_empty() && page.tab("free").is_empty());
+        assert_eq!(FrontPage::read("<html></html>"), FrontPage::default());
+    }
 
     #[test]
     fn sale_art_comes_from_the_front_page() {
