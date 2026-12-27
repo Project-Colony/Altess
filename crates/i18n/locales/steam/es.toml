@@ -1957,3 +1957,8 @@
 "Learn more about addressing misconduct on Steam" = "Más información sobre cómo abordar la mala conducta en Steam"
 "Keep Your Account Safe" = "Mantén segura tu cuenta"
 "Valve or Steam representatives will NEVER contact you via chat." = "Los representantes de Valve o Steam NUNCA se pondrán en contacto contigo a través del chat."
+"{a} and {b} reacted with {reaction}" = "{a} y {b} han reaccionado con {reaction}"
+"You, {a}, and {b} reacted with {reaction}" = "{a}, {b} y tú habéis reaccionado con {reaction}"
+"{a}, {b}, and {c} reacted with {reaction}" = "{a}, {b} y {c} han reaccionado con {reaction}"
+"{a}, {b}, and {n} other users reacted with {reaction}" = "{a}, {b}, {n} y otros usuarios han reaccionado con {reaction}"
+"You, {a}, and {n} other users reacted with {reaction}" = "{a}, tú y otros {n} usuarios habéis reaccionado con {reaction}"

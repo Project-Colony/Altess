@@ -1442,6 +1442,7 @@ async fn online(
                 Some(Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add }) => {
                     crate::chat_groups::update_reaction(st.conn.clone(), st.me, group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
                 }
+                Some(Command::LoadReactors { group_id, reaction, reaction_type }) => crate::chat_groups::load_reactors(st.conn.clone(), st.me, group_id, reaction, reaction_type, sink.clone()),
                 Some(Command::DeleteGroupMessages { group_id, chat_id, messages }) => crate::chat_groups::delete_messages(st.conn.clone(), group_id, chat_id, messages, sink.clone()),
                 Some(Command::SetGroupNotificationPrefs { group_id, unread_muted, desktop_level }) => {
                     crate::chat_groups::set_preferences(st.conn.clone(), st.me, st.active_groups.clone(), group_id, unread_muted, desktop_level, sink.clone());

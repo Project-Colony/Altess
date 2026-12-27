@@ -105,6 +105,7 @@ pub fn events(cmd: &Command, now: u64) -> Option<Event> {
         Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add } => {
             Event::GroupMessageReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, reactor: ME, is_add: add }
         }
+        Command::LoadReactors { reaction, .. } => Event::Reactors { reaction, people: vec![BASE + 100, BASE + 101, ME] },
         _ => return None,
     })
 }

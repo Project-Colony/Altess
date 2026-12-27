@@ -1957,3 +1957,8 @@
 "Learn more about addressing misconduct on Steam" = "Узнать больше о том, как реагировать на нарушения в Steam"
 "Keep Your Account Safe" = "Защитите свой аккаунт"
 "Valve or Steam representatives will NEVER contact you via chat." = "Представители Valve или Steam НИКОГДА не свяжутся с вами через чат."
+"{a} and {b} reacted with {reaction}" = "Реакция {a} и {b}: {reaction}"
+"You, {a}, and {b} reacted with {reaction}" = "Ваша реакция, реакция {a} и {b}: {reaction}"
+"{a}, {b}, and {c} reacted with {reaction}" = "Реакция {a}, {b} и {c}: {reaction}"
+"{a}, {b}, and {n} other users reacted with {reaction}" = "Реакция {a}, {b} и других пользователей ({n}): {reaction}"
+"You, {a}, and {n} other users reacted with {reaction}" = "Ваша реакция, реакция {a}, {n} и других пользователей: {reaction}"

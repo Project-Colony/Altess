@@ -524,7 +524,7 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
     if let Some(ginv) = &m.group_invite {
         group_chat::invite_card(ui, t, state, client, ginv, m.from == state.steam_id, join);
     }
-    react(picker::reactions(ui, t, state, client, &m.reactions, Some(m.friend)));
+    react(picker::reactions(ui, t, state, client, &m.reactions, &picker::Whose::Friend(m.friend)));
 }
 
 pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &model::GameInvite, mine: bool, join: &mut Option<Action>) {

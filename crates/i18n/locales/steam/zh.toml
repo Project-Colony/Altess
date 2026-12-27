@@ -1957,3 +1957,8 @@
 "Learn more about addressing misconduct on Steam" = "对如何处理 Steam 上的不当行为了解更多"
 "Keep Your Account Safe" = "保持您的帐户安全"
 "Valve or Steam representatives will NEVER contact you via chat." = "Valve 或 Steam 的代表绝不会通过聊天联系您。"
+"{a} and {b} reacted with {reaction}" = "{a} 和 {b} 以 {reaction} 响应"
+"You, {a}, and {b} reacted with {reaction}" = "您、{a} 和 {b} 以 {reaction} 响应"
+"{a}, {b}, and {c} reacted with {reaction}" = "{a}、{b} 和 {c} 以 {reaction} 响应"
+"{a}, {b}, and {n} other users reacted with {reaction}" = "{a}、{b} 以及 {n} 名其他用户以 {reaction} 响应"
+"You, {a}, and {n} other users reacted with {reaction}" = "您、{a} 和 {n} 名其他用户以 {reaction} 响应"

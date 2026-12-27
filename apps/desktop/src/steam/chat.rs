@@ -4,7 +4,7 @@
 //! the Steam client.
 
 use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
-use super::picker::{self, Completion, Picked};
+use super::picker::{self, Completion, Picked, Whose};
 use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
 use crate::app::SteamApp;
 use crate::builtin::{chat_outgoing as outgoing, chat_render};
@@ -1024,8 +1024,11 @@ impl<'a, C: Sender> Shown<'a, C> {
         if let Some(invite) = m.group_invite {
             group_chat::invite_card(ui, self.t, self.state, self.client, invite, mine, join);
         }
-        let friend = if let Room::Friend(friend) = self.room { Some(friend) } else { None };
-        if let Some(reaction) = picker::reactions(ui, self.t, self.state, self.client, m.reactions, friend) {
+        let whose = match self.room {
+            Room::Friend(friend) => Whose::Friend(friend),
+            Room::Group { group, channel, .. } => Whose::Group { group_id: group.id, chat_id: channel, message: (m.name.0 as u32, m.name.1) },
+        };
+        if let Some(reaction) = picker::reactions(ui, self.t, self.state, self.client, m.reactions, &whose) {
             self.room.react(self.client, m, reaction);
         }
     }

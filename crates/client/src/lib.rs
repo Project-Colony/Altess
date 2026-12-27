@@ -105,6 +105,15 @@ pub enum ChatRecipient {
     Group { group_id: GroupChatId, chat_id: ChatRoomId },
 }
 
+/// One of the reactions to a message in a group.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GroupReaction {
+    pub chat_id: ChatRoomId,
+    /// Time and ordinal of the message.
+    pub message: (u32, u32),
+    pub reaction: String,
+}
+
 /// How a picture for a chat fares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatUpload {
@@ -234,6 +243,8 @@ pub enum Command {
     BanGroupMember { group_id: GroupChatId, steam_id: SteamId, ban: bool },
     LoadGroupBanList { group_id: GroupChatId },
     UpdateGroupReaction { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
+    /// Asks who gave a reaction in a group, for the first few of them.
+    LoadReactors { group_id: GroupChatId, reaction: GroupReaction, reaction_type: i32 },
     DeleteGroupMessages { group_id: GroupChatId, chat_id: ChatRoomId, messages: Vec<(u32, u32)> },
     SetGroupNotificationPrefs { group_id: GroupChatId, unread_muted: bool, desktop_level: Option<i32> },
     SearchGroupMembers { group_id: GroupChatId, query: String },
@@ -552,6 +563,7 @@ impl std::fmt::Debug for Command {
             Command::BanGroupMember { group_id, steam_id, ban } => f.debug_struct("BanGroupMember").field("group_id", group_id).field("steam_id", steam_id).field("ban", ban).finish(),
             Command::LoadGroupBanList { group_id } => f.debug_struct("LoadGroupBanList").field("group_id", group_id).finish(),
             Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateGroupReaction").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
+            Command::LoadReactors { group_id, reaction, reaction_type } => f.debug_struct("LoadReactors").field("group_id", group_id).field("reaction", reaction).field("reaction_type", reaction_type).finish(),
             Command::DeleteGroupMessages { group_id, chat_id, messages } => f.debug_struct("DeleteGroupMessages").field("group_id", group_id).field("chat_id", chat_id).field("messages", messages).finish(),
             Command::SetGroupNotificationPrefs { group_id, unread_muted, desktop_level } => f.debug_struct("SetGroupNotificationPrefs").field("group_id", group_id).field("unread_muted", unread_muted).field("desktop_level", desktop_level).finish(),
             Command::SearchGroupMembers { group_id, query } => f.debug_struct("SearchGroupMembers").field("group_id", group_id).field("query", query).finish(),
@@ -804,6 +816,7 @@ pub enum Event {
     GroupMessage(GroupMessage),
     GroupMessageDeleted { group_id: GroupChatId, chat_id: ChatRoomId, messages: Vec<(u32, u32)> },
     GroupMessageReaction { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, reactor: SteamId, is_add: bool },
+    Reactors { reaction: GroupReaction, people: Vec<SteamId> },
     GroupAck { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32 },
     GroupMemberChanged { group_id: GroupChatId, member: ChatGroupMember, change: i32 },
     GroupRoomsChanged { group_id: GroupChatId, default_chat_id: ChatRoomId, rooms: Vec<ChatRoomChannel> },

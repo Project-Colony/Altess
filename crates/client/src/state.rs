@@ -162,6 +162,8 @@ pub struct State {
     pub emoticons: Option<model::chat::Emoticons>,
     /// How the pictures for chats fare, by the number of the upload.
     pub chat_uploads: HashMap<u64, crate::ChatUpload>,
+    /// Who gave a reaction in a group, the first few, once it was asked for.
+    pub reactors: HashMap<crate::GroupReaction, Vec<SteamId>>,
     /// What Steam said to reports of messages, by their number.
     pub chat_reports: HashMap<u64, Result<(), i32>>,
     /// Where others can offer this account a trade, once it was asked for.
@@ -788,7 +790,9 @@ impl State {
                     }
                 }
                 self.reaction_used(*reaction_type, reaction, *is_add && *reactor == self.steam_id);
+                self.reactors.remove(&crate::GroupReaction { chat_id: *chat_id, message: (*timestamp, *ordinal), reaction: reaction.clone() });
             }
+            Event::Reactors { reaction, people } => _ = self.reactors.insert(reaction.clone(), people.clone()),
             Event::GroupAck { group_id, chat_id, timestamp } => {
                 if let Some(ch) = self.chat_groups.get_mut(group_id).and_then(|g| g.channel_mut(*chat_id)) {
                     ch.time_last_ack = ch.time_last_ack.max(*timestamp);
@@ -1529,6 +1533,12 @@ mod group_tests {
         });
         let r = &s.group_messages.get(&(100, 1)).unwrap()[0].reactions[0];
         assert_eq!((r.count, r.reacted), (1, true));
+        // Who reacted is asked for anew when somebody else does.
+        let reaction = crate::GroupReaction { chat_id: 1, message: (50, 1), reaction: ":thumbsup:".into() };
+        s.apply(&Event::Reactors { reaction: reaction.clone(), people: vec![me] });
+        assert_eq!(s.reactors[&reaction], [me]);
+        s.apply(&Event::GroupMessageReaction { group_id: 100, chat_id: 1, timestamp: 50, ordinal: 1, reaction_type: 1, reaction: ":thumbsup:".into(), reactor: 7, is_add: true });
+        assert!(s.reactors.is_empty());
 
         // Ack clears unread.
         assert_eq!(s.mark_group_read(100, 1), Some(50));

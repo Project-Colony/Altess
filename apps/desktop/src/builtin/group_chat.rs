@@ -700,7 +700,7 @@ fn group_message_body(
                     actions.push(a);
                 }
             }
-            react(picker::reactions(ui, t, state, client, &m.reactions, None));
+            react(picker::reactions(ui, t, state, client, &m.reactions, &picker::Whose::Group { group_id: g.id, chat_id, message: (m.time as u32, m.ordinal) }));
         })
         .response;
 

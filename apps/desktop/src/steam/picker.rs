@@ -8,7 +8,7 @@ use super::{effects, glyphs};
 use crate::builtin::chat_cards;
 use crate::builtin::community::Sender;
 use crate::builtin::emoticons::{self, Kind};
-use client::{Command, State as Client};
+use client::{Command, GroupReaction, State as Client};
 use egui::{Align2, Color32, Context, CornerRadius, Id, Key, Popup, Rect, Response, Role, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use i18n::t;
 use model::MessageReaction;
@@ -574,7 +574,7 @@ fn begun_end(input: &str, at: usize) -> usize {
 
 /// The reactions under a message, and the button to add one. Returns the
 /// reaction to add or take back.
-pub fn reactions(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, list: &[MessageReaction], friend: Option<model::SteamId>) -> Option<(i32, String, bool)> {
+pub fn reactions(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, list: &[MessageReaction], whose: &Whose) -> Option<(i32, String, bool)> {
     if list.is_empty() {
         return None;
     }
@@ -601,7 +601,8 @@ pub fn reactions(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, l
             emoticons::cell(ui, Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), Vec2::splat(if kind == Kind::Sticker { 20.0 } else { 18.0 })), kind, name, false, s::TEXT_DIM);
             s::galley(ui.painter(), pos2(rect.left() + 27.0, rect.center().y + 1.0), egui::Align::Min, words, if steam { hex(0xdddddd) } else { t.text_dim });
             s::focus(ui, &resp, rect, 4);
-            let resp = emoticons::hint(hand(resp), Vec2::splat(44.0), &who(state, r, &label, friend), "", |ui, rect| emoticons::cell(ui, rect, kind, name, true, s::TEXT_DIM));
+            let people = if resp.contains_pointer() { others(ui.ctx(), state, client, r, whose) } else { Vec::new() };
+            let resp = emoticons::hint(hand(resp), Vec2::splat(44.0), &who(r, &label, &people), "", |ui, rect| emoticons::cell(ui, rect, kind, name, true, s::TEXT_DIM));
             if resp.clicked() {
                 out = Some((r.reaction_type, r.reaction.clone(), !r.reacted));
             }
@@ -655,21 +656,56 @@ pub fn toggled(list: &[MessageReaction], picked: &Picked) -> Option<(i32, String
     Some((kind, reaction, !given))
 }
 
-/// Who reacted. In a group Steam tells only how many, unless one asks for the
-/// names.
-/// shortcut: groups show the numbers; for the names ask
-/// ChatRoom.GetMessageReactionReactors when the pointer rests on a reaction.
-fn who(state: &Client, r: &MessageReaction, label: &str, friend: Option<model::SteamId>) -> String {
-    let others = r.count - u32::from(r.reacted && r.count > 0);
-    let name = friend.map(|id| state.persona(id).display_name());
-    match (r.reacted, others, name) {
-        (true, 0, _) => t!("You reacted with {reaction}", reaction = label),
-        (true, 1, Some(name)) => t!("You and {name} reacted with {reaction}", name = name, reaction = label),
-        (false, 1, Some(name)) => t!("{name} reacted with {reaction}", name = name, reaction = label),
-        (true, 1, None) => t!("You and {n} other user reacted with {reaction}", n = others, reaction = label),
-        (true, _, _) => t!("You and {n} other users reacted with {reaction}", n = others, reaction = label),
-        (false, 1, None) => t!("A user reacted with {reaction}", reaction = label),
-        (false, _, _) => t!("{n} users reacted with {reaction}", n = others, reaction = label),
+/// Where a message is, for the names of those who reacted to it.
+pub enum Whose {
+    /// In the chat with this friend.
+    Friend(model::SteamId),
+    Group { group_id: model::GroupChatId, chat_id: model::ChatRoomId, message: (u32, u32) },
+}
+
+/// The first people who gave a reaction, without oneself. A group tells only how
+/// many there are, so the names are asked for while the pointer is on it, and
+/// again after 15 seconds without an answer.
+fn others(ctx: &Context, state: &Client, client: &impl Sender, r: &MessageReaction, whose: &Whose) -> Vec<String> {
+    let name = |id: &model::SteamId| state.persona(*id).display_name();
+    let count = r.count.saturating_sub(u32::from(r.reacted));
+    match whose {
+        _ if count == 0 => Vec::new(),
+        Whose::Friend(friend) => vec![name(friend)],
+        Whose::Group { group_id, chat_id, message } => {
+            let reaction = GroupReaction { chat_id: *chat_id, message: *message, reaction: r.reaction.clone() };
+            if let Some(people) = state.reactors.get(&reaction) {
+                return people.iter().filter(|id| **id != state.steam_id).map(name).collect();
+            }
+            let (key, time) = (Id::unique(("asked-reactors", &reaction)), ctx.input(|i| i.time));
+            if ctx.data(|d| d.get_temp::<f64>(key)).is_none_or(|asked| time - asked > 15.0) {
+                ctx.data_mut(|d| d.insert_temp(key, time));
+                client.send(Command::LoadReactors { group_id: *group_id, reaction, reaction_type: r.reaction_type });
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Who reacted, in Steam's words: up to three names, or two and how many more.
+fn who(r: &MessageReaction, label: &str, others: &[String]) -> String {
+    let all = r.count.max(1);
+    // Steam names three at most, oneself first.
+    let others = &others[..others.len().min(if r.reacted { 2 } else { 3 })];
+    let named = others.len() as u32 + u32::from(r.reacted);
+    match (r.reacted, others, all.saturating_sub(named)) {
+        (true, [], 0) => t!("You reacted with {reaction}", reaction = label),
+        (true, [a], 0) => t!("You and {name} reacted with {reaction}", name = a, reaction = label),
+        (true, [a, b, ..], 0) => t!("You, {a}, and {b} reacted with {reaction}", a = a, b = b, reaction = label),
+        (false, [a], 0) => t!("{name} reacted with {reaction}", name = a, reaction = label),
+        (false, [a, b], 0) => t!("{a} and {b} reacted with {reaction}", a = a, b = b, reaction = label),
+        (false, [a, b, c, ..], 0) => t!("{a}, {b}, and {c} reacted with {reaction}", a = a, b = b, c = c, reaction = label),
+        (true, [a, ..], _) => t!("You, {a}, and {n} other users reacted with {reaction}", a = a, n = all - 2, reaction = label),
+        (false, [a, b, ..], _) => t!("{a}, {b}, and {n} other users reacted with {reaction}", a = a, b = b, n = all - 2, reaction = label),
+        (true, [], 1) => t!("You and {n} other user reacted with {reaction}", n = 1, reaction = label),
+        (true, [], n) => t!("You and {n} other users reacted with {reaction}", n = n, reaction = label),
+        (false, _, _) if all == 1 => t!("A user reacted with {reaction}", reaction = label),
+        (false, _, _) => t!("{n} users reacted with {reaction}", n = all, reaction = label),
     }
 }
 
@@ -805,7 +841,7 @@ mod tests {
         let mut draw = |events| {
             b.frame(events, |ui, t, state, client| {
                 ui.add_space(300.0);
-                reactions(ui, t, state, client, &list, None);
+                reactions(ui, t, state, client, &list, &Whose::Friend(2));
             })
             .1
         };
@@ -825,6 +861,42 @@ mod tests {
         }
         let (card, reaction) = (rect(&shapes, hex(0x1c1d22)).expect("the card"), rect(&shapes, hex(0x40434a)).expect("the reaction"));
         assert!(card.bottom() <= reaction.top() && card.left() >= 0.0, "{card:?} over {reaction:?}");
+    }
+
+    #[test]
+    fn the_card_of_a_reaction_names_three_people() {
+        let names: Vec<String> = ["Ada", "Bo", "Cy"].map(String::from).into();
+        let of = |count, reacted, known: usize| who(&MessageReaction { reaction_type: 1, reaction: ":luv:".into(), count, reacted }, "<3", &names[..known]);
+        for (count, reacted, known, said) in [
+            (1, true, 0, "You reacted with <3"),
+            (2, true, 1, "You and Ada reacted with <3"),
+            (3, true, 2, "You, Ada, and Bo reacted with <3"),
+            (5, true, 2, "You, Ada, and 3 other users reacted with <3"),
+            (1, false, 1, "Ada reacted with <3"),
+            (2, false, 2, "Ada and Bo reacted with <3"),
+            (3, false, 3, "Ada, Bo, and Cy reacted with <3"),
+            (9, false, 3, "Ada, Bo, and 7 other users reacted with <3"),
+            // Before Steam has told the names.
+            (2, true, 0, "You and 1 other user reacted with <3"),
+            (4, true, 0, "You and 3 other users reacted with <3"),
+            (1, false, 0, "A user reacted with <3"),
+            (4, false, 0, "4 users reacted with <3"),
+        ] {
+            assert_eq!(of(count, reacted, known), said);
+        }
+    }
+
+    #[test]
+    fn the_names_in_a_group_are_asked_for_under_the_pointer() {
+        let mut b = Bench::new();
+        let r = MessageReaction { reaction_type: 1, reaction: ":luv:".into(), count: 2, reacted: false };
+        let whose = Whose::Group { group_id: 7, chat_id: 8, message: (50, 1) };
+        let ask = |b: &mut Bench| b.frame(vec![], |ui, _, state, client| others(ui.ctx(), state, client, &r, &whose)).0;
+        assert!(ask(&mut b).is_empty() && ask(&mut b).is_empty());
+        let sent = b.sent.0.take();
+        let [Command::LoadReactors { group_id: 7, reaction, reaction_type: 1 }] = &sent[..] else { panic!("{sent:?}") };
+        b.state.reactors.insert(reaction.clone(), vec![2, b.state.steam_id]);
+        assert_eq!(ask(&mut b).len(), 1, "oneself is not among the others");
     }
 
     #[test]
