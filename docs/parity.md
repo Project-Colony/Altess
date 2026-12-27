@@ -69,7 +69,7 @@ adding funds included.
 | A name to sort a game by, in the lists of the library and in Big Picture | Done. It stays on this computer |
 | Place and size of the logo on the page of a game | Done under the Steam theme. It stays on this computer |
 | Install states everywhere: list row with progress, game page, right-click menu, Properties | Done |
-| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code), DLC, Steam Cloud, Workshop, controller, privacy | Done |
+| Properties: general, launch options, language, updates, installed files, versions and betas (not those that need a code: a game on such a version is only updated by Steam), DLC, Steam Cloud, Workshop, controller, privacy | Done |
 | Verify files, uninstall, desktop shortcuts, browse local files (also while installing) | Done |
 | Achievements with rarity, sorting and comparing with a friend | Done |
 

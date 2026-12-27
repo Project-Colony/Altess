@@ -8,7 +8,7 @@ Built-in theme packages are bundled with Aurora and automatically installed on l
 - [Adwaita](examples/adwaita/README.md): compact AdwSteamGtk-inspired chrome around Aurora's default library, with optional native GTK4/libadwaita styling on Linux.
 - [Metro](examples/metro/README.md): port of the MetroSteam skin, with a single flat black title bar, square corners and solid-accent selection, plus Variation and Accent Color options.
 - [Aurora Square](examples/square/README.md): Aurora's default interface with sharp `0px` square corners and selectable built-in palettes, suited for compositors that apply native window rounding (e.g. KDE Plasma / KWin).
-- [Steam Desktop](examples/steam-desktop/README.md): the colors, sizes and controls of the Steam desktop client, drawn by views of its own and without a layout file.
+- [Steam Desktop](examples/steam-desktop/README.md): the colors, sizes and controls of the Steam desktop client, drawn by views of its own and without a layout file. New installations start with it.
 
 Open **Settings → Appearance** to activate either theme right away. If you uninstall a bundled theme and later want it back, click **Restore Built-in Themes** in **Settings → Appearance**.
 
