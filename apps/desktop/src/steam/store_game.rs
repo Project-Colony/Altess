@@ -1767,7 +1767,7 @@ mod tests {
     fn the_last_30_days_stand_apart_only_when_they_tell_more() {
         let all = store::browse::Reviews { label: "extrêmement positives".into(), percent_positive: 97, count: 5000, score: 9 };
         let same = lately((960, 20), &all).unwrap();
-        assert_eq!((same.label.as_str(), same.count, same.percent_positive), ("extrêmement positives", 980, 98));
+        assert_eq!((same.label.as_str(), same.count, same.percent_positive), ("extrêmement positives", 980, 97));
         // Another class has its own name, written as the one below it.
         assert_eq!(lately((60, 40), &all).unwrap().label, "mixed");
         assert_eq!(lately((60, 40), &store::browse::Reviews { label: "Overwhelmingly Positive".into(), ..all.clone() }).unwrap().label, "Mixed");

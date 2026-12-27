@@ -40,11 +40,11 @@ pub struct Reviews {
 
 impl Reviews {
     /// The round-up of these votes with the class that Steam gives them. It
-    /// goes by the percentage and, at the ends, by how many there are.
-    /// Under ten Steam gives none.
+    /// goes by the percentage, which Steam cuts to a whole number, and, at the
+    /// ends, by how many there are. Under ten Steam gives none.
     pub fn of(up: u64, down: u64) -> Self {
         let count = up + down;
-        let percent = if count == 0 { 0 } else { ((up * 100 + count / 2) / count) as u32 };
+        let percent = (up * 100).checked_div(count).unwrap_or(0) as u32;
         let (many, some) = (count >= 500, count >= 50);
         let (score, label) = match percent {
             _ if count < 10 => (0, ""),
@@ -448,8 +448,9 @@ mod tests {
         assert_eq!([(19, 481), (9, 41), (1, 9)].map(|(up, down)| score(up, down)), [1, 2, 3]);
         let few = Reviews::of(0, 0);
         assert_eq!((few.count, few.percent_positive, few.score), (0, 0, 0));
-        // 923 of 984: 93.8 %.
-        assert_eq!(Reviews::of(923, 61).percent_positive, 94);
+        // 93.8 %, and 94.8 % of Palworld: not the best class yet.
+        assert_eq!(Reviews::of(923, 61).percent_positive, 93);
+        assert_eq!((score(411_001, 22_702), Reviews::of(411_001, 22_702).percent_positive), (8, 94));
     }
 
     #[test]
