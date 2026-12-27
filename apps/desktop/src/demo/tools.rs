@@ -24,6 +24,12 @@ pub fn apps() -> Vec<OwnedApp> {
             app_id,
             name: name.into(),
             kind: "tool".into(),
+            // The newest ones have their picture only there.
+            art: match app_id {
+                4628710 => vec!["b4c11ed7d6001bd6e203810d96a39c0ccc3d0e10/header.jpg".into()],
+                4183110 => vec!["1bd0b1acbf8a4342452babeec5d49be4aa086d30/header.jpg".into()],
+                _ => Vec::new(),
+            },
             depots: vec![DepotInfo { id: app_id + 1, manifests: vec![("public".into(), 1, size)], ..Default::default() }],
             branches: vec![Branch { name: "public".into(), build_id: 2, ..Default::default() }],
             ..Default::default()

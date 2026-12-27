@@ -8,7 +8,7 @@ use egui::{Margin, Ui};
 use extensions::Ctx;
 use i18n::t;
 use model::{AppId, DownloadPhase, DownloadStatus, InstalledGame};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use ui::{Theme, steam_style as s, widgets as w};
@@ -32,6 +32,18 @@ pub(crate) fn changed(egui: &egui::Context) {
     list(egui).lock().unwrap().read = None;
 }
 
+/// What the record of a tool lacks: when it was `used` last, which stands in
+/// Steam's settings, and the name of the redistributables in this language.
+fn complete(row: &mut Row, used: &HashMap<AppId, u64>) {
+    if let Some(tool) = &mut row.installed {
+        tool.last_played = used.get(&row.app_id).copied().or(tool.last_played);
+    }
+    if row.app_id == local::REDISTRIBUTABLES {
+        row.name = t!("Steamworks Common Redistributables").into();
+        row.installed.iter_mut().for_each(|tool| tool.name.clone_from(&row.name));
+    }
+}
+
 /// The rows as they were last read. Reading looks at the app manifest of
 /// everything installed, so it happens on a thread of its own: after a change
 /// that Aurora hears of ([`changed`]), else every 30 seconds.
@@ -41,13 +53,15 @@ pub(crate) fn rows(ui: &Ui, ctx: &Ctx) -> Arc<Vec<Row>> {
     if !now.reading && now.read.is_none_or(|at| at.elapsed() > Duration::from_secs(30)) {
         (now.read, now.reading) = (Some(Instant::now()), true);
         let (list, egui, games) = (list.clone(), ui.ctx().clone(), ctx.local.games.clone());
+        let used: HashMap<AppId, u64> = ctx.local.tools.iter().filter_map(|t| Some((t.app_id, t.last_played?))).collect();
         let (tools, root) = (ctx.state.tools.clone(), ctx.local.steam_root.clone());
         let installed: HashSet<AppId> = games.iter().map(|g| g.app_id).collect();
         let apps = ctx.state.apps.iter().flatten().filter(|(id, a)| a.kind == "tool" || installed.contains(id)).map(|(id, a)| (*id, a.clone())).collect();
         std::thread::spawn(move || {
-            let rows = Arc::new(client::tools::rows(&apps, &tools, &root, &games));
+            let mut rows = client::tools::rows(&apps, &tools, &root, &games);
+            rows.iter_mut().for_each(|row| complete(row, &used));
             let mut now = list.lock().unwrap();
-            (now.rows, now.reading) = (rows, false);
+            (now.rows, now.reading) = (Arc::new(rows), false);
             egui.request_repaint();
         });
     }
@@ -332,6 +346,18 @@ mod tests {
             last_updated: None, last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
         };
         Row { app_id: 4628710, name: "Proton 11.0-3".into(), size: 1 << 30, installed: installed.then_some(tool), update: false, legacy: false, needed_by: None, depots: Vec::new() }
+    }
+
+    #[test]
+    fn a_tool_says_when_it_was_used_last() {
+        let used = HashMap::from([(4628710, 1_790_000_000)]);
+        let mut proton = row(true);
+        complete(&mut proton, &used);
+        let tool = proton.installed.as_ref().unwrap();
+        assert_eq!((tool.last_played, tool.name.as_str(), proton.name.as_str()), (Some(1_790_000_000), "Proton 11.0", "Proton 11.0-3"));
+        let mut shared = Row { app_id: local::REDISTRIBUTABLES, ..row(true) };
+        complete(&mut shared, &used);
+        assert_eq!((shared.installed.unwrap().name, shared.name.as_str()), (shared.name.clone(), "Steamworks Common Redistributables"));
     }
 
     #[test]
