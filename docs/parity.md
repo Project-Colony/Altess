@@ -124,8 +124,8 @@ All native, no web view.
 
 | | |
 | --- | --- |
-| Profiles: background, avatar frame, level, badges, showcases, comments (read and post) | Done |
-| Someone's games, inventory, screenshots, artwork, videos, Workshop items and guides | Done |
+| Profiles: background, also one that moves, avatar frame, level, badges, showcases, comments (read and post) | Done. A moving background needs ffmpeg on Linux and plays when its video is H.264, which most are |
+| Someone's games, inventory, wishlist, screenshots, artwork, videos, Workshop items and guides | Done |
 | Your own screenshots, on this computer and on your profile: share with a caption, spoiler tag and visibility, save, send to a chat, delete | Done, with the profile's list in the Steam Desktop theme. Uploading and deleting there weren't tried with a real account. Not for games that aren't from Steam |
 | Community hub per game: screenshots, artwork, videos, news | Done |
 | Workshop item pages: media, description, required items, change notes, comments; subscribe, rate, favorite | Done. Rating and favoriting weren't tested on a real account |
@@ -140,7 +140,7 @@ All native, no web view.
 | | |
 | --- | --- |
 | Every game's inventory with the game's own filters and rarity colors | Done |
-| Market price, order book, price chart, estimated value, in your currency | Done |
+| Market price, order book, price chart, estimated value, in your currency | Done. The value of a whole inventory comes from the Market's search, a hundred items at a time |
 | Sell, quick sell, sell to the highest buy order, your listings and buy orders | Done. Steam's fees per currency; you confirm in the Steam Mobile app |
 | Trade offers | Open Steam's website |
 | Market search and history pages | Open Steam's website |
