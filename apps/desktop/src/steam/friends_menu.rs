@@ -358,7 +358,7 @@ pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bo
     // The last thing they said, as Steam's client takes it.
     let said = cx.state.chats.get(&id).filter(|_| in_chat).and_then(|chat| chat.iter().rev().find(|m| m.from == id));
     if let Some(said) = said && rows.item(t!("Report|steam")) {
-        super::chat_report::ask(rows.ui().ctx(), client::ChatRecipient::Friend(id), id, (said.time as u32, said.ordinal));
+        super::chat_report::ask(rows.ui().ctx(), cx.state.steam_id, client::ChatRecipient::Friend(id), id, (said.time as u32, said.ordinal));
     }
     if friend {
         rows.submenu(t!("Trading|steam"), |rows| {

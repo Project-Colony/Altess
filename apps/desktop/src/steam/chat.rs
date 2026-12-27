@@ -304,7 +304,9 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
     let questions = if let ChatTarget::Group(id) = front { view.groups.entry(id).or_default() } else { &mut view.start };
     group_chat::modals(&ctx, &theme, &app.state, &app.client, questions);
+    chat_report::show(&ctx, &theme, &app.state, &app.client, None);
     if !open {
+        chat_report::forget(&ctx, app.state.steam_id);
         // Steam forgets the tabs of a window that is closed.
         view.tabs.clear();
         picked = None;
@@ -996,7 +998,7 @@ impl<'a, C: Sender> Shown<'a, C> {
             }
         });
         if m.from != self.state.steam_id && rows.item(t!("Report|steam")) {
-            chat_report::ask(rows.ui().ctx(), self.room.recipient(), m.from, (m.name.0 as u32, m.name.1));
+            chat_report::ask(rows.ui().ctx(), self.state.steam_id, self.room.recipient(), m.from, (m.name.0 as u32, m.name.1));
         }
         if self.room.may_delete(self.state, m) && rows.item(t!("Delete|steam")) {
             self.delete.set(Some((m.name, m.from)));
@@ -1194,7 +1196,9 @@ fn effect(ui: &mut Ui, state: &Client, m: &Said, name: &str) -> Option<egui::Res
 /// `Some` holds what `community::chat_body` returns, a game to join.
 #[allow(clippy::too_many_arguments)]
 pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Option<Option<Action>> {
-    Some(with_friend(ui, t, state, client, friend, input, height, in_overlay, None).join)
+    let join = with_friend(ui, t, state, client, friend, input, height, in_overlay, None).join;
+    chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Friend(friend)));
+    Some(join)
 }
 
 /// `more`: there is a button over the messages for a group chat with this friend.
@@ -1238,7 +1242,6 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
         *more = add_another(ui, round);
     }
     shown.buttons(ui, messages, &msgs);
-    chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Friend(friend));
     Seen { messages, end, people, sent, join }
 }
 
@@ -1460,6 +1463,7 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
     let seen = with_group(ui, t, state, client, group, ui_state, actions, in_overlay, height);
     if let (Some(g), Some(channel)) = (state.chat_groups.get(&group), ui_state.chat_id) {
         group_chat::mark_channel(g, channel, actions);
+        chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Group { group_id: group, chat_id: channel }));
     }
     for (p, resp) in seen.people {
         if p.steam_id != state.steam_id && hand(resp).clicked() {
@@ -1545,7 +1549,6 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     });
     effects::follow(ui, id, messages, loaded.is_some(), msgs.iter().map(|m| (m.name, m.raw)));
     shown.buttons(ui, messages, &msgs);
-    chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Group { group_id: g.id, chat_id: channel });
     if let Some(((time, ordinal), from)) = shown.delete.take() {
         ui_state.modal = Some(GroupModal::ConfirmDelete { group_id: g.id, chat_id: channel, message: (time as u32, ordinal), name: state.persona(from).display_name() });
     }

@@ -524,7 +524,7 @@ fn message_feed(
         if perms.can_chat {
             outgoing::drop_hint(ui, t, place);
         }
-        crate::steam::chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Group { group_id: g.id, chat_id });
+        crate::steam::chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Group { group_id: g.id, chat_id }));
         effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     });
 

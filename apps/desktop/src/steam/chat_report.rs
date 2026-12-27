@@ -98,15 +98,22 @@ struct Report {
     removed: bool,
 }
 
-fn key(ctx: &Context) -> Id {
-    Id::unique(("chat-report", ctx.viewport_id()))
+/// Each account `me` has its own, so that nothing begun in one goes out from another.
+fn key(ctx: &Context, me: SteamId) -> Id {
+    Id::unique(("chat-report", ctx.viewport_id(), me))
 }
 
 /// Opens the dialog for a message that `from` wrote.
-pub fn ask(ctx: &Context, to: ChatRecipient, from: SteamId, message: (u32, u32)) {
+pub fn ask(ctx: &Context, me: SteamId, to: ChatRecipient, from: SteamId, message: (u32, u32)) {
     let report = Report { to, from, message, path: Vec::new(), details: String::new(), signed: String::new(), sent: None, block: true, removed: false };
-    let key = key(ctx);
+    let key = key(ctx, me);
     ctx.data_mut(|d| d.insert_temp(key, report));
+}
+
+/// Drops the report that is being written in a window that closes.
+pub fn forget(ctx: &Context, me: SteamId) {
+    let key = key(ctx, me);
+    ctx.data_mut(|d| d.remove::<Report>(key));
 }
 
 /// What was pressed at the foot of the dialog.
@@ -117,11 +124,12 @@ enum End {
     Send,
 }
 
-/// The dialog, if a message of the chat with `to` is being reported. Call it on
-/// every frame of that chat.
-pub fn show(ctx: &Context, t: &Theme, state: &Steam, client: &impl Sender, to: ChatRecipient) {
-    let key = key(ctx);
-    let Some(mut report) = ctx.data(|d| d.get_temp::<Report>(key)).filter(|r| r.to == to) else { return };
+/// The dialog, if a message is being reported. Call it on every frame: with the
+/// chat `to` where each chat stands for itself, and with `None` in a window whose
+/// chats have tabs, since the menu of a tab reports without going to it.
+pub fn show(ctx: &Context, t: &Theme, state: &Steam, client: &impl Sender, to: Option<ChatRecipient>) {
+    let key = key(ctx, state.steam_id);
+    let Some(mut report) = ctx.data(|d| d.get_temp::<Report>(key)).filter(|r| to.is_none_or(|to| r.to == to)) else { return };
     let answer = report.sent.and_then(|id| state.chat_reports.get(&id).copied());
     let shown = w::modal(ctx, key.with("dialog")).show(ctx, |ui| {
         ui.set_width(s::dialog_width(ui.ctx(), 442.0));
@@ -143,7 +151,7 @@ pub fn show(ctx: &Context, t: &Theme, state: &Steam, client: &impl Sender, to: C
         report.sent = Some(id);
         let signed = report.signed.trim();
         let text = if signed.is_empty() { report.details.clone() } else { format!("{} - {signed}", report.details) };
-        client.send(Command::ReportMessage { id, to, from: report.from, timestamp: report.message.0, ordinal: report.message.1, reason: *code, text, language: i18n::language().steam_name().into() });
+        client.send(Command::ReportMessage { id, to: report.to, from: report.from, timestamp: report.message.0, ordinal: report.message.1, reason: *code, text, language: i18n::language().steam_name().into() });
     }
     if closed {
         if answer == Some(Ok(())) && report.block && !blocked(state, report.from) {
@@ -174,7 +182,7 @@ fn step(ui: &mut Ui, t: &Theme, report: &mut Report) -> End {
             paragraph(ui, t, t!("Your name (optional)"));
             field(ui, t, &mut report.signed, "", 28.0);
         });
-        return match foot(ui, t, &[(t!("Submit Report"), true, !waits), (t!("« Back|report"), false, !waits)]) {
+        return match ends(ui, t, t!("Submit Report"), t!("« Back|report"), !waits) {
             Some(0) => End::Send,
             Some(_) => {
                 report.path.pop();
@@ -295,6 +303,30 @@ fn foot(ui: &mut Ui, t: &Theme, buttons: &[(&str, bool, bool)]) -> Option<usize>
     pressed
 }
 
+/// [`foot`] with the way back at the left end and the main button at the right one,
+/// as Steam's last step has them.
+fn ends(ui: &mut Ui, t: &Theme, main: &str, back: &str, on: bool) -> Option<usize> {
+    let wide = |label: &str| (ui.painter().layout_no_wrap(label.to_owned(), w::font(14.0), Color32::WHITE).size().x + 24.0).ceil().max(124.0);
+    let (left, right) = (wide(back), wide(main));
+    let between = ui.available_width() - left - right;
+    if !ui::steam(t) || between < 14.0 {
+        return foot(ui, t, &[(main, true, on), (back, false, on)]);
+    }
+    s::gap(ui, 16.0);
+    let pressed = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut button = |ui: &mut Ui, label, look, wide| ui.add_enabled_ui(on, |ui| s::button_sized(ui, label, look, 32.0, 14.0, wide)).inner.clicked();
+        let back = button(ui, back, s::Look::Grey, left);
+        ui.add_space(between);
+        (button(ui, main, s::Look::Blue, right), back)
+    });
+    match pressed.inner {
+        (true, _) => Some(0),
+        (_, true) => Some(1),
+        _ => None,
+    }
+}
+
 fn field(ui: &mut Ui, t: &Theme, value: &mut String, hint: &str, high: f32) {
     let steam = ui::steam(t);
     let (ground, edge, words) = if steam { (Color32::from_black_alpha(102), Color32::BLACK, Color32::WHITE) } else { (t.surface, t.border, t.text) };
@@ -382,17 +414,19 @@ mod tests {
         theme: Theme,
         state: Steam,
         sent: Sent,
+        /// The chat that is drawn, `None` for a window with tabs.
+        chat: Option<ChatRecipient>,
     }
 
     impl Bench {
         fn new(theme: Theme) -> Self {
             let state = Steam { steam_id: 1, friends: [(2, Relationship::Friend)].into(), ..Default::default() };
-            Self { ctx: Context::default(), theme, state, sent: Sent::default() }
+            Self { ctx: Context::default(), theme, state, sent: Sent::default(), chat: Some(CHAT) }
         }
 
         fn frame(&self, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(740.0, 900.0)));
-            let mut out = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| show(ui.ctx(), &self.theme, &self.state, &self.sent, CHAT));
+            let mut out = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| show(ui.ctx(), &self.theme, &self.state, &self.sent, self.chat));
             out.textures_delta.clear();
             let text = |s: &egui::epaint::ClippedShape| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_owned(), t.visual_bounding_rect())) } else { None };
             out.shapes.iter().filter_map(text).collect()
@@ -417,7 +451,7 @@ mod tests {
         for theme in [Theme::default(), Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::default() }] {
             let mut b = Bench::new(theme);
             assert!(b.frame(vec![]).is_empty());
-            ask(&b.ctx, CHAT, 2, (77, 1));
+            ask(&b.ctx, 1, CHAT, 2, (77, 1));
             b.click("Inappropriate Content");
             b.click("Abusive");
             b.click("« Back");
@@ -426,6 +460,11 @@ mod tests {
             b.click("Add any additional information here.");
             b.frame(vec![egui::Event::Text("my address".into())]);
             assert!(b.sent.0.borrow().is_empty());
+            if ui::steam(&b.theme) {
+                let texts = b.frame(vec![]);
+                let at = |label: &str| texts.iter().find(|(text, _)| text == label).unwrap().1.center().x;
+                assert!(at("« Back") < 370.0 - 90.0 && at("Submit Report") > 370.0 + 90.0, "one at each end: {texts:?}");
+            }
             b.click("Submit Report");
             let sent = b.sent.0.take();
             let [Command::ReportMessage { id, to: CHAT, from: 2, timestamp: 77, ordinal: 1, reason: 6, text, .. }] = &sent[..] else { panic!("{sent:?}") };
@@ -447,7 +486,7 @@ mod tests {
     #[test]
     fn a_step_with_one_choice_is_left_out_and_the_block_can_be_undone() {
         let mut b = Bench::new(Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::default() });
-        ask(&b.ctx, CHAT, 2, (77, 1));
+        ask(&b.ctx, 1, CHAT, 2, (77, 1));
         b.click("Suspicious Content");
         b.click("Submit Report");
         let sent = b.sent.0.take();
@@ -460,12 +499,22 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_when_the_dialog_is_left() {
-        let b = Bench::new(Theme::default());
-        ask(&b.ctx, CHAT, 2, (77, 1));
+        let mut b = Bench::new(Theme::default());
+        ask(&b.ctx, 1, CHAT, 2, (77, 1));
         b.click("Cancel");
         assert!(b.frame(vec![]).is_empty() && b.sent.0.take().is_empty());
         // The dialog belongs to one chat.
-        ask(&b.ctx, ChatRecipient::Friend(3), 3, (77, 1));
+        ask(&b.ctx, 1, ChatRecipient::Friend(3), 3, (77, 1));
+        assert!(b.frame(vec![]).is_empty());
+        // In a window with tabs it opens over any of them, for the account that began it.
+        b.chat = None;
+        b.state.steam_id = 9;
+        assert!(b.frame(vec![]).is_empty());
+        b.state.steam_id = 1;
+        b.click("Suspicious Content");
+        b.click("Submit Report");
+        assert!(matches!(b.sent.0.take()[..], [Command::ReportMessage { to: ChatRecipient::Friend(3), from: 3, .. }]));
+        forget(&b.ctx, 1);
         assert!(b.frame(vec![]).is_empty());
     }
 

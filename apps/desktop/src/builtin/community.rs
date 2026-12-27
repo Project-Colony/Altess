@@ -417,7 +417,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
         })
         .inner_rect;
     outgoing::drop_hint(ui, t, place);
-    crate::steam::chat_report::show(ui.ctx(), t, state, client, ChatRecipient::Friend(friend));
+    crate::steam::chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Friend(friend)));
     effects::follow(ui, ui.scope_id().with(("chat-effects", friend)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     ui.add_space(gap);
     let r = egui::Frame::new()
@@ -501,7 +501,7 @@ pub(super) fn chat_message_continuation(ui: &mut Ui, body: impl FnOnce(&mut Ui))
 /// The entry that reports a message of somebody else.
 pub(super) fn report_entry(ui: &mut Ui, state: &State, to: ChatRecipient, from: SteamId, message: (u32, u32)) {
     if from != state.steam_id && ui.button(format!("{}  {}", icons::WARNING, t!("Report|steam"))).clicked() {
-        crate::steam::chat_report::ask(ui.ctx(), to, from, message);
+        crate::steam::chat_report::ask(ui.ctx(), state.steam_id, to, from, message);
         ui.close();
     }
 }
