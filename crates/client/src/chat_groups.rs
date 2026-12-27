@@ -913,6 +913,32 @@ pub fn update_reaction(
     });
 }
 
+/// The most people that the card of a reaction names.
+pub const NAMED: u32 = 3;
+
+pub fn load_reactors(conn: Connection, me: SteamId, group_id: GroupChatId, reaction: crate::GroupReaction, reaction_type: i32, sink: Sink) {
+    tokio::spawn(async move {
+        let req = CChatRoomGetMessageReactionReactorsRequest {
+            chat_group_id: Some(group_id),
+            chat_id: Some(reaction.chat_id),
+            server_timestamp: Some(reaction.message.0),
+            ordinal: Some(reaction.message.1),
+            reaction_type: Some(reaction_type),
+            reaction: Some(reaction.reaction.clone()),
+            limit: Some(NAMED),
+        };
+        match conn.call::<_, CChatRoomGetMessageReactionReactorsResponse>("ChatRoom.GetMessageReactionReactors#1", &req).await {
+            Ok(r) => {
+                let people: Vec<SteamId> = r.reactors.into_iter().map(model::account_to_steam_id).collect();
+                request_personas(&conn, me, people.iter().copied());
+                sink(Event::Reactors { reaction, people });
+            }
+            // The card tells how many they are.
+            Err(e) => tracing::debug!("who reacted: {e}"),
+        }
+    });
+}
+
 pub fn delete_messages(conn: Connection, group_id: GroupChatId, chat_id: ChatRoomId, messages: Vec<(u32, u32)>, sink: Sink) {
     tokio::spawn(async move {
         let req = CChatRoomDeleteChatMessagesRequest {

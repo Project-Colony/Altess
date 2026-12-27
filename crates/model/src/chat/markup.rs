@@ -30,11 +30,65 @@ pub enum Part {
     Flip(bool),
     /// An effect that covers the chat, by its name.
     Effect(String),
+    /// What Steam's servers found behind a link.
+    Card(Box<Card>),
+    /// An address that Steam's filter took out of the message.
+    Removed(String),
 }
+
+/// A link with its card. Steam sends the texts and the picture, but for a page of
+/// the store only the number of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub of: CardOf,
+    pub url: String,
+    pub title: String,
+    pub about: String,
+    pub image: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardOf {
+    /// The store page of an app.
+    Store(u32),
+    /// Any page of the web.
+    Page,
+    /// A file of the community: a screenshot, a guide or something of a Workshop.
+    File,
+    /// Where one can offer a trade to the account with this id.
+    Trade(u32),
+}
+
+impl Card {
+    /// The card for the address of a store page.
+    pub fn store(url: &str) -> Option<Self> {
+        let app = store_app(url)?;
+        Some(Self { of: CardOf::Store(app), url: url.to_owned(), title: String::new(), about: String::new(), image: String::new() })
+    }
+}
+
+/// The app whose store page is at `url`.
+pub fn store_app(url: &str) -> Option<u32> {
+    if !super::url_host(url)?.eq_ignore_ascii_case("store.steampowered.com") {
+        return None;
+    }
+    let mut path = url.split_once("://")?.1.split(['?', '#']).next()?.split('/').skip(1).filter(|p| !p.is_empty());
+    path.next().filter(|p| p.eq_ignore_ascii_case("app"))?;
+    path.next()?.parse().ok()
+}
+
+/// Whether `url` is the page of Steam where one offers a trade.
+fn is_trade_page(url: &str) -> bool {
+    let path = url.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map_or("", |(_, path)| path);
+    super::url_host(url).is_some_and(|host| host.eq_ignore_ascii_case("steamcommunity.com")) && path.starts_with("tradeoffer/new")
+}
+
+/// What stands for an address that Steam's filter took out, as Steam writes it.
+pub const REMOVED: &str = "{LINK REMOVED}";
 
 /// The tags of Steam's chats. Any other word in square brackets was typed by
 /// somebody and stays as it is.
-pub(super) const TAGS: &[&str] = &[
+const TAGS: &[&str] = &[
     "broadcast", "broadcastinvite", "broadcastviewrequest", "code", "econitem", "emoticon", "filteredurl", "flip", "gameinvite", "img", "invite", "inviteurl", "lobbyinvite", "mention", "oembed", "og",
     "playtestinvite", "plusone", "pre", "publishedfile", "quote", "random", "roomeffect", "spoiler", "steamstore", "sticker", "tradeoffer", "tradeofferlink", "tweet", "url", "video", "youtube",
 ];
@@ -104,7 +158,7 @@ fn tagged(raw: &str) -> Vec<Part> {
 }
 
 /// The known tag that begins `s`: its name, and what is between the brackets.
-fn tag_at(s: &str) -> Option<(String, &str)> {
+pub(super) fn tag_at(s: &str) -> Option<(String, &str)> {
     let mut escaped = false;
     let end = s.char_indices().skip(1).find_map(|(at, c)| {
         let ends = !escaped && matches!(c, '[' | ']');
@@ -138,10 +192,9 @@ fn push(out: &mut Vec<Part>, part: Part) {
 fn part(name: &str, tag: &str, inside: Vec<Part>, nested: bool, out: &mut Vec<Part>) {
     let words = plain(&inside).trim().to_owned();
     let number = |key: &str| attr(tag, key).and_then(|v| v.trim().parse::<i64>().ok());
-    let value = || {
-        let value = tag.get(name.len()..)?.strip_prefix('=')?.trim().trim_matches('"');
-        (!value.is_empty()).then(|| value.to_owned())
-    };
+    let value = || attr(tag, tag.get(..name.len())?).filter(|v| !v.is_empty());
+    // Something with a card in Steam, which Aurora shows by its address.
+    let address = || attr(tag, "url").filter(|u| words.is_empty() && u.starts_with("http")).map(|url| Part::Link { text: url.clone(), url });
     let part = match name {
         "emoticon" => emoticon_name(&words).map(|n| Part::Emoticon(n.to_owned())),
         "sticker" => attr(tag, "type").filter(|n| !n.is_empty()).map(Part::Sticker),
@@ -160,14 +213,38 @@ fn part(name: &str, tag: &str, inside: Vec<Part>, nested: bool, out: &mut Vec<Pa
         },
         // In a message it is a picture under the words, in a spoiler or quote a link.
         "img" => attr(tag, "src").or_else(value).or(Some(words.clone())).filter(|u| nested && !u.is_empty()).map(|url| Part::Link { text: url.clone(), url }),
-        // Something with a card in Steam, which Aurora shows by its address.
-        _ => attr(tag, "url").filter(|u| words.is_empty() && u.starts_with("http")).map(|url| Part::Link { text: url.clone(), url }),
+        "filteredurl" => Some(Part::Removed(value().unwrap_or(words.clone()))).filter(|p| *p != Part::Removed(String::new())),
+        "steamstore" | "og" | "publishedfile" | "tradeofferlink" if !nested => match card(name, tag, &words) {
+            Some(card) => return out.push(Part::Card(Box::new(card))),
+            None => address(),
+        },
+        _ => address(),
     };
     match part {
         Some(part) => out.push(part),
         None if name == "img" => {}
         None => inside.into_iter().for_each(|p| push(out, p)),
     }
+}
+
+/// The card of a link that Steam's servers looked at. `words`: what the tag holds.
+fn card(name: &str, tag: &str, words: &str) -> Option<Card> {
+    let text = |key: &str| if key.is_empty() { String::new() } else { attr(tag, key).unwrap_or_default().trim().to_owned() };
+    let number = |key: &str| attr(tag, key).and_then(|v| v.trim().parse().ok());
+    let url = Some(text("url")).filter(|u| !u.is_empty()).unwrap_or_else(|| words.to_owned());
+    let (of, about, image) = match name {
+        "steamstore" => {
+            let app = number("app").or_else(|| store_app(&url))?;
+            let url = Some(url).filter(|u| store_app(u) == Some(app)).unwrap_or_else(|| format!("https://store.steampowered.com/app/{app}/"));
+            return Card::store(&url);
+        }
+        "publishedfile" => (CardOf::File, "description", "preview_url"),
+        // The card looks like Steam's own, so its address has to be Steam's.
+        "tradeofferlink" => (CardOf::Trade(number("partner").filter(|_| is_trade_page(&url))?), "", ""),
+        _ => (CardOf::Page, "desc", "img"),
+    };
+    super::url_host(&url)?;
+    Some(Card { of, url, title: text("title"), about: text(about), image: text(image) })
 }
 
 /// The addresses that a message hides in its spoilers.
@@ -194,6 +271,8 @@ pub fn plain(parts: &[Part]) -> String {
             Part::Spoiler(inside) | Part::Quote(inside) | Part::Me(inside) => plain(inside),
             Part::Random { result, .. } => result.to_string(),
             Part::Flip(heads) => if *heads { "heads" } else { "tails" }.to_owned(),
+            Part::Card(card) => card.url.clone(),
+            Part::Removed(_) => REMOVED.to_owned(),
         })
         .collect()
 }
@@ -264,9 +343,63 @@ mod tests {
         assert_eq!(rich("/mean"), [text("/mean")]);
         assert_eq!(rich("[url=https://x.y/z]this[/url]"), [Link { url: "https://x.y/z".into(), text: "this".into() }]);
         assert_eq!(rich("[url]https://x.y/z[/url]"), [Link { url: "https://x.y/z".into(), text: "https://x.y/z".into() }]);
-        assert_eq!(rich(r#"[og url="https://x.y/z" title="Z"][/og]"#), [Link { url: "https://x.y/z".into(), text: "https://x.y/z".into() }]);
+        assert_eq!(rich(r#"[oembed url="https://x.y/z" title="Z"][/oembed]"#), [Link { url: "https://x.y/z".into(), text: "https://x.y/z".into() }]);
         // `parse_message` has the picture.
         assert_eq!(rich("look [img]https://x.y/a.png[/img]"), [text("look ")]);
+    }
+
+    #[test]
+    fn links_that_steam_looked_at_have_a_card() {
+        let of = |raw: &str| match &rich(raw)[..] {
+            [Card(card)] => super::Card::clone(card),
+            other => panic!("{raw}: {other:?}"),
+        };
+        let store = of("[steamstore app=620]https://store.steampowered.com/app/620/Portal_2/[/steamstore]");
+        assert_eq!((store.of, &store.url[..]), (CardOf::Store(620), "https://store.steampowered.com/app/620/Portal_2/"));
+        // The card and its link go to the same place, whatever the tag says.
+        assert_eq!(of("[steamstore app=620]https://evil.example/app/620[/steamstore]").url, "https://store.steampowered.com/app/620/");
+        assert_eq!(of(r#"[steamstore app="620"][/steamstore]"#).url, "https://store.steampowered.com/app/620/");
+        let page = of(r#"[og url="https://x.y/z" img="https://i.y/a.png" title="A \"b\"" desc="About it"][/og]"#);
+        assert_eq!((page.of, &page.title[..], &page.about[..], &page.image[..]), (CardOf::Page, r#"A "b""#, "About it", "https://i.y/a.png"));
+        let file = of(r#"[publishedfile url="https://steamcommunity.com/sharedfiles/filedetails/?id=5" title="Shot" preview_url="https://i.y/b.png"][/publishedfile]"#);
+        assert_eq!((file.of, &file.image[..]), (CardOf::File, "https://i.y/b.png"));
+        let trade = of(r#"[tradeofferlink url="https://steamcommunity.com/tradeoffer/new/?partner=22202&token=a" partner="22202"][/tradeofferlink]"#);
+        assert_eq!(trade.of, CardOf::Trade(22202));
+        for url in ["https://steamcommunity.com.evil.example/tradeoffer/new/?partner=2", "https://steamcommunity.com@evil.example/tradeoffer/new/", "https://steamcommunity.com/linkfilter/?u=evil.example/tradeoffer/new"] {
+            let raw = format!(r#"[tradeofferlink url="{url}" partner="2"][/tradeofferlink]"#);
+            assert_eq!(rich(&raw), [Link { url: url.into(), text: url.into() }]);
+        }
+        assert_eq!(super::super::parse_message(r#"[og url="https://x.y/z" title="Z"][/og]"#).text, "https://x.y/z");
+        // Steam puts a backslash before each bracket and backslash of a value.
+        let raw = r#"[og url="https://x.y/z\[1\]" title="\[PC\] Sale url=https://evil.example" desc="C:\\Games \"now\"" img=""][/og]"#;
+        let page = of(raw);
+        assert_eq!((&page.url[..], &page.title[..], &page.about[..]), ("https://x.y/z[1]", "[PC] Sale url=https://evil.example", r#"C:\Games "now""#));
+        assert_eq!(super::super::parse_message(raw).text, "https://x.y/z[1]");
+        let link = rich(r"[url=https://x.y/z\[1\]]\[here][/url]");
+        assert_eq!(link, [Link { url: "https://x.y/z[1]".into(), text: "[here]".into() }]);
+        assert_eq!(super::super::parse_message(r"[url=https://x.y/z\[1\]]\[here][/url]").media[0].url, "https://x.y/z[1]");
+        // In a spoiler, or without an address, it is no card.
+        assert_eq!(rich("[spoiler][steamstore app=620]https://store.steampowered.com/app/620/[/steamstore][/spoiler]"), [Spoiler(vec![text("https://store.steampowered.com/app/620/")])]);
+        assert_eq!(rich(r#"[og url="javascript:x" title="Z"]words[/og]"#), [text("words")]);
+    }
+
+    #[test]
+    fn a_removed_address_is_no_link() {
+        let raw = "[filteredurl=http://steamcommunlty.example/login]{LINK REMOVED}[/filteredurl]";
+        assert_eq!(rich(raw), [Removed("http://steamcommunlty.example/login".into())]);
+        for raw in [raw, "[filteredurl]http://steamcommunlty.example/login[/filteredurl]"] {
+            let parsed = super::super::parse_message(&format!("look {raw} now"));
+            assert_eq!((&parsed.text[..], parsed.media), ("look {LINK REMOVED} now", vec![]));
+        }
+    }
+
+    #[test]
+    fn a_store_page_is_known_by_its_address() {
+        assert_eq!(store_app("https://store.steampowered.com/app/620/Portal_2/"), Some(620));
+        assert_eq!(store_app("http://Store.SteamPowered.com//App/1145360?snr=1"), Some(1145360));
+        for other in ["https://store.steampowered.com/sub/1/", "https://store.steampowered.com.evil.example/app/620", "https://evil.example/?https://store.steampowered.com/app/620", "store.steampowered.com/app/620", "https://store.steampowered.com/app/x"] {
+            assert_eq!(store_app(other), None, "{other}");
+        }
     }
 
     #[test]

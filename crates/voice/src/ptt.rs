@@ -162,6 +162,11 @@ pub fn window_left() {
     followed().iter().for_each(|f| f.state.set(Seen::Window, false));
 }
 
+/// Whether the key for the microphone is held now.
+pub fn held() -> bool {
+    followed().iter().any(|f| f.state.0.now.lock().unwrap().by != 0)
+}
+
 /// Follows one key until it is dropped. All who follow the same key at the same
 /// time share it, so that the last ones to come know when it is held already.
 pub(crate) struct Follow {

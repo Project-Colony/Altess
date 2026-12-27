@@ -96,8 +96,10 @@ pub fn hint(resp: Response, size: Vec2, title: &str, line: &str, picture: impl F
     let sides = [RectAlign::TOP_START, RectAlign::TOP_END, RectAlign::BOTTOM, RectAlign::BOTTOM_START, RectAlign::BOTTOM_END];
     tip.popup = tip.popup.frame(frame).align(RectAlign::TOP).align_alternatives(&sides).gap(4.0);
     tip.show(|ui| {
-        let words = |text: &str, size: f32, color| s::cut(ui.painter(), text, w::font(size), color, 240.0);
-        let (first, second) = (words(title, 14.0, s::TEXT), words(line, 12.0, s::TEXT));
+        // The names of three people can be long: they go on in the next line.
+        let room = (ui.ctx().content_rect().width() - size.x - 48.0).clamp(80.0, 400.0);
+        let first = ui.painter().layout(title.to_owned(), w::font(14.0), s::TEXT, room);
+        let second = s::cut(ui.painter(), line, w::font(12.0), s::TEXT, 240.0);
         let high = first.size().y + if line.is_empty() { 0.0 } else { 2.0 + second.size().y };
         let wide = (size.x + 8.0 + first.size().x.max(second.size().x)).max(144.0);
         let (rect, _) = ui.allocate_exact_size(vec2(wide, high.max(size.y).max(38.0)), Sense::hover());

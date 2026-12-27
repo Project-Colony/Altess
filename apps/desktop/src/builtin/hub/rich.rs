@@ -6,7 +6,10 @@
 //! block parts (pictures, quotes) and links, which a single label can't do.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, CornerRadius, Sense, Stroke, Ui, vec2};
+use crate::builtin::chat_render;
+use crate::builtin::emoticons;
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use std::collections::HashMap;
 use ui::{Theme, icons, widgets as w};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +47,8 @@ pub struct Style {
     pub spoiler: bool,
     pub dim: bool,
     pub color: Option<Color32>,
+    /// The text is the name of a Steam emoticon, between colons.
+    pub emoticon: bool,
     /// Index into [`Doc::links`].
     pub link: Option<usize>,
 }
@@ -88,6 +93,14 @@ struct Parser {
 }
 
 impl Parser {
+    /// An emoticon, in a span of its own.
+    fn emoticon(&mut self, name: &str) {
+        match model::chat::emoticon_name(name) {
+            Some(name) => self.para.push(Span { text: format!(":{name}:"), style: Style { emoticon: true, ..self.style } }),
+            None => self.text(name),
+        }
+    }
+
     fn text(&mut self, s: &str) {
         if s.is_empty() {
             return;
@@ -464,6 +477,11 @@ fn handle_bbcode(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &s
             p.push_block(Block::Code(decode(code.trim_matches('\n'))));
             return Some(used);
         }
+        "emoticon" => {
+            let (name, used) = raw("[/emoticon]");
+            p.emoticon(name.trim());
+            return Some(used);
+        }
         "noparse" => {
             let (text, used) = raw("[/noparse]");
             p.text(&text);
@@ -533,10 +551,10 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
         }
         "img" => {
             let src = attr(tag, "src").unwrap_or_default();
-            if has("emoticon") || src.contains("/emoticon/") {
-                // Small inline emoticons: their name as text.
-                if let Some(alt) = attr(tag, "alt") {
-                    p.text(&alt);
+            if has("emoticon") || src.contains("/emoticon/") || src.contains("/emoticonlarge/") {
+                let of_file = || src.split(['?', '#']).next()?.rsplit_once('/').map(|(_, name)| name.to_owned());
+                if let Some(name) = attr(tag, "alt").filter(|alt| !alt.is_empty()).or_else(of_file) {
+                    p.emoticon(&name);
                 }
             } else if crate::links::validate_http_url(&src).is_some() {
                 p.push_block(Block::Image(src));
@@ -673,9 +691,27 @@ fn strip(html: &str) -> String {
 
 // ---------- layout ----------
 
-fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<(std::ops::Range<usize>, usize)>) {
+/// A picture that stands among the words, where it begins and how large it is.
+struct Inline {
+    at: usize,
+    size: f32,
+    what: Picture,
+}
+
+#[derive(Clone)]
+enum Picture {
+    Emoticon(String),
+    /// Where the picture of an emoji is.
+    Emoji(String),
+}
+
+/// The text with its links and pictures. Without `ui` there are no pictures: the
+/// names of emoticons stand in their place.
+#[allow(clippy::type_complexity)]
+fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<(std::ops::Range<usize>, usize)>, Vec<Inline>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
+    let mut pictures = Vec::new();
     // Where the text of each link stands. egui joins sections of one format, so
     // two links side by side have no border there.
     let mut links = Vec::new();
@@ -683,6 +719,9 @@ fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width
     let web = ui::steam(t);
     // The last text was a title; the room under it comes after its line ends.
     let (mut after_title, mut room_due) = (false, false);
+    // Long texts use the same few pictures again and again.
+    let mut emoticons_there: HashMap<&str, bool> = HashMap::new();
+    let mut emoji_there: HashMap<String, Option<String>> = HashMap::new();
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -730,6 +769,23 @@ fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width
         }
         after_title = title;
         let from = job.text.len();
+        // Steam's emoticons are 18 points large in a text of 14.
+        let large = (fs * 18.0 / 14.0).round();
+        let mut put = |job: &mut LayoutJob, ui: &Ui, size: f32, what: Picture| {
+            pictures.push(Inline { at: job.text.len(), size, what });
+            // The line stays as high as its words, so that the picture stands beside them.
+            let line_height = f.line_height.or_else(|| Some(ui.fonts_mut(|fonts| fonts.row_height(&f.font_id))));
+            job.append(chat_render::WIDE_SPACE.encode_utf8(&mut [0; 4]), 0.0, TextFormat { font_id: chat_render::slot_font(ui, size), line_height, ..f.clone() });
+        };
+        if let Some(ui) = ui.filter(|_| st.emoticon) {
+            let name = s.text.trim_matches(':');
+            // One that cannot be had is read by its name.
+            if *emoticons_there.entry(name).or_insert_with(|| emoticons::texture(ui.ctx(), emoticons::Kind::Emoticon, name, vec2(large, large), false, false) != (None, false)) {
+                put(&mut job, ui, large, Picture::Emoticon(name.to_owned()));
+                links.extend(st.link.map(|link| (from..job.text.len(), link)));
+                continue;
+            }
+        }
         for (room, text) in paragraphs(&s.text) {
             if room == 1.0 || web && room > 0.0 {
                 // Steam leaves half a line free, not a whole one.
@@ -738,7 +794,15 @@ fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width
             }
             for line in lines(text, web) {
                 // An entry of a list stands a little to the right.
-                job.append(line, if web && line.starts_with("•  ") { 14.0 } else { 0.0 }, f.clone());
+                let mut stands_in = if web && line.starts_with("•  ") { 14.0 } else { 0.0 };
+                for (text, emoji) in chat_render::cut_at_emoji(line) {
+                    let find = |ui: &Ui, file: &str| ui::emoji::address(ui.ctx(), file).filter(|address| w::image_state(ui, address) != w::ImageState::Missing);
+                    let address = ui.zip(emoji).and_then(|(ui, file)| Some((ui, emoji_there.entry(file).or_insert_with_key(|file| find(ui, file)).clone()?)));
+                    match address {
+                        Some((ui, address)) => put(&mut job, ui, (fs * 1.2).round(), Picture::Emoji(address)),
+                        None => job.append(text, std::mem::take(&mut stands_in), f.clone()),
+                    }
+                }
                 if std::mem::take(&mut room_due) {
                     job.append("\n", 0.0, empty(6.0));
                 }
@@ -746,7 +810,7 @@ fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width
         }
         links.extend(st.link.map(|link| (from..job.text.len(), link)));
     }
-    (job, links)
+    (job, links, pictures)
 }
 
 /// The text between the marks for room, each with how much of a whole gap comes before it.
@@ -804,10 +868,15 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: 
                 let width = ui.available_width();
                 let id = ui.next_auto_id();
                 let reveal = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                let (job, link_at) = job(t, spans, how, t.text, width, reveal);
+                let (job, link_at, pictures) = job(Some(ui), t, spans, how, t.text, width, reveal);
                 let text = job.text.clone();
                 let galley = ui.painter().layout_job(job);
                 let has_spoiler = spans.iter().any(|s| s.style.spoiler);
+                // What a spoiler hides, it hides with its pictures.
+                let sections = &galley.job.sections;
+                let hides = |at: usize| sections.get(sections.partition_point(|s| s.byte_range.end.0 <= at)).is_some_and(|s| s.format.color == Color32::TRANSPARENT);
+                let places = chat_render::slots_at(&galley, Pos2::ZERO, pictures.iter().map(|p| (p.at, p.size)));
+                let pictures: Vec<(Rect, Picture)> = places.into_iter().zip(pictures).filter(|(_, p)| !hides(p.at)).map(|(place, p)| (place, p.what)).collect();
                 // Text with nothing to click in it leaves the click to what is under it.
                 let live = has_spoiler || link_at.iter().any(|(_, l)| links.get(*l).is_some_and(|url| !url.is_empty()));
                 let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y), if live { Sense::click() } else { Sense::hover() });
@@ -818,6 +887,19 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: 
                     link_at.iter().find(|(r, _)| r.contains(&byte)).and_then(|(_, l)| links.get(*l)).filter(|url| !url.is_empty())
                 });
                 ui.painter().galley(rect.min, galley, t.text);
+                for (n, (place, picture)) in pictures.into_iter().enumerate() {
+                    let place = place.translate(rect.min.to_vec2());
+                    if !ui.is_rect_visible(place) {
+                        continue;
+                    }
+                    match picture {
+                        Picture::Emoji(address) => _ = w::paint_contain(ui, place, &address, egui::Align2::CENTER_CENTER),
+                        Picture::Emoticon(name) => {
+                            emoticons::cell(ui, place, emoticons::Kind::Emoticon, &name, false, t.text);
+                            ui.interact(place, resp.id.with(("emoticon", n)), Sense::hover()).on_hover_text(emoticons::Kind::Emoticon.label(&name));
+                        }
+                    }
+                }
                 if let Some(url) = hovered_link {
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url).clicked() {
                         *clicked = Some(Click::Link(url.clone()));
@@ -939,7 +1021,7 @@ mod tests {
         let list = parse(r#"<ul class="bb_ul"><li><p class="bb_paragraph">One</p></li><li>Two</li></ul>"#);
         assert_eq!(text(&list), format!("•  One\n{GAP}•  Two"));
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
-        let (job, _) = job(&Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
+        let (job, ..) = job(None, &Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
         assert_eq!(job.text, "One\n\n\n\nTwo");
     }
 
@@ -950,7 +1032,7 @@ mod tests {
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
         let steam = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
         let tall = |theme: &Theme| {
-            let (job, _) = job(theme, spans, (14.0, 21.0, 14.0), Color32::WHITE, 600.0, false);
+            let (job, ..) = job(None, theme, spans, (14.0, 21.0, 14.0), Color32::WHITE, 600.0, false);
             (job.text.lines().count(), job.sections.iter().filter_map(|s| s.format.line_height).filter(|h| [7.0, 14.0].contains(h)).sum::<f32>())
         };
         // Seven lines of 21 and gaps of 14, 14, 7, 7 and 14, as measured there.
@@ -963,7 +1045,7 @@ mod tests {
         let d = parse("[h1]Install[/h1]\nPut it in.\n[list][*]one[*]two[/list]");
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
         let steam = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
-        let (job, _) = job(&steam, spans, of(14.0), Color32::WHITE, 300.0, false);
+        let (job, ..) = job(None, &steam, spans, of(14.0), Color32::WHITE, 300.0, false);
         assert_eq!(job.sections.iter().filter(|s| s.leading_space > 0.0).count(), 2);
         assert!(job.sections.iter().any(|s| s.format.line_height == Some(6.0)), "room under the title");
     }
@@ -973,10 +1055,41 @@ mod tests {
         let d = parse("Get [url=https://a.example]First[/url][url=https://b.example]Second[/url] now");
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
         for theme in [Theme::nevko(), Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }] {
-            let (job, links) = job(&theme, spans, of(14.0), Color32::WHITE, 300.0, false);
+            let (job, links, _) = job(None, &theme, spans, of(14.0), Color32::WHITE, 300.0, false);
             let texts: Vec<_> = links.iter().map(|(r, l)| (&job.text[r.clone()], d.links[*l].as_str())).collect();
             assert_eq!(texts, [("First", "https://a.example"), ("Second", "https://b.example")]);
         }
+    }
+
+    #[test]
+    fn emoticons_stand_among_the_words() {
+        let html = r#"Hi <img src="https://community.fastly.steamstatic.com/economy/emoticon/thehorse" alt=":thehorse:" class="emoticon"><img src="https://community.fastly.steamstatic.com/economy/emoticonlarge/luv?x=1"> <b>[b]</b> there"#;
+        let d = parse(&format!("<p>{html}</p>"));
+        assert_eq!(d.blocks.len(), 1, "no emoticon has a place of its own: {d:?}");
+        assert!(text(&d).starts_with("Hi :thehorse::luv: "), "{}", text(&d));
+        let d = parse("so [b][emoticon]steamhappy[/emoticon][/b] [emoticon]../x[/emoticon] 12:30:45");
+        assert_eq!(text(&d), "so :steamhappy: ../x 12:30:45");
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        assert_eq!(spans.iter().filter(|s| s.style.emoticon).map(|s| (&s.text[..], s.style.bold)).collect::<Vec<_>>(), [(":steamhappy:", true)]);
+    }
+
+    #[test]
+    fn the_picture_of_an_emoticon_takes_the_place_of_its_name() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(18, 18, image::Rgba([10, 200, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        ctx.include_bytes(model::chat::emoticon_urls("thehorse", false).remove(0), png.into_inner());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (raw, seen, count) in [("a [emoticon]thehorse[/emoticon] b", "a \u{2003} b", 1), ("a [emoticon]unknown[/emoticon] b", "a :unknown: b", 0)] {
+                let d = parse(raw);
+                let Block::Para(spans) = &d.blocks[0] else { panic!() };
+                let (job, _, pictures) = job(Some(ui), &Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
+                assert_eq!((&job.text[..], pictures.len()), (seen, count));
+                assert!(pictures.iter().all(|p| (p.at, p.size) == (2, 18.0)));
+            }
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

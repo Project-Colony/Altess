@@ -5,7 +5,7 @@
 //! Places and colors were read off pictures of the Steam client at scale 1.
 
 use super::friends_dialogs::Dialog;
-use super::{chat, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window};
+use super::{chat, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, glyphs, settings_window, voice};
 use crate::app::SteamApp;
 use crate::builtin::group_chat::{self, ChatTarget, GroupModal, GroupUiState};
 use crate::builtin::hub::group as groups;
@@ -47,6 +47,10 @@ const FOOT_HIGH: f32 = 26.0;
 const ROW: f32 = 44.0;
 /// From one group chat to the next.
 const CHAT_ROW: f32 = 50.0;
+/// The row with the faces of friends in its voice channels.
+const FACES: f32 = 18.0;
+/// The space over the unfolded voice channels of a group, and under them with the line there.
+const BAND: [f32; 2] = [4.0, 5.0];
 
 /// What the window keeps across restarts.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -68,6 +72,8 @@ pub struct Saved {
     pub hint_read: bool,
     /// Messages and friends do not pop up.
     pub do_not_disturb: bool,
+    /// The note that a call goes on without its chat was put away.
+    pub voice_goes_on: bool,
 }
 
 impl Default for Saved {
@@ -82,6 +88,7 @@ impl Default for Saved {
             favorite_chats: Vec::new(),
             hint_read: false,
             do_not_disturb: false,
+            voice_goes_on: false,
         }
     }
 }
@@ -99,6 +106,8 @@ pub struct State {
     requests: bool,
     answers: Answers,
     card: card::State,
+    /// The group chats that show all their voice channels.
+    pub(super) unfolded: BTreeSet<GroupChatId>,
     /// The friend whose menu is open.
     pub(super) menu: Option<menu::OfFriend>,
     pub(super) dialog: Option<(ViewportId, Dialog)>,
@@ -213,6 +222,7 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     app.steam.friends = view;
     finish(app, &ctx, asked, actions);
     dialogs::show(app, &ctx);
+    voice::questions(app, &ctx);
     group_chat::modals(&ctx, &app.prefs.theme.clone(), &app.state, &app.client, &mut app.friends_window.group_ui);
 }
 
@@ -269,12 +279,18 @@ fn contents(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
         signed_out(ui, cx, Rect::from_min_max(pos2(all.left(), all.top() + HEADER_HIGH + 9.0), foot.right_top()));
     } else {
         typed(ui, view);
-        let bar = Rect::from_min_size(pos2(all.left(), all.top() + HEADER_HIGH), vec2(all.width(), BAR_HIGH));
+        let call = voice::in_list(ui, cx.state).round();
+        let top = all.top() + HEADER_HIGH + call;
+        if call > 0.0 {
+            voice::list_bar(ui, cx, Rect::from_min_max(pos2(all.left(), all.top() + HEADER_HIGH), pos2(all.right(), top)));
+        }
+        let bar = Rect::from_min_size(pos2(all.left(), top), vec2(all.width(), BAR_HIGH));
         friends_bar(ui, view, cx, bar);
         let rest = Rect::from_min_max(bar.left_bottom(), foot.right_top());
         // The group chats take what they need, as long as some friends stay in sight.
         let chats = cx.state.chat_groups.len();
-        let needed = if chats == 0 { 72.0 } else { CHAT_ROW * chats as f32 + 2.0 };
+        let voices = cx.state.chat_groups.values().map(|g| voices_high(cx.state, g, view.unfolded.contains(&g.id))).sum::<f32>();
+        let needed = if chats == 0 { 72.0 } else { CHAT_ROW * chats as f32 + 2.0 + voices };
         let most = (rest.height() - BAR_HIGH - 32.0).max(0.0);
         let high = if cx.saved.chats_folded { 0.0 } else { needed.min(cx.saved.chats_high).min(most) };
         let split = foot.top() - high - BAR_HIGH;
@@ -284,9 +300,10 @@ fn contents(ui: &mut Ui, view: &mut State, cx: &mut Cx) {
         } else {
             friends(ui, view, cx, list);
         }
-        group_chats(ui, cx, Rect::from_min_max(pos2(all.left(), split), foot.right_top()), needed.min(most));
+        group_chats(ui, view, cx, Rect::from_min_max(pos2(all.left(), split), foot.right_top()), needed.min(most));
         menu::show(ui, &mut view.menu, cx);
         card::show(ui, &mut view.card, cx);
+        voice::settle(ui, cx.state, all);
     }
     ui.painter().rect_filled(foot, SQUARE, hex(0x22252b));
     ui.painter().rect_filled(foot.with_max_y(foot.top() + 1.0), SQUARE, hex(0x2a2f36));
@@ -591,7 +608,8 @@ fn sort_groups<'a>(state: &'a Steam, saved: &Saved) -> Vec<Group<'a>> {
         offline.people.sort_by_key(|p| std::cmp::Reverse(p.last_logoff));
     }
     // Everybody who wrote, friend or not, and the one who waits longest first.
-    let mut unread: Vec<SteamId> = state.unread.iter().filter(|(id, n)| **n > 0 && !blocked(state, **id)).map(|(id, _)| *id).collect();
+    let calls = state.voice.incoming.iter().filter(|id| !state.unread.contains_key(id));
+    let mut unread: Vec<SteamId> = state.unread.keys().chain(calls).copied().filter(|id| waiting(state, *id) > 0 && !blocked(state, *id)).collect();
     unread.sort_by_key(|id| (state.chats.get(id).and_then(|c| c.last()).map_or(0, |m| m.time), *id));
     let unread = unread.into_iter().map(|id| state.personas.get(&id).map_or_else(|| Cow::Owned(state.persona(id)), Cow::Borrowed)).collect();
     out.insert(0, Group { key: "unread".into(), title: t!("Unread Messages").into(), kind: Kind::Unread, people: unread });
@@ -729,7 +747,7 @@ fn section(ui: &mut Ui, view: &mut State, cx: &mut Cx, group: &Group, first: boo
         let look = match group.kind {
             Kind::Game(_) => Look { left: 44.0, own_game: true, ..Look::default() },
             Kind::Alone => Look { left: 44.0, icon: true, ..Look::default() },
-            Kind::Unread => Look { unread: cx.state.unread.get(&p.steam_id).copied().unwrap_or(0), ..Look::default() },
+            Kind::Unread => Look { unread: waiting(cx.state, p.steam_id), ..Look::default() },
             Kind::Category(id) => Look { category: Some(id), ..Look::default() },
             _ => Look::default(),
         };
@@ -989,7 +1007,7 @@ fn person(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona, group: &str, 
 }
 
 /// Scrolls to a row that the keyboard has come to.
-fn follow_keyboard(ui: &Ui, resp: &Response) {
+pub(crate) fn follow_keyboard(ui: &Ui, resp: &Response) {
     if resp.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         resp.scroll_to_me(None);
     }
@@ -1014,6 +1032,12 @@ pub(super) fn name_line(ui: &Ui, p: &Persona, font: egui::FontId, color: Color32
     }
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     ui.painter().layout_job(job)
+}
+
+/// How many messages of a friend wait. A call that nobody has answered counts
+/// as one, as in Steam.
+fn waiting(state: &Steam, id: SteamId) -> usize {
+    state.unread.get(&id).copied().unwrap_or(0) + usize::from(voice::calls(state, id))
 }
 
 /// The number of unread messages.
@@ -1159,7 +1183,7 @@ fn favorite_friend(ui: &mut Ui, view: &mut State, cx: &mut Cx, id: SteamId, tile
     if let Some(app) = p.game_app_id {
         game_icon(ui, cx.state, app, Rect::from_min_size(face.right_bottom() - Vec2::splat(16.0), Vec2::splat(16.0)), 2);
     }
-    let unread = cx.state.unread.get(&id).copied().unwrap_or(0);
+    let unread = waiting(cx.state, id);
     if unread > 0 {
         count(ui.painter(), face.right_bottom() - vec2(8.0, 8.0), unread);
     }
@@ -1373,7 +1397,7 @@ fn answer(ui: &mut Ui, view: &mut State, cx: &mut Cx, received: &[Persona]) {
 // ---------- group chats ----------
 
 /// The lower part of the window. `most` is what the chats need or may take.
-fn group_chats(ui: &mut Ui, cx: &mut Cx, rect: Rect, most: f32) {
+fn group_chats(ui: &mut Ui, view: &mut State, cx: &mut Cx, rect: Rect, most: f32) {
     let bar = rect.with_max_y(rect.top() + BAR_HIGH);
     let list = rect.with_min_y(bar.bottom());
     let folded = cx.saved.chats_folded;
@@ -1428,7 +1452,7 @@ fn group_chats(ui: &mut Ui, cx: &mut Cx, rect: Rect, most: f32) {
         }
         ui.add_space(7.0);
         for g in state.group_list() {
-            chat_row(ui, cx, g);
+            chat_row(ui, view, cx, g);
         }
     });
     end_shadows(ui.painter(), list);
@@ -1475,22 +1499,38 @@ pub(super) fn chat_picture(ui: &Ui, state: &Steam, g: &ChatGroup, rect: Rect) {
     }
 }
 
-fn chat_row(ui: &mut Ui, cx: &mut Cx, g: &ChatGroup) {
-    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), CHAT_ROW), Sense::hover());
+/// The height of what stands under a group: the faces of friends in its voice
+/// channels, and the channels that are shown.
+fn voices_high(state: &Steam, g: &ChatGroup, open: bool) -> f32 {
+    let faces = if open || voice::faces(state, g).is_empty() { 0.0 } else { FACES };
+    let band = if open && g.voice_channels().next().is_some() { BAND[0] + BAND[1] } else { 0.0 };
+    faces + band + voice::under_group(state, g, open).map(|r| voice::channel_high(state, g, r, true)).sum::<f32>()
+}
+
+fn chat_row(ui: &mut Ui, view: &mut State, cx: &mut Cx, g: &ChatGroup) {
+    let open_voices = view.unfolded.contains(&g.id);
+    let faces = if open_voices { Vec::new() } else { voice::faces(cx.state, g) };
+    let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), CHAT_ROW + if faces.is_empty() { 0.0 } else { FACES }), Sense::hover());
+    let has_voice = g.voice_channels().next().is_some();
+    // The arrow lies over the row and must not open the chat.
+    let all = if has_voice { whole.with_max_x(whole.right() - 28.0) } else { whole };
     let resp = ui.interact(all.shrink2(vec2(0.0, 4.0)), ui.scope_id().with(("chat", g.id)), Sense::click_and_drag());
     let name = cx.state.group_display_name(g);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
     follow_keyboard(ui, &resp);
     // A friend who is let go here gets an invitation, after a question.
     if let Some((friend, _, true)) = friend_over(ui, resp.rect, resp.id.with("drop"), |_, _| true) {
-        cx.asked.push(Ask::Dialog(Dialog::Invite { friend, group: g.id }));
+        cx.asked.push(Ask::Dialog(Dialog::Invite { friend, group: g.id, room: None }));
     }
     let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(resp.id));
     let lit = resp.hovered() || open;
     if lit {
-        ui.painter().rect_filled(resp.rect, SQUARE, Color32::from_rgba_unmultiplied(0x2f, 0x38, 0x44, 0x80));
+        ui.painter().rect_filled(resp.rect.with_max_x(whole.right()), SQUARE, Color32::from_rgba_unmultiplied(0x2f, 0x38, 0x44, 0x80));
     }
-    let y = all.center().y;
+    let y = all.top() + CHAT_ROW / 2.0;
+    if !faces.is_empty() {
+        voice::paint_faces(ui, pos2(all.left() + 57.0, y + 13.0), all.right() - 4.0, &faces);
+    }
     chat_picture(ui, cx.state, g, Rect::from_min_size(pos2(all.left() + 16.0, y - 17.0), Vec2::splat(34.0)));
     let unread = g.unread_count() as usize;
     let words = cut(ui, &name, w::font(14.0), all.width() - 59.0 - if unread > 0 { 40.0 } else { 16.0 });
@@ -1512,6 +1552,39 @@ fn chat_row(ui: &mut Ui, cx: &mut Cx, g: &ChatGroup) {
         drag_ghost(ui, &name);
     }
     menu::chat(&hand(resp), cx, g, &name);
+    if has_voice {
+        let at = Rect::from_center_size(pos2(whole.right() - 16.0, y), Vec2::splat(24.0));
+        let tip = if open_voices { t!("Less voice channel information") } else { t!("More voice channel information") };
+        let resp = spot(ui, &format!("voices-{}", g.id), at, tip);
+        let k = over(ui, &resp);
+        ui.painter().circle_filled(at.center(), 12.0, hex(0x434953).gamma_multiply(k));
+        let rest = if ui.rect_contains_pointer(whole) { hex(0x95a1b8) } else { hex(0x434953) };
+        glyphs::paint(ui, at.shrink(6.0), if open_voices { glyphs::FOLD } else { glyphs::UNFOLD }, w::mix(rest, Color32::WHITE, k));
+        s::focus(ui, &resp, at, 12);
+        follow_keyboard(ui, &resp);
+        if s::tip_under(hand(resp), tip).clicked() && !view.unfolded.remove(&g.id) {
+            view.unfolded.insert(g.id);
+        }
+    }
+    let state = cx.state;
+    // The channels lie on a darker band when all of them show.
+    let unfolded = open_voices && has_voice;
+    if unfolded {
+        let band = Rect::from_min_size(whole.left_bottom(), vec2(whole.width(), voices_high(state, g, true)));
+        ui.painter().rect_filled(band, SQUARE, Color32::from_black_alpha(0x22));
+        ui.painter().rect_filled(band.with_min_y(band.bottom() - 1.0), SQUARE, hex(0x374752).gamma_multiply(0.5));
+        ui.add_space(BAND[0]);
+    }
+    for room in voice::under_group(state, g, open_voices) {
+        for (p, resp) in voice::channel(ui, state, cx.client, g, room, cx.groups, true) {
+            let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(resp.id));
+            view.card.hover(ui, p.steam_id, resp.rect, resp.hovered() && !open, false);
+            menu::person_in_chat(&resp, cx, &p, false, |_, _| {});
+        }
+    }
+    if unfolded {
+        ui.add_space(BAND[1]);
+    }
 }
 
 /// The question before a group chat is left.
@@ -1578,7 +1651,7 @@ pub(super) mod bench {
             let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
             theme.apply(&egui);
             let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
-            let mut state = Steam { steam_id: 1, persona_name: "Me".into(), link: Link::Online, ..Default::default() };
+            let mut state = Steam { steam_id: 1, persona_name: "Me".into(), link: Link::Online, voice_ready: true, ..Default::default() };
             state.personas.insert(1, friend(1, "Me", PersonaState::Online, None));
             for p in people {
                 state.friends.insert(p.steam_id, Relationship::Friend);
@@ -1730,7 +1803,7 @@ mod tests {
         let before = b.frame(vec![]).0.len();
         let texts = b.click(at, Secondary);
         let menu: Vec<&str> = texts[before..].iter().map(|t| t.0.as_str()).collect();
-        assert_eq!(menu, ["Send Message", "View Profile", "Find Games to Play Together", "Trading", "Manage", "Dota 2", "Join Game", "Launch Game", "Watch Game", "Game Info", "Store Page", "Community Hub"]);
+        assert_eq!(menu, ["Send Message", "Start Voice Chat", "View Profile", "Find Games to Play Together", "Trading", "Manage", "Dota 2", "Join Game", "Launch Game", "Watch Game", "Game Info", "Store Page", "Community Hub"]);
         // Rows of 27, and of 26 in the block of the game.
         let top = |text: &str| texts[before..].iter().find(|t| t.0 == text).unwrap().1.top();
         assert_eq!((top("Trading") - top("Find Games to Play Together"), top("Store Page") - top("Game Info")), (27.0, 26.0));
@@ -1975,7 +2048,7 @@ mod tests {
         pull(&mut b, at("Zoe"), over("Online Friends"));
         assert_eq!(b.sent(), Vec::<String>::new(), "it was there already");
         pull(&mut b, at("Zoe"), over("Squad"));
-        assert_eq!(b.asked, [Ask::Dialog(Dialog::Invite { friend: 3, group: 7 })]);
+        assert_eq!(b.asked, [Ask::Dialog(Dialog::Invite { friend: 3, group: 7, room: None })]);
         // Favorites change places: Ada from the third place to the first.
         b.favorites = vec![2, 3, 4];
         b.frame(vec![]);

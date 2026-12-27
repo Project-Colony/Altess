@@ -132,6 +132,10 @@ impl Extension for Downloads {
         vec![PageSpec::new("downloads", "Downloads", icons::DOWNLOAD).hidden().order(900)]
     }
 
+    fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
+        self.steam_opened(arg);
+    }
+
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
         match event {
             client::Event::LoggedIn { .. } => {

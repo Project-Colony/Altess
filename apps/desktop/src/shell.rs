@@ -1185,12 +1185,12 @@ pub fn send_invite(state: &client::State, client: &client::Client, to: &Persona,
     match invite {
         Invite::Lobby(app_id, lobby) => client.send(Command::InviteToLobby { app_id, lobby, friend }),
         Invite::Game(app_id, connect) => {
-            let link = model::GameInvite { app_id, connect }.link();
+            let link = model::GameInvite { app_id, connect, ..Default::default() }.link();
             let text = t!("Join me in {game}! {link}", game = game(app_id), link = link).to_string();
             client.send(Command::SendMessage { to: friend, text });
         }
         Invite::Play(app_id) => {
-            let link = model::GameInvite { app_id, connect: String::new() }.link();
+            let link = model::GameInvite { app_id, ..Default::default() }.link();
             let text = t!("Play {game} with me! {link}", game = game(app_id), link = link).to_string();
             client.send(Command::SendMessage { to: friend, text });
         }

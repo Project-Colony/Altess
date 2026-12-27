@@ -25,8 +25,9 @@ pub enum Dialog {
     Categorize { id: SteamId, on: BTreeSet<i32>, was: BTreeSet<i32> },
     /// A category, or a new one.
     Category { name: String, members: BTreeSet<SteamId>, filter: String, was: Option<Before> },
-    /// Ask a friend into a group chat, onto which they were pulled.
-    Invite { friend: SteamId, group: GroupChatId },
+    /// Ask a friend into a group chat, onto which they were pulled, or into one of
+    /// its voice channels.
+    Invite { friend: SteamId, group: GroupChatId, room: Option<model::ChatRoomId> },
 }
 
 /// A category as it was when its dialog opened. Another client may change it
@@ -190,10 +191,11 @@ fn contents(ui: &mut Ui, state: &Steam, client: &Client, local: &local::LocalSta
             }
             closes(picked)
         }
-        Dialog::Invite { friend, group } => {
+        Dialog::Invite { friend, group, room } => {
             let Some(g) = state.chat_groups.get(group) else { return Next::Close };
             let group_name = state.group_display_name(g);
-            s::dialog_title(ui, t!("Invite to Group Chat"), false);
+            let voice = room.and_then(|room| g.channel(room)).is_some_and(|r| r.voice_allowed);
+            s::dialog_title(ui, if voice { t!("Invite to Voice Channel") } else { t!("Invite to Group Chat") }, false);
             let refused = if g.members.iter().any(|m| m.steam_id == *friend) {
                 Some(t!("{name} is already a member of '{group}'", name = name(*friend), group = group_name))
             } else if !g.effective_permissions(model::steam_id_to_account(state.steam_id)).can_invite {
@@ -205,10 +207,11 @@ fn contents(ui: &mut Ui, state: &Steam, client: &Client, local: &local::LocalSta
                 s::dialog_text(ui, &refused);
                 return closes(s::dialog_choice(ui, &[(t!("OK"), Look::Blue, true)], Some(0)).map(|_| true));
             }
-            s::dialog_text(ui, &t!("Invite {name} to the group chat '{group}'?", name = name(*friend), group = group_name));
+            let text = if voice { t!("Invite {name} to the voice channel '{group}'?", name = name(*friend), group = group_name) } else { t!("Invite {name} to the group chat '{group}'?", name = name(*friend), group = group_name) };
+            s::dialog_text(ui, &text);
             let picked = choice(ui, (t!("Invite"), Look::Blue, true));
             if picked == Some(true) {
-                client.send(Command::InviteToChatGroup { group_id: *group, chat_id: None, friend: *friend });
+                client.send(Command::InviteToChatGroup { group_id: *group, chat_id: *room, friend: *friend });
             }
             closes(picked)
         }
@@ -447,11 +450,11 @@ mod tests {
     fn a_friend_is_asked_into_a_group_chat_only_where_that_works() {
         let mut state = Steam { steam_id: 1, ..steam() };
         state.chat_groups.insert(3, model::ChatGroup { id: 3, name: "Squad".into(), members: vec![model::ChatGroupMember { steam_id: 8, ..Default::default() }], role_actions: vec![Default::default()], ..Default::default() });
-        let mut dialog = Dialog::Invite { friend: 7, group: 3 };
+        let mut dialog = Dialog::Invite { friend: 7, group: 3, room: None };
         assert_eq!(click(&state, &mut dialog, 372.0, "OK"), Vec::<String>::new(), "no permission");
         state.chat_groups.get_mut(&3).unwrap().my_rank = 50;
         assert_eq!(click(&state, &mut dialog, 372.0, "Invite"), ["InviteToChatGroup { group_id: 3, chat_id: None, friend: 7 }"]);
-        assert_eq!(click(&state, &mut Dialog::Invite { friend: 8, group: 3 }, 372.0, "OK"), Vec::<String>::new(), "a member already");
+        assert_eq!(click(&state, &mut Dialog::Invite { friend: 8, group: 3, room: None }, 372.0, "OK"), Vec::<String>::new(), "a member already");
     }
 
     #[test]
