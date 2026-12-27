@@ -50,38 +50,40 @@ impl Speaker {
     /// Decode the next packet's worth of sound; false when there's none.
     fn decode_next(&mut self) -> bool {
         let mut pcm = [0f32; MAX_DECODED];
-        let next = match self.next {
+        let mut next = match self.next {
             Some(n) => n,
             None => {
                 if self.queue.len() < PREBUFFER {
                     return false;
                 }
-                let first = *self.queue.keys().next().expect("the queue isn't empty");
-                self.next = Some(first);
-                first
+                *self.queue.keys().next().expect("the queue isn't empty")
             }
         };
-        let n = if let Some(packet) = self.queue.remove(&next) {
-            self.concealed = 0;
+        let n = if let Some(first) = self.queue.keys().next().copied() {
+            // What was made up while nothing came stands for the packets that
+            // turn out to be missing now.
+            next = first.min(next + u64::from(std::mem::take(&mut self.concealed)));
             self.next = Some(next + 1);
-            self.decoder.decode(&packet, &mut pcm)
-        } else if self.queue.is_empty() {
+            if let Some(packet) = self.queue.remove(&next) {
+                self.decoder.decode(&packet, &mut pcm)
+            } else {
+                // A packet is missing but later ones are here.
+                match self.queue.get(&(next + 1)) {
+                    Some(after) => self.decoder.recover(after, &mut pcm),
+                    None => self.decoder.conceal(&mut pcm),
+                }
+            }
+        } else {
             // Nothing is coming: they stopped talking, or packets are late.
+            // The numbers stand still while somebody is silent, so the next
+            // packet is still the one we wait for.
             if self.concealed >= MAX_CONCEAL {
                 self.next = None;
                 self.concealed = 0;
                 return false;
             }
             self.concealed += 1;
-            self.next = Some(next + 1);
             self.decoder.conceal(&mut pcm)
-        } else {
-            // A packet is missing but later ones are here.
-            self.next = Some(next + 1);
-            match self.queue.get(&(next + 1)) {
-                Some(after) => self.decoder.recover(after, &mut pcm),
-                None => self.decoder.conceal(&mut pcm),
-            }
         };
         match n {
             Ok(n) => {
@@ -313,6 +315,38 @@ mod tests {
         }
         assert_eq!(loudness(&pull_all(&mut m, 5)), 0.0, "deafened");
         assert_eq!(m.talking(), [2], "you can still see who's talking");
+    }
+
+    #[test]
+    fn nothing_is_lost_when_somebody_talks_again_after_a_short_pause() {
+        for pause in 1..=MAX_CONCEAL as usize + 2 {
+            let (before, after) = (packets(440.0, 20), packets(1000.0, 20));
+            let mut m = Mixer::new(1.0);
+            play(&mut m, &[(1, &before)]);
+            // The sender is silent, and its packet numbers stand still.
+            pull_all(&mut m, PREBUFFER + pause);
+            let mut heard = Vec::new();
+            for (i, p) in after.iter().enumerate() {
+                m.push(1, (before.len() + i) as u64, p);
+                heard.extend(pull_all(&mut m, 1));
+            }
+            heard.extend(pull_all(&mut m, PREBUFFER));
+            let full = heard.chunks(FRAME).filter(|f| loudness(f) > 0.1 && pitch(f) > 800.0).count();
+            // The first frame can be spoilt by the end of the tone before.
+            assert!(full >= after.len() - 1, "after a pause of {pause}: {full} frames of {}", after.len());
+        }
+    }
+
+    #[test]
+    fn a_gap_is_hidden_once() {
+        let ps = packets(440.0, 60);
+        let mut m = Mixer::new(1.0);
+        play(&mut m, &[(1, &ps[..30])]);
+        // Three packets are lost, and nothing else comes until the next one.
+        pull_all(&mut m, PREBUFFER + 3);
+        m.push(1, 33, &ps[33]);
+        pull_all(&mut m, 1);
+        assert!(m.speakers[&1].queue.is_empty(), "the packet after the gap plays at once, without a second gap before it");
     }
 
     #[test]
