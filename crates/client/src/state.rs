@@ -121,6 +121,12 @@ pub struct State {
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
     pub family: Option<Result<model::FamilyStatus, String>>,
+    /// What the family plays and asks for, once a page has asked.
+    pub family_activity: model::parental::FamilyActivity,
+    /// Family View and the limits of a child. Games that they close are not in `apps`.
+    pub parental: model::parental::Parental,
+    /// How many minutes the running game may still run.
+    pub playtime_left: Option<u32>,
     /// Who in the family plays which game, as Steam last said.
     pub family_running: HashMap<AppId, Vec<SteamId>>,
     /// Sequence number and outcome of the most recent family management action.
@@ -132,6 +138,9 @@ pub struct State {
     pub inventory_apps: HashMap<SteamId, Result<Vec<model::InventoryApp>, String>>,
     /// Games on profiles (yours and friends'), or why they're hidden.
     pub player_games: crate::read_cache::ReadCache<SteamId, Result<Vec<model::PlayerGame>, String>, 32>,
+    /// One's own games, with those that the limits of the account close. They are
+    /// not in `player_games`.
+    pub all_my_games: Vec<model::PlayerGame>,
     /// Every app in the library of the friends that a filter of the library asks for.
     pub friend_apps: HashMap<SteamId, Result<std::collections::HashSet<AppId>, String>>,
     /// Your achievements per game: (unlocked, total).
@@ -585,6 +594,10 @@ impl State {
             Event::PlayerGames { steam_id, result } => {
                 if !failed_after(self.player_games.get(steam_id), result) {
                     self.player_games.insert(*steam_id, result.clone());
+                    if *steam_id == self.steam_id && let Ok(all) = result {
+                        self.all_my_games = all.clone();
+                        self.show_my_games();
+                    }
                 }
             }
             Event::FriendApps { steam_id, result } => {
@@ -622,12 +635,15 @@ impl State {
             }
             Event::Licenses(packages) => self.packages = packages.iter().copied().collect(),
             Event::Apps(apps) => {
+                let known: std::collections::HashSet<AppId> = apps.iter().map(|a| a.app_id).collect();
+                self.downloads.retain(|id, _| known.contains(id) || !self.parental.blocks_app(*id));
                 for a in apps.iter() {
                     for path in &a.art {
                         model::art::remember(a.app_id, path);
                     }
                 }
                 self.apps = Some(apps.iter().map(|a| (a.app_id, a.clone())).collect());
+                self.show_my_games();
             }
             Event::Friends(list) => {
                 self.friends = list.iter().copied().collect();
@@ -996,12 +1012,14 @@ impl State {
             }
             Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } | Event::WorkshopChangeDone { .. } => {}
             Event::WorkshopResults { .. } | Event::WorkshopSubscribed { .. } | Event::WorkshopSync { .. } | Event::FreeLicense { .. } => {}
+            Event::Download(d) if self.hides(d.app_id) => {}
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
             }
             Event::DownloadQueue(q) => {
-                self.download_queue = q.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
-                self.download_requests = q.clone();
+                let shown = q.iter().filter(|r| !self.hides(r.app_id)).cloned().collect::<Vec<_>>();
+                self.download_queue = shown.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
+                self.download_requests = shown;
             }
             Event::DownloadsHeld(on) => self.downloads_held = *on,
             Event::DownloadsCleared(ids) => self.downloads.retain(|id, _| !ids.contains(id)),
@@ -1048,6 +1066,17 @@ impl State {
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
+            Event::Parental(limits) => {
+                self.parental = limits.clone();
+                if !limits.enabled() {
+                    self.playtime_left = None;
+                }
+                self.fill_feed();
+                self.show_my_games();
+            }
+            Event::PlaytimeLeft(minutes) => self.playtime_left = *minutes,
+            Event::FamilyActivity { family_id, activity } if self.family_id() == Some(*family_id) => self.family_activity = activity.clone(),
+            Event::FamilyActivity { .. } | Event::ParentalBlocked(_) | Event::ParentalUnlocked(_) | Event::FeatureAskedFor { .. } | Event::PlaytimeAskedFor(_) => {}
             Event::Voice(e) => match e {
                 VoiceEvent::Ready(ready) => self.voice_ready = *ready,
                 VoiceEvent::State(v) => self.voice = v.clone(),
@@ -1132,6 +1161,9 @@ impl State {
 
     /// Accepted friends with their persona (if known yet).
     pub fn friend_list(&self) -> Vec<Persona> {
+        if self.closed(model::parental::Feature::Friends) {
+            return Vec::new();
+        }
         let mut out: Vec<Persona> = self
             .friends
             .iter()
@@ -1159,6 +1191,9 @@ impl State {
     }
 
     pub fn online_friend_count(&self) -> usize {
+        if self.closed(model::parental::Feature::Friends) {
+            return 0;
+        }
         self.friends
             .iter()
             .filter(|(id, relationship)| {
@@ -1169,6 +1204,9 @@ impl State {
     }
 
     pub fn friends_playing(&self, app_id: AppId) -> Vec<&Persona> {
+        if self.closed(model::parental::Feature::Friends) {
+            return Vec::new();
+        }
         let mut out: Vec<_> = self
             .friends
             .iter()
@@ -1185,6 +1223,9 @@ impl State {
     }
 
     pub fn total_unread(&self) -> usize {
+        if self.closed(model::parental::Feature::Friends) {
+            return 0;
+        }
         self.unread.values().sum::<usize>() + self.chat_groups.values().map(ChatGroup::unread_count).sum::<usize>()
     }
 
@@ -1241,6 +1282,9 @@ impl State {
     /// Whether the account wants this notification at `place`. Steam's word for
     /// the single one counts where there is no choice for its kind.
     fn wants(&self, n: &model::Notification, place: u32) -> bool {
+        if model::parental::part_of_notification(n.kind).is_some_and(|part| self.closed(part)) {
+            return false;
+        }
         match self.notify_prefs.as_ref().and_then(|prefs| prefs.targets(n.kind)) {
             Some(targets) => targets & place != 0,
             None => n.targets == 0 || n.targets & place != 0,
@@ -1259,7 +1303,37 @@ impl State {
             }
             wanted
         });
+        if self.closed(model::parental::Feature::Friends) {
+            feed.pending_friends = 0;
+        }
+        if self.closed(model::parental::Feature::Store) {
+            feed.pending_gifts = 0;
+        }
         self.notifications = Some(feed);
+    }
+
+    /// Leaves the closed games out of one's own list, or puts them back.
+    fn show_my_games(&mut self) {
+        if !self.all_my_games.is_empty() {
+            let open = self.all_my_games.iter().filter(|g| !self.hides(g.app_id)).cloned().collect();
+            self.player_games.insert(self.steam_id, Ok(open));
+        }
+    }
+
+    /// The limits of the account close this part of Steam now.
+    pub fn closed(&self, part: model::parental::Feature) -> bool {
+        self.parental.blocks(part, now()).is_some()
+    }
+
+    /// The limits of the account keep this game out of the library and the
+    /// downloads.
+    pub fn hides(&self, id: AppId) -> bool {
+        self.parental.blocks_app(id) && !self.apps.as_ref().is_some_and(|a| a.contains_key(&id)) && !self.tools.iter().any(|t| t.app_id == id)
+    }
+
+    /// The Steam Family of the account.
+    pub fn family_id(&self) -> Option<u64> {
+        self.family.as_ref()?.as_ref().ok()?.family.as_ref().map(|f| f.id)
     }
 
     pub fn app_name(&self, id: AppId) -> Option<&str> {
@@ -1829,6 +1903,26 @@ mod group_tests {
         s.apply(&Event::GameLaunching { app_id: 570 });
         s.apply(&Event::LaunchCancelled { app_id: 570 });
         assert_eq!(s.launching, None);
+    }
+
+    #[test]
+    fn closed_games_leave_the_list_of_what_was_played_and_come_back() {
+        let game = |app_id| model::PlayerGame { app_id, ..Default::default() };
+        let mut s = State { steam_id: 1, ..Default::default() };
+        let settings = model::parental::Settings { apps: Some([(620, true)].into()), ..Default::default() };
+        let mut limits = model::parental::Parental { settings: Some(settings.into()), ..Default::default() };
+        s.apply(&Event::Parental(limits.clone()));
+        for steam_id in [1, 2] {
+            s.apply(&Event::PlayerGames { steam_id, result: Ok(vec![game(620), game(440)]) });
+        }
+        let ids = |s: &State, who: SteamId| s.player_games.get(&who).unwrap().as_ref().unwrap().iter().map(|g| g.app_id).collect::<Vec<_>>();
+        assert_eq!((ids(&s, 1), ids(&s, 2)), (vec![620], vec![620, 440]));
+        limits.unlocked = true;
+        s.apply(&Event::Parental(limits.clone()));
+        assert_eq!(ids(&s, 1), [620, 440]);
+        limits.unlocked = false;
+        s.apply(&Event::Parental(limits));
+        assert_eq!(ids(&s, 1), [620]);
     }
 
     #[test]

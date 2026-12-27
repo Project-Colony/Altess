@@ -780,6 +780,15 @@ pub fn spawn_with_steamclient(app: &OwnedApp, install_dir: &Path, args: &LaunchA
 /// batch files and programs that need admin rights start through the shell,
 /// which gives no process to wait for (`None`).
 pub fn spawn_non_steam(exe: &str, args: &str, start_dir: &str, steam_app_id: Option<u32>, proton: Option<&str>) -> Result<Option<Child>, String> {
+    crate::parental::may_start_other()?;
+    let child = spawn_program(exe, args, start_dir, steam_app_id, proton)?;
+    if let Some(child) = &child {
+        crate::parental::other_started(child.id());
+    }
+    Ok(child)
+}
+
+fn spawn_program(exe: &str, args: &str, start_dir: &str, steam_app_id: Option<u32>, proton: Option<&str>) -> Result<Option<Child>, String> {
     let exe = PathBuf::from(exe.trim().trim_matches('"'));
     if !exe.exists() {
         return Err(format!("{} doesn't exist", exe.display()));
@@ -1021,6 +1030,10 @@ fn shell_words(s: &str) -> Vec<String> {
 }
 
 /// Kill a process and everything it started.
+pub(crate) fn is_alive(pid: u32) -> bool {
+    win::is_alive(pid)
+}
+
 pub fn kill_tree(pid: u32) {
     if pid == 0 {
         return;

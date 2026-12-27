@@ -246,6 +246,9 @@ impl State {
     /// Friends for a game's page. Who is playing is live; the times are from
     /// when the page was loaded.
     pub fn friends_of_game(&self, app_id: AppId) -> FriendsOfGame {
+        if self.closed(model::parental::Feature::Friends) {
+            return Default::default();
+        }
         let none = Gameplay::default();
         let known = self.game_pages.get(&app_id).and_then(|p| p.friends.as_ref()).unwrap_or(&none);
         let everyone = || [&known.in_game, &known.played_recently, &known.played_ever, &known.owns].into_iter().flatten();

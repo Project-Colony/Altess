@@ -60,6 +60,9 @@ pub struct AccountCache {
     pub personas: Vec<Persona>,
     /// Unix seconds of the snapshot.
     pub saved: u64,
+    /// The account had limits (see [`crate::parental`]).
+    #[serde(default)]
+    pub limited: bool,
 }
 
 pub fn load_account(steam_id: SteamId) -> Option<AccountCache> {

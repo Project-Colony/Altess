@@ -19,16 +19,38 @@ pub struct Web {
     pub session_id: String,
     /// The value of the `steamLoginSecure` cookie.
     pub(crate) login: String,
+    /// The value of the `steamparental` cookie: Family View has ended.
+    pub(crate) parental: String,
 }
 
 impl Web {
     /// A signed-out session, for public pages.
     pub fn anonymous() -> Web {
-        Web { http: crate::http(), me: 0, session_id: String::new(), login: String::new() }
+        Web { http: crate::http(), me: 0, session_id: String::new(), login: String::new(), parental: String::new() }
     }
 }
 
-pub type WebCache = Arc<tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>>;
+#[derive(Default)]
+pub struct Cache {
+    web: tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>,
+    /// What the PIN of Family View has opened: the `sessionid` that Steam was
+    /// told, and its answer.
+    opened: Option<(String, model::Secret)>,
+}
+
+impl Cache {
+    /// An empty one for a session that Family View doesn't limit any more.
+    pub(crate) fn opened(session_id: String, token: model::Secret) -> WebCache {
+        Arc::new(Cache { opened: Some((session_id, token)), ..Default::default() })
+    }
+
+    /// An empty one after a lost connection.
+    pub(crate) fn again(&self) -> WebCache {
+        Arc::new(Cache { opened: self.opened.clone(), ..Default::default() })
+    }
+}
+
+pub type WebCache = Arc<Cache>;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
 pub(crate) const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
@@ -78,7 +100,7 @@ pub(crate) async fn query_action(http: &reqwest::Client, action: &str, args: &[V
 
 /// The signed-in web session, made on first use and renewed every 20 minutes.
 pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache) -> Result<Arc<Web>, String> {
-    let mut slot = cache.lock().await;
+    let mut slot = cache.web.lock().await;
     if let Some((w, at)) = slot.as_ref() {
         if at.elapsed() < Duration::from_secs(20 * 60) {
             return Ok(w.clone());
@@ -90,21 +112,29 @@ pub async fn web(conn: &Connection, me: SteamId, refresh: &str, cache: &WebCache
     if r.access_token().is_empty() {
         return Err("Steam didn't give a web sign-in".into());
     }
-    let session_id = new_session_id();
+    let session_id = cache.opened.as_ref().map_or_else(new_session_id, |(id, _)| id.clone());
     let login = format!("{me}%7C%7C{}", r.access_token());
-    let http = build_web_http(build_cookie_jar(&login, &session_id))?;
-    let w = Arc::new(Web { http, me, session_id, login });
+    let parental = cache.opened.as_ref().map(|(_, token)| format!("{}%7C%7C{}", unix_millis(), encode(&token.0))).unwrap_or_default();
+    let http = build_web_http(build_cookie_jar(&login, &session_id, &parental))?;
+    let w = Arc::new(Web { http, me, session_id, login, parental });
     *slot = Some((w.clone(), Instant::now()));
     Ok(w)
 }
 
-fn build_cookie_jar(login: &str, session_id: &str) -> Arc<reqwest::cookie::Jar> {
+fn unix_millis() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+pub(crate) fn build_cookie_jar(login: &str, session_id: &str, parental: &str) -> Arc<reqwest::cookie::Jar> {
     let jar = Arc::new(reqwest::cookie::Jar::default());
     for host in STEAM_WEB_HOSTS.into_iter().chain([crate::chat_attachments::HOST]) {
         let url: reqwest::Url = format!("https://{host}").parse().unwrap();
         // Omit Domain= so cookies stay host-only and cannot be sent to subdomains.
         jar.add_cookie_str(&format!("steamLoginSecure={login}; Path=/; Secure; HttpOnly"), &url);
         jar.add_cookie_str(&format!("sessionid={session_id}; Path=/; Secure"), &url);
+        if !parental.is_empty() {
+            jar.add_cookie_str(&format!("steamparental={parental}; Path=/; Secure; HttpOnly"), &url);
+        }
     }
     jar
 }
@@ -206,7 +236,7 @@ pub(crate) fn validate_steam_url(raw: &str, expected_host: &str) -> Result<reqwe
     validate_steam_url_hosts(raw, &[expected_host])
 }
 
-fn new_session_id() -> String {
+pub(crate) fn new_session_id() -> String {
     auth::random_hex(12)
 }
 
@@ -877,7 +907,7 @@ var g_strInventoryLoadURL = "x";</script>"#;
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
-        let jar = super::build_cookie_jar("76561198000000001%7C%7Ctok", "deadbeef");
+        let jar = super::build_cookie_jar("76561198000000001%7C%7Ctok", "deadbeef", "");
         for host in super::STEAM_WEB_HOSTS.into_iter().chain([crate::chat_attachments::HOST]) {
             let root: reqwest::Url = format!("https://{host}/market/").parse().unwrap();
             let sub: reqwest::Url = format!("https://evil.{host}/market/").parse().unwrap();

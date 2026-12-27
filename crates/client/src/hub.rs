@@ -250,6 +250,8 @@ pub struct FileEntry {
     pub tags: Vec<String>,
     /// Flagged by Steam as sexual content.
     pub mature: bool,
+    /// The kinds of content in it that somebody may not want to see, by Steam's numbers.
+    pub kinds: Vec<u32>,
     pub spoiler: bool,
     /// The awards it was given, by Steam's number, and how many of each. Only
     /// with the page of the file itself.
@@ -968,6 +970,7 @@ pub(crate) fn entry(d: &PublishedFileDetails) -> FileEntry {
         comments: d.num_comments_public().max(0) as u32,
         tags: d.tags.iter().filter(|t| !t.adminonly()).map(|t| if t.display_name().is_empty() { t.tag() } else { t.display_name() }.to_string()).filter(|t| !t.is_empty()).collect(),
         mature: d.maybe_inappropriate_sex() || d.content_descriptorids.iter().any(|c| MATURE.contains(c)),
+        kinds: d.content_descriptorids.iter().map(|c| *c as u32).collect(),
         spoiler: d.spoiler_tag(),
         awards: d.reactions.iter().map(|r| (r.reactionid(), r.count())).filter(|r| r.1 > 0).collect(),
     }

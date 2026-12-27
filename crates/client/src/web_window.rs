@@ -136,6 +136,9 @@ fn cookies(web: &Web, first: bool) -> String {
         if first {
             lines += &format!("COOKIE {host} sessionid {}\n", web.session_id);
         }
+        if !web.parental.is_empty() {
+            lines += &format!("COOKIE {host} steamparental {}\n", web.parental);
+        }
     }
     lines
 }

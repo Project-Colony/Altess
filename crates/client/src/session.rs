@@ -397,7 +397,6 @@ fn is_transient(e: &Error) -> bool {
 }
 
 /// What a successful `ClientLogon` told us.
-#[derive(Clone, Copy)]
 struct Logon {
     steam_id: SteamId,
     heartbeat: i32,
@@ -405,6 +404,11 @@ struct Logon {
     public_ip: u32,
     /// Steam's number for this session among those of the account.
     instance: u64,
+    /// The marks of the account, and the limits that it has.
+    flags: u32,
+    parental: Option<Vec<u8>>,
+    /// Steam's clock, in seconds since 1970.
+    time: u32,
 }
 
 /// `ClientLogon` with the saved refresh token, on a fresh connection.
@@ -446,7 +450,7 @@ async fn logon(conn: &Connection, events: &mut net::connection::Events, account:
         Some(c_msg_ip_address::Ip::V4(v)) => *v,
         _ => 0,
     };
-    Ok(Logon { steam_id, heartbeat: resp.heartbeat_seconds(), cell_id: resp.cell_id(), public_ip, instance: resp.client_instance_id() })
+    Ok(Logon { steam_id, heartbeat: resp.heartbeat_seconds(), cell_id: resp.cell_id(), public_ip, instance: resp.client_instance_id(), flags: resp.account_flags(), parental: resp.parental_settings.clone(), time: resp.rtime32_server_time() })
 }
 
 /// A new connection and sign-in for a session that lost its connection.
@@ -506,13 +510,18 @@ async fn session(login: Login, cmds: &mut Cmds, sink: &Sink, next: &mut Option<C
 
     let info = logon(&conn, &mut events, &account).await?;
     store::upsert(account.clone());
-    sink(Event::LoggedIn { steam_id: info.steam_id, account: account.account_name.clone() });
     online(Some((conn, events, info)), cmds, sink, &account, storage).await
 }
 
 /// A session that is signed in on `link`, or in offline mode without one.
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) async fn signed_in(link: Option<(Connection, net::connection::Events)>, mut cmds: Cmds, sink: Sink, steam_id: SteamId) -> Result<String, Error> {
+pub(crate) async fn signed_in(link: Option<(Connection, net::connection::Events)>, cmds: Cmds, sink: Sink, steam_id: SteamId) -> Result<String, Error> {
+    signed_in_with(link, cmds, sink, steam_id, 0, None).await
+}
+
+/// The same for an account with these flags and limits.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) async fn signed_in_with(link: Option<(Connection, net::connection::Events)>, mut cmds: Cmds, sink: Sink, steam_id: SteamId, flags: u32, parental: Option<Vec<u8>>) -> Result<String, Error> {
     let account = store::SavedAccount {
         account_name: format!("tester{steam_id}"),
         steam_id,
@@ -522,7 +531,7 @@ pub(crate) async fn signed_in(link: Option<(Connection, net::connection::Events)
         refresh_token: String::new(),
         guard_data: None,
     };
-    let link = link.map(|(conn, events)| (conn, events, Logon { steam_id, heartbeat: 60, cell_id: 0, public_ip: 0, instance: 0 }));
+    let link = link.map(|(conn, events)| (conn, events, Logon { steam_id, heartbeat: 60, cell_id: 0, public_ip: 0, instance: 0, flags, parental, time: 0 }));
     online(link, &mut cmds, &sink, &account, &Default::default()).await
 }
 
@@ -644,6 +653,12 @@ struct Online {
     clans: HashMap<SteamId, ClanRelationship>,
     personas: HashMap<SteamId, Persona>,
     family: std::sync::Arc<FamilyGate>,
+    /// Family View and the limits of a child.
+    limits: crate::parental::Guard,
+    /// Where the answers of Steam about them arrive.
+    limits_tx: mpsc::UnboundedSender<Limits>,
+    /// Kinds of content that the family keeps out of the community, for the sink.
+    kept_out: std::sync::Arc<std::sync::Mutex<Vec<u32>>>,
     /// Who in the family plays what, as Steam last said.
     family_running: HashMap<AppId, Vec<SteamId>>,
     /// What only games ask about somebody's game: the query port of the server
@@ -805,34 +820,53 @@ fn unix_now() -> u64 {
 
 /// The hour on the clock of this computer, 0 to 23.
 fn local_hour() -> u8 {
+    (local_day().1 / 60) as u8
+}
+
+/// The day of the week on the clock of this computer, 0 for Sunday, and the
+/// minutes since midnight.
+pub(crate) fn local_day() -> (u32, u32) {
     #[cfg(unix)]
     {
         let now = unix_now() as libc::time_t;
         // SAFETY: `tm` is plain data that the call fills in; both pointers are valid.
         let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
         if !unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-            return tm.tm_hour.clamp(0, 23) as u8;
+            return (tm.tm_wday.clamp(0, 6) as u32, (tm.tm_hour.clamp(0, 23) * 60 + tm.tm_min.clamp(0, 59)) as u32);
         }
     }
     #[cfg(windows)]
     {
-        // SYSTEMTIME: eight numbers of 16 bits, the hour is the fifth.
+        // SYSTEMTIME: eight numbers of 16 bits. The third is the day of the week,
+        // the fifth the hour and the sixth the minute.
         unsafe extern "system" {
             fn GetLocalTime(out: *mut [u16; 8]);
         }
         let mut now = [0; 8];
         // SAFETY: the call fills in the eight numbers.
         unsafe { GetLocalTime(&mut now) };
-        return now[4].min(23) as u8;
+        return (now[2].min(6).into(), u32::from(now[4].min(23)) * 60 + u32::from(now[5].min(59)));
     }
     #[allow(unreachable_code)]
-    { (unix_now() / 3600 % 24) as u8 }
+    { ((unix_now() / 86_400 + 4) as u32 % 7, (unix_now() / 60 % 1440) as u32) }
 }
 
 /// A packet stream that never delivers anything (while not connected).
 fn quiet_events() -> (mpsc::UnboundedSender<Packet>, net::connection::Events) {
     mpsc::unbounded_channel()
 }
+
+/// What Steam has answered about the limits of the account.
+enum Limits {
+    Settings(Result<Vec<u8>, String>),
+    /// The PIN was looked at. `opens`: it was not known here whether it is right.
+    Pin { opens: bool, session_id: String, token: Result<model::Secret, i32> },
+    /// These minutes of this day didn't get to Steam.
+    NotSent((u32, u32)),
+}
+
+/// How often the time of the running games is counted.
+const MINUTE: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 60_000 });
 
 /// How a server message ends the session.
 enum Ended {
@@ -871,12 +905,32 @@ async fn online(
         None => {
             let (tx, rx) = quiet_events();
             quiet_tx = Some(tx);
-            (Connection::closed(), rx, Logon { steam_id: account.steam_id, heartbeat: 9, cell_id: 0, public_ip: 0, instance: 0 })
+            (Connection::closed(), rx, Logon { steam_id: account.steam_id, heartbeat: 9, cell_id: 0, public_ip: 0, instance: 0, flags: 0, parental: None, time: 0 })
         }
     };
     // Publish family snapshots and accepted preferences in order.
     let family_gate = std::sync::Arc::new(FamilyGate::default());
     let me = info.steam_id;
+    // Kinds of content that the family keeps out of the community.
+    let kept_out: std::sync::Arc<std::sync::Mutex<Vec<u32>>> = Default::default();
+    let screened: Sink = {
+        let (sink, kept_out) = (sink.clone(), kept_out.clone());
+        std::sync::Arc::new(move |mut event| {
+            crate::parental::screen(&kept_out.lock().unwrap(), &mut event);
+            sink(event);
+        })
+    };
+    let sink = &screened;
+    let cache = offline::load_account(me);
+    let mut limits = crate::parental::Guard::open(me, cache.as_ref().is_some_and(|c| c.limited));
+    let ask_limits = !offline_start && limits.signed_in(info.parental.as_deref(), info.flags, info.time);
+    let (limits_tx, mut limits_rx) = mpsc::unbounded_channel::<Limits>();
+    *kept_out.lock().unwrap() = limits.now().no_community().to_vec();
+    // Before anything that they could close.
+    sink(Event::Parental(limits.now().clone()));
+    if !offline_start {
+        sink(Event::LoggedIn { steam_id: me, account: account.account_name.clone() });
+    }
     let mut st = Online {
         conn: conn.clone(),
         me,
@@ -885,6 +939,9 @@ async fn online(
         clans: HashMap::new(),
         personas: HashMap::new(),
         family: family_gate.clone(),
+        limits,
+        limits_tx,
+        kept_out,
         family_running: HashMap::new(),
         friend_games: HashMap::new(),
         apps: HashMap::new(),
@@ -986,8 +1043,14 @@ async fn online(
     let mut library_tick = tokio::time::interval_at(tokio::time::Instant::now() + LIBRARY_REFRESH, LIBRARY_REFRESH);
     library_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    let mut minute = tokio::time::interval(MINUTE);
+    minute.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    if ask_limits {
+        st.read_limits();
+    }
+
     if offline_start {
-        match offline::load_account(me) {
+        match cache {
             Some(cache) => st.start_offline(cache, sink),
             None => return Err(Error::Other("No offline data for this account".into())),
         }
@@ -996,10 +1059,10 @@ async fn online(
         st.connected(sink);
         // Show the library saved at the last sign-in right away, like Steam;
         // the fresh one from Steam replaces it in a few seconds.
-        if let Some(cache) = offline::load_account(me).filter(|c| !c.apps.is_empty()) {
+        if let Some(cache) = cache.filter(|c| !c.apps.is_empty()) {
             tracing::info!("showing the saved library ({} apps) while Steam sends the current one", cache.apps.len());
             st.keep_apps(&cache.apps);
-            sink(Event::Apps(cache.apps));
+            st.show_apps(sink);
         }
         // Play time and stats from an earlier offline run go to Steam now.
         st.flush_offline(sink);
@@ -1178,6 +1241,33 @@ async fn online(
                 None => {
                     st.record_active_unconnected_play();
                     return Ok("Shutting down".into());
+                }
+                Some(ref cmd) if st.refused(cmd, sink) => {}
+                Some(Command::UnlockParental(pin)) => st.unlock(pin, sink),
+                Some(Command::LockParental) => {
+                    st.limits.lock();
+                    st.limits_changed(sink);
+                }
+                Some(Command::ReadParental) => st.read_limits(),
+                Some(Command::AskForFeature(feature)) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::parental::ask_for_feature(&conn, me, feature).await;
+                        sink(Event::FeatureAskedFor { feature, result });
+                    });
+                }
+                Some(Command::AskForPlaytime) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    let clock = st.limits.clock();
+                    let today = st.limits.now().today(clock);
+                    tokio::spawn(async move { sink(Event::PlaytimeAskedFor(crate::parental::ask_for_playtime(&conn, me, today, clock).await)) });
+                }
+                Some(Command::LoadFamilyActivity { family_id, language }) => {
+                    let (conn, sink, country) = (st.conn.clone(), sink.clone(), st.country.clone());
+                    tokio::spawn(async move {
+                        let activity = crate::parental::activity(&conn, family_id, unix_now(), &country, &language).await;
+                        sink(Event::FamilyActivity { family_id, activity });
+                    });
                 }
                 Some(Command::LogOut) => {
                     st.record_active_unconnected_play();
@@ -1516,22 +1606,7 @@ async fn online(
                         });
                     }
                 }
-                Some(Command::StopGame { app_id }) => {
-                    if let Some(flag) = st.stop_flags.get(&app_id) {
-                        flag.store(true, std::sync::atomic::Ordering::Release);
-                    }
-                    if let Some(stop) = st.starts.get(&app_id).and_then(std::sync::Weak::upgrade)
-                        && !stop.swap(true, std::sync::atomic::Ordering::Relaxed)
-                    {
-                        // The call of the moment may still take a while.
-                        sink(Event::LaunchCancelled { app_id });
-                    }
-                    if let Some(dir) = st.official.get(&app_id).cloned() {
-                        tokio::task::spawn_blocking(move || launch::kill_in_folder(&dir));
-                    } else if let Some(pid) = st.running.get(&app_id).copied() {
-                        tokio::task::spawn_blocking(move || launch::kill_tree(pid));
-                    }
-                }
+                Some(Command::StopGame { app_id }) => st.stop_game(app_id, sink),
                 Some(Command::ForgetAccount { account }) => store::remove(&account),
                 Some(Command::SendMessage { to, text }) => st.send_message(to, text, sink),
                 Some(Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add }) => {
@@ -2376,9 +2451,11 @@ async fn online(
                     }
                 }
             },
+            Some(limits) = limits_rx.recv() => st.limits_told(limits, sink),
+            _ = minute.tick() => st.count_minute(sink),
             Some(apps) = apps_rx.recv() => {
                 st.keep_apps(&apps);
-                sink(Event::Apps(apps));
+                st.show_apps(sink);
                 // Installs queued while the saved library was showing go now.
                 if !st.apps_fresh {
                     st.apps_fresh = true;
@@ -2982,6 +3059,13 @@ impl Online {
                     let n: proto::webui::CFamilyGroupsClientNotifyRunningAppsNotification = p.body()?;
                     self.family_running = n.running_apps.iter().map(|a| (a.appid(), a.playing_members.iter().map(|m| m.member_steamid()).collect())).collect();
                     sink(Event::FamilyRunning(self.family_running.clone()));
+                } else if name.starts_with("ParentalClient.NotifySettingsChange") {
+                    let n: proto::webui::CParentalParentalSettingsChangeNotification = p.body()?;
+                    self.limits.set(n.serialized_settings());
+                    self.limits_changed(sink);
+                } else if name.starts_with("ParentalClient.NotifyPlaytimeUsed") {
+                    let n: proto::webui::CParentalPlaytimeUsedNotification = p.body()?;
+                    self.limits.told_minutes(n.day_of_week(), n.minutes_used());
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));
@@ -4534,8 +4618,163 @@ impl Online {
         asking.is_some_and(|yes| yes || has_installed(&libraries(self.steam_root.as_deref()), app_id) == Some(false))
     }
 
+    /// Whether the limits of the account stand against `cmd`. Whoever asked for
+    /// it is told.
+    fn refused(&self, cmd: &Command, sink: &Sink) -> bool {
+        let Some((why, tell)) = self.limits.refuses(cmd, self.limits.clock()) else { return false };
+        // Proton and the runtimes are no games.
+        if let (Command::Install(req), model::parental::Blocked::App(_)) = (cmd, why)
+            && (self.tools.iter().any(|t| t.app_id == req.app_id) || self.apps.get(&req.app_id).is_some_and(crate::tools::is_tool))
+        {
+            return false;
+        }
+        tracing::debug!("not carried out, {why:?}");
+        if tell {
+            sink(Event::ParentalBlocked(why));
+        }
+        true
+    }
+
+    /// The part of the library that is allowed.
+    fn show_apps(&self, sink: &Sink) {
+        sink(Event::Apps(self.apps.values().filter(|a| !crate::parental::hides(self.limits.now(), a)).cloned().collect()));
+    }
+
+    /// Other limits apply now.
+    fn limits_changed(&mut self, sink: &Sink) {
+        self.limits.tell_others(self.limits.clock());
+        *self.kept_out.lock().unwrap() = self.limits.now().no_community().to_vec();
+        sink(Event::Parental(self.limits.now().clone()));
+        self.show_apps(sink);
+        if self.limits.now().locked() {
+            // What the PIN has opened on Steam's website closes.
+            self.web = Default::default();
+            self.web_window = Default::default();
+        }
+    }
+
+    fn read_limits(&self) {
+        let (conn, tx) = (self.conn.clone(), self.limits_tx.clone());
+        tokio::spawn(async move { tx.send(Limits::Settings(crate::parental::fetch(&conn).await)) });
+    }
+
+    fn unlock(&mut self, pin: model::Secret, sink: &Sink) {
+        use model::parental::BadPin;
+        let known = match self.limits.unlock(&pin) {
+            Ok(known) => known,
+            Err(why) => return sink(Event::ParentalUnlocked(Err(why))),
+        };
+        if known {
+            self.limits_changed(sink);
+            sink(Event::ParentalUnlocked(Ok(())));
+        }
+        if self.link != Link::Online {
+            if !known {
+                sink(Event::ParentalUnlocked(Err(BadPin::Offline)));
+            }
+            return;
+        }
+        let (conn, tx, session_id) = (self.conn.clone(), self.limits_tx.clone(), crate::market::new_session_id());
+        tokio::spawn(async move {
+            let token = crate::parental::token(&conn, &pin, &session_id).await;
+            tx.send(Limits::Pin { opens: !known, session_id, token })
+        });
+    }
+
+    fn limits_told(&mut self, limits: Limits, sink: &Sink) {
+        match limits {
+            Limits::Settings(Ok(settings)) => {
+                self.limits.set(&settings);
+                self.limits_changed(sink);
+            }
+            Limits::Settings(Err(e)) => {
+                tracing::warn!("the limits of the account: {e}");
+                sink(Event::Parental(self.limits.now().clone()));
+            }
+            Limits::Pin { opens, session_id, token: Ok(token) } => {
+                if opens {
+                    self.limits.opened();
+                    self.limits_changed(sink);
+                    sink(Event::ParentalUnlocked(Ok(())));
+                }
+                // Family View may have come back while Steam was asked.
+                if !self.limits.now().locked() {
+                    self.web = crate::market::Cache::opened(session_id, token);
+                    self.web_window = Default::default();
+                }
+            }
+            Limits::Pin { opens: true, token: Err(code), .. } => {
+                // 0 is no answer at all, which says nothing about the PIN.
+                let why = if code == 0 { model::parental::BadPin::Offline } else { self.limits.wrong() };
+                sink(Event::ParentalUnlocked(Err(why)));
+            }
+            Limits::Pin { token: Err(code), .. } => tracing::warn!("Steam's website stays in Family View ({code})"),
+            Limits::NotSent(minutes) => self.limits.not_sent(minutes),
+        }
+    }
+
+    fn stop_game(&self, app_id: AppId, sink: &Sink) {
+        if let Some(flag) = self.stop_flags.get(&app_id) {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(stop) = self.starts.get(&app_id).and_then(std::sync::Weak::upgrade)
+            && !stop.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            // The call of the moment may still take a while.
+            sink(Event::LaunchCancelled { app_id });
+        }
+        if let Some(dir) = self.official.get(&app_id).cloned() {
+            tokio::task::spawn_blocking(move || launch::kill_in_folder(&dir));
+        } else if let Some(pid) = self.running.get(&app_id).copied() {
+            tokio::task::spawn_blocking(move || launch::kill_tree(pid));
+        }
+    }
+
+    /// Once a minute: the time of the games that run, and what ends with it.
+    fn count_minute(&mut self, sink: &Sink) {
+        if !self.limits.now().enabled() {
+            return;
+        }
+        let clock = self.limits.clock();
+        let others = crate::parental::others(launch::is_alive);
+        // Valve's own programs count the time of the games that they run.
+        let games: Vec<_> = self.playing.iter().map(|(id, _)| *id).filter(|id| self.limits.now().counts(*id)).collect();
+        let tick = self.limits.tick(clock, !games.is_empty() || !others.is_empty());
+        if tick.changed {
+            self.limits_changed(sink);
+        }
+        if let Some((day, minutes)) = tick.report.filter(|_| self.link == Link::Online) {
+            self.limits.sent();
+            let (conn, me, tx) = (self.conn.clone(), self.me, self.limits_tx.clone());
+            tokio::spawn(async move {
+                if let Err(e) = crate::parental::report(&conn, me, (day, minutes)).await {
+                    tracing::warn!("the minutes of today didn't get to Steam: {e}");
+                    let _ = tx.send(Limits::NotSent((day, minutes)));
+                }
+            });
+        }
+        sink(Event::PlaytimeLeft(tick.left));
+        if let Some(why) = tick.over {
+            // A game that takes its time to close is told again, the player isn't.
+            if tick.ended {
+                tracing::info!("no time left to play ({why:?}), closing the games");
+                // What isn't Steam's has no number.
+                sink(Event::ParentalBlocked(model::parental::Blocked::Time(games.first().copied().unwrap_or(0), why)));
+            }
+            games.into_iter().for_each(|id| self.stop_game(id, sink));
+            for pid in others {
+                tokio::task::spawn_blocking(move || launch::kill_tree(pid));
+            }
+        }
+        self.limits.tell_others(clock);
+    }
+
     fn launch_or_give_up(&mut self, app_id: AppId, dir: &std::path::Path, args: &crate::LaunchArgs, sink: &Sink, exit_tx: &mpsc::UnboundedSender<(AppId, Option<std::path::PathBuf>)>) {
-        let _ = self.launch(app_id, dir, args, sink, exit_tx);
+        // The wait for saves and shaders can be long, and the time over since.
+        match self.limits.refuses_game(app_id, self.limits.clock()) {
+            Some(why) => sink(Event::ParentalBlocked(why)),
+            None => _ = self.launch(app_id, dir, args, sink, exit_tx),
+        }
         self.launch_given_up(app_id, sink);
     }
 
@@ -5490,10 +5729,17 @@ impl Online {
         self.me = info.steam_id;
         self.cell_id = info.cell_id;
         self.auth = crate::ipc::Auth::new(info.public_ip);
-        self.web = Default::default();
+        self.web = self.web.again();
         self.pages.clear();
         self.remote_pcs = crate::client_comm::Watch::new(info.instance);
         self.record_active_unconnected_play();
+        let before = self.limits.now().clone();
+        if self.limits.signed_in(info.parental.as_deref(), info.flags, info.time) {
+            self.read_limits();
+        }
+        if *self.limits.now() != before {
+            self.limits_changed(sink);
+        }
         self.set_link(Link::Online, sink);
         sink(Event::LoggedIn { steam_id: self.me, account: self.account.clone() });
         self.connected(sink);
@@ -5588,7 +5834,7 @@ impl Online {
         sink(Event::Link(Link::Offline));
         sink(Event::LoggedIn { steam_id: self.me, account: self.account.clone() });
         sink(Event::AccountInfo { persona_name: name, country: cache.country });
-        sink(Event::Apps(cache.apps));
+        self.show_apps(sink);
         sink(Event::Friends(self.friends.iter().map(|(k, v)| (*k, *v)).collect()));
         sink(Event::Personas(self.personas.values().cloned().collect()));
     }
@@ -5623,6 +5869,7 @@ impl Online {
                 .map(|p| Persona { steam_id: p.steam_id, name: p.name.clone(), avatar_hash: p.avatar_hash.clone(), last_logoff: p.last_logoff, ..Default::default() })
                 .collect(),
             saved: unix_now(),
+            limited: self.limits.now().enabled(),
         };
         tokio::task::spawn_blocking(move || offline::save_account(&cache));
     }
@@ -6475,6 +6722,9 @@ mod reorder_tests {
             personas: HashMap::from([(friend, model::Persona { steam_id: friend, state: model::PersonaState::Online, ..Default::default() })]),
             friend_games: HashMap::new(),
             family: Default::default(),
+            limits: Default::default(),
+            limits_tx: tokio::sync::mpsc::unbounded_channel().0,
+            kept_out: Default::default(),
             family_running: HashMap::new(),
             apps: HashMap::new(),
             playing: vec![(730, 1234)],
@@ -7666,7 +7916,7 @@ mod reorder_tests {
         let ids = |pcs: &[crate::client_comm::Pc]| pcs.iter().map(|p| p.id).collect::<Vec<_>>();
         assert_eq!(ids(&computers(&st, &mut old_sent).await), [7, 9], "Steam gave this session no number");
         let (conn, mut sent) = net::Connection::loopback();
-        st.reconnected(conn, super::Logon { steam_id: me, heartbeat: 60, cell_id: 0, public_ip: 0, instance: 9 }, &(std::sync::Arc::new(|_| {}) as crate::Sink));
+        st.reconnected(conn, super::Logon { steam_id: me, heartbeat: 60, cell_id: 0, public_ip: 0, instance: 9, flags: 0, parental: None, time: 0 }, &(std::sync::Arc::new(|_| {}) as crate::Sink));
         let pcs = computers(&st, &mut sent).await;
         assert_eq!(ids(&pcs), [7]);
 

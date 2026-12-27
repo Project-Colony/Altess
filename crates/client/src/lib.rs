@@ -74,6 +74,7 @@ mod session;
 pub mod tools;
 pub mod state;
 pub mod store;
+pub mod parental;
 
 pub use auth::Guard;
 pub use cloud_game::machine_name;
@@ -544,6 +545,17 @@ pub enum Command {
     OpenWebPage(web_window::WebPage),
     /// Voice chat: calls, its settings and the microphone test.
     Voice(model::voice::VoiceOp),
+    /// End Family View with its PIN, until the next start or [`Command::LockParental`].
+    UnlockParental(model::Secret),
+    LockParental,
+    /// The limits of the account could not be read: try again.
+    ReadParental,
+    /// Ask the adults of the family to open a part of Steam.
+    AskForFeature(model::parental::Feature),
+    /// Ask them for more time to play today.
+    AskForPlaytime,
+    /// What the family plays, and what its children have asked for.
+    LoadFamilyActivity { family_id: u64, language: String },
     LogOut,
 }
 
@@ -771,6 +783,12 @@ impl std::fmt::Debug for Command {
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
+            Command::UnlockParental(pin) => f.debug_tuple("UnlockParental").field(pin).finish(),
+            Command::LockParental => f.write_str("LockParental"),
+            Command::ReadParental => f.write_str("ReadParental"),
+            Command::AskForFeature(feature) => f.debug_tuple("AskForFeature").field(feature).finish(),
+            Command::AskForPlaytime => f.write_str("AskForPlaytime"),
+            Command::LoadFamilyActivity { family_id, language } => f.debug_struct("LoadFamilyActivity").field("family_id", family_id).field("language", language).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -1110,6 +1128,19 @@ pub enum Event {
     /// Answer to a [`Command::WebPage`] request.
     WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),
+    /// The limits of the account, each time that something about them changes.
+    Parental(model::parental::Parental),
+    /// The limits don't allow what was asked for.
+    ParentalBlocked(model::parental::Blocked),
+    /// Answer to [`Command::UnlockParental`].
+    ParentalUnlocked(Result<(), model::parental::BadPin>),
+    /// Answers to [`Command::AskForFeature`] and [`Command::AskForPlaytime`],
+    /// with Steam's number for the error, 0 without a connection.
+    FeatureAskedFor { feature: model::parental::Feature, result: Result<(), i32> },
+    PlaytimeAskedFor(Result<(), i32>),
+    /// How many minutes the running game may still run, once a minute.
+    PlaytimeLeft(Option<u32>),
+    FamilyActivity { family_id: u64, activity: model::parental::FamilyActivity },
 }
 
 /// How the client is connected to Steam right now.
