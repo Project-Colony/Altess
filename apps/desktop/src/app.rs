@@ -1106,6 +1106,7 @@ impl SteamApp {
                 Event::ControllerLayoutApplied { app_id, source } => {
                     self.overlay.set_controller_applied(*app_id, source.clone());
                 }
+                Event::GroupChanged { .. } | Event::GroupPictureSet { .. } => crate::steam::group_settings::answered(self, now, &e),
                 Event::MoveFinished { result: Ok(_), .. } | Event::RestoreFinished { result: Ok(_), .. } => {
                     if let Ok(l) = local::load(Some(self.local.steam_root.clone())) {
                         self.local = l;
