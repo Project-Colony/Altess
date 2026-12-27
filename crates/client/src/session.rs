@@ -2019,6 +2019,7 @@ async fn online(
                     }
                     sink(Event::AppFollowed { app_id, result });
                 }),
+                Some(Command::LoadWallet) => st.load_wallet(sink),
                 Some(Command::LoadCart) => st.load_cart(sink),
                 Some(Command::CartAdd { package_id, gift, gift_to }) => st.cart_add(package_id, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
@@ -3363,6 +3364,17 @@ impl Online {
                 }
                 Ok(None) => tracing::info!("Steam names no country for the wallet"),
                 Err(e) => tracing::warn!("country of the wallet: {e}"),
+            }
+        });
+    }
+
+    fn load_wallet(&self, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        tokio::spawn(async move {
+            match crate::account::wallet(&conn).await {
+                Ok(Some((balance, currency, pending))) => sink(Event::Wallet { balance, currency, pending }),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("wallet: {e}"),
             }
         });
     }
@@ -6198,7 +6210,7 @@ mod reorder_tests {
         assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("US"), false));
 
         // Steam names the wallet's country.
-        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()) };
+        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()), ..Default::default() };
         let mut reply = |code: i32, country: &str| {
             let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
             let p = asked.find(|p| p.header.target_job_name() == "UserAccount.GetClientWalletDetails#1").expect("not asked");
@@ -6223,6 +6235,32 @@ mod reorder_tests {
             assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
         }
         assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_wallet_can_be_asked_for() {
+        use proto::webui::CUserAccountGetWalletDetailsResponse as Details;
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut wallets) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| {
+            if let crate::Event::Wallet { balance, currency, pending } = e {
+                let _ = tx.send((balance, currency, pending));
+            }
+        });
+        let full = Details { has_wallet: Some(true), balance: Some(1500), delayed_balance: Some(20), currency_code: Some(3), ..Default::default() };
+        // No wallet, or an answer without its balance, leaves the one that is known.
+        for (answer, news) in [(full.clone(), Some((1500, 3, 20))), (Details { has_wallet: Some(false), ..full.clone() }, None), (Details { balance: None, ..full }, None)] {
+            st.load_wallet(&sink);
+            tokio::task::yield_now().await;
+            let p = net::Packet::decode(&sent.try_recv().expect("not asked")).unwrap().unwrap();
+            assert_eq!(p.header.target_job_name(), "UserAccount.GetClientWalletDetails#1");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(1), ..Default::default() };
+            conn.receive(net::Packet { header, body: proto::Message::encode_to_vec(&answer), ..p });
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert_eq!(wallets.try_recv().ok(), news);
+        }
     }
 
     #[tokio::test]
