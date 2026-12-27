@@ -8,6 +8,7 @@
 //! here opens a browser except links to other websites.
 
 mod achievements;
+mod compose;
 pub mod demo;
 mod files;
 mod forum;
@@ -416,6 +417,9 @@ pub struct HubView {
     user_game_search: String,
     /// What is written in the search field of a forum or of a thread.
     topic_search: String,
+    /// What is being written, by where it goes: the address of a thread, the
+    /// key of a forum without its page.
+    drafts: HashMap<String, compose::Draft>,
 }
 
 impl HubView {

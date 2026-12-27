@@ -18,6 +18,8 @@ pub(super) mod item;
 mod rows;
 #[path = "hub_wall.rs"]
 pub(super) mod wall;
+#[path = "hub_write.rs"]
+mod write;
 
 /// The width of Steam's community pages.
 pub(super) const WIDE: f32 = 948.0;

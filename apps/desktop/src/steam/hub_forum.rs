@@ -1,8 +1,8 @@
 //! The discussions of a game in the Steam interface: a forum with its topics,
-//! and a thread. Starting a topic and answering one lead to Steam's own page.
+//! and a thread. The fields to write in are in `hub_write.rs`.
 
 use super::*;
-use crate::builtin::hub::{HubView, Io, View, error, rich};
+use crate::builtin::hub::{HubView, Io, View, compose, error, rich};
 use crate::steam::glyphs;
 use client::hub::{Post, Topic};
 use egui::{Margin, Pos2, Response, Stroke, pos2};
@@ -19,6 +19,8 @@ fn forum_url(app: AppId, forum: &str) -> String {
 }
 
 pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: AppId, forum: &str) {
+    let draft_for = format!("{app}/{forum}");
+    hv.topic_posted(ui.ctx(), io, &draft_for);
     let page_key = format!("forum{app}/{forum}");
     let page = hv.pages.get(&page_key).copied().unwrap_or(1);
     let key = hub::topics_key(app, forum, page);
@@ -50,6 +52,12 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         ui,
         &mut (hv, io),
         |ui, (hv, io)| {
+            if let Some(form) = data.new_topic.as_ref().filter(|_| hv.drafts.get(&draft_for).is_some_and(|d| d.open)) {
+                match compose::topic_barred(io, form) {
+                    Some(why) => write::barred(ui, why),
+                    None => write::topic(hv, ui, io, &draft_for, form),
+                }
+            }
             let mut go = parts::pages(ui, "topics-top", &shown, page, pages);
             ui.add_space(2.0);
             if data.topics.is_empty() {
@@ -75,8 +83,14 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
             }
             ui.add_space(10.0);
             parts::panel(ui, Margin { left: 14, right: 14, top: 16, bottom: 16 }, |ui| {
-                if start_button(ui).clicked() {
-                    crate::links::open_http(&forum_url(app, forum));
+                if data.new_topic.is_none() {
+                    // The page does not say how, so Steam's own has to do it.
+                    if start_button(ui).on_hover_text(crate::links::where_it_opens()).clicked() {
+                        crate::links::open_http(&forum_url(app, forum));
+                    }
+                } else if start_button(ui).clicked() {
+                    let draft = hv.drafts.entry(draft_for.clone()).or_default();
+                    draft.open = !draft.open;
                 }
             });
             if !data.forums.is_empty() {
@@ -123,7 +137,7 @@ fn start_button(ui: &mut Ui) -> Response {
     w::gradient_rounded(ui.painter(), rect, w::mix(hex(0x216489), web::LINK, 0.5 * k), w::mix(hex(0x17435c), web::LINK, 0.4 * k), false, CornerRadius::same(2));
     s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(hex(0xa4d7f5), Color32::WHITE, k));
     s::focus(ui, &resp, rect, CornerRadius::same(2));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::links::where_it_opens())
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The panel that leads to the rules of the discussions.
@@ -201,6 +215,7 @@ pub fn topic_row(ui: &mut Ui, topic: &Topic) -> Response {
 }
 
 pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url: &str) {
+    hv.reply_posted(ui.ctx(), io, url);
     let page = hv.pages.get(url).copied().unwrap_or(1);
     let key = hub::thread_key(url, page);
     let lang = io.lang();
@@ -223,6 +238,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
     if app == 0 {
         steams_own(ui, io, &data.forum);
     }
+    let answers = data.reply.is_some() && io.state.steam_id != 0;
     ui.add_space(19.0);
     parts::columns(
         ui,
@@ -245,7 +261,8 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
                 notice(ui, glyphs::LOCK, t!("This topic has been locked"), hex(0x4a3a2e), hex(0xd5b28a));
             }
             let rest = Theme { text: hex(0xdbdbdb), accent: hex(0xdbdbdb), ..t.clone() };
-            opening(hv, ui, &rest, io, &data.title, &data.op);
+            let answer_to = answers.then_some(url);
+            opening(hv, ui, &rest, io, &data.title, &data.op, answer_to);
             ui.add_space(8.0);
             let pages = data.total.div_ceil(data.page_size.max(1)).max(1);
             let first = (page - 1) * data.page_size;
@@ -254,7 +271,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
             ui.add_space(12.0);
             let rest = Theme { text: hex(0xacb2b8), accent: hex(0xebebeb), ..t.clone() };
             for (i, post) in data.posts.iter().enumerate() {
-                answer(hv, ui, &rest, io, post, first + i as u32 + 1);
+                answer(hv, ui, &rest, io, post, first + i as u32 + 1, answer_to);
                 ui.add_space(1.5);
             }
             if data.posts.len() > 5 {
@@ -264,7 +281,13 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
             if let Some(page) = go {
                 hv.pages.insert(url.to_owned(), page);
             }
-            if !data.locked {
+            if let Some(target) = data.reply.as_ref().filter(|_| answers) {
+                ui.add_space(12.0);
+                if write::answer(hv, ui, io, url, t!("Say something…"), t!("Post a reply")) {
+                    // The answer will stand at the end.
+                    hv.send_reply(io, url, target, (data.total + 1).div_ceil(data.page_size.max(1)));
+                }
+            } else if !data.locked {
                 ui.add_space(12.0);
                 if web::button(ui, t!("Post a reply"), Look::Tint).on_hover_text(crate::links::where_it_opens()).clicked() {
                     crate::links::open_http(url);
@@ -369,9 +392,26 @@ fn text(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, post: &Post, size
     ui.allocate_rect(Rect::from_min_max(place.min, pos2(place.right(), child.min_rect().bottom())), Sense::hover());
 }
 
+/// "Quote" at the top right of a post, while the pointer is over it. `to` is the
+/// discussion the answer goes to.
+fn quote(hv: &mut HubView, ui: &Ui, rect: Rect, post: &Post, to: Option<&str>) {
+    let Some(url) = to.filter(|_| !post.raw.is_empty()) else { return };
+    let place = Rect::from_min_size(pos2(rect.right() - 47.0, rect.top() + 14.0), vec2(34.0, 28.0));
+    let resp = web::spot(ui, ("quote", post.id), place, t!("Quote"));
+    if !(ui.rect_contains_pointer(rect) || resp.has_focus()) {
+        return;
+    }
+    let k = web::over(ui, &resp);
+    ui.painter().rect_filled(place, CornerRadius::same(3), Color32::from_black_alpha(51));
+    glyphs::paint(ui, Rect::from_center_size(place.center(), egui::Vec2::splat(14.0)), glyphs::QUOTE, w::mix(hex(0x939393), Color32::WHITE, k));
+    if resp.on_hover_text(t!("Quote")).clicked() {
+        hv.quote(ui.ctx(), url, post, url.trim_end_matches('/').ends_with(&format!("/{}", post.id)));
+    }
+}
+
 /// The post that opens the topic, under its title.
-fn opening(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, title: &str, post: &Post) {
-    boxed(ui, hex(0x212f43), true, |ui| {
+fn opening(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, title: &str, post: &Post, to: Option<&str>) {
+    let rect = boxed(ui, hex(0x212f43), true, |ui| {
         let at = ui.cursor().min;
         author(ui, io, at, post, Color32::WHITE, (11.0, web::GREY));
         ui.add_space(76.5);
@@ -394,10 +434,11 @@ fn opening(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, title: &str, p
             None => ui.add_space(30.0),
         }
     });
+    quote(hv, ui, rect, post, to);
 }
 
 /// An answer, 10 points narrower than the opening post.
-fn answer(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, post: &Post, number: u32) {
+fn answer(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, post: &Post, number: u32, to: Option<&str>) {
     let wide = ui.available_width() - 10.0;
     ui.scope(|ui| {
         ui.set_max_width(wide);
@@ -409,6 +450,7 @@ fn answer(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, post: &Post, nu
             ui.add_space(45.0);
         });
         s::line(ui.painter(), rect.max - vec2(14.0, 21.0), Align::Max, &format!("#{number}"), w::font(12.0), hex(0x56707f));
+        quote(hv, ui, rect, post, to);
     });
 }
 
