@@ -7,6 +7,7 @@
 //! - `cloud-pending.json`: games whose saves still need uploading.
 //! - `cloud-open.json`: games that were started and that Steam Cloud still
 //!   waits for. What is in it when Aurora starts, an earlier run left behind.
+//! - `private-apps.json`: the games marked as private, as Steam last told.
 //! - `stats/<app>.json`: a game's stats and achievements, with changes made
 //!   offline that still need sending.
 //!
@@ -70,6 +71,20 @@ pub fn save_account(cache: &AccountCache) {
         return; // Never replace a good snapshot with an empty one.
     }
     write(&dir(cache.steam_id).join("account.json"), cache);
+}
+
+/// The games that Steam last called private, for as long as it doesn't tell.
+/// `None`: it never did on this computer.
+pub fn private_apps(steam_id: SteamId) -> Option<Vec<AppId>> {
+    read(&private_path(steam_id))
+}
+
+pub(crate) fn save_private_apps(steam_id: SteamId, apps: &[AppId]) {
+    write(&private_path(steam_id), &apps);
+}
+
+fn private_path(steam_id: SteamId) -> PathBuf {
+    dir(steam_id).join("private-apps.json")
 }
 
 /// One stretch of play while not connected to Steam.
@@ -172,6 +187,19 @@ pub fn add_cloud_open(steam_id: SteamId, app_id: AppId, install_dir: &Path) {
 /// Returns whether the game was in the list.
 pub fn remove_cloud_open(steam_id: SteamId, app_id: AppId) -> bool {
     note_game(&cloud_open_path(steam_id), app_id, None)
+}
+
+/// The game was moved: its waiting saves are in this folder now. A sign-in of
+/// another account may have left them, so this looks at every one.
+pub fn game_moved(app_id: AppId, install_dir: &Path) {
+    for account in std::fs::read_dir(crate::store::config_dir().join("offline")).into_iter().flatten().flatten() {
+        for list in ["cloud-pending.json", "cloud-open.json"] {
+            let path = account.path().join(list);
+            if read::<Vec<(AppId, PathBuf)>>(&path).is_some_and(|games| games.iter().any(|(app, _)| *app == app_id)) {
+                note_game(&path, app_id, Some(install_dir));
+            }
+        }
+    }
 }
 
 /// Put a game into one of these lists, or take it out with `None`. Returns

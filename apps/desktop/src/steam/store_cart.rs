@@ -36,15 +36,20 @@ impl Store {
             }
             left.add_space(8.0);
         }
-        let side = Rect::from_min_size(pos2(all.right() - SIDE, all.top()), vec2(SIDE, 150.0));
+        // The other way to pay takes a line of its own, where there are two.
+        let other = if crate::links::in_window() { 26.0 } else { 0.0 };
+        let side = Rect::from_min_size(pos2(all.right() - SIDE, all.top()), vec2(SIDE, 150.0 + other));
         let p = ui.painter();
         p.rect_filled(side, CornerRadius::same(2), web::ROW);
         s::line(p, side.min + vec2(16.0, 25.0), Align::Min, &t!("{n} item(s) in your cart", n = lines.len()), w::font_medium(14.0), Color32::WHITE);
         let help = p.layout(t!("Payment happens on Steam's checkout page. Your cart is already there.").to_owned(), w::font(12.0), web::GREY, SIDE - 32.0);
         p.galley(side.min + vec2(16.0, 44.0), help, web::GREY);
-        let button = Rect::from_min_max(pos2(side.left() + 16.0, side.bottom() - 52.0), side.max - vec2(16.0, 16.0));
+        let button = Rect::from_min_max(pos2(side.left() + 16.0, side.bottom() - 52.0 - other), side.max - vec2(16.0, 16.0 + other));
         if web::button_at(ui, "checkout", button, t!("Continue to payment"), Look::Main).clicked() {
-            crate::links::open_http("https://store.steampowered.com/cart");
+            crate::links::open_http(super::more::CART);
+        }
+        if other > 0.0 && web::link_at(ui, "browser", button.left_bottom() + vec2(0.0, 21.0), t!("Pay in the browser instead"), w::font(12.0), web::LINK).clicked() {
+            crate::links::open_in_browser(super::more::CART);
         }
         let on = Rect::from_min_size(pos2(side.left(), side.bottom() + 10.0), vec2(SIDE, 32.0));
         if web::button_at(ui, "shop", on, t!("Continue shopping"), Look::Tint).clicked() {
@@ -114,6 +119,38 @@ fn cart_line(ui: &mut Ui, state: &client::State, line: &model::CartLine, name: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cart_names_the_browser_only_beside_the_window() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap();
+        let line = model::CartLine { line_item_id: 1, package_id: 2, ..Default::default() };
+        let mut bench = Bench::new();
+        let mut at = |text: &str| {
+            let texts = bench.frame(|store, ui, _, ctx| store.steam_cart_lines(ui, ctx, std::slice::from_ref(&line), &[])).1;
+            texts.iter().find(|t| t.1 == text).map(|t| t.0)
+        };
+        let alone = at("Continue to payment").expect("the button");
+        assert_eq!(at("Pay in the browser instead"), None);
+        crate::links::use_web_window(Some(&client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0)));
+        let (button, other) = (at("Continue to payment"), at("Pay in the browser instead"));
+        crate::links::use_web_window(None);
+        assert_eq!(button, Some(alone), "the button stays where it is");
+        assert!(other.expect("the other way").top() > alone.bottom());
+    }
+
+    #[test]
+    fn the_way_to_the_payment_fits_a_narrow_window_in_auroras_own_look() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap();
+        crate::links::use_web_window(Some(&client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0)));
+        let mut bench = Bench::new();
+        bench.theme = Theme::nevko();
+        bench.state.cart = Some(vec![model::CartLine { line_item_id: 1, package_id: 2, ..Default::default() }]);
+        let width = 620.0;
+        let texts = bench.frame(|store, ui, t, ctx| _ = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))), |ui| store.cart_page(ui, t, ctx))).1;
+        crate::links::use_web_window(None);
+        let row: Vec<_> = texts.iter().filter(|t| t.1.starts_with("Pay in the browser") || t.1.starts_with("Payment happens")).collect();
+        assert!(row.len() == 2 && row.iter().all(|t| t.0.right() <= width), "{row:?}");
+    }
 
     #[test]
     fn a_line_of_the_cart_is_a_dark_row_with_its_picture() {

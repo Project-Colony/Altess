@@ -514,7 +514,7 @@ impl Profile {
         if !open {
             return;
         }
-        let owned = ctx.state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc()).count());
+        let owned = ctx.state.apps.as_ref().map(|_| super::listed(ctx.state, ctx.local).count());
         let games = match ctx.state.player_games.get(&id) {
             Some(Ok(g)) if mine && g.is_empty() => owned.map(|n| n.to_string()).unwrap_or_default(),
             Some(Ok(g)) => g.len().to_string(),

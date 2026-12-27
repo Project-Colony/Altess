@@ -130,6 +130,7 @@ glyph!(BELL_OFF, r##"<path d="M8 1.6c-3 0-4.4 2.1-4.4 4.8v3L1.7 11.6v.9h12.6v-.9
 glyph!(CHANNEL, r##"<path d="M2 3.4h12v1.8H2zM2 7.1h12v1.8H2zM2 10.8h8v1.8H2z"/>"##);
 glyph!(SPEAKER, r##"<path d="M1 5.6h2.8L8 2v12l-4.2-3.6H1z"/><path d="M10.4 5.2c1.6 1.4 1.6 4.2 0 5.6M12.4 3.2c2.9 2.5 2.9 7.1 0 9.6" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
 
+glyph!(MICROPHONE, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
     egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color).paint_at(ui, rect);
@@ -158,7 +159,7 @@ mod tests {
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
-            FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER,
+            FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

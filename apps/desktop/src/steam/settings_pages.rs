@@ -9,22 +9,41 @@
 
 use super::*;
 use crate::builtin::settings_account::{AccountPages, AccountView};
+use crate::overlay_keys::{Ask, Chord, OverlayKeys, Which};
 use crate::builtin::storage_ui::{RestoreDialog, StorageDialog};
 use crate::steam::glyphs::{self as g, Glyph};
 use crate::steam::settings_window::{self as window, Entry};
+use crate::steam::system_info;
 use egui::{Color32, Rect, pos2};
 use ui::steam_style as s;
 
+#[path = "settings_devices.rs"]
+mod devices;
+#[path = "settings_notifications.rs"]
+mod notifications;
 #[path = "settings_storage.rs"]
 mod storage;
+#[path = "settings_voice.rs"]
+mod voice;
 
 /// Where Steam manages the authenticator, its backup codes and the devices.
 const STEAM_GUARD: &str = "https://store.steampowered.com/twofactor/manage";
 
+pub(super) use notifications::WEBSITE as NOTIFICATIONS_WEBSITE;
+
 /// What this view remembers between frames.
 #[derive(Default)]
 pub(super) struct State {
+    devices: devices::State,
+    notifications: notifications::State,
     storage: storage::State,
+    voice: voice::State,
+}
+
+impl State {
+    pub(super) fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.devices.on_event(event, ctx);
+    }
 }
 
 fn entries() -> Vec<Entry<'static, Section>> {
@@ -51,6 +70,7 @@ fn entries() -> Vec<Entry<'static, Section>> {
         page(Section::Accessibility, t!("Accessibility"), g::ACCESS),
         Entry::Line,
         page(Section::Controller, t!("Controller|steam"), g::CONTROLLER),
+        page(Section::Voice, t!("Voice"), g::MICROPHONE),
         Entry::Line,
         page(Section::Appearance, t!("Appearance"), g::PALETTE),
         page(Section::Plugins, t!("Plugins"), g::PLUG),
@@ -67,6 +87,15 @@ impl Settings {
         if let Some(section) = window::list(ui, t!("Aurora Settings"), &list, self.section) {
             self.section = section;
             self.acct.open(AccountView::Home);
+        }
+        if self.section != Section::Security {
+            self.steam.devices.left();
+        }
+        if self.section != Section::Notifications {
+            self.steam.notifications.left();
+        }
+        if self.section != Section::Voice {
+            self.steam.voice.left(ctx);
         }
         let name = list.iter().find_map(|e| if let Entry::Page(section, name, _) = e { (*section == self.section).then_some(*name) } else { None });
         let (title, back) = match self.acct.view {
@@ -85,15 +114,18 @@ impl Settings {
             Section::Account => account(ui, t, ctx, &mut self.acct),
             Section::Friends => friends(ui, ctx, &self.flags),
             Section::Family => self.acct.steam_family(ui, t, ctx),
-            Section::Security => security(ui, ctx, &mut self.acct),
-            Section::Notifications => notifications(ui, &self.flags),
+            Section::Security => {
+                security(ui, ctx, &mut self.acct);
+                devices::show(ui, ctx, &mut self.steam.devices);
+            }
+            Section::Notifications => notifications::show(ui, ctx, &self.flags, &mut self.steam.notifications),
             Section::Interface => interface(ui, ctx, &self.flags, &mut self.handler),
             Section::Store => _ = ctx.settings_for("store", ui),
             Section::Library => _ = ctx.settings_for("library", ui),
             Section::Downloads => _ = ctx.settings_for("downloads", ui),
             Section::Folders => {}
             Section::Cloud => cloud(ui, &self.flags),
-            Section::Overlay => in_game(ui, ctx, &self.flags),
+            Section::Overlay => in_game(ui, t, ctx, &self.flags, &mut self.ask_keys),
             Section::Compatibility => {
                 compatibility(ui);
                 #[cfg(target_os = "linux")]
@@ -101,6 +133,7 @@ impl Settings {
             }
             Section::Accessibility => accessibility(ui, ctx, &self.flags),
             Section::Controller => self.controller.steam_show(ui, t, ctx),
+            Section::Voice => voice::show(ui, ctx, &mut self.steam.voice),
             Section::Appearance => appearance(ui, t, ctx, &self.themes, &mut self.confirm_uninstall),
             Section::Plugins => _ = ctx.settings_for("plugins", ui),
             Section::About => about(ui),
@@ -298,26 +331,9 @@ fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {
     if button(ui, t!("Deauthorize All Devices"), t!("Sign out of all devices that you have used, including this one."), t!("Deauthorize Devices")) {
         web(STEAM_GUARD);
     }
-    if button(ui, t!("Authorized devices"), t!("See and remove devices signed in to your account"), t!("Manage devices")) {
-        web("https://store.steampowered.com/account/authorizeddevices");
-    }
 }
 
-// ---------- notifications, interface ----------
-
-fn notifications(ui: &mut Ui, flags: &SharedFlags) {
-    // Only on Linux does the desktop show them.
-    let place = if cfg!(target_os = "linux") { t!("Aurora shows it in its window, and your desktop does while the window is hidden.") } else { "" };
-    edit(flags, |f| {
-        s::group_title(ui, t!("Client Notifications"));
-        s::setting_switch(ui, t!("Steam notifications"), t!("Show a pop-up for gifts, items, friend requests, sales and more."), &mut f.toast_notifications);
-        s::setting_switch(ui, t!("When a download finishes"), place, &mut f.notify_download);
-        s::group_title(ui, t!("Friend Notifications"));
-        s::setting_switch(ui, t!("When a friend joins a game"), place, &mut f.notify_friend_game);
-        s::setting_switch(ui, t!("When a friend comes online"), place, &mut f.notify_friend_online);
-        s::setting_switch(ui, t!("When I receive a direct chat message"), t!("Messages of group chats follow this switch too."), &mut f.toast_messages);
-    });
-}
+// ---------- interface ----------
 
 fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Option<bool>) {
     let mut language = i18n::language();
@@ -345,7 +361,7 @@ fn interface(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags, handler: &mut Opti
         s::setting_switch(ui, t!("Close to tray"), t!("Keep Aurora running in the system tray when you close the window."), &mut f.close_to_tray);
         s::setting_switch(ui, t!("Use the system title bar"), t!("Show your system's title bar and window borders instead of Aurora's own."), &mut f.system_title_bar);
         #[cfg(target_os = "linux")]
-        s::setting_switch(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your account and other pages that only Steam's website has open in a window that is signed in. Off, or without WebKitGTK on this computer, they open in your browser. Paying for a cart and adding funds always do. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
+        s::setting_switch(ui, t!("Open Steam's web pages in Aurora"), t!("The Market, trade offers, support, your cart, your account and other pages that only Steam's website has open in a window that is signed in. A payment goes on to PayPal or your bank in the same window, which then names their site. Off, or without WebKitGTK on this computer, all of them open in your browser. What you answer on those pages, such as a question about cookies or your age, is forgotten when the window closes."), &mut f.web_window);
     });
     #[cfg(target_os = "linux")]
     let can_handle = crate::desktop_entry::supported();
@@ -364,12 +380,20 @@ fn cloud(ui: &mut Ui, flags: &SharedFlags) {
     });
 }
 
-fn in_game(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
+fn in_game(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, ask: &mut Option<Ask>) {
+    let usual = OverlayKeys::default();
     edit(flags, |f| {
         s::group_title(ui, t!("Aurora Overlay"));
         s::setting_switch(ui, t!("Enable the Aurora Overlay while in-game"), "", &mut f.overlay_enabled);
-        let help = t!("Press Shift+Tab (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press F12 to take a screenshot.");
-        if button(ui, t!("Preview overlay"), help, t!("Show")) {
+        if key_button(ui, t!("Overlay shortcut key(s)"), f.overlay_keys.overlay) {
+            *ask = Some(Ask::new(Which::Overlay, f.overlay_keys));
+        }
+        if f.overlay_keys != usual && button(ui, t!("Usual shortcut keys"), &usual.names(), t!("Reset")) {
+            f.overlay_keys = usual;
+        }
+        let (keys, shot) = (f.overlay_keys.overlay.label(), f.overlay_keys.screenshot.label());
+        let help = t!("Press {keys} (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press {shot} to take a screenshot.", keys = keys, shot = shot);
+        if button(ui, t!("Preview overlay"), &help, t!("Show")) {
             ctx.act(Action::ToggleOverlay);
         }
         s::group_title(ui, t!("Overlay Performance Monitor"));
@@ -378,7 +402,20 @@ fn in_game(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
         if f.fps_counter != FpsCorner::Off {
             s::setting_switch(ui, t!("High contrast color"), "", &mut f.fps_high_contrast);
         }
+        s::group_title(ui, t!("Screenshots|steam"));
+        if key_button(ui, t!("Take a screenshot"), f.overlay_keys.screenshot) {
+            *ask = Some(Ask::new(Which::Screenshot, f.overlay_keys));
+        }
+        crate::overlay_keys::ask(ui.ctx(), t, ask, &mut f.overlay_keys);
     });
+}
+
+/// A setting whose button shows the keys that are chosen. True when it was clicked.
+fn key_button(ui: &mut Ui, label: &str, keys: Chord) -> bool {
+    s::setting(ui, label, "", |ui| {
+        let margin = egui::Margin::symmetric(0, 2);
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| s::button_sized(ui, &keys.label(), s::Look::Card, 34.0, 13.0, 116.0).clicked()).inner
+    })
 }
 
 /// Which Proton runs Windows games.
@@ -627,6 +664,18 @@ fn about(ui: &mut Ui) {
         let _ = std::fs::create_dir_all(&dir);
         local::open_folder(&dir);
     }
+    if button(ui, t!("System Information"), "", t!("View|steam")) {
+        system_info::open(ui.ctx(), system_info::Page::System);
+    }
+    if button(ui, t!("System Report"), t!("The same with the last crash and the end of the log."), t!("View|steam")) {
+        system_info::open(ui.ctx(), system_info::Page::Report);
+    }
+    s::group_title(ui, t!("Legal|store"));
+    for (name, url) in crate::steam::menus::legal() {
+        if button(ui, name, "", t!("Open")) {
+            web(url);
+        }
+    }
     ui.add_space(12.0);
     s::note(ui, t!("Not affiliated with Valve. Steam is a trademark of Valve Corporation."));
     s::note(ui, t!("Fonts: Noto Sans, Geist and Inter (OFL). Icons: Phosphor (MIT). Protocol definitions: SteamTracking/Protobufs."));
@@ -645,7 +694,7 @@ mod tests {
     fn the_list_has_the_order_of_steam_and_then_auroras_own_pages() {
         let steam = "Account, Friends & Chat, Family, Security, -, Notifications, Interface, Store, Library, Downloads, Storage, Cloud, In Game";
         let compatibility = if cfg!(windows) { "" } else { ", Compatibility" };
-        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, -, Appearance, Plugins, About"));
+        assert_eq!(names().join(", "), format!("{steam}{compatibility}, Accessibility, -, Controller, Voice, -, Appearance, Plugins, About"));
     }
 
     /// The settings in a window, and what they work with.
@@ -699,6 +748,9 @@ mod tests {
                 country: "FR".into(),
                 email: Some(("someone.with.a.name@example.com".into(), false)),
                 family: Some(Ok(model::FamilyStatus { family: Some(family), role: model::FamilyRole::Adult, ..Default::default() })),
+                notify_prefs: Some(model::NotifyPrefs([6, 5, 3, 4, 2, 9, 11, 12, 28, 8, 16, 17, 15, 18].map(|kind| (kind, 11)).into())),
+                email_opt_out: Some(Ok(Default::default())),
+                devices: Some(Ok(vec![model::SignedInDevice { name: "The computer with a long name in the living room".into(), this: true, last_seen: Some(model::DeviceUse { time: 1_766_700_000, place: "Saint-Germain-en-Laye, Île-de-France, FR".into() }), ..Default::default() }])),
                 ..Default::default()
             };
             Self { egui, theme, registry, settings, client, state, local: Default::default(), size: vec2(850.0, 3000.0), time: 0.0, _rt: rt }
@@ -792,6 +844,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_keys_of_the_overlay_can_be_changed_and_put_back() {
+        let mut stage = Stage::new("");
+        let usual = OverlayKeys::default();
+        assert!(!window::texts(&stage.show(Section::Overlay)).iter().any(|t| t.0 == "Reset"));
+        let shot = find(&stage.show(Section::Overlay), "F12").center();
+        stage.click(shot);
+        stage.frame(vec![]);
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        stage.frame(vec![Event::Key { key: egui::Key::P, physical_key: None, pressed: true, repeat: false, modifiers: ctrl }]);
+        let confirm = find(&stage.frame(vec![]), "Confirm").center();
+        stage.click(confirm);
+        let keys = stage.settings.flags.lock().unwrap().overlay_keys;
+        assert_eq!((keys.overlay, keys.screenshot.label()), (usual.overlay, "Ctrl+P".to_owned()));
+        let reset = find(&stage.frame(vec![]), "Reset").center();
+        stage.click(reset);
+        assert_eq!(stage.settings.flags.lock().unwrap().overlay_keys, usual);
     }
 
     #[test]

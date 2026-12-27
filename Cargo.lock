@@ -729,6 +729,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vdf",
+ "voice",
  "zip",
 ]
 
@@ -3472,6 +3473,7 @@ name = "model"
 version = "1.0.0-rc8"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6853,6 +6855,23 @@ dependencies = [
 [[package]]
 name = "vk_overlay"
 version = "1.0.0-rc8"
+
+[[package]]
+name = "voice"
+version = "1.0.0-rc8"
+dependencies = [
+ "futures-util",
+ "i18n",
+ "libc",
+ "libloading 0.8.9",
+ "model",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "x11rb",
+ "zbus 5.13.2",
+]
 
 [[package]]
 name = "walkdir"

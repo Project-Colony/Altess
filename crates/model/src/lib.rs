@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Voice chat: calls, who's in them, and audio settings.
+pub mod voice;
+
 pub type AppId = u32;
 pub type SteamId = u64;
 pub type GroupChatId = u64;
@@ -139,6 +142,10 @@ pub struct OwnedApp {
     /// Unix seconds. Package-level because Steam exposes license times per package.
     #[serde(default)]
     pub acquired_at: Option<u64>,
+    /// It comes only with the package that every account has: tools, demos and
+    /// free games that nobody added. See [`OwnedApp::listed`].
+    #[serde(default)]
+    pub everyone: bool,
     /// Steam's feature categories (1 multi-player, 2 single-player, 9 co-op,
     /// 22 achievements, 23 cloud, 28 full controller support, 30 workshop…).
     #[serde(default)]
@@ -501,6 +508,12 @@ pub enum DownloadPhase {
 impl OwnedApp {
     pub fn is_dlc(&self) -> bool {
         self.kind == "dlc"
+    }
+
+    /// Whether Steam lists it in the library before it is installed: no DLC, and
+    /// of what every account has only the tools.
+    pub fn listed(&self) -> bool {
+        !self.is_dlc() && (!self.everyone || self.kind == "tool")
     }
 }
 
@@ -879,6 +892,8 @@ pub struct Notification {
     /// Unix seconds.
     pub time: u64,
     pub read: bool,
+    /// Where Steam wants it to show, see [`NotifyPrefs`].
+    pub targets: u32,
     /// Details Steam attached, when present.
     pub app_id: Option<AppId>,
     pub from: Option<SteamId>,
@@ -901,6 +916,61 @@ pub struct Notifications {
     pub pending_friends: u32,
     /// Things waiting for confirmation in the Steam Mobile app.
     pub confirmations: u32,
+}
+
+/// Where the account wants each kind of notification: the kind of
+/// [`Notification`] and the sum of its places.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifyPrefs(pub Vec<(i32, u32)>);
+
+impl NotifyPrefs {
+    /// The list behind the bell.
+    pub const FEED: u32 = 1;
+    /// The Steam Mobile app.
+    pub const MOBILE: u32 = 2;
+    /// A pop-up of the client.
+    pub const TOAST: u32 = 8;
+
+    pub fn targets(&self, kind: i32) -> Option<u32> {
+        self.0.iter().find(|p| p.0 == kind).map(|p| p.1)
+    }
+
+    /// Turns one place on or off for a kind. As in Steam, what shows anywhere
+    /// is in the feed too. False when Steam has not named this kind.
+    pub fn toggle(&mut self, kind: i32, target: u32) -> bool {
+        let Some((_, targets)) = self.0.iter_mut().find(|p| p.0 == kind) else { return false };
+        *targets ^= target;
+        if *targets != 0 {
+            *targets |= Self::FEED;
+        }
+        true
+    }
+}
+
+/// The emails of Steam's store and community that the account refuses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailOptOut {
+    /// All of them.
+    pub all: bool,
+    pub kinds: std::collections::BTreeSet<EmailKind>,
+}
+
+/// What an email of Steam is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EmailKind {
+    WishlistSale,
+    SeasonalPromo,
+    WishlistRelease,
+    CuratorConnect,
+    CreatorRelease,
+    LibraryEvent,
+    Award,
+    PartnerMessage,
+    YearInReview,
+    WishlistDemo,
+    CreatorDemo,
+    SeasonPass,
+    Roadmap,
 }
 
 /// Who can see a part of your profile: 1 only you, 2 friends, 3 everyone.
@@ -1598,6 +1668,38 @@ pub struct GuardDevice {
     /// Unix time it was authorized.
     pub since: Option<u64>,
     pub ip: String,
+}
+
+/// A computer, phone or browser that is signed in to your account: one of the
+/// sign-ins that Steam remembers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedInDevice {
+    /// Steam's number for this sign-in.
+    pub id: u64,
+    pub name: String,
+    pub kind: DeviceKind,
+    /// The sign-in that Aurora uses now.
+    pub this: bool,
+    pub first_seen: Option<DeviceUse>,
+    pub last_seen: Option<DeviceUse>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeviceKind {
+    #[default]
+    Unknown,
+    /// The official client, or Aurora.
+    Client,
+    Browser,
+    Mobile,
+}
+
+/// When and where a [`SignedInDevice`] was used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceUse {
+    pub time: u64,
+    /// City, region and country, as far as Steam knows them.
+    pub place: String,
 }
 
 /// One row of your purchase history (store purchases, gifts, wallet and

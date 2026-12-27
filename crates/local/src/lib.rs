@@ -35,9 +35,18 @@ pub struct LocalState {
     pub steam_root: PathBuf,
     pub libraries: Vec<PathBuf>,
     pub games: Vec<InstalledGame>,
+    /// Proton, the runtimes and the redistributables, see [`is_tool`].
+    pub tools: Vec<InstalledGame>,
     pub accounts: Vec<LocalAccount>,
     /// Per-app `LaunchOptions` read from Steam's `localconfig.vdf` (trimmed, non-empty).
     pub steam_launch_options: HashMap<AppId, String>,
+}
+
+impl LocalState {
+    /// The game or the tool with this id, if it is installed.
+    pub fn installed(&self, id: AppId) -> Option<&InstalledGame> {
+        self.games.iter().chain(&self.tools).find(|g| g.app_id == id)
+    }
 }
 
 /// Find the Steam install folder for this machine.
@@ -113,10 +122,7 @@ pub fn load(steam_root: Option<PathBuf>) -> Result<LocalState> {
         .map(|a| playtime(&root, model::account_id(a.steam_id)))
         .unwrap_or_default();
 
-    let mut games: Vec<InstalledGame> = libraries
-        .iter()
-        .flat_map(|lib| scan_library(lib))
-        .collect();
+    let (tools, mut games): (Vec<_>, Vec<_>) = libraries.iter().flat_map(|lib| scan_apps(lib)).partition(|g| is_tool(g.app_id, &g.name));
     for g in &mut games {
         if let Some(u) = usage.get(&g.app_id) {
             g.playtime_minutes = u.playtime_minutes;
@@ -130,7 +136,7 @@ pub fn load(steam_root: Option<PathBuf>) -> Result<LocalState> {
     games.sort_by_key(|g| g.name.to_lowercase());
     games.dedup_by_key(|g| g.app_id);
 
-    Ok(LocalState { steam_root: root, libraries, games, accounts, steam_launch_options })
+    Ok(LocalState { steam_root: root, libraries, games, tools, accounts, steam_launch_options })
 }
 
 fn dirs() -> Option<directories::ProjectDirs> {
@@ -157,8 +163,38 @@ pub fn extra_libraries() -> Vec<PathBuf> {
     text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).filter(|p| p.is_dir()).collect()
 }
 
-/// Remember a library folder (and give it a `steamapps` folder).
-pub fn add_library(path: &Path) -> std::io::Result<()> {
+/// The library folder for a folder the player picked: the picked folder
+/// itself, or, when they picked something inside a library (its
+/// `steamapps`, `steamapps/common` or a game's folder), that library.
+pub fn library_root_of(picked: &Path) -> PathBuf {
+    picked
+        .ancestors()
+        .find(|a| is_steamapps(a))
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(picked)
+        .to_path_buf()
+}
+
+/// `SteamApps` counts only on a drive where that is the same folder: elsewhere
+/// it is a folder of the player's own.
+fn is_steamapps(dir: &Path) -> bool {
+    let Some(name) = dir.file_name() else { return false };
+    #[cfg(unix)]
+    let same = || {
+        use std::os::unix::fs::MetadataExt;
+        let id = |dir: &Path| fs::metadata(dir).ok().map(|m| (m.dev(), m.ino()));
+        id(dir).is_some_and(|own| id(&dir.with_file_name("steamapps")) == Some(own))
+    };
+    #[cfg(not(unix))]
+    let same = || true;
+    name == "steamapps" || name.eq_ignore_ascii_case("steamapps") && same()
+}
+
+/// Remember a library folder (and give it a `steamapps` folder). A folder
+/// inside a library stands for it, see [`library_root_of`].
+pub fn add_library(picked: &Path) -> std::io::Result<()> {
+    let path = &library_root_of(picked);
     fs::create_dir_all(path.join("steamapps"))?;
     let file = libraries_file().ok_or_else(|| std::io::Error::other("no settings folder"))?;
     let mut list: Vec<PathBuf> = fs::read_to_string(&file).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect();
@@ -171,7 +207,7 @@ pub fn add_library(path: &Path) -> std::io::Result<()> {
         fs::write(file, text)?;
     }
     if let Some(root) = find_steam_root() {
-        if let Err(e) = sync_steam_library_folders(&root, std::slice::from_ref(&path.to_path_buf())) {
+        if let Err(e) = sync_steam_library_folders(&root, std::slice::from_ref(path)) {
             tracing::warn!("couldn't sync {} into Steam's libraryfolders.vdf: {e}", path.display());
         }
     }
@@ -393,6 +429,11 @@ pub fn installed_tools(libraries: &[PathBuf]) -> Vec<InstalledGame> {
     libraries.iter().flat_map(|lib| scan_apps(lib)).filter(|g| is_tool(g.app_id, &g.name)).collect()
 }
 
+/// What the record of this app in a library says.
+pub fn installed_in(lib: &Path, app_id: AppId) -> Option<InstalledGame> {
+    parse_manifest(&lib.join("steamapps").join(format!("appmanifest_{app_id}.acf")), lib).ok()?
+}
+
 /// Read every `appmanifest_*.acf` in one library.
 fn scan_apps(lib: &Path) -> Vec<InstalledGame> {
     let apps = lib.join("steamapps");
@@ -471,16 +512,17 @@ fn is_windows_reserved(seg: &str) -> bool {
 }
 
 /// True when `name` is a single safe directory entry name (never empty, `.`,
-/// `..`, a path containing `/` or `\`, a drive/ADS `:`, control characters, or
-/// a Windows reserved device name).
+/// `..`, a path containing `/` or `\`, or control characters).
 pub fn is_valid_folder_name(name: &str) -> bool {
-    if name.is_empty() || name == "." || name == ".." || name.ends_with(' ') || name.ends_with('.') {
+    if name.is_empty() || name == "." || name == ".." {
         return false;
     }
-    if name.contains(['/', '\\', ':', '\0']) || name.chars().any(|c| (c as u32) < 0x20) {
+    if name.contains(['/', '\\', '\0']) || name.chars().any(|c| (c as u32) < 0x20) {
         return false;
     }
-    if is_windows_reserved(name) {
+    // Names only Windows can't hold (a trailing dot or space, a drive or
+    // stream colon, CON/NUL/COM1...): fine as Mac and Linux folder names.
+    if cfg!(windows) && (name.ends_with([' ', '.']) || name.contains(':') || is_windows_reserved(name)) {
         return false;
     }
     let mut comps = Path::new(name).components();
@@ -655,7 +697,11 @@ mod tests {
         let apps = lib.join("steamapps");
         fs::create_dir_all(apps.join("common")).unwrap();
 
-        for (idx, bad) in ["..", ".", "", "../outside", "a/b", r"a\b", "C:evil", "/etc", "CON", "trailing."].iter().enumerate() {
+        // Folders that Linux has and Windows can't have: Proton's `c:`, a game called `Name.`
+        let foreign = ["C:evil", "CON", "trailing.", "trailing "];
+        assert!(foreign.iter().all(|name| is_valid_folder_name(name) != cfg!(windows)));
+        let foreign = foreign.iter().filter(|_| cfg!(windows));
+        for (idx, bad) in ["..", ".", "", "../outside", "a/b", r"a\b", "/etc", "a\0b", "a\nb"].iter().chain(foreign).enumerate() {
             assert!(!is_valid_folder_name(bad), "accepted {bad:?}");
             let id = 1000 + idx as u32;
             let state = vdf::Obj::default()
@@ -778,6 +824,27 @@ mod tests {
         assert_eq!(lf.obj("1").and_then(|e| e.str("path")), Some(existing_lib.to_string_lossy().as_ref()));
         assert_eq!(lf.obj("2").and_then(|e| e.str("path")), Some(new_lib.to_string_lossy().as_ref()));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_inside_a_library_means_the_library() {
+        let library = Path::new("/mnt/games/SteamLibrary");
+        for inside in ["steamapps", "steamapps/common", "steamapps/common/Besiege", ""] {
+            assert_eq!(library_root_of(&library.join(inside)), library, "{inside:?}");
+        }
+        assert_eq!(library_root_of(Path::new("steamapps")), Path::new("steamapps"), "nothing above it is known");
+        // A drive of that name: games must not go to the drive around it.
+        #[cfg(unix)]
+        {
+            let top = std::env::temp_dir().join(format!("sir-capitals-{}", std::process::id()));
+            let drive = top.join("SteamApps");
+            fs::create_dir_all(&drive).unwrap();
+            assert_eq!(library_root_of(&drive), drive);
+            // What a drive that takes both for the same looks like from here.
+            std::os::unix::fs::symlink("SteamApps", top.join("steamapps")).unwrap();
+            assert_eq!(library_root_of(&drive.join("common")), top);
+            fs::remove_dir_all(&top).unwrap();
+        }
     }
 
     #[test]

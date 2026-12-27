@@ -5,7 +5,7 @@
 use super::*;
 use crate::bigpicture::system::local_time as local;
 use crate::builtin::library::{Library, WaitingUpdate};
-use crate::steam::{clock, cover, glyphs as g};
+use crate::steam::{chat, clock, cover, glyphs as g};
 use client::Command;
 use egui::text::LayoutJob;
 use egui::{Color32, CornerRadius, FontId, Galley, Key, LayerId, Order, Painter, Pos2, RectAlign, Response, Role, Shape, Stroke, UiBuilder, Vec2, WidgetInfo, pos2};
@@ -52,6 +52,8 @@ pub(super) struct State {
     jump: Option<usize>,
     /// Whether updates were allowed at this hour, and when that was looked at.
     hours: Option<(Instant, bool)>,
+    /// When the next update begins by itself, in seconds since 1970.
+    wake: Option<u64>,
 }
 
 struct Sample {
@@ -90,6 +92,8 @@ struct Item {
     rule: u8,
     /// The post about the update, by its place among the posts of the game.
     notes: Option<usize>,
+    /// When it begins by itself, on the local clock.
+    at: u64,
 }
 
 impl Item {
@@ -128,7 +132,8 @@ enum Act {
     CancelCheck(AppId),
     /// Don't update it by itself.
     LeaveOut(AppId),
-    Order(Vec<AppId>),
+    /// The new order of the queue, and the game that was moved.
+    Order(Vec<AppId>, AppId),
     Clear(Vec<AppId>),
     Notes(AppId, usize),
     StartAfter(AppId),
@@ -138,16 +143,6 @@ enum Act {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-/// Whether `hour` lies in the hours from `from` to `to`, which may go past
-/// midnight. The same hour twice is the whole day.
-fn within(hour: u8, from: u8, to: u8) -> bool {
-    match from.cmp(&to) {
-        std::cmp::Ordering::Equal => true,
-        std::cmp::Ordering::Less => (from..to).contains(&hour),
-        std::cmp::Ordering::Greater => hour >= from || hour < to,
-    }
 }
 
 /// The next time after `now` at which `hour` begins, both on the local clock.
@@ -162,9 +157,26 @@ fn when(time: u64, now: u64) -> String {
         d if d == now / 86_400 => t!("Today|steam").to_owned(),
         d if d == now / 86_400 + 1 => t!("Tomorrow").to_owned(),
         d if d + 1 == now / 86_400 => t!("Yesterday|steam").to_owned(),
-        _ => ui::date(time),
+        d if d < now / 86_400 => ui::date(time),
+        // As in Steam a day of the next week has its name only.
+        d if d < now / 86_400 + 7 => chat::weekday(time as i64).to_owned(),
+        _ => far_day(time),
     };
     format!("{day} {}", clock(time))
+}
+
+/// A day that is more than a week away: "Wed, February 24".
+fn far_day(time: u64) -> String {
+    let names = [t!("Thu"), t!("Fri"), t!("Sat"), t!("Sun"), t!("Mon"), t!("Tue"), t!("Wed")];
+    let (_, month, day) = ui::calendar_date(time);
+    let (name, month) = (names[(time / 86_400 % 7) as usize], chat::month_name(month));
+    match i18n::language() {
+        i18n::Lang::English => format!("{name}, {month} {day}"),
+        i18n::Lang::Spanish => format!("{name}, {day} de {month}"),
+        i18n::Lang::Russian => format!("{name}, {day} {month}"),
+        i18n::Lang::Chinese => format!("{month}{day}日{name}"),
+        _ => format!("{name} {day} {month}"),
+    }
 }
 
 /// The time that is left, as Steam writes it.
@@ -310,8 +322,7 @@ impl State {
 impl Downloads {
     /// Whether updates may start by themselves at this hour.
     pub(crate) fn hours_allow(&self) -> bool {
-        let set = &self.settings;
-        !set.schedule || within((local(now()) / 3600 % 24) as u8, set.schedule_from, set.schedule_to)
+        client::download::in_hours(self.update_hours(), (local(now()) / 3600 % 24) as u8)
     }
 
     /// Called on every frame, whatever page is open.
@@ -324,13 +335,31 @@ impl Downloads {
         if self.steam.limit_off && running(ctx.state).next().is_none() && ctx.state.download_queue.is_empty() {
             self.steam.limit_off = false;
         }
-        // The hours for updates have begun.
-        if self.steam.hours.is_none_or(|(at, _)| at.elapsed().as_secs() >= 30) {
+        // The hours for updates have begun, or the time that Steam has planned for one.
+        if self.steam.wake.is_some_and(|at| at <= now()) || self.steam.hours.is_none_or(|(at, _)| at.elapsed().as_secs() >= 30) {
             let allowed = self.hours_allow();
-            if self.steam.hours.replace((Instant::now(), allowed)).is_some_and(|(_, before)| !before && allowed) {
-                ctx.with_ext("library", |lib: &mut Library, cx| lib.auto_update(cx));
+            let begun = self.steam.hours.replace((Instant::now(), allowed)).is_some_and(|(_, before)| !before);
+            if allowed {
+                ctx.with_ext("library", |lib: &mut Library, cx| if begun || lib.steam_planned_due() { lib.auto_update(cx) });
             }
+            let (seconds, clock) = (now(), local(now()));
+            let updates = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap_or_default();
+            let begins = updates.iter().filter(|u| u.by_itself).map(|u| self.begins(u.at.map(local), clock));
+            self.steam.wake = begins.filter(|at| *at > clock).min().map(|at| seconds + at - clock);
         }
+        // With Aurora idle or in the tray nothing else draws a frame then.
+        if let Some(at) = self.steam.wake {
+            let wait = std::time::Duration::from_secs(at.saturating_sub(now()));
+            ctx.with_ext("library", |lib: &mut Library, _| lib.wake_after(wait));
+        }
+    }
+
+    /// When an update begins by itself: at the time that Steam has planned, else
+    /// now, but only in the hours for it. All on the local clock.
+    fn begins(&self, planned: Option<u64>, now: u64) -> u64 {
+        let at = planned.unwrap_or(now);
+        let open = client::download::in_hours(self.update_hours(), (at / 3600 % 24) as u8);
+        if open { at } else { next(at, self.settings.schedule_from) }
     }
 
     /// The page. Limits and speeds are already up to date.
@@ -356,11 +385,11 @@ impl Downloads {
     fn shown(&mut self, ctx: &mut Ctx) -> Shown {
         let state = ctx.state;
         let mut out = Shown { paused: state.downloads_held, ..Default::default() };
-        let name = |id| state.app_name(id).map(String::from).or_else(|| ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.name.clone())).unwrap_or_else(|| format!("App {id}"));
+        let name = |id| state.app_name(id).map(String::from).or_else(|| ctx.local.installed(id).map(|g| g.name.clone())).unwrap_or_else(|| format!("App {id}"));
         let item = |id, status: Option<DownloadStatus>| Item {
             id,
             name: name(id),
-            installed: ctx.local.games.iter().any(|g| g.app_id == id),
+            installed: ctx.local.installed(id).is_some(),
             size: status.as_ref().map(DownloadStatus::shown).filter(|s| s.1 > 0),
             status,
             ..Default::default()
@@ -393,14 +422,16 @@ impl Downloads {
         }
 
         let mut waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap_or_default();
-        let later = !self.hours_allow();
+        let clock = local(now());
         // The order among those that wait.
         waiting.sort_by_key(|u| u.rule != 2);
-        for WaitingUpdate { id, name, rule, size, by_itself } in waiting {
+        for WaitingUpdate { id, name, rule, size, by_itself, at } in waiting {
             let failed = state.downloads.get(&id).filter(|d| d.phase == DownloadPhase::Failed && !cancelled(d)).cloned();
-            let section = if by_itself && later { SCHEDULED } else { WAITING };
-            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None });
+            let at = self.begins(at.map(local), clock);
+            let section = if by_itself && at > clock { SCHEDULED } else { WAITING };
+            out.lists[section].push(Item { id, name, installed: true, size, rule, status: failed, notes: None, at });
         }
+        out.lists[SCHEDULED].sort_by_key(|i| i.at);
         let mut ended: Vec<&DownloadStatus> = state.downloads.values().filter(|d| !next.iter().chain(&out.top).chain(&out.lists[WAITING]).chain(&out.lists[SCHEDULED]).any(|i| i.id == d.app_id)).collect();
         ended.sort_by_key(|d| (std::cmp::Reverse(d.ended), d.app_id));
         for d in ended {
@@ -414,7 +445,7 @@ impl Downloads {
 
         // Posts are asked for the first rows only.
         let month = now().saturating_sub(30 * 86_400);
-        let since = |i: &Item| ctx.local.games.iter().find(|g| g.app_id == i.id).and_then(|g| g.last_updated).filter(|_| i.status.is_none()).unwrap_or(month);
+        let since = |i: &Item| ctx.local.installed(i.id).and_then(|g| g.last_updated).filter(|_| i.status.is_none()).unwrap_or(month);
         let checked = |i: &Item| i.status.as_ref().is_some_and(DownloadStatus::verifying);
         let updates = out.top.iter_mut().chain(out.lists.iter_mut().flatten()).filter(|i| i.installed && !checked(i)).take(10);
         let asked: Vec<(AppId, u64)> = updates.map(|i| (i.id, since(i))).collect();
@@ -435,7 +466,7 @@ impl Downloads {
             if let Some(req) = req.filter(|r| r.fetched.1 > 0) {
                 return Some(req.fetched);
             }
-            if let Some(game) = ctx.local.games.iter().find(|g| g.app_id == *id) {
+            if let Some(game) = ctx.local.installed(*id) {
                 return local::manage::pending_update(game);
             }
             let apps = ctx.state.apps.as_ref()?;
@@ -458,7 +489,7 @@ impl Downloads {
                     ctx.send(Command::StartDownload { app_id: id });
                 } else if there {
                     order.insert((place - 1).min(order.len()), id);
-                    ctx.send(Command::ReorderDownloads(order));
+                    ctx.send(Command::ReorderDownloads { order, moved: id });
                 }
             }
             Act::FetchAll(ids) => _ = ctx.with_ext("library", |lib: &mut Library, cx| ids.iter().for_each(|id| _ = lib.steam_fetch(cx, *id, false))),
@@ -468,14 +499,20 @@ impl Downloads {
                     ctx.send(Command::HoldDownloads(false));
                 }
                 // An update waits for the player from now on.
-                if ctx.local.games.iter().any(|g| g.app_id == id) {
+                if ctx.local.installed(id).is_some() {
                     self.act(ctx, Act::LeaveOut(id));
                 }
             }
             Act::CancelCheck(app_id) => ctx.send(Command::CancelVerify { app_id }),
-            Act::LeaveOut(id) => _ = ctx.with_ext("library", |lib: &mut Library, _| lib.steam_leave_out(id)),
-            Act::Order(order) => {
-                ctx.send(Command::ReorderDownloads(order.clone()));
+            Act::LeaveOut(id) => {
+                // One that had begun waits in the engine.
+                if ctx.state.download_requests.iter().any(|r| r.app_id == id && r.waits) {
+                    ctx.send(Command::CancelDownload { app_id: id });
+                }
+                ctx.with_ext("library", |lib: &mut Library, _| lib.steam_leave_out(id));
+            }
+            Act::Order(order, moved) => {
+                ctx.send(Command::ReorderDownloads { order: order.clone(), moved });
                 self.pending_order = Some(order);
             }
             Act::Clear(ids) => ctx.send(Command::ClearDownloads(ids)),
@@ -765,7 +802,8 @@ impl Downloads {
             if s::tip_at(resp, tip, RectAlign::TOP).clicked() {
                 // A game page pauses its own download only: this button ends that pause too.
                 acts.push(Act::Hold(!paused));
-                if paused && status.is_none() {
+                // It is asked for now, and doesn't wait for the hours of the updates.
+                if paused {
                     acts.push(Act::Start(item.id));
                 }
             }
@@ -1041,7 +1079,7 @@ impl Downloads {
             let at = item.status.as_ref().and_then(|d| d.ended).map(local).unwrap_or(clock);
             several(&t!("Completed: {when}", when = when(at, clock)), s::TEXT_DIM);
         } else if section == SCHEDULED {
-            several(&when(next(clock, self.settings.schedule_from), clock), s::TEXT_DIM);
+            several(&when(item.at, clock), s::TEXT_DIM);
         } else if section == NEXT && items.iter().find(|i| i.status.is_none()).is_some_and(|i| i.id == item.id) {
             match item.begun() {
                 Some(part) => percent(part, t!("Next|downloads")),
@@ -1083,9 +1121,9 @@ impl Downloads {
         let at = index - (items.len() - ids.len());
         let to = if up { at.checked_sub(1) } else if down { Some(at + 1).filter(|to| *to < ids.len()) } else { None };
         if let Some(to) = to {
-            let mut order = ids;
+            let (mut order, moved) = (ids.clone(), ids[at]);
             order.swap(at, to);
-            acts.push(Act::Order(order));
+            acts.push(Act::Order(order, moved));
         }
     }
 
@@ -1252,7 +1290,7 @@ fn dropped(held: Held, section: usize, place: usize, shown: &Shown) -> Vec<Act> 
         (NEXT, NEXT) => {
             let mut order: Vec<AppId> = queue.iter().copied().filter(|i| *i != id).collect();
             order.insert(place.min(order.len()), id);
-            if order == queue { Vec::new() } else { vec![Act::Order(order)] }
+            if order == queue { Vec::new() } else { vec![Act::Order(order, id)] }
         }
         (_, NEXT) => vec![Act::Fetch(id, place + 1)],
         (NEXT, WAITING) => vec![Act::Remove { id, top: false }],
@@ -1303,14 +1341,29 @@ mod tests {
     }
 
     #[test]
-    fn hours_may_go_past_midnight() {
-        assert!(within(14, 14, 16) && within(15, 14, 16) && !within(16, 14, 16));
-        assert!(within(23, 22, 6) && within(5, 22, 6) && !within(6, 22, 6) && !within(12, 22, 6));
-        assert!(within(3, 8, 8), "the same hour twice is the whole day");
+    fn the_hours_begin_again_tomorrow() {
         let noon = 20_000 * 86_400 + 12 * 3600;
         assert_eq!(next(noon, 14) - noon, 2 * 3600);
         assert_eq!(next(noon, 12) - noon, 86_400, "it has begun already, so the next one is tomorrow");
         assert_eq!(next(noon, 3) - noon, 15 * 3600);
+    }
+
+    #[test]
+    fn a_planned_update_says_its_day_as_steam_does() {
+        // Sunday 14 February 2027, 3:00.
+        let now = 20_863 * 86_400 + 3 * 3600;
+        let day = |days: u64| when(now + days * 86_400 + 5 * 3600 + 5 * 60, now);
+        assert_eq!([0, 1, 2, 6].map(day), ["Today 8:05 AM", "Tomorrow 8:05 AM", "Tuesday 8:05 AM", "Saturday 8:05 AM"]);
+        assert_eq!([7, 10].map(day), ["Sun, February 21 8:05 AM", "Wed, February 24 8:05 AM"]);
+        assert_eq!(when(now - 9 * 86_400, now), "5 Feb 2027 3:00 AM", "what is past has the year");
+
+        // Only in the hours that were chosen, also on a day that is far away.
+        let mut page = Downloads::new(Default::default());
+        let planned = now + 10 * 86_400;
+        assert_eq!([page.begins(None, now), page.begins(Some(planned), now)], [now, planned]);
+        (page.settings.schedule, page.settings.schedule_from, page.settings.schedule_to) = (true, 22, 2);
+        assert_eq!([page.begins(None, now), page.begins(Some(planned), now)], [now + 19 * 3600, planned + 19 * 3600]);
+        assert_eq!(page.begins(Some(planned - 2 * 3600), now), planned - 2 * 3600);
     }
 
     #[test]
@@ -1330,12 +1383,13 @@ mod tests {
         shown.lists[WAITING] = vec![Item { installed: true, ..game(4) }];
         let from = |app, from| Held { app, from, at: Vec2::ZERO };
         let order = |acts: Vec<Act>| match &acts[..] {
-            [Act::Order(order)] => order.clone(),
+            [Act::Order(order, _)] => order.clone(),
             [] => Vec::new(),
             _ => panic!("no order"),
         };
         assert_eq!(order(dropped(from(1, NEXT), NEXT, 2, &shown)), [2, 3, 1]);
         assert_eq!(order(dropped(from(3, NEXT), NEXT, 0, &shown)), [3, 1, 2]);
+        assert!(matches!(dropped(from(1, NEXT), NEXT, 2, &shown)[..], [Act::Order(_, 1)]), "game 2 is first now, but this one was moved");
         assert!(order(dropped(from(2, NEXT), NEXT, 1, &shown)).is_empty(), "it is there already");
         assert!(matches!(dropped(from(2, NEXT), 0, 0, &shown)[..], [Act::Start(2)]));
         assert!(matches!(dropped(from(4, WAITING), 0, 0, &shown)[..], [Act::Fetch(4, 0)]));
@@ -1486,6 +1540,8 @@ mod tests {
         // The cross beside the button that goes on.
         let cross = pos2(1268.0 - 24.0 - 14.0, 200.0 - 14.0 - 18.0);
         assert_eq!(bench.click(cross), ["cancel 1", "hold false"]);
+        // Going on is asked for by the player: it waits for no hours.
+        assert_eq!(bench.click(cross - vec2(14.0 + 12.0 + 18.0, 0.0)), ["hold false", "start 1"]);
         // Nothing runs: the first game of the queue stands at the top.
         let mut bench = Bench::new(client::State { download_queue: vec![2, 3], downloads_held: true, ..Default::default() }, Default::default());
         assert_eq!(bench.click(cross), ["cancel 2", "hold false"]);
@@ -1512,7 +1568,8 @@ mod tests {
         for (id, more) in games {
             std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "name" "App {id}" "installdir" "{id}" {more} }}"#)).unwrap();
         }
-        let local = local::LocalState { games: local::scan_library(&top), libraries: vec![top.clone()], ..Default::default() };
+        let tools = local::installed_tools(std::slice::from_ref(&top));
+        let local = local::LocalState { steam_root: top.clone(), games: local::scan_library(&top), tools, libraries: vec![top.clone()], ..Default::default() };
         (top, local)
     }
 
@@ -1568,6 +1625,123 @@ mod tests {
         let waiting = ctx.with_ext("library", |lib: &mut Library, cx| lib.steam_updates(cx)).unwrap();
         assert_eq!(waiting.iter().map(|u| (u.id, u.by_itself)).collect::<Vec<_>>(), [(2, false), (3, true), (4, true)]);
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn an_update_that_ran_out_of_its_hours_is_scheduled() {
+        let (top, local) = library("hours", &[(2, r#""StateFlags" "6""#), (3, r#""StateFlags" "6""#)]);
+        let mut bench = Bench::new(client::State::default(), local);
+        let hour = (super::local(now()) / 3600 % 24) as u8;
+        (bench.page.settings.schedule, bench.page.settings.schedule_from, bench.page.settings.schedule_to) = (true, (hour + 2) % 24, (hour + 3) % 24);
+        let request = |app_id, waits| client::download::InstallRequest { app_id, auto: true, waits, fetched: (3 << 30, 4 << 30), ..Default::default() };
+        bench.state.apply(&client::Event::DownloadQueue(vec![request(2, true)]));
+        bench.frame(vec![]);
+        // Beside the one that has not begun, with what it has fetched.
+        assert!(bench.state.download_queue.is_empty(), "it isn't next");
+        let (title, row) = (bench.text("Scheduled").bottom(), bench.row("App 2"));
+        assert!(title < row && row < bench.row("App 3"));
+        assert!((bench.text("3.0 GB / 4.0 GB DOWNLOADED").center().y - row).abs() < 12.0);
+        assert!(!bench.texts().iter().any(|t| t.0 == "Unscheduled"));
+        // At once, and out of the list.
+        assert_eq!(bench.click(pos2(MAIN, row)), ["install 2", "start 2"]);
+        assert!(bench.sent.iter().any(|c| matches!(c, Command::Install(r) if !r.auto)), "asked for by the player");
+        assert_eq!(bench.click(pos2(CROSS, row)), ["cancel 2"]);
+        let other = bench.row("App 3");
+        assert!(bench.click(pos2(CROSS, other)).is_empty(), "the engine doesn't know it");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_planned_update_is_scheduled_with_its_day() {
+        let at = now() + 9 * 86_400;
+        let (one, two) = (format!(r#""StateFlags" "6" "BytesToDownload" "50000" "ScheduledAutoUpdate" "{}""#, at + 3600), format!(r#""StateFlags" "6" "ScheduledAutoUpdate" "{at}""#));
+        let (top, local) = library("planned", &[(2, &one), (3, &two), (4, r#""StateFlags" "6""#)]);
+        let bench = Bench::new(client::State::default(), local);
+        let (soon, later, any) = (bench.row("App 3"), bench.row("App 2"), bench.row("App 4"));
+        assert!(bench.text("Scheduled").bottom() < soon && soon < later && later < bench.text("Unscheduled").top() && bench.text("Unscheduled").bottom() < any);
+        let day = when(super::local(at), super::local(now())).to_uppercase();
+        assert!((bench.text(&day).center().y - soon).abs() < 2.0);
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The only update that Steam has planned is often that of a tool.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_tools_are_in_the_lists_too() {
+        const PROTON: AppId = 1493710;
+        let at = now() + 9 * 86_400;
+        let (top, local) = library("tools", &[(PROTON, &format!(r#""StateFlags" "6" "BytesToDownload" "4096" "ScheduledAutoUpdate" "{at}""#))]);
+        assert!(local.games.is_empty() && local.tools.len() == 1);
+        let mut bench = Bench::new(client::State::default(), local);
+        let row = bench.row("App 1493710");
+        assert!(bench.text("Scheduled").bottom() < row);
+        let day = when(super::local(at), super::local(now())).to_uppercase();
+        assert!((bench.text(&day).center().y - row).abs() < 2.0);
+        assert_eq!(bench.click(pos2(MAIN, row)), ["install 1493710", "start 1493710"]);
+        // In the queue it is an update, not a new install.
+        bench.state.apply(&client::Event::DownloadQueue(vec![client::download::InstallRequest { app_id: PROTON, ..Default::default() }]));
+        bench.frame(vec![]);
+        assert!(bench.text("Up Next").bottom() < bench.row("App 1493710"));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_frame_is_drawn_when_the_next_update_begins() {
+        let (top, local) = library("wake", &[(2, r#""StateFlags" "6""#)]);
+        let plan = |at: u64| std::fs::write(top.join("steamapps/appmanifest_2.acf"), format!(r#""AppState" {{ "appid" "2" "name" "App 2" "installdir" "2" "StateFlags" "6" "ScheduledAutoUpdate" "{at}" }}"#)).unwrap();
+        let mut bench = Bench::new(client::State { apps: Some(Default::default()), ..Default::default() }, local);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let start = |bench: &mut Bench| {
+            let flags = crate::builtin::settings::SharedFlags::default();
+            flags.lock().unwrap().auto_updates = true;
+            bench.registry = Default::default();
+            bench.registry.register(Library::new(rt.handle().clone(), bench.egui.clone(), flags, Default::default(), Default::default()));
+            Downloads::new(Default::default())
+        };
+        // What an idle frame sends, and when the next one is drawn.
+        let tick = |bench: &mut Bench, page: &mut Downloads| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, bench.size)), ..Default::default() };
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (client, mut actions) = (client::Client::from_sender(sender), Vec::new());
+            let Bench { egui, state, local, theme, registry, .. } = bench;
+            let mut out = egui.clone().run_ui(input, |_| page.steam_tick(&mut Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions)));
+            out.textures_delta.clear();
+            let installs = std::iter::from_fn(|| sent.try_recv().ok()).filter(|c| matches!(c, Command::Install(_))).count();
+            (installs, out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.as_secs())
+        };
+        let mut page = start(&mut bench);
+        plan(now() + 400);
+        for _ in 0..4 {
+            let (installs, wait) = tick(&mut bench, &mut page);
+            assert!(installs == 0 && (398..=400).contains(&wait), "{wait}");
+        }
+        // The time has come, less than 30 s after the last look.
+        plan(now() - 1);
+        page.steam.wake = Some(now());
+        page.steam.hours = Some((Instant::now(), false));
+        assert_eq!(tick(&mut bench, &mut page).0, 1);
+        assert!(page.steam.wake.is_none() && tick(&mut bench, &mut page).1 > 86_400, "nothing more to wait for");
+        // Outside the hours it is the next hour that counts.
+        let mut page = start(&mut bench);
+        let hour = (super::local(now()) / 3600 % 24) as u8;
+        (page.settings.schedule, page.settings.schedule_from, page.settings.schedule_to) = (true, (hour + 2) % 24, (hour + 3) % 24);
+        let (installs, wait) = tick(&mut bench, &mut page);
+        assert!(installs == 0 && (3600..=7200).contains(&wait), "{wait}");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn the_engine_hears_the_rules_once() {
+        let mut bench = Bench::new(client::State::default(), Default::default());
+        let mut told = |from: Option<u8>| {
+            let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (client, mut actions) = (client::Client::from_sender(sender), Vec::new());
+            let Bench { state, local, theme, registry, page, .. } = &mut bench;
+            (page.settings.schedule, page.settings.schedule_from) = (from.is_some(), from.unwrap_or(1));
+            page.sync_rules(&mut Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions));
+            std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|c| if let Command::UpdateRules(r) = c { Some(r.hours) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!([told(None), told(None), told(Some(22)), told(Some(22)), told(None)], [vec![None], vec![], vec![Some((22, 7))], vec![], vec![None]]);
     }
 
     #[test]
