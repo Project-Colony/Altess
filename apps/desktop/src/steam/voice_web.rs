@@ -89,26 +89,28 @@ fn way_with<'a>(state: &Client, browser: Option<&'a Browser>) -> Way<'a> {
 pub fn help(way: &Way) -> Option<String> {
     match way {
         Way::Call => None,
-        Way::Web(browser) => Some(t!("Opens Steam's web chat in {browser}, where you sign in once.", browser = browser.name)),
+        Way::Web(browser) => Some(t!("Opens Steam's web chat in {browser}. You sign in there once, and may have to choose the chat yourself.", browser = browser.name)),
         Way::None => Some(t!("Needs Chrome, Chromium or Edge: voice chat opens in Steam's web chat for now.").into()),
     }
 }
 
 /// The page for what `op` would do. Steam takes the id of 64 bits of a friend or
-/// of a community group. It has no address for a chat of friends, and before the
-/// sign-in it forgets which one was meant: there the person chooses it.
+/// of a community group, and has no address for a chat of friends: there the
+/// person chooses it. Without a sign-in the page of the chat forgets the id. The
+/// page of the sign-in keeps it and goes on to the chat. Whether it leads
+/// somebody who is signed in straight there was not tried with an account.
 fn address(state: &Client, op: &VoiceOp) -> String {
     /// Where the ids of community groups begin.
     const GROUPS: u64 = 103_582_791_429_521_408;
     let place = match op {
-        VoiceOp::CallFriend(friend) => format!("friend/{friend}"),
+        VoiceOp::CallFriend(friend) => format!("friend%2F{friend}"),
         VoiceOp::JoinRoom { group, .. } | VoiceOp::NewRoom { group } => {
             let clan = state.chat_groups.get(group).map_or(0, |g| g.clan_id);
-            if clan == 0 { String::new() } else { format!("group/{}", GROUPS + clan as u64) }
+            if clan == 0 { String::new() } else { format!("group%2F{}", GROUPS + clan as u64) }
         }
         _ => String::new(),
     };
-    format!("https://steamcommunity.com/chat/{place}")
+    format!("https://steamcommunity.com/login/home/?goto=%2Fchat%2F{place}")
 }
 
 /// Begins a call or joins a channel, in Aurora or in the browser.
@@ -159,7 +161,7 @@ mod tests {
         assert_eq!(way_with(&state, None), Way::None);
         assert!(help(&Way::None).unwrap().contains("Chrome, Chromium or Edge"));
         assert_eq!(way_with(&state, Some(&browser)), Way::Web(&browser));
-        assert_eq!(help(&Way::Web(&browser)).unwrap(), "Opens Steam's web chat in Chromium, where you sign in once.");
+        assert!(help(&Way::Web(&browser)).unwrap().starts_with("Opens Steam's web chat in Chromium. "));
         state.voice_ready = true;
         assert_eq!(way_with(&state, Some(&browser)), Way::Call);
         assert_eq!(help(&Way::Call), None);
@@ -171,12 +173,12 @@ mod tests {
         state.chat_groups.insert(7, model::ChatGroup { id: 7, clan_id: 4, ..Default::default() });
         state.chat_groups.insert(8, model::ChatGroup { id: 8, ..Default::default() });
         for (op, page) in [
-            (VoiceOp::CallFriend(76_561_197_960_287_930), "friend/76561197960287930"),
-            (VoiceOp::JoinRoom { group: 7, room: 3 }, "group/103582791429521412"),
-            (VoiceOp::NewRoom { group: 7 }, "group/103582791429521412"),
+            (VoiceOp::CallFriend(76_561_197_960_287_930), "friend%2F76561197960287930"),
+            (VoiceOp::JoinRoom { group: 7, room: 3 }, "group%2F103582791429521412"),
+            (VoiceOp::NewRoom { group: 7 }, "group%2F103582791429521412"),
             (VoiceOp::JoinRoom { group: 8, room: 3 }, ""),
         ] {
-            assert_eq!(address(&state, &op), format!("https://steamcommunity.com/chat/{page}"));
+            assert_eq!(address(&state, &op), format!("https://steamcommunity.com/login/home/?goto=%2Fchat%2F{page}"));
         }
     }
 }

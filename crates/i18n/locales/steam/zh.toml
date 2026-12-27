@@ -1887,7 +1887,7 @@
 "Add Text Channel" = "添加文字频道"
 "Text Channel" = "文字频道"
 "You do not have permission to create channels in this group chat" = "您没有权限在此群组聊天中创建频道"
-"Opens Steam's web chat in {browser}, where you sign in once." = "在 {browser} 中打开 Steam 网页聊天，只需在那里登录一次。"
+"Opens Steam's web chat in {browser}. You sign in there once, and may have to choose the chat yourself." = "在 {browser} 中打开 Steam 网页聊天。只需在那里登录一次，可能还需要自行选择聊天。"
 "Needs Chrome, Chromium or Edge: voice chat opens in Steam's web chat for now." = "需要 Chrome、Chromium 或 Edge：语音聊天目前在 Steam 网页聊天中打开。"
 "You were alone in the voice chat for an hour and nothing was said, so Aurora has left it." = "您独自在语音聊天中待了一小时且没有人说话，因此 Aurora 已退出该聊天。"
 "Closing the chat does not end the call. The button at the right leaves it, here and in the friends list." = "关闭聊天窗口不会结束通话。使用右侧的按钮可以退出通话，这里和好友列表中都有该按钮。"

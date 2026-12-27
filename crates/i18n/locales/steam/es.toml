@@ -1887,7 +1887,7 @@
 "Add Text Channel" = "Añadir canal de texto"
 "Text Channel" = "Canal de texto"
 "You do not have permission to create channels in this group chat" = "No tienes permiso para crear canales en este chat de grupo"
-"Opens Steam's web chat in {browser}, where you sign in once." = "Abre el chat web de Steam en {browser}, donde inicias sesión una sola vez."
+"Opens Steam's web chat in {browser}. You sign in there once, and may have to choose the chat yourself." = "Abre el chat web de Steam en {browser}. Allí inicias sesión una sola vez y puede que tengas que elegir el chat por tu cuenta."
 "Needs Chrome, Chromium or Edge: voice chat opens in Steam's web chat for now." = "Necesita Chrome, Chromium o Edge: por ahora, el chat de voz se abre en el chat web de Steam."
 "You were alone in the voice chat for an hour and nothing was said, so Aurora has left it." = "Llevabas una hora a solas en el chat de voz sin que se dijera nada, así que Aurora lo ha abandonado."
 "Closing the chat does not end the call. The button at the right leaves it, here and in the friends list." = "Cerrar el chat no termina la llamada. El botón de la derecha la abandona, aquí y en la lista de amigos."
