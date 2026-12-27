@@ -174,6 +174,19 @@ pub fn remove_cloud_open(steam_id: SteamId, app_id: AppId) -> bool {
     note_game(&cloud_open_path(steam_id), app_id, None)
 }
 
+/// The game was moved: its waiting saves are in this folder now. A sign-in of
+/// another account may have left them, so this looks at every one.
+pub fn game_moved(app_id: AppId, install_dir: &Path) {
+    for account in std::fs::read_dir(crate::store::config_dir().join("offline")).into_iter().flatten().flatten() {
+        for list in ["cloud-pending.json", "cloud-open.json"] {
+            let path = account.path().join(list);
+            if read::<Vec<(AppId, PathBuf)>>(&path).is_some_and(|games| games.iter().any(|(app, _)| *app == app_id)) {
+                note_game(&path, app_id, Some(install_dir));
+            }
+        }
+    }
+}
+
 /// Put a game into one of these lists, or take it out with `None`. Returns
 /// whether it was there.
 fn note_game(path: &Path, app_id: AppId, install_dir: Option<&Path>) -> bool {

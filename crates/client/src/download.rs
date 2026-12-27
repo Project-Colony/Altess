@@ -888,7 +888,7 @@ mod tests {
         std::fs::create_dir_all(&moved).unwrap();
         std::fs::create_dir_all(&restored).unwrap();
         local::manage::backup_game(&game, &root.path().join("backup"), &Default::default()).unwrap();
-        local::manage::move_game(&game, &moved, &Default::default()).unwrap();
+        local::manage::move_game(&game, &moved, &Default::default(), &|_| false).unwrap();
         local::manage::restore_game(&root.path().join("backup"), &restored, &Default::default()).unwrap();
         for library in [moved, restored] {
             assert!(["lua/aux.lua", "shot 12:30.png", "plain.txt"].iter().all(|f| library.join("steamapps/common/Game").join(f).is_file()), "{library:?}");
