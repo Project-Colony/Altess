@@ -862,7 +862,7 @@
 "Remote Play Optimized" = "Оптимизировано для Remote Play"
 "Would you like to uninstall these selected titles from your device? These titles will remain in your Games Library, but to play them in the future, you will need to first redownload their content." = "Вы точно хотите удалить эти продукты со своего устройства? Они останутся в библиотеке, но, чтобы поиграть в них в будущем, их придётся загрузить заново."
 "Install from another PC (Steam)" = "Установить с другого ПК (Steam)"
-"Opens the official client. The other PC must run Steam on the same network." = "Открывает официальный клиент. На другом ПК в той же сети должен работать Steam."
+"Opens the official client, where the folder and version chosen here don't count. The other PC must run Steam on the same network." = "Открывает официальный клиент. Папка и версия, выбранные здесь, в нём не учитываются. На другом компьютере в той же сети должен работать Steam."
 
 # --- Settings ---
 "Connected Controllers" = "Подключённые контроллеры"
