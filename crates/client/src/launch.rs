@@ -1442,13 +1442,6 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     let connect = safe_connect_args(&args.connect)?;
     drop(idle_host()?);
     swap_restore_now();
-    // However this ends, Steam's sign-in settings go back once it closes.
-    struct RestoreLogin;
-    impl Drop for RestoreLogin {
-        fn drop(&mut self) {
-            restore_login_later();
-        }
-    }
     let _restore = RestoreLogin;
     let _launch = SteamLaunch::begin();
     let exe = steam_exe().ok_or_else(|| "This game runs through the official Steam client, which isn't installed. Install Steam from store.steampowered.com, sign in, then press Play again.".to_string())?;
@@ -1458,7 +1451,7 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     // Started here just for this game: it closes again afterwards.
     let ours = !steam_running();
     if ours {
-        start_steam(&exe, steam_id, offline)?;
+        start_steam(&exe, steam_id, offline, &LEAN)?;
     }
     if !wait_until(Duration::from_secs(20), signed_in) && win::reg_dword(ACTIVE, "ActiveUser").unwrap_or(0) == 0 {
         // Waiting at the account picker or the sign-in window: nobody is
@@ -1467,7 +1460,7 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
             tracing::info!("Steam is waiting for an account; restarting it signed in to this one");
             quiet(Command::new(&exe).arg("-shutdown")).spawn().map_err(|e| format!("Couldn't restart Steam: {e}"))?;
             wait_until(Duration::from_secs(60), || !steam_running());
-            start_steam(&exe, steam_id, offline)?;
+            start_steam(&exe, steam_id, offline, &LEAN)?;
         }
     }
     if !wait_until(Duration::from_secs(60), signed_in) {
@@ -1497,6 +1490,15 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
     Ok(())
 }
 
+/// However a use of Steam ends, its sign-in settings go back once it closes.
+struct RestoreLogin;
+
+impl Drop for RestoreLogin {
+    fn drop(&mut self) {
+        restore_login_later();
+    }
+}
+
 // Games with anti-cheat need the official client for as long as they run, so
 // Aurora starts it when it isn't open. Once they've closed, the Steam that was
 // started only for them closes too.
@@ -1513,9 +1515,12 @@ struct OurSteam {
     watched: bool,
     /// It's closing: a new launch waits, then starts it again.
     closing: bool,
+    /// The process that got something else to do than a game (see
+    /// [`ask_steam`]): it stays open.
+    kept: Option<u32>,
 }
 
-static OUR_STEAM: Mutex<OurSteam> = Mutex::new(OurSteam { launches: 0, watched: false, closing: false });
+static OUR_STEAM: Mutex<OurSteam> = Mutex::new(OurSteam { launches: 0, watched: false, closing: false, kept: None });
 
 /// A launch through the official client: Steam isn't closed meanwhile.
 struct SteamLaunch;
@@ -1571,6 +1576,9 @@ fn close_steam_when_idle(exe: PathBuf) {
         while steam_pid() == Some(pid) {
             let playing = steam_plays();
             let mut s = OUR_STEAM.lock().unwrap();
+            if s.kept == Some(pid) {
+                break;
+            }
             if idle.over(playing || s.launches > 0, Instant::now()) {
                 s.closing = true;
                 drop(s);
@@ -1588,18 +1596,99 @@ fn close_steam_when_idle(exe: PathBuf) {
     });
 }
 
-fn start_steam(exe: &Path, steam_id: u64, offline: bool) -> Result<(), String> {
+/// Only there for a game (anti-cheat, Steam DRM): no windows, and its web
+/// layer kept small (about 500 MB in all with Teardown running).
+const LEAN: [&str; 6] = ["-silent", "-nofriendsui", "-nochatui", "-cef-single-process", "-cef-disable-gpu", "-cef-disable-gpu-compositing"];
+
+fn start_steam(exe: &Path, steam_id: u64, offline: bool, options: &[&str]) -> Result<(), String> {
     match auto_login(steam_id, offline) {
         Some(account) => tracing::info!("starting the official Steam client in the background, signed in as {account}"),
         None => tracing::info!("starting the official Steam client in the background (it doesn't remember this account)"),
     }
-    // Only there for the game (anti-cheat, Steam DRM): no windows, and its
-    // web layer kept small (about 500 MB in all with Teardown running).
-    let lean = ["-silent", "-nofriendsui", "-nochatui", "-cef-single-process", "-cef-disable-gpu", "-cef-disable-gpu-compositing"];
-    quiet(Command::new(exe).args(lean)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+    quiet(Command::new(exe).args(options)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
     if !wait_until(Duration::from_secs(90), steam_running) {
         return Err("Steam didn't start. Open Steam yourself, then press Play again.".into());
     }
+    Ok(())
+}
+
+// ------------------------------------------------ what only Valve's programs do
+
+/// Something that Aurora hands to a program of Valve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Errand {
+    /// Accept an invitation to Remote Play Together, with what
+    /// [`model::GameInvite::remote_play_path`] says.
+    RemotePlay(String),
+    /// Install with the official client, which can copy a game from another PC.
+    Install(AppId),
+    /// Play the games of another computer here, with the Steam Link app.
+    SteamLink,
+}
+
+/// The Steam Link app on Flathub.
+const STEAM_LINK: &str = "com.valvesoftware.SteamLink";
+
+fn steam_link(verb: &str) -> Command {
+    let mut cmd = Command::new("flatpak");
+    quiet(cmd.args([verb, STEAM_LINK]));
+    cmd
+}
+
+fn has_steam_link() -> bool {
+    steam_link("info").status().is_ok_and(|status| status.success())
+}
+
+/// Hand `errand` over. `Some` is an address to open in the browser, when that is
+/// the way that is left. Errors are for the player to read. Takes a while when
+/// Steam has to start.
+pub fn run_errand(errand: &Errand, steam_id: u64) -> Result<Option<String>, String> {
+    let ask = |exe: PathBuf, address: String| ask_steam(&exe, &address, steam_id).map(|()| None);
+    match errand {
+        Errand::SteamLink if has_steam_link() => {
+            // By its name: `steamlink://` addresses may belong to the official client.
+            steam_link("run").spawn().map_err(|e| format!("Couldn't start Steam Link: {e}"))?;
+            Ok(None)
+        }
+        Errand::SteamLink if cfg!(windows) => Ok(Some("https://store.steampowered.com/remoteplay".into())),
+        Errand::SteamLink => Ok(Some(format!("https://flathub.org/apps/{STEAM_LINK}"))),
+        Errand::RemotePlay(path) => match steam_exe() {
+            Some(exe) => ask(exe, format!("steam://{path}")),
+            // Steam's phone apps use this address. Its page opens the Steam Link
+            // app. That was not tried on Linux.
+            None if has_steam_link() => Ok(Some(format!("https://s.team/{path}"))),
+            None => Err("Remote Play Together opens in Steam or in Valve's Steam Link app, and neither is installed.".into()),
+        },
+        Errand::Install(app_id) => match steam_exe() {
+            Some(exe) => ask(exe, format!("steam://install/{app_id}")),
+            None => Err("Only the official Steam client can copy a game from another PC, and it isn't installed.".into()),
+        },
+    }
+}
+
+/// Open a `steam://` address in the official client, which is started if it isn't
+/// open and stays open afterwards. The address goes to Steam's own program: the
+/// desktop may open such addresses with Aurora.
+///
+/// A Steam that runs for a game was started without its friends window and chats
+/// ([`LEAN`]). Whether it still takes an invitation is not known.
+fn ask_steam(exe: &Path, address: &str, steam_id: u64) -> Result<(), String> {
+    drop(idle_host().map_err(|_| "Close your game first, then try again. It uses Steam's engine, and only one Steam can run at a time.")?);
+    swap_restore_now();
+    let _restore = RestoreLogin;
+    let _launch = SteamLaunch::begin();
+    if !steam_running() {
+        start_steam(exe, steam_id, false, &["-silent"]).map_err(|e| {
+            tracing::warn!("{e}");
+            "Steam didn't start. Open Steam yourself, then try again."
+        })?;
+    }
+    OUR_STEAM.lock().unwrap().kept = steam_pid();
+    if !wait_until(Duration::from_secs(60), signed_in) {
+        return Err("Steam is running but not signed in. Sign in to the Steam window, then try again.".into());
+    }
+    restore_login_user();
+    quiet(Command::new(exe).arg(address)).spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
     Ok(())
 }
 
@@ -4945,6 +5034,80 @@ mod tests {
         assert!(!idle.over(false, t0 + s(200)));
         assert!(!idle.over(false, t0 + s(200) + STEAM_IDLE - s(1)));
         assert!(idle.over(false, t0 + s(200) + STEAM_IDLE));
+    }
+
+    /// Valve's programs as scripts that write down their arguments, in a home of
+    /// their own. The test runs again in a process with that home and no other
+    /// programs on its PATH.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn valves_programs_get_the_exact_address() {
+        use std::os::unix::fs::PermissionsExt;
+        const HERE: &str = "AURORA_TEST_ERRANDS";
+        let Some(home) = std::env::var_os(HERE).map(PathBuf::from) else {
+            let home = std::env::temp_dir().join(format!("aurora-errands-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            let run = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "launch::tests::valves_programs_get_the_exact_address", "--nocapture"])
+                .env_clear()
+                .envs([("PATH", home.join("bin")), ("HOME", home.clone()), (HERE, home.clone())])
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            return;
+        };
+        let program = |name: &str, does: &str| {
+            let file = home.join("bin").join(name);
+            std::fs::write(&file, format!("#!/bin/sh\nfor a in \"$@\"; do printf '<%s>' \"$a\"; done >> \"$HOME/said\"\necho >> \"$HOME/said\"\n{does}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // What the programs were called with since the last time, once there are `n` calls.
+        let said = |n: usize| {
+            let read = || std::fs::read_to_string(home.join("said")).unwrap_or_default();
+            wait_until(Duration::from_secs(10), || read().lines().count() >= n);
+            let said = read();
+            let _ = std::fs::remove_file(home.join("said"));
+            said.lines().map(String::from).collect::<Vec<_>>()
+        };
+        let invite = model::GameInvite { app_id: 620, remoteplay: Some("a=1&b=2 -shutdown".into()), ..Default::default() };
+        let invited = Errand::RemotePlay(invite.remote_play_path(76561197960265828).unwrap());
+        let path = "remoteplay/connect/76561197960265828?appid=620&a=1&b=2%20-shutdown";
+        let run = |errand: &Errand| run_errand(errand, 1);
+
+        // Neither program is there.
+        assert!(run(&invited).unwrap_err().contains("neither is installed"));
+        assert!(run(&Errand::Install(620)).unwrap_err().contains("it isn't installed"));
+        assert_eq!(run(&Errand::SteamLink).unwrap().unwrap(), "https://flathub.org/apps/com.valvesoftware.SteamLink");
+        // Flatpak without Steam Link, then with it.
+        program("flatpak", "exit 1");
+        assert!(run(&invited).is_err());
+        assert!(run(&Errand::SteamLink).unwrap().is_some());
+        assert_eq!(said(2), ["<info><com.valvesoftware.SteamLink>"; 2]);
+        program("flatpak", "");
+        assert_eq!(run(&invited).unwrap().unwrap(), format!("https://s.team/{path}"));
+        assert_eq!(run(&Errand::SteamLink).unwrap(), None);
+        assert_eq!(said(3), ["<info><com.valvesoftware.SteamLink>", "<info><com.valvesoftware.SteamLink>", "<run><com.valvesoftware.SteamLink>"]);
+
+        // A game on the windowless host keeps the official client out.
+        std::fs::create_dir_all(home.join(".steam")).unwrap();
+        program("steam", "[ \"$1\" = -silent ] || exit 0\necho $$ > \"$HOME/.steam/steam.pid\"\n/bin/sleep 30");
+        let host = HostCount::acquire().unwrap();
+        assert!(run(&invited).unwrap_err().starts_with("Close your game first"));
+        drop(host);
+        // The first errand starts Steam, the next one finds it.
+        assert_eq!(run(&invited), Ok(None));
+        assert_eq!(said(2), ["<-silent>".to_string(), format!("<steam://{path}>")]);
+        assert_eq!(run(&Errand::Install(620)), Ok(None));
+        assert_eq!(said(1), ["<steam://install/620>"]);
+        // It is not closed after a game any more.
+        assert!(steam_pid().is_some() && OUR_STEAM.lock().unwrap().kept == steam_pid());
+        close_steam_when_idle(home.join("bin/steam"));
+        assert!(wait_until(Duration::from_secs(5), || !OUR_STEAM.lock().unwrap().watched));
+        assert!(steam_running() && said(0).is_empty());
+        // SAFETY: it is the script from above.
+        unsafe { libc::kill(steam_pid().unwrap() as i32, libc::SIGKILL) };
     }
 
     #[test]

@@ -1122,6 +1122,7 @@ async fn online(
                         st.join_running(app_id, friend, &connect);
                     }
                 }
+                Some(Command::HandOver(errand)) => st.hand_over(errand, |app_id| storage_busy(storage, app_id), sink),
                 Some(Command::AttachGame { app_id, install_dir }) => {
                     st.launched_dirs.insert(app_id, install_dir);
                     let token = st.ipc.register(app_id);
@@ -4234,6 +4235,24 @@ impl Online {
         }
     }
 
+    /// Give `errand` to Valve's programs. `busy`: a copy or a move works on the
+    /// files of this game.
+    fn hand_over(&self, errand: crate::Errand, busy: impl Fn(AppId) -> bool, sink: &Sink) {
+        // Steam and Aurora would write into the same folder.
+        if let crate::Errand::Install(app_id) = errand
+            && (self.active.as_ref().is_some_and(|a| a.0 == app_id) || self.queue.iter().any(|q| q.app_id == app_id) || busy(app_id))
+        {
+            sink(Event::Error("Aurora is downloading this game. Let it finish, or remove it from the downloads first.".into()));
+            return;
+        }
+        let (sink, me) = (sink.clone(), self.me);
+        tokio::task::spawn_blocking(move || match launch::run_errand(&errand, me) {
+            Ok(None) => {}
+            Ok(Some(url)) => sink(Event::WebLink(url)),
+            Err(e) => sink(Event::Error(e)),
+        });
+    }
+
     fn launch_or_give_up(&mut self, app_id: AppId, dir: &std::path::Path, args: &crate::LaunchArgs, sink: &Sink, exit_tx: &mpsc::UnboundedSender<(AppId, Option<std::path::PathBuf>)>) {
         let _ = self.launch(app_id, dir, args, sink, exit_tx);
         self.launch_given_up(app_id, sink);
@@ -6222,6 +6241,24 @@ mod reorder_tests {
             prefix_setups: Default::default(),
             preparing: Default::default(),
         }
+    }
+
+    /// Nothing starts here: outside of a runtime, a thread for it would panic.
+    #[test]
+    fn steam_installs_no_game_that_aurora_downloads() {
+        use crate::{Errand, Event};
+        let told: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let seen = told.clone();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| if let Event::Error(e) = e { told.lock().unwrap().push(e) });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut st = rt.block_on(async { session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999) });
+        st.active = Some((1, Default::default()));
+        st.queue = q(&[2]);
+        for (app_id, moving) in [(1, false), (2, false), (3, true)] {
+            st.hand_over(Errand::Install(app_id), |id| moving && id == app_id, &sink);
+        }
+        let said = seen.lock().unwrap();
+        assert!(said.len() == 3 && said.iter().all(|e| e.starts_with("Aurora is downloading this game.")), "{said:?}");
     }
 
     #[tokio::test]
