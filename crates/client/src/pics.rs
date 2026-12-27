@@ -20,10 +20,12 @@ const LIBRARY_TYPES: &[&str] = &["game", "demo", "application", "tool", "music",
 
 /// Bump when [`parse_app`] reads something new, so saved libraries are
 /// fetched again in full instead of missing the new field.
-const PARSE_VERSION: u32 = 7;
+const PARSE_VERSION: u32 = 8;
 /// The package that every Steam account has. It holds demos, free games and
 /// tools that Steam doesn't count as yours.
 const EVERYONE: u32 = 0;
+/// Steam's number for packages that anybody can add for free.
+const FREE_ON_DEMAND: u64 = 12;
 /// A full refresh at least this often, whatever the change numbers say.
 const FULL_EVERY: u64 = 7 * 24 * 60 * 60;
 
@@ -34,6 +36,10 @@ pub(crate) struct License {
     pub access_token: u64,
     /// Unix seconds. Steam omits it (or sends zero) for some licenses.
     pub created_at: Option<u64>,
+    /// It is this account's and has not ended: not lent in a family, not canceled.
+    pub own: bool,
+    /// The package of the subscription that it came with.
+    pub subscription: Option<u32>,
 }
 
 /// What the last library refresh found, so the next sign-in only asks
@@ -49,6 +55,8 @@ struct Cache {
     change_number: u32,
     /// Each owned package's app ids.
     packages: BTreeMap<u32, Vec<AppId>>,
+    /// Those of them that anybody can add for free.
+    free: BTreeSet<u32>,
     /// Library apps, as resolved.
     apps: Vec<OwnedApp>,
     /// Other app ids already looked at (not shown in the library).
@@ -68,6 +76,7 @@ pub(crate) fn save_library(steam_id: model::SteamId, apps: Vec<OwnedApp>) {
         full_at: unix_now(),
         change_number: 1,
         packages: BTreeMap::from([(1, apps.iter().map(|a| a.app_id).collect())]),
+        free: BTreeSet::new(),
         apps,
         others: BTreeSet::new(),
     };
@@ -105,6 +114,7 @@ pub async fn resolve(conn: &Connection, licenses: &[License], steam_id: model::S
     let everyone = everyone_only(licenses, &cache.packages);
     for app in &mut apps {
         app.everyone = everyone.contains(&app.app_id);
+        app.removal = removal(app.app_id, licenses, &cache.packages, &cache.free);
     }
     if current != 0 {
         tokio::task::spawn_blocking(move || crate::offline::write(&path, &cache));
@@ -121,10 +131,10 @@ async fn changes_since(conn: &Connection, since: u32) -> Result<CMsgClientPicsCh
 
 /// Everything, from scratch.
 async fn full(conn: &Connection, licenses: &[License]) -> Result<Cache> {
-    let packages = package_apps(conn, licenses).await?;
+    let (packages, free) = package_apps(conn, licenses).await?;
     let ids: BTreeSet<AppId> = packages.values().flatten().copied().collect();
     tracing::info!("{} licenses -> {} app ids", licenses.len(), ids.len());
-    let mut cache = Cache { packages, full_at: unix_now(), ..Default::default() };
+    let mut cache = Cache { packages, free, full_at: unix_now(), ..Default::default() };
     fetch_apps(conn, &mut cache, ids.into_iter().collect()).await?;
     Ok(cache)
 }
@@ -134,8 +144,10 @@ async fn update(conn: &Connection, licenses: &[License], mut cache: Cache, ch: &
     let changed_packages: HashSet<u32> = ch.package_changes.iter().map(|p| p.packageid()).collect();
     let stale = stale_packages(&mut cache, licenses, &changed_packages);
     if !stale.is_empty() {
-        let fresh = package_apps(conn, &stale).await?;
+        let (fresh, free) = package_apps(conn, &stale).await?;
         // One that Steam didn't describe keeps what is known, or is asked for again.
+        cache.free.retain(|p| !fresh.contains_key(p));
+        cache.free.extend(free);
         cache.packages.extend(fresh);
     }
     let changed_apps: HashSet<AppId> = ch.app_changes.iter().map(|a| a.appid()).collect();
@@ -151,6 +163,7 @@ async fn update(conn: &Connection, licenses: &[License], mut cache: Cache, ch: &
 fn stale_packages(cache: &mut Cache, licenses: &[License], changed: &HashSet<u32>) -> Vec<License> {
     let owned: HashSet<u32> = licenses.iter().map(|l| l.package_id).collect();
     cache.packages.retain(|p, _| owned.contains(p));
+    cache.free.retain(|p| owned.contains(p));
     licenses.iter().copied().filter(|l| !cache.packages.contains_key(&l.package_id) || changed.contains(&l.package_id)).collect()
 }
 
@@ -177,6 +190,23 @@ fn everyone_only(licenses: &[License], packages: &BTreeMap<u32, Vec<AppId>>) -> 
     }
     let mine: HashSet<AppId> = packages.iter().filter(|(p, _)| **p != EVERYONE).flat_map(|(_, apps)| apps).copied().collect();
     packages.get(&EVERYONE).into_iter().flatten().copied().filter(|app| !mine.contains(app)).collect()
+}
+
+/// Whether the account may give an app up. As in Steam's client, everything that
+/// brings the app has to be free or, all of it, from a subscription: one that was
+/// bought keeps it, and what every account has can't be given up.
+fn removal(app: AppId, licenses: &[License], packages: &BTreeMap<u32, Vec<AppId>>, free: &BTreeSet<u32>) -> model::Removal {
+    let brings: Vec<&License> = licenses.iter().filter(|l| l.own && l.package_id != EVERYONE && packages.get(&l.package_id).is_some_and(|apps| apps.contains(&app))).collect();
+    let Some(first) = brings.first() else { return model::Removal::No };
+    if brings.iter().all(|l| l.subscription.is_none() && free.contains(&l.package_id)) {
+        return model::Removal::Free;
+    }
+    // shortcut: the subscription is known by the first app of its package.
+    let master = first.subscription.filter(|_| brings.iter().all(|l| l.subscription.is_some()));
+    match master.and_then(|p| packages.get(&p)).and_then(|apps| apps.first()) {
+        Some(master) if *master != app => model::Removal::Subscription(*master),
+        _ => model::Removal::No,
+    }
 }
 
 fn annotate_acquired(apps: &mut [OwnedApp], acquisitions: &BTreeMap<AppId, u64>) {
@@ -238,17 +268,21 @@ async fn product_info(
 
 /// Each package's app ids. Those that Steam doesn't describe are asked for once
 /// more, and then left out.
-async fn package_apps(conn: &Connection, licenses: &[License]) -> Result<BTreeMap<u32, Vec<AppId>>> {
-    let mut out = read_packages(conn, licenses).await?;
+async fn package_apps(conn: &Connection, licenses: &[License]) -> Result<(BTreeMap<u32, Vec<AppId>>, BTreeSet<u32>)> {
+    let (mut out, mut free) = read_packages(conn, licenses).await?;
     let missing: Vec<License> = licenses.iter().copied().filter(|l| !out.contains_key(&l.package_id)).collect();
     if !missing.is_empty() {
-        out.extend(read_packages(conn, &missing).await?);
+        let (more, more_free) = read_packages(conn, &missing).await?;
+        out.extend(more);
+        free.extend(more_free);
     }
-    Ok(out)
+    Ok((out, free))
 }
 
-async fn read_packages(conn: &Connection, licenses: &[License]) -> Result<BTreeMap<u32, Vec<AppId>>> {
+/// The apps of these packages, and which packages are free.
+async fn read_packages(conn: &Connection, licenses: &[License]) -> Result<(BTreeMap<u32, Vec<AppId>>, BTreeSet<u32>)> {
     let mut out: BTreeMap<u32, Vec<AppId>> = BTreeMap::new();
+    let mut free = BTreeSet::new();
     for chunk in licenses.chunks(500) {
         let req = CMsgClientPicsProductInfoRequest {
             packages: chunk
@@ -268,13 +302,16 @@ async fn read_packages(conn: &Connection, licenses: &[License]) -> Result<BTreeM
                 let Ok(kv) = vdf::binary::parse(&buf[4..]) else { continue };
                 let list = out.entry(id).or_default();
                 for (_, v) in kv.iter() {
+                    if v.get("billingtype").and_then(|b| b.as_str()?.parse().ok()) == Some(FREE_ON_DEMAND) {
+                        free.insert(id);
+                    }
                     let Some(apps) = v.get("appids").and_then(|a| a.as_obj()) else { continue };
                     list.extend(apps.iter().filter_map(|(_, a)| a.as_str()?.parse::<AppId>().ok()));
                 }
             }
         }
     }
-    Ok(out)
+    Ok((out, free))
 }
 
 async fn app_tokens(conn: &Connection, ids: &[AppId]) -> Result<HashMap<AppId, u64>> {
@@ -541,6 +578,7 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         reviews: (common.u64("review_score").unwrap_or(0).min(9) as u8, common.u64("review_percentage").unwrap_or(0).min(100) as u8),
         acquired_at: None,
         everyone: false,
+        removal: Default::default(),
         categories: common.obj("category").map(|c| c.iter().filter_map(|(k, _)| k.strip_prefix("category_")?.parse().ok()).collect()).unwrap_or_default(),
         genres: ids(common, "genres"),
         deck: common.obj("steam_deck_compatibility").and_then(|d| d.u64("category")).unwrap_or(0) as u8,
@@ -1007,7 +1045,21 @@ mod cache_tests {
     }
 
     fn license(package_id: u32, created_at: Option<u64>) -> License {
-        License { package_id, access_token: 0, created_at }
+        License { package_id, access_token: 0, created_at, own: true, subscription: None }
+    }
+
+    #[test]
+    fn only_what_was_free_or_came_with_a_subscription_can_be_given_up() {
+        use model::Removal::{Free, No, Subscription};
+        // 480 comes with package 0, 440 with a free package, 730 with a free and a
+        // bought one, 620 was bought, 570 is lent, 1000 came with the subscription 90.
+        let packages = BTreeMap::from([(EVERYONE, vec![480, 440]), (10, vec![440, 730]), (11, vec![730, 620]), (12, vec![570]), (20, vec![1000]), (21, vec![90, 91])]);
+        let free = BTreeSet::from([10, 12]);
+        let lent = License { own: false, ..license(12, None) };
+        let licenses = [license(EVERYONE, None), license(10, None), license(11, None), lent, License { subscription: Some(21), ..license(20, None) }, license(21, None)];
+        let of = |app| removal(app, &licenses, &packages, &free);
+        assert_eq!([480, 440, 730, 620, 570].map(of), [No, Free, No, No, No]);
+        assert_eq!([1000, 90, 5].map(of), [Subscription(90), No, No]);
     }
 
     #[test]

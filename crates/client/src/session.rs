@@ -2724,6 +2724,8 @@ impl Online {
                         package_id: l.package_id(),
                         access_token: l.access_token(),
                         created_at: Some(l.time_created() as u64).filter(|t| *t > 0),
+                        own: l.flags() & LICENSE_ENDED == 0 && is_own(l, self.me),
+                        subscription: Some(l.master_package_id()).filter(|p| *p != 0),
                     })
                     .collect();
                 sink(Event::Licenses(own_packages(&list, self.me)));
@@ -5894,10 +5896,17 @@ fn key_error(detail: i32, result: i32) -> String {
     .into()
 }
 
+/// Steam's marks on a license that no longer counts: pending, expired, canceled
+/// by the user, by Steam or for a payment that was taken back.
+const LICENSE_ENDED: u32 = 0x4 | 0x8 | 0x10 | 0x20 | 0x400;
+
+fn is_own(license: &c_msg_client_license_list::License, me: SteamId) -> bool {
+    [0, model::account_id(me)].contains(&license.owner_id())
+}
+
 /// The packages of `me`. The list also has those that the family lends.
 fn own_packages(list: &CMsgClientLicenseList, me: SteamId) -> Vec<u32> {
-    let own = |owner: u32| owner == 0 || owner == model::account_id(me);
-    list.licenses.iter().filter(|l| own(l.owner_id())).map(|l| l.package_id()).collect()
+    list.licenses.iter().filter(|l| is_own(l, me)).map(|l| l.package_id()).collect()
 }
 
 /// A copy to put in the cart. Steam takes the number of a package or of a bundle.

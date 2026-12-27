@@ -151,6 +151,18 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// Whether Steam lets the account give up an app, and how the account got it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Removal {
+    /// It was paid for, given or lent. Steam Support takes it off, if anybody.
+    #[default]
+    No,
+    /// It was added with a free license.
+    Free,
+    /// It came with a subscription, which is this app.
+    Subscription(AppId),
+}
+
 /// An app the logged-in account owns, resolved through PICS.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OwnedApp {
@@ -204,6 +216,9 @@ pub struct OwnedApp {
     /// free games that nobody added. See [`OwnedApp::listed`].
     #[serde(default)]
     pub everyone: bool,
+    /// Whether the account may give it up.
+    #[serde(default)]
+    pub removal: Removal,
     /// Steam's feature categories (1 multi-player, 2 single-player, 9 co-op,
     /// 22 achievements, 23 cloud, 28 full controller support, 30 workshop…).
     #[serde(default)]
