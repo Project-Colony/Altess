@@ -20,7 +20,7 @@ const LIBRARY_TYPES: &[&str] = &["game", "demo", "application", "tool", "music",
 
 /// Bump when [`parse_app`] reads something new, so saved libraries are
 /// fetched again in full instead of missing the new field.
-const PARSE_VERSION: u32 = 6;
+const PARSE_VERSION: u32 = 7;
 /// The package that every Steam account has. It holds demos, free games and
 /// tools that Steam doesn't count as yours.
 const EVERYONE: u32 = 0;
