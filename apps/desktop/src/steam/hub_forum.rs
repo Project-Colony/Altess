@@ -47,6 +47,7 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         Some(Ok(d)) => d,
     };
     super::learn(app, &data.game);
+    data.new_topic.iter().for_each(|form| hv.gather(&draft_for, form));
     let view = View::Forum { app, forum: forum.to_owned() };
     if app == 0 && view.group().is_none() {
         steams_own(ui, io, &data.forum);

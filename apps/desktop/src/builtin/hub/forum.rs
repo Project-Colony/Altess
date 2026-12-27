@@ -28,6 +28,7 @@ pub(super) fn forum(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: 
         }
         Some(Ok(d)) => d.clone(),
     };
+    data.new_topic.iter().for_each(|form| hv.gather(&to, form));
     way_to_group(ui, t, io, &View::Forum { app, forum: forum.to_string() });
     let side = if io.overlay { 220.0 } else { 280.0 };
     columns(

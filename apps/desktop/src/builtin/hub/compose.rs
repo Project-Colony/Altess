@@ -5,8 +5,8 @@
 
 use super::{HubView, Io, View, rich};
 use client::Command;
-use client::community_actions::{NewTopicForm, ReplyTarget, new_topic_form};
-use client::hub::{Post, Request};
+use client::community_actions::{NewTopicForm, ReplyTarget, UNSURE, new_topic_form};
+use client::hub::{self, Post, Request};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Align, Layout, Margin, Stroke, Ui, vec2};
 use i18n::t;
@@ -37,6 +37,8 @@ pub(super) struct Draft {
     page: u32,
     /// The field is to be looked at: a quote was put into it.
     show: bool,
+    /// The forum of a new discussion, by Steam's numbers for it.
+    place: String,
 }
 
 impl Draft {
@@ -54,6 +56,19 @@ fn answers(io: &Io, to: &str) -> u32 {
     io.state.hub.posted.get(to).map_or(0, |(n, _)| *n)
 }
 
+/// Ask again for the pages that what was written for `to` can stand on.
+fn read_again(io: &mut Io, to: &str) {
+    let (pages, language) = (&io.state.hub, io.lang());
+    let page = |key: &str| key.rsplit_once('#').filter(|(of, _)| *of == to)?.1.parse::<u32>().ok();
+    let threads = pages.threads.iter().filter_map(|(key, _)| Some(Request::Thread { url: to.into(), page: page(key)?, language: language.clone() }));
+    let topics = pages.topics.iter().filter_map(|(key, _)| {
+        let (app, forum) = to.split_once('/')?;
+        Some(Request::Topics { app_id: app.parse().ok()?, forum: forum.into(), page: page(key)?, language: language.clone() })
+    });
+    let comments = pages.group_comments.iter().filter(|((group, ..), _)| hub::comments_key(*group) == to).map(|((group, start, count), _)| Request::GroupComments { group: *group, start: *start, count: *count });
+    io.cmds.extend(threads.chain(topics).chain(comments).map(Command::Hub));
+}
+
 impl HubView {
     /// Send what was written for `to`, unless it is on its way.
     pub(super) fn send_draft(&mut self, io: &mut Io, to: &str, request: Request) {
@@ -68,25 +83,45 @@ impl HubView {
 
     /// What was posted and its address, once Steam has taken it. If it was
     /// refused the draft stays and says why.
-    pub(super) fn posted(&mut self, ctx: &egui::Context, io: &Io, to: &str) -> Option<(Draft, String)> {
+    pub(super) fn posted(&mut self, ctx: &egui::Context, io: &mut Io, to: &str) -> Option<(Draft, String)> {
         let draft = self.drafts.get_mut(to)?;
         let (before, since) = draft.sent?;
-        let Some((_, result)) = io.state.hub.posted.get(to).filter(|(n, _)| *n > before) else {
-            if since.elapsed() >= PATIENCE {
-                draft.sent = None;
-                draft.error = Some("Steam didn't answer. Check whether it was posted before you send it again.".into());
-            } else {
+        let error = match io.state.hub.posted.get(to).filter(|(n, _)| *n > before) {
+            Some((_, Ok(address))) => return Some((self.drafts.remove(to)?, address.clone())),
+            Some((_, Err(e))) => e.clone(),
+            None if since.elapsed() >= PATIENCE => {
+                read_again(io, to);
+                UNSURE.into()
+            }
+            None => {
                 ctx.request_repaint_after(Duration::from_secs(1));
+                return None;
             }
-            return None;
         };
-        draft.sent = None;
-        match result {
-            Ok(address) => Some((self.drafts.remove(to)?, address.clone())),
-            Err(e) => {
-                draft.error = Some(e.clone());
-                None
+        (draft.sent, draft.error) = (None, Some(error));
+        // The field and the button were off meanwhile, and the keyboard went with them.
+        ctx.memory_mut(|m| {
+            if m.focused().is_none() {
+                m.request_focus(field_id(to));
             }
+        });
+        None
+    }
+
+    /// One forum has several addresses: `discussions/` is also that of one with
+    /// a number, and a group has an id and a name. What was written at another
+    /// address of this forum comes along to `to`.
+    pub(super) fn gather(&mut self, to: &str, form: &NewTopicForm) {
+        let place = format!("{}/{}/{}", form.owner, form.forum_type, form.feature);
+        let here = self.drafts.get(to);
+        let free = here.is_none_or(|d| !d.sending() && d.title.is_empty() && d.text.is_empty());
+        let open = here.is_some_and(|d| d.open);
+        let other = self.drafts.iter().find(|(key, d)| *key != to && d.place == place && !d.sending()).map(|(key, _)| key.clone());
+        if let Some(draft) = other.filter(|_| free).and_then(|key| self.drafts.remove(&key)) {
+            self.drafts.insert(to.to_owned(), Draft { open: draft.open || open, ..draft });
+        }
+        if let Some(draft) = self.drafts.get_mut(to) {
+            draft.place = place;
         }
     }
 
@@ -102,7 +137,7 @@ impl HubView {
     }
 
     /// After an answer: show the page it stands on.
-    pub(super) fn reply_posted(&mut self, ctx: &egui::Context, io: &Io, url: &str) {
+    pub(super) fn reply_posted(&mut self, ctx: &egui::Context, io: &mut Io, url: &str) {
         if let Some((draft, _)) = self.posted(ctx, io, url) {
             self.pages.insert(url.to_owned(), draft.page);
         }
@@ -444,13 +479,58 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_never_comes_gives_the_text_back() {
-        let (mut hv, state, ctx) = (HubView::default(), State::default(), egui::Context::default());
-        let draft = hv.drafts.entry(THREAD.into()).or_default();
-        (draft.text, draft.sent) = ("Hello".into(), Instant::now().checked_sub(PATIENCE).map(|at| (0, at)));
-        sent(&mut hv, &state, |hv, io| assert!(hv.posted(&ctx, io, THREAD).is_none()));
-        let draft = &hv.drafts[THREAD];
-        assert!(!draft.sending() && draft.error.is_some() && draft.text == "Hello");
+    fn an_answer_that_never_comes_gives_the_text_back_and_reads_the_pages_again() {
+        let (forum, comments, group) = ("0/groups/owls/discussions/", "group:103582791429521412", 103582791429521412);
+        for (to, again) in [(THREAD, vec!["Thread 2", "Thread 7"]), (forum, vec!["Topics groups/owls/discussions/ 1"]), (comments, vec!["Comments 50"])] {
+            let (mut hv, mut state, ctx) = (HubView::default(), State::default(), egui::Context::default());
+            for key in [format!("{THREAD}#2"), format!("{THREAD}#7"), "https://steamcommunity.com/app/620/discussions/0/9/#1".into()] {
+                state.apply(&Event::Hub(Response::Thread { key, result: Ok(Default::default()) }));
+            }
+            for key in [format!("{forum}#1"), "620/#1".into()] {
+                state.apply(&Event::Hub(Response::Topics { key, result: Ok(Default::default()) }));
+            }
+            state.apply(&Event::Hub(Response::GroupComments { group, start: 50, count: 50, result: Ok(Default::default()) }));
+            let draft = hv.drafts.entry(to.into()).or_default();
+            (draft.text, draft.sent) = ("Hello".into(), Instant::now().checked_sub(PATIENCE).map(|at| (0, at)));
+            let mut asked: Vec<String> = sent(&mut hv, &state, |hv, io| assert!(hv.posted(&ctx, io, to).is_none()))
+                .into_iter()
+                .map(|r| match r {
+                    Request::Thread { url, page, .. } if url == THREAD => format!("Thread {page}"),
+                    Request::Topics { app_id: 0, forum, page, .. } => format!("Topics {forum} {page}"),
+                    Request::GroupComments { start, .. } => format!("Comments {start}"),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            asked.sort();
+            assert_eq!(asked, again);
+            let draft = &hv.drafts[to];
+            assert!(!draft.sending() && draft.error.as_deref() == Some(UNSURE) && draft.text == "Hello");
+            assert_eq!(ctx.memory(|m| m.focused()), Some(field_id(to)), "the keyboard is back in the field");
+            assert!(sent(&mut hv, &state, |hv, io| assert!(hv.posted(&ctx, io, to).is_none())).is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn a_text_follows_to_another_address_of_its_forum() {
+        let mut hv = HubView::default();
+        let form = |feature: &str| NewTopicForm { owner: "2000".into(), forum_type: "General".into(), feature: feature.into(), ..Default::default() };
+        let (short, long, other) = ("0/groups/owls/discussions/", "0/groups/owls/discussions/3/", "0/groups/owls/discussions/0/");
+        hv.gather(short, &form("3"));
+        assert!(hv.drafts.is_empty());
+        *hv.drafts.entry(short.into()).or_default() = Draft { title: "Chess".into(), text: "Who?".into(), ..Default::default() };
+        hv.gather(short, &form("3"));
+        // Another forum of the group is another one.
+        hv.drafts.entry(other.into()).or_default().open = true;
+        hv.gather(other, &form("0"));
+        assert_eq!(hv.drafts[other].title, "");
+        hv.drafts.entry(long.into()).or_default().open = true;
+        hv.gather(long, &form("3"));
+        assert_eq!((hv.drafts[long].title.as_str(), hv.drafts[long].text.as_str(), hv.drafts[long].open), ("Chess", "Who?", true));
+        assert!(!hv.drafts.contains_key(short));
+        // One that is on its way waits for its answer where it was sent.
+        hv.drafts.get_mut(long).unwrap().sent = Some((0, Instant::now()));
+        hv.gather(short, &form("3"));
+        assert!(hv.drafts.contains_key(long) && !hv.drafts.contains_key(short));
     }
 
     #[test]
