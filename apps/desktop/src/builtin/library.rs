@@ -2891,6 +2891,11 @@ impl Library {
         self.custom.iter().position(|g| g.id == id)
     }
 
+    /// The name of a non-Steam game, from Aurora's id for it.
+    pub(crate) fn custom_name(&self, id: u64) -> Option<&str> {
+        self.custom.iter().find(|g| u64::from(g.id) == id).map(|g| g.name.as_str())
+    }
+
     /// Give every non-Steam game that has none an id of its own.
     fn give_custom_ids(&mut self) {
         for i in 0..self.custom.len() {
