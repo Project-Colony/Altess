@@ -352,7 +352,11 @@ impl Downloads {
                     ui.vertical(|ui| {
                         ui.label(w::text_bold(&name, 17.0, t.text));
                         // Downloading / Writing to disk / Checking existing files…
-                        ui.label(w::text_semibold(i18n::tr_dyn(d.activity()), 13.5, t.accent));
+                        let mut doing = i18n::tr_dyn(d.activity());
+                        if d.from_cache && d.activity() == "Downloading" {
+                            doing = format!("{doing}   ·   {}", t!("From a cache on your network"));
+                        }
+                        ui.label(w::text_semibold(doing, 13.5, t.accent));
                         let width = (ui.available_width() - 120.0).max(80.0);
                         // Like Steam: an update shows only its own size (0 / 6 GB),
                         // a verification how much of the game it has checked.

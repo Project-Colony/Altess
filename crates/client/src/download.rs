@@ -322,6 +322,7 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
         install_dir: None,
         disk_speed: 0,
         ended: None,
+        from_cache: p.from_cache.load(Ordering::Relaxed),
     }
 }
 
