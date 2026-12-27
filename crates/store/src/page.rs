@@ -71,6 +71,8 @@ pub enum Question {
 /// `String`s called markup hold HTML with some BBCode in it.
 #[derive(Debug, Clone, Default)]
 pub struct Page {
+    /// Steam's number for the kind of article: 0 a game, 4 an add-on, 6 software.
+    pub kind: u32,
     pub languages: Vec<Support>,
     /// Steam's number for the kind of each social link, and its address.
     pub links: Vec<(u32, String)>,
@@ -137,8 +139,8 @@ pub struct Opinion {
     pub class: String,
     pub count: String,
     pub tip: String,
-    /// 1 good, 0 mixed or too few, -1 bad.
-    pub good: i8,
+    /// One of Steam's scores for the same class: 9 good, 5 mixed, 1 bad, 0 none or too few reviews.
+    pub score: u32,
 }
 
 /// What only the public page has.
@@ -151,6 +153,9 @@ pub struct Around {
     /// How many curators wrote about the game.
     pub curators: u64,
     pub awards: Vec<Award>,
+    /// Up to four items of the game in the Points Shop, name and picture, and how many there are.
+    pub rewards: Vec<(String, String)>,
+    pub rewards_total: u64,
     /// The anti-cheat stays on the computer when the game goes.
     pub anticheat_stays: bool,
     /// The add-on that stands first, with a picture, and the word that says why. That can be empty.
@@ -216,9 +221,17 @@ fn around(page: &str) -> Around {
     let opinions = page.split("<a class=\"user_reviews_summary_row\"").skip(1).filter_map(|rest| {
         let row = rest.split_once("</a>")?.0;
         let tip = row.split_once("data-tooltip-html=\"").and_then(|(_, r)| r.split_once('"')).map(|r| html::text(r.0)).unwrap_or_default();
-        let good = row.split_once("game_review_summary ").map(|(_, r)| if r.starts_with("positive") { 1 } else if r.starts_with("negative") { -1 } else { 0 })?;
+        // Bad ones have no name of their own.
+        let score = row.split_once("game_review_summary ").map_or(0, |(_, r)| match r.split('"').next() {
+            Some("positive") => 9,
+            Some("mixed") => 5,
+            Some("not_enough_reviews" | "no_reviews") => 0,
+            _ => 1,
+        });
         let count = between(row, "responsive_hidden\"", "</span>").unwrap_or_default();
-        Some(Opinion { label: between(row, "class=\"subtitle", "</div>")?, class: between(row, "game_review_summary", "</span>")?, count: count.trim_matches(['(', ')', ' ']).to_owned(), tip, good })
+        // A game that nobody reviewed has plain words there.
+        let class = between(row, "game_review_summary", "</span>").or_else(|| between(row, "class=\"summary column", "</div>"))?;
+        Some(Opinion { label: between(row, "class=\"subtitle", "</div>")?, class, count: count.trim_matches(['(', ')', ' ']).to_owned(), tip, score })
     });
     let awards = page.split("<a class=\"steamawards").skip(1).filter_map(|rest| {
         let (year, rest) = rest.split_once("</a>")?.0.split_once("_app_square_ctn")?;
@@ -226,13 +239,21 @@ fn around(page: &str) -> Around {
         let trophy = html::attr(rest.split_once("<img ")?.1, "src").and_then(|src| html::valid_http_url(&html::decode(&src)));
         Some(Award { year: year.parse().ok()?, titles, trophy })
     });
-    let digits: String = between(page, "class=\"no_curators_followed\"", "<a ").unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
+    let number = |text: Option<String>| text.unwrap_or_default().chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+    let rewards: Vec<(String, String)> = page.split("class=\"communitylink_points_shop_item\"").skip(1).filter_map(|rest| {
+        let picture = rest.split_once("</a>")?.0.split_once("<img ")?.1;
+        let attr = |name: &str| html::attr(picture, name).map(|v| html::decode(&v).into_owned());
+        Some((attr("title").unwrap_or_default(), html::valid_http_url(&attr("src")?)?))
+    }).collect();
     Around {
         opinions: opinions.collect(),
         makers: rows("creatorhome-carousel"),
         similar: rows("storeitems-carousel").pop(),
-        curators: digits.parse().unwrap_or(0),
+        curators: number(between(page, "class=\"no_curators_followed\"", "<a ")),
         awards: awards.filter(|a| !a.titles.is_empty()).collect(),
+        // The tile behind the four says how many there are.
+        rewards_total: number(between(page, "communitylink_points_shop_item communitylink_achivement_plusmore", "</a>")).max(rewards.len() as u64),
+        rewards,
         anticheat_stays: page.contains("class=\"anticheat_uninstalls\""),
         addon: page.split_once("game_area_dlc_row dlc_highlight").and_then(|(_, rest)| {
             let row = rest.split_once("id=\"dlc_row_")?.1.split_once("</a>")?.0;
@@ -286,6 +307,8 @@ struct RawRow {
 /// Read piece by piece: one that Steam changes leaves the others.
 #[derive(Deserialize)]
 struct RawPage {
+    #[serde(default, rename = "type")]
+    kind: u32,
     #[serde(default)]
     basic_info: Value,
     #[serde(default)]
@@ -330,6 +353,7 @@ impl RawPage {
             }
         }
         Page {
+            kind: self.kind,
             languages: self.supported_languages,
             links: list(&self.links).iter().filter_map(|l| Some((number(&l["link_type"]), web(&l["url"])?))).collect(),
             manual: web(&info["online_manual_url"]),
@@ -415,7 +439,7 @@ mod tests {
     #[test]
     fn an_answer_about_a_page_is_read_piece_by_piece() {
         // Cut down from real answers for several games.
-        let json = r##"{"appid":1,"basic_info":{"franchises":[{"name":"Hades"}]},"release":{"steam_release_date":1758816089,"original_steam_release_date":1715014173},
+        let json = r##"{"appid":1,"type":6,"basic_info":{"franchises":[{"name":"Hades"}]},"release":{"steam_release_date":1758816089,"original_steam_release_date":1715014173},
             "platforms":{"steam_deck_compat_category":3},"links":[{"link_type":3,"url":"https://x.com/a"},{"link_type":1,"url":"javascript:b"}],
             "supported_languages":[{"elanguage":0,"supported":true,"full_audio":true,"subtitles":true},{"elanguage":2,"supported":true,"full_audio":false,"subtitles":true}],
             "game_rating":{"rating":"16","descriptors":["Violence"],"agency":2,"image_url":"public/shared/images/game_ratings/PEGI/16.png","image_target":"https://www.pegi.info/"},
@@ -428,7 +452,7 @@ mod tests {
                 "links_and_info":{"stats_url":"https://a.example/stats"}}}"##;
         let page = serde_json::from_str::<RawPage>(json).unwrap().read(1);
         assert_eq!(page.languages, [Support { language: 0, interface: true, audio: true, subtitles: true }, Support { language: 2, interface: true, audio: false, subtitles: true }]);
-        assert_eq!((page.links.len(), page.links[0].0, page.deck, page.early_since, page.early), (1, 3, 3, 1715014173, None));
+        assert_eq!((page.kind, page.links.len(), page.links[0].0, page.deck, page.early_since, page.early), (6, 1, 3, 3, 1715014173, None));
         assert_eq!(page.franchises, ["Hades"]);
         let rating = page.rating.unwrap();
         assert_eq!((rating.board, rating.class.as_str(), rating.image.as_deref()), (2, "16", Some("https://store.akamai.steamstatic.com/public/shared/images/game_ratings/PEGI/16.png")));
@@ -460,19 +484,39 @@ mod tests {
             <a class="steamawards2022_app_square_ctn" href="https://store.steampowered.com/steamawards/2022"><div class="steamawards_app_banner_awardstitle">Les Steam Awards&nbsp;</div>
                 <div class="steamawards2022_app_banner_header award_title small">Jeu de l'année <span> </span></div><div class="steamawards2022_app_banner_header award_title small">Nullité</div>
                 <img src="https://cdn.akamai.steamstatic.com/trophy_2022.png?v=3" alt=""></a>
+            <a class="communitylink_points_shop_item" href="https://store.steampowered.com/points/shop/app/1145350/reward/430402/">
+                <img class="" title="Hades &amp; II" src="https://shared.akamai.steamstatic.com/community_assets/images/items/1145350/a.avif"></a>
+            <a class="communitylink_points_shop_item communitylink_achivement_plusmore" href="https://store.steampowered.com/points/shop/app/1145350/">
+                Tout afficher (1,039) </a>
             <div class="no_curators_followed">
                 1,852 groupes de curation ont évalué ce produit. Cliquez <a href="https://store.steampowered.com/curators/">ici</a> pour les voir. </div>
             <a class="game_area_dlc_row dlc_highlight odd ds_collapse_flag" id="dlc_row_4898900"
                 href="https://store.steampowered.com/app/4898900/"><div class="dlc_highlight_reason_container"><div class="dlc_highlight_reason">Nouveauté</div></div></a><a class="game_area_dlc_row  even" id="dlc_row_4091290"></a>"##;
         let found = around(page);
         assert_eq!(found.opinions.len(), 2);
-        assert_eq!((found.opinions[0].label.as_str(), found.opinions[0].class.as_str(), found.opinions[0].count.as_str(), found.opinions[0].good), ("Évaluations récentes :", "très positives", "1 081", 1));
-        assert_eq!((found.opinions[1].class.as_str(), found.opinions[1].count.as_str(), found.opinions[1].good), ("moyennes", "", 0));
+        assert_eq!((found.opinions[0].label.as_str(), found.opinions[0].class.as_str(), found.opinions[0].count.as_str(), found.opinions[0].score), ("Évaluations récentes :", "très positives", "1 081", 9));
+        assert_eq!((found.opinions[1].class.as_str(), found.opinions[1].count.as_str(), found.opinions[1].score), ("moyennes", "", 5));
+        assert_eq!((found.rewards.as_slice(), found.rewards_total), (&[("Hades & II".to_owned(), "https://shared.akamai.steamstatic.com/community_assets/images/items/1145350/a.avif".to_owned())][..], 1039));
         assert_eq!(found.makers, [Row { title: "Supergiant Games : autres jeux".into(), more: "https://store.steampowered.com/franchise/supergiantgames".into(), apps: vec![1145360, 2950840] }]);
         let similar = found.similar.unwrap();
         assert_eq!((similar.more.as_str(), similar.apps, found.curators, found.anticheat_stays), ("https://store.steampowered.com/recommended/morelike/app/1145350/", vec![2322010], 1852, false));
         let award = Award { year: 2022, titles: vec!["Jeu de l'année".into(), "Nullité".into()], trophy: Some("https://cdn.akamai.steamstatic.com/trophy_2022.png?v=3".into()) };
         assert_eq!((found.awards.as_slice(), found.addon), (&[award][..], Some((4898900, "Nouveauté".to_owned()))));
         assert_eq!(around("another page"), Around::default());
+    }
+
+    #[test]
+    fn a_game_with_bad_reviews_few_or_none_has_a_line_too() {
+        // Cut down from three real pages.
+        let bad = r##"<a class="user_reviews_summary_row" href="#app_reviews_hash" data-tooltip-html="34 % des 41 évaluations."><div class="subtitle column all"> Toutes les éval. : </div>
+            <div class="summary column"> <span class="game_review_summary " itemprop="description">plutôt négatives</span></div></a>"##;
+        let few = r##"<a class="user_reviews_summary_row" href="#app_reviews_hash" data-tooltip-html="Davantage d'évaluations sont nécessaires."><div class="subtitle column all"> Toutes les éval. : </div>
+            <div class="summary column"> <span class="game_review_summary not_enough_reviews" itemprop="description">5 évaluations</span><span class="nonresponsive_hidden responsive_reviewdesc"> - Davantage</span></div></a>"##;
+        let none = r##"<a class="user_reviews_summary_row" href="#app_reviews_hash" data-tooltip-html="aucune évaluation"><div class="subtitle column all"> Toutes les éval. : </div>
+            <div class="summary column"> aucune évaluation </div></a>"##;
+        for (page, words, score) in [(bad, "plutôt négatives", 1), (few, "5 évaluations", 0), (none, "aucune évaluation", 0)] {
+            let line = around(page).opinions.pop().expect(words);
+            assert_eq!((line.label.as_str(), line.class.as_str(), line.count.as_str(), line.score), ("Toutes les éval. :", words, "", score));
+        }
     }
 }

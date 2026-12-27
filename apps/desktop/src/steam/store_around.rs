@@ -46,6 +46,15 @@ pub(super) fn unlocks(until: u64, now: u64, addon: bool) -> String {
     if addon { t!("This content plans to unlock in approximately {time}", time = time) } else { t!("This game plans to unlock in approximately {time}", time = time) }
 }
 
+/// The heading of the description, by Steam's number for the kind of article.
+fn about(kind: u32) -> &'static str {
+    match kind {
+        4 => t!("About this content|store"),
+        SOFTWARE => t!("About this software|store"),
+        _ => t!("About this game|store"),
+    }
+}
+
 fn question(q: Question) -> &'static str {
     match q {
         Question::Why => t!("Why Early Access?"),
@@ -72,10 +81,10 @@ fn two_tone(ui: &Ui, at: Pos2, wide: f32, line: f32, parts: &[(&str, Color32)], 
 impl Store {
     /// Read the long texts of `id`, as far as they have arrived.
     pub(super) fn read_texts(&mut self, id: AppId, d: &Details, page: Option<&Page>) {
-        if self.steam.game.texts.as_ref().is_none_or(|t| t.id != id) {
-            self.steam.game.texts = Some(Texts { id, about: text::read(&d.about_html), whole: false, sections: Vec::new(), early: Vec::new(), awards: None, legal: None });
+        if self.steam.game.now.texts.as_ref().is_none_or(|t| t.id != id) {
+            self.steam.game.now.texts = Some(Texts { id, about: text::read(&d.about_html), whole: false, sections: Vec::new(), early: Vec::new(), awards: None, legal: None });
         }
-        let texts = self.steam.game.texts.as_mut().unwrap();
+        let texts = self.steam.game.now.texts.as_mut().unwrap();
         let Some(page) = page.filter(|_| !texts.whole) else { return };
         let some = |src: &str| (!src.is_empty()).then(|| text::read(src));
         texts.whole = true;
@@ -124,7 +133,7 @@ impl Store {
 
     /// What early access is, and what the makers of the game say about it.
     pub(super) fn early_access(&mut self, ui: &mut Ui, t: &Theme, id: AppId, d: &Details) {
-        let answers = self.steam.game.texts.as_ref().map_or(0, |t| t.early.len());
+        let answers = self.steam.game.now.texts.as_ref().map_or(0, |t| t.early.len());
         let (title, sub) = if d.coming_soon {
             (t!("Coming Soon To Early Access"), t!("The developers of this game intend to release as a work in progress, developing with the feedback of players."))
         } else {
@@ -165,7 +174,7 @@ impl Store {
             }
             let look = text::Look { size: 14.0, line: 21.0, color: web::GREY, italic: true };
             let mut go = None;
-            let texts = self.steam.game.texts.take();
+            let texts = self.steam.game.now.texts.take();
             for (q, answer) in texts.iter().flat_map(|t| &t.early) {
                 let (row, _) = inside.allocate_exact_size(vec2(room, 21.0), Sense::hover());
                 let mut job = egui::text::LayoutJob::default();
@@ -175,7 +184,7 @@ impl Store {
                 go = text::show(&mut inside, t, &self.rt, &mut self.steam.game.films, answer, look).or(go);
                 inside.add_space(10.0);
             }
-            self.steam.game.texts = texts;
+            self.steam.game.now.texts = texts;
             let high = inside.min_rect().height();
             let folded = !open && high > 105.0;
             ui.allocate_exact_size(vec2(wide, if folded { 105.0 } else { high } + 9.0), Sense::hover());
@@ -285,7 +294,7 @@ impl Store {
     /// The long texts of the page: editions, the description, what is in it for adults and what was made by a machine.
     pub(super) fn long_texts(&mut self, ui: &mut Ui, t: &Theme, id: AppId, page: &Page) {
         // Taken out for as long as they are drawn.
-        let Some(texts) = self.steam.game.texts.take() else { return };
+        let Some(texts) = self.steam.game.now.texts.take() else { return };
         let mut go = None;
         if !texts.sections.is_empty() {
             self.folded(ui, (id, "sections"), 300.0, web::GROUND, |store, ui| {
@@ -301,7 +310,7 @@ impl Store {
             ui.add_space(33.0);
         }
         self.folded(ui, (id, "about"), 850.0, web::GROUND, |store, ui| {
-            web::section(ui, t!("About this game|store"), None);
+            web::section(ui, about(page.kind), None);
             // Pictures and paragraphs bring the room over them along.
             ui.add_space(-7.0);
             go = text::show(ui, t, &store.rt, &mut store.steam.game.films, &texts.about, text::Look::BODY).or(go.take());
@@ -325,7 +334,7 @@ impl Store {
                 ui.add_space(33.0);
             }
         }
-        self.steam.game.texts = Some(texts);
+        self.steam.game.now.texts = Some(texts);
         if let Some(url) = go {
             crate::links::open_http(&url);
         }
@@ -333,7 +342,7 @@ impl Store {
 
     /// The small print of the makers.
     pub(super) fn legal(&mut self, ui: &mut Ui, t: &Theme, id: AppId) {
-        let Some(texts) = self.steam.game.texts.take() else { return };
+        let Some(texts) = self.steam.game.now.texts.take() else { return };
         if let Some(legal) = &texts.legal {
             self.folded(ui, (id, "legal"), 400.0, web::GROUND, |store, ui| {
                 let look = text::Look { size: 11.0, line: 13.0, color: hex(0x566168), italic: false };
@@ -343,7 +352,7 @@ impl Store {
             });
             ui.add_space(30.0);
         }
-        self.steam.game.texts = Some(texts);
+        self.steam.game.now.texts = Some(texts);
     }
 
     /// The light band under the page: other games of the makers, games like
@@ -353,14 +362,14 @@ impl Store {
         if rows.is_empty() && around.curators == 0 {
             return;
         }
-        if self.steam.game.others.as_ref().is_none_or(|o| o.0 != id) {
+        if self.steam.game.now.others.as_ref().is_none_or(|o| o.0 != id) {
             let mut ids: Vec<AppId> = rows.iter().flat_map(|r| &r.0.apps).copied().collect();
             ids.sort_unstable();
             ids.dedup();
             let api = self.api.clone();
-            self.steam.game.others = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
+            self.steam.game.now.others = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
         }
-        let known = ready(&self.steam.game.others, id).unwrap_or_else(|| Arc::from([]));
+        let known = ready(&self.steam.game.now.others, id).unwrap_or_else(|| Arc::from([]));
         let ground = ui.painter().add(egui::Shape::Noop);
         let top = ui.cursor().top();
         ui.add_space(40.0);
@@ -410,7 +419,7 @@ impl Store {
         let light = pos2(rect.left() + 0.6267 * rect.width(), rect.bottom());
         let far = 0.6267 * rect.size();
         ui.painter().add(egui::Shadow { offset: [0, 0], blur: 5, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(rect, CornerRadius::same(5)));
-        ui.painter().add(s::shaded(rect, 16, 6, 5.0, |p| w::mix(hex(0x4d5864), hex(0x32414e), ((p - light) / far).length().min(1.0))));
+        ui.painter().add(s::shaded(rect, rect.width() as u32, 6, 5.0, |p| w::mix(hex(0x4d5864), hex(0x32414e), ((p - light) / far).length().min(1.0))));
         let color = if maker { Color32::WHITE } else { hex(0xacb2b8) };
         let label = t!("View all|store");
         let words = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), Color32::WHITE).size().x;
@@ -429,10 +438,10 @@ impl Store {
         }
         let shown = (((rect.width() - 32.0 + 12.0) / TILE_STEP) as usize).clamp(1, SHOWN);
         let last = games.len().saturating_sub(shown);
-        if self.steam.game.places.len() <= index {
-            self.steam.game.places.resize(index + 1, 0);
+        if self.steam.game.now.places.len() <= index {
+            self.steam.game.now.places.resize(index + 1, 0);
         }
-        let first = self.steam.game.places[index].min(last);
+        let first = self.steam.game.now.places[index].min(last);
         let offset = ui.ctx().animate_value_with_time(ui.scope_id().with(("others", index)), first as f32 * TILE_STEP, 0.25);
         let window = Rect::from_min_max(rect.min + vec2(16.0, 68.0), pos2(rect.right() - 12.0, rect.top() + 68.0 + TILE.y));
         let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(("others", index)).max_rect(window));
@@ -453,10 +462,10 @@ impl Store {
             ui.painter().rect_filled(Rect::from_min_size(pos2(x, line.top()), vec2(wide, 3.0)), web::SQUARE, hex(0x8b939b));
             let y = rect.top() + 152.0;
             if web::arrow(ui, ("others", index), pos2(rect.left() - 27.0, y), false) {
-                self.steam.game.places[index] = if first == 0 { last } else { first.saturating_sub(shown) };
+                self.steam.game.now.places[index] = if first == 0 { last } else { first.saturating_sub(shown) };
             }
             if web::arrow(ui, ("others", index), pos2(rect.right() + 27.0, y), true) {
-                self.steam.game.places[index] = if first == last { 0 } else { (first + shown).min(last) };
+                self.steam.game.now.places[index] = if first == last { 0 } else { (first + shown).min(last) };
             }
         }
         if let Some(app) = open {
@@ -629,7 +638,7 @@ mod tests {
         let game = |id: AppId| QueryItem { app_id: id, name: format!("Game {id}"), header: format!("https://a.example/{id}.jpg"), price: store::Price { final_: Some(id.into()), formatted: Some(format!("{id}€")), ..Default::default() }, ..Default::default() };
         let around = Around { similar: Some(Row { title: "More like this".into(), more: "https://store.steampowered.com/recommended/morelike/app/1/".into(), apps: (2..=10).collect() }), curators: 1852, ..Default::default() };
         let mut bench = Bench::new();
-        bench.store.steam.game.others = Some((1, done(Arc::from((1..=10).map(game).collect::<Vec<_>>()))));
+        bench.store.steam.game.now.others = Some((1, done(Arc::from((1..=10).map(game).collect::<Vec<_>>()))));
         for id in 1..=10 {
             bench.store.ratings.lock().unwrap().insert(id, Vec::new());
         }

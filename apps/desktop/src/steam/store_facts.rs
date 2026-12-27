@@ -183,7 +183,8 @@ impl Store {
             .collect();
         let count: usize = access.iter().map(|g| g.1.len()).sum();
         let special = |id: u32| PADS.contains(&id) || access.iter().any(|g| g.1.iter().any(|c| c.0 == id));
-        let plain: Vec<&(u32, String)> = d.categories.iter().filter(|c| !special(c.0)).collect();
+        // The old word for VR says nothing beside the newer two, and Steam's page leaves it out.
+        let plain: Vec<&(u32, String)> = d.categories.iter().filter(|c| !special(c.0) && !(c.0 == 31 && (has(53) || has(54)))).collect();
         if d.categories.is_empty() && page.account.is_none() && page.drm.is_none() && page.agreements.is_empty() && page.anticheat.is_none() {
             return;
         }
@@ -193,7 +194,7 @@ impl Store {
         dark(ui, 16.0, |ui| {
             for (feature, name) in plain {
                 if feature_row(ui, feature, name, Some(super::feature(*feature))).clicked() {
-                    go = Some((filter_of(*feature), *feature));
+                    go = Some(filter_of(*feature));
                 }
             }
             if count > 0 {
@@ -517,7 +518,7 @@ impl Store {
 
     /// Steam's awards, and those that its makers show as pictures.
     pub(super) fn awards_box(&mut self, ui: &mut Ui, t: &Theme, id: AppId, around: &Around) {
-        let own = self.steam.game.texts.as_ref().filter(|x| x.id == id).and_then(|x| x.awards.clone());
+        let own = self.steam.game.now.texts.as_ref().filter(|x| x.id == id).and_then(|x| x.awards.clone());
         if around.awards.is_empty() && own.is_none() {
             return;
         }
@@ -549,12 +550,14 @@ fn interactive(ui: &mut Ui, elements: &[&str]) {
     web::paragraph(ui, &elements.join(", "), w::font(13.0), 17.0, hex(0xacb2b8), 0);
 }
 
-/// The filter that finds games with a feature: some are kinds of play.
-fn filter_of(feature: u32) -> &'static str {
+/// The filter that finds games with a feature, and its value: some are kinds of
+/// play, and the one for VR has numbers of its own.
+fn filter_of(feature: u32) -> (&'static str, u32) {
     match feature {
-        1 | 2 | 9 | 24 | 27 | 36..=39 | 47..=49 => "category3",
-        31 | 53 | 54 => "vrsupport",
-        _ => "category2",
+        1 | 2 | 9 | 24 | 27 | 36..=39 | 47..=49 => ("category3", feature),
+        54 => ("vrsupport", 401),
+        31 | 53 => ("vrsupport", 402),
+        _ => ("category2", feature),
     }
 }
 
@@ -699,6 +702,17 @@ mod tests {
         let place = at(&texts, "Save Anytime").center();
         draw(&mut bench, Some(place));
         assert_eq!(bench.store.nav_out, Some(Some("results:accessibility=79".into())));
+        // Steam's page has one row for VR, and its filter other numbers.
+        for (list, name, address) in [(&[(54, "VR Only"), (31, "VR")][..], "VR Only", "results:vrsupport=401"), (&[(31, "VR"), (53, "VR Supported")], "VR Supported", "results:vrsupport=402")] {
+            let game = Details { categories: list.iter().map(|(id, name)| (*id, (*name).to_owned())).collect(), ..Default::default() };
+            let mut bench = Bench::new();
+            let draw = |bench: &mut Bench, click| boxed(bench, click, |store, ui, _, _| store.features(ui, 1, &game, &Page::default(), &around));
+            let texts = draw(&mut bench, None);
+            let rows: Vec<_> = texts.iter().filter(|t| t.1.starts_with("VR")).collect();
+            assert!(rows.len() == 1 && rows[0].1 == name, "{texts:?}");
+            draw(&mut bench, Some(rows[0].0.center()));
+            assert_eq!(bench.store.nav_out, Some(Some(address.into())));
+        }
         // Nothing is known: no empty box.
         assert!(boxed(&mut Bench::new(), None, |store, ui, _, _| store.features(ui, 1, &Details::default(), &Page::default(), &around)).is_empty());
     }

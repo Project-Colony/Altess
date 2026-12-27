@@ -710,7 +710,7 @@ pub fn entry(ui: &mut Ui, id: Id, rect: Rect, value: &mut String, hint: (&str, C
 pub fn section(ui: &mut Ui, title: &str, action: Option<&str>) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let p = ui.painter();
-    s::line(p, pos2(rect.left(), rect.top() + 11.0), Align::Min, title, w::font_medium(14.0), Color32::WHITE);
+    s::line(p, pos2(rect.left(), rect.top() + 11.0), Align::Min, title, w::font(14.0), Color32::WHITE);
     let line = Rect::from_min_size(pos2(rect.left(), rect.top() + 23.0), vec2(rect.width(), 1.0));
     w::gradient(p, line, hex(0x3a6e8b), GROUND, true);
     action.is_some_and(|label| {

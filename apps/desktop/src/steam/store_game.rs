@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use store::events::GameEvent;
 use store::offers::{Offer, OfferPart, Offers, YourPrice};
 use store::page::{Around, Page};
-use store::points::RewardPage;
 use store::query::QueryItem;
 use store::{Requirements, System};
 
@@ -25,6 +24,8 @@ mod text;
 const LEFT: f32 = 780.0;
 const RIGHT: f32 = 396.0;
 const FAINT: Color32 = hex(0x556772);
+/// The labels of the facts and the number of reviews behind one.
+const LABEL: Color32 = hex(0x798a95);
 const SOFT: Color32 = hex(0xacb2b8);
 /// The strip of small pictures: each 116 x 65, one every 120.
 const SHOT: Vec2 = Vec2::new(116.0, 65.0);
@@ -41,22 +42,45 @@ const TABLE: f32 = 41.0;
 const NAMES: usize = 150;
 /// As many add-ons are asked for with the page, the others once their list is opened.
 const ADDONS: usize = 30;
+/// Steam's number for an article that is software.
+const SOFTWARE: u32 = 6;
+/// The answers about this many games stay, so that Back finds a page as high as it was.
+const KEPT: usize = 8;
+/// What could not be had is asked for again after this long.
+const RETRY: Duration = Duration::from_secs(30);
 /// The library can take a while to list a demo after Steam gave the license.
 const DEMO_WAIT: Duration = Duration::from_secs(60);
 
 type Slot<T> = Option<(AppId, Shared<Arc<T>>)>;
 
+/// What Steam says about one game, as far as it was asked for.
 #[derive(Default)]
-pub(in super::super) struct State {
+struct Answers {
+    /// When it was asked for the last time.
+    asked: Option<Instant>,
     /// The game and its add-ons as Steam sells them: when an offer ends, prices of add-ons.
     items: Slot<[QueryItem]>,
     /// Its editions and the bundles it is in.
     offers: Slot<Offers>,
-    /// The first four items of the game in the Points Shop, and how many there are.
-    points: Slot<RewardPage>,
     news: Slot<[GameEvent]>,
     /// Up and down votes of the last 30 days.
     recent: Slot<(u64, u64)>,
+    /// All add-ons of the game, once they were asked for.
+    addons: Slot<[QueryItem]>,
+    /// What Steam's page has beside the details, and around the game.
+    page: Slot<Page>,
+    around: Slot<Around>,
+    /// The games in the rows under the page, and the first one that each row shows.
+    others: Slot<[QueryItem]>,
+    places: Vec<usize>,
+    texts: Option<around::Texts>,
+}
+
+#[derive(Default)]
+pub(in super::super) struct State {
+    now: Answers,
+    /// Those about the games before, the last one at the end.
+    before: Vec<Answers>,
     /// The game whose reviews were asked for.
     reviews: Option<AppId>,
     votes: Ballots,
@@ -64,8 +88,6 @@ pub(in super::super) struct State {
     languages: Option<AppId>,
     /// The game whose tags are all shown.
     tags: Option<AppId>,
-    /// All add-ons of the game, once they were asked for.
-    addons: Slot<[QueryItem]>,
     /// The announcement that is open over the page.
     post: Option<GameEvent>,
     /// The system that was chosen for the requirements of a game.
@@ -75,13 +97,6 @@ pub(in super::super) struct State {
     demo: Option<(AppId, Instant)>,
     /// The editions and bundles whose whole contents are shown.
     whole: HashSet<Article>,
-    /// What Steam's page has beside the details, and around the game.
-    page: Slot<Page>,
-    around: Slot<Around>,
-    /// The games in the rows under the page, and the first one that each row shows.
-    others: Slot<[QueryItem]>,
-    places: Vec<usize>,
-    texts: Option<around::Texts>,
     films: text::Films,
     /// The long texts that were opened.
     unfolded: HashSet<(AppId, &'static str)>,
@@ -98,6 +113,27 @@ impl State {
     pub(in super::super) fn stop_films(&mut self) {
         self.films.stop();
     }
+
+    /// The page of `id` is drawn from here on. True when it was another one until now.
+    fn turn_to(&mut self, id: AppId) -> bool {
+        let of = |answers: &Answers| answers.items.as_ref().map(|i| i.0);
+        if of(&self.now) == Some(id) {
+            return false;
+        }
+        let found = self.before.iter().position(|a| of(a) == Some(id)).map(|at| self.before.remove(at)).unwrap_or_default();
+        let last = std::mem::replace(&mut self.now, found);
+        if last.items.is_some() {
+            self.before.push(last);
+            self.before.drain(..self.before.len().saturating_sub(KEPT));
+        }
+        (self.post, self.deck) = (None, false);
+        true
+    }
+}
+
+/// Nobody has asked for it, or it could not be had.
+fn missing<T: ?Sized>(slot: &Slot<T>) -> bool {
+    slot.as_ref().is_none_or(|(_, slot)| matches!(*slot.lock().unwrap(), Load::Failed(_)))
 }
 
 fn ready<T: ?Sized>(slot: &Slot<T>, id: AppId) -> Option<Arc<T>> {
@@ -151,6 +187,20 @@ pub(super) fn opinion(score: u32) -> Color32 {
     }
 }
 
+/// The same on the page of a game, which has another red.
+fn class_color(score: u32) -> Color32 {
+    if (1..=4).contains(&score) { hex(0xc85e2d) } else { opinion(score) }
+}
+
+/// The [`sign`] for such a score. Too few reviews for one are neither good nor bad.
+fn mood(score: u32) -> i8 {
+    match score {
+        0 | 5 => 0,
+        1..=4 => -1,
+        _ => 1,
+    }
+}
+
 /// The reviews of the last 30 days, where they tell more than `all` of them: at
 /// least ten, and not every one there is. The name of their class is written as in `all`.
 fn lately((up, down): (u64, u64), all: &store::browse::Reviews) -> Option<store::browse::Reviews> {
@@ -171,10 +221,11 @@ fn lately((up, down): (u64, u64), all: &store::browse::Reviews) -> Option<store:
 /// A round-up of reviews among the facts: its class and the number of reviews.
 fn round_up(ui: &mut Ui, label: &str, reviews: &store::browse::Reviews) -> Response {
     fact(ui, label, |ui, at| {
-        let end = s::line(ui.painter(), at, Align::Min, &i18n::tr_dyn(&reviews.label), w::font(13.0), opinion(reviews.score)).right();
-        let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), FAINT, 200.0);
-        if end + 4.0 + count.size().x <= ui.max_rect().right() {
-            s::galley(ui.painter(), pos2(end + 4.0, at.y), Align::Min, count, FAINT);
+        let end = s::line(ui.painter(), at, Align::Min, &i18n::tr_dyn(&reviews.label), w::font(13.0), class_color(reviews.score)).right();
+        let count = web::cut(ui.painter(), &format!("({})", web::count(reviews.count)), w::font(12.0), LABEL, 200.0);
+        // A class without a score is the number of reviews itself.
+        if reviews.score > 0 && end + 4.0 + count.size().x <= ui.max_rect().right() {
+            s::galley(ui.painter(), pos2(end + 4.0, at.y), Align::Min, count, LABEL);
         }
     })
 }
@@ -479,34 +530,16 @@ fn day_month(unix: u64) -> String {
 impl Store {
     pub(in super::super) fn steam_game(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &Details) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        if self.steam.game.items.as_ref().is_none_or(|i| i.0 != id) {
-            let (api, ids) = (self.api.clone(), std::iter::once(id).chain(d.demo).chain(d.dlc.iter().copied().take(ADDONS)).collect::<Vec<_>>());
-            self.steam.game.items = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
-            let (api, main, editions) = (self.api.clone(), d.package_id.filter(|_| !d.is_free), d.editions.clone());
-            self.steam.game.offers = Some((id, self.fetch(async move { api.offers(id, main, &editions).await.map(Arc::new) })));
-            let api = self.api.clone();
-            self.steam.game.points = Some((id, self.fetch(async move { api.reward_items(&[], &[id], None, 4).await.map(Arc::new) })));
-            let api = self.api.clone();
-            self.steam.game.news = Some((id, self.fetch(async move { api.events(id, 20).await.map(Arc::from) })));
-            let api = self.api.clone();
-            self.steam.game.page = Some((id, self.fetch(async move { api.page(id).await.map(Arc::new) })));
-            let api = self.api.clone();
-            self.steam.game.around = Some((id, self.fetch(async move { api.around(id).await.map(Arc::new) })));
-            let api = self.api.clone();
-            self.steam.game.recent = Some((id, self.fetch(async move { api.recent_votes(id).await.map(Arc::new) })));
-            if ctx.state.steam_id != 0 {
-                ctx.send(Command::LoadFriendsOfGame { app_id: id });
-                if ctx.state.player_games.get(&ctx.state.steam_id).is_none() {
-                    ctx.send(Command::LoadPlayerGames { steam_id: ctx.state.steam_id, language: i18n::language().steam_name().into() });
-                }
+        if self.steam.game.turn_to(id) && ctx.state.steam_id != 0 {
+            ctx.send(Command::LoadFriendsOfGame { app_id: id });
+            if ctx.state.player_games.get(&ctx.state.steam_id).is_none() {
+                ctx.send(Command::LoadPlayerGames { steam_id: ctx.state.steam_id, language: i18n::language().steam_name().into() });
             }
-            self.steam.game.post = None;
-            self.steam.game.deck = false;
-            self.steam.game.places.clear();
         }
-        let page = ready(&self.steam.game.page, id);
+        self.ask_about(id, d);
+        let page = ready(&self.steam.game.now.page, id);
         self.read_texts(id, d, page.as_deref());
-        let (page, around) = (page.unwrap_or_default(), ready(&self.steam.game.around, id).unwrap_or_default());
+        let (page, around) = (page.unwrap_or_default(), ready(&self.steam.game.now.around, id).unwrap_or_default());
         let full = ui.available_rect_before_wrap();
         w::centered(ui, WIDE, 26.0, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -536,6 +569,50 @@ impl Store {
             ui.allocate_rect(all.with_max_y(left.min_rect().bottom()), Sense::hover());
         });
         self.steam.game.films.end_frame();
+    }
+
+    /// Ask Steam for everything on the page of `id`, and later once more for what could not be had.
+    fn ask_about(&mut self, id: AppId, d: &Details) {
+        let now = &self.steam.game.now;
+        // The games under the page are asked for as soon as their row is known.
+        let others = now.others.is_some() && missing(&now.others);
+        let gone = [missing(&now.items), missing(&now.offers), missing(&now.news), missing(&now.page), missing(&now.around), missing(&now.recent), others];
+        if !gone.contains(&true) {
+            return;
+        }
+        if let Some(left) = now.asked.and_then(|asked| RETRY.checked_sub(asked.elapsed())) {
+            self.egui.request_repaint_after(left);
+            return;
+        }
+        self.steam.game.now.asked = Some(Instant::now());
+        let [items, offers, news, page, around, recent, others] = gone;
+        if others {
+            self.steam.game.now.others = None;
+        }
+        if items {
+            let (api, ids) = (self.api.clone(), std::iter::once(id).chain(d.demo).chain(d.dlc.iter().copied().take(ADDONS)).collect::<Vec<_>>());
+            self.steam.game.now.items = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
+        }
+        if offers {
+            let (api, main, editions) = (self.api.clone(), d.package_id.filter(|_| !d.is_free), d.editions.clone());
+            self.steam.game.now.offers = Some((id, self.fetch(async move { api.offers(id, main, &editions).await.map(Arc::new) })));
+        }
+        if news {
+            let api = self.api.clone();
+            self.steam.game.now.news = Some((id, self.fetch(async move { api.events(id, 20).await.map(Arc::from) })));
+        }
+        if page {
+            let api = self.api.clone();
+            self.steam.game.now.page = Some((id, self.fetch(async move { api.page(id).await.map(Arc::new) })));
+        }
+        if around {
+            let api = self.api.clone();
+            self.steam.game.now.around = Some((id, self.fetch(async move { api.around(id).await.map(Arc::new) })));
+        }
+        if recent {
+            let api = self.api.clone();
+            self.steam.game.now.recent = Some((id, self.fetch(async move { api.recent_votes(id).await.map(Arc::new) })));
+        }
     }
 
     /// Where the game stands in the store, its name and the way to its hub.
@@ -608,10 +685,9 @@ impl Store {
             // Steam's own lines, which tell apart what the players of a language think.
             for line in around.opinions.iter().take(2) {
                 let resp = fact(r, &line.label, |ui, at| {
-                    let color = opinion(if line.good > 0 { 9 } else if line.good < 0 { 1 } else { 5 });
-                    let end = s::line(ui.painter(), at, Align::Min, &line.class, w::font(13.0), color).right();
+                    let end = s::line(ui.painter(), at, Align::Min, &line.class, w::font(13.0), class_color(line.score)).right();
                     if !line.count.is_empty() {
-                        s::line(ui.painter(), pos2(end + 4.0, at.y), Align::Min, &format!("({})", line.count), w::font(12.0), FAINT);
+                        s::line(ui.painter(), pos2(end + 4.0, at.y), Align::Min, &format!("({})", line.count), w::font(12.0), LABEL);
                     }
                 });
                 if !line.tip.is_empty() {
@@ -619,7 +695,7 @@ impl Store {
                 }
             }
         } else if let Some(reviews) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-            if let Some(recent) = ready(&self.steam.game.recent, id).and_then(|votes| lately(*votes, reviews)) {
+            if let Some(recent) = ready(&self.steam.game.now.recent, id).and_then(|votes| lately(*votes, reviews)) {
                 let tip = t!("{percent}% of the {count} user reviews in the last 30 days are positive.", percent = recent.percent_positive, count = web::count(recent.count));
                 round_up(r, t!("Recent reviews:"), &recent).on_hover_text(tip);
             }
@@ -826,9 +902,9 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     fn game_main(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &Details, page: &Page, around: &Around) {
-        let items = ready(&self.steam.game.items, id);
+        let items = ready(&self.steam.game.now.items, id);
         let item = |id| items.as_ref().and_then(|i| i.iter().find(|i| i.app_id == id));
-        let offers = ready(&self.steam.game.offers, id).unwrap_or_default();
+        let offers = ready(&self.steam.game.now.offers, id).unwrap_or_default();
         if page.early.is_some() {
             self.early_access(ui, t, id, d);
         }
@@ -1278,7 +1354,7 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page, first: Option<&(AppId, String)>) -> bool {
         const FOLDED: usize = 5;
-        let all = ready(&self.steam.game.addons, id);
+        let all = ready(&self.steam.game.now.addons, id);
         let mut list: Vec<&QueryItem> = all.as_deref().unwrap_or(items).iter().filter(|i| i.app_id != id && Some(i.app_id) != demo && self.shown_now(i.app_id)).collect();
         if list.is_empty() {
             return false;
@@ -1293,7 +1369,8 @@ impl Store {
         }
         let more = t!("Browse all ({n})", n = web::count(total as u64));
         ui.add_space(-2.0);
-        if web::section(ui, t!("Content for this game"), Some(more.as_str())) {
+        let title = if page.kind == SOFTWARE { t!("Content for this software") } else { t!("Content for this game") };
+        if web::section(ui, title, Some(more.as_str())) {
             crate::links::open_http(&format!("https://store.steampowered.com/dlc/{id}/"));
         }
         // Its rows begin right under the line.
@@ -1367,12 +1444,12 @@ impl Store {
                 self.open(View::App(item.app_id));
             }
         }
-        let asking = matches!(&self.steam.game.addons, Some((of, slot)) if *of == id && matches!(*slot.lock().unwrap(), Load::Loading));
+        let asking = matches!(&self.steam.game.now.addons, Some((of, slot)) if *of == id && matches!(*slot.lock().unwrap(), Load::Loading));
         if !folded {
             self.all_addons(ui, ctx, page);
         } else if self.unfold_addons(ui, shown, total) && !asking {
-            self.steam.game.addons = if total <= ADDONS {
-                self.steam.game.items.clone()
+            self.steam.game.now.addons = if total <= ADDONS {
+                self.steam.game.now.items.clone()
             } else {
                 let (api, ids) = (self.api.clone(), self.details(id).map(|d| d.dlc.clone()).unwrap_or_default());
                 Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })))
@@ -1429,7 +1506,7 @@ impl Store {
 
     /// The last two announcements as cards. A click opens one over the page, as Steam does.
     fn game_news(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId) {
-        let Some(news) = ready(&self.steam.game.news, id).filter(|n| !n.is_empty()) else { return };
+        let Some(news) = ready(&self.steam.game.now.news, id).filter(|n| !n.is_empty()) else { return };
         let all = |ctx: &mut Ctx| ctx.navigate("hub", Some(format!("{id}/news")));
         if web::section(ui, t!("Recent events & announcements"), Some(t!("View all|store"))) {
             all(ctx);
@@ -1442,16 +1519,22 @@ impl Store {
             let resp = web::spot(ui, ("news", i), card, &event.title);
             let k = web::over(ui, &resp);
             let p = ui.painter();
-            p.rect_filled(card, web::SQUARE, w::mix(hex(0x2b2d32), hex(0x3a3d44), k));
+            // The shadow falls to the right and down, and ends with the row.
+            let seen = p.with_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(row.min, row.max + vec2(0.0, 12.0))));
+            seen.add(egui::Shadow { offset: [4, 4], blur: 10, spread: 0, color: Color32::from_black_alpha(80) }.as_shape(card, CornerRadius::same(4)));
+            p.rect_filled(card, CornerRadius::same(4), w::mix(hex(0x25272c), hex(0x363940), k));
             let picture = card.with_max_y(card.top() + high);
             let own = model::art::header(id);
             let pictures: Vec<&str> = [event.capsule.as_deref(), event.header.as_deref(), Some(own.as_str())].into_iter().flatten().collect();
             // A little of the picture's colors lies under the words.
-            if let Some(soft) = w::blurred_texture(ui, pictures[0], card.size()) {
-                p.image(soft.id, card, w::cover_uv(soft.size, card.size()), Color32::WHITE.gamma_multiply(0.12));
+            // It is blurred at twice its size, which halves the blur.
+            if let Some(soft) = w::blurred_texture(ui, pictures[0], 2.0 * card.size()) {
+                let shade = egui::epaint::RectShape::filled(card, CornerRadius::same(4), Color32::WHITE.gamma_multiply(0.18));
+                p.add(shade.with_texture(soft.id, w::cover_uv(soft.size, card.size())));
             }
-            if !w::paint_cover_first(ui, picture, &pictures, web::SQUARE) {
-                w::skeleton(ui, t, picture, web::SQUARE);
+            let top = CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
+            if !w::paint_cover_first(ui, picture, &pictures, top) {
+                w::skeleton(ui, t, picture, top);
             }
             let title = web::cut(p, &event.title, w::font(15.0), Color32::WHITE, wide - 24.0);
             s::galley(p, pos2(card.left() + 12.0, picture.bottom() + 23.0), Align::Min, title, Color32::WHITE);
@@ -1502,7 +1585,7 @@ impl Store {
         if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
             let p = ui.painter();
             s::line(p, head.min + vec2(12.0, 19.0), Align::Min, t!("Overall reviews:"), w::font(12.0), web::GREY);
-            let end = s::line(p, head.min + vec2(12.0, 41.0), Align::Min, &i18n::tr_dyn(&r.label), w::font_medium(16.0), if r.score >= 6 { web::LINK } else { hex(0xb9a074) }).right();
+            let end = s::line(p, head.min + vec2(12.0, 41.0), Align::Min, &i18n::tr_dyn(&r.label), w::font_medium(16.0), class_color(r.score)).right();
             s::line(p, pos2(end + 6.0, head.top() + 41.0), Align::Min, &t!("({n} reviews)", n = web::count(r.count)), w::font(12.0), web::GREY);
         }
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(vec2(12.0, 14.0))).layout(Layout::right_to_left(Align::Min)));
@@ -1524,8 +1607,12 @@ impl Store {
                 }
             }
             let words = t!("Browse all {n} reviews", n = web::count(info.as_ref().and_then(|i| i.reviews.as_ref()).map_or(reviews.total.into(), |r| r.count)));
-            if !reviews.items.is_empty() && web::link(ui, &words, w::font(12.0), Color32::WHITE).clicked() {
-                open = Some(false);
+            if !reviews.items.is_empty() {
+                let wide = ui.painter().layout_no_wrap(words.clone(), w::font(12.0), Color32::WHITE).size().x;
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+                if web::link_at(ui, "all reviews", row.center() - vec2(wide / 2.0, 0.0), &words, w::font(12.0), Color32::WHITE).clicked() {
+                    open = Some(false);
+                }
             }
         }
         if let Some(write) = open {
@@ -1543,9 +1630,7 @@ impl Store {
         self.deck_box(ui, t, &d.name, page);
         self.rating_box(ui, page);
         self.achievement_box(ui, id, d);
-        if let Some(points) = ready(&self.steam.game.points, id) {
-            self.points_items(ui, id, &points);
-        }
+        self.points_items(ui, id, around);
         self.about(ui, ctx, id, d, page);
         self.embed_box(ui, ctx, id);
         if let Some(score) = d.metacritic {
@@ -1555,8 +1640,8 @@ impl Store {
     }
 
     /// Four items of the game in the Points Shop, and the way to all of them.
-    fn points_items(&mut self, ui: &mut Ui, id: AppId, points: &RewardPage) {
-        if points.items.is_empty() {
+    fn points_items(&mut self, ui: &mut Ui, id: AppId, around: &Around) {
+        if around.rewards.is_empty() {
             return;
         }
         let mut open = false;
@@ -1566,14 +1651,14 @@ impl Store {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 78.0), Sense::hover());
             let side = (row.width() / 5.0 - 4.0).round();
             let tile = |i: usize| Rect::from_min_size(pos2((row.left() + (row.width() - side) / 4.0 * i as f32).round(), row.top()), Vec2::splat(side));
-            for (i, item) in points.items.iter().take(4).enumerate() {
-                let resp = web::spot(ui, ("points", i), tile(i), &item.name);
+            for (i, (name, picture)) in around.rewards.iter().take(4).enumerate() {
+                let resp = web::spot(ui, ("points", i), tile(i), name);
                 ui.painter().rect_filled(tile(i), web::SQUARE, Color32::BLACK);
-                w::paint_cover(ui, tile(i), &item.image, web::SQUARE);
-                open |= resp.on_hover_text(&item.name).clicked();
+                w::paint_cover(ui, tile(i), picture, web::SQUARE);
+                open |= resp.on_hover_text(name).clicked();
             }
-            if points.total > 4 {
-                let label = t!("View all ({n})|store", n = web::count(points.total));
+            if around.rewards_total > 4 {
+                let label = t!("View all ({n})|store", n = web::count(around.rewards_total));
                 open |= facts::all_tile(ui, "points-all", tile(4), &label);
             }
         });
@@ -1601,7 +1686,7 @@ impl Store {
             rows.push((0, t!("You've played {time}", time = ui::playtime(minutes)), None));
         }
         if let Some(r) = info.as_ref().and_then(|i| i.reviews.as_ref()) {
-            rows.push((if r.score >= 6 { 1 } else if r.score <= 4 { -1 } else { 0 }, t!("User reviews:|store").to_owned(), Some((i18n::tr_dyn(&r.label), false))));
+            rows.push((mood(r.score), t!("User reviews:|store").to_owned(), Some((i18n::tr_dyn(&r.label), false))));
         }
         if self.steam.wished.contains(&id) {
             rows.push((1, t!("Already on").to_owned(), Some((t!("your wishlist").to_owned(), true))));
@@ -1635,6 +1720,7 @@ impl Store {
         // The wishlist, else the reviews.
         let mut view = None;
         let mut go = None;
+        let known = ready(&self.steam.game.now.others, id);
         dark(ui, 0.0, |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
             s::line(ui.painter(), head.min + vec2(2.0, 18.0), Align::Min, t!("Is this game relevant to you?|store"), w::font(16.0), Color32::WHITE);
@@ -1651,7 +1737,12 @@ impl Store {
                     let rect = Rect::from_min_size(row.min + vec2(12.0 + 131.0 * i as f32, 28.0), vec2(130.0, 49.0));
                     let name = ctx.state.apps.as_ref().and_then(|a| a.get(app)).map(|a| a.name.clone()).unwrap_or_default();
                     let resp = web::spot(ui, ("similar", *app), rect, &name);
-                    w::image_or_skeleton(ui, t, rect, &model::art::header(*app), web::SQUARE);
+                    // The small picture has the whole name in it.
+                    let small = known.as_ref().and_then(|k| k.iter().find(|i| i.app_id == *app)?.small.as_deref());
+                    let header = model::art::header(*app);
+                    if !w::paint_cover_first(ui, rect, &[small.unwrap_or(&header), &header], web::SQUARE) {
+                        w::skeleton(ui, t, rect, web::SQUARE);
+                    }
                     s::line(ui.painter(), pos2(rect.left(), rect.bottom() + 10.0), Align::Min, &t!("{time} on record|store", time = ui::playtime(*minutes)), w::font(12.0), hex(0x5b6e7d));
                     if resp.on_hover_text(&name).clicked() {
                         go = Some(View::App(*app));
@@ -1719,7 +1810,7 @@ impl Store {
         dark(ui, 16.0, |ui| {
             let label = |ui: &mut Ui, label: &str| {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-                pos2(s::line(ui.painter(), row.left_center(), Align::Min, &label.to_uppercase(), w::font(11.0), FAINT).right() + 4.0, row.center().y)
+                pos2(s::line(ui.painter(), row.left_center(), Align::Min, &label.to_uppercase(), w::font(11.0), LABEL).right() + 4.0, row.center().y)
             };
             let plain = |ui: &mut Ui, name: &str, value: &str| {
                 let at = label(ui, name);
@@ -1865,7 +1956,7 @@ fn reading(t: &Theme) -> Theme {
 /// A label in small capitals and its value at a fixed distance, 18 high.
 fn fact(ui: &mut Ui, label: &str, value: impl FnOnce(&mut Ui, Pos2)) -> Response {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-    let end = s::line(ui.painter(), row.left_center(), Align::Min, &label.to_uppercase(), w::font(11.0), FAINT).right();
+    let end = s::line(ui.painter(), row.left_center(), Align::Min, &label.to_uppercase(), w::font(11.0), LABEL).right();
     value(ui, pos2((row.left() + 142.0).max(end + 10.0), row.center().y));
     resp
 }
@@ -2003,6 +2094,78 @@ mod tests {
         assert_eq!(lately((60, 40), &store::browse::Reviews { label: "Overwhelmingly Positive".into(), ..all.clone() }).unwrap().label, "Mixed");
         // Fewer than ten, or a game that came out this month.
         assert!(lately((9, 0), &all).is_none() && lately((4900, 100), &all).is_none());
+    }
+
+    /// A slot with an answer in it.
+    fn there<T: ?Sized>(id: AppId, answer: Arc<T>) -> Slot<T> {
+        Some((id, Arc::new(Mutex::new(Load::Ready(answer)))))
+    }
+
+    #[test]
+    fn back_finds_the_page_where_it_was_left() {
+        let mut bench = Bench::new();
+        for id in 3000..3020 {
+            bench.store.ratings.lock().unwrap().insert(id, Vec::new());
+        }
+        let game = Details { name: "Game".into(), about_html: "Line<br>".repeat(30), ..Default::default() };
+        // How far the page is scrolled and how high it is.
+        let show = |bench: &mut Bench, id: AppId, to: Option<f32>| {
+            let mut out = (0.0, 0.0);
+            bench.frame(|store, ui, t, ctx| {
+                let area = egui::ScrollArea::vertical().id_salt(("store", id)).auto_shrink([false, false]);
+                let area = if let Some(to) = to { area.vertical_scroll_offset(to) } else { area };
+                let drawn = area.show(ui, |ui| store.steam_game(ui, t, ctx, id, &game));
+                out = (drawn.state.offset().y, drawn.content_size.y);
+            });
+            out
+        };
+        show(&mut bench, 1, None);
+        let row = |title: &str| store::page::Row { title: title.into(), more: String::new(), apps: (3000..3020).collect() };
+        let now = &mut bench.store.steam.game.now;
+        now.around = there(1, Arc::new(Around { makers: vec![row("a")], similar: Some(row("b")), curators: 5, ..Default::default() }));
+        now.others = there(1, Arc::from((3000..3020).map(|app_id| QueryItem { app_id, ..Default::default() }).collect::<Vec<_>>()));
+        now.page = there(1, Arc::new(Page { mature: "Much of it.".into(), ..Default::default() }));
+        for _ in 0..3 {
+            show(&mut bench, 1, None);
+        }
+        let (_, high) = show(&mut bench, 1, None);
+        show(&mut bench, 1, Some(high - 1100.0));
+        let left = show(&mut bench, 1, None);
+        // Another game, as with a click on one in the rows, then back.
+        for _ in 0..3 {
+            show(&mut bench, 2, None);
+        }
+        assert_eq!(show(&mut bench, 1, None), left);
+        assert_eq!((left.1, bench.store.steam.game.before.len()), (high, 1));
+        // The answers about the games before those are gone.
+        for id in 2..20 {
+            show(&mut bench, id, None);
+        }
+        assert_eq!(bench.store.steam.game.before.len(), KEPT);
+        assert!(bench.store.steam.game.before.iter().all(|a| a.items.as_ref().unwrap().0 > 10));
+    }
+
+    #[test]
+    fn what_could_not_be_had_is_asked_for_again_after_a_while() {
+        let mut bench = Bench::new();
+        let game = Details { name: "Game".into(), ..Default::default() };
+        let draw = |store: &mut Store, ui: &mut Ui, t: &Theme, ctx: &mut Ctx| store.steam_game(ui, t, ctx, 1, &game);
+        bench.frame(draw);
+        let slot = |bench: &Bench| bench.store.steam.game.now.page.as_ref().unwrap().1.clone();
+        let (page, around) = (slot(&bench), bench.store.steam.game.now.around.as_ref().unwrap().1.clone());
+        *page.lock().unwrap() = Load::Failed("no".into());
+        *around.lock().unwrap() = Load::Ready(Arc::default());
+        bench.frame(draw);
+        assert!(Arc::ptr_eq(&page, &slot(&bench)), "not at once");
+        bench.store.steam.game.now.asked = Instant::now().checked_sub(RETRY);
+        bench.frame(draw);
+        assert!(!Arc::ptr_eq(&page, &slot(&bench)));
+        assert!(Arc::ptr_eq(&around, &bench.store.steam.game.now.around.as_ref().unwrap().1), "that one is there");
+    }
+
+    #[test]
+    fn a_game_with_few_reviews_is_neither_good_nor_bad() {
+        assert_eq!([0, 1, 4, 5, 6, 9].map(mood), [0, -1, -1, 0, 1, 1]);
     }
 
     #[test]
@@ -2340,8 +2503,8 @@ mod tests {
         let mut offers = Offers { main: Some(("Game: Starter Edition".to_owned(), price(1000, 800, 20))), list, bundles: 0 };
         let mut bench = Bench::new();
         bench.store.owned.insert(1);
-        bench.store.steam.game.offers = Some((1, shared(Arc::new(offers.clone()))));
-        bench.store.steam.game.items = Some((1, shared(Arc::from([QueryItem { app_id: 2, name: "Map".into(), ..Default::default() }]))));
+        bench.store.steam.game.now.offers = Some((1, shared(Arc::new(offers.clone()))));
+        bench.store.steam.game.now.items = Some((1, shared(Arc::from([QueryItem { app_id: 2, name: "Map".into(), ..Default::default() }]))));
         let draw = |store: &mut Store, ui: &mut Ui, t: &Theme, ctx: &mut Ctx| store.game_main(ui, t, ctx, 1, &game, &Page::default(), &Around::default());
         let texts = bench.frame(draw).1;
         let y = |text: &str| texts.iter().find(|t| t.1 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).0.top();
@@ -2353,7 +2516,7 @@ mod tests {
         assert!(bench.sent.iter().any(|c| matches!(c, Command::CartAdd { article: Article::Package(6), gift: false, .. })), "{:?}", bench.sent);
         // Another spelling of the game is still the game.
         offers.main = Some(("GAME™".to_owned(), price(1000, 800, 20)));
-        bench.store.steam.game.offers = Some((1, shared(Arc::new(offers))));
+        bench.store.steam.game.now.offers = Some((1, shared(Arc::new(offers))));
         bench.sent.clear();
         let texts = bench.frame(draw).1;
         bench.click(texts.iter().find(|t| t.1 == "Add to cart").unwrap().0.center(), draw);
@@ -2370,7 +2533,7 @@ mod tests {
         items[6] = addon(7);
         let mut bench = Bench::new();
         bench.state.steam_id = 1;
-        bench.store.steam.game.items = Some((1, Arc::new(std::sync::Mutex::new(Load::Ready(Arc::from(items.clone()))))));
+        bench.store.steam.game.now.items = Some((1, Arc::new(std::sync::Mutex::new(Load::Ready(Arc::from(items.clone()))))));
         let page = Page { addons: vec![2, 4], addons_price: Some("$10.00".into()), ..Default::default() };
         let first = (7, "Coming Soon".to_owned());
         let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| {
@@ -2392,8 +2555,7 @@ mod tests {
 
     #[test]
     fn items_of_the_points_shop_lead_there() {
-        let item = |name: &str| store::points::RewardItem { name: name.into(), ..Default::default() };
-        let mut page = RewardPage { items: vec![item("Frame"), item("Avatar"), item("Sticker"), item("Backdrop")], total: 39, next: None };
+        let mut page = Around { rewards: ["Frame", "Avatar", "Sticker", "Backdrop"].map(|name| (name.to_owned(), String::new())).into(), rewards_total: 39, ..Default::default() };
         let mut bench = Bench::new();
         let (rects, texts) = bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page));
         // Four pictures and the tile beside them, all of one size.
@@ -2403,9 +2565,9 @@ mod tests {
         bench.click(tiles[4].center(), |store, ui, _, _| store.points_items(ui, 1, &page));
         assert!(bench.store.view == View::Points && bench.store.points.shelf == crate::builtin::store::points::Shelf::Game(1));
         // No more than these, and none at all.
-        page.total = 4;
+        page.rewards_total = 4;
         assert!(!bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page)).1.iter().any(|t| t.1.starts_with("View all")));
-        page.items.clear();
+        page.rewards.clear();
         assert!(bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page)).1.is_empty());
     }
 
