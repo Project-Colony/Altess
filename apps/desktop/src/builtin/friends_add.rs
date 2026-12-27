@@ -260,6 +260,10 @@ impl AddFriend {
 
     fn search(&mut self, ctx: &mut Ctx, page: u32) {
         let text = self.name.trim().to_owned();
+        // An address in the wrong field leads to its person all the same.
+        if text.contains('/') && who(&text).is_some() {
+            return self.look_at(&text);
+        }
         if !text.is_empty() && ctx.state.online() {
             self.searching = Some((text.clone(), page));
             ctx.send(Command::SearchPeople { text, page });
@@ -628,6 +632,16 @@ mod tests {
         // A failure later does not hide it.
         b.page.on_event(&Event::FriendInvite(Err("busy".into())));
         assert!(b.sees("https://s.team/p/f/new"));
+    }
+
+    #[test]
+    fn an_address_in_the_field_for_names_is_looked_up() {
+        let mut b = Bench::new(Theme::default());
+        b.write("Enter your friend's profile name", "steamcommunity.com/id/ada");
+        b.sent();
+        b.frame(vec![Input::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        (0..8).for_each(|_| _ = b.frame(vec![]));
+        assert!(matches!(&b.sent()[..], [Command::FindProfile { who: Who::Named(name) }] if name == "ada"));
     }
 
     #[test]
