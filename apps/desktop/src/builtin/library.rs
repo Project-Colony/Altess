@@ -1445,7 +1445,7 @@ impl Library {
             }
             MenuAct::Stop => ctx.send(Command::StopGame { app_id: id }),
             MenuAct::PauseDownload => ctx.send(Command::PauseDownload { app_id: id }),
-            MenuAct::ResumeDownload => ctx.send(Command::ResumeDownload { app_id: id }),
+            MenuAct::ResumeDownload => ctx.send(Command::StartDownload { app_id: id }),
             MenuAct::CancelDownload => {
                 ctx.send(Command::CancelDownload { app_id: id });
                 // An update that was taken out doesn't come back by itself.
@@ -1570,7 +1570,7 @@ impl Library {
         due.sort_by_key(|(id, _)| self.update_rule(*id) != 2);
         for (id, lib) in due {
             self.auto_queued.insert(id);
-            self.queue_install(ctx, id, Some(lib));
+            self.queue_request(ctx, id, Some(lib), String::new(), true);
         }
     }
 
@@ -3402,7 +3402,7 @@ impl Library {
         }
         if d.paused {
             if w::icon_button(ui, t, icons::PLAY, t!("Resume"), false, 0).clicked() {
-                ctx.send(Command::ResumeDownload { app_id: id });
+                ctx.send(Command::StartDownload { app_id: id });
             }
         } else if w::icon_button(ui, t, "\u{E39E}", t!("Pause"), false, 0).clicked() {
             ctx.send(Command::PauseDownload { app_id: id });
@@ -3631,6 +3631,11 @@ impl Library {
     /// `platform`: the build to download ("windows", "linux"; empty keeps
     /// the installed one, else Windows).
     fn queue_install_as(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String) {
+        self.queue_request(ctx, id, library, platform, false);
+    }
+
+    /// `auto`: an update that nobody asked for. It keeps to its hours.
+    fn queue_request(&mut self, ctx: &mut Ctx, id: AppId, library: Option<std::path::PathBuf>, platform: String, auto: bool) {
         let s = self.games.get(&id).cloned().unwrap_or_default();
         let library = library.or_else(|| super::storage_ui::default_library(&ctx.local.libraries)).or_else(|| ctx.local.libraries.first().cloned()).unwrap_or_else(|| ctx.local.steam_root.clone());
         let steam_root = if ctx.local.steam_root.as_os_str().is_empty() { library.clone() } else { ctx.local.steam_root.clone() };
@@ -3653,6 +3658,7 @@ impl Library {
             add_dlc: s.enabled_dlc.iter().copied().collect(),
             platform,
             depots: Vec::new(),
+            auto,
             ..Default::default()
         }));
         ctx.toast(t!("Added to downloads"));
@@ -4209,7 +4215,7 @@ impl Library {
             (MainAction::Play, Some(g)) => self.launch_or_notice(ctx, id, g.install_dir, self.launch_args_for(id)),
             (MainAction::Running, _) => ctx.send(Command::StopGame { app_id: id }),
             (MainAction::Update, Some(g)) => self.queue_install(ctx, id, Some(g.library.clone())),
-            (MainAction::Busy { paused: true, .. }, _) => ctx.send(Command::ResumeDownload { app_id: id }),
+            (MainAction::Busy { paused: true, .. }, _) => ctx.send(Command::StartDownload { app_id: id }),
             (MainAction::Busy { verifying: false, .. }, _) => ctx.send(Command::PauseDownload { app_id: id }),
             _ => {}
         }
@@ -4519,6 +4525,10 @@ impl Library {
             let name = job.name;
             match job.result.lock().unwrap().take() {
                 Some(Ok(())) => {
+                    // An update that still waited for its hours goes with it.
+                    if ctx.state.download_requests.iter().any(|r| r.app_id == id) {
+                        ctx.send(Command::CancelDownload { app_id: id });
+                    }
                     // Its desktop shortcut would only lead nowhere now.
                     if crate::links::remove_desktop_shortcuts(id) > 0 {
                         ctx.toast(t!("{name} was uninstalled and its desktop shortcut removed", name = name));

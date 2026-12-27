@@ -658,6 +658,10 @@ struct Online {
     /// Automatic downloads are allowed (the "Automatic updates" setting). When
     /// off, downloads aren't resumed by themselves on startup.
     auto_downloads: bool,
+    /// The hours in which updates may run by themselves (`None`: always), and
+    /// whether they may now.
+    update_hours: Option<(u8, u8)>,
+    updates_open: bool,
     /// The offline cache needs writing; when it was last written.
     cache_dirty: bool,
     cache_saved: std::time::Instant,
@@ -685,6 +689,32 @@ fn backoff(attempt: u32) -> u32 {
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The hour on the clock of this computer, 0 to 23.
+fn local_hour() -> u8 {
+    #[cfg(unix)]
+    {
+        let now = unix_now() as libc::time_t;
+        // SAFETY: `tm` is plain data that the call fills in; both pointers are valid.
+        let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
+        if !unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+            return tm.tm_hour.clamp(0, 23) as u8;
+        }
+    }
+    #[cfg(windows)]
+    {
+        // SYSTEMTIME: eight numbers of 16 bits, the hour is the fifth.
+        unsafe extern "system" {
+            fn GetLocalTime(out: *mut [u16; 8]);
+        }
+        let mut now = [0; 8];
+        // SAFETY: the call fills in the eight numbers.
+        unsafe { GetLocalTime(&mut now) };
+        return now[4].min(23) as u8;
+    }
+    #[allow(unreachable_code)]
+    { (unix_now() / 3600 % 24) as u8 }
 }
 
 /// A packet stream that never delivers anything (while not connected).
@@ -796,6 +826,8 @@ async fn online(
         auto_paused: false,
         held: false,
         auto_downloads: true,
+        update_hours: None,
+        updates_open: true,
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
@@ -1947,12 +1979,16 @@ async fn online(
                         st.restore_downloads(sink, &dl_tx);
                     }
                 }
+                Some(Command::UpdateHours(hours)) => {
+                    st.update_hours = hours;
+                    st.keep_update_hours(local_hour(), sink, &dl_tx);
+                }
                 Some(Command::CancelDownload { app_id }) => st.cancel_download(app_id, sink),
                 Some(Command::RemoveTool { tool }) => st.remove_tool(tool, sink),
                 Some(Command::ReorderDownloads(order)) => {
-                    st.queue = reorder(std::mem::take(&mut st.queue), &order);
+                    st.reorder_downloads(&order);
+                    st.pump(sink, &dl_tx);
                     st.save_downloads();
-                    st.tell_queue(sink);
                 }
                 Some(Command::DownloadLimits { limit_kbps, concurrency }) => {
                     st.limit_kbps = limit_kbps;
@@ -2265,6 +2301,7 @@ async fn online(
                         });
                     }
                 }
+                st.keep_update_hours(local_hour(), sink, &dl_tx);
                 if st.cache_dirty && st.cache_saved.elapsed() > Duration::from_secs(60) {
                     st.save_cache();
                 }
@@ -2793,7 +2830,8 @@ impl Online {
     }
 
     fn tell_queue(&self, sink: &Sink) {
-        sink(Event::DownloadQueue(self.queue.iter().cloned().collect()));
+        let waits = |r: &crate::download::InstallRequest| r.auto && !self.updates_open;
+        sink(Event::DownloadQueue(self.queue.iter().map(|r| crate::download::InstallRequest { waits: waits(r), ..r.clone() }).collect()));
     }
 
     /// Put a game into the queue. If it waits there or downloads already,
@@ -2802,6 +2840,9 @@ impl Online {
     fn add_download(&mut self, mut req: crate::download::InstallRequest) {
         use std::sync::atomic::Ordering::Relaxed;
         let app_id = req.app_id;
+        if !req.auto {
+            self.asked_for(app_id);
+        }
         let waits = self.queue.iter().position(|q| q.app_id == app_id);
         let Some(before) = waits.map(|i| &self.queue[i]).or(self.active_req.as_ref().filter(|r| r.app_id == app_id)) else {
             self.queue.push_back(req);
@@ -2816,7 +2857,7 @@ impl Online {
         req.recheck = before.recheck || !req.covers(before);
         // It goes on where it began.
         (req.library, req.steam_root) = (before.library.clone(), before.steam_root.clone());
-        (req.fresh, req.fetched) = (before.fresh, before.fetched);
+        (req.fresh, req.fetched, req.auto) = (before.fresh, before.fetched, before.auto);
         if let Some((_, p)) = self.active.as_ref().filter(|(id, p)| *id == app_id && (!p.cancel.load(Relaxed) || p.set_aside.load(Relaxed))) {
             let owned = self.apps.keys().copied().collect();
             *p.next.lock().unwrap() = Some(crate::download::depots_of(app, &owned, &req));
@@ -2830,6 +2871,54 @@ impl Online {
                 self.queue.push_front(req);
             }
         }
+    }
+
+    /// The player wants this one: no longer an update that waits for its hours.
+    fn asked_for(&mut self, app_id: AppId) {
+        self.active_req.iter_mut().chain(&mut self.queue).filter(|r| r.app_id == app_id).for_each(|r| r.auto = false);
+    }
+
+    /// The order that the player has put the queue in. The one that is first
+    /// now is asked for, see [`Self::asked_for`].
+    fn reorder_downloads(&mut self, order: &[AppId]) {
+        let first = |st: &Self| st.queue.front().map(|r| r.app_id);
+        let before = first(self);
+        self.queue = reorder(std::mem::take(&mut self.queue), order);
+        if let Some(id) = first(self).filter(|id| before != Some(*id)) {
+            self.asked_for(id);
+        }
+    }
+
+    /// Outside their hours an update that runs by itself goes back into the
+    /// queue with what it has fetched. Once the hours begin, those that wait go
+    /// on. One that is paused stays: it fetches nothing, and the queue behind
+    /// it waits with it.
+    fn keep_update_hours(&mut self, hour: u8, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
+        let open = crate::download::in_hours(self.update_hours, hour);
+        let changed = std::mem::replace(&mut self.updates_open, open) != open;
+        let runs = self.active.as_ref().is_some_and(|(_, p)| !p.paused.load(std::sync::atomic::Ordering::Relaxed));
+        if !open && runs && self.active_req.as_ref().is_some_and(|r| r.auto) {
+            self.make_room(0);
+            self.tell_queue(sink);
+            self.save_downloads();
+        } else if changed {
+            self.pump(sink, done);
+        }
+    }
+
+    /// The running download goes into the queue at `place`, with what it has
+    /// fetched, and stops: see [`Self::download_ended`].
+    fn make_room(&mut self, place: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((id, p)) = &self.active else { return };
+        let Some(mut req) = self.active_req.take() else { return };
+        let now = crate::download::status(*id, p, 0);
+        if now.download_total > 0 {
+            req.fetched = now.shown();
+        }
+        self.queue.insert(place, req);
+        p.set_aside.store(true, Relaxed);
+        p.cancel.store(true, Relaxed);
     }
 
     /// Stop a download, or take it out of the queue with what it has fetched.
@@ -2868,19 +2957,12 @@ impl Online {
         if self.held && self.is_downloading(app_id) {
             self.hold_downloads(false, sink);
         }
+        self.asked_for(app_id);
         self.queue = reorder(std::mem::take(&mut self.queue), &[app_id]);
         let first = self.queue.front().is_some_and(|q| q.app_id == app_id);
         let free = match &self.active {
-            Some((id, p)) if first => {
-                if let Some(mut req) = self.active_req.take() {
-                    let now = crate::download::status(*id, p, 0);
-                    if now.download_total > 0 {
-                        req.fetched = now.shown();
-                    }
-                    self.queue.insert(1, req);
-                    p.set_aside.store(true, Relaxed);
-                    p.cancel.store(true, Relaxed);
-                }
+            Some(_) if first => {
+                self.make_room(1);
                 false
             }
             // It is the one that runs.
@@ -2919,9 +3001,12 @@ impl Online {
             return;
         }
         let (mut req, app) = loop {
-            let next = self.queue.pop_front();
+            let next = crate::download::take_next(&mut self.queue, self.updates_open);
             self.tell_queue(sink);
             let Some(req) = next else { return };
+            if req.auto && !crate::download::recorded(&req) {
+                continue; // The game has gone while its update waited.
+            }
             if let Some(app) = self.apps.get(&req.app_id).cloned() {
                 break (req, app);
             }
@@ -5732,6 +5817,8 @@ mod reorder_tests {
             auto_paused: false,
             held: false,
             auto_downloads: true,
+            update_hours: None,
+            updates_open: true,
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
@@ -5802,6 +5889,77 @@ mod reorder_tests {
         assert!(st.held, "one that isn't there ends no pause");
         assert!(st.start_download(5, &sink), "nothing is in its way");
         assert!(!st.held);
+    }
+
+    #[tokio::test]
+    async fn automatic_updates_keep_to_their_hours() {
+        use crate::download::InstallRequest;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::{Arc, Mutex};
+        let last: Arc<Mutex<Vec<(u32, bool)>>> = Default::default();
+        let told = last.clone();
+        let sink: crate::Sink = Arc::new(move |e| {
+            if let crate::Event::DownloadQueue(q) = e {
+                *last.lock().unwrap() = q.iter().map(|r| (r.app_id, r.waits)).collect();
+            }
+        });
+        let told = || told.lock().unwrap().clone();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let auto = |app_id| InstallRequest { app_id, auto: true, library: std::env::temp_dir().join("sir-hours-none"), ..Default::default() };
+        let mut st = session(&net::Connection::loopback().0, 76561198000000127, 76561198000000999);
+        let run = |st: &mut super::Online, req: InstallRequest| {
+            let progress = Arc::new(depot::Progress::default());
+            progress.download_total.store(100, Relaxed);
+            progress.downloaded.store(40, Relaxed);
+            (st.active, st.active_req) = (Some((req.app_id, progress.clone())), Some(req));
+            progress
+        };
+
+        // It runs from 22 on. At 6 it makes room and keeps what it has.
+        st.update_hours = Some((22, 6));
+        let p = run(&mut st, auto(1));
+        st.queue = q(&[2]);
+        st.keep_update_hours(5, &sink, &tx);
+        assert!(!p.cancel.load(Relaxed));
+        p.paused.store(true, Relaxed);
+        st.keep_update_hours(6, &sink, &tx);
+        assert!(!p.cancel.load(Relaxed), "a game that runs has paused it, and the queue with it");
+        p.paused.store(false, Relaxed);
+        st.keep_update_hours(6, &sink, &tx);
+        assert!(p.cancel.load(Relaxed) && p.set_aside.load(Relaxed) && st.active_req.is_none());
+        assert_eq!((told(), st.queue[0].fetched), (vec![(1, true), (2, false)], (40, 100)));
+        st.download_ended(1, Err(crate::download::SET_ASIDE.into()));
+
+        // One that the player asked for goes on at any hour.
+        let two = st.queue.remove(1).unwrap();
+        let p = run(&mut st, two);
+        st.keep_update_hours(12, &sink, &tx);
+        assert!(!p.cancel.load(Relaxed));
+        // So does an update after it is asked for: by hand, at once, or first in the list.
+        st.add_download(InstallRequest { auto: false, ..auto(1) });
+        assert!(!st.queue[0].auto && st.queue[0].fetched == (40, 100));
+        st.queue = [auto(1), auto(3)].into();
+        st.reorder_downloads(&[1, 3]);
+        assert!(st.queue.iter().all(|r| r.auto), "nothing has moved");
+        st.reorder_downloads(&[3, 1]);
+        assert_eq!(st.queue.iter().map(|r| (r.app_id, r.auto)).collect::<Vec<_>>(), [(3, false), (1, true)]);
+        run(&mut st, auto(4));
+        st.start_download(4, &sink);
+        assert!(!st.active_req.as_ref().unwrap().auto, "gone on with after a pause");
+        // Another one that Aurora asks for by itself changes nothing.
+        st.add_download(auto(3));
+        assert!(!st.queue[0].auto);
+
+        // The hours begin: they are next again. A game that has gone meanwhile isn't installed.
+        st.queue = [auto(1)].into();
+        st.tell_queue(&sink);
+        assert_eq!(told(), [(1, true)]);
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!(told(), [(1, false)]);
+        (st.active, st.active_req, st.apps_fresh) = (None, None, true);
+        st.apps.insert(1, app(1, "One"));
+        st.pump(&sink, &tx);
+        assert!(st.queue.is_empty() && st.active.is_none());
     }
 
     /// The player chooses another version, or one more DLC, while the game

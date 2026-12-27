@@ -44,6 +44,31 @@ pub struct InstallRequest {
     /// It took the place of a request for other files, which may have left some.
     #[serde(default)]
     pub recheck: bool,
+    /// An update that Aurora queued by itself: it keeps to the hours that were
+    /// chosen for them. What the player asks for never waits.
+    #[serde(default)]
+    pub auto: bool,
+    /// It waits for these hours now. Set in [`crate::Event::DownloadQueue`].
+    #[serde(skip)]
+    pub waits: bool,
+}
+
+/// Whether updates may start by themselves at `hour`. The hours go from the
+/// first up to the second, also past midnight. `None`, or the same hour twice,
+/// is the whole day.
+pub fn in_hours(hours: Option<(u8, u8)>, hour: u8) -> bool {
+    match hours {
+        Some((from, to)) if from < to => (from..to).contains(&hour),
+        Some((from, to)) if from > to => hour >= from || hour < to,
+        _ => true,
+    }
+}
+
+/// Take the next download out of the queue. Outside their hours automatic
+/// updates are passed over and keep their place.
+pub(crate) fn take_next(queue: &mut std::collections::VecDeque<InstallRequest>, in_hours: bool) -> Option<InstallRequest> {
+    let at = queue.iter().position(|q| in_hours || !q.auto)?;
+    queue.remove(at)
 }
 
 impl InstallRequest {
@@ -225,7 +250,7 @@ fn installed_manifests(req: &InstallRequest) -> Vec<(u32, u64)> {
 }
 
 /// Whether an app manifest says that the game is in this library.
-fn recorded(req: &InstallRequest) -> bool {
+pub(crate) fn recorded(req: &InstallRequest) -> bool {
     req.library.join("steamapps").join(format!("appmanifest_{}.acf", req.app_id)).exists()
 }
 
@@ -1176,5 +1201,33 @@ mod cancel_tests {
         assert_eq!(install_folder_name(&mk("", "NUL")).is_err(), cfg!(windows));
         assert_eq!(install_folder_name(&mk("Half-Life 2", "HL2")).unwrap(), "Half-Life 2");
         assert_eq!(install_folder_name(&mk("", "Half-Life: Source")).unwrap(), "Half-Life_ Source");
+    }
+}
+
+#[cfg(test)]
+mod update_hours_tests {
+    use super::*;
+
+    #[test]
+    fn the_hours_can_go_past_midnight() {
+        let open = |hours| (0..24).filter(|h| in_hours(hours, *h)).collect::<Vec<u8>>();
+        assert_eq!(open(Some((1, 7))), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(open(Some((22, 2))), [0, 1, 22, 23]);
+        assert_eq!(open(Some((5, 5))).len(), 24);
+        assert_eq!(open(None).len(), 24);
+    }
+
+    #[test]
+    fn automatic_updates_wait_and_the_downloads_of_the_player_do_not() {
+        let req = |app_id, auto| InstallRequest { app_id, auto, ..Default::default() };
+        let mut queue: std::collections::VecDeque<_> = [req(1, true), req(2, false), req(3, true)].into();
+        assert_eq!(take_next(&mut queue, false).map(|r| r.app_id), Some(2));
+        assert!(take_next(&mut queue, false).is_none());
+        assert_eq!(queue.iter().map(|r| r.app_id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(take_next(&mut queue, true).map(|r| r.app_id), Some(1));
+        // A queue that an older version saved doesn't say who asked.
+        let mut old = serde_json::to_value(req(4, true)).unwrap();
+        old.as_object_mut().unwrap().remove("auto");
+        assert!(!serde_json::from_value::<InstallRequest>(old).unwrap().auto);
     }
 }

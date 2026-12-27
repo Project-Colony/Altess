@@ -2089,7 +2089,7 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
                 bp.preferred = Some(Id::unique(("bp-dl-pause", id)));
             }
             if hit.activated {
-                f.app.client.send(if d.paused { Command::ResumeDownload { app_id: id } } else { Command::PauseDownload { app_id: id } });
+                f.app.client.send(if d.paused { Command::StartDownload { app_id: id } } else { Command::PauseDownload { app_id: id } });
             }
         }
         if cancel.activated {

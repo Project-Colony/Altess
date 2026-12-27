@@ -119,6 +119,8 @@ pub struct State {
     /// What the pages of the games opened so far show.
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
+    /// The games that download next. An update that waits for its hours is only
+    /// in `download_requests`.
     pub download_queue: Vec<AppId>,
     /// What was asked for each game of the queue.
     pub download_requests: Vec<crate::download::InstallRequest>,
@@ -877,7 +879,7 @@ impl State {
                 self.downloads.insert(d.app_id, d.clone());
             }
             Event::DownloadQueue(q) => {
-                self.download_queue = q.iter().map(|r| r.app_id).collect();
+                self.download_queue = q.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
                 self.download_requests = q.clone();
             }
             Event::DownloadsHeld(on) => self.downloads_held = *on,

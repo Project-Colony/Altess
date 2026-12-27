@@ -363,6 +363,8 @@ pub enum Command {
     /// Install or update a game (queued; one download runs at a time).
     Install(download::InstallRequest),
     PauseDownload { app_id: AppId },
+    /// Go on after a pause that Aurora made by itself. For the player it is
+    /// `StartDownload`: what was asked for doesn't wait for any hours.
     ResumeDownload { app_id: AppId },
     CancelDownload { app_id: AppId },
     /// Delete an installed Proton, runtime or the redistributables.
@@ -370,8 +372,9 @@ pub enum Command {
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
     ReorderDownloads(Vec<AppId>),
-    /// Start this queued game at once. The one that is downloading comes next,
-    /// and goes on from what it has. Ends a pause of all downloads.
+    /// Start this queued game at once, or go on with the one that is paused. Another
+    /// one that is downloading comes next, and goes on from what it has. Ends
+    /// a pause of all downloads.
     StartDownload { app_id: AppId },
     /// Pause all downloads, or let them go on: while they are paused the
     /// queue doesn't move either.
@@ -381,6 +384,10 @@ pub enum Command {
     /// Whether downloads may resume by themselves on startup ("Automatic
     /// updates"). Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
+    /// The hours in which updates may run by themselves: from, to (0 to 23, on
+    /// the clock of this computer). `None`: at any time. See
+    /// [`download::InstallRequest::auto`].
+    UpdateHours(Option<(u8, u8)>),
     /// Measure every download region from this PC.
     ProbeRegions,
     /// Download from this Steam region (`None` = automatic), or prefer one
@@ -597,6 +604,7 @@ impl std::fmt::Debug for Command {
             Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
             Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
+            Command::UpdateHours(hours) => f.debug_tuple("UpdateHours").field(hours).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),

@@ -32,8 +32,8 @@ impl Library {
             id: g.app_id,
             name: ctx.state.app_name(g.app_id).unwrap_or(&g.name).to_owned(),
             rule: self.update_rule(g.app_id),
-            size: local::manage::pending_update(g),
-            by_itself: g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id),
+            size: ctx.state.download_requests.iter().find(|r| r.app_id == g.app_id).map(|r| r.fetched).filter(|f| f.1 > 0).or_else(|| local::manage::pending_update(g)),
+            by_itself: g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id) || ctx.state.download_requests.iter().any(|r| r.app_id == g.app_id && r.waits),
         }).collect();
         list.sort_by(|a, b| model::cmp_ignore_case(&a.name, &b.name));
         list
@@ -142,7 +142,7 @@ mod tests {
 
         // Not twice, and a game that is not here asks where to go.
         assert!(bench.with(|library, ctx| library.steam_fetch(ctx, 3, true)));
-        assert!(matches!(&bench.sent[..], [Command::Install(r)] if r.app_id == 3));
+        assert!(matches!(&bench.sent[..], [Command::Install(r)] if r.app_id == 3 && !r.auto));
         // With automatic updates off each of them waits for its start.
         let flags = crate::builtin::settings::SharedFlags::default();
         flags.lock().unwrap().auto_updates = false;
@@ -154,8 +154,8 @@ mod tests {
         bench.library.auto_queued.clear();
         bench.sent.clear();
         bench.with(|library, ctx| library.auto_update(ctx));
-        let queued = bench.sent.drain(..).filter_map(|c| if let Command::Install(r) = c { Some(r.app_id) } else { None });
-        assert_eq!(queued.collect::<Vec<_>>(), [3, 4]);
+        let queued = bench.sent.drain(..).filter_map(|c| if let Command::Install(r) = c { Some((r.app_id, r.auto)) } else { None });
+        assert_eq!(queued.collect::<Vec<_>>(), [(3, true), (4, true)]);
 
         bench.local.games.clear();
         assert!(!bench.with(|library, ctx| library.steam_fetch(ctx, 3, true)));

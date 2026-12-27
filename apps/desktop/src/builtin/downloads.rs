@@ -58,6 +58,8 @@ pub struct Downloads {
     settings: DownloadSettings,
     /// Last limits sent to the engine.
     sent: Option<(u64, u32)>,
+    /// Last hours for automatic updates sent to the engine.
+    sent_hours: Option<Option<(u8, u8)>>,
     /// Downloads we paused because a game started.
     auto_paused: Vec<model::AppId>,
     /// Network and disk speed (bytes/s), one sample a second, for the graph.
@@ -81,7 +83,7 @@ fn running(state: &client::State) -> impl Iterator<Item = &model::DownloadStatus
 
 impl Downloads {
     pub fn new(flags: super::settings::SharedFlags) -> Self {
-        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
+        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, sent_hours: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
     }
 
     /// Whether downloads go on while this game runs.
@@ -133,6 +135,7 @@ impl Extension for Downloads {
         match event {
             client::Event::LoggedIn { .. } => {
                 self.sent = None;
+                self.sent_hours = None;
                 self.region_sent = false;
             }
             client::Event::Regions(list) => {
@@ -301,6 +304,16 @@ impl Downloads {
             ctx.send(client::Command::DownloadLimits { limit_kbps: want.0, concurrency: want.1 });
             self.sent = Some(want);
         }
+        let hours = self.update_hours();
+        if self.sent_hours != Some(hours) {
+            ctx.send(client::Command::UpdateHours(hours));
+            self.sent_hours = Some(hours);
+        }
+    }
+
+    /// The hours in which updates may run by themselves. `None`: always.
+    fn update_hours(&self) -> Option<(u8, u8)> {
+        self.settings.schedule.then_some((self.settings.schedule_from, self.settings.schedule_to))
     }
 
     fn rate(&self, bytes_per_sec: u64) -> String {
@@ -358,7 +371,7 @@ impl Downloads {
                         if d.verifying() {
                         } else if d.paused {
                             if w::icon_button(ui, t, ui::icons::PLAY, t!("Resume"), false, 0).clicked() {
-                                ctx.send(client::Command::ResumeDownload { app_id: d.app_id });
+                                ctx.send(client::Command::StartDownload { app_id: d.app_id });
                             }
                         } else if w::icon_button(ui, t, "\u{E39E}", t!("Pause"), false, 0).clicked() {
                             ctx.send(client::Command::PauseDownload { app_id: d.app_id });
