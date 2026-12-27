@@ -96,6 +96,9 @@ pub struct Prefs {
     /// monitors (Settings > Accessibility).
     #[serde(default)]
     pub cap_fps: bool,
+    /// Room effects of the chats are told, but do not fly.
+    #[serde(default)]
+    pub still_room_effects: bool,
     /// The player has seen the one-time notice for Steam-DRM games (how they
     /// start through a background Steam instance).
     #[serde(default)]
@@ -198,6 +201,7 @@ impl Default for Prefs {
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
+            still_room_effects: false,
             drm_host_ack: false,
             proton_override: None,
             proton_per_app: Default::default(),
@@ -519,6 +523,7 @@ impl SteamApp {
             scroll_speed: prefs.scroll_speed,
             smooth_scroll: prefs.smooth_scroll,
             cap_fps: prefs.cap_fps,
+            still_room_effects: prefs.still_room_effects,
             startup_status: prefs.startup_status,
             drm_host_ack: prefs.drm_host_ack,
             overlay_enabled: prefs.overlay_enabled,
@@ -1877,6 +1882,8 @@ impl eframe::App for SteamApp {
             self.prefs.scroll_speed = f.scroll_speed;
             self.prefs.smooth_scroll = f.smooth_scroll;
             self.prefs.cap_fps = f.cap_fps;
+            self.prefs.still_room_effects = f.still_room_effects;
+            crate::steam::effects::hold(&ctx, f.still_room_effects);
             if self.prefs.startup_status != f.startup_status {
                 self.prefs.startup_status = f.startup_status;
                 client::set_startup_status(f.startup_status);

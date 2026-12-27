@@ -207,6 +207,15 @@ pub fn follow<'a>(ui: &Ui, chat: Id, rect: Rect, messages: impl DoubleEndedItera
     show(ui, chat, rect);
 }
 
+fn held() -> Id {
+    Id::unique("steam-chat-effects-held")
+}
+
+/// The setting "Disable animated room effects".
+pub fn hold(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(held(), on));
+}
+
 fn wanted() -> Id {
     Id::unique("steam-chat-effect-again")
 }
@@ -228,7 +237,7 @@ fn queue(kind: Kind) -> (u8, usize) {
 
 /// Lets an effect fly through a chat, or wait until another one is over.
 fn start(ctx: &Context, chat: Id, name: &str) {
-    let Some(kind) = kind(name) else { return };
+    let Some(kind) = kind(name).filter(|_| !ctx.data(|d| d.get_temp::<bool>(held())).unwrap_or_default()) else { return };
     let now = ctx.input(|i| i.time);
     let mut running = ctx.data(|d| d.get_temp::<Running>(key(chat))).unwrap_or_default();
     let (own, most) = queue(kind);
@@ -364,5 +373,7 @@ mod tests {
         assert_eq!(begins(time + 1.5), [time, time, time, time + 10.0, time + 1.0]);
         assert_eq!(begins(time + 10.5), [time + 10.0]);
         assert_eq!(frame(time + 20.5, &[]).0, 0);
+        hold(&ctx, true);
+        assert_eq!(frame(time + 21.0, &["snow"]).0, 0);
     }
 }
