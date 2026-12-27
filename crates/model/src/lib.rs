@@ -856,6 +856,9 @@ pub struct ProfileInfo {
     pub steam_id: SteamId,
     /// Full URL of the profile background image.
     pub background: Option<String>,
+    /// The same background as a video (MP4), for the ones that move.
+    #[serde(default)]
+    pub background_video: Option<String>,
     /// Full URL of the avatar frame (PNG).
     pub avatar_frame: Option<String>,
     pub real_name: String,
@@ -878,6 +881,9 @@ pub struct ProfileInfo {
     /// The mini profile's background image.
     #[serde(default)]
     pub mini_background: Option<String>,
+    /// That one as a video (MP4).
+    #[serde(default)]
+    pub mini_background_video: Option<String>,
     /// The profile's Steam theme ("Summer", "DarkMode"…; "" for the default).
     #[serde(default)]
     pub theme: String,
@@ -1230,6 +1236,9 @@ pub struct ProfilePage {
     pub workshop: Vec<PageWorkshop>,
     #[serde(default)]
     pub awards: Vec<PageAwards>,
+    /// What this account may do with the comments.
+    #[serde(default)]
+    pub wall: ProfileWall,
     #[serde(default)]
     pub collectors: Vec<PageCollector>,
     #[serde(default)]
@@ -1513,6 +1522,19 @@ pub struct Comment {
 pub struct Comments {
     pub items: Vec<Comment>,
     pub total: u32,
+}
+
+/// Whether a profile takes a comment from the account that looks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProfileWall {
+    /// Not said, or not to be trusted: the field is offered.
+    #[default]
+    Unknown,
+    /// Steam's page has no comments at all.
+    Closed,
+    /// They can be read only.
+    ReadOnly,
+    Open,
 }
 
 /// A review on a profile (its Reviews page).
@@ -3765,7 +3787,7 @@ pub mod art {
     }
     /// Community item images (profile backgrounds, frames).
     pub fn community_item(path: &str) -> String {
-        format!("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/{path}")
+        format!("https://shared.fastly.steamstatic.com/community_assets/images/{path}")
     }
     /// Group chat icon from its SHA bytes.
     pub fn group_chat_avatar(sha: &[u8]) -> Option<String> {

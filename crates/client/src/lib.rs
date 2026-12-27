@@ -290,6 +290,9 @@ pub enum Command {
     /// Community Market price of an item in your wallet currency. `full` also
     /// reads the order book (highest buy order, cheapest listing in cents).
     MarketPrice { app_id: AppId, hash_name: String, currency: i32, country: String, full: bool },
+    /// The cheapest offers for many items of one game, a page of them at a time.
+    /// Ends with [`Event::MarketPricesDone`], also when some were not found.
+    MarketPrices { app_id: AppId, names: Vec<String>, currency: i32 },
     /// List an item on the Community Market. `receive` is what you get, in cents.
     /// Steam then asks for confirmation in the Steam Mobile app.
     SellItem { app_id: AppId, context_id: u64, asset_id: u64, amount: u64, receive: u64 },
@@ -530,6 +533,8 @@ pub enum Command {
     /// The game's own Workshop tag groups (for filters).
     LoadWorkshopTags { app_id: AppId, language: String },
     LoadWishlist,
+    /// The wishlist of somebody else.
+    LoadUserWishlist { steam_id: SteamId },
     WishlistAdd { app_id: AppId },
     WishlistRemove { app_id: AppId },
     /// Put wishlisted `app_id` at `to` (0-based in "Your rank" order).
@@ -648,6 +653,7 @@ impl std::fmt::Debug for Command {
             Command::LoadInventory { steam_id, app_id, context_id, language } => f.debug_struct("LoadInventory").field("steam_id", steam_id).field("app_id", app_id).field("context_id", context_id).field("language", language).finish(),
             Command::SendTradeOffer { partner, token, message, give, take } => f.debug_struct("SendTradeOffer").field("partner", partner).field("token", &token.as_ref().map(|_| "[REDACTED]")).field("message", message).field("give", give).field("take", take).finish(),
             Command::LoadInventoryApps { steam_id } => f.debug_struct("LoadInventoryApps").field("steam_id", steam_id).finish(),
+            Command::MarketPrices { app_id, names, currency } => f.debug_struct("MarketPrices").field("app_id", app_id).field("names", names).field("currency", currency).finish(),
             Command::MarketPrice { app_id, hash_name, currency, country, full } => f.debug_struct("MarketPrice").field("app_id", app_id).field("hash_name", hash_name).field("currency", currency).field("country", country).field("full", full).finish(),
             Command::SellItem { app_id, context_id, asset_id, amount, receive } => f.debug_struct("SellItem").field("app_id", app_id).field("context_id", context_id).field("asset_id", asset_id).field("amount", amount).field("receive", receive).finish(),
             Command::LoadMyListings => f.write_str("LoadMyListings"),
@@ -773,6 +779,7 @@ impl std::fmt::Debug for Command {
             Command::DownloadControllerLayout { key, id } => f.debug_tuple("DownloadControllerLayout").field(key).field(id).finish(),
             Command::LoadWorkshopTags { app_id, language } => f.debug_struct("LoadWorkshopTags").field("app_id", app_id).field("language", language).finish(),
             Command::LoadWishlist => f.write_str("LoadWishlist"),
+            Command::LoadUserWishlist { steam_id } => f.debug_struct("LoadUserWishlist").field("steam_id", steam_id).finish(),
             Command::WishlistAdd { app_id } => f.debug_struct("WishlistAdd").field("app_id", app_id).finish(),
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
@@ -973,6 +980,8 @@ pub enum Event {
     LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
+    /// `busy`: Steam refused a page of the search, and refuses more for a while.
+    MarketPricesDone { app_id: AppId, busy: bool },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
     ItemListed { asset_id: u64, result: Result<bool, String> },
     MyListings(Result<model::MyListings, String>),
@@ -1121,6 +1130,8 @@ pub enum Event {
     WorkshopTags { app_id: AppId, result: Result<Vec<model::WorkshopTagCategory>, String> },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// Empty also when Steam does not show it to this account.
+    UserWishlist { steam_id: SteamId, result: Result<Vec<(AppId, u64)>, String> },
     /// The games marked as private; `None` when Steam didn't give the list.
     PrivateApps(Option<Vec<AppId>>),
     /// A change of that list is in flight ([`Event::PrivateApps`] follows).

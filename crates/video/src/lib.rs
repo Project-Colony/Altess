@@ -244,6 +244,8 @@ pub(crate) struct Shared {
     pub stop: AtomicBool,
     pub epoch: AtomicU64,
     pub ctx: egui::Context,
+    /// Its sound is left alone: no decoder and no sound card for it.
+    pub silent: bool,
 }
 
 impl Shared {
@@ -301,11 +303,26 @@ pub struct Player {
     ended_flag: bool,
     /// Full screen requested (the widget shows it).
     pub fullscreen: bool,
+    /// The window that shows it.
+    window: egui::ViewportId,
     pub(crate) ui: widget::UiState,
 }
 
 impl Player {
+    /// A player for the main window.
     pub fn new(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options) -> Self {
+        // The main window's pass also paints the full-screen window.
+        Self::start(rt, ctx, source, opts, false, egui::ViewportId::ROOT)
+    }
+
+    /// A picture that moves, in the window that is being drawn: an MP4 file over
+    /// and over, without its sound.
+    pub fn backdrop(rt: &tokio::runtime::Handle, ctx: &egui::Context, url: String) -> Self {
+        let opts = Options { autoplay: true, muted: true, volume: 0.0, looping: true, width: 0 };
+        Self::start(rt, ctx, Source::Mp4(url), opts, true, ctx.viewport_id())
+    }
+
+    fn start(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options, silent: bool, window: egui::ViewportId) -> Self {
         let now = Instant::now();
         let st = St {
             epoch: 0,
@@ -336,7 +353,7 @@ impl Player {
             looping: opts.looping,
             error: None,
         };
-        let sh = Arc::new(Shared { m: Mutex::new(st), cv: Condvar::new(), stop: AtomicBool::new(false), epoch: AtomicU64::new(0), ctx: ctx.clone() });
+        let sh = Arc::new(Shared { m: Mutex::new(st), cv: Condvar::new(), stop: AtomicBool::new(false), epoch: AtomicU64::new(0), ctx: ctx.clone(), silent });
         rt.spawn(download(sh.clone(), source));
         #[cfg(not(windows))]
         let decoder = ffdec::available();
@@ -352,7 +369,7 @@ impl Player {
                 sh.fail("could not start decoder threads");
             }
         }
-        Self { sh, tex: None, shown_epoch: u64::MAX, shown_pts: 0.0, pos: 0.0, status: Status::Loading, ended_flag: false, fullscreen: false, ui: Default::default() }
+        Self { sh, tex: None, shown_epoch: u64::MAX, shown_pts: 0.0, pos: 0.0, status: Status::Loading, ended_flag: false, fullscreen: false, window, ui: Default::default() }
     }
 
     /// Advance playback to now: picks the frame for the clock, uploads it and
@@ -463,8 +480,7 @@ impl Player {
         };
         if let Some(s) = after {
             let d = Duration::from_secs_f64(s);
-            // The main window's pass also paints the full-screen window.
-            ctx.request_repaint_after_for(d, egui::ViewportId::ROOT);
+            ctx.request_repaint_after_for(d, self.window);
         }
     }
 
@@ -1288,7 +1304,54 @@ mod tests {
             stop: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
             ctx: egui::Context::default(),
+            silent: false,
         })
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_backdrop_starts_over_and_leaves_its_sound_alone() {
+        if !supported() {
+            return;
+        }
+        let file = std::env::temp_dir().join(format!("backdrop-{}.mp4", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=1", "-f", "lavfi", "-i", "sine=duration=1", "-c:v", "libx264", "-c:a", "aac"])
+            .arg(&file)
+            .status()
+            .is_ok_and(|s| s.success());
+        let data = std::fs::read(&file);
+        let _ = std::fs::remove_file(&file);
+        let Some(data) = data.ok().filter(|_| made) else { return };
+
+        // Nothing runs in this runtime, so nothing is asked of the network.
+        let idle = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ctx = egui::Context::default();
+        let asked: Arc<Mutex<HashSet<egui::ViewportId>>> = Arc::default();
+        let seen = asked.clone();
+        ctx.set_request_repaint_callback(move |i| _ = seen.lock().unwrap().insert(i.viewport_id));
+        let mut p = Player::backdrop(idle.handle(), &ctx, "https://video.akamai.steamstatic.com/clip.mp4".into());
+        assert_eq!(p.window, egui::ViewportId::ROOT);
+        let friends = egui::ViewportId::from_hash_of("friends");
+        p.window = friends;
+        let mut plan = Plan::from_media(hls::parse_media("", ""));
+        plan.single = true;
+        plan.segs.push(Seg { url: "clip".into(), start: 0.0, dur: 0.0 });
+        let plan = Arc::new(plan);
+        {
+            let mut st = p.sh.lock();
+            st.cache.insert("clip".into(), Arc::new(data));
+            (st.video, st.audio_plan, st.ready) = (Some(plan.clone()), Some(plan), true);
+        }
+        let start = Instant::now();
+        while p.sh.lock().epoch < 2 && start.elapsed() < Duration::from_secs(20) {
+            p.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p.sh.lock().epoch >= 2, "{:?} {:?}", p.status(), p.error());
+        assert_eq!((p.has_audio(), p.sh.lock().audio), (false, Audio::Off));
+        assert_eq!(p.texture().map(|t| t.1), Some(egui::vec2(160.0, 90.0)));
+        assert!(asked.lock().unwrap().contains(&friends));
     }
 
     #[tokio::test]

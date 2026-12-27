@@ -4,7 +4,7 @@
 //! listing in the Steam Mobile app, the same as on its website.
 
 use ui::widgets::EditMenu;
-use super::{Inventory, hex, wallet_currency};
+use super::{Inventory, hex};
 use client::Command;
 use egui::{Align, Align2, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::Ctx;
@@ -158,7 +158,7 @@ impl Inventory {
 
     #[allow(clippy::too_many_arguments)]
     fn market_section(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, item: &InventoryItem, count: u64, app: AppId, mine: bool) {
-        let currency = wallet_currency(ctx);
+        let currency = ctx.state.wallet_currency();
         let key = (app, item.market_hash_name.clone());
         if self.full_asked.insert(key.clone()) {
             ctx.send(Command::MarketPrice { app_id: app, hash_name: item.market_hash_name.clone(), currency, country: ctx.state.country.clone(), full: true });
@@ -270,7 +270,7 @@ impl Inventory {
 
     pub(super) fn sell_dialog(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let Some(d) = &mut self.sell else { return };
-        let currency = wallet_currency(ctx);
+        let currency = ctx.state.wallet_currency();
         let rules = ctx.state.fee_rules;
         let mut close = false;
         let mut send = None;
@@ -371,7 +371,7 @@ impl Inventory {
         }
         ui.horizontal(|ui| {
             let total: u64 = data.listings.iter().filter(|l| l.status == ListingStatus::Active).map(|l| l.you_receive * l.amount).sum();
-            let currency = data.listings.first().map(|l| l.currency).unwrap_or_else(|| wallet_currency(ctx));
+            let currency = data.listings.first().map(|l| l.currency).unwrap_or_else(|| ctx.state.wallet_currency());
             ui.label(w::text(t!("You'll receive {total} if everything sells", total = money(total, currency)), 13.0, t.text_dim));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled_ui(!self.listings_loading, |ui| w::button(ui, t, Some(icons::REFRESH), t!("Refresh"), w::Kind::Ghost, w::Size::Sm).clicked()).inner {

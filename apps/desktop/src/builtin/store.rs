@@ -57,6 +57,8 @@ enum View {
     Discovery(usize),
     Points,
     Wishlist,
+    /// The wishlist of somebody else.
+    WishlistOf(model::SteamId),
     Cart,
     /// In the Steam interface only.
     Charts(store::charts::Chart),
@@ -150,6 +152,8 @@ pub struct Store {
     hide_owned: bool,
     wish: more::WishView,
     wish_items: Option<(Vec<AppId>, Shared<Arc<[store::query::QueryItem]>>)>,
+    /// Whose wishlists Steam was asked for and has not answered yet.
+    wishes_asked: HashSet<model::SteamId>,
     cart_names: Option<(Vec<Article>, Shared<Vec<(Article, String, String, Vec<AppId>)>>)>,
     /// Steam's "Added to your cart!" popup, for one game.
     cart_popup: Option<more::CartPopup>,
@@ -237,6 +241,7 @@ impl Store {
             hide_owned: false,
             wish: Default::default(),
             wish_items: None,
+            wishes_asked: HashSet::new(),
             cart_names: None,
             cart_popup: None,
             gift: None,
@@ -576,6 +581,7 @@ impl Store {
             View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()).map(app).unwrap_or_else(|| format!("{STORE}/explore/")),
             View::Points => format!("{STORE}/points/shop"),
             View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
+            View::WishlistOf(id) => format!("{STORE}/wishlist/profiles/{id}/"),
             View::Cart => format!("{STORE}/cart/"),
             // The website has no address of its own for the daily players.
             View::Charts(store::charts::Chart::Played { .. }) => format!("{STORE}/charts/mostplayed"),
@@ -732,6 +738,9 @@ impl Extension for Store {
         if let client::Event::Wishlist(_) = event {
             self.wish.pending = None;
         }
+        if let client::Event::UserWishlist { steam_id, .. } = event {
+            self.wishes_asked.remove(steam_id);
+        }
         if let client::Event::DiscoveryQueue(r) = event {
             self.discovery_wait = false;
             self.discovery_late = false;
@@ -742,6 +751,7 @@ impl Extension for Store {
             // A new account: its own picks and discovery queue.
             self.recs_asked = false;
             self.recs = None;
+            self.wishes_asked.clear();
             self.discovery = None;
             self.discovery_wait = false;
             self.discovery_late = false;
@@ -795,6 +805,11 @@ impl Extension for Store {
                 }
             }
             Some("wishlist") => self.open(View::Wishlist),
+            Some(a) if a.starts_with("wishlist/") => {
+                if let Ok(id) = a.trim_start_matches("wishlist/").parse() {
+                    self.open(View::WishlistOf(id));
+                }
+            }
             Some("cart") => self.open(View::Cart),
             Some(a) if a.starts_with("charts:") => self.open(View::Charts(store::charts::Chart::from_path(&a[7..]).unwrap_or_default())),
             Some(a) => {
@@ -897,7 +912,7 @@ impl Extension for Store {
                             }
                             View::Browse => self.browse_page(ui, &t, ctx),
                             View::Points => self.points_page(ui, &t, ctx),
-                            View::Wishlist => self.wishlist_page(ui, &t, ctx),
+                            View::Wishlist | View::WishlistOf(_) => self.wishlist_page(ui, &t, ctx),
                             View::Cart => self.cart_page(ui, &t, ctx),
                             View::App(_) | View::Discovery(_) | View::Charts(_) => {}
                         }
@@ -1034,6 +1049,7 @@ fn view_key(v: &View) -> String {
         View::Discovery(pos) => format!("d:{pos}"),
         View::Points => "points".into(),
         View::Wishlist => "wishlist".into(),
+        View::WishlistOf(id) => format!("wishlist:{id}"),
         View::Cart => "cart".into(),
         View::Charts(chart) => format!("charts:{}", chart.path()),
     }
@@ -2356,6 +2372,7 @@ fn view_arg(view: &View) -> Option<String> {
         View::Discovery(pos) => Some(format!("discovery/{pos}")),
         View::Points => Some("points".into()),
         View::Wishlist => Some("wishlist".into()),
+        View::WishlistOf(id) => Some(format!("wishlist/{id}")),
         View::Cart => Some("cart".into()),
         View::Charts(chart) => Some(format!("charts:{}", chart.path())),
     }
@@ -2378,6 +2395,7 @@ mod tests {
         assert_eq!(view_arg(&View::Discovery(0)).as_deref(), Some("discovery"));
         assert_eq!(view_arg(&View::Discovery(4)).as_deref(), Some("discovery/4"));
         assert_eq!(view_arg(&View::Browse).as_deref(), Some("browse"));
+        assert_eq!(view_arg(&View::WishlistOf(76561197960265728)).as_deref(), Some("wishlist/76561197960265728"));
     }
 
     #[test]
