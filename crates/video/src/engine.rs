@@ -152,6 +152,16 @@ pub fn video_thread(sh: Arc<Shared>) {
         }
         if sh.epoch() == epoch {
             seg += 1;
+            // The next piece begins with a picture that stands for itself.
+            #[cfg(not(windows))]
+            if d.lost() {
+                tracing::debug!("video: segment {} is damaged", seg - 1);
+                pics.clear();
+                let _ = d.drain(&mut pics);
+                for pic in pics.drain(..) {
+                    emit(&sh, epoch, target, t, pic, &mut px);
+                }
+            }
         }
     }
 }

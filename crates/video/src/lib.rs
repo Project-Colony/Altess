@@ -1353,7 +1353,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ctx = egui::Context::default();
         let mut p = Player::new(rt.handle(), &ctx, Source::Recording(Box::new(video)), Options { muted: true, ..Default::default() });
-        let mut until = |p: &mut Player, done: &dyn Fn(&Player) -> bool| {
+        let until = |p: &mut Player, done: &dyn Fn(&Player) -> bool| {
             for _ in 0..500 {
                 p.poll(&ctx);
                 if done(p) {
@@ -1381,6 +1381,41 @@ mod tests {
             until(&mut p, &|p| p.status() == Status::Failed);
         }
         drop(p);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_piece_is_passed_over() {
+        let Some(root) = export::tests::recording("damaged", 12, 0) else { return };
+        let dir = root.join("video/bg_620_20261227_200000");
+        for f in std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("stream1")) {
+            std::fs::remove_file(f.path()).unwrap();
+        }
+        let file = dir.join("chunk-stream0-00002.m4s");
+        let good = std::fs::read(&file).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        for with in [0, 0xa5] {
+            let mut bytes = good.clone();
+            let half = bytes.len() / 2;
+            bytes[half..].fill(with);
+            std::fs::write(&file, bytes).unwrap();
+            let video = local::recordings::list(&root)[0].sessions[0].videos[0].clone();
+            let mut p = Player::new(rt.handle(), &ctx, Source::Recording(Box::new(video)), Options { muted: true, ..Default::default() });
+            p.seek(3.5);
+            let since = Instant::now();
+            let mut late = 0.0f64;
+            while p.status() != Status::Ended {
+                p.poll(&ctx);
+                // The pictures of the pieces after it are shown at their own time.
+                if p.status() == Status::Playing && p.position() > 7.0 {
+                    late = late.max((p.position() - p.shown_pts).abs());
+                }
+                assert!(since.elapsed() < Duration::from_secs(20), "{:?} at {} with {:?}", p.status(), p.position(), p.error());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(late < 0.5, "{late}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
