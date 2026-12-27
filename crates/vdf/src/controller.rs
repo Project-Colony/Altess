@@ -17,6 +17,8 @@ pub const MAX_BINDINGS_PER_SET: usize = 256;
 pub const MAX_BINDINGS: usize = 2048;
 pub const MAX_ACTIONS: usize = 4096;
 pub const MAX_ACTIONS_PER_INPUT: usize = 64;
+/// Groups, activators and their settings of a file, all together. The largest of Steam's own files has 269.
+pub const MAX_PARTS: usize = 16_384;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LayoutError {
@@ -175,14 +177,19 @@ impl LayoutDocument {
     fn validate(&self, m: &Obj) -> Result<(), LayoutError> {
         let mut groups = HashMap::new();
         let mut definitions = Count::default();
+        let mut parts = 0;
         let mut sets = 0;
         let mut references = 0;
         let mut expanded = Count::default();
         for (_, value) in m.iter().filter(|(k, _)| k.eq_ignore_ascii_case("group")) {
             let Some(group) = value.as_obj() else { continue };
             let mut count = Count::default();
+            let size = |o: &Obj, key: &str| o.obj(key).map_or(0, |o| o.0.len());
+            parts += 1 + size(group, "settings") + size(group, "bindings");
             for (_, input) in group.obj("inputs").into_iter().flat_map(Obj::iter) {
                 let actions = input.as_obj().map_or(0, |input| commands(input).count());
+                let activators = input.as_obj().and_then(|input| input.obj("activators")).into_iter().flat_map(Obj::iter);
+                parts += activators.map(|(_, act)| 1 + act.as_obj().map_or(0, |act| size(act, "settings"))).sum::<usize>();
                 if actions > MAX_ACTIONS_PER_INPUT {
                     return Err(LayoutError::Limit);
                 }
@@ -196,6 +203,9 @@ impl LayoutDocument {
             }
             definitions.add(count);
             definitions.check(MAX_BINDINGS)?;
+            if parts > MAX_PARTS {
+                return Err(LayoutError::Limit);
+            }
             if let Some(id) = group.str("id") {
                 groups.insert(id, count);
             }

@@ -221,14 +221,6 @@ fn a_mode_shift_lasts_while_its_button_is_down() {
     assert_eq!(keys(&mut e, &[(0, A), (4, 0), (8, LB), (12, LB | A), (16, A), (20, 0), (24, A)]), ["E", "", "Q", "1+Q", "", "", "E"]);
 }
 
-#[test]
-fn a_command_that_is_always_on_waits_for_no_button() {
-    let mut e = engine(&format!(r#""actions" {{ "Play" {{ }} "Menu" {{ }} }} "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} {} }} }} "group" {{ "id" "1" "mode" "switches" "inputs" {{ {} }} }}
-        "preset" {{ "id" "0" "name" "Play" "group_source_bindings" {{ "0" "switch active" }} }} "preset" {{ "id" "1" "name" "Menu" "group_source_bindings" {{ "1" "switch active" }} }}"#,
-        input("always_on_action", "key_press W"), input("left_bumper", "controller_action CHANGE_PRESET 2 1 1"), input("always_on_action", "key_press S")));
-    assert_eq!(keys(&mut e, &[(0, 0), (4, 0), (1000, LB), (1004, LB), (1008, 0)]), ["W", "W", "", "S", "S"]);
-}
-
 /// LB holds a layer, or in the last one a stick click shifts its own stick: each works at the second press as at the first.
 #[test]
 fn a_hold_works_again_after_it_took_its_own_button_away() {
@@ -284,6 +276,14 @@ fn a_hold_works_again_after_it_took_its_own_button_away() {
         "preset" {{ "id" "1" "name" "Aim" "group_source_bindings" {{ "1" "left_trigger active" }} }}"#));
     let pulled = [0.1, 0.0, 0.0, 0.1, 0.0].iter().enumerate().map(|(n, v)| { e.step(ms(n as u64 * 20), &Pad { triggers: [*v, 0.0], ..Pad::default() }); e.sets().1.len() });
     assert_eq!(pulled.collect::<Vec<_>>(), [1, 0, 0, 1, 0]);
+}
+
+#[test]
+fn a_command_that_is_always_on_waits_for_no_button() {
+    let mut e = engine(&format!(r#""actions" {{ "Play" {{ }} "Menu" {{ }} }} "group" {{ "id" "0" "mode" "switches" "inputs" {{ {} {} }} }} "group" {{ "id" "1" "mode" "switches" "inputs" {{ {} }} }}
+        "preset" {{ "id" "0" "name" "Play" "group_source_bindings" {{ "0" "switch active" }} }} "preset" {{ "id" "1" "name" "Menu" "group_source_bindings" {{ "1" "switch active" }} }}"#,
+        input("always_on_action", "key_press W"), input("left_bumper", "controller_action CHANGE_PRESET 2 1 1"), input("always_on_action", "key_press S")));
+    assert_eq!(keys(&mut e, &[(0, 0), (4, 0), (1000, LB), (1004, LB), (1008, 0)]), ["W", "W", "", "S", "S"]);
 }
 
 /// One group on one source.
@@ -378,6 +378,15 @@ fn a_layout_that_names_no_dead_zone_leaves_it_to_the_player() {
     }
     let mut e = single("left_trigger", "trigger", "", r#""output_trigger" "1" "deadzone_inner_radius" "0""#);
     assert_eq!(e.step(ms(0), &Pad { triggers: [0.05, 0.0], ..Pad::default() }).pad.triggers, [0.05, 0.0], "the layout has the last word");
+}
+
+#[test]
+fn a_number_out_of_every_range_counts_as_none() {
+    for number in ["1e38", "-1e38", "inf", "nan"] {
+        let mut e = single("right_joystick", "joystick_mouse", "", &format!(r#""sensitivity" "{number}""#));
+        let sum: f32 = (0..=10).map(|n| e.step(ms(n * 4), &Pad { right: [1.0, 0.0], ..Pad::default() }).mouse[0]).sum();
+        assert!((sum - 60.0).abs() < 0.1, "{number}: {sum}");
+    }
 }
 
 #[test]
@@ -583,6 +592,11 @@ fn a_touch_menu_is_a_grid() {
     let mut e = single("left_trackpad", "touch_menu", &items, r#""touchmenu_button_fire_type" "3""#);
     let touch = |x: f32, y: f32| Pad { pads: [Some([x, y]), None, None], ..Pad::default() };
     assert_eq!([touch(-0.9, 0.9), touch(0.0, 0.0), touch(0.9, -0.9)].map(|p| held(&e.step(ms(4), &p))), ["0", "4", "8"]);
+    // More places than commands: what is drawn has as many as what is chosen from.
+    let items: String = (0..5).map(|n| input(&format!("touch_menu_button_{n}"), &format!("key_press {n}, Item {n}"))).collect();
+    let mut e = single("left_trackpad", "touch_menu", &items, r#""touchmenu_button_fire_type" "3" "touch_menu_button_count" "9""#);
+    let menu = e.step(ms(4), &touch(0.9, 0.9)).menus.remove(0);
+    assert_eq!((menu.selected, menu.items.len(), menu.items[2].as_str(), menu.items[8].as_str()), (Some(2), 9, "Item 2", ""));
 }
 
 #[test]
@@ -592,11 +606,6 @@ fn camera_commands_turn_by_degrees() {
     let sum: f32 = (0..60).map(|n| e.step(ms(n * 4), &pad(A)).mouse[0]).sum();
     assert!((sum - 4000.0).abs() < 1.0, "{sum}");
     let mut e = with_a(r#""Full_Press" { "bindings" { "binding" "controller_action camera_reset 180 60 90" } }"#);
-    // More places than commands: what is drawn has as many as what is chosen from.
-    let items: String = (0..5).map(|n| input(&format!("touch_menu_button_{n}"), &format!("key_press {n}, Item {n}"))).collect();
-    let mut e = single("left_trackpad", "touch_menu", &items, r#""touchmenu_button_fire_type" "3" "touch_menu_button_count" "9""#);
-    let menu = e.step(ms(4), &touch(0.9, 0.9)).menus.remove(0);
-    assert_eq!((menu.selected, menu.items.len(), menu.items[2].as_str(), menu.items[8].as_str()), (Some(2), 9, "Item 2", ""));
     let ys: Vec<f32> = [0, 30, 60, 90].map(|t| e.step(ms(t), &pad(A)).mouse[1]).into();
     assert_eq!(ys, [2000.0, 0.0, -1000.0, 0.0]);
 }
@@ -690,6 +699,7 @@ fn the_game_chooses_its_sets_and_the_rest_of_the_controller_passes() {
 #[test]
 fn single_bindings_of_an_older_aurora_leave_the_rest_of_the_pad() {
     let mut e = engine(r#""aurora_bindings" { "A" "pad B" "B" "pad A" "LT" "pad RT" "X" "unassigned" "LS ↑" "key_press W" }"#);
+    e.rest = Rest { left: 0.0, right: 0.0, trigger: 0.0 };
     let frame = e.step(ms(0), &Pad { buttons: A | 0x8000 | X | button::GUIDE, triggers: [0.8, 0.0], left: [0.5, 0.9], ..Pad::default() });
     assert_eq!(frame.pad.buttons, 0xa400, "A is B, Y and the guide button stay, X does nothing");
     assert_eq!(frame.pad.triggers, [0.0, 1.0]);
@@ -697,4 +707,3 @@ fn single_bindings_of_an_older_aurora_leave_the_rest_of_the_pad() {
     let mut e = with_a(&act("Full_Press", "E", ""));
     assert_eq!(e.step(ms(0), &pad(A | B)).pad.buttons, 0, "a layout of Steam says everything the game gets");
 }
-    e.rest = Rest { left: 0.0, right: 0.0, trigger: 0.0 };
