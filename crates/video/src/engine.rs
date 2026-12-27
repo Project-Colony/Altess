@@ -202,7 +202,7 @@ pub fn audio_thread(sh: Arc<Shared>) {
         while !st.ready && !sh.stopped() && st.error.is_none() {
             st = sh.wait(st, 100);
         }
-        st.audio_plan.clone()
+        st.audio_plan.clone().filter(|_| !sh.silent)
     };
     if sh.stopped() {
         return;
