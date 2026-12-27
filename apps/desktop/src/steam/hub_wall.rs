@@ -6,17 +6,13 @@ use super::*;
 use crate::builtin::hub::{HubView, Io, View, error, post, rich};
 use crate::steam::glyphs;
 use client::feed::{ExploreQuery, Post, PostKind};
+use super::rows::{self, GAP, Shape};
 use client::web_pages;
 use egui::{Id, Response, Stroke, pos2};
 use parts::HEAD;
 
-/// Between two cards.
-const GAP: f32 = 10.0;
-/// A card in a row of three, and one with text in any row but the first.
-const SMALL: f32 = 356.0;
-const MIDDLE: f32 = 347.0;
 /// What a card has under its picture.
-const FOOT: f32 = 100.5;
+const FOOT: f32 = 101.0;
 const CARD: Color32 = hex(0x0d131b);
 const LINE: Color32 = hex(0x272f38);
 const QUIET: Color32 = hex(0x636363);
@@ -34,33 +30,63 @@ struct Choice {
     all_languages: bool,
 }
 
-/// How the cards of a row share its width.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Row {
-    /// One over the whole width.
-    One,
-    Two,
-    Three,
-    /// A large one with two small ones beside it.
-    Mixed,
+/// The cards of the tab that is open. The memory of the session forgets old
+/// pages; here a long wall keeps all of its own.
+#[derive(Default)]
+pub(in crate::builtin::hub) struct Wall {
+    /// The question that they answer.
+    key: String,
+    pages: Vec<Vec<Post>>,
+    seen: HashSet<(String, u64)>,
+    /// There was nothing on the last page.
+    end: bool,
+    /// How large pictures are that the page does not give a size for.
+    sizes: HashMap<String, (f32, f32)>,
+    /// Since when a page waits for such pictures.
+    waits: Option<f64>,
 }
 
-impl Row {
-    fn cards(self) -> usize {
-        match self {
-            Row::One => 1,
-            Row::Two => 2,
-            Row::Three | Row::Mixed => 3,
-        }
+impl Wall {
+    fn add(&mut self, posts: &[Post]) {
+        self.end = posts.is_empty();
+        // The same post can come back on the next page.
+        let seen = &mut self.seen;
+        self.pages.push(posts.iter().filter(|p| post::showable(p) && seen.insert((p.url.clone(), p.file_id))).cloned().collect());
     }
 }
 
-/// The rows of a tab, over and over.
-fn rows(tab: HubTab) -> &'static [Row] {
-    match tab {
-        HubTab::All | HubTab::News => &[Row::Mixed, Row::Two, Row::Three, Row::Two],
-        HubTab::Videos | HubTab::Reviews => &[Row::Two],
-        _ => &[Row::One, Row::Two, Row::Three, Row::Two],
+/// How long a page waits for the sizes of its pictures, in seconds.
+const PATIENCE: f64 = 6.0;
+
+/// The width and height of a card's picture as Steam's page counts them.
+/// `None`: it is still on its way.
+fn size_of(ui: &Ui, post: &Post, sizes: &mut HashMap<String, (f32, f32)>, late: bool) -> Option<(f32, f32)> {
+    let Some(url) = post.images.first() else { return Some((313.0, 176.0)) };
+    if post.kind == PostKind::Video {
+        // YouTube's picture without its black bars.
+        return Some((480.0, 270.0));
+    }
+    let (width, height) = (post.shape.0 as f32, post.shape.1 as f32);
+    if width > 0.0 && height > 0.0 {
+        return Some((width, height));
+    }
+    if let Some(size) = sizes.get(url) {
+        return Some(*size);
+    }
+    // Pictures of items are at most 512 wide, and come as they are at this size.
+    let size = match w::first_texture(ui, &[url], egui::Vec2::splat(512.0)) {
+        (_, Some(tex)) => (if width > 0.0 { width } else { tex.size.x }, tex.size.y),
+        (state, None) if late || state == w::ImageState::Missing => (width.max(1.0), 0.0),
+        _ => return None,
+    };
+    sizes.insert(url.clone(), size);
+    Some(size)
+}
+
+fn shape_of(post: &Post, size: Option<(f32, f32)>) -> Shape {
+    match size {
+        Some(size) => Shape::picture(size),
+        None => Shape::text(post.markup, post.pictured, post.kind == PostKind::Announcement),
     }
 }
 
@@ -97,11 +123,8 @@ fn orders(tab: HubTab) -> Vec<(&'static str, &'static str, &'static str)> {
 }
 
 pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: AppId, tab: HubTab) {
-    if let Some(url) = hv.news_open.clone() {
-        if article(hv, ui, t, io, &url) {
-            return;
-        }
-        hv.news_open = None;
+    if let Some(post) = hv.article.take() {
+        return article(hv, ui, t, io, post, app, tab);
     }
     let id = Id::unique(("steam-hub-tab", app, tab));
     let mut choice = ui.data(|d| d.get_temp::<Choice>(id)).unwrap_or(Choice { order: "trendweek", pages: 1, ..Default::default() });
@@ -115,9 +138,24 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         }
     }
     let state = io.state;
-    let mut posts: Vec<&Post> = Vec::new();
-    let (mut loading, mut failed, mut more) = (false, None, false);
-    for page in 1..=choice.pages {
+    let language = io.lang();
+    let query = |page: u32| ExploreQuery {
+        section: section(tab, choice.rating),
+        page,
+        language: language.clone(),
+        app,
+        search: choice.search.clone(),
+        order: if matches!(tab, HubTab::All | HubTab::News) { String::new() } else { choice.order.into() },
+        all_languages: choice.all_languages,
+        ..Default::default()
+    };
+    let key = query(0).key();
+    if hv.wall.key != key {
+        hv.wall = Wall { key, ..Default::default() };
+    }
+    let (mut loading, mut failed) = (false, None);
+    while !hv.wall.end && hv.wall.pages.len() < choice.pages as usize {
+        let page = hv.wall.pages.len() as u32 + 1;
         // The hub itself has the first posts of its front, in the order Steam gives them.
         if tab == HubTab::All && page == 1 {
             match state.web_pages.get(&head_request(io, app)) {
@@ -126,23 +164,13 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
                     break;
                 }
                 Some(Ok(web_pages::Page::HubHead(h))) if !h.posts.is_empty() => {
-                    more = true;
-                    posts.extend(h.posts.iter().filter(|p| post::showable(p)));
+                    hv.wall.add(&h.posts);
                     continue;
                 }
                 Some(_) => {}
             }
         }
-        let q = ExploreQuery {
-            section: section(tab, choice.rating),
-            page,
-            language: io.lang(),
-            app,
-            search: choice.search.clone(),
-            order: if matches!(tab, HubTab::All | HubTab::News) { String::new() } else { choice.order.into() },
-            all_languages: choice.all_languages,
-            ..Default::default()
-        };
+        let q = query(page);
         match state.hub.explore.get(&q.key()) {
             None => {
                 hv.ask(io, q.key(), false, || Request::Explore(q));
@@ -153,17 +181,28 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
                 failed = Some((q, e));
                 break;
             }
-            Some(Ok(feed)) => {
-                more = !feed.posts.is_empty();
-                // The same post can come back on the next page.
-                posts.extend(feed.posts.iter().filter(|p| post::showable(p)));
-                posts.dedup_by(|a, b| a.url == b.url && a.file_id == b.file_id);
-            }
+            Some(Ok(feed)) => hv.wall.add(&feed.posts),
         }
     }
-    let mut seen = HashSet::new();
-    posts.retain(|p| seen.insert((&p.url, p.file_id)));
-    if posts.is_empty() {
+    let Wall { pages, sizes, waits, .. } = &mut hv.wall;
+    let mut click = None;
+    let now = ui.input(|i| i.time);
+    let late = waits.is_some_and(|since| now - since > PATIENCE);
+    let mut waiting = false;
+    for (n, posts) in pages.iter().enumerate() {
+        // As on Steam's page, cards show once their shapes are known. All of them are asked for.
+        let known: Vec<_> = posts.iter().map(|p| if is_text(p) { Some(None) } else { size_of(ui, p, sizes, late).map(Some) }).collect();
+        let Some(known) = known.into_iter().collect::<Option<Vec<_>>>() else {
+            waiting = true;
+            break;
+        };
+        click = cards(ui, t, io, n + 1, posts, &known).or(click);
+    }
+    *waits = waiting.then(|| waits.unwrap_or(now));
+    if waiting {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+    if pages.iter().all(|p| p.is_empty()) {
         match failed {
             Some((q, e)) => {
                 if error(ui, t, e) {
@@ -179,13 +218,10 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         ui.data_mut(|d| d.insert_temp(id, choice));
         return;
     }
-    if let Some(click) = cards(ui, t, io, tab, &posts) {
+    if let Some(click) = click {
         match click {
             Click::File(id) => io.go(View::Item(id)),
-            Click::Article(url) => {
-                hv.news_open = Some(url);
-                ui.scroll_to_rect(Rect::from_min_size(ui.max_rect().min, vec2(1.0, 1.0)), Some(Align::TOP));
-            }
+            Click::Article(post) => hv.article = Some(*post),
             Click::Web(url) => match super::super::route(&url) {
                 Some(view) => io.go(view),
                 None => {
@@ -198,10 +234,14 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         }
     }
     // The next page comes when the end is near, as on Steam's.
-    if loading {
+    if loading || waiting {
         ui.add_space(20.0);
         w::loading(ui, t, t!("Loading…"));
-    } else if more && failed.is_none() && ui.cursor().top() < ui.clip_rect().bottom() + 700.0 {
+    } else if let Some((q, e)) = failed {
+        if error(ui, t, e) {
+            hv.retry(io, Request::Explore(q));
+        }
+    } else if !hv.wall.end && ui.cursor().top() < ui.clip_rect().bottom() + 700.0 {
         choice.pages += 1;
     }
     ui.data_mut(|d| d.insert_temp(id, choice));
@@ -216,12 +256,12 @@ fn head(ui: &mut Ui, io: &mut Io, app: AppId) {
     let req = head_request(io, app);
     let state = io.state;
     let data = match state.web_pages.get(&req) {
-        None => {
+        Some(Ok(web_pages::Page::HubHead(h))) => Some(h),
+        // Also after an error: it asks again from time to time.
+        _ => {
             io.ask_page(req);
             None
         }
-        Some(Ok(web_pages::Page::HubHead(h))) => Some(h),
-        Some(_) => None,
     };
     if let Some(data) = data {
         super::learn(app, &data.name);
@@ -297,7 +337,7 @@ fn head(ui: &mut Ui, io: &mut Io, app: AppId) {
 
 /// The black band with the order, the languages and a search. True when something was chosen.
 fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), match tab { HubTab::News => 46.0, HubTab::Reviews => 100.0, _ => 54.0 }), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), match tab { HubTab::News | HubTab::Artwork => 46.0, HubTab::Reviews => 100.0, _ => 54.0 }), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(102));
     let y = if tab == HubTab::Reviews { rect.top() + 23.0 } else { rect.center().y };
     let label = |x: f32, text: &str| s::line(ui.painter(), pos2(x, y), Align::Min, &text.to_uppercase(), w::font(11.0), hex(0x2f89bc)).right();
@@ -409,17 +449,11 @@ fn about(ui: &Ui, at: egui::Pos2, label: &str, url: &str) {
 /// What was clicked on a card.
 enum Click {
     File(u64),
-    Article(String),
+    Article(Box<Post>),
     Web(String),
     Person(SteamId),
     Files(SteamId, client::hub::FileKind),
     Vote(u64, bool),
-}
-
-/// The height of a picture as wide as `width`: its own shape once it is there.
-fn picture_height(ui: &Ui, post: &Post, width: f32) -> f32 {
-    let natural = post.images.first().filter(|_| post.kind != PostKind::Video).and_then(|u| w::first_texture(ui, &[u], vec2(width, width * 0.5625)).1).map(|tex| tex.size.y / tex.size.x);
-    (width * natural.unwrap_or(0.5625).clamp(0.3, 1.0)).round()
 }
 
 fn is_text(post: &Post) -> bool {
@@ -427,76 +461,20 @@ fn is_text(post: &Post) -> bool {
     post.images.is_empty() && post.kind != PostKind::Broadcast || matches!(post.kind, PostKind::Announcement | PostKind::Discussion | PostKind::Guide | PostKind::Review | PostKind::Status | PostKind::Other)
 }
 
-/// The places of the cards of one row, `wide` points wide, and its height.
-/// `pictures`: how high the picture of each would be over a width.
-fn places(row: Row, wide: f32, pictures: &[Option<&dyn Fn(f32) -> f32>]) -> (Vec<Rect>, f32) {
-    let small = ((wide - 2.0 * GAP) / 3.0).floor() + 0.5;
-    let large = wide - small - GAP;
-    let middle = (wide - GAP) / 2.0;
-    let place = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
-    let high = |i: usize, w: f32, text: f32| pictures[i].map_or(text, |p| p(w - 12.0) + 6.0 + FOOT);
-    match row {
-        Row::Mixed => {
-            let all = 2.0 * SMALL + GAP;
-            (vec![place(0.0, 0.0, large, all), place(large + GAP, 0.0, small, SMALL), place(large + GAP, SMALL + GAP, small, SMALL)], all)
-        }
-        Row::One => {
-            let h = high(0, wide, MIDDLE);
-            (vec![place(0.0, 0.0, wide, h)], h)
-        }
-        Row::Two | Row::Three => {
-            let (n, w) = if row == Row::Two { (2, middle) } else { (3, small) };
-            let h = (0..n).map(|i| high(i, w, MIDDLE)).fold(0.0, f32::max);
-            ((0..n).map(|i| place(i as f32 * (w + GAP), 0.0, w, h)).collect(), h)
-        }
-    }
-}
-
-/// More letters than this give a review a row of its own.
-const LONG: usize = 200;
-
-/// Short reviews in pairs, a long one by itself, in the order they came.
-fn paired<'a>(posts: &[&'a Post]) -> Vec<&'a Post> {
-    let mut out = Vec::with_capacity(posts.len());
-    let mut alone: Option<&Post> = None;
-    for post in posts {
-        if post.text.chars().count() > LONG {
-            out.push(*post);
-        } else if let Some(first) = alone.take() {
-            out.extend([first, *post]);
-        } else {
-            alone = Some(*post);
-        }
-    }
-    out.extend(alone);
-    out
-}
-
-fn cards(ui: &mut Ui, t: &Theme, io: &mut Io, tab: HubTab, posts: &[&Post]) -> Option<Click> {
-    let reviews = tab == HubTab::Reviews;
-    let posts = &if reviews { paired(posts) } else { posts.to_vec() }[..];
+/// A page of cards in rows. `sizes`: of their pictures, `None` for a text.
+fn cards(ui: &mut Ui, t: &Theme, io: &mut Io, page: usize, posts: &[Post], sizes: &[Option<(f32, f32)>]) -> Option<Click> {
+    let shapes: Vec<Shape> = posts.iter().zip(sizes).map(|(p, size)| shape_of(p, *size)).collect();
+    let ratio = |i: usize| sizes[i].map(|(width, height)| if height > 0.0 { height / width } else { 1.0 });
     let mut click = None;
-    let mut at = 0;
-    for row in rows(tab).iter().cycle() {
-        if at >= posts.len() {
-            break;
-        }
-        let left = posts.len() - at;
-        // The last cards fill their row.
-        let row = if reviews && posts[at].text.chars().count() > LONG { Row::One } else if left >= row.cards() { *row } else if left == 2 { Row::Two } else { Row::One };
-        let group = &posts[at..at + row.cards()];
-        let measures: Vec<Box<dyn Fn(f32) -> f32>> = group.iter().map(|p| Box::new(|w: f32| picture_height(ui, p, w)) as Box<dyn Fn(f32) -> f32>).collect();
-        let pictures: Vec<Option<&dyn Fn(f32) -> f32>> = group.iter().zip(&measures).map(|(p, m)| (!is_text(p)).then_some(&**m)).collect();
-        let (rects, height) = places(row, ui.available_width(), &pictures);
-        drop(pictures);
-        drop(measures);
+    for (row, group) in rows::lay(page, &shapes) {
+        let ratios: Vec<Option<f32>> = group.iter().map(|i| ratio(*i)).collect();
+        let (rects, height) = rows::places(row, ui.available_width(), &ratios);
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height + GAP), Sense::hover());
         if ui.clip_rect().expand2(vec2(0.0, 600.0)).intersects(area) {
-            for (i, (rect, post)) in rects.into_iter().zip(group).enumerate() {
-                click = card(ui, t, io, at + i, rect.translate(area.min.to_vec2()), post).or(click);
+            for ((rect, ratio), i) in rects.into_iter().zip(ratios).zip(group) {
+                click = card(ui, t, io, (page, i), rect.translate(area.min.to_vec2()), &posts[i], ratio.unwrap_or(1.0), rows::cut_in_the_middle(row)).or(click);
             }
         }
-        at += row.cards();
     }
     click
 }
@@ -504,27 +482,42 @@ fn cards(ui: &mut Ui, t: &Theme, io: &mut Io, tab: HubTab, posts: &[&Post]) -> O
 /// A number behind its glyph that ends at `right`. Returns where it begins.
 fn number(ui: &Ui, right: f32, y: f32, n: u32, glyph: glyphs::Glyph, color: Color32) -> f32 {
     let left = s::line(ui.painter(), pos2(right, y), Align::Max, &parts::count(n.into()), w::font(14.0), color).left();
-    glyphs::paint(ui, Rect::from_center_size(pos2(left - 10.0, y), egui::Vec2::splat(15.0)), glyph, color);
+    // Speech bubbles are drawn a little larger than the other signs.
+    let size = if glyph.0 == glyphs::BUBBLES.0 { 17.5 } else { 15.0 };
+    glyphs::paint(ui, Rect::from_center_size(pos2(left - 3.0 - size / 2.0, y), egui::Vec2::splat(size)), glyph, color);
     left - 18.0
 }
 
-/// A black button of 28 x 22 with a thumb.
-fn thumb(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, min: egui::Pos2, up: bool) -> Response {
+/// A black button of 28 x 22 with a thumb, blue when that is your vote.
+fn thumb(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, min: egui::Pos2, up: bool, on: bool) -> Response {
     let rect = Rect::from_min_size(min, vec2(28.0, 22.0));
     let resp = web::spot(ui, (id, up), rect, if up { t!("Rate up") } else { t!("Rate down") });
     let k = web::over(ui, &resp);
     ui.painter().rect_filled(rect, CornerRadius::same(2), w::mix(hex(0x080b10), hex(0x3d4450), k));
-    glyphs::paint(ui, Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0)), if up { glyphs::THUMB } else { glyphs::THUMB_DOWN }, w::mix(hex(0x9a9ea3), Color32::WHITE, k));
+    let ink = if on { web::LINK } else { w::mix(hex(0x9a9ea3), Color32::WHITE, k) };
+    glyphs::paint(ui, Rect::from_center_size(rect.center(), egui::Vec2::splat(14.0)), if up { glyphs::THUMB } else { glyphs::THUMB_DOWN }, ink);
     resp
 }
 
-fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Click> {
+/// Your vote on a file now, and how many voted for it with that.
+fn votes(state: &State, post: &Post) -> (Option<bool>, u32) {
+    let now = state.hub.marks.get(&post.file_id).and_then(|m| m.vote).or(post.my_vote);
+    let before = (post.my_vote == Some(true)) as u32;
+    (now, (post.votes_up + (now == Some(true)) as u32).saturating_sub(before))
+}
+
+/// `ratio`: the height of its picture over the width. `middle`: a picture that
+/// is too high shows its middle, else its top.
+#[allow(clippy::too_many_arguments)]
+fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: (usize, usize), rect: Rect, post: &Post, ratio: f32, middle: bool) -> Option<Click> {
     let name = if post.title.is_empty() { post::kind_label(post.kind) } else { post.title.clone() };
     let resp = web::spot(ui, ("hub-card", i), rect, &name);
     let k = web::over(ui, &resp);
     let p = ui.painter().clone();
     p.rect_filled(rect, CornerRadius::ZERO, CARD);
-    parts::frame(&p, rect, w::mix(Color32::BLACK, hex(0x67c1f5), 0.6 * k), 0);
+    if k > 0.0 {
+        parts::frame(&p, rect, w::mix(CARD, hex(0x67c1f5), 0.6 * k), 0);
+    }
     let foot = rect.bottom() - 45.0;
     let mut click = None;
     if is_text(post) {
@@ -540,34 +533,42 @@ fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, rect: Rect, post: &Post) 
         }
     } else {
         let picture = Rect::from_min_max(rect.min + vec2(6.0, 6.0), pos2(rect.right() - 6.0, rect.bottom() - FOOT));
+        let high = rows::picture(rect.width(), ratio);
+        let whole = Rect::from_min_size(picture.min - vec2(0.0, if middle { ((high - picture.height()) / 2.0).floor().max(0.0) } else { 0.0 }), vec2(picture.width(), high));
         if matches!(post.kind, PostKind::Video | PostKind::Broadcast) {
             p.rect_filled(picture, CornerRadius::ZERO, Color32::BLACK);
         }
         if let Some(url) = post.images.first() {
-            if !w::paint_cover(ui, picture, url, CornerRadius::ZERO) {
-                w::skeleton(ui, t, picture, CornerRadius::ZERO);
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(picture));
+            inside.set_clip_rect(picture.intersect(ui.clip_rect()));
+            if !w::paint_cover(&inside, whole, url, CornerRadius::ZERO) {
+                w::skeleton(&mut inside, t, whole.intersect(picture), CornerRadius::ZERO);
             }
         }
+        let video = post.kind == PostKind::Video;
+        // Under the picture of a video stays a strip of black.
+        let screen = if video { picture.with_max_y(picture.bottom() + 9.0) } else { picture };
+        p.rect_filled(screen.with_min_y(picture.bottom()), CornerRadius::ZERO, Color32::BLACK);
         if matches!(post.kind, PostKind::Video | PostKind::Broadcast) {
-            let box_ = Rect::from_center_size(picture.center(), vec2(76.0, 52.0));
+            let box_ = Rect::from_center_size(screen.center(), vec2(78.0, 54.0));
             p.rect_filled(box_, CornerRadius::same(12), hex(0x171a21).gamma_multiply(0.85 + 0.15 * k));
             s::play_glyph(&p, Rect::from_center_size(box_.center() + vec2(1.0, 0.0), egui::Vec2::splat(24.0)), Color32::from_gray(220));
         }
-        let video = post.kind == PostKind::Video;
         let y = picture.bottom() + 23.5;
         // A video has only its title there.
         if !video {
-            let mut right = number(ui, rect.right() - 7.0, y, post.comments, glyphs::BUBBLES, QUIET) - 10.0;
+            let mut right = number(ui, rect.right() - 7.0, y, post.comments, glyphs::BUBBLES, QUIET) - 8.0;
             if post.live {
                 s::line(&p, pos2(right, y), Align::Max, &t!("{n} viewers", n = parts::count(post.views.into())), w::font(14.0), LIKED);
             } else {
-                right = number(ui, right, y, post.awards, glyphs::RIBBON, LIKED) - 10.0;
-                number(ui, right, y, post.votes_up, glyphs::THUMB, LIKED);
+                right = number(ui, right, y, post.awards, glyphs::RIBBON, LIKED) - 3.0;
+                number(ui, right, y, votes(io.state, post).1, glyphs::THUMB, LIKED);
             }
         }
         if post.file_id != 0 && !video {
             for (x, up) in [(6.0, true), (38.0, false)] {
-                if thumb(ui, ("rate", i), pos2(rect.left() + x, y - 11.0), up).clicked() {
+                let on = votes(io.state, post).0 == Some(up);
+                if thumb(ui, ("rate", i), pos2(rect.left() + x, y - 11.0), up, on).clicked() && !on {
                     click = Some(Click::Vote(post.file_id, up));
                 }
             }
@@ -586,20 +587,20 @@ fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, rect: Rect, post: &Post) 
             }
         }
         let title = web::cut(&p, &post.title, w::font(12.0), QUIET, rect.width() - 12.0);
-        s::galley(&p, pos2(rect.left() + 6.0, picture.bottom() + if video { 27.5 } else { 47.0 }), Align::Min, title, QUIET);
+        s::galley(&p, pos2(rect.left() + 6.0, picture.bottom() + if video { 26.5 } else { 48.5 }), Align::Min, title, QUIET);
     }
     p.hline(rect.x_range().shrink(1.0), foot + 0.5, Stroke::new(1.0, LINE));
     by(ui, io, i, rect.with_min_y(foot + 1.0), post).or(click).or_else(|| {
         resp.clicked().then(|| match post.kind {
             _ if post.file_id != 0 => Click::File(post.file_id),
-            PostKind::Announcement if !post.html.is_empty() => Click::Article(post.url.clone()),
+            PostKind::Announcement if !post.html.is_empty() => Click::Article(Box::new(post.clone())),
             _ => Click::Web(post.url.clone()),
         })
     })
 }
 
 /// Who shared it, with the way to more of the same; the game for an announcement.
-fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Click> {
+fn by(ui: &mut Ui, io: &mut Io, i: (usize, usize), rect: Rect, post: &Post) -> Option<Click> {
     let p = ui.painter().clone();
     if matches!(post.kind, PostKind::Announcement | PostKind::Discussion | PostKind::Review | PostKind::Guide) {
         let y = rect.top() + 18.0;
@@ -608,7 +609,9 @@ fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Cli
             s::galley(&p, rect.left_top() + vec2(8.0, 22.0), Align::Min, web::cut(&p, &post.action, w::font(13.0), QUIET, rect.width() - 16.0), QUIET);
             return None;
         }
-        let right = number(ui, rect.right() - 7.0, y, post.comments, glyphs::BUBBLES, QUIET) - 10.0;
+        let review = post.kind == PostKind::Review;
+        let (end, down) = if review { (12.0, 4.0) } else { (7.0, 0.0) };
+        let right = number(ui, rect.right() - end, y + down, post.comments, glyphs::BUBBLES, QUIET) - 10.0;
         match post.kind {
             PostKind::Announcement => {
                 number(ui, right, y, post.votes_up, glyphs::THUMB, LIKED);
@@ -624,12 +627,12 @@ fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Cli
     let persona = io.state.personas.get(&post.author);
     let name = [&post.author_name, persona.map_or(&post.author_name, |p| &p.name)].into_iter().find(|n| !n.is_empty())?.clone();
     let picture = post.avatar.clone().unwrap_or_else(|| art::avatar(persona.and_then(|p| p.avatar_hash.as_deref())));
-    let face = Rect::from_min_size(rect.min + vec2(5.0, 6.0), egui::Vec2::splat(26.0));
+    let face = Rect::from_min_size(rect.min + vec2(6.0, 8.0), egui::Vec2::splat(26.0));
     s::avatar_in(ui, face, &picture, None);
-    // Dimmed until the pointer is on it.
-    let person = web::link_at(ui, ("by", i), rect.min + vec2(37.0, 15.0), &name, w::font(13.0), QUIET);
+    // Under a grey veil until the pointer is on it.
+    let person = web::link_at(ui, ("by", i), rect.min + vec2(38.0, 15.0), &name, w::font(13.0), QUIET);
     if !person.hovered() {
-        p.rect_filled(face, CornerRadius::ZERO, CARD.gamma_multiply(0.4));
+        p.rect_filled(face, CornerRadius::ZERO, hex(0x3a3a3a).gamma_multiply(0.78));
     }
     if person.clicked() && post.author != 0 {
         return Some(Click::Person(post.author));
@@ -642,12 +645,12 @@ fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Cli
         PostKind::Workshop => (t!("View Workshop items"), FileKind::Items),
         PostKind::Guide => (t!("View all guides"), FileKind::Guides),
         PostKind::Review => {
-            s::line(&p, rect.min + vec2(37.0, 32.0), Align::Min, &post.about_author, w::font(10.0), hex(0x555454));
+            s::line(&p, rect.min + vec2(38.0, 32.0), Align::Min, &post.about_author, w::font(10.0), hex(0x555454));
             return None;
         }
         _ => return None,
     };
-    let more = web::link_at(ui, ("more-by", i), rect.min + vec2(37.0, 32.0), label, w::font(10.0), hex(0x555454));
+    let more = web::link_at(ui, ("more-by", i), rect.min + vec2(38.0, 32.0), label, w::font(10.0), hex(0x555454));
     (more.clicked() && post.author != 0).then_some(Click::Files(post.author, kind))
 }
 
@@ -744,7 +747,7 @@ fn call(ui: &Ui, corner: egui::Pos2) {
 fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
     call(ui, area.min);
     if post.pinned {
-        glyphs::paint(ui, Rect::from_center_size(area.right_top() + vec2(-17.0, 17.0), egui::Vec2::splat(15.0)), glyphs::PIN, hex(0x46618a));
+        glyphs::paint(ui, Rect::from_center_size(area.right_top() + vec2(-17.0, 17.0), egui::Vec2::splat(20.0)), glyphs::PIN_ASLANT, hex(0x46618a));
     }
     ui.add_space(20.0);
     web::paragraph(ui, &post.title, w::font(18.0), 26.0, Color32::WHITE, 3);
@@ -755,7 +758,8 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
     if post.html.is_empty() {
         web::paragraph(ui, &post.text, w::font(14.0), 22.0, WORDS, 0);
     } else {
-        // Its links and pictures belong to the card here: a click opens it.
+        // Its links and pictures belong to the card here: a click opens it. Text
+        // without links leaves the click to the card.
         let doc = rich::parse(&post.html);
         let quiet = |blocks: &[rich::Block]| rich::Doc { blocks: blocks.to_vec(), links: vec![String::new(); doc.links.len()] };
         for (i, block) in doc.blocks.iter().take(12).enumerate() {
@@ -783,13 +787,14 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
     ui.painter().rect_filled(area.with_min_y(area.bottom() - 12.0), CornerRadius::ZERO, CARD);
 }
 
-/// An announcement by itself. `false`: it is no longer there.
-fn article(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url: &str) -> bool {
-    let state = io.state;
-    let Some(post) = state.hub.explore.iter().filter_map(|(_, f)| f.as_ref().ok()).flat_map(|f| &f.posts).find(|p| p.url == url && !p.html.is_empty()) else { return false };
+/// An announcement by itself, over the tab that it was opened from.
+fn article(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, post: Post, app: AppId, tab: HubTab) {
     ui.add_space(19.0);
     if parts::crumbs(ui, &[(t!("News"), false), (&post.title, true)], web::TEXT) == Some(0) {
-        hv.news_open = None;
+        if tab != HubTab::News {
+            io.go(View::Hub { app, tab: HubTab::News });
+        }
+        return;
     }
     ui.add_space(20.0);
     egui::Frame::NONE.fill(CARD).inner_margin(egui::Margin { left: 30, right: 30, top: 26, bottom: 30 }).show(ui, |ui| {
@@ -804,10 +809,10 @@ fn article(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url: &str) -> 
         }
         ui.add_space(24.0);
         if web::button(ui, t!("Read the comments ({n})", n = parts::count(post.comments.into())).as_str(), Look::Tint).on_hover_text(crate::links::where_it_opens()).clicked() {
-            crate::links::open_http(url);
+            crate::links::open_http(&post.url);
         }
     });
-    true
+    hv.article = Some(post);
 }
 
 #[cfg(test)]
@@ -815,24 +820,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_reviews_come_in_pairs() {
-        let post = |n: usize| Post { text: "x".repeat(n), ..Default::default() };
-        let posts = [post(10), post(500), post(20), post(300), post(30)];
-        let order: Vec<usize> = paired(&posts.iter().collect::<Vec<_>>()).iter().map(|p| p.text.len()).collect();
-        assert_eq!(order, [500, 10, 20, 300, 30]);
+    fn a_vote_counts_once() {
+        let post = Post { file_id: 5, votes_up: 10, ..Default::default() };
+        let mine = Post { my_vote: Some(true), ..post.clone() };
+        let mut state = State::default();
+        assert_eq!((votes(&state, &post), votes(&state, &mine)), ((None, 10), (Some(true), 10)));
+        state.hub.apply(&client::hub::Response::Voted { file_id: 5, up: true, result: Ok(()) });
+        assert_eq!((votes(&state, &post), votes(&state, &mine)), ((Some(true), 11), (Some(true), 10)));
+        state.hub.apply(&client::hub::Response::Voted { file_id: 5, up: false, result: Ok(()) });
+        assert_eq!((votes(&state, &post), votes(&state, &mine)), ((Some(false), 10), (Some(false), 9)));
     }
 
     #[test]
-    fn rows_of_cards_share_the_width_of_the_page() {
-        let none: [Option<&dyn Fn(f32) -> f32>; 3] = [None; 3];
-        let (rects, height) = places(Row::Mixed, WIDE, &none);
-        assert_eq!((rects[0].size(), height), (vec2(628.5, 722.0), 722.0));
-        assert_eq!((rects[1].size(), rects[2].bottom()), (vec2(309.5, 356.0), 722.0));
-        assert_eq!(places(Row::Two, WIDE, &none).0[1], Rect::from_min_size(pos2(479.0, 0.0), vec2(469.0, 347.0)));
-        let wide = |w: f32| w / 2.0;
-        // A picture is as wide as its card and gives the row its height.
-        assert_eq!(places(Row::Two, WIDE, &[Some(&wide), Some(&wide)]).1, 228.5 + 106.5);
-        assert_eq!(places(Row::Two, WIDE, &[Some(&wide), None]).1, MIDDLE);
+    fn a_wall_has_each_post_once_and_ends_at_an_empty_page() {
+        let post = |id: u64| Post { file_id: id, title: "x".into(), ..Default::default() };
+        let mut wall = Wall::default();
+        wall.add(&[post(1), post(2)]);
+        wall.add(&[post(2), post(3)]);
+        assert_eq!((wall.pages[1].len(), wall.end), (1, false));
+        wall.add(&[]);
+        assert!(wall.end);
     }
 
     #[test]

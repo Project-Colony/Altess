@@ -361,6 +361,11 @@ pub struct HubView {
     lightbox: Option<String>,
     /// Open news post.
     news_open: Option<String>,
+    /// The news that is read in the Steam interface. It stays when the list it
+    /// came from is forgotten.
+    article: Option<client::feed::Post>,
+    /// The cards of the tab that is open there.
+    wall: steam::wall::Wall,
     /// Section to scroll to in a guide.
     scroll_to: Option<usize>,
     ach_filter: u8,
@@ -388,6 +393,7 @@ impl HubView {
             self.stack.push(v);
         }
         self.scroll_to = None;
+        self.article = None;
     }
 
     /// Send a request once (until `retry`).
@@ -449,7 +455,8 @@ impl HubView {
             });
             ui.add_space(2.0);
         }
-        let salt = format!("hub-scroll-{view:?}");
+        // A news has a place of its own, and the list behind it keeps its own.
+        let salt = format!("hub-scroll-{view:?}{}", self.article.as_ref().map_or("", |a| &a.url));
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false])).show(ui, |ui| {
             let pad = if io.overlay { 4.0 } else { 24.0 };
             let wide = if ui::steam(t) && !io.overlay { steam::WIDE } else { 1240.0 };

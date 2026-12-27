@@ -14,6 +14,8 @@ pub mod forum;
 pub(super) mod guides;
 #[path = "hub_item.rs"]
 pub(super) mod item;
+#[path = "hub_rows.rs"]
+mod rows;
 #[path = "hub_wall.rs"]
 pub(super) mod wall;
 
@@ -130,8 +132,7 @@ pub(super) fn header(ui: &mut Ui, io: &mut Io, app: AppId, active: HubTab) {
         let state = io.state;
         match state.web_pages.get(&request) {
             Some(Ok(client::web_pages::Page::HubHead(head))) => learn(app, &head.name),
-            Some(_) => {}
-            None => io.ask_page(request),
+            _ => io.ask_page(request),
         }
     }
     w::centered(ui, WIDE, 20.0, |ui| {
