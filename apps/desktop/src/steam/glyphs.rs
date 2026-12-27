@@ -80,6 +80,7 @@ glyph!(SWAP, r##"<path d="M10 1.400 15 5l-5 3.600V6.200H1.400V3.800H10zM6 7.400v
 glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
 glyph!(THUMB, r##"<path d="M.8 6.8h3v7.6h-3zM4.9 7l2.9-3.6L8.3.8c1.6-.4 2.6.7 2.4 2.4L10.2 6h3.6c1.1 0 1.6.9 1.3 1.8l-1.8 5.3c-.3.9-.9 1.3-1.8 1.3H7.1l-2.2-1z"/>"##);
 glyph!(THUMB_DOWN, r##"<path d="M15.2 9.2h-3V1.6h3zM11.1 9l-2.9 3.6-.5 2.6c-1.6.4-2.6-.7-2.4-2.4L5.8 10H2.2C1.1 10 .6 9.1.9 8.2l1.8-5.3c.3-.9.9-1.3 1.8-1.3h4.4l2.2 1z"/>"##);
+glyph!(QUOTE, r##"<path d="M1 8.6C1 5 3 2.800 6.600 2.400v2.200C5 5 4.100 5.900 4 7.200h2.600v5.600H1zM9 8.600c0-3.600 2-5.800 5.600-6.200v2.200c-1.600.4-2.500 1.300-2.600 2.600h2.600v5.600H9z"/>"##);
 glyph!(BUBBLES, r##"<path d="M.8 1.800h8.400v6H5.200L3 10V7.800H.8z"/><path d="M10.600 5h4.600v6.600h-1.400v2.600l-2.600-2.600H6.600V9.200h4z"/>"##);
 glyph!(ENVELOPE, r##"<path d="M0 3.6 8 9l8-5.4v9.6H0z"/><path d="M.6 2.6h14.8L8 7.6z"/>"##);
 glyph!(PIN, r##"<path d="M4 1h8v1.6h-1.2l.6 4.2c1.3.5 2 1.3 2 2.6H9L8 15l-1-5.6H2.6c0-1.3.7-2.1 2-2.6l.6-4.2H4z"/>"##);
@@ -152,10 +153,19 @@ glyph!(SMILE, r##"<circle cx="8" cy="8" r="6.7" fill="none" stroke="#fff" stroke
 glyph!(FACE, r##"<path d="M8 .8a7.2 7.2 0 1 1 0 14.4A7.2 7.2 0 0 1 8 .8zM5.4 4.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM10.6 4.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM3.9 9.2c.4 2.1 2 3.5 4.1 3.5s3.7-1.4 4.1-3.5z"/>"##);
 glyph!(RECENT, r##"<circle cx="8" cy="8" r="6.9" fill="none" stroke="#fff" stroke-width="1.3"/><path d="M8 4v4.4l2.7 1.6" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>"##);
 glyph!(STICKER, r##"<path d="M3.2 1.2h9.6c1.2 0 2 .8 2 2v5.2h-3.4c-1.8 0-3 1.2-3 3v3.4H3.2c-1.2 0-2-.8-2-2V3.2c0-1.2.8-2 2-2z"/><path d="M14.6 9.8 9.8 14.6v-3c0-1.1.7-1.8 1.8-1.8z"/>"##);
+glyph!(COPY_LINK, r##"<path fill-rule="evenodd" d="M5.5 1H14.5V11H12V9.6H13.1V2.4H6.9V3.6H5.5zM1.5 5H10.5V15H1.5zM2.9 6.4V13.6H9.1V6.4z"/>"##);
 glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3.8zM5.5 7.2l.4 6.2h1.2l-.3-6.2zM9.200 7.2l-.3 6.2h1.2l.4-6.2z"/>"##);
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
 glyph!(MICROPHONE, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
+// Voice chat. The bubble stands for a voice chat to begin, the door with the arrow for one to leave.
+glyph!(VOICE, r##"<path d="M3 1.7h10c1 0 1.6.6 1.6 1.6v6c0 1-.6 1.6-1.6 1.6H8.3L4.6 14.4v-3.5H3c-1 0-1.6-.6-1.6-1.6v-6c0-1 .6-1.6 1.6-1.6z" fill="none" stroke="#fff" stroke-width="1.2"/><path d="M4.3 5.3h1.2v2H4.3zM6.3 3.7h1.2v5.2H6.3zM8.3 4.8h1.2v3H8.3zM10.4 5.5h1.2v1.6h-1.2z"/>"##);
+glyph!(DOOR, r##"<path d="M9.2 1.7h5v12.6h-5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(ARROW_OUT, r##"<path d="M10.4 8H2M5.4 4.5 1.9 8l3.5 3.5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(MICROPHONE_OFF, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z" opacity=".55"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".55"/><path d="M1.8 14.6 14.2 1.4" stroke="#fff" stroke-width="1.7"/>"##);
+glyph!(HEADPHONES, r##"<path d="M2.2 9.6V8a5.8 5.8 0 0 1 11.6 0v1.6" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M1.4 8.8h3.2v5.6H3c-1 0-1.6-.6-1.6-1.6zM11.4 8.8h3.2v4c0 1-.6 1.6-1.6 1.6h-1.6z"/>"##);
+glyph!(HEADPHONES_OFF, r##"<path d="M2.2 9.6V8a5.8 5.8 0 0 1 11.6 0v1.6" fill="none" stroke="#fff" stroke-width="1.7" opacity=".55"/><path d="M1.4 8.8h3.2v5.6H3c-1 0-1.6-.6-1.6-1.6zM11.4 8.8h3.2v4c0 1-.6 1.6-1.6 1.6h-1.6z" opacity=".55"/><path d="M1.8 14.6 14.2 1.4" stroke="#fff" stroke-width="1.7"/>"##);
+
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
     egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color).paint_at(ui, rect);
@@ -185,7 +195,8 @@ mod tests {
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
-            SMILE, FACE, RECENT, STICKER, TRASH, SPARKLES,
+            VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
+            SMILE, FACE, RECENT, STICKER, COPY_LINK, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
             let image = ctx.try_load_image(uri, egui::load::SizeHint::Size { width: 16, height: 16, maintain_aspect_ratio: true });

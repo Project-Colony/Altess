@@ -2593,14 +2593,20 @@ fn chat_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, _top: f32, target:
         return f.view.height();
     }
     let me = f.app.state.steam_id;
+    // An invitation has no text of its own.
+    // shortcut: it can't be accepted here, only in the chat of the desktop; add an entry when Big Picture gets Steam's bar for it.
+    let words = |text: &str, invite: &Option<model::GameInvite>, from| match invite {
+        Some(invite) if text.is_empty() => crate::steam::game_invite::notice(&f.app.state, invite, from, &name),
+        _ => text.to_owned(),
+    };
     let messages: Vec<_> = match target {
         ChatTarget::Friend(id) => f.app.state.chats.get(&id).into_iter().flatten()
-            .map(|m| (m.from, m.time, m.text.clone())).collect(),
+            .map(|m| (m.from, m.time, words(&m.text, &m.invite, m.from))).collect(),
         ChatTarget::Group(group, room) => f.app.state.group_messages.get(&(group, room)).into_iter().flatten()
-            .filter(|m| !m.deleted && !m.text.is_empty())
+            .filter(|m| !m.deleted && !(m.text.is_empty() && m.invite.is_none()))
             .map(|m| {
                 let name = f.app.state.persona(m.from).display_name();
-                (m.from, m.time, format!("{name}\n{}", m.text))
+                (m.from, m.time, format!("{name}\n{}", words(&m.text, &m.invite, m.from)))
             }).collect(),
     };
     let hist = bp.focus.item(ui, chat_history_id(), area, ui.clip_rect(), Place::Page);

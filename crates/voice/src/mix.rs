@@ -27,11 +27,12 @@ struct Speaker {
     concealed: u32,
     gain: f32,
     talking: u32,
+    loud: Loudness,
 }
 
 impl Speaker {
     fn new(gain: f32) -> Result<Self, String> {
-        Ok(Self { decoder: Decoder::new()?, queue: BTreeMap::new(), next: None, decoded: VecDeque::new(), concealed: 0, gain, talking: 0 })
+        Ok(Self { decoder: Decoder::new()?, queue: BTreeMap::new(), next: None, decoded: VecDeque::new(), concealed: 0, gain, talking: 0, loud: Loudness::default() })
     }
 
     fn push(&mut self, seq: u64, payload: &[u8]) {
@@ -112,6 +113,7 @@ impl Speaker {
                 self.decoded.clear();
             }
             self.talking = self.talking.saturating_sub(1);
+            self.loud.frame(0.0);
             return;
         }
         let mut power = 0.0;
@@ -120,11 +122,30 @@ impl Speaker {
             power += s * s;
             *slot += s * self.gain;
         }
-        if (power / FRAME as f32).sqrt() > TALKING_LEVEL {
+        let level = (power / FRAME as f32).sqrt();
+        self.loud.frame(level);
+        if level > TALKING_LEVEL {
             self.talking = TALKING_HOLD;
         } else {
             self.talking = self.talking.saturating_sub(1);
         }
+    }
+}
+
+/// How loud somebody is, for the line beside their picture. As in Steam's client
+/// it rises at once and falls more slowly, and a normal voice reaches the end.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Loudness(f32);
+
+impl Loudness {
+    /// The next 20 ms.
+    pub fn frame(&mut self, level: f32) {
+        self.0 = level.max(self.0 * 0.896);
+    }
+
+    /// 1 to 100, in steps of 5 so that a steady voice is no news.
+    pub fn percent(self) -> u8 {
+        ((self.0 * 1.2 * 3.2 * 20.0).round() * 5.0).clamp(1.0, 100.0) as u8
     }
 }
 
@@ -208,9 +229,9 @@ impl Mixer {
         }
     }
 
-    /// Who's talking right now, sorted.
-    pub fn talking(&self) -> Vec<u32> {
-        let mut v: Vec<u32> = self.speakers.iter().filter(|(_, s)| s.talking > 0).map(|(id, _)| *id).collect();
+    /// Who's talking right now and how loud, sorted.
+    pub fn talking(&self) -> Vec<(u32, u8)> {
+        let mut v: Vec<(u32, u8)> = self.speakers.iter().filter(|(_, s)| s.talking > 0).map(|(id, s)| (*id, s.loud.percent())).collect();
         v.sort_unstable();
         v
     }
@@ -269,6 +290,24 @@ mod tests {
         all
     }
 
+    fn who(m: &Mixer) -> Vec<u32> {
+        m.talking().into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn the_loudness_rises_at_once_and_falls_slowly() {
+        let mut l = Loudness::default();
+        assert_eq!(l.percent(), 1);
+        l.frame(0.13);
+        assert_eq!(l.percent(), 50);
+        l.frame(0.0);
+        assert_eq!(l.percent(), 45);
+        (0..60).for_each(|_| l.frame(0.0));
+        assert_eq!(l.percent(), 1);
+        l.frame(0.9);
+        assert_eq!(l.percent(), 100);
+    }
+
     fn loudness(pcm: &[f32]) -> f32 {
         (pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len() as f32).sqrt()
     }
@@ -284,7 +323,7 @@ mod tests {
             let mut f = [0f32; FRAME];
             m.pull(&mut f);
         }
-        assert_eq!(m.talking(), [1]);
+        assert_eq!(who(&m), [1]);
     }
 
     #[test]
@@ -324,7 +363,7 @@ mod tests {
         m.set_gain(1, 0.0);
         let heard = play(&mut m, &[(1, &ps)]);
         assert_eq!(loudness(&heard), 0.0, "person 1 is at zero");
-        assert_eq!(m.talking(), [1], "still shown as talking when turned down");
+        assert_eq!(who(&m), [1], "still shown as talking when turned down");
 
         let mut m = mixer();
         let heard = play(&mut m, &[(2, &ps[..40])]);
@@ -334,7 +373,7 @@ mod tests {
             m.push(2, 40 + i as u64, p);
         }
         assert_eq!(loudness(&pull_all(&mut m, 5)), 0.0, "deafened");
-        assert_eq!(m.talking(), [2], "you can still see who's talking");
+        assert_eq!(who(&m), [2], "you can still see who's talking");
     }
 
     #[test]
@@ -374,7 +413,7 @@ mod tests {
         let (a, b) = (packets(300.0, 50), packets(1000.0, 50));
         let mut m = mixer();
         let all = play(&mut m, &[(1, &a), (2, &b)]);
-        assert_eq!(m.talking(), [1, 2]);
+        assert_eq!(who(&m), [1, 2]);
         let hz = pitch(&all[FRAME * 10..]);
         assert!(hz > 320.0, "both are in the mix ({hz} Hz)");
     }

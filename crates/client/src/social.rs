@@ -17,9 +17,15 @@ fn http(web: Option<&Web>) -> reqwest::Client {
 const COMMENTS_PER_PAGE_STR: &str = "6";
 
 pub async fn comments(web: Option<&Web>, steam_id: SteamId, start: u32) -> Result<model::Comments, String> {
-    let v: Value = http(web)
-        .get(format!("{COMMUNITY}/comment/Profile/render/{steam_id}/-1/"))
-        .query(&[("start", start.to_string()), ("count", model::COMMENTS_PER_PAGE.to_string())])
+    thread(&http(web), "Profile", steam_id, start, model::COMMENTS_PER_PAGE).await
+}
+
+/// The same for whatever has comments of its own: `kind` is Steam's word for it
+/// ("Profile", "Clan").
+pub(crate) async fn thread(http: &reqwest::Client, kind: &str, owner: SteamId, start: u32, count: u32) -> Result<model::Comments, String> {
+    let v: Value = http
+        .get(format!("{COMMUNITY}/comment/{kind}/render/{owner}/-1/"))
+        .query(&[("start", start), ("count", count)])
         .send()
         .await
         .map_err(|e| e.to_string())?

@@ -984,6 +984,7 @@ impl Extension for Store {
     }
 
     fn save(&self) -> Option<String> {
+        super::chat_cards::hide(self.hidden.iter().copied());
         let f = self.ai_flagged.lock().unwrap();
         serde_json::to_string(&Saved {
             hidden: self.hidden.iter().copied().collect(),
@@ -1007,6 +1008,7 @@ impl Extension for Store {
             // Older format: just the hidden descriptors.
             self.hidden = h;
         }
+        super::chat_cards::hide(self.hidden.iter().copied());
     }
 }
 

@@ -1,6 +1,8 @@
 //! The menu of a game: right click on a row or a cover, and the cog of its page.
 
+use super::game::{Press, There};
 use super::*;
+use client::client_comm::Ask;
 use std::cell::Cell;
 use ui::steam_style as s;
 
@@ -25,6 +27,8 @@ enum Pick {
     Route(client::LaunchRoute),
     /// Not to be suggested any more.
     Dismiss,
+    /// Something for this other computer.
+    Far(u64, Ask),
 }
 
 /// What can be done with several games at once.
@@ -90,35 +94,37 @@ impl Library {
             self.steam.game_menu.opened = Some((resp.id, id));
         }
         let id = self.steam.game_menu.opened.filter(|o| o.0 == resp.id).map_or(id, |o| o.1);
-        let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover, |_| {})).and_then(|r| r.inner);
-        self.steam_pick(id, pick);
+        let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover, None, |_| {})).and_then(|r| r.inner);
+        self.steam_pick(ctx, id, pick);
         true
     }
 
     /// The menu of a game elsewhere, on a right click on `resp`: `more` adds
-    /// lines after the first one.
-    pub(super) fn steam_menu_with(&mut self, ctx: &Ctx, resp: &egui::Response, id: AppId, more: impl FnOnce(&mut Ui)) {
-        let lines = |ui: &mut Ui| self.steam_menu_lines(ui, ctx, id, true, false, |ui| {
+    /// lines after the first one. `pc`: it is for this other computer.
+    pub(super) fn steam_menu_with(&mut self, ctx: &Ctx, resp: &egui::Response, id: AppId, pc: Option<u64>, more: impl FnOnce(&mut Ui)) {
+        let lines = |ui: &mut Ui| self.steam_menu_lines(ui, ctx, id, true, false, pc, |ui| {
             more(ui);
             s::menu_line(ui);
         });
         let pick = egui::Popup::context_menu(resp).show(lines).and_then(|r| r.inner);
-        self.steam_pick(id, pick);
+        self.steam_pick(ctx, id, pick);
     }
 
-    /// The menu of the cog: the same without its first line. Its right edge is
-    /// under that of the button.
+    /// The menu of the cog: the same without its first line, for the computer
+    /// that the main button is for. Its right edge is under that of the button.
     pub(super) fn steam_cog_menu(&mut self, ctx: &Ctx, cog: &egui::Response, id: AppId) {
         let menu = egui::Popup::menu(cog).align(egui::RectAlign::BOTTOM_END).gap(0.0);
-        let pick = menu.show(|ui| self.steam_menu_lines(ui, ctx, id, false, false, |_| {})).and_then(|r| r.inner);
-        self.steam_pick(id, pick);
+        let pc = self.steam_pc_of(id);
+        let pick = menu.show(|ui| self.steam_menu_lines(ui, ctx, id, false, false, pc, |_| {})).and_then(|r| r.inner);
+        self.steam_pick(ctx, id, pick);
     }
 
-    fn steam_pick(&mut self, id: AppId, pick: Option<Pick>) {
+    fn steam_pick(&mut self, ctx: &Ctx, id: AppId, pick: Option<Pick>) {
         match pick {
             Some(Pick::Act(act)) => self.menu_request = Some((id, act)),
             Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
             Some(Pick::Dismiss) => self.steam.home.saved.dismissed.push(id),
+            Some(Pick::Far(pc, ask)) => self.steam_ask_pc(ctx, pc, ask, id),
             None => {}
         }
     }
@@ -240,8 +246,9 @@ impl Library {
     }
 
     /// The lines of the menu, with or without the first one, the main button.
-    /// `more` comes after that one.
-    fn steam_menu_lines(&mut self, ui: &mut Ui, ctx: &Ctx, id: AppId, main: bool, cover: bool, more: impl FnOnce(&mut Ui)) -> Option<Pick> {
+    /// `more` comes after that one. `pc`: they are for this other computer.
+    #[allow(clippy::too_many_arguments)]
+    fn steam_menu_lines(&mut self, ui: &mut Ui, ctx: &Ctx, id: AppId, main: bool, cover: bool, pc: Option<u64>, more: impl FnOnce(&mut Ui)) -> Option<Pick> {
         if let Some(i) = self.custom_index(id) {
             return custom_lines(ui, &self.custom[i], main, cover).map(Pick::Act);
         }
@@ -249,10 +256,14 @@ impl Library {
         let line = |ui: &mut Ui, label: &str, act: MenuAct| entry(ui, label, Pick::Act(act), &pick);
         // Dead lines are in a scope of their own, which would add its space.
         ui.spacing_mut().item_spacing.y = 0.0;
+        let far = pc.and_then(|pc| self.steam_there(ctx.state, id, pc));
         if main {
-            let primary = self.steam_primary(ctx, id);
+            let primary = match far {
+                Some(there) => self.steam_far_primary(ctx, id, there),
+                None => self.steam_primary(ctx, id),
+            };
             if ui.add_enabled_ui(!primary.dead, |ui| s::menu_action(ui, primary.label, primary.look)).inner.clicked() {
-                pick.set(Some(Pick::Act(MenuAct::Main)));
+                pick.set(Some(if let Press::Far(pc, ask) = primary.press { Pick::Far(pc, ask) } else { Pick::Act(MenuAct::Main) }));
                 ui.close();
             }
         }
@@ -278,22 +289,22 @@ impl Library {
                 });
             }
         }
-        s::submenu(ui, t!("Manage|steam"), |ui| self.steam_manage_lines(ui, ctx, id, cover, &pick));
+        s::submenu(ui, t!("Manage|steam"), |ui| self.steam_manage_lines(ui, ctx, id, cover, far, &pick));
         s::menu_line(ui);
         line(ui, t!("Properties…|steam"), MenuAct::Properties);
         pick.get()
     }
 
     /// The submenu "Manage". Steam has no submenu for the way a game starts:
-    /// that one stands after its own entries.
-    fn steam_manage_lines(&self, ui: &mut Ui, ctx: &Ctx, id: AppId, cover: bool, pick: &Cell<Option<Pick>>) {
+    /// that one stands after its own entries. `far`: for a game on another computer.
+    fn steam_manage_lines(&self, ui: &mut Ui, ctx: &Ctx, id: AppId, cover: bool, far: Option<There>, pick: &Cell<Option<Pick>>) {
         let line = |ui: &mut Ui, label: &str, act: MenuAct| entry(ui, label, Pick::Act(act), pick);
         let installed = ctx.local.games.iter().find(|g| g.app_id == id);
         let hidden = self.hidden.contains(&id);
         if hidden {
             line(ui, t!("Remove from Hidden"), MenuAct::Hide);
         }
-        if installed.is_some() {
+        if installed.is_some() && far.is_none() {
             line(ui, t!("Add desktop shortcut|steam"), MenuAct::Shortcut);
         }
         if self.steam.game_menu.suggested {
@@ -310,6 +321,13 @@ impl Library {
         }
         if let Some(private) = ctx.state.app_private(id) {
             line(ui, if private { t!("Unmark as Private") } else { t!("Mark as Private") }, MenuAct::Private(!private));
+        }
+        if let Some((pc, app)) = far {
+            if app.is_some_and(|app| app.installed && !app.uninstalling) {
+                s::menu_line(ui);
+                entry(ui, t!("Uninstall|steam"), Pick::Far(pc.id, Ask::Uninstall(id)), pick);
+            }
+            return;
         }
         let Some(game) = installed else { return };
         line(ui, t!("Back up game files…|steam"), MenuAct::Backup);
@@ -403,12 +421,12 @@ mod tests {
 
     fn menu(library: &mut Library, installed: &[AppId], id: AppId, main: bool) -> Vec<String> {
         lines(library, installed, |l, ui, cx| {
-            l.steam_menu_lines(ui, cx, id, main, false, |_| {});
+            l.steam_menu_lines(ui, cx, id, main, false, None, |_| {});
         })
     }
 
     fn manage(library: &mut Library, installed: &[AppId], cover: bool) -> Vec<String> {
-        lines(library, installed, |l, ui, cx| l.steam_manage_lines(ui, cx, 620, cover, &Cell::new(None)))
+        lines(library, installed, |l, ui, cx| l.steam_manage_lines(ui, cx, 620, cover, None, &Cell::new(None)))
     }
 
     #[test]

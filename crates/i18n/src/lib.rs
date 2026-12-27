@@ -168,9 +168,9 @@ pub fn tr_dyn(english: &str) -> String {
     }
 }
 
-/// Errors of a start, a download or a move that have a value in them. They come as whole
-/// sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 21] = [
+/// Errors that have a value in them, mostly of a start, a download, a move or an upload. They
+/// come as whole sentences, so [`tr_dyn`] has to find the values in them again.
+const WITH_VALUES: [&str; 30] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -192,6 +192,15 @@ const WITH_VALUES: [&str; 21] = [
     "could not remove {path}: {why}",
     "destination game folder already exists at {path}",
     "Moving {name} was cut off. The game is still in {path}.",
+    "Steam refused it (error {code})",
+    "Couldn't join group chat: {why}",
+    "Steam storage rejected the upload ({why}).",
+    "Steam Chat couldn't start the upload ({why}).",
+    "Steam Chat rejected the upload session ({why}).",
+    "Steam Chat couldn't deliver the attachment ({why}).",
+    "Couldn't start Steam: {why}",
+    "Couldn't start Steam Link: {why}",
+    "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again.",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
@@ -303,7 +312,9 @@ mod tests {
         assert_eq!(of(link), Some(vec![("path", "pfx/dosdevices/c:".into()), ("why", "Operation not permitted (os error 1)".into())]));
         assert_eq!(of("Portal 2 is already running"), Some(vec![("game", "Portal 2".into())]));
         assert_eq!(of("could not move /games/a b: Permission denied (os error 13)"), Some(vec![("path", "/games/a b".into()), ("why", "Permission denied (os error 13)".into())]));
+        assert_eq!(of("Steam Chat rejected the upload session (403 Forbidden)."), Some(vec![("why", "403 Forbidden".into())]));
         assert_eq!(of("no content servers available"), None);
+        assert_eq!(of("Couldn't start Steam Link: No such file or directory"), Some(vec![("why", "No such file or directory".into())]));
         for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::English) {
             assert!(WITH_VALUES.iter().all(|t| table(lang).unwrap().contains_key(*t)), "{lang:?}");
         }

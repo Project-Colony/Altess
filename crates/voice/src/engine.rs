@@ -3,7 +3,7 @@
 use crate::audio::{Backend, Stream};
 use crate::codec::{Encoder, FRAME};
 use crate::mic::{Blip, Input, Mic};
-use crate::mix::Mixer;
+use crate::mix::{Loudness, Mixer};
 use crate::transport::{Transport, TransportEvent};
 use model::voice::{TalkMode, Threshold};
 use std::collections::HashMap;
@@ -71,8 +71,9 @@ pub enum EngineEvent {
     Mic(Result<(), String>),
     /// The same for the output device.
     Speakers(Result<(), String>),
-    /// Who's talking changed (stream numbers, [`ME`] for you).
-    Talking(Vec<u32>),
+    /// Who's talking changed, or how loud they are out of 100 (stream numbers,
+    /// [`ME`] for you).
+    Talking(Vec<(u32, u8)>),
     /// The key muted the microphone or opened it again.
     Muted(bool),
     /// The connection is gone for good.
@@ -178,18 +179,20 @@ struct Sender {
     time: u32,
     silent_run: u32,
     talking: u32,
+    loud: Loudness,
 }
 
 impl Sender {
     fn new(ssrc: u32) -> Result<Self, String> {
         // A start that isn't predictable, as RTP asks for.
         let seq = (ssrc as u64 ^ std::process::id() as u64) & 0x3fff;
-        Ok(Self { encoder: Encoder::new()?, seq, time: ssrc.rotate_left(13), silent_run: 0, talking: 0 })
+        Ok(Self { encoder: Encoder::new()?, seq, time: ssrc.rotate_left(13), silent_run: 0, talking: 0, loud: Loudness::default() })
     }
 
     fn frame(&mut self, pcm: &[f32], link: &mut dyn Transport) {
-        let power = pcm.iter().map(|s| s * s).sum::<f32>();
-        if (power / FRAME as f32).sqrt() > TALKING_LEVEL {
+        let level = (pcm.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt();
+        self.loud.frame(level);
+        if level > TALKING_LEVEL {
             self.talking = TALKING_HOLD;
         } else {
             self.talking = self.talking.saturating_sub(1);
@@ -234,7 +237,7 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
     let started = Instant::now();
     let mut connected = false;
     let mut lost_at: Option<Instant> = None;
-    let mut talking: Vec<u32> = Vec::new();
+    let mut talking: Vec<(u32, u8)> = Vec::new();
     let mut checked = Instant::now();
     let mut events = Vec::new();
     while !shared.stop.load(Ordering::Relaxed) {
@@ -317,7 +320,7 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
             checked = Instant::now();
             let mut now = shared.mixer.lock().unwrap().talking();
             if sender.talking > 0 {
-                now.insert(0, ME);
+                now.insert(0, (ME, sender.loud.percent()));
             }
             if now != talking {
                 talking = now.clone();
@@ -410,7 +413,7 @@ mod tests {
     fn your_voice_goes_out_and_comes_back_as_another_person() {
         let call = start(EngineConfig::default(), FakeSound::new(440.0));
         call.join();
-        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.contains(&ME) && t.contains(&ECHO_SSRC))), "you and the echo both show as talking");
+        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if [ME, ECHO_SSRC].iter().all(|who| t.iter().any(|(id, loud)| id == who && *loud > 20)))), "you and the echo both show as talking");
         assert!(call.sound.plays(440.0));
         assert!(call.finish() > 20);
     }
@@ -498,10 +501,10 @@ mod tests {
     fn a_microphone_that_is_unplugged_stops_talking_and_is_told() {
         let call = start(EngineConfig::default(), FakeSound::new(440.0));
         call.join();
-        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.contains(&ME))));
+        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.iter().any(|(id, _)| *id == ME))));
         call.sound.remove_microphone(None);
         assert!(call.wait_for(|e| *e == EngineEvent::Mic(Err("The microphone stopped.".into()))));
-        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if !t.contains(&ME))));
+        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.iter().all(|(id, _)| *id != ME))));
         call.finish();
     }
 

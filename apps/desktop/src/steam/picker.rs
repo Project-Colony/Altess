@@ -5,9 +5,10 @@
 
 use super::friends::{hand, over};
 use super::{effects, glyphs};
+use crate::builtin::chat_cards;
 use crate::builtin::community::Sender;
 use crate::builtin::emoticons::{self, Kind};
-use client::{Command, State as Client};
+use client::{Command, GroupReaction, State as Client};
 use egui::{Align2, Color32, Context, CornerRadius, Id, Key, Popup, Rect, Response, Role, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use i18n::t;
 use model::MessageReaction;
@@ -359,13 +360,62 @@ fn begun(input: &str, cursor: usize) -> Option<(usize, String)> {
     (before[at] == ':' && free && before.len() - at > 2).then(|| (at, before[at + 1..].iter().collect()))
 }
 
-/// The names that a field offers for what is typed in it.
+/// Steam's commands in the order of its list, and what each one does. Steam's
+/// servers carry them out: a message that begins with one is sent as it is.
+fn commands() -> [(&'static str, &'static str); 9] {
+    [
+        ("/me", t!("Displays text as an action")),
+        ("/code", t!("Formats text as a block of code")),
+        ("/pre", t!("Formats text in a fixed-width font, preserving whitespace")),
+        ("/giphy", t!("Post a random animated gif by searching Giphy with your text")),
+        ("/spoiler", t!("Hides the content of a message until it is hovered")),
+        ("/quote", t!("Formats text as a quote block")),
+        ("/random", t!("Pick a random number ( i.e. /random 1000 or /random 500-1000 )")),
+        ("/flip", t!("Flip a coin")),
+        ("/store", t!("Send a link to a game on the Steam Store")),
+    ]
+}
+
+/// One line of the list over a field.
+#[derive(Clone, PartialEq, Debug)]
+enum Offer {
+    Emoticon(String),
+    Command(&'static str, &'static str),
+    /// A game of the store, whose address is sent.
+    Game(u32, String),
+}
+
+/// What is typed before the cursor and has a list: where it begins, and the word
+/// to look for.
+#[derive(PartialEq, Debug)]
+enum Typed {
+    Name(usize, String),
+    Command(String),
+    Game(String),
+}
+
+fn typed(input: &str, cursor: usize) -> Option<Typed> {
+    if let Some((at, name)) = begun(input, cursor) {
+        return Some(Typed::Name(at, name));
+    }
+    let before: String = input.chars().take(cursor).collect();
+    if let Some(game) = before.strip_prefix("/store ") {
+        return Some(Typed::Game(game.to_owned()));
+    }
+    before.strip_prefix('/').filter(|word| !word.contains([' ', '\n'])).map(|word| Typed::Command(word.to_lowercase()))
+}
+
+/// What a field offers for what is typed in it.
 #[derive(Clone, Default)]
 pub struct Completion {
-    /// Where the ":" stands.
+    /// Where the ":" or "/" stands.
     at: usize,
-    names: Vec<String>,
+    offers: Vec<Offer>,
     lit: usize,
+    /// The store is still asked. The games of the word before stay meanwhile.
+    waits: bool,
+    /// What was chosen and goes out at once.
+    send: Option<String>,
 }
 
 impl Completion {
@@ -378,7 +428,7 @@ impl Completion {
     pub fn keys(ui: &Ui, state: &Client, client: &impl Sender, field: Id, input: &mut String) -> Self {
         let key = Self::key(field);
         let cursor = TextEdit::load_state(ui.ctx(), field).and_then(|e| e.cursor.char_range()).filter(|r| r.is_empty()).map(|r| r.primary.index.0);
-        let typed = cursor.filter(|_| ui.memory(|m| m.has_focus(field))).and_then(|cursor| begun(input, cursor).map(|b| (cursor, b)));
+        let typed = cursor.filter(|_| ui.memory(|m| m.has_focus(field))).and_then(|cursor| typed(input, cursor).map(|t| (cursor, t)));
         let put_off = key.with("escaped");
         // With Shift or Ctrl a key is for the field: a new line, or a selection.
         let pressed = |key: Key| {
@@ -389,7 +439,7 @@ impl Completion {
             })
         };
         // Escape has taken the keyboard from the field before this looks at it.
-        if let Some(list) = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| !l.names.is_empty())
+        if let Some(list) = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| l.waits || !l.offers.is_empty())
             && pressed(Key::Escape)
         {
             ui.data_mut(|d| d.insert_temp(put_off, list.at));
@@ -397,20 +447,32 @@ impl Completion {
             ui.memory_mut(|m| m.request_focus(field));
             return Self::default();
         }
-        let Some((cursor, (at, name))) = typed else {
+        let Some((cursor, typed)) = typed else {
             ui.data_mut(|d| d.remove::<Self>(key));
             ui.data_mut(|d| d.remove::<usize>(put_off));
             return Self::default();
         };
+        let at = if let Typed::Name(at, _) = typed { at } else { 0 };
         if ui.data(|d| d.get_temp::<usize>(put_off)) == Some(at) {
             return Self::default();
         }
-        let names: Vec<String> = owned(ui.ctx(), state, client).map_or(Vec::new(), |e| e.complete(&name, now()).into_iter().map(|e| e.name.clone()).collect());
         let mut list = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| l.at == at).unwrap_or_default();
-        list.lit = if list.names == names { list.lit } else { 0 };
-        (list.at, list.names) = (at, names);
-        if !list.names.is_empty() {
-            let last = list.names.len() - 1;
+        list.waits = false;
+        let offers: Vec<Offer> = match &typed {
+            Typed::Name(_, name) => owned(ui.ctx(), state, client).map_or(Vec::new(), |e| e.complete(name, now()).into_iter().map(|e| Offer::Emoticon(e.name.clone())).collect()),
+            Typed::Command(word) => commands().into_iter().filter(|(command, _)| command[1..].starts_with(word.as_str())).map(|(command, help)| Offer::Command(command, help)).collect(),
+            Typed::Game(name) => match chat_cards::games(ui.ctx(), state, name) {
+                Some(games) => games.into_iter().map(|(app, name)| Offer::Game(app, name)).collect(),
+                None => {
+                    list.waits = true;
+                    list.offers.iter().filter(|offer| matches!(offer, Offer::Game(..))).cloned().collect()
+                }
+            },
+        };
+        list.lit = if list.offers == offers { list.lit } else { 0 };
+        (list.at, list.offers) = (at, offers);
+        if !list.offers.is_empty() {
+            let last = list.offers.len() - 1;
             if pressed(Key::ArrowDown) {
                 list.lit = if list.lit == last { 0 } else { list.lit + 1 };
             } else if pressed(Key::ArrowUp) {
@@ -422,23 +484,42 @@ impl Completion {
             } else if pressed(Key::Enter) || pressed(Key::Tab) {
                 list.take(ui.ctx(), field, input, cursor);
             }
+        } else if list.waits {
+            // The friend would get the command as text.
+            pressed(Key::Enter);
         }
-        ui.data_mut(|d| d.insert_temp(key, list.clone()));
+        ui.data_mut(|d| d.insert_temp(key, Self { send: None, ..list.clone() }));
         list
     }
 
-    /// Writes the chosen name into the field.
+    /// Writes what was chosen into the field. A coin is tossed at once and the
+    /// address of a game sent at once, as in Steam.
     fn take(&mut self, ctx: &Context, field: Id, input: &mut String, cursor: usize) {
-        let Some(name) = self.names.get(self.lit) else { return };
+        let Some(chosen) = self.offers.get(self.lit) else { return };
+        let word = match chosen {
+            Offer::Emoticon(name) => Kind::Emoticon.label(name),
+            Offer::Command(command, _) => (*command).to_owned(),
+            Offer::Game(app, _) => {
+                self.send = Some(store::store_url(*app));
+                input.clear();
+                self.offers.clear();
+                return;
+            }
+        };
+        let tossed = word == "/flip";
         let space = if input.chars().nth(cursor) == Some(' ') { "" } else { " " };
-        insert(ctx, field, input, &format!(":{name}:{space}"), Some(self.at..cursor));
-        self.names.clear();
+        insert(ctx, field, input, &format!("{word}{space}"), Some(self.at..cursor));
+        if tossed {
+            self.send = Some(std::mem::take(input).trim().to_owned());
+        }
+        self.offers.clear();
     }
 
-    /// Draws the list over `place`, the field with its frame.
-    pub fn show(mut self, ui: &Ui, t: &Theme, field: Id, input: &mut String, place: Rect) {
-        if self.names.is_empty() {
-            return;
+    /// Draws the list over `place`, the field with its frame. Returns what was
+    /// chosen, with a key or here, and goes out at once.
+    pub fn show(mut self, ui: &Ui, t: &Theme, field: Id, input: &mut String, place: Rect) -> Option<String> {
+        if self.offers.is_empty() {
+            return self.send;
         }
         let steam = ui::steam(t);
         let (ground, words, lit, lit_words) = if steam { (hex(0x2c3036), hex(0xadaeaf), hex(0x434953), hex(0xdfe3e6)) } else { (t.raised, t.text_dim, t.surface_hover, t.text) };
@@ -448,9 +529,13 @@ impl Completion {
             egui::Frame::new().fill(ground).shadow(shadow).inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 12 }).show(ui, |ui| {
                 ui.set_width((place.width() - 24.0).max(60.0));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                for (n, name) in self.names.iter().enumerate() {
+                for (n, offer) in self.offers.iter().enumerate() {
                     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-                    let label = Kind::Emoticon.label(name);
+                    let label = match offer {
+                        Offer::Emoticon(name) => Kind::Emoticon.label(name),
+                        Offer::Command(command, _) => (*command).to_owned(),
+                        Offer::Game(_, name) => name.clone(),
+                    };
                     let on = n == self.lit;
                     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &label));
                     let k = ui.ctx().animate_bool_with_time(resp.id.with("lit"), on, 0.15);
@@ -458,8 +543,20 @@ impl Completion {
                         ui.painter().rect_filled(row, CornerRadius::ZERO, lit);
                     }
                     let left = row.left() + 22.0 + 8.0 * k;
-                    emoticons::cell(ui, Rect::from_center_size(pos2(left + 14.0, row.center().y), Vec2::splat(20.0)), Kind::Emoticon, name, false, words);
-                    s::line(ui.painter(), pos2(left + 36.0, row.center().y), egui::Align::Min, &label, w::font(14.0), w::mix(words, lit_words, k));
+                    let color = w::mix(words, lit_words, k);
+                    if let Offer::Emoticon(name) = offer {
+                        emoticons::cell(ui, Rect::from_center_size(pos2(left + 14.0, row.center().y), Vec2::splat(20.0)), Kind::Emoticon, name, false, words);
+                        s::line(ui.painter(), pos2(left + 36.0, row.center().y), egui::Align::Min, &label, w::font(14.0), color);
+                    } else {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(&label, 0.0, egui::TextFormat::simple(w::font_bold(14.0), color));
+                        if let Offer::Command(_, help) = offer {
+                            job.append(": ", 0.0, egui::TextFormat::simple(w::font(14.0), color));
+                            job.append(help, 0.0, egui::TextFormat::simple(w::font(14.0), if steam { hex(0x9ca4a7) } else { t.text_dim }));
+                        }
+                        let line = s::cut_job(ui.painter(), job, row.right() - left + 14.0);
+                        s::galley(ui.painter(), pos2(left - 14.0, row.center().y), egui::Align::Min, line, color);
+                    }
                     if resp.hovered() && ui.input(|i| i.pointer.is_moving()) {
                         self.lit = n;
                     }
@@ -474,7 +571,9 @@ impl Completion {
             let cursor = begun_end(input, self.at);
             self.take(ui.ctx(), field, input, cursor);
         }
+        let send = self.send.take();
         ui.data_mut(|d| d.insert_temp(Self::key(field), self));
+        send
     }
 }
 
@@ -487,7 +586,7 @@ fn begun_end(input: &str, at: usize) -> usize {
 
 /// The reactions under a message, and the button to add one. Returns the
 /// reaction to add or take back.
-pub fn reactions(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, list: &[MessageReaction], friend: Option<model::SteamId>) -> Option<(i32, String, bool)> {
+pub fn reactions(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, list: &[MessageReaction], whose: &Whose) -> Option<(i32, String, bool)> {
     if list.is_empty() {
         return None;
     }
@@ -514,7 +613,8 @@ pub fn reactions(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, l
             emoticons::cell(ui, Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), Vec2::splat(if kind == Kind::Sticker { 20.0 } else { 18.0 })), kind, name, false, s::TEXT_DIM);
             s::galley(ui.painter(), pos2(rect.left() + 27.0, rect.center().y + 1.0), egui::Align::Min, words, if steam { hex(0xdddddd) } else { t.text_dim });
             s::focus(ui, &resp, rect, 4);
-            let resp = emoticons::hint(hand(resp), Vec2::splat(44.0), &who(state, r, &label, friend), "", |ui, rect| emoticons::cell(ui, rect, kind, name, true, s::TEXT_DIM));
+            let people = if resp.contains_pointer() { others(ui.ctx(), state, client, r, whose) } else { Vec::new() };
+            let resp = emoticons::hint(hand(resp), Vec2::splat(44.0), &who(r, &label, &people), "", |ui, rect| emoticons::cell(ui, rect, kind, name, true, s::TEXT_DIM));
             if resp.clicked() {
                 out = Some((r.reaction_type, r.reaction.clone(), !r.reacted));
             }
@@ -568,21 +668,56 @@ pub fn toggled(list: &[MessageReaction], picked: &Picked) -> Option<(i32, String
     Some((kind, reaction, !given))
 }
 
-/// Who reacted. In a group Steam tells only how many, unless one asks for the
-/// names.
-/// shortcut: groups show the numbers; for the names ask
-/// ChatRoom.GetMessageReactionReactors when the pointer rests on a reaction.
-fn who(state: &Client, r: &MessageReaction, label: &str, friend: Option<model::SteamId>) -> String {
-    let others = r.count - u32::from(r.reacted && r.count > 0);
-    let name = friend.map(|id| state.persona(id).display_name());
-    match (r.reacted, others, name) {
-        (true, 0, _) => t!("You reacted with {reaction}", reaction = label),
-        (true, 1, Some(name)) => t!("You and {name} reacted with {reaction}", name = name, reaction = label),
-        (false, 1, Some(name)) => t!("{name} reacted with {reaction}", name = name, reaction = label),
-        (true, 1, None) => t!("You and {n} other user reacted with {reaction}", n = others, reaction = label),
-        (true, _, _) => t!("You and {n} other users reacted with {reaction}", n = others, reaction = label),
-        (false, 1, None) => t!("A user reacted with {reaction}", reaction = label),
-        (false, _, _) => t!("{n} users reacted with {reaction}", n = others, reaction = label),
+/// Where a message is, for the names of those who reacted to it.
+pub enum Whose {
+    /// In the chat with this friend.
+    Friend(model::SteamId),
+    Group { group_id: model::GroupChatId, chat_id: model::ChatRoomId, message: (u32, u32) },
+}
+
+/// The first people who gave a reaction, without oneself. A group tells only how
+/// many there are, so the names are asked for while the pointer is on it, and
+/// again after 15 seconds without an answer.
+fn others(ctx: &Context, state: &Client, client: &impl Sender, r: &MessageReaction, whose: &Whose) -> Vec<String> {
+    let name = |id: &model::SteamId| state.persona(*id).display_name();
+    let count = r.count.saturating_sub(u32::from(r.reacted));
+    match whose {
+        _ if count == 0 => Vec::new(),
+        Whose::Friend(friend) => vec![name(friend)],
+        Whose::Group { group_id, chat_id, message } => {
+            let reaction = GroupReaction { chat_id: *chat_id, message: *message, reaction: r.reaction.clone() };
+            if let Some(people) = state.reactors.get(&reaction) {
+                return people.iter().filter(|id| **id != state.steam_id).map(name).collect();
+            }
+            let (key, time) = (Id::unique(("asked-reactors", &reaction)), ctx.input(|i| i.time));
+            if ctx.data(|d| d.get_temp::<f64>(key)).is_none_or(|asked| time - asked > 15.0) {
+                ctx.data_mut(|d| d.insert_temp(key, time));
+                client.send(Command::LoadReactors { group_id: *group_id, reaction, reaction_type: r.reaction_type });
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// Who reacted, in Steam's words: up to three names, or two and how many more.
+fn who(r: &MessageReaction, label: &str, others: &[String]) -> String {
+    let all = r.count.max(1);
+    // Steam names three at most, oneself first.
+    let others = &others[..others.len().min(if r.reacted { 2 } else { 3 })];
+    let named = others.len() as u32 + u32::from(r.reacted);
+    match (r.reacted, others, all.saturating_sub(named)) {
+        (true, [], 0) => t!("You reacted with {reaction}", reaction = label),
+        (true, [a], 0) => t!("You and {name} reacted with {reaction}", name = a, reaction = label),
+        (true, [a, b, ..], 0) => t!("You, {a}, and {b} reacted with {reaction}", a = a, b = b, reaction = label),
+        (false, [a], 0) => t!("{name} reacted with {reaction}", name = a, reaction = label),
+        (false, [a, b], 0) => t!("{a} and {b} reacted with {reaction}", a = a, b = b, reaction = label),
+        (false, [a, b, c, ..], 0) => t!("{a}, {b}, and {c} reacted with {reaction}", a = a, b = b, c = c, reaction = label),
+        (true, [a, ..], _) => t!("You, {a}, and {n} other users reacted with {reaction}", a = a, n = all - 2, reaction = label),
+        (false, [a, b, ..], _) => t!("{a}, {b}, and {n} other users reacted with {reaction}", a = a, b = b, n = all - 2, reaction = label),
+        (true, [], 1) => t!("You and {n} other user reacted with {reaction}", n = 1, reaction = label),
+        (true, [], n) => t!("You and {n} other users reacted with {reaction}", n = n, reaction = label),
+        (false, _, _) if all == 1 => t!("A user reacted with {reaction}", reaction = label),
+        (false, _, _) => t!("{n} users reacted with {reaction}", n = all, reaction = label),
     }
 }
 
@@ -718,7 +853,7 @@ mod tests {
         let mut draw = |events| {
             b.frame(events, |ui, t, state, client| {
                 ui.add_space(300.0);
-                reactions(ui, t, state, client, &list, None);
+                reactions(ui, t, state, client, &list, &Whose::Friend(2));
             })
             .1
         };
@@ -738,6 +873,42 @@ mod tests {
         }
         let (card, reaction) = (rect(&shapes, hex(0x1c1d22)).expect("the card"), rect(&shapes, hex(0x40434a)).expect("the reaction"));
         assert!(card.bottom() <= reaction.top() && card.left() >= 0.0, "{card:?} over {reaction:?}");
+    }
+
+    #[test]
+    fn the_card_of_a_reaction_names_three_people() {
+        let names: Vec<String> = ["Ada", "Bo", "Cy"].map(String::from).into();
+        let of = |count, reacted, known: usize| who(&MessageReaction { reaction_type: 1, reaction: ":luv:".into(), count, reacted }, "<3", &names[..known]);
+        for (count, reacted, known, said) in [
+            (1, true, 0, "You reacted with <3"),
+            (2, true, 1, "You and Ada reacted with <3"),
+            (3, true, 2, "You, Ada, and Bo reacted with <3"),
+            (5, true, 2, "You, Ada, and 3 other users reacted with <3"),
+            (1, false, 1, "Ada reacted with <3"),
+            (2, false, 2, "Ada and Bo reacted with <3"),
+            (3, false, 3, "Ada, Bo, and Cy reacted with <3"),
+            (9, false, 3, "Ada, Bo, and 7 other users reacted with <3"),
+            // Before Steam has told the names.
+            (2, true, 0, "You and 1 other user reacted with <3"),
+            (4, true, 0, "You and 3 other users reacted with <3"),
+            (1, false, 0, "A user reacted with <3"),
+            (4, false, 0, "4 users reacted with <3"),
+        ] {
+            assert_eq!(of(count, reacted, known), said);
+        }
+    }
+
+    #[test]
+    fn the_names_in_a_group_are_asked_for_under_the_pointer() {
+        let mut b = Bench::new();
+        let r = MessageReaction { reaction_type: 1, reaction: ":luv:".into(), count: 2, reacted: false };
+        let whose = Whose::Group { group_id: 7, chat_id: 8, message: (50, 1) };
+        let ask = |b: &mut Bench| b.frame(vec![], |ui, _, state, client| others(ui.ctx(), state, client, &r, &whose)).0;
+        assert!(ask(&mut b).is_empty() && ask(&mut b).is_empty());
+        let sent = b.sent.0.take();
+        let [Command::LoadReactors { group_id: 7, reaction, reaction_type: 1 }] = &sent[..] else { panic!("{sent:?}") };
+        b.state.reactors.insert(reaction.clone(), vec![2, b.state.steam_id]);
+        assert_eq!(ask(&mut b).len(), 1, "oneself is not among the others");
     }
 
     #[test]
@@ -777,6 +948,129 @@ mod tests {
         }
         assert_eq!(begun(":steam rest", 3), Some((0, "st".into())), "only what is before the cursor");
         assert_eq!(begun_end(":steam rest", 0), 6);
+    }
+
+    #[test]
+    fn a_slash_at_the_beginning_is_a_command() {
+        let of = |input: &str| typed(input, input.chars().count());
+        assert_eq!(of("/"), Some(Typed::Command("".into())));
+        assert_eq!(of("/Sp"), Some(Typed::Command("sp".into())));
+        assert_eq!(of("/store portal 2"), Some(Typed::Game("portal 2".into())));
+        assert_eq!(of("/me :ste"), Some(Typed::Name(4, "ste".into())));
+        for none in ["", "and /", "/me waves", "/random 5", " /me", "//a\n", "/storefront x"] {
+            assert_eq!(of(none), None, "{none}");
+        }
+    }
+
+    /// A field with its list. Returns what it sent.
+    fn field(b: &mut Bench, input: &mut String, events: Vec<Event>) -> (Option<String>, Vec<String>) {
+        let id = Id::unique("field");
+        let (sent, shapes) = b.frame(events, |ui, t, state, client| {
+            let list = Completion::keys(ui, state, client, id, input);
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            let place = Rect::from_min_size(pos2(10.0, 450.0), vec2(300.0, 30.0));
+            let edit = ui.put(place, TextEdit::singleline(input).id(id));
+            // Asking each time would give the arrows to other widgets.
+            if !edit.has_focus() {
+                edit.request_focus();
+            }
+            list.show(ui, t, id, input, place).or_else(|| enter.then(|| format!("sent: {input}")))
+        });
+        fn of(shape: &Shape, all: &mut Vec<String>) {
+            match shape {
+                Shape::Text(t) => all.push(t.galley.text().to_owned()),
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| of(s, all)),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        shapes.iter().for_each(|s| of(s, &mut all));
+        (sent, all)
+    }
+
+    fn press(key: Key) -> Vec<Event> {
+        vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
+    }
+
+    #[test]
+    fn enter_completes_a_command_before_it_sends_it() {
+        let mut b = Bench::new();
+        let mut input = String::new();
+        field(&mut b, &mut input, vec![]);
+        field(&mut b, &mut input, vec![Event::Text("/".into())]);
+        field(&mut b, &mut input, vec![]);
+        let list = field(&mut b, &mut input, vec![]).1;
+        for (command, _) in commands() {
+            assert!(list.iter().any(|line| line.starts_with(&format!("{command}: "))), "{command}: {list:?}");
+        }
+        field(&mut b, &mut input, vec![Event::Text("sp".into())]);
+        field(&mut b, &mut input, vec![]);
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0, None);
+        assert_eq!(input, "/spoiler ");
+        // The list is gone, so the next one sends.
+        field(&mut b, &mut input, vec![Event::Text("he dies".into())]);
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("sent: /spoiler he dies"));
+
+        // The arrows go round, Tab chooses, and a coin is tossed at once.
+        input = "/".into();
+        insert(&b.egui, Id::unique("field"), &mut input, "", None);
+        field(&mut b, &mut input, vec![]);
+        for key in [Key::ArrowUp, Key::ArrowUp] {
+            field(&mut b, &mut input, press(key));
+        }
+        assert_eq!(field(&mut b, &mut input, press(Key::Tab)).0.as_deref(), Some("/flip"));
+        assert_eq!(input, "");
+
+        // Escape puts the list away; then Enter sends what is written.
+        field(&mut b, &mut input, vec![Event::Text("/co".into())]);
+        field(&mut b, &mut input, vec![]);
+        field(&mut b, &mut input, press(Key::Escape));
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("sent: /co"));
+    }
+
+    #[test]
+    fn a_game_of_the_store_is_sent_by_its_address() {
+        let mut b = Bench::new();
+        let mut input = String::new();
+        field(&mut b, &mut input, vec![]);
+        chat_cards::tests::know_games("zork", &[(570, "Zork II"), (900, "Zork")]);
+        field(&mut b, &mut input, vec![Event::Text("/store Zork".into())]);
+        field(&mut b, &mut input, vec![]);
+        let list = field(&mut b, &mut input, vec![]).1;
+        assert!(list.iter().any(|line| line == "Zork II"), "{list:?}");
+        field(&mut b, &mut input, press(Key::ArrowDown));
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("https://store.steampowered.com/app/900"));
+        assert_eq!(input, "");
+    }
+
+    #[test]
+    fn a_game_that_is_looked_for_does_not_go_out_as_text() {
+        let mut b = Bench::new();
+        let mut input = String::new();
+        field(&mut b, &mut input, vec![]);
+        field(&mut b, &mut input, vec![Event::Text("/store Quu".into())]);
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0, None);
+        assert_eq!(input, "/store Quu");
+        chat_cards::tests::know_games("quu", &[(7, "Quux")]);
+        let sees = |b: &mut Bench, input: &mut String| {
+            field(b, input, vec![]);
+            field(b, input, vec![]).1.iter().any(|line| line == "Quux")
+        };
+        assert!(sees(&mut b, &mut input));
+        // The list stays until the answer for the next letter is there.
+        field(&mut b, &mut input, vec![Event::Text("z".into())]);
+        assert!(sees(&mut b, &mut input));
+        chat_cards::tests::know_games("quuz", &[]);
+        assert!(!sees(&mut b, &mut input));
+        // The store has nothing by that name.
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("sent: /store Quuz"));
+
+        // Escape stops the wait.
+        input.clear();
+        field(&mut b, &mut input, vec![Event::Text("/store quuy".into())]);
+        field(&mut b, &mut input, vec![]);
+        field(&mut b, &mut input, press(Key::Escape));
+        assert_eq!(field(&mut b, &mut input, press(Key::Enter)).0.as_deref(), Some("sent: /store quuy"));
     }
 
     #[test]

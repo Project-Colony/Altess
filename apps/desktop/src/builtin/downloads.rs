@@ -11,6 +11,7 @@ use ui::{Theme, icons, widgets as w};
 
 #[path = "../steam/downloads.rs"]
 mod steam;
+pub(crate) use steam::far_day;
 #[path = "../steam/settings_downloads.rs"]
 mod steam_settings;
 
@@ -129,6 +130,10 @@ impl Extension for Downloads {
 
     fn pages(&self) -> Vec<PageSpec> {
         vec![PageSpec::new("downloads", "Downloads", icons::DOWNLOAD).hidden().order(900)]
+    }
+
+    fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
+        self.steam_opened(arg);
     }
 
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {

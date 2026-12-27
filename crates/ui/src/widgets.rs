@@ -184,7 +184,7 @@ pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
         path.len() >= extension.len() && path[path.len() - extension.len()..].eq_ignore_ascii_case(extension)
     });
     match (still, step(px.x), step(px.y)) {
-        (true, Some(w), Some(h)) if (url.starts_with("http") || url.starts_with("file://")) && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
+        (true, Some(w), Some(h)) if ["http", "file://", crate::emoji::FROM_FONT].iter().any(|from| url.starts_with(from)) && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
         _ => url.to_string(),
     }
 }

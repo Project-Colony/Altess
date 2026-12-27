@@ -6,6 +6,7 @@ use crate::tray::TrayCmd;
 use client::{Client, Command, Event, SavedAccount, State, state::Phase};
 use extensions::{Action, Env, Registry};
 use local::LocalState;
+use model::voice::{CallEnd, CallLine, VoiceEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -369,6 +370,8 @@ pub enum News {
     Text,
     Message { from: model::SteamId, to: ChatTarget, text: String },
     Friend(model::SteamId, crate::notify::FriendNews),
+    /// A friend calls.
+    Call(model::SteamId),
     Steam(Box<model::Notification>),
     Download(model::AppId),
 }
@@ -587,6 +590,7 @@ impl SteamApp {
         // Pictures come from the disk cache when possible (added after the
         // standard loaders, so it's asked first).
         crate::image_cache::ImageCache::install(&cc.egui_ctx, rt.handle().clone());
+        crate::builtin::chat_cards::init(rt.handle().clone());
         // Store pages and game news, saved next to the pictures.
         store::disk::init(crate::image_cache::dir().with_file_name("pages"));
         // `--no-local`: don't read this PC's Steam library (clean demo screenshots).
@@ -894,7 +898,7 @@ impl SteamApp {
 
     /// "Do Not Disturb" from the menu of one's own state. Only the Steam
     /// interface has that menu, so it does not count in another.
-    fn do_not_disturb(&self) -> bool {
+    pub(crate) fn do_not_disturb(&self) -> bool {
         self.prefs.steam_friends.do_not_disturb && ui::steam(&self.prefs.theme)
     }
 
@@ -917,7 +921,10 @@ impl SteamApp {
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
-                    let body = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name);
+                    let body = match &m.invite {
+                        Some(invite) if m.text.is_empty() => crate::steam::game_invite::notice(&self.state, invite, m.from, &name),
+                        _ => crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name),
+                    };
                     let to = ChatTarget::Friend(m.friend);
                     let news = News::Message { from: m.from, to, text: body.clone() };
                     self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);
@@ -938,8 +945,16 @@ impl SteamApp {
                         if should {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
-                            let preview = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender);
-                            let text = crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender);
+                            let (preview, text) = match &m.invite {
+                                Some(invite) if m.text.is_empty() => {
+                                    let notice = crate::steam::game_invite::notice(&self.state, invite, m.from, &group_name);
+                                    (notice.clone(), notice)
+                                }
+                                _ => (
+                                    crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender),
+                                    crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender),
+                                ),
+                            };
                             let to = ChatTarget::Group(m.group_id);
                             let news = News::Message { from: m.from, to, text: preview };
                             self.alert(now, hidden, group_name, text, TrayCmd::Chat(to), news);
@@ -962,9 +977,14 @@ impl SteamApp {
                 self.steam.friends.forget_account();
                 self.steam.chat.forget_account();
                 self.friends_window.forget_account();
+                self.overlay.forget_account();
                 self.friend_dialog = None;
             }
             self.state.apply(&e);
+            let nameless = crate::steam::game_invite::nameless(&self.state, &e);
+            if !nameless.is_empty() {
+                self.client.send(Command::NameApps(nameless));
+            }
             if let Event::Message(m) = &e && self.chat_window_shows(ctx, ChatTarget::Friend(m.friend)) {
                 // Read as it comes, or the list would show it as unread for a frame.
                 self.state.unread.remove(&m.friend);
@@ -1124,7 +1144,22 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
-                Event::Voice(model::voice::VoiceEvent::Problem(why)) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
+                // A session has begun, which knows nothing yet.
+                Event::Voice(VoiceEvent::Ready(_)) => self.steam.voice.told = None,
+                Event::Voice(VoiceEvent::Line { friend, line: CallLine::Calls, .. }) => {
+                    let name = self.state.persona(*friend).display_name();
+                    self.alert(now, hidden, name, i18n::t!("Voice Chat Request").into(), TrayCmd::Chat(ChatTarget::Friend(*friend)), News::Call(*friend));
+                    crate::steam::chat::ring(self, ctx, *friend);
+                }
+                Event::Voice(VoiceEvent::Problem(why) | VoiceEvent::Ended(CallEnd::Failed(why))) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
+                Event::Voice(VoiceEvent::Ended(CallEnd::Idle)) => crate::steam::voice::left(self, now),
+                Event::HandOverFailed { errand, error } => {
+                    let why = i18n::tr_dyn(error);
+                    if let client::Errand::RemotePlay(path) = errand {
+                        crate::steam::game_invite::refused(ctx, path, why.clone());
+                    }
+                    self.toast(now, i18n::t!("Something went wrong"), why);
+                }
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
                         let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));
@@ -1154,8 +1189,13 @@ impl SteamApp {
                     // shortcut: on other Wayland desktops it may stay behind. That needs a token of `Frame::request_activation_token` for the helper.
                     let _ = (pid, title);
                 }
-                Event::ChatAttachmentFailed(msg) => {
-                    self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
+                Event::ChatUpload { id, state } if *state != client::ChatUpload::Running => {
+                    if let (Some(name), client::ChatUpload::Failed(why)) = (crate::builtin::chat_outgoing::ended(*id), state) {
+                        self.toast(now, i18n::t!("Couldn't upload {name}", name = name), i18n::tr_dyn(why));
+                    }
+                }
+                Event::TradeOfferUrl(Err(msg)) => {
+                    self.toast(now, i18n::t!("Couldn't get the trade offer URL"), i18n::tr_dyn(msg));
                 }
                 Event::KeyActivated(r) => {
                     if let Some(a) = &mut self.activate {
@@ -1315,6 +1355,11 @@ impl SteamApp {
                     } else {
                         self.navigate("library".into(), Some(format!("install:{app_id}")));
                     }
+                }
+                Action::HandOver(errand) => {
+                    let title = if errand == client::Errand::SteamLink { i18n::t!("Opening Steam Link…") } else { i18n::t!("Opening Steam…") };
+                    self.toast(ctx.input(|i| i.time), title, i18n::t!("This can take a minute."));
+                    self.client.send(Command::HandOver(errand));
                 }
                 Action::SetLanguage(code) => {
                     if let Some(lang) = i18n::Lang::from_code(&code) {
@@ -2691,6 +2736,7 @@ impl eframe::App for SteamApp {
             crate::login::show(self, ui);
             crate::tray::show(self, &ctx);
         }
+        crate::links::follow(&ctx, &mut actions);
 
         let env = Env {
             state: &self.state,

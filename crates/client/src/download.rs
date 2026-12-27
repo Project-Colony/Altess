@@ -1135,8 +1135,23 @@ mod cancel_tests {
         remove_unfinished(&req, &game, false);
         assert!(game.join("game.exe").exists());
         assert!(!game.join("data").join("big.pak.sirpart").exists());
+        // The official client has begun with this game since: its files stay.
+        let record = lib.join("steamapps/appmanifest_1.acf");
+        std::fs::write(&record, "").unwrap();
+        std::fs::write(game.join("more.pak.sirpart"), b"half").unwrap();
+        let exe = depot::manifest::FileEntry { name: "game.exe".into(), size: 4, sha: vec![0; 20], ..Default::default() };
+        let list = |v: Version| (v == (7, 1)).then(|| depot::Manifest { depot: 7, gid: 1, files: vec![exe.clone()], ..Default::default() });
+        let traces = |fresh| Traces { fresh, versions: [(7, 1)].into() };
+        for fresh in [true, false] {
+            give_up(&req, &game, traces(fresh), &[], &list);
+            assert!(game.join("game.exe").exists() && !game.join("more.pak.sirpart").exists());
+        }
+        // What an update was adding goes.
+        give_up(&req, &game, traces(false), &[(8, 1)], &list);
+        assert!(game.exists() && !game.join("game.exe").exists());
+        std::fs::remove_file(&record).unwrap();
         // A new install: the whole folder goes.
-        remove_unfinished(&req, &game, true);
+        give_up(&req, &game, traces(true), &[], &list);
         assert!(!game.exists());
         // Never outside steamapps/common.
         let other = lib.join("elsewhere");

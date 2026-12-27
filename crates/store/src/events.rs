@@ -19,7 +19,8 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    fn from_id(id: u32) -> Self {
+    /// From Steam's number for the kind of an event.
+    pub fn from_id(id: u32) -> Self {
         match id {
             12 => Self::SmallUpdate,
             13 => Self::Update,
