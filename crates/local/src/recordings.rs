@@ -134,17 +134,17 @@ pub struct Video {
     pub fps: u32,
     /// Of the picture alone.
     pub kbps: u32,
-    picture: Stream,
-    sound: Option<Stream>,
+    pub picture: Stream,
+    pub sound: Option<Stream>,
 }
 
 /// The files of the picture or of the sound, by their names in the folder.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Stream {
-    init: String,
-    pieces: Vec<String>,
+pub struct Stream {
+    pub init: String,
+    pub pieces: Vec<String>,
     /// Units of time in a second.
-    scale: u32,
+    pub scale: u32,
 }
 
 /// A piece with its times in seconds, on the clock of the pieces.

@@ -58,6 +58,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod recordings;
 pub mod screenshots;
 mod friend_categories;
 pub mod support;
@@ -477,6 +478,8 @@ pub enum Command {
     Hub(hub::Request),
     /// Your screenshots on Steam: list, upload, delete.
     Screenshots(screenshots::Request),
+    /// What Steam recorded on this computer, and clips of it.
+    Recordings(recordings::Request),
     /// A page of steamcommunity.com that Aurora draws itself: Workshop, Market, forums.
     WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
@@ -684,6 +687,7 @@ impl std::fmt::Debug for Command {
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::Screenshots(_) => f.write_str("Screenshots"),
+            Command::Recordings(_) => f.write_str("Recordings"),
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
@@ -982,6 +986,8 @@ pub enum Event {
     Hub(hub::Response),
     /// Answer to a [`Command::Screenshots`] request.
     Screenshots(screenshots::Response),
+    /// Answer to a [`Command::Recordings`] request.
+    Recordings(recordings::Response),
     /// Answer to a [`Command::WebPage`] request.
     WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),

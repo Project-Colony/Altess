@@ -2148,6 +2148,10 @@ async fn online(
                     let sink = sink.clone();
                     tokio::spawn(crate::screenshots::run(st.conn.clone(), st.me, st.cell_id, req, move |r| sink(Event::Screenshots(r))));
                 }
+                Some(Command::Recordings(req)) => {
+                    let sink = sink.clone();
+                    tokio::spawn(crate::recordings::run(st.me, req, move |r| sink(Event::Recordings(r))));
+                }
                 Some(Command::WebPage(req)) => st.with_web(sink, { let (conn, me) = (conn.clone(), st.me); move |web, sink| async move {
                     let web = web.unwrap_or_else(|_| std::sync::Arc::new(crate::market::Web::anonymous()));
                     let language = match &req {

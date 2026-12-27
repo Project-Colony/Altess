@@ -910,7 +910,7 @@ impl State {
             }
             Event::ChatAttachmentFailed(_) => {}
             // The page of the screenshots keeps them.
-            Event::Screenshots(_) => {}
+            Event::Screenshots(_) | Event::Recordings(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;
