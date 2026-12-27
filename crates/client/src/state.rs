@@ -158,6 +158,8 @@ pub struct State {
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
+    /// The emoticons, stickers and chat effects you own, once Steam has sent them.
+    pub emoticons: Option<model::chat::Emoticons>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -279,6 +281,7 @@ impl State {
                     self.email_opt_out = None;
                     self.devices = None;
                     self.friend_categories.clear();
+                    self.emoticons = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
                     self.wallet_country.clear();
@@ -612,23 +615,33 @@ impl State {
             }
             Event::Message(m) => {
                 let chat = self.chats.get_or_default(m.friend);
-                // The server echoes our own messages; skip exact duplicates.
-                if !chat.iter().rev().take(5).any(|c| c.from == m.from && c.text == m.text && c.invite == m.invite && c.time.abs_diff(m.time) < 5) {
+                // Steam echoes our own messages. The time and the ordinal are the name of a message.
+                if !chat.iter().rev().any(|c| (c.time, c.ordinal) == (m.time, m.ordinal)) {
                     chat.push(m.clone());
                 }
                 if m.from != self.steam_id {
                     *self.unread.entry(m.friend).or_default() += 1;
                     self.typing.remove(&m.friend);
+                } else if let Some(e) = &mut self.emoticons {
+                    e.used_in(&m.raw, m.time);
                 }
             }
+            Event::MessageReaction { friend, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
+                let mine = *reactor == self.steam_id;
+                if let Some(m) = self.chats.get_mut(friend).and_then(|chat| chat.iter_mut().find(|m| (m.time, m.ordinal) == (*timestamp as u64, *ordinal))) {
+                    model::MessageReaction::count(&mut m.reactions, *reaction_type, reaction, mine, *is_add);
+                }
+                self.reaction_used(*reaction_type, reaction, mine && *is_add);
+            }
+            Event::Emoticons(e) => self.emoticons = Some(e.clone()),
             Event::Typing { from } => {
                 self.typing.insert(*from, now());
             }
             Event::History { friend, messages } => {
                 let chat = self.chats.get_or_default(*friend);
-                let newest_loaded = messages.last().map(|m| m.time).unwrap_or(0);
+                let newest_loaded = messages.last().map(|m| (m.time, m.ordinal));
                 let mut merged = messages.clone();
-                merged.extend(chat.iter().filter(|m| m.time > newest_loaded).cloned());
+                merged.extend(chat.iter().filter(|m| Some((m.time, m.ordinal)) > newest_loaded).cloned());
                 *chat = merged;
             }
             Event::ChatGroups(list) => {
@@ -732,6 +745,9 @@ impl State {
                     chat.push(m.clone());
                     chat.sort_by_key(|x| (x.time, x.ordinal));
                 }
+                if m.from == self.steam_id && let Some(e) = &mut self.emoticons {
+                    e.used_in(&m.raw, m.time);
+                }
                 if let Some(g) = self.chat_groups.get_mut(&m.group_id) {
                     let group_muted = g.unread_muted;
                     if let Some(ch) = g.channel_mut(m.chat_id) {
@@ -761,34 +777,10 @@ impl State {
             Event::GroupMessageReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
                 if let Some(list) = self.group_messages.get_mut(&(*group_id, *chat_id)) {
                     if let Some(msg) = list.iter_mut().find(|m| m.time as u32 == *timestamp && m.ordinal == *ordinal) {
-                        let mine = *reactor == self.steam_id;
-                        if let Some(r) = msg.reactions.iter_mut().find(|r| r.reaction_type == *reaction_type && r.reaction == *reaction) {
-                            if *is_add {
-                                if !mine || !r.reacted {
-                                    r.count = r.count.saturating_add(1);
-                                }
-                                if mine {
-                                    r.reacted = true;
-                                }
-                            } else {
-                                if !mine || r.reacted {
-                                    r.count = r.count.saturating_sub(1);
-                                }
-                                if mine {
-                                    r.reacted = false;
-                                }
-                            }
-                            msg.reactions.retain(|r| r.count > 0);
-                        } else if *is_add {
-                            msg.reactions.push(model::MessageReaction {
-                                reaction_type: *reaction_type,
-                                reaction: reaction.clone(),
-                                count: 1,
-                                reacted: mine,
-                            });
-                        }
+                        model::MessageReaction::count(&mut msg.reactions, *reaction_type, reaction, *reactor == self.steam_id, *is_add);
                     }
                 }
+                self.reaction_used(*reaction_type, reaction, *is_add && *reactor == self.steam_id);
             }
             Event::GroupAck { group_id, chat_id, timestamp } => {
                 if let Some(ch) = self.chat_groups.get_mut(group_id).and_then(|g| g.channel_mut(*chat_id)) {
@@ -1114,6 +1106,13 @@ impl State {
             ch.time_last_ack = ts;
         }
         (had_unread && ts > 0).then_some(ts)
+    }
+
+    /// A reaction of one's own makes its emoticon or sticker a recent one.
+    fn reaction_used(&mut self, reaction_type: i32, reaction: &str, add: bool) {
+        if add && let Some(e) = &mut self.emoticons {
+            e.used(reaction_type == 2, reaction.trim_matches(':'), now());
+        }
     }
 
     /// True if the friend sent a typing notice in the last 8 seconds.
@@ -1500,6 +1499,7 @@ mod group_tests {
             reactions: Vec::new(),
             mentioned_me: false,
             media: Vec::new(),
+            ..Default::default()
         };
         s.apply(&Event::GroupMessage(msg.clone()));
         // Duplicate delivery is ignored.
@@ -1528,6 +1528,56 @@ mod group_tests {
         // Delete marks message deleted.
         s.apply(&Event::GroupMessageDeleted { group_id: 100, chat_id: 1, messages: vec![(50, 1)] });
         assert!(s.group_messages.get(&(100, 1)).unwrap()[0].deleted);
+    }
+
+    #[test]
+    fn a_message_is_known_by_its_time_and_ordinal() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let message = |raw: &str, name| ChatMessage::new(friend, me, raw, name);
+        let texts = |s: &State| s.chats.get(&friend).unwrap().iter().map(|m| (m.text.clone(), m.time, m.ordinal)).collect::<Vec<_>>();
+        // The same words again after a second, and twice in one second.
+        for name in [(50, 0), (51, 0), (51, 1)] {
+            s.apply(&Event::Message(message("ok", name)));
+            // The echo of Steam.
+            s.apply(&Event::Message(message("ok", name)));
+        }
+        assert_eq!(texts(&s), [("ok".into(), 50, 0), ("ok".into(), 51, 0), ("ok".into(), 51, 1)]);
+        // A history that ends in the middle of a second keeps what came after it.
+        s.apply(&Event::History { friend, messages: vec![message("hello", (40, 0)), message("ok", (50, 0)), message("ok", (51, 0))] });
+        assert_eq!(texts(&s).len(), 4);
+        s.apply(&Event::History { friend, messages: vec![] });
+        assert_eq!(texts(&s).len(), 4);
+    }
+
+    #[test]
+    fn a_reaction_counts_once_for_its_answer_and_its_notice() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let owned = |name: &str| model::chat::Owned { name: name.into(), ..Default::default() };
+        s.apply(&Event::Emoticons(model::chat::Emoticons { emoticons: vec![owned("steamhappy")], stickers: vec![owned("Sticker_Hi")], effects: Vec::new() }));
+        s.apply(&Event::Message(ChatMessage::new(friend, friend, "hi", (50, 0))));
+        s.apply(&Event::Message(ChatMessage::new(friend, friend, "there", (50, 1))));
+        let react = |s: &mut State, reactor, (reaction_type, reaction): (i32, &str), is_add| {
+            s.apply(&Event::MessageReaction { friend, timestamp: 50, ordinal: 1, reaction_type, reaction: reaction.into(), reactor, is_add });
+            s.chats.get(&friend).unwrap()[1].reactions.iter().map(|r| (r.reaction.clone(), r.count, r.reacted)).collect::<Vec<_>>()
+        };
+        let happy = (1, ":steamhappy:");
+        react(&mut s, me, happy, true);
+        assert_eq!(react(&mut s, me, happy, true), [(":steamhappy:".into(), 1, true)]);
+        assert_eq!(react(&mut s, friend, happy, true), [(":steamhappy:".into(), 2, true)]);
+        react(&mut s, me, happy, false);
+        assert_eq!(react(&mut s, me, happy, false), [(":steamhappy:".into(), 1, false)]);
+        assert_eq!(react(&mut s, friend, happy, false), []);
+        // Taking back what nobody gave changes nothing.
+        assert_eq!(react(&mut s, me, happy, false), []);
+        assert_eq!(react(&mut s, me, (2, "Sticker_Hi"), true), [("Sticker_Hi".into(), 1, true)]);
+        assert!(s.chats.get(&friend).unwrap()[0].reactions.is_empty());
+        // What one reacted with is a recent emoticon or sticker, and another account has its own.
+        let e = s.emoticons.as_ref().unwrap();
+        assert!(e.emoticons[0].last_used > 0 && e.stickers[0].last_used > 0);
+        s.apply(&Event::LoggedIn { steam_id: friend, account: "other".into() });
+        assert!(s.emoticons.is_none());
     }
 
     #[test]

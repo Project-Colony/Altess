@@ -114,6 +114,9 @@ pub struct Prefs {
     /// monitors (Settings > Accessibility).
     #[serde(default)]
     pub cap_fps: bool,
+    /// Room effects of the chats are told, but do not fly.
+    #[serde(default)]
+    pub still_room_effects: bool,
     /// The player has seen the one-time notice for Steam-DRM games (how they
     /// start through a background Steam instance).
     #[serde(default)]
@@ -218,6 +221,7 @@ impl Default for Prefs {
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
+            still_room_effects: false,
             drm_host_ack: false,
             proton_override: None,
             proton_per_app: Default::default(),
@@ -582,6 +586,7 @@ impl SteamApp {
             scroll_speed: prefs.scroll_speed,
             smooth_scroll: prefs.smooth_scroll,
             cap_fps: prefs.cap_fps,
+            still_room_effects: prefs.still_room_effects,
             startup_status: prefs.startup_status,
             drm_host_ack: prefs.drm_host_ack,
             overlay_enabled: prefs.overlay_enabled,
@@ -857,7 +862,7 @@ impl SteamApp {
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
-                    let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
+                    let body = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name);
                     let to = ChatTarget::Friend(m.friend);
                     let news = News::Message { from: m.from, to, text: body.clone() };
                     self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);
@@ -878,10 +883,11 @@ impl SteamApp {
                         if should {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
-                            let preview = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
+                            let preview = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender);
+                            let text = crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender);
                             let to = ChatTarget::Group(m.group_id);
-                            let news = News::Message { from: m.from, to, text: preview.clone() };
-                            self.alert(now, hidden, group_name, format!("{sender}: {preview}"), TrayCmd::Chat(to), news);
+                            let news = News::Message { from: m.from, to, text: preview };
+                            self.alert(now, hidden, group_name, text, TrayCmd::Chat(to), news);
                         }
                     }
                 }
@@ -2151,6 +2157,8 @@ impl eframe::App for SteamApp {
             self.prefs.scroll_speed = f.scroll_speed;
             self.prefs.smooth_scroll = f.smooth_scroll;
             self.prefs.cap_fps = f.cap_fps;
+            self.prefs.still_room_effects = f.still_room_effects;
+            crate::steam::effects::hold(&ctx, f.still_room_effects);
             if self.prefs.startup_status != f.startup_status {
                 self.prefs.startup_status = f.startup_status;
                 client::set_startup_status(f.startup_status);

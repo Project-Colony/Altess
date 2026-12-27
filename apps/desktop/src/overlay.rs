@@ -975,6 +975,7 @@ fn ingame_frame(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Actio
     }
     let t = app.prefs.theme.clone();
     s.theme(&t);
+    crate::steam::effects::hold(&s.ctx, app.prefs.still_room_effects);
     // Opened or closed here (tray, a game's dialog request): tell the game.
     s.set_open(app.overlay.open);
     let active = app.overlay.open;

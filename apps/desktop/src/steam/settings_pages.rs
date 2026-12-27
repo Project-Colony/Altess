@@ -295,6 +295,8 @@ fn friends(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
     if button(ui, t!("Who can see your status and send invites"), "", t!("Privacy Settings|steam")) {
         ctx.navigate("profile", Some("edit/privacy".into()));
     }
+    s::group_title(ui, t!("Chat"));
+    edit(flags, |f| _ = s::setting_switch(ui, t!("Disable animated room effects"), "", &mut f.still_room_effects));
 }
 
 fn security(ui: &mut Ui, ctx: &mut Ctx, pages: &mut AccountPages) {

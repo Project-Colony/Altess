@@ -17,6 +17,7 @@ use extensions::Action;
 
 pub mod chat;
 pub mod cover;
+pub mod effects;
 pub mod friends;
 mod friends_card;
 mod friends_dialogs;
@@ -27,6 +28,7 @@ pub mod launch;
 pub mod login;
 pub mod menus;
 pub mod notifications;
+pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
