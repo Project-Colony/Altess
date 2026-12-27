@@ -1,13 +1,20 @@
-//! Shared chat message rendering: selectable text with clickable URLs,
-//! copy / link context actions, inline Steam/YouTube media previews,
-//! click-to-load external images, and an in-app image lightbox.
+//! Shared chat message rendering: selectable text with emoticons and clickable
+//! URLs, the boxes of Steam's commands, copy / link context actions, inline
+//! Steam/YouTube media previews, click-to-load external images, and an in-app
+//! image lightbox.
 
+use super::emoticons::{self, Kind};
 use crate::links;
 use crate::sized_images;
-use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Rect, Sense, Stroke, Ui, vec2};
+use crate::steam::effects;
+use client::State;
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
 use i18n::t;
+use model::chat::Part;
 use model::{ChatMedia, ChatMediaKind};
 use std::collections::HashSet;
+use ui::steam_style as s;
 use ui::{Theme, icons, widgets as w};
 
 const IMAGE_PREVIEW_FPS: f32 = 24.0;
@@ -54,7 +61,16 @@ pub fn copy_text(text: &str, media: &[ChatMedia]) -> String {
 }
 
 /// Compact preview string for toast notifications or friend sidebar summaries.
-pub fn toast_preview(text: &str, media: &[ChatMedia]) -> String {
+/// A spoiler stays hidden in it, as in Steam. `who` wrote the message.
+pub fn toast_preview(raw: &str, text: &str, media: &[ChatMedia], who: &str) -> String {
+    for part in model::chat::rich(raw).iter().rev() {
+        match part {
+            Part::Spoiler(_) => return t!("<spoiler>").to_string(),
+            Part::Sticker(_) => return t!("{name} sent a sticker", name = who),
+            Part::Effect(name) => return effects::told(name, who).unwrap_or_default(),
+            _ => {}
+        }
+    }
     if !text.trim().is_empty() {
         return text.to_string();
     }
@@ -108,89 +124,309 @@ fn media_context_menu(resp: egui::Response, url: &str) {
     });
 }
 
-/// Render selectable chat message text with highlighted, clickable `http(s)://` links.
-pub fn render_message_text(
-    ui: &mut Ui,
-    t: &Theme,
-    text: &str,
-    _media: &[ChatMedia],
-    text_color: Color32,
-) -> egui::Response {
-    let url_hits: Vec<(std::ops::Range<usize>, String)> = model::chat::find_http_urls(text)
-        .into_iter()
-        .filter(|(_, u)| links::validate_http_url(u).is_some())
-        .collect();
+/// The parts of a message for drawing. A message that Steam gave without markup
+/// has its plain text.
+pub fn parts(raw: &str, text: &str) -> Vec<Part> {
+    let mut parts = model::chat::rich(raw);
+    // An effect that is not known has nothing to show.
+    if effect_of(&parts).is_some_and(|name| effects::told(name, "").is_none()) {
+        parts.clear();
+    }
+    if parts.is_empty() && !text.is_empty() { vec![Part::Text(text.to_owned())] } else { parts }
+}
 
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(1.0);
-    let mut link_spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut cursor = 0;
+/// The room effect that a message is.
+fn effect_of(parts: &[Part]) -> Option<&str> {
+    if let [Part::Effect(name)] = parts { Some(name) } else { None }
+}
 
-    let plain_fmt = egui::text::TextFormat {
-        font_id: w::font(14.0),
-        color: text_color,
-        ..Default::default()
-    };
-    let link_fmt = egui::text::TextFormat {
-        font_id: w::font(14.0),
-        color: t.accent,
-        underline: Stroke::new(1.0, t.accent),
-        ..Default::default()
-    };
+/// Whether `parts` are nothing but emoticons, at most six as in Steam. They are
+/// drawn large.
+fn only_emoticons(parts: &[Part]) -> bool {
+    let emoticons = parts.iter().filter(|p| matches!(p, Part::Emoticon(_))).count();
+    let others = parts.iter().filter(|p| !matches!(p, Part::Emoticon(_)) && !matches!(p, Part::Text(s) if s.trim().is_empty())).count();
+    (1..=6).contains(&emoticons) && others == 0
+}
 
-    for (range, url) in url_hits {
-        if range.start > cursor {
-            job.append(&text[cursor..range.start], 0.0, plain_fmt.clone());
+/// How the words of a message look.
+#[derive(Clone, Copy)]
+struct Words {
+    color: Color32,
+    italics: bool,
+    /// Emoticons that stand alone.
+    large: bool,
+    /// The words under a spoiler are laid out but not painted.
+    hidden: bool,
+}
+
+/// The line about a room effect, for the themes other than Steam's. A click lets
+/// it fly again.
+fn effect_line(ui: &mut Ui, t: &Theme, told: &str, name: &str) -> Response {
+    let resp = ui.horizontal(|ui| {
+        let (rect, icon) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+        effects::icon(ui, rect, name);
+        icon.union(ui.add(egui::Label::new(w::text(told, 14.0, t.text_dim)).sense(Sense::click())))
+    });
+    let resp = resp.inner.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t!("Replay effect"));
+    if resp.clicked() {
+        effects::again(ui, name);
+    }
+    resp
+}
+
+/// [`render_message`] for the themes other than Steam's, which have a place of
+/// their own for effects.
+pub fn render_said(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], from: model::SteamId) -> Option<Response> {
+    match effect_of(parts).and_then(|name| Some((name, effects::told(name, &state.persona(from).display_name())?))) {
+        Some((name, told)) => Some(effect_line(ui, t, &told, name)),
+        None => render_message(ui, t, state, parts, t.text),
+    }
+}
+
+/// Draws what a message says: text that can be selected, emoticons, links, and
+/// the boxes of spoilers, code, quotes and the like. `None` if it says nothing.
+/// The response is that of all its parts, for a menu.
+pub fn render_message(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], color: Color32) -> Option<Response> {
+    let words = Words { color, italics: false, large: only_emoticons(parts), hidden: false };
+    blocks(ui, t, state, parts, words)
+}
+
+/// Words, emoticons and links run on like text; the other parts have a place of
+/// their own.
+fn blocks(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> Option<Response> {
+    let mut all: Option<Response> = None;
+    let mut add = |resp: Option<Response>| {
+        if let Some(resp) = resp {
+            all = Some(all.take().map_or(resp.clone(), |all| all.union(resp)));
         }
+    };
+    let runs_on = |p: &Part| matches!(p, Part::Text(_) | Part::Emoticon(_) | Part::Link { .. } | Part::Mention { .. });
+    for run in parts.chunk_by(|a, b| runs_on(a) && runs_on(b)) {
+        if runs_on(&run[0]) {
+            add(line(ui, t, state, run, words));
+        } else {
+            add(block(ui, t, state, &run[0], words));
+        }
+    }
+    all
+}
+
+/// What stands in a line besides plain text.
+enum Inline {
+    Link(String),
+    Emoticon(String),
+}
+
+/// Words with the emoticons and links among them, in one selectable text.
+///
+/// shortcut: an emoticon is a wide space with the picture over it, so words
+/// that are selected with the pointer are copied without its name. "Copy" in
+/// the menu has the name. When egui can put pictures into text, use that.
+fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> Option<Response> {
+    let font = w::font(14.0);
+    let (size, high) = if words.large { (32.0, 32.0) } else { (20.0, ui.fonts_mut(|f| f.row_height(&font))) };
+    let color = if words.hidden { Color32::TRANSPARENT } else { words.color };
+    let plain = TextFormat { font_id: font, color, italics: words.italics, line_height: Some(high), ..Default::default() };
+    let accent = if words.hidden { Color32::TRANSPARENT } else { t.accent };
+    let linked = TextFormat { color: accent, underline: Stroke::new(1.0, accent), ..plain.clone() };
+    // A space that is as wide as the picture.
+    let slot = ui.fonts_mut(|f| w::font(size * size / f.glyph_width(&w::font(size), WIDE_SPACE).max(1.0)));
+
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = ui.available_width().max(1.0);
+    let mut spans: Vec<(std::ops::Range<usize>, Inline)> = Vec::new();
+    let mut put = |job: &mut LayoutJob, text: &str, format: &TextFormat, what: Option<Inline>| {
         let start = job.text.len();
-        job.append(&text[range.clone()], 0.0, link_fmt.clone());
-        let end = job.text.len();
-        link_spans.push((start..end, url));
-        cursor = range.end;
-    }
-    if cursor < text.len() {
-        job.append(&text[cursor..], 0.0, plain_fmt);
-    }
-
-    let resp = ui
-        .scope(|ui| {
-            ui.style_mut().interaction.selectable_labels = true;
-            ui.add(egui::Label::new(job.clone()).wrap().selectable(true))
-        })
-        .inner;
-
-    if !link_spans.is_empty() {
-        if let Some(pos) = resp.hover_pos() {
-            let mut hit_job = job;
-            hit_job.wrap.max_width = ui.available_width().max(resp.rect.width()).max(1.0);
-            let full_text = hit_job.text.clone();
-            let galley = ui.painter().layout_job(hit_job);
-            let c = galley.cursor_from_pos(pos - resp.rect.min);
-            let hovered_url = full_text.char_indices().nth(c.index.0).and_then(|(byte, _)| {
-                link_spans
-                    .iter()
-                    .find(|(range, _)| range.contains(&byte))
-                    .map(|(_, u)| u.clone())
-            });
-            if let Some(url) = hovered_url {
-                let no_drag = ui.input(|i| {
-                    match (i.pointer.press_origin(), i.pointer.interact_pos()) {
-                        (Some(a), Some(b)) => a.distance(b) <= 4.0,
-                        _ => true,
-                    }
-                });
-                let link_resp = resp
-                    .clone()
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(&url);
-                if no_drag && link_resp.clicked()
-                    && let Some(url) = links::validate_http_url(&url)
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
+        job.append(text, 0.0, format.clone());
+        spans.extend(what.map(|what| (start..job.text.len(), what)));
+    };
+    for (n, part) in parts.iter().enumerate() {
+        match part {
+            Part::Text(text) => {
+                // The line breaks next to a box are its edges.
+                let text = if n == 0 { text.trim_start_matches('\n') } else { text };
+                let text = if n + 1 == parts.len() { text.trim_end_matches('\n') } else { text };
+                let mut cursor = 0;
+                for (range, url) in model::chat::find_http_urls(text).into_iter().filter(|(_, u)| links::validate_http_url(u).is_some()) {
+                    put(&mut job, &text[cursor..range.start], &plain, None);
+                    put(&mut job, &text[range.clone()], &linked, Some(Inline::Link(url)));
+                    cursor = range.end;
                 }
-                return link_resp;
+                put(&mut job, &text[cursor..], &plain, None);
+            }
+            Part::Link { url, text } if links::validate_http_url(url).is_some() => put(&mut job, text, &linked, Some(Inline::Link(url.clone()))),
+            Part::Link { text, .. } => put(&mut job, text, &plain, None),
+            Part::Mention { text, .. } => {
+                let (color, background) = if ui::steam(t) { (s::hex(0x8d8d8d), s::hex(0x313236)) } else { (t.accent, Color32::TRANSPARENT) };
+                put(&mut job, text, &if words.hidden { plain.clone() } else { TextFormat { color, background, ..plain.clone() } }, None);
+            }
+            Part::Emoticon(name) => {
+                // A picture that cannot be had is read by its name.
+                let found = emoticons::texture(ui.ctx(), Kind::Emoticon, name, vec2(size, size), words.large);
+                if found == (None, false) {
+                    put(&mut job, &Kind::Emoticon.label(name), &plain, None);
+                } else {
+                    let slot = TextFormat { font_id: slot.clone(), ..plain.clone() };
+                    put(&mut job, WIDE_SPACE.encode_utf8(&mut [0; 4]), &slot, Some(Inline::Emoticon(name.clone())));
+                }
+            }
+            _ => {}
+        }
+    }
+    if job.text.trim_matches('\n').is_empty() {
+        return None;
+    }
+
+    let (at, galley, resp) = egui::Label::new(job).wrap().selectable(true).layout_in_ui(ui);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), model::chat::plain(parts)));
+    if words.hidden || !ui.is_rect_visible(resp.rect) {
+        return Some(resp);
+    }
+    egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, at, galley.clone(), words.color, Stroke::NONE);
+    let text = &galley.job.text;
+    let under = resp.hover_pos().and_then(|pos| text.char_indices().nth(galley.cursor_from_pos(pos - at).index.0)).map(|(byte, _)| byte);
+    let mut link = None;
+    for (n, (range, what)) in spans.iter().enumerate() {
+        match what {
+            Inline::Link(url) => link = link.or(under.filter(|byte| range.contains(byte)).map(|_| url)),
+            Inline::Emoticon(name) => {
+                let mut cursor = egui::text::CCursor::new(text[..range.start].chars().count());
+                cursor.prefer_next_row = true;
+                let place = galley.pos_from_cursor(cursor).translate(at.to_vec2());
+                let place = Rect::from_center_size(pos2(place.left() + size / 2.0, place.center().y), vec2(size, size));
+                emoticons::cell(ui, place, Kind::Emoticon, name, words.large, words.color);
+                emoticons::card(ui.interact(place, resp.id.with(("emoticon", n)), Sense::hover()), state, Kind::Emoticon, name);
             }
         }
+    }
+    let Some(url) = link else { return Some(resp) };
+    let no_drag = ui.input(|i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
+        (Some(a), Some(b)) => a.distance(b) <= 4.0,
+        _ => true,
+    });
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
+    if no_drag && resp.clicked() && let Some(url) = links::validate_http_url(url) {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
+    }
+    Some(resp)
+}
+
+/// As wide as the letters are high, in most fonts.
+const WIDE_SPACE: char = '\u{2003}';
+
+/// Puts `ground` behind what `add` draws, with `pad` around it.
+fn boxed(ui: &mut Ui, pad: i8, ground: impl FnOnce(Rect) -> Vec<Shape>, add: impl FnOnce(&mut Ui) -> Option<Response>) -> Option<Response> {
+    let below = ui.painter().add(Shape::Noop);
+    let inside = egui::Frame::new().inner_margin(pad).show(ui, add);
+    ui.painter().set(below, Shape::Vec(ground(inside.response.rect)));
+    Some(inside.inner.map_or(inside.response.clone(), |resp| inside.response.union(resp)))
+}
+
+/// A part with a place of its own.
+fn block(ui: &mut Ui, t: &Theme, state: &State, part: &Part, words: Words) -> Option<Response> {
+    let steam = ui::steam(t);
+    let edge = |rect: Rect, color| Shape::rect_filled(rect.with_max_x(rect.left() + 1.0), CornerRadius::ZERO, color);
+    let own = |rect: Rect| vec![Shape::rect_filled(rect, t.corner_small(), t.surface), Shape::rect_stroke(rect, t.corner_small(), Stroke::new(1.0, t.border), egui::StrokeKind::Inside)];
+    match part {
+        Part::Spoiler(inside) => {
+            // Steam blurs the words until the pointer is over them. Here they are
+            // not painted, and a haze stands in their place.
+            let id = ui.next_auto_id().with("spoiler");
+            let open = ui.ctx().read_response(id).is_some_and(|r| r.contains_pointer());
+            let ground = |rect: Rect| {
+                let mut shapes = vec![Shape::rect_filled(rect, 3, Color32::from_black_alpha(51)), Shape::rect_stroke(rect, 3, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Inside)];
+                if !open {
+                    shapes.push(Shape::rect_filled(rect.shrink(6.0), 6, words.color.gamma_multiply(0.18)));
+                }
+                shapes
+            };
+            let resp = boxed(ui, 6, ground, |ui| blocks(ui, t, state, inside, Words { hidden: words.hidden || !open, large: false, ..words }))?;
+            ui.interact(resp.rect, id, Sense::hover());
+            Some(resp)
+        }
+        Part::Quote(inside) => {
+            ui.add_space(4.0);
+            let ground = |rect: Rect| {
+                if !steam {
+                    return vec![Shape::rect_filled(rect, t.corner_small(), t.surface), edge(rect, t.accent)];
+                }
+                // 80 % at the top, half in the middle, 20 % at the foot.
+                let fades = |p: Pos2| {
+                    let k = (p.y - rect.top()) / rect.height().max(1.0);
+                    s::hex(0x404853).gamma_multiply(if k < 0.4 { 0.8 - 0.75 * k } else { 0.5 - 0.5 * (k - 0.4) })
+                };
+                vec![Shape::mesh(s::shaded(rect, 1, 10, 0.0, fades)), edge(rect, s::hex(0x737a86))]
+            };
+            let color = if words.hidden || !steam { words.color } else { s::hex(0xbcc3cf) };
+            let resp = boxed(ui, 14, ground, |ui| blocks(ui, t, state, inside, Words { color, italics: true, large: false, ..words }));
+            ui.add_space(4.0);
+            resp
+        }
+        Part::Code(text) | Part::Pre(text) => {
+            let ground = |rect: Rect| {
+                if !steam {
+                    return own(rect);
+                }
+                let fades = |p: Pos2| {
+                    let k = (p.x - rect.left()) / rect.width().max(1.0);
+                    s::hex(0x070a0e).gamma_multiply(if k < 0.3 { 0.4 } else { (0.4 - 0.8 * (k - 0.3)).max(0.0) })
+                };
+                let color = if matches!(part, Part::Code(_)) { s::hex(0x008800) } else { s::hex(0x006688) };
+                let mut shapes = vec![Shape::mesh(s::shaded(rect, 10, 1, 0.0, fades))];
+                shapes.extend(Shape::dashed_line(&[rect.left_top(), rect.left_bottom()], Stroke::new(1.0, color), 3.0, 3.0));
+                shapes
+            };
+            let color = if words.hidden { Color32::TRANSPARENT } else if steam { Color32::WHITE } else { t.text };
+            let resp = boxed(ui, 14, ground, |ui| {
+                ui.set_width(ui.available_width());
+                Some(ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(13.0).color(color)).wrap().selectable(!words.hidden)))
+            });
+            ui.add_space(if steam { 16.0 } else { 4.0 });
+            resp
+        }
+        Part::Random { min, max, result } => {
+            let wide = max.to_string().len();
+            let digits = format!("{result:0>wide$}");
+            let shown = digits.trim_start_matches('0').len().max(1);
+            Some(result_row(ui, words, &format!("/random {min}-{max} : "), &result.to_string(), |ui, mut at| {
+                for (n, digit) in digits.chars().enumerate() {
+                    let place = Rect::from_center_size(at + vec2(7.0, 0.0), vec2(14.0, 18.0));
+                    ui.painter().rect(place, 4, Color32::from_rgba_unmultiplied(0x53, 0x53, 0x53, 0x80), Stroke::new(1.0, s::hex(0x1c1c1d)), egui::StrokeKind::Inside);
+                    // The zeros in front of the number are faint.
+                    let color = Color32::WHITE.gamma_multiply(if n + shown < digits.len() { 0.3 } else { 1.0 });
+                    ui.painter().text(place.center(), Align2::CENTER_CENTER, digit, w::font(14.0), color);
+                    at.x += 14.0;
+                }
+                at.x
+            }))
+        }
+        Part::Flip(heads) => {
+            let side = if *heads { t!("Heads") } else { t!("Tails") };
+            Some(result_row(ui, words, "/flip:", side, |ui, at| {
+                // A coin that lies there, with the edge under it.
+                let coin = at + vec2(20.0, 0.0);
+                ui.painter().add(egui::epaint::EllipseShape::filled(coin + vec2(0.0, 3.0), vec2(12.0, 6.0), s::hex(0x6b6b6b)));
+                ui.painter().add(egui::epaint::EllipseShape::filled(coin, vec2(12.0, 6.0), s::hex(0xb3b3b3)));
+                let words = ui.painter().text(coin + vec2(18.0, 0.0), Align2::LEFT_CENTER, side.to_uppercase(), w::font(14.0), if ui::steam(t) { Color32::WHITE } else { t.text });
+                words.right()
+            }))
+        }
+        Part::Sticker(_) if words.hidden => None,
+        Part::Sticker(name) => Some(emoticons::sticker(ui, state, name)),
+        // Who does it stands in front, which the chats draw.
+        Part::Me(inside) => blocks(ui, t, state, inside, Words { italics: !steam, ..words }),
+        Part::Effect(_) | Part::Text(_) | Part::Emoticon(_) | Part::Link { .. } | Part::Mention { .. } => None,
+    }
+}
+
+/// A command with what Steam made of it, in one row. `add` draws the result from
+/// the place it is given, and returns where it ends.
+fn result_row(ui: &mut Ui, words: Words, command: &str, result: &str, add: impl FnOnce(&Ui, Pos2) -> f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), format!("{command} {result}")));
+    if !words.hidden {
+        let command = ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, command, w::font(14.0), words.color);
+        add(ui, pos2(command.right(), rect.center().y));
     }
     resp
 }
@@ -232,8 +468,8 @@ pub fn context_menu_items(ui: &mut Ui, _t: &Theme, text: &str, media: &[ChatMedi
 }
 
 /// Render inline media previews (trusted images, click-to-load external images,
-/// YouTube video cards, and masked `[url=...]` link chips) below message text.
-pub fn render_media(ui: &mut Ui, t: &Theme, text: &str, media: &[ChatMedia]) {
+/// and YouTube video cards) below message text.
+pub fn render_media(ui: &mut Ui, t: &Theme, media: &[ChatMedia]) {
     if media.is_empty() {
         return;
     }
@@ -328,28 +564,8 @@ pub fn render_media(ui: &mut Ui, t: &Theme, text: &str, media: &[ChatMedia]) {
                     }
                 }
             }
-            ChatMediaKind::Link => {
-                if let Some(label) = m.label.as_deref().filter(|l| !l.trim().is_empty()) {
-                    if !text.contains(&m.url) {
-                        ui.add_space(3.0);
-                        let chip = ui
-                            .add(
-                                egui::Button::new(w::text(format!("{}  {label}", icons::LINK), 12.5, t.accent))
-                                    .fill(t.surface)
-                                    .stroke(Stroke::new(1.0, t.border))
-                                    .corner_radius(t.corner_small()),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(&m.url);
-                        if chip.clicked() {
-                            if let Some(url) = links::validate_http_url(&m.url) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
-                            }
-                        }
-                        media_context_menu(chip, &m.url);
-                    }
-                }
-            }
+            // The message has it among its words.
+            ChatMediaKind::Link => {}
         }
     }
 }
@@ -453,7 +669,15 @@ mod tests {
             copy_text("", std::slice::from_ref(&img)),
             "https://images.steamusercontent.com/ugc/1/shot.png"
         );
-        assert_eq!(toast_preview("", &[img]), "[Image]");
+        assert_eq!(toast_preview("", "", &[img], "Wren"), "[Image]");
+        for (raw, seen) in [
+            ("hi [emoticon]steamhappy[/emoticon]", "hi :steamhappy:"),
+            ("he [spoiler]dies[/spoiler]", "<spoiler>"),
+            (r#"[sticker type="Dog"][/sticker]"#, "Wren sent a sticker"),
+            (r#"[roomeffect type="snow"][/roomeffect]"#, "Wren made it snow!"),
+        ] {
+            assert_eq!(toast_preview(raw, &model::chat::parse(raw).0, &[], "Wren"), seen);
+        }
     }
 
     #[test]
@@ -504,9 +728,10 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(raw, |ui| {
-            let r = render_message_text(ui, &t, "see https://example.com/a for info", &media, t.text);
+            let parts = parts("", "see https://example.com/a for info");
+            let r = render_message(ui, &t, &State::default(), &parts, t.text).unwrap();
             r.context_menu(|ui| context_menu_items(ui, &t, "see https://example.com/a for info", &media));
-            render_media(ui, &t, "see https://example.com/a for info", &media);
+            render_media(ui, &t, &media);
             show_lightbox(ui.ctx(), &t);
         });
         out.textures_delta.clear();

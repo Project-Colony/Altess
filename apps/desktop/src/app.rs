@@ -782,7 +782,7 @@ impl SteamApp {
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
-                    let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
+                    let body = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name);
                     let to = ChatTarget::Friend(m.friend);
                     let news = News::Message { from: m.from, to, text: body.clone() };
                     self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);
@@ -803,7 +803,7 @@ impl SteamApp {
                         if should {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
-                            let preview = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
+                            let preview = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender);
                             let to = ChatTarget::Group(m.group_id);
                             let news = News::Message { from: m.from, to, text: preview.clone() };
                             self.alert(now, hidden, group_name, format!("{sender}: {preview}"), TrayCmd::Chat(to), news);

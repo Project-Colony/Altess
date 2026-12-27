@@ -2,7 +2,9 @@
 //! reactions/mentions/invites, member sidebar, and group management dialogs.
 //! Reused across Community, the undocked Friends & Chat window, and the overlay.
 
-use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, format_time, game_invite_card};
+use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, emoticon_menu, format_time, game_invite_card};
+use crate::steam::effects;
+use crate::steam::picker::{self, Completion};
 use client::{ChatRecipient, Command, State};
 use egui::{Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::Action;
@@ -14,8 +16,6 @@ use model::{
 use std::collections::{BTreeSet, HashMap, HashSet};
 use ui::widgets::EditMenu;
 use ui::{Theme, icons, widgets as w};
-
-const QUICK_REACTIONS: &[&str] = &["👍", "❤️", "😂", "😮", "🎉", "🔥"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatTarget {
@@ -445,7 +445,7 @@ fn message_feed(
     ui.allocate_ui_with_layout(vec2(ui.available_width(), list_h), Layout::top_down(Align::Min), |ui| {
         ui.set_min_height(list_h);
         ui.set_max_height(list_h);
-        egui::ScrollArea::vertical()
+        let place = egui::ScrollArea::vertical()
             .id_salt(("gc-msgs", g.id, chat_id))
             .max_height(list_h)
             .min_scrolled_height(list_h)
@@ -483,7 +483,7 @@ fn message_feed(
                         last = None;
                         continue;
                     }
-                    if m.text.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
+                    if m.raw.is_empty() && m.text.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                         continue;
                     }
                     let new_group = last.is_none_or(|(from, time)| from != m.from || m.time.saturating_sub(time) > 300);
@@ -513,7 +513,9 @@ fn message_feed(
                     }
                     last = Some((m.from, m.time));
                 }
-            });
+            })
+            .inner_rect;
+        effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     });
 
     ui.add_space(gap);
@@ -538,16 +540,23 @@ fn message_feed(
             };
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(perms.can_chat, |ui| {
+                    let field = ui.scope_id().with(("gc-field", g.id, chat_id));
+                    let names = Completion::keys(ui, state, client, field, input);
                     let edit = ui
                         .add(
                             egui::TextEdit::singleline(input)
+                                .id(field)
                                 .hint_text(w::text(hint, 14.0, t.text_faint))
                                 .font(w::font(14.5))
                                 .frame(egui::Frame::NONE)
-                                .desired_width((ui.available_width() - 80.0).max(0.0)),
+                                .desired_width((ui.available_width() - 120.0).max(0.0)),
                         )
                         .with_edit_menu();
                     let send = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if let Some(command) = emoticon_menu(ui, t, state, client, field, input) {
+                        client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text: command });
+                    }
+                    names.show(ui, t, field, input, edit.rect.expand2(vec2(0.0, 8.0)));
                     chat_attachment_menu(ui, t, client, ChatRecipient::Group { group_id: g.id, chat_id }, in_overlay);
                     let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !input.trim().is_empty() {
@@ -638,26 +647,15 @@ fn group_message_body(
     actions: &mut Vec<Action>,
 ) {
     let can_delete = m.from == state.steam_id || perms.can_kick;
+    let react = |reaction: Option<(i32, String, bool)>| {
+        if let Some((reaction_type, reaction, add)) = reaction {
+            client.send(Command::UpdateGroupReaction { group_id: g.id, chat_id, timestamp: m.time as u32, ordinal: m.ordinal, reaction_type, reaction, add });
+        }
+    };
     let populate_menu = |ui: &mut Ui| {
-        ui.horizontal(|ui| {
-            for emoji in QUICK_REACTIONS {
-                if ui.small_button(*emoji).clicked() {
-                    let already = m.reactions.iter().any(|r| r.reaction == *emoji && r.reacted);
-                    client.send(Command::UpdateGroupReaction {
-                        group_id: g.id,
-                        chat_id,
-                        timestamp: m.time as u32,
-                        ordinal: m.ordinal,
-                        reaction_type: 1,
-                        reaction: (*emoji).to_string(),
-                        add: !already,
-                    });
-                    ui.close();
-                }
-            }
-        });
+        react(picker::reaction_entries(ui, t, state, client, &m.reactions));
         super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
-        if can_delete && m.ordinal > 0 && ui.button(w::text(format!("{}  {}", icons::TRASH, t!("Delete message")), 13.5, t.danger)).clicked() {
+        if can_delete && ui.button(w::text(format!("{}  {}", icons::TRASH, t!("Delete message")), 13.5, t.danger)).clicked() {
             client.send(Command::DeleteGroupMessages { group_id: g.id, chat_id, messages: vec![(m.time as u32, m.ordinal)] });
             ui.close();
         }
@@ -668,10 +666,8 @@ fn group_message_body(
         .corner_radius(t.corner_small())
         .inner_margin(if m.mentioned_me { Margin::symmetric(6, 2) } else { Margin::ZERO })
         .show(ui, |ui| {
-            if !m.text.is_empty() {
-                text_resp = Some(super::chat_render::render_message_text(ui, t, &m.text, &m.media, t.text));
-            }
-            super::chat_render::render_media(ui, t, &m.text, &m.media);
+            text_resp = super::chat_render::render_said(ui, t, state, &super::chat_render::parts(&m.raw, &m.text), m.from);
+            super::chat_render::render_media(ui, t, &m.media);
             if let Some(inv) = &m.invite {
                 let mut join = None;
                 game_invite_card(ui, t, state, inv, m.from == state.steam_id, &mut join);
@@ -686,26 +682,7 @@ fn group_message_body(
                     actions.push(a);
                 }
             }
-            if !m.reactions.is_empty() {
-                ui.add_space(2.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for rx in &m.reactions {
-                        let label = format!("{} {}", rx.reaction, rx.count);
-                        if w::chip(ui, t, &label, rx.reacted).clicked() {
-                            client.send(Command::UpdateGroupReaction {
-                                group_id: g.id,
-                                chat_id,
-                                timestamp: m.time as u32,
-                                ordinal: m.ordinal,
-                                reaction_type: rx.reaction_type,
-                                reaction: rx.reaction.clone(),
-                                add: !rx.reacted,
-                            });
-                        }
-                    }
-                });
-            }
+            react(picker::reactions(ui, t, state, client, &m.reactions, None));
         })
         .response;
 

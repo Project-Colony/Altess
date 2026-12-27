@@ -2,6 +2,8 @@
 
 use super::chat_image_picker::{IMAGE_EXTENSIONS, ImagePicker};
 use super::group_chat::{self, ChatTarget, GroupUiState};
+use crate::steam::effects;
+use crate::steam::picker::{self, Completion, Picked};
 use ui::widgets::EditMenu;
 use i18n::t;
 use client::{ChatAttachment, ChatRecipient, Client, Command, Event, State};
@@ -289,6 +291,17 @@ pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, client: &impl Sender,
     attach(ui, t, client, recipient, in_overlay, selection.and_then(|r| r.inner));
 }
 
+/// The button with the emoticon picker. Returns the command for a sticker or an
+/// effect that was chosen; an emoticon goes into the field.
+pub(super) fn emoticon_menu(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, field: egui::Id, input: &mut String) -> Option<String> {
+    let button = w::icon_button(ui, t, icons::SMILEY, t!("Emoticon Picker"), false, 0);
+    let picked = picker::popup(&button, t, state, client, true)?;
+    if let Picked::Emoticon(name) = &picked {
+        picker::insert(ui.ctx(), field, input, &format!(":{name}:"), None);
+    }
+    picked.message()
+}
+
 /// Finds the picture for `picked` and asks before it is sent. Call it on every
 /// frame: the question stays from one to the next.
 pub(crate) fn attach(ui: &mut Ui, t: &Theme, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool, picked: Option<Attach>) {
@@ -359,7 +372,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
     let gap = 8.0;
     let spacing = ui.spacing().item_spacing.y;
     let list = (height - composer - gap - spacing).floor().max(40.0);
-    egui::ScrollArea::vertical()
+    let place = egui::ScrollArea::vertical()
         .id_salt(("chat", friend))
         .max_height(list)
         .min_scrolled_height(list)
@@ -371,7 +384,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
             }
             let mut last: Option<(SteamId, u64)> = None;
             // Nothing to show (e.g. markup we don't draw): skip it.
-            for m in msgs.iter().filter(|m| !m.text.is_empty() || !m.media.is_empty() || m.invite.is_some() || m.group_invite.is_some()) {
+            for m in msgs.iter().filter(|m| !m.raw.is_empty() || !m.text.is_empty() || m.invite.is_some() || m.group_invite.is_some()) {
                 let new_group = last.is_none_or(|(from, time)| from != m.from || m.time.saturating_sub(time) > 300);
                 if new_group {
                     ui.add_space(10.0);
@@ -393,7 +406,9 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                 ui.label(w::text(t!("{name} is typing…", name = state.persona(friend).name), 12.5, t.text_faint).italics());
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
-        });
+        })
+        .inner_rect;
+    effects::follow(ui, ui.scope_id().with(("chat-effects", friend)), place, msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     ui.add_space(gap);
     let r = egui::Frame::new()
         .fill(t.raised)
@@ -403,17 +418,24 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let before = input.len();
+                let field = ui.scope_id().with(("chat-field", friend));
+                let names = Completion::keys(ui, state, client, field, input);
                 let r = ui.add(
                     egui::TextEdit::singleline(input)
+                        .id(field)
                         .hint_text(w::text(t!("Message {name}", name = state.persona(friend).name), 14.0, t.text_faint))
                         .font(w::font(14.5))
                         .frame(egui::Frame::NONE)
-                        .desired_width((ui.available_width() - 80.0).max(0.0)),
+                        .desired_width((ui.available_width() - 120.0).max(0.0)),
                 ).with_edit_menu();
                 if input.len() > before && before == 0 {
                     client.send(Command::Typing { to: friend });
                 }
                 let send = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if let Some(command) = emoticon_menu(ui, t, state, client, field, input) {
+                    client.send(Command::SendMessage { to: friend, text: command });
+                }
+                names.show(ui, t, field, input, r.rect.expand2(vec2(0.0, 8.0)));
                 chat_attachment_menu(ui, t, client, ChatRecipient::Friend(friend), in_overlay);
                 let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                 if (send || clicked) && !input.trim().is_empty() {
@@ -464,16 +486,27 @@ pub(super) fn chat_message_continuation(ui: &mut Ui, body: impl FnOnce(&mut Ui))
         .show(ui, body);
 }
 
-/// One message: its text, media previews, plus any game invite or group chat invite card.
+/// One message: its text, media previews, reactions, plus any game invite or group chat invite card.
 fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &model::ChatMessage, join: &mut Option<Action>) {
-    if !m.text.is_empty() && !(m.invite.is_some() && m.text.contains("steam://run/")) {
-        let resp = super::chat_render::render_message_text(ui, t, &m.text, &m.media, t.text);
-        resp.context_menu(|ui| super::chat_render::context_menu_items(ui, t, &m.text, &m.media));
+    let react = |reaction: Option<(i32, String, bool)>| {
+        if let Some((reaction_type, reaction, add)) = reaction {
+            client.send(Command::UpdateFriendReaction { friend: m.friend, timestamp: m.time as u32, ordinal: m.ordinal, reaction_type, reaction, add });
+        }
+    };
+    let menu = |ui: &mut Ui| {
+        react(picker::reaction_entries(ui, t, state, client, &m.reactions));
+        super::chat_render::context_menu_items(ui, t, &m.text, &m.media);
+    };
+    let mut said = None;
+    if !(m.invite.is_some() && m.text.contains("steam://run/")) {
+        said = super::chat_render::render_said(ui, t, state, &super::chat_render::parts(&m.raw, &m.text), m.from);
     }
-    super::chat_render::render_media(ui, t, &m.text, &m.media);
-    if m.text.is_empty() && !m.media.is_empty() {
-        let (_, filler) = ui.allocate_exact_size(vec2(1.0, 1.0), Sense::click());
-        filler.context_menu(|ui| super::chat_render::context_menu_items(ui, t, &m.text, &m.media));
+    super::chat_render::render_media(ui, t, &m.media);
+    if said.is_none() && !m.media.is_empty() {
+        said = Some(ui.allocate_exact_size(vec2(1.0, 1.0), Sense::click()).1);
+    }
+    if let Some(said) = said {
+        said.context_menu(menu);
     }
     if let Some(inv) = &m.invite {
         game_invite_card(ui, t, state, inv, m.from == state.steam_id, join);
@@ -481,6 +514,7 @@ fn message(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, m: &mode
     if let Some(ginv) = &m.group_invite {
         group_chat::invite_card(ui, t, state, client, ginv, m.from == state.steam_id, join);
     }
+    react(picker::reactions(ui, t, state, client, &m.reactions, Some(m.friend)));
 }
 
 pub(crate) fn game_invite_card(ui: &mut Ui, t: &Theme, state: &State, inv: &model::GameInvite, mine: bool, join: &mut Option<Action>) {
@@ -554,7 +588,7 @@ fn friend_list(ui: &mut Ui, t: &Theme, state: &State, filter: &str, selected: Op
                 let status = if state.is_typing(p.steam_id) {
                     "typing…".to_string()
                 } else if let Some(m) = state.chats.get(&p.steam_id).and_then(|c| c.last()) {
-                    super::chat_render::toast_preview(&m.text, &m.media)
+                    super::chat_render::toast_preview(&m.raw, &m.text, &m.media, &state.persona(m.from).display_name())
                 } else {
                     crate::shell::status_text(state, p)
                 };

@@ -90,6 +90,12 @@ fn dressed(menu: Popup) -> Popup {
     menu.style(style as fn(&mut Style)).close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
+/// Something else than entries on the ground of a menu, over `button` or under it.
+pub(super) fn board<R>(button: &Response, align: egui::RectAlign, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let shown = dressed(Popup::menu(button)).id(popup_id(button.id)).align(align).show(|ui| filled(ui, |rows| rows.place(add)));
+    shown.map(|shown| shown.inner)
+}
+
 /// The menu of a click with the right button on `resp`.
 fn context(resp: &Response, add: impl FnOnce(&mut Rows)) {
     dressed(Popup::context_menu(resp)).id(popup_id(resp.id)).show(|ui| filled(ui, add));
@@ -98,6 +104,11 @@ fn context(resp: &Response, add: impl FnOnce(&mut Rows)) {
 impl Rows<'_> {
     pub fn ui(&self) -> &Ui {
         self.ui
+    }
+
+    /// Something that is no entry.
+    pub fn place<R>(&mut self, add: impl FnOnce(&mut Ui) -> R) -> R {
+        add(self.ui)
     }
 
     fn row(&mut self, label: &str, look: Row) -> Response {
