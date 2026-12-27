@@ -88,7 +88,11 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
                     for f in &data.forums {
                         let on = f.name == data.forum || f.path == forum || forum.is_empty() && f.path == "discussions/0/";
                         if parts::option(ui, &f.name, Some(&parts::count(f.threads)), on, 14.0).clicked() && !on {
-                            io.go(View::Forum { app, forum: f.path.clone() });
+                            if f.path.starts_with("https:") {
+                                crate::links::open_http(&f.path);
+                            } else {
+                                io.go(View::Forum { app, forum: f.path.clone() });
+                            }
                         }
                     }
                 });

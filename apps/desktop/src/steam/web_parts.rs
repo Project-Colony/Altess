@@ -214,7 +214,7 @@ pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: s
             let text = p.layout_no_wrap(label.clone(), w::font(14.0), Color32::PLACEHOLDER);
             let rect = Rect::from_min_max(pos2(right - text.size().x, y - 10.0), pos2(right, y + 10.0));
             let resp = (!on).then(|| web::spot(ui, (id, "page", n), rect, &label));
-            let color = if on { current } else { w::mix(Color32::WHITE, web::LINK, resp.as_ref().map_or(0.0, |r| web::over(ui, r))) };
+            let color = if n.is_none() { words } else if on { current } else { w::mix(Color32::WHITE, web::LINK, resp.as_ref().map_or(0.0, |r| web::over(ui, r))) };
             s::galley(&p, pos2(rect.left(), y), Align::Min, text, color);
             if resp.is_some_and(|r| r.clicked()) {
                 to = n;
@@ -269,6 +269,8 @@ pub fn act(ui: &mut Ui, glyph: Option<Glyph>, label: &str, words: bool, on: bool
     let mut x = rect.left() + 11.0;
     if let Some(glyph) = glyph {
         let middle = if text.is_some() { rect.left() + 17.0 } else { rect.center().x };
+        // An award is golden.
+        let ink = if glyph.0 == glyphs::RIBBON.0 { hex(0xffc82c) } else { ink };
         glyphs::paint(ui, Rect::from_center_size(pos2(middle, rect.center().y), Vec2::splat(16.0)), glyph, ink);
         x = rect.left() + 33.0;
     }

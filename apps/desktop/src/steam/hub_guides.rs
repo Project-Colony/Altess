@@ -255,6 +255,7 @@ fn row(ui: &mut Ui, guide: &Shared) -> Response {
 
 /// The search, the categories to tick, and the ways to browse.
 fn side(ui: &mut Ui, choice: &mut Choice) {
+    ui.add_space(5.0);
     if parts::search_box(ui, "guides", &mut choice.typed, t!("Search guides")) {
         choice.search = choice.typed.trim().to_owned();
         if choice.sort == "home" && !choice.search.is_empty() {
@@ -296,7 +297,7 @@ fn side(ui: &mut Ui, choice: &mut Choice) {
         }
     });
     ui.add_space(14.0);
-    parts::panel(ui, Margin { left: 11, right: 0, top: 10, bottom: 18 }, |ui| {
+    parts::panel(ui, Margin { left: 11, right: 0, top: 10, bottom: 23 }, |ui| {
         parts::panel_title(ui, t!("Browse by:"));
         ui.add_space(10.0);
         for (i, (sort, label)) in sorts().into_iter().enumerate() {

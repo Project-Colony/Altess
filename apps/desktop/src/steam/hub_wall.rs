@@ -758,7 +758,7 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
         // Its links and pictures belong to the card here: a click opens it.
         let doc = rich::parse(&post.html);
         let quiet = |blocks: &[rich::Block]| rich::Doc { blocks: blocks.to_vec(), links: vec![String::new(); doc.links.len()] };
-        for block in doc.blocks.iter().take(12) {
+        for (i, block) in doc.blocks.iter().take(12).enumerate() {
             if ui.cursor().top() > area.bottom() {
                 break;
             }
@@ -768,7 +768,9 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
                     let ratio = w::first_texture(ui, &[&url], vec2(280.0, 92.0)).1.map_or(0.33, |tex| tex.size.y / tex.size.x);
                     let (rect, _) = ui.allocate_exact_size(vec2(280.0, (280.0 * ratio).round()), Sense::hover());
                     w::paint_cover(ui, rect, &url, CornerRadius::ZERO);
-                    ui.add_space(12.0);
+                    // A title keeps more room over it.
+                    let title = matches!(doc.blocks.get(i + 1), Some(rich::Block::Para(p)) if p.first().is_some_and(|s| s.style.heading > 0));
+                    ui.add_space(if title { 12.0 } else { 5.0 });
                 }
                 other => {
                     rich::show_as(ui, &rest, &quiet(std::slice::from_ref(other)), (14.0, 22.0, 10.0));
