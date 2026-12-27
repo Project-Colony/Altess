@@ -3472,6 +3472,7 @@ name = "model"
 version = "1.0.0-rc8"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6853,6 +6854,16 @@ dependencies = [
 [[package]]
 name = "vk_overlay"
 version = "1.0.0-rc8"
+
+[[package]]
+name = "voice"
+version = "1.0.0-rc8"
+dependencies = [
+ "libloading 0.8.9",
+ "model",
+ "serde_json",
+ "tracing",
+]
 
 [[package]]
 name = "walkdir"

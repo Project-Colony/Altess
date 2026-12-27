@@ -27,6 +27,7 @@ i18n = { path = "crates/i18n" }
 depot = { path = "crates/depot" }
 video = { path = "crates/video" }
 themes = { path = "crates/themes" }
+voice = { path = "crates/voice" }
 
 # Protocol
 prost = "0.14"
