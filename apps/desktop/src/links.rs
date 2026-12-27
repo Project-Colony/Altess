@@ -46,11 +46,11 @@ pub fn validate_http_url(raw: &str) -> Option<reqwest::Url> {
     Some(parsed)
 }
 
-/// The session that shows Steam's own pages in a window of Aurora, while it is
-/// online and the setting allows it.
+/// The session that shows Steam's own pages in Aurora, while it is online and
+/// the setting allows it.
 static WEB_WINDOW: Mutex<Option<client::Client>> = Mutex::new(None);
 
-/// For tests that change [`WEB_WINDOW`]: one of them at a time.
+/// For tests that change what is static here: one of them at a time.
 #[cfg(test)]
 pub static WINDOW_IN_TESTS: Mutex<()> = Mutex::new(());
 
@@ -70,9 +70,133 @@ pub fn steam_pages() -> bool {
     STEAM_PAGES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Open an `https://` or `http://` URL: a page of Steam in Aurora's signed-in
-/// window, anything else in the user's browser.
+/// Where the store, the community and the other pages of Steam's website open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WebPages {
+    /// Aurora's own page where it has one, and Steam's in the main window for the rest.
+    #[default]
+    Own,
+    /// Steam's page in the main window, also where Aurora has its own.
+    Steam,
+    /// Aurora's own pages, and a second window for the rest.
+    Window,
+    /// Aurora's own pages, and the browser for the rest.
+    Browser,
+}
+
+/// What [`place`] goes by, besides the address.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Web {
+    pub choice: WebPages,
+    /// The main window can show pages of the website: it has the Steam interface,
+    /// and neither Big Picture nor the overlay is in front of it.
+    pub main: bool,
+    /// The account, whose own pages have Steam's address too.
+    pub me: model::SteamId,
+}
+
+static WEB: Mutex<Web> = Mutex::new(Web { choice: WebPages::Own, main: false, me: 0 });
+
+pub fn use_web(web: Web) {
+    *WEB.lock().unwrap() = web;
+}
+
+fn web() -> Web {
+    *WEB.lock().unwrap()
+}
+
+/// Where an address leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Aurora's own page, with its argument.
+    Own(String, Option<String>),
+    /// The page of Steam's website, in the main window.
+    Main,
+    /// The page of Steam's website, in the second window.
+    Window,
+    Browser,
+}
+
+/// Where a page of Steam's website goes, when it is the website that is wanted.
+/// `online`: Aurora can show such pages at all. What is paid never starts in the
+/// main window: its pages end when they are left, and a payment must not.
+fn website(url: &reqwest::Url, web: Web, online: bool) -> Place {
+    if !online || !client::web_window::is_steam_page(url) || web.choice == WebPages::Browser {
+        Place::Browser
+    } else if !web.main || web.choice == WebPages::Window || client::web_window::is_payment(url) {
+        Place::Window
+    } else {
+        Place::Main
+    }
+}
+
+fn place_with(url: &str, web: Web, online: bool) -> Option<Place> {
+    let steams = validate_http_url(url).map(|url| website(&url, web, online));
+    if web.choice == WebPages::Steam && steams == Some(Place::Main) {
+        return steams;
+    }
+    in_app(url).map(|(page, arg)| Place::Own(page, arg)).or(steams)
+}
+
+/// Where a link to `url` leads. `None`: not an address of the web, nor a
+/// `steam://` link to a page.
+pub fn place(url: &str) -> Option<Place> {
+    place_with(url, web(), in_window())
+}
+
+/// The page of Steam's website that takes the place of this one of Aurora, for
+/// people who have chosen Steam's pages. Not when the argument does something
+/// or names something that only Aurora's page can show.
+pub fn instead(page: &str, arg: Option<&str>) -> Option<String> {
+    instead_with(page, arg, web(), in_window())
+}
+
+fn instead_with(page: &str, arg: Option<&str>, web: Web, online: bool) -> Option<String> {
+    if web.choice != WebPages::Steam || page == crate::steam::web_page::PAGE || retained_page_arg(page, arg) != arg {
+        return None;
+    }
+    let only_here = match (page, arg.unwrap_or_default()) {
+        // A chat, or the link of a friend.
+        ("community", arg) => !matches!(arg, "" | "friends" | "invites" | "players" | "add"),
+        ("support", arg) => arg.starts_with("ticket:"),
+        _ => false,
+    };
+    let url = crate::steam::shell::address(page, arg, web.me).filter(|_| !only_here)?;
+    let steams = website(&validate_http_url(&url)?, web, online);
+    (steams == Place::Main).then_some(url)
+}
+
+/// Steps to pages in the main window, until the app comes to them.
+static ASKED: Mutex<Vec<extensions::Action>> = Mutex::new(Vec::new());
+
+fn ask(page: String, arg: Option<String>) {
+    ASKED.lock().unwrap().push(extensions::Action::Navigate { page, arg });
+}
+
+/// The steps that [`open_http`] and [`open_link`] have kept for the main window.
+pub(crate) fn take_pages() -> Vec<extensions::Action> {
+    std::mem::take(&mut *ASKED.lock().unwrap())
+}
+
+/// Open an `https://` or `http://` URL: a page of Steam in Aurora, as chosen in
+/// the settings, anything else in the user's browser. It is always Steam's page,
+/// also where Aurora has its own; a link to either goes through [`web_action`].
 pub fn open_http(url: &str) -> bool {
+    let Some(mut parsed) = validate_http_url(url) else { return false };
+    match website(&parsed, web(), in_window()) {
+        Place::Main => {
+            let _ = parsed.set_scheme("https");
+            ask(crate::steam::web_page::PAGE.into(), Some(parsed.into()));
+            true
+        }
+        Place::Window => open_in_window(url),
+        _ => open_in_browser(url),
+    }
+}
+
+/// Open a page of Steam in the second window, which leaves the main one as it
+/// is. Anything else goes to the user's browser.
+pub fn open_in_window(url: &str) -> bool {
     let Some(mut parsed) = validate_http_url(url) else { return false };
     if client::web_window::is_steam_page(&parsed)
         && let Some(client) = &*WEB_WINDOW.lock().unwrap()
@@ -97,14 +221,28 @@ pub fn open_in_browser(url: &str) -> bool {
     open::that_detached(parsed.as_str()).is_ok()
 }
 
-/// Whether pages of Steam's website open in a window of Aurora now.
+/// Whether pages of Steam's website open in Aurora now, and a payment in its second window.
 pub fn in_window() -> bool {
     WEB_WINDOW.lock().unwrap().is_some()
 }
 
 /// The hint of a button that opens a page of Steam's website.
 pub fn where_it_opens() -> &'static str {
-    if in_window() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
+    where_opens("https://steamcommunity.com/")
+}
+
+/// The hint of a button that opens this page of Steam's website.
+pub fn where_opens(url: &str) -> &'static str {
+    opens_elsewhere(url).unwrap_or(i18n::t!("Opens Steam's page"))
+}
+
+/// [`where_opens`] when that is not the main window.
+pub fn opens_elsewhere(url: &str) -> Option<&'static str> {
+    match validate_http_url(url).map(|url| website(&url, web(), in_window())) {
+        Some(Place::Main) => None,
+        Some(Place::Window) => Some(i18n::t!("Opens in a window of Aurora")),
+        _ => Some(i18n::t!("Opens in your browser")),
+    }
 }
 
 /// The web page of a player's profile, from a Steam ID a game gave us.
@@ -146,20 +284,21 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
     let host = host.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     let parts: Vec<&str> = path.split(['?', '#']).next().unwrap_or_default().split('/').filter(|p| !p.is_empty()).collect();
-    match (host, parts.as_slice()) {
-        ("steamcommunity.com", [kind, who, more @ ..]) if kind.eq_ignore_ascii_case("profiles") || kind.eq_ignore_ascii_case("id") => {
-            // Profile lists Aurora shows itself; anything else opens the profile.
-            let section = match more.first().map(|s| s.to_ascii_lowercase()).as_deref() {
-                Some("games") => "/games",
-                Some("badges") => "/badges",
-                Some("recommended" | "reviews") => "/reviews",
-                Some("groups") => "/groups",
-                Some("groupscommon") => "/groupscommon",
-                _ => "",
-            };
-            let who = if kind.eq_ignore_ascii_case("id") { format!("id:{who}") } else { who.parse::<u64>().ok()?.to_string() };
-            return Some(("profile".into(), Some(format!("{who}{section}"))));
+    let me = web().me;
+    let page = |page: &str, arg: Option<&str>| Some((page.to_string(), arg.map(String::from)));
+    let own = match (host, parts.as_slice()) {
+        // The profile of the account that is signed in.
+        ("steamcommunity.com", [my, ..]) if my.eq_ignore_ascii_case("my") && me != 0 => {
+            return in_app(&format!("https://steamcommunity.com/profiles/{me}{}", &path.trim_start_matches('/')[2..]));
         }
+        ("steamcommunity.com", [kind, who, more @ ..]) if kind.eq_ignore_ascii_case("id") => in_profile(&format!("id:{who}"), false, more, path),
+        ("steamcommunity.com", [kind, who, more @ ..]) if kind.eq_ignore_ascii_case("profiles") => {
+            let id = who.parse::<u64>().ok()?;
+            in_profile(&id.to_string(), id == me && me != 0, more, path)
+        }
+        ("steamcommunity.com", []) if !path.contains("subsection=") => page(crate::builtin::community_home::PAGE, None),
+        ("steamcommunity.com", []) if path.contains("subsection=broadcasts") => page(crate::builtin::community_home::PAGE, Some("broadcasts")),
+        ("steamcommunity.com", ["broadcast", "watch", id]) => page(crate::builtin::community_home::PAGE, Some(&format!("watch:{}", id.parse::<u64>().ok()?))),
         // A link that invites a friend, or the short address of a profile.
         ("s.team", ["p", ..]) => {
             return match client::friends_add::who(url)? {
@@ -171,26 +310,62 @@ pub fn in_app(url: &str) -> Option<(String, Option<String>)> {
         ("store.steampowered.com", [app, id, ..]) if app.eq_ignore_ascii_case("app") => {
             return Some(("store".into(), Some(format!("app:{}", id.parse::<u64>().ok()?))));
         }
-        _ => {}
+        ("store.steampowered.com", _) => crate::builtin::store::arg_of_url(&validate_http_url(url)?, me).map(|arg| ("store".into(), arg)),
+        // Alone or with a language, such as "fr" or "zh-cn".
+        ("help.steampowered.com", [] | [_]) if parts.first().is_none_or(|p| p.len() == 2 || p.as_bytes().get(2) == Some(&b'-')) => page("support", None),
+        _ => None,
+    };
+    own.or_else(|| Some(crate::builtin::hub::route(url)?.to_page()))
+}
+
+/// The page in Aurora for `more`, which stands behind the name in the `path` of
+/// a profile. `None`: only Steam has it.
+fn in_profile(who: &str, mine: bool, more: &[&str], path: &str) -> Option<(String, Option<String>)> {
+    let more: Vec<String> = more.iter().map(|part| part.to_ascii_lowercase()).collect();
+    let more: Vec<&str> = more.iter().map(String::as_str).collect();
+    let section = |name: &str| Some(("profile".to_string(), Some(format!("{who}{name}"))));
+    let page = |page: &str, arg: Option<&str>| Some((page.to_string(), arg.map(String::from)));
+    match more[..] {
+        [] => section(""),
+        ["games"] => section("/games"),
+        ["badges"] => section("/badges"),
+        ["recommended" | "reviews"] => section("/reviews"),
+        ["groups"] => section("/groups"),
+        ["groupscommon"] => section("/groupscommon"),
+        ["gamecards", _] if let Some((app, foil)) = crate::builtin::profile::card_set_of(path) => section(&format!("/cards/{app}{}", if foil { "/foil" } else { "" })),
+        ["home"] if mine => page(crate::builtin::community_home::PAGE, Some("friends")),
+        ["friends"] if mine => page("community", None),
+        ["friends", "pending"] if mine => page("community", Some("invites")),
+        ["friends", "coplay"] if mine => page("community", Some("players")),
+        ["friends", "add"] if mine => page("community", Some("add")),
+        ["edit"] if mine => page("profile", Some("edit")),
+        ["edit", part] if mine => page("profile", Some(&format!("edit/{part}"))),
+        _ => None,
     }
-    let view = crate::builtin::hub::route(url)?;
-    Some(view.to_page())
 }
 
 /// A button that leads to a page of Steam, with a hint when Aurora has no such
 /// page of its own.
 pub fn hint(button: egui::Response, url: &str) -> egui::Response {
-    if in_app(url).is_some() { button } else { button.on_hover_text(where_it_opens()) }
+    if in_app(url).is_some() { button } else { button.on_hover_text(where_opens(url)) }
 }
 
 /// Where a link clicked in Steam text goes: a page in Aurora when it has one
-/// (see [`in_app`]), otherwise its page on the web.
+/// and Steam's was not chosen in its place, otherwise its page on the web.
 pub fn web_action(url: &str) -> Option<extensions::Action> {
-    if let Some((page, arg)) = in_app(url) {
+    if let Some(Place::Own(page, arg)) = place(url) {
         return Some(extensions::Action::Navigate { page, arg });
     }
     open_http(url);
     None
+}
+
+/// [`web_action`] for a place that cannot ask for a step by itself.
+pub fn open_link(url: &str) {
+    match place(url) {
+        Some(Place::Own(page, arg)) if web().main => ask(page, arg),
+        _ => _ = open_http(url),
+    }
 }
 
 /// Right-clicking empty space on a page offers "Copy page URL" (its address
@@ -285,6 +460,8 @@ pub enum Link {
     Recording(u32),
     /// The friends list: a window in the Steam interface, a page elsewhere.
     Friends,
+    /// A page of Steam's website.
+    Web(String),
     Show,
     /// A command Aurora doesn't have, or one with a target it can't read.
     Unsupported,
@@ -366,6 +543,10 @@ fn parse_command(command: &str) -> Option<Link> {
             _ => return None,
         },
         "friends" => Link::Friends,
+        "openurl" => {
+            let url = validate_http_url(command.split_once('/')?.1)?;
+            Link::Web(client::web_window::is_steam_page(&url).then(|| url.into())?)
+        }
         "" => Link::Show,
         _ => return None,
     })
@@ -1147,6 +1328,182 @@ mod tests {
         assert_eq!(page("https://steamcommunity.com/profiles/notanumber"), None);
     }
 
+    const ME: u64 = 76561197960265729;
+    const CHOICES: [WebPages; 4] = [WebPages::Own, WebPages::Steam, WebPages::Window, WebPages::Browser];
+
+    #[test]
+    fn an_address_of_steam_leads_where_the_setting_says() {
+        let _one = WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        use_steam_pages(true);
+        use_web(Web { me: ME, ..Web::default() });
+        let leads = |url: &str, main: bool, online: bool| CHOICES.map(|choice| place_with(url, Web { choice, main, me: ME }, online).unwrap());
+        let own = |page: &str| {
+            let (page, arg) = page.split_once(' ').map_or((page, None), |(page, arg)| (page, Some(arg.to_string())));
+            Place::Own(page.into(), arg)
+        };
+        let (store, community, help) = ("https://store.steampowered.com", "https://steamcommunity.com", "https://help.steampowered.com");
+        let drawn = [
+            (store, "/", "store"),
+            (store, "/?l=french", "store"),
+            (store, "/app/620/Portal_2/", "store app:620"),
+            (store, "/agecheck/app/1091500/", "store app:1091500"),
+            (store, "/specials", "store section:specials"),
+            (store, "/explore/", "store discovery"),
+            (store, "/explore/new/", "store section:new_releases"),
+            (store, "/explore/upcoming/", "store section:coming_soon"),
+            (store, "/search/", "store browse"),
+            (store, "/search/?term=portal+2&snr=1_4_4__12", "store search:portal 2"),
+            (store, "/search/?developer=Valve", "store developer:Valve"),
+            (store, "/search/?tags=19", "store tag:19"),
+            (store, "/wishlist/profiles/76561197960265729/", "store wishlist"),
+            (store, "/points/shop", "store points"),
+            (store, "/points/shop/app/620", "store points:620"),
+            (store, "/charts/", "store charts:"),
+            (store, "/charts/topselling/FR", "store charts:topselling/FR"),
+            (community, "/", "community_home"),
+            (community, "/?subsection=broadcasts", "community_home broadcasts"),
+            (community, "/discussions/", "community_home discussions"),
+            (community, "/market/", "market "),
+            (community, "/market/search?appid=730&q=Redline", "market search/730/Redline"),
+            (community, "/market/listings/440/Mann%20Co.%20Supply%20Crate%20Key", "market item/440/Mann Co. Supply Crate Key"),
+            (community, "/workshop/", "workshop"),
+            (community, "/app/620/", "hub 620"),
+            (community, "/app/620/workshop/", "workshop 620"),
+            (community, "/app/620/discussions/0/3001/", "thread https://steamcommunity.com/app/620/discussions/0/3001/"),
+            (community, "/sharedfiles/filedetails/?id=123", "workshop_item 123"),
+            (community, "/groups/steamclientbeta", "group steamclientbeta"),
+            (community, "/profiles/76561197960287930/", "profile 76561197960287930"),
+            (community, "/profiles/76561197960287930/recommended/", "profile 76561197960287930/reviews"),
+            (community, "/profiles/76561197960287930/inventory/", "inventory 76561197960287930"),
+            (community, "/profiles/76561197960287930/screenshots/", "user_files 76561197960287930/screenshots"),
+            (community, "/id/GabeLoganNewell/badges/", "profile id:GabeLoganNewell/badges"),
+            (community, "/profiles/76561197960265729/friends/", "community"),
+            (community, "/my/friends/pending", "community invites"),
+            (community, "/my/home", "community_home friends"),
+            (community, "/my/gamecards/570/?border=1", "profile 76561197960265729/cards/570/foil"),
+            (help, "/", "support"),
+            (help, "/fr/", "support"),
+        ];
+        for (host, path, page) in drawn {
+            let url = format!("{host}{path}");
+            assert_eq!(leads(&url, true, true), [own(page), Place::Main, own(page), own(page)], "{url}");
+            // Big Picture and the other themes, and no connection: there is no such page.
+            assert_eq!(leads(&url, false, true), [(); 4].map(|()| own(page)), "{url}");
+            assert_eq!(leads(&url, true, false), [(); 4].map(|()| own(page)), "{url}");
+        }
+        let steams = [
+            (store, "/sale/steamcontroller"),
+            (store, "/hardware/steamdeck"),
+            (store, "/category/action/"),
+            (store, "/news/app/620"),
+            (store, "/news/collection/steam/"),
+            (store, "/curator/45255963/"),
+            (store, "/bundle/232/"),
+            (store, "/sub/469"),
+            (store, "/dlc/292030/"),
+            (store, "/search/?term=portal&category2=22"),
+            (store, "/wishlist/profiles/76561197960287930/"),
+            (store, "/account/"),
+            (store, "/account/preferences/"),
+            (store, "/digitalgiftcards/"),
+            (community, "/games/620/announcements"),
+            (community, "/tradeoffer/new/?partner=1"),
+            (community, "/profiles/76561197960265729/tradeoffers/"),
+            (community, "/profiles/76561197960287930/allcomments"),
+            (community, "/profiles/76561197960287930/friends/"),
+            (community, "/search/users/#text=gabe"),
+            (community, "/discussions/forum/search/?q=portal"),
+            (help, "/fr/wizard/HelpWithGame/?appid=620"),
+            (help, "/fr/faqs/view/23B7-49AD-4A28-9590"),
+        ];
+        for (host, path) in steams {
+            let url = format!("{host}{path}");
+            assert_eq!(leads(&url, true, true), [Place::Main, Place::Main, Place::Window, Place::Browser], "{url}");
+            assert_eq!(leads(&url, false, true), [Place::Window, Place::Window, Place::Window, Place::Browser], "{url}");
+            assert_eq!(leads(&url, true, false), [(); 4].map(|()| Place::Browser), "{url}");
+        }
+        // A payment never begins in the main window.
+        assert_eq!(leads("https://store.steampowered.com/cart/", true, true), [(); 4].map(|()| own("store cart")));
+        for url in ["https://store.steampowered.com/steamaccount/addfunds", "https://store.steampowered.com/checkout/", "https://checkout.steampowered.com/checkout/?purchasetype=self"] {
+            assert_eq!(leads(url, true, true), [Place::Window, Place::Window, Place::Window, Place::Browser], "{url}");
+        }
+        // Not Steam's, or not certainly.
+        for url in ["https://www.valvesoftware.com/about", "https://partner.steamgames.com/", "https://steamcommunity.com.evil.example/market/", "https://login.steampowered.com/", "https://steamcommunity.com:8443/chat/"] {
+            assert_eq!(leads(url, true, true), [(); 4].map(|()| Place::Browser), "{url}");
+        }
+        assert_eq!(leads("https://s.team/p/fcvd-whbd", true, true), [(); 4].map(|()| own("profile 76561198797223170")));
+        assert_eq!(place_with("steam://run/440", Web::default(), true), None);
+        use_web(Web::default());
+    }
+
+    #[test]
+    fn steams_pages_take_the_place_of_auroras_if_they_were_chosen() {
+        let web = |choice| Web { choice, main: true, me: ME };
+        let instead = |page: &str, arg: &str| instead_with(page, Some(arg).filter(|arg| !arg.is_empty()), web(WebPages::Steam), true);
+        let store = |path: &str| Some(format!("https://store.steampowered.com/{path}"));
+        let community = |path: &str| Some(format!("https://steamcommunity.com/{path}"));
+        for (page, arg, url) in [
+            ("store", "", store("")),
+            ("store", "app:620", store("app/620/")),
+            ("store", "search:portal 2", store("search/?term=portal+2")),
+            ("store", "wishlist", store("wishlist/profiles/76561197960265729/")),
+            ("community_home", "", community("")),
+            ("community", "", community("profiles/76561197960265729/friends/")),
+            ("profile", "", community("profiles/76561197960265729/")),
+            ("profile", "edit/privacy", community("profiles/76561197960265729/edit/settings")),
+            ("profile", "76561197960287930/games", community("profiles/76561197960287930/games/?tab=all")),
+            ("profile", "id:gabe/cards/570/foil", community("id/gabe/gamecards/570/?border=1")),
+            ("market", "", community("market/")),
+            ("support", "game:620", Some("https://help.steampowered.com/en/wizard/HelpWithGame/?appid=620".into())),
+            // What does something, a chat, a request to the support, and what is paid.
+            ("community_home", "watch:76561197960287930", None),
+            ("community", "76561197960287930", None),
+            ("community", "add:https://s.team/p/fcvd-whbd/kjqgknfr", None),
+            ("support", "ticket:HT-1", None),
+            ("store", "cart", None),
+            ("library", "620", None),
+            ("downloads", "", None),
+            ("web", "https://store.steampowered.com/", None),
+        ] {
+            assert_eq!(instead(page, arg), url, "{page} {arg}");
+        }
+        for choice in [WebPages::Own, WebPages::Window, WebPages::Browser] {
+            assert_eq!(instead_with("store", None, web(choice), true), None, "{choice:?}");
+        }
+        assert_eq!(instead_with("store", None, web(WebPages::Steam), false), None, "offline");
+        assert_eq!(instead_with("store", None, Web { main: false, ..web(WebPages::Steam) }, true), None, "in Big Picture");
+    }
+
+    #[test]
+    fn pages_for_the_main_window_wait_for_the_app() {
+        let _one = WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        use_web_window(Some(&client::Client::from_sender(tx)));
+        let mut steps = |choice, open: &dyn Fn()| {
+            use_web(Web { choice, main: true, me: ME });
+            open();
+            let hints = [where_it_opens(), where_opens("https://store.steampowered.com/cart")];
+            use_web(Web::default());
+            let steps: Vec<_> = take_pages().into_iter().filter_map(|step| if let extensions::Action::Navigate { page, arg } = step { Some((page, arg.unwrap_or_default())) } else { None }).collect();
+            let window: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|asked| if let client::Command::OpenWebPage(page) = asked { Some(page.url) } else { None }).collect();
+            (steps, window, hints)
+        };
+        let step = |page: &str, arg: &str| (page.to_string(), arg.to_string());
+        let here = ["Opens Steam's page", "Opens in a window of Aurora"];
+        // Steam's page of a game, and the cart.
+        let both = || assert!(open_http("http://store.steampowered.com/app/620/") && open_http("https://store.steampowered.com/cart"));
+        let (game, cart) = ("https://store.steampowered.com/app/620/", "https://store.steampowered.com/cart");
+        for choice in [WebPages::Own, WebPages::Steam] {
+            assert_eq!(steps(choice, &both), (vec![step("web", game)], vec![cart.into()], here));
+        }
+        assert_eq!(steps(WebPages::Window, &both), (vec![], vec![game.into(), cart.into()], [here[1]; 2]));
+        // A link that leads to either.
+        let help = || open_link("https://help.steampowered.com/");
+        assert_eq!(steps(WebPages::Own, &help), (vec![step("support", "")], vec![], here));
+        assert_eq!(steps(WebPages::Steam, &help), (vec![step("web", "https://help.steampowered.com/")], vec![], here));
+        use_web_window(None);
+    }
+
     #[test]
     fn parses_links() {
         assert_eq!(parse("steam://rungameid/570"), Some(Link::Run(570)));
@@ -1174,9 +1531,10 @@ mod tests {
         assert_eq!(parse("steam://connect/[2001:db8::1]"), connect("[2001:db8::1]:27015"));
         assert_eq!(parse("steam://connect/[2001:db8::1]:27016"), connect("[2001:db8::1]:27016"));
         assert_eq!(parse("steam://open/main"), Some(Link::Show));
+        assert_eq!(parse("steam://openurl/https://store.steampowered.com/sale/nextfest?l=french"), Some(Link::Web("https://store.steampowered.com/sale/nextfest?l=french".into())));
         for link in [
             "steam://connect/1.2.3.4:27015;quit", "steam://connect/1.2.3.4:", "steam://connect/2001:db8::1", "steam://connect/", "steam://run/x",
-            "steam://rungameid/13835128424026865664", "steam://joinlobby/440/1/2", "steam://rungame/440/1/+connect", "steam://nav/console",
+            "steam://rungameid/13835128424026865664", "steam://joinlobby/440/1/2", "steam://rungame/440/1/+connect", "steam://nav/console", "steam://openurl/https://example.com/", "steam://openurl/file:///etc/passwd", "steam://openurl",
         ] {
             assert_eq!(parse(link), Some(Link::Unsupported), "{link}");
             assert!(!is_aurora_link(link), "{link}");

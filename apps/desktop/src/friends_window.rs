@@ -76,7 +76,9 @@ pub(crate) fn window(app: &mut SteamApp, ctx: &egui::Context, viewport: egui::Vi
             app.drain_events(&ctx, &mut local_actions);
             draw(app, ui, &mut local_actions);
             // The page opens in the main window, which may be behind this one or in the tray.
-            app.steam.settings.to_main |= crate::links::follow(&ctx, &mut local_actions);
+            let pages = crate::links::take_pages();
+            app.steam.settings.to_main |= crate::links::follow(&ctx, &mut local_actions) || !pages.is_empty();
+            local_actions.extend(pages);
             // Apply chat read marks directly so they don't wait for the main window.
             let mut deferred_for_root = Vec::new();
             for act in local_actions {

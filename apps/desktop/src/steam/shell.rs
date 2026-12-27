@@ -609,13 +609,16 @@ fn tab_lists(app: &mut SteamApp, ui: &mut Ui, tabs: &[(String, Response)], plugi
 /// The page on the web that a place in Aurora stands for. The store and the
 /// profiles tell theirs while they are drawn (`links::page_url_menu`), which
 /// is more exact. `None`: not a page of the web, so without an address bar.
-fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
+pub(crate) fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
     let arg = arg.unwrap_or_default();
     let (first, rest) = arg.split_once('/').unwrap_or((arg, ""));
     let owner = first.parse::<SteamId>().unwrap_or(me);
     let path = match page {
-        "store" => return Some("https://store.steampowered.com/".into()),
-        "support" => return Some("https://help.steampowered.com/".into()),
+        "store" => return Some(crate::builtin::store::address(Some(arg).filter(|arg| !arg.is_empty()), me)),
+        "support" => {
+            let game = arg.strip_prefix("game:").map(|id| format!("en/wizard/HelpWithGame/?appid={id}"));
+            return Some(format!("https://help.steampowered.com/{}", game.unwrap_or_default()));
+        }
         "thread" => return Some(arg.into()),
         web_page::PAGE => return Some(arg.into()),
         crate::builtin::community_home::PAGE => match arg {
@@ -630,10 +633,23 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
             add if add.starts_with("add") => format!("profiles/{me}/friends/add"),
             _ => format!("profiles/{me}/friends/"),
         },
-        "profile" => match first.strip_prefix("id:") {
-            Some(name) => format!("id/{name}/"),
-            None => format!("profiles/{owner}/"),
-        },
+        "profile" if first == "edit" => format!("profiles/{me}/edit/{}", match rest { "" => "info", "privacy" => "settings", part => part }),
+        "profile" => {
+            let who = match first.strip_prefix("id:") {
+                Some(name) => format!("id/{name}"),
+                None => format!("profiles/{owner}"),
+            };
+            // Without an id before it, a list is that of the account.
+            let named = first.is_empty() || first.starts_with("id:") || first.parse::<SteamId>().is_ok();
+            let mut list = if named { rest } else { arg }.split('/');
+            match list.next().unwrap_or_default() {
+                "games" => format!("{who}/games/?tab=all"),
+                "reviews" => format!("{who}/recommended/"),
+                "cards" => format!("{who}/gamecards/{}/{}", list.next().unwrap_or_default(), if list.next() == Some("foil") { "?border=1" } else { "" }),
+                list @ ("badges" | "groups" | "groupscommon") => format!("{who}/{list}/"),
+                _ => format!("{who}/"),
+            }
+        }
         "inventory" if arg == "listings" => "market/".into(),
         crate::steam::market::PAGE => match arg.splitn(3, '/').collect::<Vec<_>>()[..] {
             ["search", app, rest] => {
@@ -1026,11 +1042,27 @@ mod tests {
             ("market", "search/753/?item_class=item_class_2"), ("market", "item/440/Mann Co. Key"), ("workshop", "620/collections"),
             ("workshop", "620/browse?searchtext=two+rooms&requiredtags%5B%5D=Co-op"),
         ];
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         crate::links::use_steam_pages(true);
         for (page, arg) in places {
             let url = address(page, Some(arg), ME).unwrap();
             assert_eq!(hub::route(&url).map(|v| v.to_page()), Some((page.to_owned(), Some(arg.to_owned()))), "{url}");
+            assert_eq!(crate::links::in_app(&url), Some((page.to_owned(), Some(arg.to_owned()))), "{url}");
         }
+        crate::links::use_web(crate::links::Web { me: ME, ..Default::default() });
+        for (page, arg) in [
+            ("store", ""), ("store", "app:620"), ("store", "section:specials"), ("store", "section:new_releases"), ("store", "section:coming_soon"), ("store", "search:two words"),
+            ("store", "publisher:Valve"), ("store", "tag:19"), ("store", "browse"), ("store", "discovery"), ("store", "wishlist"), ("store", "cart"), ("store", "points"), ("store", "points:620"),
+            ("store", "charts:"), ("store", "charts:topselling"), ("store", "charts:topsellers/FR/2026-12-15"), ("store", "charts:steamdecktopplayed/pastmonth"),
+            ("community_home", ""), ("community_home", "discussions"), ("community_home", "broadcasts"), ("community_home", "friends"), ("community_home", "watch:76561197960265828"),
+            ("community", ""), ("community", "invites"), ("community", "players"), ("community", "add"), ("support", ""), ("profile", "id:gabe/games"), ("profile", "76561197960265828/groups"),
+            ("profile", "76561197960265828/groupscommon"), ("profile", "76561197960265828/reviews"), ("profile", "76561197960265828/cards/570"), ("profile", "76561197960265828/cards/570/foil"), ("profile", "edit/avatar"),
+        ] {
+            let arg = Some(arg.to_owned()).filter(|arg| !arg.is_empty());
+            let url = address(page, arg.as_deref(), ME).unwrap();
+            assert_eq!(crate::links::in_app(&url), Some((page.to_owned(), arg)), "{url}");
+        }
+        crate::links::use_web(Default::default());
         for page in ["library", "downloads", "settings", "screenshots", "servers", "plugin:notes"] {
             assert_eq!(address(page, None, ME), None);
         }

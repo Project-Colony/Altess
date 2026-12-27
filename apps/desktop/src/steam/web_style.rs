@@ -807,7 +807,7 @@ pub fn footer(ui: &mut Ui, fill: Option<Color32>) {
         s::galley(ui.painter(), pos2(x, rect.top() + 48.5), Align::Min, laid(ui.painter(), &title.to_uppercase(), bold(13.0), hex(0xb8bcbf)), hex(0xb8bcbf));
         for (i, (label, url)) in links.iter().enumerate() {
             if link_at(ui, ("footer", title, i), pos2(x, rect.top() + 81.5 + 33.0 * i as f32), label, w::font(13.0), GREY).clicked() {
-                crate::links::open_http(url);
+                crate::links::open_link(url);
             }
         }
     }

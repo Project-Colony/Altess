@@ -163,13 +163,19 @@ impl Extension for WebPage {
     }
 }
 
-/// The page when it is the one on screen.
-pub fn with<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<R> {
-    if app.prefs.page != PAGE {
-        return None;
-    }
+fn reach<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<R> {
     let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut Vec::new() };
     app.registry.with_ext::<WebPage, _>(PAGE, env, |page, _| f(page))
+}
+
+/// The page when it is the one on screen.
+pub fn with<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<R> {
+    if app.prefs.page == PAGE { reach(app, f) } else { None }
+}
+
+/// Whether pages of the website can be seen in the main window, as far as is known.
+pub fn can_show(app: &mut SteamApp) -> bool {
+    reach(app, |page| !page.unfit).unwrap_or(false)
 }
 
 /// One of the arrows has just led to this page. The click on it leaves the keyboard with the page.
@@ -184,8 +190,7 @@ pub fn under_pointer(app: &mut SteamApp) -> bool {
 
 /// End the program that draws the page. It takes several hundred megabytes.
 pub fn end(app: &mut SteamApp) {
-    let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut Vec::new() };
-    app.registry.with_ext::<WebPage, _>(PAGE, env, |page, _| {
+    reach(app, |page| {
         if page.view.is_some() {
             page.start_again();
         }
@@ -210,16 +215,19 @@ fn visit(back: &mut Places, forward: &mut Places, arg: &mut Option<String>, step
 /// Take over where the page went, and do what it asks of Aurora. Call it after
 /// the page was drawn.
 pub fn follow(app: &mut SteamApp) {
-    let news = with(app, |page| (std::mem::take(&mut page.steps), page.place(), page.arrow.take(), page.is_over()));
-    let Some((steps, place, arrow, over)) = news else { return };
+    let news = with(app, |page| (std::mem::take(&mut page.steps), page.place(), page.arrow.take(), page.is_over(), page.asked.is_empty() && !page.unfit));
+    let Some((steps, place, arrow, over, fresh)) = news else { return };
     visit(&mut app.back, &mut app.forward, &mut app.current_arg, steps, place);
-    if over {
+    // Before the sign-in is over nobody knows yet whether the website can be shown.
+    if over && app.state.phase == client::state::Phase::LoggedIn {
         // What was visited before it would only open in the window as well.
         while app.back.last().is_some_and(|(page, _)| page == PAGE) {
             app.back.pop();
         }
         if app.back.is_empty() {
-            app.navigate("store".into(), None);
+            // Aurora was closed on this page: the store that was chosen. After a
+            // page that could not be shown, its own.
+            if fresh { app.navigate("store".into(), None) } else { app.open_page("store".into(), None) }
             app.back.pop();
         } else {
             app.go_back();
@@ -330,7 +338,10 @@ impl WebPage {
             let ctx = ctx.clone();
             match View::new(move || ctx.request_repaint_of(ViewportId::ROOT)) {
                 Ok(view) => self.view = Some(view),
-                Err(e) => return self.give_up(&e.to_string(), url.as_str()),
+                Err(e) => {
+                    self.unfit = true;
+                    return self.give_up(&e.to_string(), url.as_str());
+                }
             }
         }
         self.asked = url.to_string();
@@ -343,7 +354,7 @@ impl WebPage {
     /// The page goes to the window for Steam's pages, or to the browser.
     fn give_up(&mut self, why: &str, url: &str) {
         tracing::warn!("a page of Steam cannot be drawn in Aurora's window: {why}");
-        crate::links::open_http(url);
+        crate::links::open_in_window(url);
         self.view = None;
     }
 
@@ -624,7 +635,7 @@ impl WebPage {
                 }
             } else if let Some(link) = &menu.link {
                 if entry(ui, t!("Open link in new tab"), true) {
-                    crate::links::open_http(link);
+                    crate::links::open_in_window(link);
                 }
                 if entry(ui, t!("Copy link address"), true) {
                     ctx.copy_text(link.clone());

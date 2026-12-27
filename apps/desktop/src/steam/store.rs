@@ -23,6 +23,7 @@ mod home;
 mod lists;
 
 pub(super) use bar::field;
+pub(crate) use bar::{address, arg_of_url};
 
 /// What the views remember between frames. It is the field `steam` of [`Store`].
 #[derive(Default)]

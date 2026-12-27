@@ -28,6 +28,7 @@ mod micro;
 mod points;
 #[path = "../steam/store.rs"]
 mod steam;
+pub(crate) use steam::{address, arg_of_url};
 #[path = "../steam/settings_store.rs"]
 mod steam_settings;
 
@@ -558,29 +559,11 @@ impl Store {
 
     /// This view's address on Steam's store (for "Copy page URL").
     fn page_url(&self, me: model::SteamId) -> String {
-        const STORE: &str = "https://store.steampowered.com";
-        let app = |id: AppId| format!("{STORE}/app/{id}/");
-        match &self.view {
-            View::Home => format!("{STORE}/"),
-            View::Section(id) => match id.as_str() {
-                "specials" => format!("{STORE}/specials"),
-                "top_sellers" => format!("{STORE}/charts/topselling"),
-                "new_releases" => format!("{STORE}/explore/new/"),
-                "coming_soon" => format!("{STORE}/explore/upcoming/"),
-                _ => format!("{STORE}/"),
-            },
-            View::Search(q) => crate::links::with_query(&format!("{STORE}/search/"), &[("term", q)]),
-            View::Creator(kind, name) => crate::links::with_query(&format!("{STORE}/search/"), &[(if kind == "publisher" { "publisher" } else { "developer" }, name)]),
-            View::App(id) => app(*id),
-            View::Browse => format!("{STORE}/search/"),
-            View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()).map(app).unwrap_or_else(|| format!("{STORE}/explore/")),
-            View::Points => format!("{STORE}/points/shop"),
-            View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
-            View::Cart => format!("{STORE}/cart/"),
-            // The website has no address of its own for the daily players.
-            View::Charts(store::charts::Chart::Played { .. }) => format!("{STORE}/charts/mostplayed"),
-            View::Charts(chart) => format!("{STORE}/charts/{}", chart.path()),
-        }
+        let shown = match &self.view {
+            View::Discovery(pos) => self.discovery.as_ref().and_then(|r| r.as_ref().ok()).and_then(|q| q.get(*pos).copied()),
+            _ => None,
+        };
+        address(view_arg(&shown.map_or_else(|| self.view.clone(), View::App)).as_deref(), me)
     }
 
     pub(super) fn wishlist_entries(&self, ctx: &Ctx) -> Option<Vec<(AppId, u64)>> {

@@ -355,7 +355,7 @@ fn route_in_all(url: &str) -> Option<View> {
                 Some(View::UserFiles { user: num(Some(id))?, kind })
             }
             ["profiles", id, "inventory", ..] => Some(View::Page("inventory".into(), Some(num(Some(id))?.to_string()))),
-            ["profiles", id, ..] => Some(View::Page("profile".into(), Some(num(Some(id))?.to_string()))),
+            ["profiles", id] => Some(View::Page("profile".into(), Some(num(Some(id))?.to_string()))),
             _ => None,
         },
         "store.steampowered.com" => match parts.as_slice() {

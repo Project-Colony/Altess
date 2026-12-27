@@ -45,6 +45,70 @@ const GENRES: [(f32, &[u32]); 7] = [
     (1033.0, &[1667, 3942, 1755]),
 ];
 
+/// The address on Steam's website of the page with this argument. The front page
+/// stands for lists that have no address of their own.
+pub(crate) fn address(arg: Option<&str>, me: model::SteamId) -> String {
+    let arg = arg.unwrap_or_default();
+    let (kind, about) = arg.split_once(':').unwrap_or((arg, ""));
+    let search = |name: &str| crate::links::with_query("https://store.steampowered.com/search/", &[(name, about)]);
+    let path = match (kind, about) {
+        ("app", id) => format!("app/{id}/"),
+        (id, "") if id.parse::<AppId>().is_ok() => format!("app/{id}/"),
+        ("section", "specials") => "specials".into(),
+        ("section", "top_sellers") => "charts/topselling".into(),
+        ("section", "new_releases") => "explore/new/".into(),
+        ("section", "coming_soon") => "explore/upcoming/".into(),
+        ("search", _) => return search("term"),
+        ("developer" | "publisher", _) => return search(kind),
+        ("tag", _) => return search("tags"),
+        ("browse", _) => "search/".into(),
+        ("points", "") => "points/shop".into(),
+        ("points", id) => format!("points/shop/app/{id}"),
+        ("wishlist", _) => format!("wishlist/profiles/{me}/"),
+        ("cart", _) => "cart/".into(),
+        // The website has no address of its own for the daily players.
+        ("charts", path) => format!("charts/{}", path.trim_end_matches("/daily")),
+        _ if arg.starts_with("discovery") => "explore/".into(),
+        _ => String::new(),
+    };
+    format!("https://store.steampowered.com/{path}")
+}
+
+/// The other way round: the argument for an address of the store. `None`: only
+/// Steam has that page.
+pub(crate) fn arg_of_url(url: &reqwest::Url, me: model::SteamId) -> Option<Option<String>> {
+    let path: Vec<&str> = url.path_segments()?.filter(|part| !part.is_empty()).collect();
+    let arg = match path[..] {
+        [] => return Some(None),
+        // The question for the age comes before the page of the game.
+        ["app" | "agecheck", ref id @ ..] => format!("app:{}", id.iter().find_map(|id| id.parse::<AppId>().ok())?),
+        ["specials"] => "section:specials".into(),
+        ["explore"] => "discovery".into(),
+        ["explore", "new"] => "section:new_releases".into(),
+        ["explore", "upcoming"] => "section:coming_soon".into(),
+        ["wishlist"] => "wishlist".into(),
+        ["wishlist", "profiles", id] if me != 0 && id == me.to_string() => "wishlist".into(),
+        ["cart"] => "cart".into(),
+        ["points"] | ["points", "shop"] => "points".into(),
+        ["points", "shop", "app", id] => format!("points:{}", id.parse::<AppId>().ok()?),
+        ["charts", ref chart @ ..] if crate::links::steam_pages() => format!("charts:{}", store::charts::Chart::from_path(&chart.join("/"))?.path()),
+        ["search"] => {
+            // Aurora looks for one thing at a time. The rest names the language or where the link was.
+            let mut asked = url.query_pairs().filter(|(name, value)| !value.is_empty() && !["snr", "l", "cc", "ndl"].contains(&&**name));
+            let (first, second) = (asked.next(), asked.next());
+            match (first.as_ref().map(|(name, value)| (&**name, &**value)), second) {
+                (None, _) => "browse".into(),
+                (Some(("term", text)), None) => format!("search:{text}"),
+                (Some((kind @ ("developer" | "publisher"), name)), None) => format!("{kind}:{name}"),
+                (Some(("tags", tag)), None) => format!("tag:{}", tag.parse::<u32>().ok()?),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(Some(arg))
+}
+
 impl Store {
     pub(super) fn steam_bar(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());

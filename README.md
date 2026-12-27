@@ -187,12 +187,16 @@ Get the latest build from
 > for the smoothest host Steam, Proton, and in-game overlay integration.
 
 Store trailers and game recordings on Linux need `ffmpeg`, and `libpulse` for
-sound. Making a video file of a clip needs `ffmpeg` on Windows too. Pages that
-only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
-installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
-Ubuntu), otherwise in your browser. The cart and adding funds are among them:
-a payment goes on to PayPal or a bank in the same window, which stays open if
-you exit Aurora meanwhile. A link in the cart opens the browser instead.
+sound. Making a video file of a clip needs `ffmpeg` on Windows too.
+
+Pages that only Steam's website has open in Aurora, signed in, when WebKitGTK
+4.1 is installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
+Ubuntu), otherwise in your browser. The Steam Desktop theme shows them in the
+main window, the others in a second one. In that theme Settings > Interface can
+also put Steam's own pages in place of Aurora's store, community and profiles;
+one open page takes about 0.7 GB of memory. The cart and adding funds use the
+second window: a payment goes on to PayPal or a bank there, and the window stays
+open if you exit Aurora meanwhile. A link in the cart opens the browser instead.
 
 ## Status
 
