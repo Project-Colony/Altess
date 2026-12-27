@@ -21,6 +21,8 @@ pub use shm::{
     FAMILY_PLAYSTATION, FAMILY_SWITCH_PRO, FAMILY_XBOX, PadCalibration,
 };
 
+pub(crate) use shm::xinput;
+
 use model::AppId;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
@@ -750,7 +752,6 @@ mod sdl_dyn {
         (-(v as i32)).clamp(-32768, 32767) as i16
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn trigger_u8(v: i16) -> u8 {
         (v.max(0) as u32 * 255 / 32767) as u8
     }
@@ -836,6 +837,68 @@ mod sdl_dyn {
 }
 
 // ------------------------------------------------------------ Shared UI, launcher & virtual pad state
+
+/// What [`sdl_dyn::read_raw`] gives.
+type RawPad = (u16, bool, bool, [bool; 4], [i16; 4], [i16; 2], Option<([f32; 3], [f32; 3])>);
+
+/// Trackpads as the layouts know them: left, right and the only one, with their clicks (bits 1 to 3).
+/// The one pad of a PlayStation controller is also the left and the right half of it.
+fn layout_touch(family: ControllerFamily, pads: &[TouchpadFinger; 2]) -> ([Option<[f32; 2]>; 3], u8) {
+    let place = |f: &TouchpadFinger, from: f32, wide: f32| [((f.x - from) / wide * 2.0 - 1.0).clamp(-1.0, 1.0), 1.0 - f.y * 2.0];
+    if family != ControllerFamily::PlayStation {
+        let [left, right] = pads;
+        let finger = |f: &TouchpadFinger| f.down.then(|| place(f, 0.0, 1.0));
+        return ([finger(left), finger(right), None], u8::from(left.click) << 1 | u8::from(right.click) << 2);
+    }
+    let one = &pads[0];
+    let on_left = one.x < 0.5;
+    let half = |mine: bool, from: f32| (one.down && mine).then(|| place(one, from, 0.5));
+    let clicks = if one.click { 1 << 3 | if on_left { 1 << 1 } else { 1 << 2 } } else { 0 };
+    ([half(on_left, 0.0), half(!on_left, 0.5), one.down.then(|| place(one, 0.0, 1.0))], clicks)
+}
+
+/// The back buttons in the order of the shared memory: R4, L4, R5, L5. The first Steam Controller has one
+/// grip on each side; its layouts call them by the names of the lower pair.
+fn back_buttons(paddles: [bool; 4], vendor: u16, product: u16) -> u8 {
+    let bits = paddles.iter().enumerate().fold(0u8, |mask, (i, down)| mask | u8::from(*down) << i);
+    if vendor == 0x28de && matches!(product, 0x1102 | 0x1105 | 0x1106 | 0x1142) { bits << 2 } else { bits }
+}
+
+/// One controller, whole, before dead zones.
+fn pad_state(id: u32, family: ControllerFamily, vendor: u16, product: u16, raw: &RawPad, touchpads: &[TouchpadFinger; 2]) -> shm::State {
+    let (buttons, misc, _, paddles, [lx, ly, rx, ry], [lt, rt], motion) = *raw;
+    let (touch, clicks) = layout_touch(family, touchpads);
+    let mut state = shm::State {
+        device_id: id,
+        buttons,
+        paddles: back_buttons(paddles, vendor, product),
+        extra: u8::from(misc) | clicks,
+        lx,
+        ly,
+        rx,
+        ry,
+        lt: sdl_dyn::trigger_u8(lt),
+        rt: sdl_dyn::trigger_u8(rt),
+        family: family.slot_family(),
+        ..Default::default()
+    };
+    state.set_touch(touch);
+    if let Some((accel, gyro)) = motion {
+        state.set_motion(accel, gyro);
+    }
+    state
+}
+
+/// A pulse that a layout asks for, on controllers that can place it.
+pub(crate) fn layout_haptic(right: bool, strength: u8) {
+    let kind = match strength {
+        1 => TouchpadHaptic::KeyCross,
+        2 => TouchpadHaptic::PressClick,
+        _ => TouchpadHaptic::LongPress,
+    };
+    let side = if right { HapticSide::Right } else { HapticSide::Left };
+    HAPTICS.lock().unwrap_or_else(|e| e.into_inner()).push(side, kind, std::time::Instant::now());
+}
 
 static SNAPSHOT: OnceLock<Mutex<DetectionSnapshot>> = OnceLock::new();
 static SUMMARY: OnceLock<Mutex<ConnectedPadSummary>> = OnceLock::new();
@@ -1349,7 +1412,8 @@ mod platform {
                     unsafe { (sdl.close)(o.gp) };
                     return false;
                 }
-                let (buttons, misc, touchpad, paddles, sticks, triggers, motion) = sdl_dyn::read_raw(sdl, o.gp);
+                let raw = sdl_dyn::read_raw(sdl, o.gp);
+                let (buttons, misc, touchpad, paddles, sticks, triggers, motion) = raw;
                 let lx_f = sticks[0] as f32 / 32767.0;
                 let ly_f = sticks[1] as f32 / 32767.0;
                 let rx_f = sticks[2] as f32 / 32767.0;
@@ -1390,26 +1454,7 @@ mod platform {
                     }
                 }
 
-                let raw_state = {
-                    let mut st = State {
-                        packet: 0,
-                        buttons,
-                        paddles: paddles.iter().enumerate().fold(0, |mask, (i, down)| mask | (u8::from(*down) << i)),
-                        lx: sticks[0],
-                        ly: sticks[1],
-                        rx: sticks[2],
-                        ry: sticks[3],
-                        lt: sdl_dyn::trigger_u8(triggers[0]),
-                        rt: sdl_dyn::trigger_u8(triggers[1]),
-                        family: o.family.slot_family(),
-                        device_id: o.id,
-                        ..Default::default()
-                    };
-                    if let Some((accel, gyro)) = motion {
-                        st.set_motion(accel, gyro);
-                    }
-                    st
-                };
+                let raw_state = pad_state(o.id, o.family, o.vendor, o.product, &raw, &touchpads);
 
                 let id_str = format!("sdl-{}", o.id);
                 if rumble_target.as_deref() == Some(id_str.as_str()) && cal.rumble_enabled {
@@ -1690,11 +1735,10 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    use super::shm::State;
     use super::{
         ConnectedPadSummary, ConnectionKind, ControllerFamily, DetectedController, DetectionSnapshot, FORCE_RESCAN,
-        LauncherPadFrame, LauncherPadSample, LiveInput, build_live_input, emit_launcher_frame, has_launcher_subscriber,
-        publish_summary, rumble_lock, sdl_dyn::{self, Gp, Sdl}, settings, snapshot_lock, ui_active, vpad_active,
+        LauncherPadFrame, LauncherPadSample, LiveInput, PadCalibration, build_live_input, emit_launcher_frame, has_launcher_subscriber,
+        pad_state, publish_summary, rumble_lock, sdl_dyn::{self, Gp, Sdl}, settings, snapshot_lock, ui_active, vpad_active,
         vpad_include_xbox,
     };
     use std::collections::{HashMap, HashSet};
@@ -1844,6 +1888,8 @@ mod platform {
         let mut seen_unmapped: HashSet<u32> = HashSet::new();
         let mut last_launcher: Option<LauncherPadFrame> = None;
         let mut scanned: Option<Instant> = None;
+        let mut host = crate::host_input::Host::default();
+        let started = Instant::now();
         let init_flags = sdl_dyn::INIT_GAMEPAD | sdl_dyn::INIT_HAPTIC;
         loop {
             if !reader_needed() {
@@ -1939,6 +1985,8 @@ mod platform {
             let mut summary = ConnectedPadSummary { sdl_active: true, ..Default::default() };
             let mut slot_idx = 0usize;
             let mut vpad_idx = 0usize;
+            let mut feels = [false; 4];
+            host.sync();
             pads.retain_mut(|o| {
                 if !unsafe { (sdl.connected)(o.gp) } {
                     tracing::info!("controllers: {} disconnected", o.name);
@@ -1953,7 +2001,8 @@ mod platform {
                         evdev_rumble_fallback(o.vendor, o.product);
                     }
                 }
-                let (buttons, misc, touchpad, paddles, sticks, triggers, motion) = sdl_dyn::read_raw(sdl, o.gp);
+                let raw = sdl_dyn::read_raw(sdl, o.gp);
+                let (buttons, misc, touchpad, paddles, sticks, triggers, motion) = raw;
                 let lx_f = (sticks[0] as f32 / 32767.0).clamp(-1.0, 1.0);
                 let ly_f = (sticks[1] as f32 / 32767.0).clamp(-1.0, 1.0);
                 let rx_f = (sticks[2] as f32 / 32767.0).clamp(-1.0, 1.0);
@@ -2010,27 +2059,15 @@ mod platform {
                         }
                     }
                     if let Some(vp) = o.vpad.as_mut() {
-                        let raw_state = State {
-                            buttons,
-                            lx: sticks[0],
-                            ly: sticks[1],
-                            rx: sticks[2],
-                            ry: sticks[3],
-                            lt: sdl_dyn::trigger_u8(triggers[0]),
-                            rt: sdl_dyn::trigger_u8(triggers[1]),
-                            family: o.family.slot_family(),
-                            ..Default::default()
-                        };
-                        let calibrated = cal.apply_to_state(raw_state);
-                        let _ = vp.update(crate::vpad::VirtualPadState {
-                            buttons: calibrated.buttons,
-                            lx: calibrated.lx,
-                            ly: calibrated.ly,
-                            rx: calibrated.rx,
-                            ry: calibrated.ry,
-                            lt: calibrated.lt,
-                            rt: calibrated.rt,
-                        });
+                        let mut state = pad_state(o.id, o.family, o.vendor, o.product, &raw, &touchpads);
+                        // A layout has dead zones of its own; it gets the sticks as they are.
+                        let plain = PadCalibration { left_deadzone: 0.0, right_deadzone: 0.0, trigger_threshold: 0.0, ..cal };
+                        feels[vpad_idx] = o.vendor == 0x28de;
+                        let pad = host.drive(vpad_idx, o.id, &plain.apply_to_state(state).reading(), &cal, started.elapsed());
+                        let _ = vp.update(pad.unwrap_or_else(|| {
+                            state = cal.apply_to_state(state);
+                            crate::vpad::VirtualPadState { buttons: state.buttons, lx: state.lx, ly: state.ly, rx: state.rx, ry: state.ry, lt: state.lt, rt: state.rt }
+                        }));
                         if let Some((low, high)) = vp.poll_rumble() {
                             if cal.rumble_enabled {
                                 let ms = if low == 0 && high == 0 { 0 } else { 30_000 };
@@ -2090,6 +2127,8 @@ mod platform {
                 }
                 true
             });
+            (vpad_idx..4).for_each(|slot| host.leave(slot));
+            host.finish(feels);
             super::dispatch_sdl_haptic(sdl, pads.iter().map(|pad| (pad.gp, pad.vendor)));
             publish_summary(summary);
             emit_launcher_frame(&mut last_launcher, LauncherPadFrame { connected: launcher_pads.len(), pads: launcher_pads });
@@ -2646,6 +2685,21 @@ mod tests {
             assert_eq!(kind.pulse(HapticSide::Right), (0, strength, ms));
             assert_eq!(kind.pulse(HapticSide::Both), (strength, strength, ms));
         }
+    }
+
+    #[test]
+    fn a_whole_controller_keeps_its_fingers_grips_and_middle_button() {
+        let finger = |x, y, click| TouchpadFinger { down: true, click, x, y };
+        let raw: RawPad = (0x1000, true, false, [false, true, false, false], [0, 32767, 0, 0], [0, 32767], Some(([0.0, 9.8, 0.0], [0.0; 3])));
+        let deck = pad_state(3, ControllerFamily::Generic, 0x28de, 0x1205, &raw, &[finger(0.0, 0.0, false), finger(1.0, 0.5, true)]);
+        assert_eq!((deck.touch(), deck.extra, deck.paddles), ([Some([-1.0, 1.0]), Some([1.0, 0.0]), None], 0b0101, 0b0010));
+        assert_eq!((deck.device_id, deck.buttons, deck.ly, deck.rt, deck.has_motion), (3, 0x1000, 32767, 255, true));
+        // One pad: the finger is on its right half, a quarter from the middle.
+        let ps = pad_state(1, ControllerFamily::PlayStation, 0x054c, 0x0ce6, &raw, &[finger(0.625, 0.5, true), TouchpadFinger::default()]);
+        let [left, right, whole] = ps.touch();
+        assert!(left.is_none() && right.is_some_and(|v| (v[0] + 0.5).abs() < 0.001) && whole.is_some_and(|v| (v[0] - 0.25).abs() < 0.001));
+        assert_eq!(ps.extra, 0b1101);
+        assert_eq!(back_buttons([true, true, false, false], 0x28de, 0x1102), 0b1100, "the only grips are the lower ones");
     }
 
     #[test]

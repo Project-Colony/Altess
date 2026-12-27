@@ -229,8 +229,7 @@ fn managed(account: u32, app_id: AppId, kind: &str, create: bool) -> std::io::Re
 
 fn store_layout(account: u32, app_id: AppId, kind: &str, file: &str, doc: &LayoutDocument) -> Result<(), String> {
     let text = doc.write();
-    let checked = LayoutDocument::parse(&text).map_err(|err| err.to_string())?;
-    let _compiled = checked.legacy_map();
+    LayoutDocument::parse(&text).map_err(|err| err.to_string())?;
     managed(account, app_id, kind, true).and_then(|dir| dir.commit(file, text.as_bytes())).map_err(|err| err.to_string())
 }
 
@@ -481,6 +480,17 @@ pub(crate) async fn resolve_layout(
         }
     }
     ResolvedLayout::default()
+}
+
+/// The layout of the player's choice with the number of that choice. A choice that changes meanwhile is looked up again.
+pub(crate) async fn chosen_layout(conn: Option<&Connection>, app_id: AppId, account: u32, steam_root: &Path, install_dir: &Path) -> (u64, ResolvedLayout) {
+    loop {
+        let (revision, choice) = selection(app_id);
+        let layout = resolve_layout(conn, app_id, account, steam_root, install_dir, &choice, None).await;
+        if selection(app_id).0 == revision {
+            return (revision, layout);
+        }
+    }
 }
 
 pub fn binding_document(choice: &BindingChoice, steam_root: &Path, account: u32, app_id: AppId) -> Option<LayoutDocument> {

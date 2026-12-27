@@ -40,7 +40,7 @@ pub mod overlay;
 mod p2p;
 mod recv_queue;
 mod pads;
-mod legacy;
+mod layout;
 #[cfg(windows)]
 mod synthetic_input;
 #[allow(dead_code)]
@@ -247,8 +247,8 @@ exports! {
     Steam_IsKnownInterface => |a, _, _, _, _, _| known_interface(a);
     Steam_NotifyMissingInterface => |_, b, _, _, _, _| { known_interface(b); 0 };
     Steam_CreateSteamPipe => |_, _, _, _, _, _| 1;
-    Steam_BReleaseSteamPipe => |_, _, _, _, _, _| 1;
-    Steam_ConnectToGlobalUser => |_, _, _, _, _, _| connected();
+    Steam_BReleaseSteamPipe => |_, _, _, _, _, _| { layout::leave(); 1 };
+    Steam_ConnectToGlobalUser => |_, _, _, _, _, _| { layout::come_back(); connected() };
     Steam_CreateGlobalUser => |a, _, _, _, _, _| { if a != 0 { unsafe { (a as *mut i32).write_unaligned(1) } } connected() };
     Steam_CreateLocalUser => |a, _, _, _, _, _| { if a != 0 { unsafe { (a as *mut i32).write_unaligned(1) } } 1 };
     Steam_ReleaseUser => |_, _, _, _, _, _| 0;

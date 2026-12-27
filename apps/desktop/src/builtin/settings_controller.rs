@@ -595,8 +595,8 @@ impl ControllerPage {
             });
 
             if let Some(doc) = &report.document {
-                let legacy = doc.legacy_map();
-                if !legacy.0.is_empty() {
+                let simple = doc.simple();
+                if !simple.is_empty() {
                     ui.add_space(8.0);
                     egui::Frame::new()
                         .fill(t.surface)
@@ -609,7 +609,7 @@ impl ControllerPage {
                                 w::pill(ui, t!("Legacy / Template"), t.text_dim, t.raised);
                             });
                             ui.add_space(4.0);
-                            for (ctrl, outs) in legacy.0.iter().take(20) {
+                            for (ctrl, outs) in simple.iter().take(20) {
                                 let labels: Vec<String> = outs.iter().map(Output::display_label).collect();
                                 ui.horizontal(|ui| {
                                     ui.label(w::text(ctrl.name(), 12.0, t.text_dim).monospace());
@@ -617,8 +617,8 @@ impl ControllerPage {
                                     ui.label(w::text(labels.join(", "), 12.0, t.text));
                                 });
                             }
-                            if legacy.0.len() > 20 {
-                                ui.label(w::text(t!("and {n} more bindings", n = legacy.0.len() - 20), 11.5, t.text_faint));
+                            if simple.len() > 20 {
+                                ui.label(w::text(t!("and {n} more bindings", n = simple.len() - 20), 11.5, t.text_faint));
                             }
                         });
                 }
@@ -870,7 +870,7 @@ impl ControllerPage {
             ui.add_space(12.0);
 
             let Some(mut doc) = self.editor_doc.clone() else { return };
-            let legacy = doc.legacy_map();
+            let simple = doc.simple();
             let native_actions = doc.native_actions();
             let selected = self.editor_selected.unwrap_or(Control::A);
 
@@ -921,7 +921,7 @@ impl ControllerPage {
                             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                             for &c in *ctrls {
                                 let is_sel = selected == c;
-                                let mapped = legacy.0.get(&c).and_then(|v| v.first()).map(Output::display_label);
+                                let mapped = simple.get(&c).and_then(|v| v.first()).filter(|out| **out != default_output_for(c)).map(Output::display_label);
                                 if editor_control_tile(ui, t, c.name(), mapped.as_deref(), is_sel).clicked() {
                                     self.editor_selected = Some(c);
                                 }
@@ -933,13 +933,12 @@ impl ControllerPage {
                 // Right pane: output target picker for the selected control (full height, no nested scroll)
                 editor_section_card(t).show(&mut cols[1], |ui| {
                     ui.set_width(ui.available_width());
-                    let current_out = legacy
-                        .0
+                    let current_out = simple
                         .get(&selected)
                         .and_then(|v| v.first())
                         .cloned()
                         .unwrap_or_else(|| default_output_for(selected));
-                    let has_override = legacy.0.contains_key(&selected);
+                    let has_override = current_out != default_output_for(selected);
 
                     ui.label(w::caption_text(t, t!("REMAP TARGET")));
                     ui.add_space(6.0);

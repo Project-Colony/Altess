@@ -243,9 +243,11 @@ extern "C" fn c_create_pipe(_t: This) -> i32 {
     1
 }
 extern "C" fn c_release_pipe(_t: This, _pipe: i32) -> bool {
+    crate::layout::leave();
     true
 }
 extern "C" fn c_connect_global(_t: This, _pipe: i32) -> i32 {
+    crate::layout::come_back();
     if state::ensure_session() { 1 } else { 0 }
 }
 /// Used by game servers (SteamGameServer_Init); they get a user that can't

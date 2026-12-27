@@ -635,6 +635,10 @@ fn foreground_is_in(dir: &std::path::Path) -> bool {
         win_exe_in_dir(&exe, &dir.display().to_string())
     }
 }
+/// Whether a program from `dir` has the window in front.
+pub(crate) fn in_front(dir: &std::path::Path) -> bool {
+    foreground_probe(dir).in_game
+}
 #[cfg(target_os = "linux")]
 fn foreground_probe(dir: &std::path::Path) -> ForegroundProbe {
     let our_pid = std::process::id();
