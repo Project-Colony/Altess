@@ -3071,6 +3071,7 @@
 "{name} came to your account with {subscription}. Once it is removed, it is no longer in your Steam library or among the games you own." = "{name} est arrivé sur votre compte avec {subscription}. Une fois supprimé, il ne sera plus dans votre bibliothèque Steam ni parmi les jeux que vous possédez."
 "This can't be undone. You can add the game again only for as long as Steam gives it away." = "Cette action est irréversible. Vous ne pourrez ajouter le jeu à nouveau que tant que Steam le propose gratuitement."
 "The game is uninstalled from this computer too. Saves kept inside its folder are deleted with it." = "Le jeu est aussi désinstallé de cet ordinateur. Les sauvegardes conservées dans son dossier sont supprimées avec lui."
+"Its download is stopped, and what it has brought so far is deleted." = "Son téléchargement est arrêté, et ce qu'il a déjà apporté est supprimé."
 "Do you want to remove {name} from your account?" = "Souhaitez-vous supprimer {name} de votre compte ?"
 "{name} could not be removed." = "{name} n'a pas pu être supprimé."
 "Steam didn't agree. Its Support page for this game says what can be done." = "Steam n'a pas accepté. La page de son support pour ce jeu indique ce qui est possible."

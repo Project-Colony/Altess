@@ -29,9 +29,19 @@ enum Step {
 
 /// How the account may give this game up, where Steam's menu says so. Steam
 /// leaves out demos, which its library doesn't list either once they are gone.
-pub(super) fn offered(state: &client::State, id: AppId) -> Removal {
+pub(crate) fn offered(state: &client::State, id: AppId) -> Removal {
     let app = state.apps.as_ref().and_then(|a| a.get(&id)).filter(|_| state.link == client::Link::Online);
     app.filter(|a| a.kind != "demo" || a.removal != Removal::Free).map_or(Removal::No, |a| a.removal)
+}
+
+/// Whether a download of this game runs, waits, or has left files when it failed.
+fn fetched(state: &client::State, id: AppId) -> bool {
+    let left = |d: &model::DownloadStatus| match d.phase {
+        model::DownloadPhase::Done => false,
+        model::DownloadPhase::Failed => d.error.as_deref() != Some("cancelled"),
+        _ => true,
+    };
+    state.download_queue.contains(&id) || state.downloads.get(&id).is_some_and(left)
 }
 
 impl Library {
@@ -64,10 +74,12 @@ impl Library {
             Step::Sent(at) if ui.input(|i| i.time) > at + LONGEST => Step::Failed(Miss::Unknown),
             step => step,
         };
+        // The first download of a game ends with its license.
+        let first = installed.is_none() && fetched(ctx.state, id);
         let wait = if ctx.state.playing == Some(id) {
             Some(t!("Close the game first."))
         } else {
-            (installed.is_some() && self.is_app_busy(ctx, id)).then_some(t!("Wait for the file operation to finish first."))
+            (!first && self.is_app_busy(ctx, id)).then_some(t!("Wait for the file operation to finish first."))
         };
         let modal = w::modal(ui.ctx(), egui::Id::unique("steam-give-up")).show(ui.ctx(), |ui| {
             ui.set_width(s::dialog_width(ui.ctx(), 632.0));
@@ -81,9 +93,9 @@ impl Library {
                     });
                     ui.add_space(16.0);
                     s::dialog_text(ui, t!("This can't be undone. You can add the game again only for as long as Steam gives it away."));
-                    if installed.is_some() {
+                    if installed.is_some() || first {
                         ui.add_space(16.0);
-                        s::dialog_text(ui, t!("The game is uninstalled from this computer too. Saves kept inside its folder are deleted with it."));
+                        s::dialog_text(ui, if first { t!("Its download is stopped, and what it has brought so far is deleted.") } else { t!("The game is uninstalled from this computer too. Saves kept inside its folder are deleted with it.") });
                     }
                     if let Some(wait) = wait {
                         ui.add_space(16.0);
@@ -92,7 +104,8 @@ impl Library {
                     ui.add_space(40.0);
                     s::dialog_text(ui, &t!("Do you want to remove {name} from your account?", name = name));
                     // Steam's Enter removes it at once. Here it is the button that keeps it.
-                    s::dialog_choice(ui, &[(t!("Remove|steam"), Look::Blue, wait.is_none()), (t!("Cancel"), Look::Grey, true)], Some(1))
+                    let ready = wait.is_none() && s::settled(ui, ("give-up", id));
+                    s::dialog_choice(ui, &[(t!("Remove|steam"), Look::Blue, ready), (t!("Cancel"), Look::Grey, true)], Some(1))
                 }
                 Step::Sent(_) | Step::Done => {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 110.0), Sense::hover());
@@ -140,7 +153,12 @@ impl Library {
             if !self.start_uninstall_bg(ctx, ui.ctx().clone(), game, name) {
                 ctx.toast(t!("Wait for the file operation to finish first."));
             }
-        } else if self.selected == Some(id) {
+            return;
+        }
+        if fetched(ctx.state, id) {
+            ctx.send(Command::CancelDownload { app_id: id });
+        }
+        if self.selected == Some(id) {
             self.selected = None;
         }
     }
@@ -153,10 +171,15 @@ mod tests {
     use egui::{Event, Key, Pos2};
 
     fn draw(bench: &mut Bench, events: Vec<Event>) -> Painted {
+        draw_after(bench, 0.25, events)
+    }
+
+    /// Two frames so many seconds apart.
+    fn draw_after(bench: &mut Bench, predicted_dt: f32, events: Vec<Event>) -> Painted {
         let egui = bench.egui.clone();
         let mut painted = Painted::default();
         for events in [vec![], events] {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, bench.size)), predicted_dt: 0.25, events, ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, bench.size)), predicted_dt, events, ..Default::default() };
             let mut out = bench.with(|library, ctx| egui.run_ui(input, |ui| library.steam_give_up_dialog(ui, ctx)));
             out.textures_delta.clear();
             painted = Painted::default();
@@ -228,6 +251,44 @@ mod tests {
         }
         assert!(!bench.state.apps.as_ref().unwrap().contains_key(&1));
         assert_eq!((&bench.library.favorites, &bench.library.collections[0].games), (&[2].into(), &[2].into()));
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_removes_nothing() {
+        let mut bench = bench();
+        let at = asked(&mut bench, 1).text("Remove").center();
+        let mouse = |bench: &mut Bench, dt, pressed| _ = draw_after(bench, dt, vec![press(egui::PointerButton::Primary, at, pressed)]);
+        // The button comes up under the pointer. The last press begins too early and ends late.
+        for (down, up) in [(0.06, 0.03), (0.06, 0.3)] {
+            bench.library.steam.give_up.asked = None;
+            draw(&mut bench, vec![Event::PointerMoved(at)]);
+            bench.library.steam_ask_to_give_up(1);
+            mouse(&mut bench, down, true);
+            mouse(&mut bench, up, false);
+            assert!(bench.sent.is_empty(), "{:?}", bench.sent);
+            assert_eq!(bench.library.steam.give_up.asked, Some((1, Step::Question)));
+        }
+        click(&mut bench, at);
+        assert!(matches!(bench.sent[..], [Command::GiveUpGame { app_id: 1 }]), "{:?}", bench.sent);
+    }
+
+    #[test]
+    fn the_first_download_ends_with_the_license() {
+        let mut bench = bench();
+        let status = |phase, error: Option<&str>| model::DownloadStatus { app_id: 1, phase, error: error.map(Into::into), ..Default::default() };
+        bench.state.downloads.insert(1, status(model::DownloadPhase::Downloading, None));
+        let painted = asked(&mut bench, 1);
+        assert!(painted.has("Its download is stopped, and what it has brought so far is deleted."));
+        click(&mut bench, painted.text("Remove").center());
+        let answer = client::Event::GameGivenUp { app_id: 1, result: Ok(()) };
+        bench.library.steam_given_up(&answer);
+        bench.state.apply(&answer);
+        draw(&mut bench, vec![]);
+        assert!(matches!(bench.sent[..], [Command::GiveUpGame { app_id: 1 }, Command::CancelDownload { app_id: 1 }]), "{:?}", bench.sent);
+        for (phase, error, left) in [(model::DownloadPhase::Failed, Some("no content servers available"), true), (model::DownloadPhase::Failed, Some("cancelled"), false), (model::DownloadPhase::Done, None, false)] {
+            bench.state.downloads.insert(1, status(phase, error));
+            assert_eq!(fetched(&bench.state, 1), left, "{error:?}");
+        }
     }
 
     #[test]

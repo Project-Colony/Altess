@@ -3071,6 +3071,7 @@
 "{name} came to your account with {subscription}. Once it is removed, it is no longer in your Steam library or among the games you own." = "{name} 是通过 {subscription} 加入您帐户的。移除后，它将不再出现在您的 Steam 库和您拥有的游戏中。"
 "This can't be undone. You can add the game again only for as long as Steam gives it away." = "此操作无法撤销。只有在 Steam 仍免费提供该游戏时，您才能重新添加它。"
 "The game is uninstalled from this computer too. Saves kept inside its folder are deleted with it." = "该游戏也会从此电脑上卸载，保存在其文件夹中的存档将一并删除。"
+"Its download is stopped, and what it has brought so far is deleted." = "该游戏的下载将停止，已下载的内容将被删除。"
 "Do you want to remove {name} from your account?" = "要从您的帐户中移除 {name} 吗？"
 "{name} could not be removed." = "无法移除 {name}。"
 "Steam didn't agree. Its Support page for this game says what can be done." = "Steam 未同意此请求。该游戏的客服页面说明了可行的办法。"

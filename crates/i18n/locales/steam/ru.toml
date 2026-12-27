@@ -3071,6 +3071,7 @@
 "{name} came to your account with {subscription}. Once it is removed, it is no longer in your Steam library or among the games you own." = "{name} появился на вашем аккаунте вместе с {subscription}. После удаления его не будет ни в библиотеке Steam, ни среди ваших игр."
 "This can't be undone. You can add the game again only for as long as Steam gives it away." = "Это действие нельзя отменить. Добавить игру снова можно, только пока Steam раздаёт её бесплатно."
 "The game is uninstalled from this computer too. Saves kept inside its folder are deleted with it." = "Игра удаляется и с этого компьютера, вместе с сохранениями из её папки."
+"Its download is stopped, and what it has brought so far is deleted." = "Загрузка игры прекращается, а уже скачанное удаляется."
 "Do you want to remove {name} from your account?" = "Удалить {name} с вашего аккаунта?"
 "{name} could not be removed." = "Не удалось удалить {name}."
 "Steam didn't agree. Its Support page for this game says what can be done." = "Steam отказал. На странице поддержки этой игры написано, что можно сделать."
