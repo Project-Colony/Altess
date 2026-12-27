@@ -742,7 +742,7 @@ impl State {
         if !matches!(mode, Mode::RadialMenu | Mode::TouchMenu) || !self.touched {
             return None;
         }
-        let items = (0..self.items).map(|n| label(&format!("touch_menu_button_{n}")).unwrap_or_default()).collect();
+        let items = (0..places(mode, settings, self.items)).map(|n| label(&format!("touch_menu_button_{n}")).unwrap_or_default()).collect();
         Some(Menu {
             radial: *mode == Mode::RadialMenu,
             items,
@@ -790,6 +790,12 @@ pub fn menu_rows(count: usize) -> Vec<usize> {
     }
 }
 
+/// How many places a menu has. The file can give a touch menu more of them than it has commands.
+fn places(mode: &Mode, settings: &Settings, items: usize) -> usize {
+    let count = settings.number("touch_menu_button_count").map(|n| n as usize).filter(|n| *mode == Mode::TouchMenu && (1..=64).contains(n));
+    count.unwrap_or(items)
+}
+
 fn item(mode: &Mode, settings: &Settings, items: usize, at: [f32; 2]) -> Option<usize> {
     if *mode == Mode::RadialMenu {
         // Item 0 is the middle, the others go round from the top.
@@ -800,8 +806,7 @@ fn item(mode: &Mode, settings: &Settings, items: usize, at: [f32; 2]) -> Option<
         let step = 360.0 / around as f32;
         return Some(1 + ((heading(at).rem_euclid(360.0) + step / 2.0) / step) as usize % around);
     }
-    let count = settings.number("touch_menu_button_count").map(|n| n as usize).filter(|n| (1..=64).contains(n)).unwrap_or(items);
-    let rows = menu_rows(count);
+    let rows = menu_rows(places(mode, settings, items));
     let place = |v: f32, of: usize| (((v + 1.0) / 2.0 * of as f32) as usize).min(of.saturating_sub(1));
     let row = place(-at[1], rows.len());
     let before: usize = rows.iter().take(row).sum();

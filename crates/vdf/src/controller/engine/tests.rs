@@ -592,6 +592,11 @@ fn camera_commands_turn_by_degrees() {
     let sum: f32 = (0..60).map(|n| e.step(ms(n * 4), &pad(A)).mouse[0]).sum();
     assert!((sum - 4000.0).abs() < 1.0, "{sum}");
     let mut e = with_a(r#""Full_Press" { "bindings" { "binding" "controller_action camera_reset 180 60 90" } }"#);
+    // More places than commands: what is drawn has as many as what is chosen from.
+    let items: String = (0..5).map(|n| input(&format!("touch_menu_button_{n}"), &format!("key_press {n}, Item {n}"))).collect();
+    let mut e = single("left_trackpad", "touch_menu", &items, r#""touchmenu_button_fire_type" "3" "touch_menu_button_count" "9""#);
+    let menu = e.step(ms(4), &touch(0.9, 0.9)).menus.remove(0);
+    assert_eq!((menu.selected, menu.items.len(), menu.items[2].as_str(), menu.items[8].as_str()), (Some(2), 9, "Item 2", ""));
     let ys: Vec<f32> = [0, 30, 60, 90].map(|t| e.step(ms(t), &pad(A)).mouse[1]).into();
     assert_eq!(ys, [2000.0, 0.0, -1000.0, 0.0]);
 }
