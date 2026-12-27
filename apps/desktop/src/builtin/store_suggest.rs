@@ -53,7 +53,7 @@ impl Store {
             }
         }
         let (_, items) = self.suggest.last.clone()?;
-        let shown: Vec<Item> = items.into_iter().filter(|i| self.safe(i.app_id) != Some(false)).take(SHOWN).collect();
+        let shown: Vec<Item> = items.into_iter().filter(|i| self.safe(i.app_id) != Some(false) && !ctx.state.parental.blocks_app(i.app_id)).take(SHOWN).collect();
         self.flush_ratings();
         Some(shown)
     }
