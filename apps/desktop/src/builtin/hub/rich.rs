@@ -592,7 +592,13 @@ fn handle_html(p: &mut Parser, name: &str, tag: &str, closing: bool, after: &str
             p.line();
             p.opened(name, Kind::List { ordered: name == "ol", n: 0 });
         }
-        "li" => p.list_item(),
+        "li" => {
+            p.list_item();
+            // The paragraph of an entry begins beside its mark.
+            if after.starts_with("<p>") || after.starts_with("<p ") {
+                return after.find('>').map_or(0, |end| end + 1);
+            }
+        }
         "tr" => p.line(),
         "td" => {
             if p.para.last().is_some_and(|s| !s.text.ends_with('\n')) {
@@ -930,6 +936,8 @@ mod tests {
     fn every_paragraph_leaves_a_gap() {
         let d = parse(r#"<p class="bb_paragraph">One</p><p class="bb_paragraph"></p><p class="bb_paragraph"></p><p class="bb_paragraph">Two</p><p></p>"#);
         assert_eq!(text(&d), format!("One\n{GAP}{GAP}{GAP}Two"));
+        let list = parse(r#"<ul class="bb_ul"><li><p class="bb_paragraph">One</p></li><li>Two</li></ul>"#);
+        assert_eq!(text(&list), format!("•  One\n{GAP}•  Two"));
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
         let (job, _) = job(&Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
         assert_eq!(job.text, "One\n\n\n\nTwo");
