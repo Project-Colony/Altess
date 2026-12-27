@@ -611,7 +611,7 @@ fn friend_list(ui: &mut Ui, t: &Theme, state: &State, filter: &str, selected: Op
                 let status = if state.is_typing(p.steam_id) {
                     "typing…".to_string()
                 } else if let Some((m, invite)) = state.chats.get(&p.steam_id).and_then(|c| c.last()).and_then(|m| Some((m, m.invite.as_ref()?))).filter(|(m, _)| m.text.is_empty()) {
-                    crate::steam::game_invite::notice(state, invite, m.from, m.friend)
+                    crate::steam::game_invite::notice(state, invite, m.from, &p.display_name())
                 } else if let Some(m) = state.chats.get(&p.steam_id).and_then(|c| c.last()) {
                     super::chat_render::toast_preview(&m.raw, &m.text, &m.media, &state.persona(m.from).display_name())
                 } else {

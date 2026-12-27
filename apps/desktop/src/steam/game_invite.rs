@@ -117,11 +117,11 @@ fn game(state: &Client, app: AppId) -> String {
     state.app_name(app).map_or_else(|| t!("App {id}", id = app).to_string(), String::from)
 }
 
-/// What a notification or a list says about an invitation in the chat with `friend`.
-pub fn notice(state: &Client, invite: &GameInvite, from: SteamId, friend: SteamId) -> String {
+/// What a notification or a list says about an invitation from `from`. `to` is
+/// the friend or the group that the chat is with.
+pub fn notice(state: &Client, invite: &GameInvite, from: SteamId, to: &str) -> String {
     let look = if from == state.steam_id { Look::Mine } else { Look::Over };
-    let name = state.persona(friend).display_name();
-    told(invite, look, &name, &name, &game(state, invite.app_id))
+    told(invite, look, to, &state.persona(from).display_name(), &game(state, invite.app_id))
 }
 
 /// The sentence for an invitation that is no card, with `game` for the name of the game.
@@ -329,8 +329,8 @@ mod tests {
         let texts = stage.texts();
         assert_eq!(texts[..3], ["Wren invited you to play *Portal 2 via Steam Remote Play", "You invited Wren to play *Portal 2 via Steam Remote Play", "Wren invited you to play *Dota 2"]);
         assert!(texts.contains(&"Wren invited you to play".to_string()), "a link needs nobody in the game: {texts:?}");
-        assert_eq!(notice(&stage.bench.state, &remote(), 1, 2), "You invited Wren to play Portal 2 via Steam Remote Play");
-        assert_eq!(notice(&stage.bench.state, &remote(), 2, 2), "Wren invited you to play Portal 2 via Steam Remote Play");
+        assert_eq!(notice(&stage.bench.state, &remote(), 1, "Wren"), "You invited Wren to play Portal 2 via Steam Remote Play");
+        assert_eq!(notice(&stage.bench.state, &remote(), 2, "The crew"), "Wren invited you to play Portal 2 via Steam Remote Play");
     }
 
     #[test]

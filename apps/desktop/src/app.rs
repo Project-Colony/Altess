@@ -900,7 +900,7 @@ impl SteamApp {
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
                     let body = match &m.invite {
-                        Some(invite) if m.text.is_empty() => crate::steam::game_invite::notice(&self.state, invite, m.from, m.friend),
+                        Some(invite) if m.text.is_empty() => crate::steam::game_invite::notice(&self.state, invite, m.from, &name),
                         _ => crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name),
                     };
                     let to = ChatTarget::Friend(m.friend);
@@ -923,8 +923,16 @@ impl SteamApp {
                         if should {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
-                            let preview = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender);
-                            let text = crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender);
+                            let (preview, text) = match &m.invite {
+                                Some(invite) if m.text.is_empty() => {
+                                    let notice = crate::steam::game_invite::notice(&self.state, invite, m.from, &group_name);
+                                    (notice.clone(), notice)
+                                }
+                                _ => (
+                                    crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender),
+                                    crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender),
+                                ),
+                            };
                             let to = ChatTarget::Group(m.group_id);
                             let news = News::Message { from: m.from, to, text: preview };
                             self.alert(now, hidden, group_name, text, TrayCmd::Chat(to), news);
