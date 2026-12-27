@@ -177,7 +177,7 @@ impl Inventory {
                 if ui.link(w::text(t!("Try again"), 12.5, t.accent)).clicked() {
                     self.full_asked.remove(&key);
                 }
-                market_link(ui, t, app, &item.market_hash_name);
+                market_link(ui, t, ctx, app, &item.market_hash_name);
                 return;
             }
             Some(Ok(p)) => p.clone(),
@@ -248,7 +248,7 @@ impl Inventory {
             });
         }
         ui.add_space(4.0);
-        market_link(ui, t, app, &item.market_hash_name);
+        market_link(ui, t, ctx, app, &item.market_hash_name);
     }
 
     fn open_sell(&mut self, item: &InventoryItem, count: u64, app: AppId, game_fee: f64, pays: u64, currency: i32) {
@@ -477,9 +477,13 @@ fn row(ui: &mut Ui, t: &Theme, icon: &str, name: &str, color: Option<&str>, sub:
     ui.add_space(6.0);
 }
 
-fn market_link(ui: &mut Ui, t: &Theme, app: AppId, hash: &str) {
-    if ui.link(w::text(format!("{}  {}", icons::EXTERNAL, t!("Open the market page")), 12.5, t.accent)).on_hover_text(crate::links::where_it_opens()).clicked() {
-        crate::links::open_http(&client::market::listing_url(app, hash));
+fn market_link(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, app: AppId, hash: &str) {
+    let url = client::market::listing_url(app, hash);
+    let link = ui.link(w::text(format!("{}  {}", icons::EXTERNAL, t!("Open the market page")), 12.5, t.accent));
+    if crate::links::hint(link, &url).clicked()
+        && let Some(action) = crate::links::web_action(&url)
+    {
+        ctx.act(action);
     }
 }
 

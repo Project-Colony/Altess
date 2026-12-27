@@ -26,12 +26,14 @@ pub mod glyphs;
 pub mod group_dialogs;
 pub mod launch;
 pub mod login;
+pub mod market;
 pub mod menus;
 pub mod notifications;
 pub mod picker;
 pub mod settings_window;
 pub mod shell;
 pub mod small_mode;
+pub mod web_parts;
 pub mod system_info;
 pub mod web_style;
 

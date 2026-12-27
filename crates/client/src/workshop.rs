@@ -85,6 +85,36 @@ pub async fn subscribed(conn: &Connection, me: SteamId, app: AppId) -> Result<Ve
     Ok(ids)
 }
 
+/// One change at a time to a game's items in a library: each one reads the
+/// record, works for a while and writes all of it again.
+fn turn(library: &Path, app: AppId) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: std::sync::Mutex<BTreeMap<(PathBuf, AppId), Arc<tokio::sync::Mutex<()>>>> = std::sync::Mutex::new(BTreeMap::new());
+    TURNS.lock().unwrap().entry((library.to_path_buf(), app)).or_default().clone()
+}
+
+/// Delete the files of these items, and take them out of the record.
+pub async fn remove(app: AppId, library: &Path, items: Vec<u64>) {
+    let _turn = turn(library, app).lock_owned().await;
+    let ws = library.join("steamapps").join("workshop");
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut record = Record::load(&ws, app);
+        let before = record.installed.len();
+        for id in items {
+            let item = local::manage::WorkshopItem { id, size: 0, updated: 0, folder: ws.join("content").join(app.to_string()).join(id.to_string()) };
+            match local::manage::delete_workshop_files(&item) {
+                Ok(()) => drop(record.installed.remove(&id)),
+                Err(e) => tracing::warn!("workshop {app}/{id} not deleted: {e}"),
+            }
+        }
+        if record.installed.len() < before
+            && let Err(e) = record.save(&ws, app)
+        {
+            tracing::warn!("workshop record of {app}: {e}");
+        }
+    })
+    .await;
+}
+
 /// Download (or update) `items`, or every subscribed item when `items` is
 /// empty. Items already installed at the current version are skipped.
 pub async fn sync(
@@ -104,6 +134,7 @@ pub async fn sync(
     let req = CPublishedFileGetDetailsRequest { publishedfileids: ids, includechildren: Some(true), ..Default::default() };
     let details: CPublishedFileGetDetailsResponse = conn.call("PublishedFile.GetDetails#1", &req).await.map_err(|e| e.to_string())?;
     let ws = library.join("steamapps").join("workshop");
+    let _turn = turn(library, app).lock_owned().await;
     let mut record = Record::load(&ws, app);
     let mut cdn: Option<Arc<depot::Cdn>> = None;
     for d in details.publishedfiledetails.iter().filter(|d| d.result() == 1) {
@@ -566,6 +597,25 @@ mod tests {
         let i = &back.installed[&42];
         assert_eq!((i.size, i.updated, i.manifest, i.subscribed_by), (10, 5, 7, 9));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn items_go_with_their_line_in_the_record_and_one_change_waits_for_another() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, ws) = (root.path(), root.path().join("steamapps/workshop"));
+        let mut r = Record { installed: BTreeMap::new() };
+        for id in 1..=20 {
+            r.installed.insert(id, Installed { size: 1, updated: 5, manifest: 7, subscribed_by: 9, legacy: false });
+            std::fs::create_dir_all(ws.join(format!("content/10/{id}"))).unwrap();
+        }
+        r.save(&ws, 10).unwrap();
+        // Ten changes at once: none of them forgets what another one did.
+        futures_util::future::join_all((1..=10).map(|id| remove(10, library, vec![id]))).await;
+        assert_eq!(Record::load(&ws, 10).installed.into_keys().collect::<Vec<_>>(), (11..=20).collect::<Vec<_>>());
+        assert_eq!(std::fs::read_dir(ws.join("content/10")).unwrap().count(), 10);
+        let held = turn(library, 10).lock_owned().await;
+        assert!(turn(library, 10).try_lock().is_err() && turn(library, 11).try_lock().is_ok());
+        drop(held);
     }
 
     /// A record in the form that Steam gives it, with a legacy item and one of a depot.

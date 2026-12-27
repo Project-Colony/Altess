@@ -2184,6 +2184,7 @@ impl eframe::App for SteamApp {
             self.prefs.web_window = f.web_window;
             let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
             crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_window && online));
+            crate::links::use_steam_pages(ui::steam(&self.prefs.theme));
             self.prefs.ask_account = f.ask_account;
             if self.prefs.bigpicture_start != f.bigpicture_start {
                 self.prefs.bigpicture_start = f.bigpicture_start;

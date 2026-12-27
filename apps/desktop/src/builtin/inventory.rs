@@ -590,8 +590,12 @@ impl Inventory {
                 ui.label(w::text(t!("{n} items in {games} games", n = total, games = games), 13.0, t.text_dim));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if w::button(ui, &t, Some(icons::STOREFRONT), t!("Community Market"), w::Kind::Secondary, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {
-                    crate::links::open_http("https://steamcommunity.com/market/");
+                let market = w::button(ui, &t, Some(icons::STOREFRONT), t!("Community Market"), w::Kind::Secondary, w::Size::Sm);
+                let url = "https://steamcommunity.com/market/";
+                if crate::links::hint(market, url).clicked()
+                    && let Some(action) = crate::links::web_action(url)
+                {
+                    ctx.act(action);
                 }
                 if mine {
                     if w::button(ui, &t, Some(icons::SWAP), t!("Trade offers"), w::Kind::Secondary, w::Size::Sm).on_hover_text(crate::links::where_it_opens()).clicked() {

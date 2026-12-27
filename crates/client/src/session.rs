@@ -2065,6 +2065,7 @@ async fn online(
                     st.workshop_query(request_id, app_id, query_type, page, search, days, tags, sink)
                 }
                 Some(Command::WorkshopSubscribe { app_id, file_id }) => st.workshop_subscribe(app_id, file_id, sink),
+                Some(Command::WorkshopChange { app_id, add, remove, only }) => st.workshop_change(app_id, add, remove, only, sink),
                 Some(Command::LoadWorkshopTags { app_id, language }) => {
                     let sink = sink.clone();
                     tokio::spawn(async move {
@@ -2143,6 +2144,18 @@ async fn online(
                     let (conn, me) = (conn.clone(), st.me);
                     st.with_web(sink, move |web, sink| crate::hub::handle(conn, me, web, req, sink));
                 }
+                Some(Command::WebPage(req)) => st.with_web(sink, { let (conn, me) = (conn.clone(), st.me); move |web, sink| async move {
+                    let web = web.unwrap_or_else(|_| std::sync::Arc::new(crate::market::Web::anonymous()));
+                    let language = match &req {
+                        crate::web_pages::Request::HubHead { language, .. } => language.clone(),
+                        _ => String::new(),
+                    };
+                    let mut answer = crate::web_pages::handle(web, req).await;
+                    if let Ok(crate::web_pages::Page::HubHead(head)) = &mut answer.result {
+                        crate::hub::complete(&conn, me, &mut head.posts, &language).await;
+                    }
+                    sink(Event::WebPage(answer));
+                } }),
                 Some(Command::Typing { to }) => {
                     let conn = conn.clone();
                     tokio::spawn(async move {
@@ -3335,13 +3348,8 @@ impl Online {
     fn unsubscribe(&self, app_id: AppId, file_id: u64, sink: &Sink) {
         let (conn, sink) = (self.conn.clone(), sink.clone());
         tokio::spawn(async move {
-            let r: Result<CPublishedFileUnsubscribeResponse, _> = conn
-                .call(
-                    "PublishedFile.Unsubscribe#1",
-                    &CPublishedFileUnsubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true) },
-                )
-                .await;
-            sink(Event::WorkshopUnsubscribed { file_id, result: r.map(|_| ()).map_err(|e| e.to_string()) });
+            let result = unsubscribe_from(&conn, app_id, file_id).await;
+            sink(Event::WorkshopUnsubscribed { file_id, result });
         });
     }
 
@@ -3410,17 +3418,56 @@ impl Online {
             self.workshop_options(),
         );
         tokio::spawn(async move {
-            let r: Result<CPublishedFileSubscribeResponse, _> = conn
-                .call(
-                    "PublishedFile.Subscribe#1",
-                    &CPublishedFileSubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true), include_dependencies: Some(true) },
-                )
-                .await;
-            let ok = r.is_ok();
-            sink(Event::WorkshopSubscribed { file_id, result: r.map(|_| ()).map_err(|e| e.to_string()) });
+            let result = subscribe_to(&conn, app_id, file_id).await;
+            let ok = result.is_ok();
+            sink(Event::WorkshopSubscribed { file_id, result });
             // Like Steam: an installed game gets the item right away.
             if ok {
                 sync_installed(conn, me, cell, root, app_id, vec![file_id], opts, sink).await;
+            }
+        });
+    }
+
+    /// Change many subscriptions at once: [`Command::WorkshopChange`].
+    fn workshop_change(&self, app_id: AppId, add: Vec<u64>, mut remove: Vec<u64>, only: bool, sink: &Sink) {
+        let (conn, sink, me, cell, root, opts) = (
+            self.conn.clone(),
+            sink.clone(),
+            self.me,
+            self.download_cell.unwrap_or(self.cell_id),
+            self.steam_root.clone(),
+            self.workshop_options(),
+        );
+        tokio::spawn(async move {
+            if only {
+                match crate::workshop::subscribed(&conn, me, app_id).await {
+                    Ok(now) => remove.extend(now),
+                    Err(why) => return sink(Event::WorkshopChangeDone { on: 0, off: 0, failed: add.len(), why }),
+                }
+                remove.retain(|id| !add.contains(id));
+            }
+            let (mut on, mut off, mut failed, mut last) = (Vec::new(), Vec::new(), 0, String::new());
+            // One after the other: Steam gets no burst of a thousand questions.
+            for (i, (file_id, wanted)) in remove.iter().map(|id| (*id, false)).chain(add.iter().map(|id| (*id, true))).enumerate() {
+                let result = if wanted { subscribe_to(&conn, app_id, file_id).await } else { unsubscribe_from(&conn, app_id, file_id).await };
+                match result {
+                    Ok(()) if wanted => on.push(file_id),
+                    Ok(()) => off.push(file_id),
+                    Err(e) => (failed, last) = (failed + 1, e),
+                }
+                if i % 10 == 9 {
+                    sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
+                }
+            }
+            sink(Event::WorkshopChanged { on: on.clone(), off: off.clone() });
+            sink(Event::WorkshopChangeDone { on: on.len(), off: off.len(), failed, why: last });
+            if !off.is_empty()
+                && let Some(library) = library_with(root.clone(), app_id).await
+            {
+                crate::workshop::remove(app_id, &library, off).await;
+            }
+            if !on.is_empty() {
+                sync_installed(conn, me, cell, root, app_id, on, opts, sink).await;
             }
         });
     }
@@ -5702,6 +5749,23 @@ fn logon_id() -> u32 {
     })
 }
 
+/// The Steam library that has a game, if it's installed.
+async fn library_with(root: Option<std::path::PathBuf>, app_id: AppId) -> Option<std::path::PathBuf> {
+    tokio::task::spawn_blocking(move || local::load(root).ok().and_then(|l| l.games.into_iter().find(|g| g.app_id == app_id)).map(|g| g.library)).await.ok().flatten()
+}
+
+async fn subscribe_to(conn: &Connection, app_id: AppId, file_id: u64) -> Result<(), String> {
+    let ask = CPublishedFileSubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true), include_dependencies: Some(true) };
+    let r: Result<CPublishedFileSubscribeResponse, _> = conn.call("PublishedFile.Subscribe#1", &ask).await;
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+async fn unsubscribe_from(conn: &Connection, app_id: AppId, file_id: u64) -> Result<(), String> {
+    let ask = CPublishedFileUnsubscribeRequest { publishedfileid: Some(file_id), list_type: Some(1), appid: Some(app_id as i32), notify_client: Some(true) };
+    let r: Result<CPublishedFileUnsubscribeResponse, _> = conn.call("PublishedFile.Unsubscribe#1", &ask).await;
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Workshop downloads for a game, if it's installed (found in the Steam libraries).
 async fn sync_installed(
     conn: Connection,
@@ -5713,8 +5777,7 @@ async fn sync_installed(
     options: crate::workshop::SyncOptions,
     sink: Sink,
 ) {
-    let library = tokio::task::spawn_blocking(move || local::load(root).ok().and_then(|l| l.games.into_iter().find(|g| g.app_id == app_id)).map(|g| g.library)).await.ok().flatten();
-    let Some(library) = library else { return };
+    let Some(library) = library_with(root, app_id).await else { return };
     let result = crate::workshop::sync(&conn, me, app_id, &library, cell, items, options).await;
     sink(Event::WorkshopSync { app_id, result });
 }
