@@ -7,6 +7,7 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod parental;
 mod chat;
 mod cloud;
 mod extras;
@@ -834,7 +835,10 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
     let mut community = groups::Community::new(&initial);
     // The group that has voice channels.
     let rooms = initial.iter().find_map(|e| if let Event::ChatGroups(groups) = e { groups.iter().find(|g| g.voice_channels().next().is_some()).map(|g| (g.id, g.rooms.clone())) } else { None });
-    for e in initial {
+    let mut limits = parental::Limits::new(std::env::args(), &initial);
+    // Before anything that they close.
+    limits.events().into_iter().for_each(|e| sink(e));
+    for e in initial.into_iter().filter(|e| !matches!(e, Event::Apps(_))) {
         sink(e);
     }
     // Calls are acted out, so that none opens a browser.
@@ -862,6 +866,10 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
             };
             let Some(cmd) = cmd else { break };
+            if let Some(answer) = limits.answer(&cmd) {
+                answer.into_iter().for_each(|e| sink(e));
+                continue;
+            }
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
