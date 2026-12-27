@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 const LOOK: Duration = Duration::from_millis(250);
 /// After this long without a frame its window is hidden, or gone.
 const HIDDEN: Duration = Duration::from_secs(1);
+/// How long the still picture stays where a film could not be played. Most of
+/// those are in a format that the player does not read, and are 3 to 4 MB each.
+const FAILED: Duration = Duration::from_secs(600);
 
 struct Playing<P> {
     player: P,
@@ -22,14 +25,30 @@ struct Playing<P> {
     looks: u32,
 }
 
-/// The players by window and address.
-struct Films<P>(HashMap<(ViewportId, String), Playing<P>>);
+struct Films<P> {
+    /// By window and address.
+    playing: HashMap<(ViewportId, String), Playing<P>>,
+    /// The addresses that could not be played, and when.
+    failed: HashMap<String, Instant>,
+}
 
 impl<P> Films<P> {
-    fn get(&mut self, window: ViewportId, url: &str, pass: u64, now: Instant, make: impl FnOnce() -> P) -> &mut P {
-        let film = self.0.entry((window, url.to_owned())).or_insert_with(|| Playing { player: make(), pass, at: now, looks: 0 });
+    fn new() -> Self {
+        Self { playing: HashMap::new(), failed: HashMap::new() }
+    }
+
+    fn get(&mut self, window: ViewportId, url: &str, pass: u64, now: Instant, make: impl FnOnce() -> P) -> Option<&mut P> {
+        if self.failed.get(url).is_some_and(|at| now - *at < FAILED) {
+            return None;
+        }
+        let film = self.playing.entry((window, url.to_owned())).or_insert_with(|| Playing { player: make(), pass, at: now, looks: 0 });
         (film.pass, film.at, film.looks) = (pass, now, 0);
-        &mut film.player
+        Some(&mut film.player)
+    }
+
+    fn fail(&mut self, url: &str, now: Instant) {
+        self.playing.retain(|(_, playing), _| playing != url);
+        self.failed.insert(url.to_owned(), now);
     }
 
     /// Lets go of what the last pass of its window did not draw. `passes`: how
@@ -37,7 +56,7 @@ impl<P> Films<P> {
     /// any further, so there the time decides, and the looks tell it from a
     /// frame that took long.
     fn drop_hidden(&mut self, now: Instant, passes: impl Fn(ViewportId) -> u64) {
-        self.0.retain(|(window, _), film| {
+        self.playing.retain(|(window, _), film| {
             film.looks += 1;
             (film.pass..=film.pass + 1).contains(&passes(*window)) && (film.looks <= 2 || now - film.at < HIDDEN)
         });
@@ -47,7 +66,7 @@ impl<P> Films<P> {
 static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 thread_local! {
-    static FILMS: RefCell<Films<video::Player>> = RefCell::new(Films(HashMap::new()));
+    static FILMS: RefCell<Films<video::Player>> = RefCell::new(Films::new());
 }
 
 /// Where the films are loaded. Until this is called none plays.
@@ -59,7 +78,7 @@ pub fn set_runtime(rt: tokio::runtime::Handle) {
 pub fn drop_hidden(ctx: &Context) {
     FILMS.with_borrow_mut(|films| {
         films.drop_hidden(Instant::now(), |window| ctx.cumulative_pass_nr_for(window));
-        if !films.0.is_empty() {
+        if !films.playing.is_empty() {
             ctx.request_repaint_after_for(LOOK, ViewportId::ROOT);
         }
     });
@@ -79,15 +98,23 @@ pub(crate) fn picture(ui: &Ui, url: &str) -> Option<(TextureId, Vec2)> {
             // The look at the films comes with the frames of the main window, which may rest.
             ctx.request_repaint_after_for(LOOK, ViewportId::ROOT);
             video::Player::backdrop(rt, ctx, url.to_owned())
-        });
+        })?;
         player.poll(ctx);
+        if player.status() == video::Status::Failed {
+            films.fail(url, Instant::now());
+            return None;
+        }
         player.texture()
     })
 }
 
 /// Paints the film over the still picture of a profile: from the same top, as
-/// wide, and as high as it is itself.
+/// wide, and as high as it is itself. Scrolled out of sight it is let go of, and
+/// loaded again on the way back.
 pub(crate) fn paint(ui: &Ui, url: &str, still: Rect) {
+    if !ui.is_rect_visible(still) {
+        return;
+    }
     if let Some((texture, size)) = picture(ui, url) {
         let rect = Rect::from_min_size(still.min, vec2(still.width(), still.width() * size.y / size.x.max(1.0)));
         ui.painter().image(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
@@ -109,12 +136,12 @@ pub(crate) mod tests {
         let (root, friends) = (ViewportId::ROOT, ViewportId::from_hash_of("friends"));
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut films = Films(HashMap::new());
+        let mut films = Films::new();
         let made = Rc::new(());
         let make = || made.clone();
         // Drawn in every pass of the main window, however long one takes.
         for pass in 0..5 {
-            films.get(root, "a", pass, at(3000 * pass), make);
+            _ = films.get(root, "a", pass, at(3000 * pass), make);
             films.drop_hidden(at(3000 * (pass + 1)), |_| pass + 1);
             assert_eq!(Rc::strong_count(&made), 2, "the same one plays on");
         }
@@ -138,6 +165,22 @@ pub(crate) mod tests {
             films.drop_hidden(at(20_000 + ms), |_| 201);
             assert_eq!(Rc::strong_count(&made), left, "after {ms} ms");
         }
+    }
+
+    #[test]
+    fn a_film_that_can_not_be_played_is_not_loaded_again_and_again() {
+        let start = Instant::now();
+        let (mut films, mut made) = (Films::new(), 0);
+        let mut get = |films: &mut Films<()>, url: &str, seconds: u64| films.get(ViewportId::ROOT, url, 0, start + Duration::from_secs(seconds), || made += 1).is_some();
+        assert!(get(&mut films, "a", 0) && get(&mut films, "b", 0));
+        films.fail("a", start);
+        assert_eq!(films.playing.len(), 1, "its player is freed");
+        for seconds in [0, 2, 4, 599] {
+            assert!(!get(&mut films, "a", seconds) && get(&mut films, "b", seconds));
+        }
+        // The reason may have been the network.
+        assert!(get(&mut films, "a", 600));
+        assert_eq!(made, 3);
     }
 
     #[test]

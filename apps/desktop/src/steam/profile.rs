@@ -509,10 +509,14 @@ mod tests {
 
         /// The page: where its pictures are, with their textures, and its texts.
         fn draw(&mut self) -> (Vec<(Rect, egui::TextureId)>, Vec<(String, Rect)>) {
+            self.frame(vec![])
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> (Vec<(Rect, egui::TextureId)>, Vec<(String, Rect)>) {
             let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
             let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
             let mut ctx = Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions);
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1268.0, 1200.0))), ..Default::default() };
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1268.0, 1200.0))), events, ..Default::default() };
             let mut out = self.egui.run_ui(input, |ui| self.profile.page("profile", ui, &mut ctx));
             out.textures_delta.clear();
             let picture = |s: &egui::epaint::ClippedShape| match &s.shape {
@@ -538,6 +542,20 @@ mod tests {
         backdrop::tests::SHOWN.with_borrow_mut(|s| s.insert("https://example.com/film.mp4".into(), (film.id(), vec2(1920.0, 1080.0))));
         // From the same corner and as wide, with its own height.
         assert_eq!(large(bench.draw().0), [still, (Rect::from_min_size(still.0.min, vec2(1920.0, 1080.0)), film.id())]);
+
+        // Scrolled out of sight it plays no more.
+        let game = |app_id| model::RecentGame { app_id, name: "Game".into(), ..Default::default() };
+        bench.state.profile_pages.insert(2, Ok(model::ProfilePage { recent: (1..=30).map(game).collect(), ..Default::default() }));
+        let film_at = |bench: &mut Bench, dy: f32| {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+            bench.frame(vec![egui::Event::PointerMoved(pos2(600.0, 600.0)), wheel]);
+            let pictures = (0..60).map(|_| bench.draw().0).last().unwrap();
+            pictures.iter().find(|p| p.1 == film.id()).map(|p| p.0.top())
+        };
+        bench.draw();
+        assert_eq!(film_at(&mut bench, -500.0), Some(still.0.top() - 500.0));
+        assert_eq!(film_at(&mut bench, -1000.0), None);
+        assert_eq!(film_at(&mut bench, 2000.0), Some(still.0.top()));
     }
 
     #[test]
