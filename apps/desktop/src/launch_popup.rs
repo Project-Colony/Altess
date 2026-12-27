@@ -42,12 +42,12 @@ pub fn window_id() -> egui::ViewportId {
 
 /// A question that held the start back is over. The window goes on, or closes
 /// if the game doesn't start.
-pub fn answered(app: &mut SteamApp, now: f64, app_id: AppId, starts: bool) {
-    if let Some(popup) = app.launch_popup.as_mut().filter(|p| p.app_id == app_id) {
+pub fn answered(window: &mut Option<LaunchPopup>, now: f64, app_id: AppId, starts: bool) {
+    if let Some(popup) = window.as_mut().filter(|p| p.app_id == app_id) {
         if starts {
             popup.since = now;
         } else {
-            app.launch_popup = None;
+            *window = None;
         }
     }
 }
@@ -120,5 +120,24 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context) {
     }
     if close {
         app.launch_popup = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_join_leaves_no_window_behind() {
+        let mut window = Some(LaunchPopup::new(730, "Game".into(), 0.0));
+        // About another game.
+        answered(&mut window, 1.0, 440, false);
+        assert!(window.is_some());
+        // The question before the start was answered with yes.
+        answered(&mut window, 40.0, 730, true);
+        assert!(window.as_ref().is_some_and(|w| !w.is_over(80.0)));
+        // The game runs already and has got the join: no Cancel stays that would end it.
+        answered(&mut window, 41.0, 730, false);
+        assert!(window.is_none());
     }
 }

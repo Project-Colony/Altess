@@ -2426,12 +2426,12 @@ fn friend_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: mo
     };
     let game = fr.game_app_id.filter(|_| fr.in_game());
     let game_name = game.map(|g| f.app.state.app_name(g).map(String::from).unwrap_or_else(|| t!("the game").to_string()));
-    if let (Some(g), Some(args)) = (game, fr.join_args()) {
+    if let (Some(g), Some((friend, connect))) = (game, fr.join()) {
         if next(bp, ui, f, "join", icons::PLAY, t!("Join game"), Kind::Play) {
             let name = game_name.clone().unwrap_or_default();
             match f.app.local.games.iter().find(|x| x.app_id == g) {
                 Some(installed) => {
-                    f.actions.push(Action::JoinGame { app_id: installed.app_id, connect: args });
+                    f.actions.push(Action::JoinGame { app_id: installed.app_id, friend, connect });
                     f.actions.push(Action::Toast(t!("Joining {name} in {game}…", name = fr.display_name(), game = name)));
                 }
                 None => f.actions.push(Action::Toast(t!("Install {game} to join {name}.", game = name, name = fr.display_name()))),

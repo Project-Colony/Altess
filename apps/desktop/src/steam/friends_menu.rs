@@ -487,8 +487,8 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
     let name = super::friends::game_name(cx.state, p);
     rows.game(cx, Some(app), &name);
     let owned = cx.state.apps.as_ref().is_some_and(|a| a.contains_key(&app));
-    if owned && let Some(connect) = p.join_args().filter(|_| friend) && rows.play(t!("Join Game|steam"), true) {
-        cx.actions.push(Action::JoinGame { app_id: app, connect });
+    if owned && let Some((friend, connect)) = p.join().filter(|_| friend) && rows.play(t!("Join Game|steam"), true) {
+        cx.actions.push(Action::JoinGame { app_id: app, friend, connect });
     }
     if owned && mine != Some(app) && rows.play(t!("Launch Game"), true) {
         cx.asked.push(Ask::Launch(app));

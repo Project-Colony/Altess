@@ -8,7 +8,7 @@
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use crate::protocol::{Reply, Request, Session};
+use crate::protocol::{Friend, Reply, Request, Session};
 use crate::state::{self, Bytes, Global, cb, lock};
 use crate::vt::Fp;
 use std::ffi::{CStr, c_char, c_void};
@@ -112,6 +112,7 @@ pub fn imp(kind: &str, name: &str) -> Option<Fp> {
         ("ISteamFriends", "GetFriendRichPresence") => f!(fr_rich_presence),
         ("ISteamFriends", "GetFriendRichPresenceKeyCount") => f!(fr_rich_presence_count),
         ("ISteamFriends", "GetFriendRichPresenceKeyByIndex") => f!(fr_rich_presence_key),
+        ("ISteamFriends", "RequestFriendRichPresence") => f!(fr_request_rich_presence),
 
         // ISteamUserStats
         ("ISteamUserStats", "RequestCurrentStats") => f!(st_request_current),
@@ -836,17 +837,74 @@ extern "C" fn fr_name(_t: This, id: u64) -> *const c_char {
     lock().intern(&name)
 }
 extern "C" fn fr_game_played(_t: This, id: u64, out: *mut u8) -> bool {
-    let game = with_session(|s| if id == s.steam_id { s.app_id } else { s.friends.iter().find(|f| f.steam_id == id).map(|f| f.game).unwrap_or(0) }).unwrap_or(0);
-    if game == 0 {
-        return false;
-    }
+    let info = with_session(|s| {
+        if id == s.steam_id {
+            return Some(friend_game_info(&Friend { game: s.app_id, ..Default::default() }));
+        }
+        s.friends.iter().find(|f| f.steam_id == id && f.game != 0).map(friend_game_info)
+    });
+    let Some(Some(info)) = info else { return false };
     if !out.is_null() {
-        // FriendGameInfo_t: CGameID, IP, game port, query port, lobby.
-        let mut b = Bytes::new(24);
-        b.u64(0, game as u64);
-        unsafe { std::ptr::copy_nonoverlapping(b.0.as_ptr(), out, 24) };
+        unsafe { std::ptr::copy_nonoverlapping(info.as_ptr(), out, info.len()) };
     }
     true
+}
+
+/// FriendGameInfo_t: CGameID, IP, game port, query port, lobby.
+fn friend_game_info(f: &Friend) -> Vec<u8> {
+    // Steam often gives one port, which then serves for both.
+    let query = if f.query_port == 0 { f.server_port } else { f.query_port };
+    let mut b = Bytes::new(24);
+    b.u64(0, f.game as u64).u32(8, f.server_ip).u32(12, f.server_port as u32 | (query as u32) << 16).u64(16, f.lobby);
+    b.0
+}
+
+/// Keep what Steam says about a friend now, and tell the game.
+pub(crate) fn friend_changed(friend: Friend) {
+    let mut g = lock();
+    let Some(s) = g.session.as_mut() else { return };
+    let (id, app) = (friend.steam_id, s.app_id);
+    let old = match s.friends.iter_mut().find(|f| f.steam_id == id) {
+        Some(f) => std::mem::replace(f, friend.clone()),
+        None => {
+            s.friends.push(friend.clone());
+            Friend::default()
+        }
+    };
+    let changes = persona_changes(&old, &friend);
+    if changes != 0 {
+        let mut b = Bytes::new(16);
+        b.u64(0, id).u32(8, changes);
+        g.post(cb::PERSONA_STATE_CHANGE, b.0);
+    }
+    if old.rich != friend.rich && friend.game == app {
+        g.post(cb::FRIEND_RICH_PRESENCE_UPDATE, rich_presence_update(id, app));
+    }
+}
+
+/// FriendRichPresenceUpdate_t: friend, app.
+fn rich_presence_update(friend: u64, app: u32) -> Vec<u8> {
+    let mut b = Bytes::new(12);
+    b.u64(0, friend).u32(8, app);
+    b.0
+}
+
+/// EPersonaChange, as PersonaStateChange_t has it.
+fn persona_changes(old: &Friend, new: &Friend) -> u32 {
+    let server = |f: &Friend| (f.lobby, f.server_ip, f.server_port, f.query_port);
+    [
+        (old.name != new.name, 0x1),
+        (old.state != new.state, 0x2),
+        (old.state == 0 && new.state != 0, 0x4),
+        (old.state != 0 && new.state == 0, 0x8),
+        (old.game != new.game, 0x10),
+        (server(old) != server(new), 0x20),
+        (old.relationship != new.relationship, 0x200),
+        (old.rich != new.rich, 0x4000),
+    ]
+    .iter()
+    .filter(|(changed, _)| *changed)
+    .fold(0, |all, (_, flag)| all | flag)
 }
 extern "C" fn fr_level(_t: This, id: u64) -> i32 {
     with_session(|s| if id == s.steam_id { s.level as i32 } else { 0 }).unwrap_or(0)
@@ -921,17 +979,31 @@ extern "C" fn fr_clear_rich_presence(_t: This) {
 extern "C" fn fr_rich_presence(_t: This, id: u64, key: *const c_char) -> *const c_char {
     let k = unsafe { text(key) };
     let mut g = lock();
-    let v = if id == g.me() { g.rich.iter().find(|(kk, _)| kk.eq_ignore_ascii_case(&k)).map(|(_, v)| v.clone()).unwrap_or_default() } else { String::new() };
+    let v = rich_of(&g, id).iter().find(|(kk, _)| kk.eq_ignore_ascii_case(&k)).map(|(_, v)| v.clone()).unwrap_or_default();
     g.intern(&v)
 }
 extern "C" fn fr_rich_presence_count(_t: This, id: u64) -> i32 {
     let g = lock();
-    if id == g.me() { g.rich.len() as i32 } else { 0 }
+    rich_of(&g, id).len() as i32
 }
 extern "C" fn fr_rich_presence_key(_t: This, id: u64, i: i32) -> *const c_char {
     let mut g = lock();
-    let k = if id == g.me() { g.rich.get(i.max(0) as usize).map(|(k, _)| k.clone()).unwrap_or_default() } else { String::new() };
+    let k = rich_of(&g, id).get(i.max(0) as usize).map(|(k, _)| k.clone()).unwrap_or_default();
     g.intern(&k)
+}
+/// Aurora sends friends' rich presence by itself, so it is here already.
+/// Other players have none: Aurora doesn't ask Steam about them.
+extern "C" fn fr_request_rich_presence(_t: This, id: u64) {
+    let mut g = lock();
+    let app = g.app_id();
+    g.post(cb::FRIEND_RICH_PRESENCE_UPDATE, rich_presence_update(id, app));
+}
+/// Our own rich presence, or a friend's as Steam last sent it.
+fn rich_of(g: &Global, id: u64) -> &[(String, String)] {
+    if id == g.me() {
+        return &g.rich;
+    }
+    g.session.as_ref().and_then(|s| s.friends.iter().find(|f| f.steam_id == id)).map_or(&[], |f| &f.rich)
 }
 
 /// Rich presence goes up in the background, newest state last.
@@ -1528,6 +1600,31 @@ mod tests {
         assert!(flag_match(3, 0x04));
         assert!(!flag_match(3, 0x08));
         assert!(flag_match(2, 0xFFFF));
+    }
+
+    #[test]
+    fn friend_game_info_carries_the_lobby() {
+        let mut friend = Friend { game: 526870, server_ip: 0x0A00_0001, server_port: 7777, lobby: 109775242473528898, ..Default::default() };
+        let b = friend_game_info(&friend);
+        assert_eq!(b.len(), 24);
+        assert_eq!(u64::from_le_bytes(b[0..8].try_into().unwrap()), 526870);
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()), 0x0A00_0001);
+        assert_eq!(u16::from_le_bytes(b[12..14].try_into().unwrap()), 7777);
+        assert_eq!(u16::from_le_bytes(b[14..16].try_into().unwrap()), 7777);
+        assert_eq!(u64::from_le_bytes(b[16..24].try_into().unwrap()), 109775242473528898);
+        friend.query_port = 27015;
+        assert_eq!(friend_game_info(&friend)[12..16], [7777u16.to_le_bytes(), 27015u16.to_le_bytes()].concat());
+    }
+
+    #[test]
+    fn a_change_names_what_changed() {
+        let here = Friend { name: "Nova".into(), state: 1, relationship: 3, game: 526870, ..Default::default() };
+        assert_eq!(persona_changes(&here, &here), 0);
+        let lobby = Friend { lobby: 7, rich: vec![("status".into(), "In a session".into())], ..here.clone() };
+        assert_eq!(persona_changes(&here, &lobby), 0x20 | 0x4000);
+        let gone = Friend { state: 0, game: 0, ..here.clone() };
+        assert_eq!(persona_changes(&here, &gone), 0x2 | 0x8 | 0x10);
+        assert_eq!(persona_changes(&gone, &here), 0x2 | 0x4 | 0x10);
     }
 
     #[test]

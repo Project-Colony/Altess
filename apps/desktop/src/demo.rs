@@ -12,6 +12,7 @@ mod cloud;
 mod friends;
 mod game_page;
 mod profile_page;
+mod screenshots;
 mod tools;
 mod voice;
 
@@ -118,7 +119,6 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::LoggedIn { steam_id: me, account: "demo".into() },
         Event::AccountInfo { persona_name: "You".into(), country: "US".into() },
         Event::Level(27),
-        Event::Licenses { count: apps.len() },
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
@@ -830,6 +830,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let mut shots = screenshots::Screenshots::new(now());
         while let Some(cmd) = rx.recv().await {
             people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
             match cmd {
@@ -840,14 +841,29 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
-                Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
+                Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
                 Command::Voice(op) => voice.answer(op).into_iter().for_each(|e| sink(e)),
                 // The real page, signed out.
+                // Public pages show what they hold today, read without an account.
+                Command::WebPage(req) => {
+                    let sink = sink.clone();
+                    tokio::spawn(async move { sink(Event::WebPage(client::web_pages::handle(client::market::Web::anonymous().into(), req).await)) });
+                }
+                Command::Hub(client::hub::Request::Marks { file_ids, .. }) => sink(Event::Hub(client::hub::Response::Marks { marks: crate::builtin::hub::demo::marks(&file_ids) })),
+                Command::Hub(req) => {
+                    let sink = sink.clone();
+                    tokio::spawn(async move {
+                        if let Some(answer) = client::hub::read_page(&client::market::Web::anonymous(), &req).await {
+                            sink(Event::Hub(answer));
+                        }
+                    });
+                }
                 Command::OpenWebPage(page) => {
                     if web_window.open(&client::market::Web::anonymous(), &page, &sink).is_err() {
                         sink(Event::WebPageFailed(page.url));
                     }
                 }
+                Command::Screenshots(request) => sink(shots.answer(request)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
                 Command::SendChatAttachment { .. } => {
                     sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));

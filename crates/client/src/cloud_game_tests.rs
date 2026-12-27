@@ -6,6 +6,7 @@ use crate::{Command, Event, LaunchArgs, cloud, store};
 use model::{CloudConfig, LaunchOption, OwnedApp, SaveRule, SteamId};
 use net::{Packet, emsg};
 use prost::Message;
+use proto::webui;
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -53,6 +54,9 @@ struct Steam {
     broken: Vec<&'static str>,
     /// What the other computer sends right after the list of files was read.
     meanwhile: Option<&'static [u8]>,
+    /// The game isn't the player's: this member of the family has the only
+    /// copy, and plays it.
+    lender: Option<SteamId>,
 }
 
 impl Steam {
@@ -67,7 +71,31 @@ impl Steam {
         self.change += 1;
     }
 
+    fn family(&self, method: &str, body: &[u8]) -> Option<Vec<u8>> {
+        let (id, member_steamid) = (Some(5), Some(self.lender?));
+        Some(match method {
+            "FamilyGroups.GetFamilyGroupForUser#1" => webui::CFamilyGroupsGetFamilyGroupForUserResponse { family_groupid: id, ..Default::default() }.encode_to_vec(),
+            "FamilyGroups.GetFamilyGroup#1" => {
+                assert!(webui::CFamilyGroupsGetFamilyGroupRequest::decode(body).unwrap().send_running_apps(), "or Steam doesn't tell who plays");
+                webui::CFamilyGroupsGetFamilyGroupResponse::default().encode_to_vec()
+            }
+            "FamilyGroups.GetSharedLibraryApps#1" => {
+                let app = webui::CFamilyGroupsGetSharedLibraryAppsResponseSharedApp { appid: Some(self.app), owner_steamids: vec![self.lender?], ..Default::default() };
+                webui::CFamilyGroupsGetSharedLibraryAppsResponse { apps: vec![app], ..Default::default() }.encode_to_vec()
+            }
+            "FamilyGroupsClient.NotifyRunningApps#1" => {
+                let playing_members = vec![webui::CFamilyGroupsClientNotifyRunningAppsNotificationPlayingMember { member_steamid, owner_steamid: member_steamid }];
+                let app = webui::CFamilyGroupsClientNotifyRunningAppsNotificationRunningApp { appid: Some(self.app), playing_members };
+                webui::CFamilyGroupsClientNotifyRunningAppsNotification { family_groupid: id, running_apps: vec![app] }.encode_to_vec()
+            }
+            _ => return None,
+        })
+    }
+
     fn answer(&mut self, method: &str, body: &[u8]) -> (i32, Vec<u8>) {
+        if let Some(body) = self.family(method, body) {
+            return (net::eresult::OK, body);
+        }
         let name = method.trim_start_matches("Cloud.").trim_end_matches("#1");
         let mut note = |what: String| self.calls.push(what);
         if self.broken.contains(&name) {
@@ -154,7 +182,6 @@ fn connect(steam: &Arc<Mutex<Steam>>) -> (Connection, net::connection::Events) {
     events_tx.send(Packet::decode(&licenses).unwrap().unwrap()).unwrap();
     let (server, steam) = (conn.clone(), steam.clone());
     tokio::spawn(async move {
-        let _open = events_tx;
         while let Some(bytes) = sent.recv().await {
             let p = Packet::decode(&bytes).unwrap().unwrap();
             let (code, body) = match p.header.target_job_name() {
@@ -170,7 +197,12 @@ fn connect(steam: &Arc<Mutex<Steam>>) -> (Connection, net::connection::Events) {
             };
             if p.header.jobid_source.is_some() {
                 let header = CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+                let told = (p.header.target_job_name() == "FamilyGroups.GetFamilyGroup#1").then_some("FamilyGroupsClient.NotifyRunningApps#1");
                 server.receive(Packet { header, body, ..p });
+                if let Some((method, body)) = told.and_then(|m| Some((m, steam.lock().unwrap().family(m, &[])?))) {
+                    let header = CMsgProtoBufHeader { target_job_name: Some(method.into()), ..Default::default() };
+                    let _ = events_tx.send(Packet { emsg: emsg::SERVICE_METHOD, header, body });
+                }
             }
         }
     });
@@ -966,6 +998,32 @@ async fn an_old_prefix_in_the_new_library_is_no_progress() {
         assert_eq!((report.conflicts.len(), report.uploaded, report.downloaded), (1, 0, 0));
     }
     assert!(pc.cloud_has("level 50") && pc.saved() == "level 1");
+}
+
+#[tokio::test]
+async fn a_shared_game_without_a_free_copy_asks_before_it_starts() {
+    let mut pc = Pc::new(50, true).await;
+    let lender = pc.me + 1;
+    pc.steam.lock().unwrap().lender = Some(lender);
+    pc.until("library", |e| matches!(e, Event::Apps(_)).then_some(())).await;
+    pc.commands.send(Command::LoadFamily { language: "english".into() }).unwrap();
+    pc.until("family", |e| matches!(e, Event::Family { result: Ok(_), .. }).then_some(())).await;
+    // What Steam told is on its way.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pc.commands.send(pc.launch(LaunchArgs::user("-novid"))).unwrap();
+    let (args, playing) = pc
+        .until("question", |e| match e {
+            Event::SharedCopyInUse { args, playing, .. } => Some((args, playing)),
+            Event::GameLaunching { .. } | Event::GameStarted { .. } | Event::Error(_) => panic!("not asked: {e:?}"),
+            _ => None,
+        })
+        .await;
+    assert_eq!((playing, args.user.as_str()), (vec![lender], "-novid"));
+    // "Start anyway".
+    let anyway = pc.launch(LaunchArgs { copies_anyway: true, ..args });
+    assert!(matches!(pc.play(anyway).await, Start::Runs));
+    pc.end("level 1", "");
+    pc.stopped().await;
 }
 
 #[test]

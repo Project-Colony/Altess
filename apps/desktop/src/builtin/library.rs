@@ -670,6 +670,10 @@ impl Extension for Library {
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);
+                // Also asks who in the family plays what: Play looks at that.
+                if ctx.state.online() {
+                    self.load_family(ctx);
+                }
                 // Account-wide play history, for "Recent games".
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
@@ -2929,6 +2933,11 @@ impl Library {
     /// A non-Steam game's place in the list, from Aurora's id for it.
     fn custom_index(&self, id: AppId) -> Option<usize> {
         self.custom.iter().position(|g| g.id == id)
+    }
+
+    /// The name of a non-Steam game, from Aurora's id for it.
+    pub(crate) fn custom_name(&self, id: u64) -> Option<&str> {
+        self.custom.iter().find(|g| u64::from(g.id) == id).map(|g| g.name.as_str())
     }
 
     /// Give every non-Steam game that has none an id of its own.

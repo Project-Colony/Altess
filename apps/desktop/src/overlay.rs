@@ -2010,6 +2010,14 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, id: model::SteamId, ac
             open_chat(app, p.steam_id, actions);
             ui.close();
         }
+        // In the same game, in a lobby or a match: the running game gets the join.
+        let here = app.overlay.game.is_some_and(|(id, _)| p.game_app_id == Some(id) && app.state.hears_joins(id));
+        if let Some((app_id, (friend, connect))) = p.game_app_id.filter(|_| here).zip(p.join()) {
+            if ui.button(format!("{}  {}", icons::PLAY, t!("Join game"))).on_hover_text(&connect).clicked() {
+                app.client.send(Command::JoinRunningGame { app_id, friend, connect });
+                ui.close();
+            }
+        }
         for (option, label) in &options {
             if ui.button(format!("{}  {}", icons::USER_PLUS, label)).clicked() {
                 invite = Some(option.clone());
@@ -2197,8 +2205,11 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         });
     });
     if let Some(path) = delete_path {
-        if client::ingame::delete_screenshot(&path).is_ok() {
+        if let Ok(uploaded) = client::screenshots::delete_picture(&app.local.steam_root, app.state.steam_id, &path) {
             app.overlay.screenshots_dirty = true;
+            if uploaded {
+                app.toast(ctx.input(|i| i.time), t!("Screenshot deleted"), t!("Its copy on your Steam profile is still there."));
+            }
         }
     }
 }

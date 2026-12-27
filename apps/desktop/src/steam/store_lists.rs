@@ -711,8 +711,7 @@ impl Store {
         if gone.clicked() {
             self.toggle_wishlist(ctx, item.app_id, true);
         } else if let (true, Some(package)) = (buy, item.package_id) {
-            let price = item.formatted_price.clone().map(|p| (p, item.formatted_original.clone(), item.price.discount));
-            self.add_to_cart(ctx, item.app_id, package, &item.name, price, owned);
+            self.add_to_cart(ctx, more::CartPopup::of(item, package, owned));
         } else if let Some(tag) = picked {
             self.open_tag(tag);
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
