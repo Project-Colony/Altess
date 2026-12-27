@@ -44,6 +44,17 @@ pub enum GroupModal {
     ConfirmDeleteChannel { group_id: GroupChatId, chat_id: ChatRoomId },
 }
 
+/// "Mute" and "Unmute", which other looks than Steam's have in place of the levels.
+/// A level for mentions gives way to none, and none to every message.
+pub fn mute(g: &ChatGroup, unread_muted: bool) -> Command {
+    let level = match (unread_muted, g.desktop_notification_level) {
+        (true, 2 | 3) => 1,
+        (false, 1) => 4,
+        (_, level) => level,
+    };
+    Command::SetGroupNotificationPrefs { group_id: g.id, unread_muted, desktop_level: Some(level) }
+}
+
 impl GroupModal {
     pub fn invite(group_id: GroupChatId, chat_id: Option<ChatRoomId>) -> Self {
         Self::InviteFriends { group_id, chat_id, filter: String::new(), selected: BTreeSet::new() }
@@ -209,11 +220,7 @@ pub fn group_list_section(
                 }
                 let mute_label = if g_clone.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
                 if ui.button(format!("{}  {mute_label}", icons::BELL)).clicked() {
-                    client.send(Command::SetGroupNotificationPrefs {
-                        group_id: g_clone.id,
-                        unread_muted: !g_clone.unread_muted,
-                        desktop_level: Some(g_clone.desktop_notification_level),
-                    });
+                    client.send(mute(&g_clone, !g_clone.unread_muted));
                     ui.close();
                 }
                 if ui.button(format!("{}  {}", icons::GEAR, t!("Group settings…"))).clicked() {
@@ -245,11 +252,7 @@ pub fn header_actions(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sende
         }
         let mute_label = if g.unread_muted { t!("Unmute notifications") } else { t!("Mute notifications") };
         if w::menu_item(ui, t, icons::BELL, mute_label).clicked() {
-            client.send(Command::SetGroupNotificationPrefs {
-                group_id: g.id,
-                unread_muted: !g.unread_muted,
-                desktop_level: Some(g.desktop_notification_level),
-            });
+            client.send(mute(g, !g.unread_muted));
         }
         if perms.can_create_rename_delete_channel {
             if w::menu_item(ui, t, icons::PLUS, t!("New channel…")).clicked() {
@@ -1119,11 +1122,7 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                             client.send(Command::SetChatGroupTagline { group_id: *group_id, tagline: tagline.trim().to_string() });
                         }
                         if *unread_muted != g.unread_muted {
-                            client.send(Command::SetGroupNotificationPrefs {
-                                group_id: *group_id,
-                                unread_muted: *unread_muted,
-                                desktop_level: Some(g.desktop_notification_level),
-                            });
+                            client.send(mute(&g, *unread_muted));
                         }
                         close = true;
                     }
@@ -1287,6 +1286,17 @@ mod tests {
         assert_eq!(parse_invite_code("https://steamcommunity.com/chat/invite/XyZ_99/"), Some("XyZ_99".into()));
         assert_eq!(parse_invite_code("AbCd1234"), Some("AbCd1234".into()));
         assert_eq!(parse_invite_code("   "), None);
+    }
+
+    #[test]
+    fn mute_silences_mentions_too() {
+        let after = |level: i32, muted: bool| {
+            let Command::SetGroupNotificationPrefs { group_id: 7, unread_muted, desktop_level: Some(desktop_notification_level) } = mute(&ChatGroup { id: 7, desktop_notification_level: level, ..Default::default() }, muted) else { panic!() };
+            let g = ChatGroup { unread_muted, desktop_notification_level, ..Default::default() };
+            (desktop_notification_level, g.notifies(&GroupMessage { mentioned_me: true, named_me: true, ..Default::default() }))
+        };
+        assert_eq!([0, 2, 3, 4].map(|level| after(level, true)), [(0, false), (1, false), (1, false), (4, false)]);
+        assert_eq!([0, 1, 4].map(|level| after(level, false)), [(0, true), (4, true), (4, true)]);
     }
 
     struct Keep(std::cell::RefCell<Vec<String>>);
