@@ -90,7 +90,7 @@ impl Support {
         ui.painter().rect_filled(field.shrink(1.0), CornerRadius::ZERO, hex(0x324965));
         let hint = egui::RichText::new(t!("Search for issues, features, games")).font(s::font_light(24.0)).italics();
         let edit = egui::TextEdit::singleline(&mut self.search).id(egui::Id::unique("steam-support-search")).hint_text(hint).font(s::font_light(24.0)).text_color(Color32::WHITE);
-        let edit = edit.frame(egui::Frame::NONE).margin(Margin::ZERO).horizontal_align(Align::Center).align(Align2::CENTER_CENTER).desired_width(field.width() - 30.0);
+        let edit = edit.frame(egui::Frame::NONE).margin(Margin::ZERO).align(Align2::CENTER_CENTER).desired_width(field.width() - 30.0);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(vec2(15.0, 2.0))));
         child.visuals_mut().weak_text_color = Some(hex(0x7a8796));
         let resp = child.put(field.shrink2(vec2(15.0, 2.0)), edit);
@@ -168,7 +168,7 @@ impl Support {
         ui.add_space(24.0);
         question(ui, t!("What issue are you having with this product?"));
         label(ui, t!("Fix it here"));
-        let mut act = |ui: &mut Ui, title: &str| {
+        let act = |ui: &mut Ui, title: &str| {
             let row = row(ui, title, 44.0);
             s::line(ui.painter(), row.rect.left_center() + vec2(14.0, 0.0), Align::Min, title, w::font(15.0), Color32::WHITE);
             ui.add_space(10.0);

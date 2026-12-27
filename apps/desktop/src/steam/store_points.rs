@@ -81,7 +81,7 @@ impl Store {
         let from = ui.cursor().min;
         let wide = ui.available_width();
         // Blue light at the top, the dark ground below.
-        ui.painter().rect_filled(ui.clip_rect(), CornerRadius::ZERO, hex(0x161a1f));
+        ui.painter().rect_filled(ui.clip_rect().with_min_y(from.y), CornerRadius::ZERO, hex(0x161a1f));
         let sky = Rect::from_min_size(from, vec2(wide, 1200.0));
         ui.painter().add(s::shaded(sky, 16, 16, 0.0, |at| {
             let (x, y) = ((at.x - sky.center().x) / (wide * 0.64), (at.y - from.y - 150.0) / 1024.0);
@@ -119,7 +119,7 @@ impl Store {
             w::paint_contain(ui, slot, &item.image, egui::Align2::CENTER_CENTER);
         }
         let shade = |text: &str, size: f32, y: f32, color: Color32| s::galley(&p, pos2(x, from.y + y), Align::Min, web::cut(&p, text, w::font_bold(size), color, wide - (x - from.x) - 20.0), color);
-        shade(&t!("Points Shop").to_uppercase(), 32.0, 69.0, hex(0xa3c4ea));
+        shade(&t!("Points Shop|steam").to_uppercase(), 32.0, 69.0, hex(0xa3c4ea));
         shade(t!("Buy games to earn points"), 16.0, 104.0, hex(0xb4cfee));
         shade(t!("Personalize your Steam presence with Points Shop items"), 16.0, 127.0, hex(0xa3c4ea));
         let label = t!("How do points work?");
@@ -313,7 +313,10 @@ fn card(ui: &mut Ui, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, rect
     let full = matches!(item.class, class::PROFILE | class::STARTUP_MOVIE | class::KEYBOARD);
     let inner = if full { picture } else { Rect::from_center_size(picture.center(), Vec2::splat(if item.class == class::EMOTICON { 54.0 } else { 118.0 })) };
     let shown = if full { w::paint_cover(ui, inner, &item.image, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }) } else { w::paint_contain(ui, inner, &item.image, egui::Align2::CENTER_CENTER) };
-    if !shown && !item.image.is_empty() {
+    // The pictures of startup movies are AV1 files, which Aurora does not read.
+    if item.image.ends_with(".avif") {
+        s::play_glyph(&p, Rect::from_center_size(picture.center(), Vec2::splat(34.0)), hex(0x5f87b0));
+    } else if !shown && !item.image.is_empty() {
         w::skeleton(ui, t, inner, CornerRadius::same(2));
     }
     let left = rect.left() + 12.0;
