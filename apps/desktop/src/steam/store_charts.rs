@@ -160,8 +160,8 @@ impl Store {
         let list = self.chart_list(chart, 100);
         let entries = list.as_ref().and_then(|l| l.as_ref().ok());
         // The picture of the first one stands behind the head.
-        if let Some(first) = entries.and_then(|l| l.first()).filter(|e| !e.background.is_empty() && self.safe(e.item.app_id) == Some(true)) {
-            behind(ui, page.with_min_x(page.left() + SIDE), &first.background);
+        if let Some(first) = entries.and_then(|l| l.first()).filter(|e| !e.hero.is_empty() && self.safe(e.item.app_id) == Some(true)) {
+            behind(ui, page.with_min_x(page.left() + SIDE), &first.hero);
         }
         let (title, about) = match chart {
             Chart::Selling(_) => (t!("Top Sellers|charts"), t!("Top 100 selling games right now, by revenue")),
@@ -594,8 +594,8 @@ fn side_list(ui: &mut Ui, corner: Pos2, chart: &Chart, index: Option<&Index>, ow
 /// `url` behind the head of a list, pale, brightest at the top in the middle.
 fn behind(ui: &Ui, area: Rect, url: &str) {
     let wide = area.width().min(1900.0);
-    let Some(picture) = w::cover_texture(ui, &[url], vec2(wide, wide * 9.0 / 16.0)) else { return };
-    let rect = Rect::from_min_size(pos2(area.center().x - wide / 2.0, area.top()), vec2(wide, (wide * picture.size.y / picture.size.x).round()));
+    let rect = Rect::from_min_size(pos2(area.center().x - wide / 2.0, area.top()), vec2(wide, (wide * 620.0 / 1920.0).round()));
+    let Some(picture) = w::cover_texture(ui, &[url], rect.size()) else { return };
     const STEPS: u32 = 16;
     let mut mesh = egui::Mesh::with_texture(picture.id);
     for i in 0..=STEPS {

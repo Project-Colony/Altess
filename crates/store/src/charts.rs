@@ -163,8 +163,8 @@ pub struct Entry {
     pub peak: u64,
     /// Steam's category for the Steam Deck: 3 verified, 2 playable, 1 unsupported.
     pub deck: u32,
-    /// The picture behind its store page, or an empty text.
-    pub background: String,
+    /// The wide picture that the library shows over it, or an empty text.
+    pub hero: String,
 }
 
 /// What the list at the left of the pages names.
@@ -229,16 +229,16 @@ struct Listed {
     item: QueryItem,
     visible: bool,
     deck: u32,
-    background: String,
+    hero: String,
 }
 
 impl From<serde_json::Value> for Listed {
     fn from(v: serde_json::Value) -> Self {
         let text = |name: &str| v["assets"][name].as_str();
-        let background = text("asset_url_format").zip(text("raw_page_background")).map(|(folder, file)| crate::query::picture(folder, file)).unwrap_or_default();
+        let hero = text("asset_url_format").zip(text("library_hero")).map(|(folder, file)| crate::query::picture(folder, file)).unwrap_or_default();
         let (visible, deck) = (v["visible"].as_bool() == Some(true), v["platforms"]["steam_deck_compat_category"].as_u64().unwrap_or(0) as u32);
         let item = serde_json::from_value::<RawItem>(v).map(QueryItem::from);
-        Self { visible: visible && item.is_ok(), item: item.unwrap_or_default(), deck, background }
+        Self { visible: visible && item.is_ok(), item: item.unwrap_or_default(), deck, hero }
     }
 }
 
@@ -288,7 +288,7 @@ fn entries(ranks: Vec<Rank>, change: bool) -> Vec<Entry> {
             // Only the best sellers tell a new game from one that is back.
             let first = r.first_top100 || r.consecutive_weeks == 0;
             let change = if change { Change::of(r.rank, r.last_week_rank.or(r.last_period_rank), first) } else { Change::None };
-            Entry { rank: r.rank, item: listed.item, away: !listed.visible, change, weeks: r.consecutive_weeks, now: r.concurrent_in_game, peak: r.peak_in_game, deck: listed.deck, background: listed.background }
+            Entry { rank: r.rank, item: listed.item, away: !listed.visible, change, weeks: r.consecutive_weeks, now: r.concurrent_in_game, peak: r.peak_in_game, deck: listed.deck, hero: listed.hero }
         })
         .collect();
     list.sort_by_key(|e| e.rank);
@@ -306,7 +306,7 @@ fn since(now: &[AppId], mut items: HashMap<AppId, Listed>, week: &[Rank]) -> Vec
             let mut listed = items.remove(id).unwrap_or_default();
             listed.item.app_id = *id;
             let change = if week.is_empty() { Change::None } else { Change::of(rank, old.map(|r| r.rank.into()), true) };
-            Entry { rank, item: listed.item, away: !listed.visible, change, weeks: old.map_or(0, |r| r.consecutive_weeks) + 1, background: listed.background, ..Default::default() }
+            Entry { rank, item: listed.item, away: !listed.visible, change, weeks: old.map_or(0, |r| r.consecutive_weeks) + 1, hero: listed.hero, ..Default::default() }
         })
         .collect()
 }
@@ -429,7 +429,7 @@ mod tests {
 
     const RANKS: &str = r#"{"start_date":1797292800,"ranks":[
         {"rank":2,"appid":20,"item":{"appid":20,"name":"B","visible":true,"is_free":true,"platforms":{"windows":true,"steam_deck_compat_category":3},
-            "assets":{"asset_url_format":"steam/apps/20/${FILENAME}?t=1","raw_page_background":"ab/page_bg_raw.jpg"}},"last_week_rank":1,"consecutive_weeks":7},
+            "assets":{"asset_url_format":"steam/apps/20/${FILENAME}?t=1","library_hero":"ab/library_hero.jpg"}},"last_week_rank":1,"consecutive_weeks":7},
         {"rank":1,"appid":10,"item":{"appid":10,"name":"A","visible":false},"last_week_rank":4,"consecutive_weeks":18},
         {"rank":3,"appid":30,"item":{"appid":30,"name":"C","visible":true},"consecutive_weeks":1,"first_top100":true},
         {"rank":4,"appid":40,"last_week_rank":0,"consecutive_weeks":1}]}"#;
@@ -444,7 +444,7 @@ mod tests {
             ("", true, Change::Returning, 1, 0),
         ]);
         assert!(list[1].item.is_free && list[1].item.platforms.0 && list[3].item.app_id == 40);
-        assert!(list[1].background.ends_with("steam/apps/20/ab/page_bg_raw.jpg?t=1") && list[0].background.is_empty(), "{}", list[1].background);
+        assert!(list[1].hero.ends_with("steam/apps/20/ab/library_hero.jpg?t=1") && list[0].hero.is_empty(), "{}", list[1].hero);
     }
 
     #[test]
