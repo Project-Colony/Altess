@@ -20,6 +20,7 @@ mod launch;
 pub mod shaders;
 mod installscript;
 pub mod market;
+pub mod web_pages;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
@@ -57,6 +58,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod screenshots;
 mod friend_categories;
 pub mod support;
 pub mod voice;
@@ -429,6 +431,10 @@ pub enum Command {
     /// EPublishedFileQueryType (0 top rated, 1 newest, 3 trending, 9 most subscribed, 12 text search).
     WorkshopQuery { request_id: u64, app_id: AppId, query_type: u32, page: u32, search: String, days: u32, tags: Vec<String> },
     WorkshopSubscribe { app_id: AppId, file_id: u64 },
+    /// Subscribe to the items `add` of a game's Workshop, and unsubscribe from
+    /// `remove`, which also deletes their files. With `only`, every other
+    /// subscription of the game goes too.
+    WorkshopChange { app_id: AppId, add: Vec<u64>, remove: Vec<u64>, only: bool },
     /// Check an installed game's files against Steam's manifests, shown on
     /// the Downloads page like Steam's "Verify integrity of game files".
     VerifyGame { game: model::InstalledGame, steam_root: PathBuf },
@@ -473,6 +479,10 @@ pub enum Command {
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Your screenshots on Steam: list, upload, delete.
+    Screenshots(screenshots::Request),
+    /// A page of steamcommunity.com that Aurora draws itself: Workshop, Market, forums.
+    WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
     /// Voice chat: calls, its settings and the microphone test.
@@ -652,6 +662,7 @@ impl std::fmt::Debug for Command {
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),
             Command::UnsubscribeWorkshop { app_id, file_id } => f.debug_struct("UnsubscribeWorkshop").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags } => f.debug_struct("WorkshopQuery").field("request_id", request_id).field("app_id", app_id).field("query_type", query_type).field("page", page).field("search", search).field("days", days).field("tags", tags).finish(),
+            Command::WorkshopChange { app_id, add, remove, only } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("add", add).field("remove", remove).field("only", only).finish(),
             Command::WorkshopSubscribe { app_id, file_id } => f.debug_struct("WorkshopSubscribe").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
@@ -678,6 +689,8 @@ impl std::fmt::Debug for Command {
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::Screenshots(_) => f.write_str("Screenshots"),
+            Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
@@ -819,6 +832,8 @@ pub enum Event {
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },
+    /// Whether Steam limits your account, as long as it bought nothing.
+    LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
@@ -932,6 +947,12 @@ pub enum Event {
     WorkshopUnsubscribed { file_id: u64, result: Result<(), String> },
     WorkshopResults { request_id: u64, total: u64, items: Vec<model::WorkshopEntry> },
     WorkshopSubscribed { file_id: u64, result: Result<(), String> },
+    /// A part of a [`Command::WorkshopChange`] is done: items that are
+    /// subscribed to now, and items that no longer are.
+    WorkshopChanged { on: Vec<u64>, off: Vec<u64> },
+    /// All of it is done: how many came and went, and how many Steam refused,
+    /// with its last reason.
+    WorkshopChangeDone { on: usize, off: usize, failed: usize, why: String },
     /// A verification ended (its row leaves the Downloads page).
     VerifyFinished { app_id: AppId, result: Result<local::manage::VerifyReport, String> },
     /// `to`: the library folder that gets the game.
@@ -969,6 +990,10 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    /// Answer to a [`Command::Screenshots`] request.
+    Screenshots(screenshots::Response),
+    /// Answer to a [`Command::WebPage`] request.
+    WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),
 }
 

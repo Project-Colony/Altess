@@ -47,6 +47,8 @@ pub struct State {
     /// Names of games not in your library.
     pub app_names: HashMap<AppId, String>,
     pub email: Option<(String, bool)>,
+    /// Steam said that the account is limited: it bought nothing yet.
+    pub limited: bool,
     /// Last Steam Cloud result per game, and games syncing right now.
     pub cloud: HashMap<AppId, model::CloudReport>,
     pub cloud_syncing: std::collections::HashSet<AppId>,
@@ -198,6 +200,8 @@ pub struct State {
     pub guard_error: Option<String>,
     /// Community pages loaded so far (Workshop items, guides, discussions).
     pub hub: crate::hub::Cache,
+    /// The Workshop, the Market and Steam's forums, as far as they were opened.
+    pub web_pages: crate::web_pages::Cache,
     /// Online, offline mode, or reconnecting.
     pub link: crate::Link,
     /// Play time recorded while not connected: game -> (seconds in all,
@@ -294,6 +298,7 @@ impl State {
                     self.friend_reviews.clear();
                     self.review_votes.clear();
                     self.wallet_country.clear();
+                    self.limited = false;
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -433,6 +438,7 @@ impl State {
             Event::WorkshopTags { .. } => {}
             Event::RelaunchForSteamDrm { .. } => {}
             Event::AppNames(list) => self.app_names.extend(list.iter().cloned()),
+            Event::LimitedAccount(limited) => self.limited = *limited,
             Event::Email { address, validated } => self.email = Some((address.clone(), *validated)),
             Event::Regions(_) => {}
             Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } | Event::PlayNext(_) => {}
@@ -917,6 +923,8 @@ impl State {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
             Event::ChatAttachmentFailed(_) => {}
+            // The page of the screenshots keeps them.
+            Event::Screenshots(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;
@@ -928,7 +936,13 @@ impl State {
                     self.launching = None;
                 }
             }
-            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } => {}
+            Event::WorkshopSubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], true),
+            Event::WorkshopUnsubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], false),
+            Event::WorkshopChanged { on, off } => {
+                self.hub.subscribe(on, true);
+                self.hub.subscribe(off, false);
+            }
+            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } | Event::WorkshopChangeDone { .. } => {}
             Event::WorkshopResults { .. } | Event::WorkshopSubscribed { .. } | Event::WorkshopSync { .. } | Event::FreeLicense { .. } => {}
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
@@ -993,6 +1007,7 @@ impl State {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
             Event::Hub(r) => self.hub.apply(r),
+            Event::WebPage(r) => self.web_pages.apply(r),
             Event::ConnectionError { message, .. } => {
                 *self = State { last_error: Some(message.clone()), ..Default::default() };
             }

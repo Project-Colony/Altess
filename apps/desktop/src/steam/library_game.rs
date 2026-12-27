@@ -1399,7 +1399,7 @@ impl Library {
                 crate::links::open_http(&format!("https://store.steampowered.com/dlc/{id}/"));
             }
             Some((_, "market", _)) => {
-                crate::links::open_http(&format!("https://steamcommunity.com/market/search?appid={id}"));
+                ctx.navigate(crate::steam::market::PAGE, Some(format!("search/{id}/")));
             }
             Some((_, "reviews", _)) => self.reviews = Some(crate::builtin::reviews::ReviewWindow::new(id, &game.name, true, false)),
             Some((_, page, arg)) => ctx.navigate(page, arg),

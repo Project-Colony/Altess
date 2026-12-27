@@ -2205,8 +2205,11 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         });
     });
     if let Some(path) = delete_path {
-        if client::ingame::delete_screenshot(&path).is_ok() {
+        if let Ok(uploaded) = client::screenshots::delete_picture(&app.local.steam_root, app.state.steam_id, &path) {
             app.overlay.screenshots_dirty = true;
+            if uploaded {
+                app.toast(ctx.input(|i| i.time), t!("Screenshot deleted"), t!("Its copy on your Steam profile is still there."));
+            }
         }
     }
 }

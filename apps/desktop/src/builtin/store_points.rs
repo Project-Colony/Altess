@@ -12,6 +12,9 @@ use model::AppId;
 use store::points::{RewardItem, RewardPage, class};
 use ui::{Theme, icons, widgets as w};
 
+#[path = "../steam/store_points.rs"]
+mod steam;
+
 const PAGE: u32 = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -85,6 +88,7 @@ pub(super) struct Points {
     pages: Vec<Shared<std::sync::Arc<RewardPage>>>,
     key: Option<(Shelf, Vec<AppId>)>,
     balance_asked: bool,
+    front: steam::Front,
 }
 
 impl Store {
@@ -105,7 +109,9 @@ impl Store {
         self.points.pages.push(slot);
     }
 
-    pub(super) fn points_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+    /// Ask for the first page of the shelf, unless it is there. True: it is
+    /// for the account's games, and there are none.
+    fn points_load(&mut self, ctx: &Ctx) -> bool {
         let mut apps: Vec<AppId> = match self.points.shelf {
             Shelf::Game(id) => vec![id],
             Shelf::YourGames => {
@@ -128,6 +134,11 @@ impl Store {
             }
         }
 
+        self.points.shelf == Shelf::YourGames && self.points.key.as_ref().is_some_and(|(_, a)| a.is_empty())
+    }
+
+    pub(super) fn points_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
+        let nothing = self.points_load(ctx);
         if !self.points.balance_asked && ctx.state.steam_id != 0 {
             self.points.balance_asked = true;
             ctx.send(client::Command::LoadPointsBalance);
@@ -183,7 +194,7 @@ impl Store {
 
             // Main grid
             ui.vertical(|ui| {
-                if self.points.shelf == Shelf::YourGames && self.points.key.as_ref().is_some_and(|(_, a)| a.is_empty()) {
+                if nothing {
                     w::empty(ui, t, icons::GIFT, t!("No games found"), t!("Sign in to browse Points Shop items from games you own."));
                     return;
                 }
