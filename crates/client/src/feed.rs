@@ -50,6 +50,8 @@ pub struct Post {
     pub author: SteamId,
     pub author_name: String,
     pub avatar: Option<String>,
+    /// What stands under the author of a review ("827 products in account").
+    pub about_author: String,
     pub app_id: model::AppId,
     pub game: String,
     /// What they did, for your friends' activity ("posted a screenshot of

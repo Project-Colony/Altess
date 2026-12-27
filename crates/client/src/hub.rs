@@ -1080,6 +1080,14 @@ mod parse_topics_loop_tests {
     }
 }
 
+/// The text of a field in the JSON that a page hands to its script, where
+/// letters with accents are written as numbers.
+fn json_text(body: &str, field: &str) -> Option<String> {
+    let mark = format!("\"{field}\":");
+    let at = body.find(&mark)? + mark.len();
+    serde_json::Deserializer::from_str(&body[at..]).into_iter::<String>().next()?.ok().map(|s| decode(&s))
+}
+
 /// The number in Steam's "Showing 1-15 of 247" paging line.
 fn paging_total(s: &str) -> Option<u64> {
     let span = between(s, "_pagetotal\">", "<")?;
@@ -1111,7 +1119,7 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
             forums.push(Forum { name, path: path.to_string(), threads });
         }
     }
-    let forum = between(body, "\"forum_display_name\":\"", "\"").map(|s| decode(&s.replace("\\/", "/"))).unwrap_or_else(|| {
+    let forum = json_text(body, "forum_display_name").unwrap_or_else(|| {
         // The forum page's breadcrumb as a fallback.
         between(body, "<div class=\"forum_breadcrumbs\">", "</div>").map(strip_tags).unwrap_or_default()
     });
@@ -1210,7 +1218,7 @@ pub fn parse_thread(body: &str) -> Result<Thread, String> {
     let json = between(body, "InitializeCommentThread(", "</script>").unwrap_or_default();
     let total = between(json, "\"total_count\":", ",").and_then(|n| n.trim().parse().ok()).unwrap_or(0);
     let page_size = between(json, "\"pagesize\":", ",").and_then(|n| n.trim().parse().ok()).unwrap_or(15);
-    let forum = between(body, "\"forum_display_name\":\"", "\"").map(|s| decode(&s.replace("\\/", "/"))).unwrap_or_default();
+    let forum = json_text(body, "forum_display_name").unwrap_or_default();
     let forum_url = between(body, "\"forum_url\":\"", "\"").map(|s| s.replace("\\/", "/")).unwrap_or_default();
     let can_reply = between(body, "\"can_reply\":", ",").map(|v| v.trim() == "1").unwrap_or(true);
     let mut posts = Vec::new();
@@ -1382,6 +1390,12 @@ mod tests {
         assert_eq!(g.sections[0].title, "Getting started");
         assert_eq!(g.sections[0].html, "Plant <b>seeds</b>.<div class=\"bb_h2\">Water</div>");
         assert_eq!(g.sections[1].html, "<img src=\"https://img/1.png\">");
+    }
+
+    #[test]
+    fn reads_the_name_of_a_forum_in_any_language() {
+        assert_eq!(json_text(r#"InitializeForum({"forum_display_name":"Discussions g\u00e9n\u00e9rales \/ &amp; more","x":1})"#, "forum_display_name").as_deref(), Some("Discussions g\u{e9}n\u{e9}rales / & more"));
+        assert_eq!(json_text("{}", "forum_display_name"), None);
     }
 
     #[test]

@@ -126,12 +126,14 @@ fn good(hash: &str, price: &str) -> Value {
 fn reads_the_front_of_the_market() {
     let body = page(json!([
         asked(json!(["market_search", { "appid": 753, "sort": 5, "filters": { "item_class": ["item_class_3"] } }]), json!({ "pages": [{ "results": [good("Sky", "0,03 €")] }] })),
-        asked(json!(["StoreItem", "app_440", "include_assets"]), json!({ "name": "" })),
+        asked(json!(["StoreItem", "app_440", "include_assets"]), json!({ "asset_url_format": "steam/apps/440/${FILENAME}?t=1", "library_capsule": "38/library_capsule.jpg", "community_icon": "48eb" })),
         asked(json!(["StoreItem", "app_440", "default_info"]), json!({ "name": "Team Fortress 2" })),
         asked(json!(["market_search", { "appid": 440, "sort": 5 }]), json!({ "pages": [{ "results": [good("Hat", "0,09 €")] }] })),
     ]));
     let front = market::read_front(&answers(&body).unwrap()).unwrap();
-    assert_eq!(front.games, [MarketGame { app_id: 440, name: "Team Fortress 2".into() }]);
+    assert_eq!((front.games[0].app_id, front.games[0].name.as_str(), front.games.len()), (440, "Team Fortress 2", 1));
+    assert_eq!(front.games[0].cover.as_deref(), Some("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/440/38/library_capsule.jpg?t=1"));
+    assert_eq!(front.games[0].icon.as_deref(), Some("https://shared.fastly.steamstatic.com/community_assets/images/apps/440/48eb.jpg"));
     assert_eq!((front.community[0].hash_name.as_str(), front.shelves.len()), ("Sky", 1));
     let hat = &front.shelves[0][0];
     assert_eq!((hat.name.as_str(), hat.price.as_str(), hat.for_sale, hat.color.as_str()), ("Hat", "0,09 €", 7, "7D6D00"));
@@ -156,7 +158,7 @@ fn reads_the_page_of_an_item_of_the_market() {
         asked(json!(["market", "pricehistory", 730, "Red (New)"]), json!({ "ecurrency": 3, "prices": [{ "time": 100, "price_median": 1.5, "purchases": 4 }] })),
         asked(json!(["market", "orderbook", 730, "Red (New)"]), json!({ "eCurrency": 3, "cBuyOrders": 9, "cSellOrders": 8, "rgCompactBuyOrders": [193, 5], "rgCompactSellOrders": [196, 1, 197, 2] })),
     ]);
-    let body = format!("{}<script>x=\"[{{\\\"bucket_id\\\":\\\"Red (New)\\\",\\\"localized_name_inside_group\\\":\\\"Neuve\\\",\\\"strPrice\\\":\\\"€2,00\\\"}}]\"</script>", page(queries));
+    let body = format!("{}<script>x=\"[{{\\\"bucket_id\\\":\\\"Red (New)\\\",\\\"localized_name_inside_group\\\":\\\"Neuve\\\",\\\"strPrice\\\":\\\"€2,00\\\",\\\"filters\\\":[[\\\"Quality\\\",\\\"normal\\\"],[\\\"Exterior\\\",\\\"WearCategory0\\\"]]}}]\"</script>", page(queries));
     let all = answers(&body).unwrap();
     // The address of a group shows its first item.
     let group = market::read_item(&body, &all, 730, "G18").unwrap();
@@ -166,7 +168,7 @@ fn reads_the_page_of_an_item_of_the_market() {
     assert_eq!(item.book.unwrap().sell, [(196, 1), (197, 2)]);
     assert_eq!((item.listing.total, item.listing.offers.len()), (1448, 1));
     assert_eq!(item.listing.offers[0].notes, [("Pattern".to_owned(), "141".to_owned())]);
-    assert_eq!(item.variants[0], Variant { hash_name: "Red (New)".into(), label: "Neuve".into(), price: "€2,00".into() });
+    assert_eq!(item.variants[0], Variant { hash_name: "Red (New)".into(), label: "Neuve".into(), price: "€2,00".into(), quality: "normal".into(), wear: "WearCategory0".into() });
     assert!(market::read_item("", &Answers::new(), 730, "x").is_err());
 }
 

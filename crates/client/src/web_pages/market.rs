@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 pub struct MarketGame {
     pub app_id: AppId,
     pub name: String,
+    /// Its cover and its small picture.
+    pub cover: Option<String>,
+    pub icon: Option<String>,
 }
 
 /// A kind of item as a card shows it, with the cheapest offer.
@@ -107,6 +110,10 @@ pub struct Variant {
     pub hash_name: String,
     pub label: String,
     pub price: String,
+    /// Steam's tags for what it is ("normal", "strange") and for how worn it
+    /// is ("WearCategory2"). Empty for games without them.
+    pub quality: String,
+    pub wear: String,
 }
 
 /// What people ask and offer: prices in cents, best first, each with its count.
@@ -122,6 +129,8 @@ pub struct Book {
 #[derive(Debug, Clone, Default)]
 pub struct ItemPage {
     pub good: Good,
+    /// Its name without the state it is in.
+    pub title: String,
     pub large_icon: String,
     /// The lines of its description: text or HTML, and its color.
     pub lines: Vec<(String, String)>,
@@ -166,6 +175,14 @@ fn read_goods(v: &Value) -> Vec<Good> {
     rows(&v["results"]).iter().map(read_good).filter(|g| !g.hash_name.is_empty()).collect()
 }
 
+/// The cover and the small picture of a game among its files.
+fn pictures(app: AppId, assets: &Value) -> (Option<String>, Option<String>) {
+    let file = text(assets, "library_capsule");
+    let cover = Some(text(assets, "asset_url_format").replace("${FILENAME}", &file)).filter(|p| !file.is_empty() && p.starts_with("steam/")).map(|p| format!("https://shared.fastly.steamstatic.com/store_item_assets/{p}"));
+    let hash = Some(text(assets, "community_icon")).filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()));
+    (cover, hash.map(|h| format!("https://shared.fastly.steamstatic.com/community_assets/images/apps/{app}/{h}.jpg")))
+}
+
 /// The games whose pictures the page asked for, in their order there.
 fn read_games(all: &Answers) -> Vec<MarketGame> {
     let of = |key: &Value| key[1].as_str()?.strip_prefix("app_")?.parse().ok();
@@ -176,7 +193,8 @@ fn read_games(all: &Answers) -> Vec<MarketGame> {
         let other = all.iter().find(|(k, _)| k[0] == "StoreItem" && k[1] == key[1] && k[2] == "default_info").map_or(&Value::Null, |a| &a.1);
         let name = [text(data, "name"), text(other, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
         if !name.is_empty() && out.iter().all(|g| g.app_id != app_id) {
-            out.push(MarketGame { app_id, name });
+            let (cover, icon) = pictures(app_id, data);
+            out.push(MarketGame { app_id, name, cover, icon });
         }
     }
     out
@@ -290,7 +308,8 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         None => first("description").map(|(key, d)| (text_of(&key[3]), d)).ok_or("Steam didn't send this item")?,
     };
     let icon = text(d, "icon_url");
-    let game = all.iter().find(|(key, _)| key[0] == "StoreItem" && key[1] == format!("app_{app}")).map(|a| text(&a.1, "name")).unwrap_or_default();
+    let about = |what: &str| all.iter().find(|(key, _)| key[0] == "StoreItem" && key[1] == format!("app_{app}") && key[2] == what).map_or(&Value::Null, |a| &a.1);
+    let game = text(about("default_info"), "name");
     let listing = read_offers(first_page(answer(all, "market_item_search")), answer(all, "AssetPropertySchema"));
     let history = of("pricehistory", &item);
     let book = of("orderbook", &item).map(|b| Book {
@@ -300,12 +319,13 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         sellers: number(b, "cSellOrders"),
         buyers: number(b, "cBuyOrders"),
     });
-    let variants = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(|b| Variant { hash_name: text(b, "bucket_id"), label: text(b, "localized_name_inside_group"), price: text(b, "strPrice") }).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
+    let variants = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(read_variant).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
     Ok(ItemPage {
+        title: [text(d, "name"), text(d, "market_name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default(),
         good: Good {
             app_id: app,
             game,
-            game_icon: None,
+            game_icon: pictures(app, about("include_assets")).1,
             hash_name: item,
             name: [text(d, "market_name"), text(d, "name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default(),
             kind: text(d, "type"),
@@ -315,7 +335,8 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
             price: listing.offers.first().map(|o| o.price.clone()).unwrap_or_default(),
         },
         large_icon: Some(text(d, "icon_url_large")).filter(|i| !i.is_empty()).unwrap_or(icon),
-        lines: rows(&d["descriptions"]).iter().map(|l| (text(l, "value"), color(l, "color"))).collect(),
+        // The state stands in the tabs already.
+        lines: rows(&d["descriptions"]).iter().filter(|l| l["name"] != "exterior_wear").map(|l| (text(l, "value"), color(l, "color"))).collect(),
         tags: rows(&d["tags"]).iter().map(|t| (text(t, "localized_category_name"), text(t, "localized_tag_name"))).filter(|t| !t.1.is_empty()).collect(),
         commodity: d["commodity"] == true,
         variants,
@@ -324,6 +345,11 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         book,
         listing,
     })
+}
+
+fn read_variant(v: &Value) -> Variant {
+    let tag = |group: &str| rows(&v["filters"]).iter().find(|f| f[0] == group).map(|f| text_of(&f[1])).unwrap_or_default();
+    Variant { hash_name: text(v, "bucket_id"), label: text(v, "localized_name_inside_group"), price: text(v, "strPrice"), quality: tag("Quality"), wear: tag("Exterior") }
 }
 
 fn text_of(v: &Value) -> String {

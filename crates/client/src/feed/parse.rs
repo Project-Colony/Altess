@@ -208,15 +208,18 @@ fn review_fields(p: &mut Post, c: &str) {
     if let Some(h) = div_inner(c, "found_helpful") {
         // "579 people found this review helpful<br>6 people found this review funny"
         let h = h.split("<div").next().unwrap_or_default();
-        for line in h.split("<br>") {
+        // In any language the helpful ones come first.
+        for (i, line) in h.split("<br>").enumerate() {
             let line = text(line);
-            if line.contains("funny") {
+            if i > 0 || line.contains("funny") {
                 p.funny = first_number(&line);
-            } else if line.contains("helpful") {
+            } else {
                 p.votes_up = first_number(&line);
             }
         }
     }
+    // "827 products in account", under the author.
+    p.about_author = div_inner(c, "apphub_CardContentMoreLink").map(text).unwrap_or_default();
     if p.url.is_empty() {
         p.url = links(c).into_iter().find(|l| l.contains("/recommended/")).unwrap_or_default();
     }

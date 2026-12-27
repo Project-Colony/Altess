@@ -105,6 +105,8 @@ pub struct HubHead {
 
 #[derive(Debug, Clone, Default)]
 pub struct Guides {
+    /// The name of the game.
+    pub game: String,
     /// The categories with guides: the tag, its name, how many.
     pub categories: Vec<(String, String, u64)>,
     pub guides: Vec<Shared>,
@@ -466,7 +468,7 @@ fn parse_guides(html: &str, app: AppId) -> Guides {
     let paging = element(html, "<div class=\"workshopBrowsePagingInfo\"").map(strip_tags).unwrap_or_default();
     let numbers = |s: &str| s.split(|c: char| c.is_whitespace() || c == '-').map(digits).filter(|n| *n > 0).next_back();
     let front = html.rsplit_once("class=\"guides_home_view_all_link\"").and_then(|(_, rest)| between(rest, "(", ")")).map(digits);
-    Guides { categories, total: numbers(&paging).or(front).unwrap_or(guides.len() as u64), guides }
+    Guides { game: element(html, "<div class=\"apphub_AppName").map(strip_tags).unwrap_or_default(), categories, total: numbers(&paging).or(front).unwrap_or(guides.len() as u64), guides }
 }
 
 // ---------- Workshop ----------
