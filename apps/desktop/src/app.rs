@@ -5,6 +5,7 @@ use crate::tray::TrayCmd;
 use client::{Client, Command, Event, SavedAccount, State, state::Phase};
 use extensions::{Action, Env, Registry};
 use local::LocalState;
+use model::voice::{CallEnd, CallLine, VoiceEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -343,6 +344,8 @@ pub enum News {
     Text,
     Message { from: model::SteamId, to: ChatTarget, text: String },
     Friend(model::SteamId, crate::notify::FriendNews),
+    /// A friend calls.
+    Call(model::SteamId),
     Steam(Box<model::Notification>),
     Download(model::AppId),
 }
@@ -1051,7 +1054,11 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
-                Event::Voice(model::voice::VoiceEvent::Problem(why)) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
+                Event::Voice(VoiceEvent::Line { friend, line: CallLine::Calls, .. }) => {
+                    let name = self.state.persona(*friend).display_name();
+                    self.alert(now, hidden, name, i18n::t!("Voice Chat Request").into(), TrayCmd::Chat(ChatTarget::Friend(*friend)), News::Call(*friend));
+                }
+                Event::Voice(VoiceEvent::Problem(why) | VoiceEvent::Ended(CallEnd::Failed(why))) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
                         let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));
