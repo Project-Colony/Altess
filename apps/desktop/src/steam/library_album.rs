@@ -39,24 +39,32 @@ fn ground(p: &egui::Painter, area: Rect) {
     }));
 }
 
-/// The cover behind everything, soft and pale. Steam makes its colors five
-/// times as strong first, which a texture does not allow.
+/// The cover behind everything, soft and pale, side by side until 1200 points
+/// are full. Every second one is turned around, so that no edge shows: Steam
+/// blurs over it. Steam makes the colors five times as strong first, which a
+/// texture does not allow.
 fn glow(ui: &Ui, area: Rect, urls: &[String]) {
-    let side = area.height().min(1200.0);
-    let Some(soft) = urls.iter().find_map(|url| w::blurred_texture(ui, url, Vec2::splat(300.0))) else { return };
+    const WIDE: f32 = 1200.0;
     const STEPS: u32 = 12;
+    let side = area.height().clamp(1.0, WIDE);
+    let Some(soft) = urls.iter().find_map(|url| w::blurred_texture(ui, url, Vec2::splat(300.0))) else { return };
     let mut mesh = Mesh::with_texture(soft.id);
-    for i in 0..=STEPS {
-        for j in 0..=STEPS {
-            let uv = pos2(i as f32, j as f32) / STEPS as f32;
-            let d = (uv.to_vec2() * vec2(side / 1200.0, 1.0) / vec2(0.53, 0.61)).length();
-            let shown = 1.0 - ((d - 0.56) / 1.1).clamp(0.0, 1.0);
-            mesh.vertices.push(egui::epaint::Vertex { pos: area.min + uv.to_vec2() * side, uv, color: Color32::WHITE.gamma_multiply(0.15 * shown) });
-            if i < STEPS && j < STEPS {
-                let a = i * (STEPS + 1) + j;
-                let b = a + STEPS + 1;
-                mesh.add_triangle(a, a + 1, b);
-                mesh.add_triangle(b, a + 1, b + 1);
+    for copy in 0..(WIDE / side).ceil() as u32 {
+        let first = mesh.vertices.len() as u32;
+        for i in 0..=STEPS {
+            for j in 0..=STEPS {
+                let part = vec2(i as f32, j as f32) / STEPS as f32;
+                let at = vec2(copy as f32 + part.x, part.y) * side;
+                let d = (at / vec2(WIDE, side) / vec2(0.53, 0.61)).length();
+                let shown = 1.0 - ((d - 0.56) / 1.1).clamp(0.0, 1.0);
+                let uv = pos2(if copy % 2 == 0 { part.x } else { 1.0 - part.x }, part.y);
+                mesh.vertices.push(egui::epaint::Vertex { pos: area.min + at, uv, color: Color32::WHITE.gamma_multiply(0.15 * shown) });
+                if i < STEPS && j < STEPS {
+                    let a = first + i * (STEPS + 1) + j;
+                    let b = a + STEPS + 1;
+                    mesh.add_triangle(a, a + 1, b);
+                    mesh.add_triangle(b, a + 1, b + 1);
+                }
             }
         }
     }
