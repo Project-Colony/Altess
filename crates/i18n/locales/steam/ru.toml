@@ -27,6 +27,9 @@
 "{site} says" = "Уведомление от {site}"
 "We are unable to reach the server. Please check your internet connection." = "Не удалось связаться с сервером. Проверьте подключение к интернету."
 "Close find bar" = "Закрыть строку поиска"
+"Show Steam's page" = "Показать страницу Steam"
+"Show Aurora's page" = "Показать страницу Aurora"
+"Opens Steam's page" = "Открывает страницу Steam"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Вид"
@@ -1221,6 +1224,16 @@
 "Play the games of another computer here, in Valve's Steam Link app. If it isn't installed, its page opens in your browser." = "Играйте здесь в игры с другого компьютера через приложение Valve Steam Link. Если оно не установлено, в браузере откроется его страница."
 "Learn More about Remote Play" = "Узнать больше о Remote Play"
 "View FAQ" = "Посмотреть ответы на частые вопросы"
+"Steam's web pages" = "Веб-страницы Steam"
+"Aurora's own pages first" = "Сначала страницы Aurora"
+"Steam's pages" = "Страницы Steam"
+"In a second window" = "Во втором окне"
+"In the browser" = "В браузере"
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in the main window." = "Магазин, сообщество и профили Aurora рисует сама. Остальные страницы сайта Steam открываются в главном окне."
+"The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Aurora takes about 0.7 GB more memory." = "Магазин, сообщество и профили — это страницы сайта Steam, как в клиенте Steam. Пока открыта такая страница, Aurora занимает примерно на 0,7 ГБ памяти больше."
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in a second window." = "Магазин, сообщество и профили Aurora рисует сама. Остальные страницы сайта Steam открываются во втором окне."
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own." = "Магазин, сообщество и профили Aurora рисует сама. Остальные страницы сайта Steam открываются в браузере, где вход выполняется отдельно."
+"You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out." = "Оплата идёт во втором окне, где видно имя сайта PayPal или вашего банка. Без WebKitGTK используется браузер. Ответы о файлах cookie и возрасте забываются при выходе из аккаунта."
 
 # --- Properties of a game ---
 "Backup software files" = "Создать резервную копию файлов программы"

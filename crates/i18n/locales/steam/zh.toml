@@ -27,6 +27,9 @@
 "{site} says" = "{site} 说"
 "We are unable to reach the server. Please check your internet connection." = "无法连接到服务器。请检查您的互联网连接。"
 "Close find bar" = "关闭查找栏"
+"Show Steam's page" = "显示 Steam 页面"
+"Show Aurora's page" = "显示 Aurora 页面"
+"Opens Steam's page" = "打开 Steam 页面"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "查看"
@@ -1221,6 +1224,16 @@
 "Play the games of another computer here, in Valve's Steam Link app. If it isn't installed, its page opens in your browser." = "通过 Valve 的 Steam Link 应用在此游玩另一台电脑上的游戏。如果尚未安装，将在浏览器中打开其页面。"
 "Learn More about Remote Play" = "了解更多有关远程畅玩的信息"
 "View FAQ" = "查看常见问题"
+"Steam's web pages" = "Steam 网页"
+"Aurora's own pages first" = "优先使用 Aurora 页面"
+"Steam's pages" = "Steam 页面"
+"In a second window" = "在第二个窗口中"
+"In the browser" = "在浏览器中"
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in the main window." = "商店、社区和个人资料由 Aurora 自己绘制。Steam 网站的其他页面会在主窗口中打开。"
+"The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Aurora takes about 0.7 GB more memory." = "商店、社区和个人资料使用 Steam 网站的页面，与 Steam 客户端相同。打开这类页面时，Aurora 会多占用约 0.7 GB 内存。"
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in a second window." = "商店、社区和个人资料由 Aurora 自己绘制。Steam 网站的其他页面会在第二个窗口中打开。"
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own." = "商店、社区和个人资料由 Aurora 自己绘制。Steam 网站的其他页面会在浏览器中打开，您需要在浏览器中另行登录。"
+"You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out." = "付款在第二个窗口中进行，窗口会显示 PayPal 或您的银行网站的名称。没有 WebKitGTK 时使用浏览器。关于 Cookie 和年龄的回答会在注销后失效。"
 
 # --- Properties of a game ---
 "Backup software files" = "备份软件文件"

@@ -27,6 +27,9 @@
 "{site} says" = "{site} dice"
 "We are unable to reach the server. Please check your internet connection." = "No podemos conectar con el servidor. Comprueba tu conexión a internet."
 "Close find bar" = "Cerrar barra de búsqueda"
+"Show Steam's page" = "Ver la página de Steam"
+"Show Aurora's page" = "Ver la página de Aurora"
+"Opens Steam's page" = "Abre la página de Steam"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Ver"
@@ -1221,6 +1224,16 @@
 "Play the games of another computer here, in Valve's Steam Link app. If it isn't installed, its page opens in your browser." = "Juega aquí a los juegos de otro ordenador, en la aplicación Steam Link de Valve. Si no está instalada, su página se abre en tu navegador."
 "Learn More about Remote Play" = "Más información sobre Remote Play"
 "View FAQ" = "Ver las preguntas frecuentes"
+"Steam's web pages" = "Páginas web de Steam"
+"Aurora's own pages first" = "Primero las páginas de Aurora"
+"Steam's pages" = "Las páginas de Steam"
+"In a second window" = "En una segunda ventana"
+"In the browser" = "En el navegador"
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in the main window." = "Aurora dibuja ella misma la tienda, la comunidad y los perfiles. El resto del sitio web de Steam se abre en la ventana principal."
+"The store, the community and profiles are the pages of Steam's website, as in Steam's client. While one is open Aurora takes about 0.7 GB more memory." = "La tienda, la comunidad y los perfiles son las páginas del sitio web de Steam, como en el cliente de Steam. Mientras haya una abierta, Aurora usa unos 0,7 GB más de memoria."
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in a second window." = "Aurora dibuja ella misma la tienda, la comunidad y los perfiles. El resto del sitio web de Steam se abre en una segunda ventana."
+"Aurora draws the store, the community and profiles itself. The rest of Steam's website opens in your browser, which has a sign-in of its own." = "Aurora dibuja ella misma la tienda, la comunidad y los perfiles. El resto del sitio web de Steam se abre en tu navegador, donde hay que iniciar sesión aparte."
+"You pay in a second window, which names the site of PayPal or your bank. Without WebKitGTK the browser is used. Answers about cookies and your age are forgotten when you sign out." = "Pagas en una segunda ventana, que muestra el nombre del sitio de PayPal o de tu banco. Sin WebKitGTK se usa el navegador. Las respuestas sobre las cookies y tu edad se olvidan al cerrar la sesión."
 
 # --- Properties of a game ---
 "Backup software files" = "Realizar copia de seguridad de los archivos del software"
