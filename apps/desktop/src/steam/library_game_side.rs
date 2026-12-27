@@ -629,7 +629,7 @@ fn steam_media(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
                 words(ui, t!("You haven't taken any screenshots yet"), LINK);
                 ui.add_space(10.0);
                 words(ui, &t!("You can take a screenshot by pressing {keys} while in game.", keys = crate::overlay_keys::current().screenshot.label()), LINK);
-                ui.add_space(10.0);
+                ui.add_space(16.0);
             });
             if clicked.is_some() {
                 ctx.navigate("settings", Some("overlay".into()));
