@@ -4609,6 +4609,7 @@ impl Library {
             let name = job.name;
             match job.result.lock().unwrap().take() {
                 Some(Ok(())) => {
+                    crate::music::player().forget(id);
                     // An update that still waited for its hours goes with it.
                     if ctx.state.download_requests.iter().any(|r| r.app_id == id) {
                         ctx.send(Command::CancelDownload { app_id: id });

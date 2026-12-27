@@ -649,8 +649,6 @@ impl SteamApp {
         client::shaders::set_precompile(prefs.precompile_shaders);
         if !demo {
             crate::music::player().load(client::store::config_dir().join("music.json"));
-        } else if std::env::args().any(|a| a == "--music") {
-            crate::demo::play_music();
         }
         let notes = if demo { Default::default() } else { crate::notes::Notes::in_folder(client::store::config_dir().join("notes")) };
         let notes = Arc::new(Mutex::new(notes));
@@ -976,6 +974,7 @@ impl SteamApp {
                 self.steam.chat.forget_account();
                 self.friends_window.forget_account();
                 self.friend_dialog = None;
+                crate::music::player().forget_account();
             }
             self.state.apply(&e);
             let nameless = crate::steam::game_invite::nameless(&self.state, &e);
@@ -998,6 +997,8 @@ impl SteamApp {
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
                     if !self.demo {
                         self.prefs.auto_login = Some(account.clone());
+                    } else if std::env::args().any(|a| a == "--music") {
+                        crate::demo::play_music();
                     }
                     if self.login.not_kept() {
                         self.prefs.auto_login = None;
@@ -1547,7 +1548,7 @@ impl SteamApp {
         sync_texture(ctx, &mut self.logo_tex, logo_path.as_deref(), egui::TextureWrapMode::ClampToEdge, "theme-logo");
     }
 
-    /// The next track, and what pauses the music. Also while the window is hidden.
+    /// The next track, and what pauses the music. Also while the window gets no frames.
     fn tick_music(&mut self, ctx: &egui::Context) {
         let error = crate::music::player().tick(ctx, self.state.voice.call.is_some());
         if let Some(e) = error {
@@ -2228,6 +2229,7 @@ impl eframe::App for SteamApp {
         crate::voice_keys::look_at_focus(ctx);
         let mut actions = Vec::new();
         self.drain_events(ctx, &mut actions);
+        self.tick_music(ctx);
         self.handle_tray(ctx, frame, &mut actions);
         if self.exiting {
             return;
@@ -2440,7 +2442,6 @@ impl eframe::App for SteamApp {
                 actions: &mut actions,
             };
             self.registry.tick(env);
-            self.tick_music(&ctx);
             self.apply_actions(&ctx, actions);
             return;
         }
@@ -2739,7 +2740,6 @@ impl eframe::App for SteamApp {
             zoom: self.prefs.zoom, client: &self.client, actions: &mut actions,
         };
         self.registry.tick(env);
-        self.tick_music(&ctx);
         self.apply_actions(&ctx, actions);
         let keyboard_open = big_picture && if signed_in {
             !launch_dialog && self.bigpicture.osk_open()

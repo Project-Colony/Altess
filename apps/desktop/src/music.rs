@@ -4,7 +4,8 @@
 
 use model::{Album, AppId};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -113,6 +114,8 @@ pub struct Player {
     albums: HashMap<AppId, (PathBuf, Found)>,
     /// The album that starts with this track once its files are known.
     wanted: Option<(AppId, usize)>,
+    /// Why that one did not start.
+    error: Option<String>,
     /// Tracks that failed one after the other.
     failed: usize,
     in_call: bool,
@@ -193,9 +196,19 @@ impl Player {
         self.arrange(index);
     }
 
-    /// Forget which files an album has: it was installed, updated or removed.
+    /// Forget which files an album has: it was installed, updated, moved or
+    /// removed. The music ends with the files it needs.
     pub fn forget(&mut self, app: AppId) {
         self.albums.remove(&app);
+        if self.app == Some(app) && self.tracks.iter().filter_map(|t| t.file.as_ref()).any(|f| !f.is_file()) {
+            self.stop();
+        }
+    }
+
+    /// The account signs out: neither its music nor its albums stay.
+    pub fn forget_account(&mut self) {
+        self.stop();
+        self.albums.clear();
     }
 
     /// Play an album from its `index`th track on.
@@ -208,7 +221,8 @@ impl Player {
         let Some((app, index)) = self.wanted else { return };
         let Some(tracks) = self.albums.get(&app).and_then(|a| a.1.lock().unwrap().clone()) else { return };
         self.wanted = None;
-        if tracks.is_empty() {
+        if tracks.iter().all(|t| t.file.is_none()) {
+            self.error = Some("No music files were found.".into());
             return;
         }
         if self.sound.is_none() {
@@ -341,13 +355,16 @@ impl Player {
         }
     }
 
-    /// Once per frame, also while the window is hidden. The error of an album
-    /// of which no track can be played.
+    /// Again and again, also while the window gets no frames. The error of an
+    /// album of which no track can be played.
     pub fn tick(&mut self, egui: &egui::Context, in_call: bool) -> Option<String> {
         self.begin(egui);
         let called = std::mem::replace(&mut self.in_call, in_call);
         if in_call && !called && self.settings.pause_for_calls {
             self.set_playing(false);
+        }
+        if let Some(e) = self.error.take() {
+            return Some(e);
         }
         let sound = self.sound.as_ref()?;
         if let Some(e) = sound.take_error() {
@@ -448,23 +465,37 @@ fn look(dir: &Path, listed: &[model::Track]) -> Vec<Track> {
 
 /// Give each listed track its file: the one with its number, or with its name.
 fn assign(listed: &[model::Track], files: &[(PathBuf, Tags)]) -> Vec<Track> {
+    type File = (PathBuf, Tags);
     let several = listed.iter().any(|t| t.disc != listed[0].disc);
     let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     let lossless = |file: &Path| LOSSLESS.contains(&extension(file).as_str());
+    let numbered = |track: &model::Track, (_, tags): &File| tags.number == Some(track.number) && (tags.disc == Some(track.disc) || tags.disc.is_none() && !several);
+    let called = |track: &model::Track, (file, tags): &File| {
+        let name = letters(&track.name);
+        !name.is_empty() && (letters(&tags.title) == name || letters(&plain_name(file)) == name)
+    };
+    // The surest first.
+    let ways: [&dyn Fn(&model::Track, &File) -> bool; 3] = [&|t, f| numbered(t, f) && called(t, f), &called, &numbered];
+    let find = |track: &model::Track, folder: &[&File], way: usize| {
+        let mut found: Vec<_> = folder.iter().filter(|f| ways[way](track, f)).collect();
+        found.sort_by_key(|f| !lossless(&f.0));
+        // Two files of one format for one number: the numbers mean something else.
+        let sure = found.len() < 2 || extension(&found[0].0) != extension(&found[1].0);
+        found.first().filter(|_| sure).map(|f| f.0.clone())
+    };
+    // An album can come in several qualities, each in folders of its own. The
+    // lossless ones are looked at first, then those with most of the tracks.
+    let mut folders = BTreeMap::<_, Vec<&File>>::new();
+    files.iter().for_each(|f| folders.entry(f.0.parent()).or_default().push(f));
+    let mut folders: Vec<_> = folders.into_values().collect();
+    folders.sort_by_cached_key(|folder| {
+        let has = listed.iter().filter(|t| (0..ways.len()).any(|way| find(t, folder, way).is_some())).count();
+        (!folder.iter().any(|f| lossless(&f.0)), Reverse(has))
+    });
     listed
         .iter()
         .map(|track| {
-            let numbered = |tags: &Tags| tags.number == Some(track.number) && (tags.disc == Some(track.disc) || tags.disc.is_none() && !several);
-            let name = letters(&track.name);
-            let called = |file: &Path, tags: &Tags| !name.is_empty() && (letters(&tags.title) == name || letters(&plain_name(file)) == name);
-            let best = |fits: &dyn Fn(&(PathBuf, Tags)) -> bool| {
-                let mut found: Vec<_> = files.iter().filter(|f| fits(f)).collect();
-                found.sort_by_key(|f| !lossless(&f.0));
-                // Two files of one format for one number: the numbers mean something else.
-                let sure = found.len() < 2 || extension(&found[0].0) != extension(&found[1].0);
-                found.first().filter(|_| sure).map(|f| f.0.clone())
-            };
-            let file = best(&|f| numbered(&f.1) && called(&f.0, &f.1)).or_else(|| best(&|f| called(&f.0, &f.1))).or_else(|| best(&|f| numbered(&f.1)));
+            let file = (0..ways.len()).find_map(|way| folders.iter().find_map(|folder| find(track, folder, way)));
             Track { disc: track.disc, number: track.number, name: track.name.clone(), seconds: f64::from(track.seconds), file }
         })
         .collect()
@@ -529,6 +560,22 @@ mod tests {
         // The name wins over a number that starts at another place.
         assert_eq!(found(&["01 Intro.mp3", "02 Overture.mp3", "03 Salt & Snow.mp3"]), [some("02 Overture.mp3"), some("03 Salt & Snow.mp3")]);
         assert_eq!(found(&["01 Overture.mp3"]), [some("01 Overture.mp3"), None]);
+    }
+
+    #[test]
+    fn an_album_in_two_qualities_plays_from_one_of_them() {
+        let list = listed(&[(1, 1, "Overture"), (1, 2, "Salt"), (2, 1, "Coda")]);
+        let found = |files: &[&str]| assign(&list, &named(files)).into_iter().map(|t| t.file.map(|f| f.display().to_string())).collect::<Vec<_>>();
+        let some = |names: [&str; 3]| names.map(|n| Some(n.to_owned()));
+        let two = ["MP3 320/1-01 Overture.mp3", "MP3 320/1-02 Salt.mp3", "MP3 320/2-01 Coda.mp3", "MP3 V0/1-01 Overture.mp3", "MP3 V0/1-02 Salt.mp3", "MP3 V0/2-01 Coda.mp3"];
+        assert_eq!(found(&two), some([two[0], two[1], two[2]]));
+        // The one that is complete goes first.
+        assert_eq!(found(&two[1..]), some([two[3], two[4], two[5]]));
+        // A folder for each disc in each quality, and numbers only.
+        let discs = ["16 bit/CD1/01.flac", "16 bit/CD1/02.flac", "16 bit/CD2/01.flac", "24 bit/CD1/01.flac", "24 bit/CD1/02.flac", "24 bit/CD2/01.flac"];
+        assert_eq!(found(&discs), some([discs[0], discs[1], discs[2]]));
+        // Twice the same number in one folder still says nothing.
+        assert_eq!(found(&["1-01 a.mp3", "1-01 b.mp3", "1-02 c.mp3"]), [None, Some("1-02 c.mp3".into()), None]);
     }
 
     #[test]
@@ -611,6 +658,46 @@ mod tests {
         player.set_playing(true);
         player.game_started();
         assert!(!player.playing);
+    }
+
+    #[test]
+    fn an_album_without_files_says_so() {
+        let egui = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("aurora-empty-album-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Also when Steam lists no tracks.
+        for album in [Some(Album { tracks: listed(&[(1, 1, "A"), (1, 2, "B")]), ..Default::default() }), None] {
+            let mut player = Player::default();
+            player.play(7, 0, &egui);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while player.album(7, &dir, album.as_ref(), &egui).is_none() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!([player.tick(&egui, false), player.tick(&egui, false)], [Some("No music files were found.".into()), None]);
+            assert_eq!((player.app, player.playing), (None, false));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_music_ends_with_its_files_and_with_the_account() {
+        let file = std::env::temp_dir().join(format!("aurora-album-moves-{}.mp3", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let mut player = loaded(2);
+        player.tracks = Arc::new(vec![Track { file: Some(file.clone()), ..Default::default() }, Track::default()]);
+        player.albums.insert(1, Default::default());
+        player.forget(1);
+        assert!(player.playing && player.albums.is_empty(), "the files were only checked");
+        std::fs::remove_file(&file).unwrap();
+        player.forget(2);
+        assert!(player.playing, "another album");
+        player.forget(1);
+        assert_eq!((player.playing, player.app), (false, None));
+
+        let mut player = loaded(2);
+        player.albums.insert(1, Default::default());
+        player.forget_account();
+        assert!(!player.playing && player.app.is_none() && player.albums.is_empty());
     }
 
     #[test]

@@ -78,6 +78,12 @@ pub struct Output {
     held: Vec<f32>,
 }
 
+/// The number is for the log: people read the text in their language.
+fn lost(err: i32) -> String {
+    tracing::warn!("PulseAudio error {err} for an open output");
+    "The audio output was lost".into()
+}
+
 impl Output {
     pub fn new(rate: u32, channels: u16) -> Result<Self> {
         Self::named(rate, channels, c"Trailer")
@@ -92,7 +98,8 @@ impl Output {
         let mut err = 0;
         let s = unsafe { (api.new)(std::ptr::null(), c"Aurora".as_ptr(), PA_STREAM_PLAYBACK, std::ptr::null(), name.as_ptr(), &spec, std::ptr::null(), &attr, &mut err) };
         if s.is_null() {
-            return Err(format!("couldn't open the audio output (PulseAudio error {err})"));
+            tracing::warn!("PulseAudio error {err} for a new output");
+            return Err("Couldn't open the audio output".into());
         }
         Ok(Self { api, s, rate: rate.max(1), channels, written: 0, last: 0.0, volume: 1.0, scratch: Vec::new(), running: false, held: Vec::new() })
     }
@@ -101,7 +108,7 @@ impl Output {
         let mut err = 0;
         let us = unsafe { (self.api.latency)(self.s, &mut err) };
         if us == u64::MAX {
-            return Err(format!("audio output lost (PulseAudio error {err})"));
+            return Err(lost(err));
         }
         Ok(us * self.rate as u64 / 1_000_000)
     }
@@ -137,7 +144,7 @@ impl Output {
         let mut err = 0;
         let r = unsafe { (self.api.write)(self.s, samples.as_ptr().cast(), samples.len() * 4, &mut err) };
         if r < 0 {
-            return Err(format!("audio output lost (PulseAudio error {err})"));
+            return Err(lost(err));
         }
         self.written += (samples.len() / self.channels.max(1) as usize) as u64;
         self.scratch = samples;

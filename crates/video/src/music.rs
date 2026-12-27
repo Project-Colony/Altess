@@ -219,7 +219,7 @@ impl Inner {
     /// Play one file from one place on. `false`: something else is to be played.
     fn sound(&self, file: &Path, from: f64, turn: u64) -> Result<bool, String> {
         let mut decoder = decoder(file, from)?;
-        let mut samples = decoder.0.stdout.take().ok_or("ffmpeg has no output")?;
+        let mut samples = decoder.0.stdout.take().ok_or("FFmpeg gave no sound")?;
         let mut out = Output::named(RATE, CHANNELS, c"Music")?;
         let mut buffer = vec![0; CHUNK * CHANNELS as usize * 4];
         let (mut running, mut heard, mut ended) = (false, false, None::<std::time::Instant>);
@@ -247,7 +247,7 @@ impl Inner {
                 // counts its own delay for ever does not keep the next file waiting.
                 if out.queued()? == 0 || end.elapsed() > Duration::from_millis(500) {
                     // A file without a single sample is no music.
-                    return if heard { Ok(true) } else { Err("no sound in this file".into()) };
+                    return if heard { Ok(true) } else { Err("No sound in this file".into()) };
                 }
                 out.wait(20);
             } else if (out.free()? as usize) < CHUNK {
