@@ -118,6 +118,9 @@ pub struct Track {
 pub struct CdKey {
     /// The menu of the game offers to show it.
     pub menu: bool,
+    /// Steam shows it before the game starts.
+    #[serde(default)]
+    pub start: bool,
     /// It may be copied: the game takes a pasted one.
     pub copy: bool,
     /// The app that has the key, when it isn't this one.

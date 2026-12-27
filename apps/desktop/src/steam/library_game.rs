@@ -751,7 +751,6 @@ impl Library {
 
     /// What is asked before something ends or is lost. Drawn whatever page is open.
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
-        self.steam_cd_keys(ui, ctx);
         self.steam_pc_question(ui, ctx);
         let (title, text, yes) = match self.dialog {
             Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),

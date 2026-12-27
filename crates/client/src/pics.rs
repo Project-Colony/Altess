@@ -612,9 +612,10 @@ fn agreements(common: &vdf::Obj) -> Vec<model::Agreement> {
 fn cd_key(info: &vdf::Obj) -> Option<model::CdKey> {
     let extended = info.obj("extended")?;
     let on = |key| extended.u64(key).is_some_and(|n| n > 0);
-    let menu = on("ShowCDKeyInMenu");
-    (menu || extended.str("legacykeyregistrationmethod").is_some_and(|m| !m.is_empty())).then(|| model::CdKey {
+    let (menu, start) = (on("ShowCDKeyInMenu"), on("ShowCDKeyOnLaunch"));
+    (menu || start || extended.str("legacykeyregistrationmethod").is_some_and(|m| !m.is_empty())).then(|| model::CdKey {
         menu,
+        start,
         copy: on("SupportsCDKeyCopyToClipboard"),
         of: extended.u64("legacykeyfromapp").map(|a| a as AppId).filter(|a| *a != 0),
         system: match info.path(&["common"]).and_then(|c| c.str("oslist")) {
@@ -1129,8 +1130,9 @@ mod cache_tests {
     #[test]
     fn the_product_key_of_an_app_is_described() {
         let key = |extended: &str| parse_app(9050, &format!(r#""appinfo" {{ "common" {{ "name" "x" "oslist" "windows" }} "extended" {{ {extended} }} }}"#)).unwrap().cd_key;
-        assert_eq!(key(r#""ShowCDKeyInMenu" "1" "SupportsCDKeyCopyToClipboard" "1""#), Some(model::CdKey { menu: true, copy: true, of: None, system: 0 }));
-        assert_eq!(key(r#""legacykeyregistrationmethod" "registry" "legacykeyfromapp" "17330""#), Some(model::CdKey { menu: false, copy: false, of: Some(17330), system: 0 }));
+        assert_eq!(key(r#""ShowCDKeyInMenu" "1" "SupportsCDKeyCopyToClipboard" "1""#), Some(model::CdKey { menu: true, start: false, copy: true, of: None, system: 0 }));
+        assert_eq!(key(r#""showcdkeyonlaunch" "1""#), Some(model::CdKey { start: true, ..Default::default() }));
+        assert_eq!(key(r#""legacykeyregistrationmethod" "registry" "legacykeyfromapp" "17330""#), Some(model::CdKey { menu: false, start: false, copy: false, of: Some(17330), system: 0 }));
         assert_eq!(key(r#""ShowCDKeyInMenu" "0" "developer" "x""#), None);
     }
 

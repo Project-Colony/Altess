@@ -48,6 +48,8 @@ struct GameSettings {
     background: u8,
     /// 0 default, 1 force on, 2 force off.
     controller: u8,
+    /// Its product key is not to be shown before it starts any more.
+    key_seen: bool,
     #[serde(default = "yes")]
     overlay_on: bool,
     /// Download language ("" = interface language).
@@ -79,6 +81,7 @@ impl Default for GameSettings {
             auto_update: 0,
             background: 0,
             controller: 0,
+            key_seen: false,
             overlay_on: true,
             language: String::new(),
             notes: String::new(),
@@ -580,7 +583,7 @@ impl Extension for Library {
             self.pending = Some("restore".into());
             return;
         }
-        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID".
+        // Links can ask for an action: "add", "install:ID", "uninstall:ID", "verify:ID", "ask-verify:ID", "cdkeys:ID".
         if arg == Some("add") {
             self.adding = Some(CustomGame::default());
             return;
@@ -719,6 +722,15 @@ impl Extension for Library {
                 ctx.toast(t!("{name} uses Steam DRM: starting it again through Steam", name = g.name.clone()));
                 let args = self.launch_args_for(*app_id);
                 self.launch_or_notice(ctx, *app_id, g.install_dir, args);
+            }
+            client::Event::CdKeyFirst { app_id, install_dir, args } => {
+                let seen = !ui::steam(ctx.theme) || self.games.get(app_id).is_some_and(|g| g.key_seen);
+                let args = client::LaunchArgs { key_shown: true, ..args.clone() };
+                if seen {
+                    ctx.send(Command::Launch { app_id: *app_id, install_dir: install_dir.clone(), args });
+                } else {
+                    self.steam_key_first(ctx, *app_id, install_dir.clone(), args);
+                }
             }
             client::Event::SteamCollections(Ok(theirs)) => self.merge_steam_collections(theirs.clone()),
             client::Event::Hub(client::hub::Response::StatusPosted { result }) => self.steam_status_posted(ctx, result),
@@ -1039,6 +1051,7 @@ impl Library {
                 let family = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref());
                 self.preferred_copy = family.map(|f| (id, f.active_copy(id)));
             }
+            ("cdkeys", _) => self.steam_ask_keys(ctx, id),
             ("props", _) => self.props = Some(props::Props { app: id, tab: props::PropTab::General, ..Default::default() }),
             ("news", _) => self.reader = Some(Reader { app: id, index: 0 }),
             ("reviews", _) => {
@@ -4293,7 +4306,7 @@ impl Library {
 
     /// Hidden from the library by the user.
     pub(crate) fn launch_dialog_pending(&self) -> bool {
-        self.cloud_hold.is_some() || self.cloud_question.is_some() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
+        self.cloud_hold.is_some() || self.cloud_question.is_some() || self.steam.key_before_start() || matches!(self.dialog, Some(Dialog::DrmNotice { .. }))
     }
 
     /// "Uninstall?" for a game whose page may not be open.
@@ -4341,6 +4354,9 @@ impl Library {
         self.cloud_conflict_dialog(ui, &t, ctx);
         self.cloud_question(ui, &t, ctx);
         self.drm_notice(ui, &t, ctx);
+        if ui::steam(&t) {
+            self.steam_cd_keys(ui, ctx);
+        }
         // Steam keeps a game's Properties open whatever page the main window
         // shows, and what they ask for as well; the other themes draw these
         // from the library. Big Picture has its own.

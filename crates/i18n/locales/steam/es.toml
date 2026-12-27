@@ -2006,6 +2006,7 @@
 "Exit SteamVR" = "Salir de SteamVR"
 "Enter VR Mode" = "Ir al modo de RV"
 "Exit VR" = "Salir del modo de RV"
+"Don't show me this again" = "No mostrar esto de nuevo"
 
 # --- Launch options, before a game ---
 "Select Launch Option ({n})" = "Seleccionar opción de inicio ({n})"

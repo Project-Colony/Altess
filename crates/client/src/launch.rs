@@ -613,6 +613,9 @@ pub struct LaunchArgs {
     /// The player chose one of the launch entries for this start, or none was to be chosen.
     #[serde(default)]
     pub entry_chosen: bool,
+    /// The product key was shown, or the player does not want to see it.
+    #[serde(default)]
+    pub key_shown: bool,
     /// Whose game `connect` joins, for a game that runs already (see
     /// [`crate::Command::JoinRunningGame`]).
     #[serde(default)]

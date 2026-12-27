@@ -275,6 +275,7 @@ pub enum Link {
     Install(u32),
     Uninstall(u32),
     Validate(u32),
+    CdKeys(u32),
     Store(u32),
     Connect { addr: String, password: Option<String> },
     /// The broadcast of somebody.
@@ -344,6 +345,7 @@ fn parse_command(command: &str) -> Option<Link> {
         "install" => Link::Install(id()?),
         "uninstall" => Link::Uninstall(id()?),
         "validate" => Link::Validate(id()?),
+        "cdkeys" => Link::CdKeys(id()?),
         "store" | "advertise" => Link::Store(id()?),
         "connect" => Link::Connect {
             addr: valid_connect_addr(parts.next()?)?,
@@ -1160,6 +1162,7 @@ mod tests {
         );
         assert_eq!(parse("steam://broadcast/watch/76561198000000001"), Some(Link::Watch(76561198000000001)));
         assert_eq!(parse("steam://broadcast/watch/me"), Some(Link::Unsupported));
+        assert_eq!(parse("steam://cdkeys/17330"), Some(Link::CdKeys(17330)));
         let connect = |addr: &str| Some(Link::Connect { addr: addr.into(), password: None });
         assert_eq!(parse("steam://connect/1.2.3.4"), connect("1.2.3.4:27015"));
         assert_eq!(parse("steam://connect/play.example.com/"), connect("play.example.com:27015"));

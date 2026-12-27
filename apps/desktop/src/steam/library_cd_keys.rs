@@ -1,5 +1,5 @@
-//! The product keys of a game, on request from its menu. They are asked from
-//! Steam each time and forgotten with the dialog.
+//! The product keys of a game, on request from its menu, or before it starts.
+//! They are asked from Steam each time and forgotten with the dialog.
 
 use super::*;
 use model::Secret;
@@ -13,11 +13,17 @@ const SAID: f64 = 2.0;
 
 /// The dialog, while it is open.
 pub(super) struct Keys {
+    /// The account that they belong to.
+    pub(super) account: model::SteamId,
     game: AppId,
     /// The game first, then the DLC the account has: the name, and the key once Steam has answered.
     keys: Vec<(AppId, String, Option<Result<Secret, String>>)>,
     /// The key that was copied, and when.
     copied: Option<(usize, f64)>,
+    /// The game starts once the dialog is closed.
+    pub(super) start: Option<(PathBuf, client::LaunchArgs)>,
+    /// Never again before a start.
+    never: bool,
 }
 
 /// Whether the menu of a game offers its keys.
@@ -26,7 +32,7 @@ pub(super) fn offered(ctx: &Ctx, id: AppId) -> bool {
 }
 
 impl Library {
-    pub(super) fn steam_ask_keys(&mut self, ctx: &Ctx, game: AppId) {
+    pub(in crate::builtin::library) fn steam_ask_keys(&mut self, ctx: &Ctx, game: AppId) {
         let Some(apps) = &ctx.state.apps else { return };
         let mut with_key: Vec<_> = apps.values().filter(|a| a.cd_key.is_some() && (a.app_id == game || a.parent == Some(game))).collect();
         with_key.sort_by_key(|a| (a.app_id != game, a.app_id));
@@ -37,10 +43,18 @@ impl Library {
             keys.push((key.of.unwrap_or(app.app_id), app.name.clone(), None));
             ctx.send(Command::LoadCdKey { app_id: app.app_id, key });
         }
-        self.steam.cd_keys = Some(Keys { game, keys, copied: None });
+        self.steam.cd_keys = Some(Keys { account: ctx.state.steam_id, game, keys, copied: None, start: None, never: false });
     }
 
-    pub(super) fn steam_cd_keys(&mut self, ui: &Ui, ctx: &Ctx) {
+    /// The same before the game starts. Steam goes on however it is closed.
+    pub(in crate::builtin::library) fn steam_key_first(&mut self, ctx: &Ctx, game: AppId, dir: PathBuf, args: client::LaunchArgs) {
+        self.steam_ask_keys(ctx, game);
+        if let Some(open) = &mut self.steam.cd_keys {
+            open.start = Some((dir, args));
+        }
+    }
+
+    pub(in crate::builtin::library) fn steam_cd_keys(&mut self, ui: &Ui, ctx: &Ctx) {
         let Some(open) = &mut self.steam.cd_keys else { return };
         let app = ctx.state.apps.as_ref().and_then(|a| a.get(&open.game));
         let name = app.map(|a| a.name.clone()).unwrap_or_default();
@@ -55,10 +69,18 @@ impl Library {
             });
             s::gap(ui, 20.0);
             open.rows(ui, copy);
+            if open.start.is_some() {
+                s::gap(ui, 8.0);
+                s::check(ui, &mut open.never, t!("Don't show me this again"));
+            }
             s::dialog_buttons(ui, &[(t!("Close"), Look::Grey, true)]).is_some()
         });
-        if modal.inner || modal.should_close() {
-            self.steam.cd_keys = None;
+        if (modal.inner || modal.should_close())
+            && let Some(Keys { game, start: Some((install_dir, args)), never, .. }) = self.steam.cd_keys.take()
+        {
+            self.games.entry(game).or_default().key_seen |= never;
+            self.launch_answer = Some((game, true));
+            ctx.send(Command::Launch { app_id: game, install_dir, args });
         }
     }
 }
@@ -129,7 +151,7 @@ mod tests {
     fn a_key_is_asked_for_shown_copied_and_forgotten() {
         let mut bench = Bench::new(&[(10, 0, 0), (11, 0, 0), (12, 0, 0)], 1);
         let apps = bench.state.apps.as_mut().unwrap();
-        let key = model::CdKey { menu: true, copy: true, of: None, system: 0 };
+        let key = model::CdKey { menu: true, copy: true, ..Default::default() };
         apps.get_mut(&10).unwrap().cd_key = Some(key.clone());
         let addon = apps.get_mut(&11).unwrap();
         (addon.parent, addon.cd_key) = (Some(10), Some(model::CdKey { menu: false, ..key }));
@@ -155,6 +177,43 @@ mod tests {
         let key = |pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
         bench.keys(vec![key(true)]);
         assert!(bench.library.steam.cd_keys.is_none());
+    }
+
+    #[test]
+    fn a_game_starts_once_its_key_was_seen() {
+        let mut bench = Bench::new(&[(10, 0, 0)], 1);
+        bench.state.apps.as_mut().unwrap().get_mut(&10).unwrap().cd_key = Some(model::CdKey { start: true, ..Default::default() });
+        let first = client::Event::CdKeyFirst { app_id: 10, install_dir: "/none".into(), args: client::LaunchArgs::user("-novid") };
+        let started = |bench: &mut Bench| bench.sent.drain(..).any(|c| matches!(c, Command::Launch { app_id: 10, args, .. } if args.key_shown && args.user == "-novid"));
+        for (tick, asks_again) in [(false, true), (true, false)] {
+            bench.with(|library, ctx| library.on_event(&first, ctx));
+            assert!(bench.library.launch_dialog_pending() && !started(&mut bench));
+            bench.keys(vec![]);
+            let shown = bench.keys(vec![]).0;
+            if tick {
+                bench.press_key(shown.text("Don't show me this again").center());
+            }
+            bench.press_key(shown.text("Close").center());
+            assert!(started(&mut bench) && !bench.library.launch_dialog_pending());
+            assert_eq!(bench.library.games.get(&10).is_none_or(|g| !g.key_seen), asks_again);
+        }
+        bench.with(|library, ctx| library.on_event(&first, ctx));
+        assert!(started(&mut bench) && bench.library.steam.cd_keys.is_none(), "it is not asked again");
+    }
+
+    #[test]
+    fn a_key_goes_with_its_account() {
+        let mut bench = Bench::new(&[(10, 0, 0)], 1);
+        bench.state.steam_id = 7;
+        bench.state.apps.as_mut().unwrap().get_mut(&10).unwrap().cd_key = Some(model::CdKey { menu: true, copy: true, ..Default::default() });
+        let login = |steam_id| client::Event::LoggedIn { account: "a".into(), steam_id };
+        for (event, stays) in [(login(7), true), (login(8), false), (client::Event::LoggedOut { reason: "Logged out".into() }, false)] {
+            bench.with(|library, ctx| library.steam_ask_keys(ctx, 10));
+            bench.library.steam.on_event(&client::Event::CdKey { app_id: 10, result: Ok(Secret("AAAA-1111".into())) });
+            bench.library.steam.on_event(&event);
+            bench.keys(vec![]);
+            assert_eq!(bench.keys(vec![]).0.has("AAAA-1111"), stays, "{event:?}");
+        }
     }
 
     impl Bench {

@@ -856,6 +856,9 @@ pub enum Event {
     /// [`choose_launch_entry`] or [`set_app_launch_entry`], then send the launch
     /// again with [`LaunchArgs::entry_chosen`].
     LaunchChoice { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, entries: Vec<model::LaunchOption> },
+    /// A start paused because the game may ask for its product key. Show that, then
+    /// send the launch again with [`LaunchArgs::key_shown`].
+    CdKeyFirst { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
     AgreementText { url: String, language: String, result: Result<agreements::Text, String> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),

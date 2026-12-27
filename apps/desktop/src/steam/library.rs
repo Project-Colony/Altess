@@ -67,6 +67,11 @@ impl State {
         self.filter.filled = None;
     }
 
+    /// Whether a game waits for the player to have read its product key.
+    pub(super) fn key_before_start(&self) -> bool {
+        self.cd_keys.as_ref().is_some_and(|k| k.start.is_some())
+    }
+
     pub(super) fn on_event(&mut self, event: &client::Event) {
         use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
         self.recent.on_event(event);
@@ -79,7 +84,11 @@ impl State {
                     open.answered(*app_id, result);
                 }
             }
-            LoggedIn { steam_id, .. } => self.filter.signed_in(*steam_id),
+            client::Event::LoggedOut { .. } => self.cd_keys = None,
+            LoggedIn { steam_id, .. } => {
+                self.cd_keys = self.cd_keys.take().filter(|k| k.account == *steam_id);
+                self.filter.signed_in(*steam_id);
+            }
             Apps(_) | PlayerGames { .. } | FriendApps { .. } | Family { .. } | PreferredCopyChanged { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),
             PlayNext(answer) => self.home.suggest(answer),
             _ => {}

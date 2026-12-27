@@ -1839,6 +1839,7 @@ impl SteamApp {
             Some(Link::Install(id)) => actions.push(nav("library", Some(format!("install:{id}")))),
             Some(Link::Uninstall(id)) => actions.push(nav("library", Some(format!("uninstall:{id}")))),
             Some(Link::Validate(id)) => actions.push(nav("library", Some(format!("ask-verify:{id}")))),
+            Some(Link::CdKeys(id)) if ui::steam(&self.prefs.theme) => actions.push(nav("library", Some(format!("cdkeys:{id}")))),
             Some(Link::Store(id)) => actions.push(nav("store", Some(format!("app:{id}")))),
             Some(Link::Connect { addr, password }) => {
                 let target = match password {
@@ -1853,7 +1854,7 @@ impl SteamApp {
             Some(Link::Friends) if ui::steam(&self.prefs.theme) && !self.bigpicture.active && !self.overlay.is_visible() => crate::steam::friends::open(self),
             Some(Link::Friends) => actions.push(nav("community", None)),
             Some(Link::Show) => {}
-            Some(Link::Unsupported) => {
+            Some(Link::Unsupported | Link::CdKeys(_)) => {
                 let link: String = raw.chars().take(100).collect();
                 self.toast(ctx.input(|i| i.time), i18n::t!("This Steam link isn't supported."), link);
             }
