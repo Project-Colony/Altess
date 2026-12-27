@@ -1070,7 +1070,7 @@ fn status_bar(app: &mut SteamApp, ui: &mut Ui, t: &Theme) {
             let name = app.state.app_name(id).unwrap_or("").to_string();
             ui.label(w::text(format!("{}  {}", icons::CONTROLLER, t!("Playing {game}", game = name)), 12.5, t.in_game));
             if cfg!(windows) {
-                ui.label(w::text(t!("· Shift+Tab opens the overlay"), 12.5, t.text_faint));
+                ui.label(w::text(t!("· {keys} opens the overlay", keys = crate::overlay_keys::current().overlay.label()), 12.5, t.text_faint));
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

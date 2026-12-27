@@ -1082,6 +1082,17 @@
 "Aurora will sign out and forget the saved sign-in. You will need your account name, password and Steam Guard to come back." = "Aurora выйдет из аккаунта и забудет сохранённый вход. Чтобы вернуться, понадобятся имя аккаунта, пароль и Steam Guard."
 "Whoever uses this device will need your account name, password and Steam Guard to sign in again." = "Чтобы снова войти на нём, понадобятся имя вашего аккаунта, пароль и Steam Guard."
 "Steam did not say which of the devices is this computer. If it is this one, Aurora will be signed out too." = "Steam не сообщил, какое из устройств — этот компьютер. Если это оно, Aurora тоже выйдет из аккаунта."
+"Set Hotkey" = "Задать горячую клавишу"
+"Press the key or key combo you would like to bind." = "Нажмите клавишу или комбинацию клавиш, которую хотите привязать."
+"Overlay shortcut key(s)" = "Сочетание клавиш для открытия оверлея"
+"Take a screenshot" = "Сделать скриншот"
+"Usual shortcut keys" = "Обычные сочетания клавиш"
+"Shift, Ctrl and Alt are not enough. Press another key with them." = "Одних Shift, Ctrl и Alt мало. Нажмите вместе с ними ещё одну клавишу."
+"Esc already closes the overlay." = "Esc уже закрывает оверлей."
+"Aurora can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home." = "Aurora не сможет распознать эту клавишу в каждой игре. Возьмите букву, цифру или клавишу вроде F10, Insert или Home."
+"Games need this key all the time. Hold Ctrl or Alt with it." = "Эта клавиша постоянно нужна в играх. Нажмите её вместе с Ctrl или Alt."
+"Many games show the score with Tab. Hold Shift, Ctrl or Alt with it." = "Во многих играх Tab показывает счёт. Нажмите её вместе с Shift, Ctrl или Alt."
+"The overlay and the screenshot need different keys." = "Для оверлея и скриншота нужны разные клавиши."
 
 # --- Properties of a game ---
 "Backup software files" = "Создать резервную копию файлов программы"

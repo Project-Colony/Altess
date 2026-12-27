@@ -1082,6 +1082,17 @@
 "Aurora will sign out and forget the saved sign-in. You will need your account name, password and Steam Guard to come back." = "Aurora 将退出登录并清除已保存的登录信息。再次登录需要您的帐户名称、密码和 Steam 令牌。"
 "Whoever uses this device will need your account name, password and Steam Guard to sign in again." = "在该设备上再次登录需要您的帐户名称、密码和 Steam 令牌。"
 "Steam did not say which of the devices is this computer. If it is this one, Aurora will be signed out too." = "Steam 未说明哪一台设备是此电脑。如果就是这一台，Aurora 也会退出登录。"
+"Set Hotkey" = "设置热键"
+"Press the key or key combo you would like to bind." = "按下您希望绑定的按键或按键组合。"
+"Overlay shortcut key(s)" = "叠加界面快捷键"
+"Take a screenshot" = "进行截图"
+"Usual shortcut keys" = "常用快捷键"
+"Shift, Ctrl and Alt are not enough. Press another key with them." = "仅按 Shift、Ctrl 或 Alt 不够，请同时按下另一个键。"
+"Esc already closes the overlay." = "Esc 已用于关闭叠加界面。"
+"Aurora can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home." = "Aurora 无法在所有游戏中识别此键。请使用字母、数字或 F10、Insert、Home 之类的键。"
+"Games need this key all the time. Hold Ctrl or Alt with it." = "游戏经常用到此键，请搭配 Ctrl 或 Alt。"
+"Many games show the score with Tab. Hold Shift, Ctrl or Alt with it." = "许多游戏用 Tab 显示计分板，请搭配 Shift、Ctrl 或 Alt。"
+"The overlay and the screenshot need different keys." = "叠加界面和截图需要使用不同的按键。"
 
 # --- Properties of a game ---
 "Backup software files" = "备份软件文件"

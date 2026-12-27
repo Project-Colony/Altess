@@ -174,7 +174,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 
 | | |
 | --- | --- |
-| Opens over the running game with Shift+Tab, only while the game's window is in front | Done |
+| Opens over the running game with Shift+Tab, or other keys chosen in Settings > In game, only while the game's window is in front | Done |
 | Drawn inside the game, like Steam's, so it works in exclusive full screen and the game keeps focus | Done for D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and IAT-linked Vulkan games Aurora starts with its steamclient (32- and 64-bit, Windows and Proton). Vulkan games that load `vulkan-1.dll` strictly via `GetProcAddress` (without a registered implicit Vulkan layer JSON) and any other unhooked games automatically fall back to the window overlay |
 | Mouse and keyboard go to the overlay while it's open; the cursor shows and the game gets `GameOverlayActivated_t` | Done |
 | Game overview, achievements, friends, chat, notes, guides, discussions, hub, store page | Done, in floating windows |

@@ -38,6 +38,9 @@ pub struct Prefs {
     pub page: String,
     pub friends_open: bool,
     pub overlay_enabled: bool,
+    /// What opens the overlay in a game and what takes a screenshot there.
+    #[serde(default)]
+    pub overlay_keys: crate::overlay_keys::OverlayKeys,
     #[serde(default)]
     pub fps_counter: crate::builtin::settings::FpsCorner,
     #[serde(default)]
@@ -173,6 +176,7 @@ impl Default for Prefs {
             page: "library".into(),
             friends_open: true,
             overlay_enabled: true,
+            overlay_keys: Default::default(),
             fps_counter: crate::builtin::settings::FpsCorner::Off,
             fps_high_contrast: false,
             show_whats_new: true,
@@ -414,6 +418,8 @@ impl SteamApp {
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled(&Theme::default()));
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        prefs.overlay_keys = prefs.overlay_keys.checked();
+        crate::overlay_keys::set(prefs.overlay_keys);
         let cfg_dir = client::store::config_dir();
         let mut theme_manager = themes::ThemeManager::new(cfg_dir.join("themes"), cfg_dir.join("theme-data"));
         match theme_manager.sync_bundled_themes() {
@@ -522,6 +528,7 @@ impl SteamApp {
             startup_status: prefs.startup_status,
             drm_host_ack: prefs.drm_host_ack,
             overlay_enabled: prefs.overlay_enabled,
+            overlay_keys: prefs.overlay_keys,
             fps_counter: prefs.fps_counter,
             fps_high_contrast: prefs.fps_high_contrast,
             show_whats_new: prefs.show_whats_new,
@@ -1884,6 +1891,10 @@ impl eframe::App for SteamApp {
             }
             self.prefs.drm_host_ack = f.drm_host_ack;
             self.prefs.overlay_enabled = f.overlay_enabled;
+            if self.prefs.overlay_keys != f.overlay_keys {
+                self.prefs.overlay_keys = f.overlay_keys;
+                self.overlay.set_keys(f.overlay_keys);
+            }
             self.prefs.fps_counter = f.fps_counter;
             self.prefs.fps_high_contrast = f.fps_high_contrast;
             self.prefs.show_whats_new = f.show_whats_new;
@@ -2541,6 +2552,16 @@ mod tests {
         let prefs = Prefs { steam_profile_ui: true, ..Prefs::default() };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(serde_json::from_str::<Prefs>(&json).unwrap().steam_profile_ui);
+    }
+
+    #[test]
+    fn prefs_keep_the_keys_of_the_overlay() {
+        use crate::overlay_keys::{Chord, OverlayKeys};
+        let legacy: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.overlay_keys, OverlayKeys::default());
+        let own = OverlayKeys { overlay: Chord { mods: client::ingame::wire::MOD_CTRL, vk: 0x4F }, ..Default::default() };
+        let json = serde_json::to_string(&Prefs { overlay_keys: own, ..Prefs::default() }).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap().overlay_keys, own);
     }
 
     #[test]

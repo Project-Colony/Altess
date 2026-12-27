@@ -1082,6 +1082,17 @@
 "Aurora will sign out and forget the saved sign-in. You will need your account name, password and Steam Guard to come back." = "Aurora se déconnectera et oubliera la connexion enregistrée. Il faudra votre nom de compte, votre mot de passe et Steam Guard pour revenir."
 "Whoever uses this device will need your account name, password and Steam Guard to sign in again." = "Pour s'y reconnecter, il faudra votre nom de compte, votre mot de passe et Steam Guard."
 "Steam did not say which of the devices is this computer. If it is this one, Aurora will be signed out too." = "Steam n'a pas indiqué lequel des appareils est cet ordinateur. Si c'est celui-ci, Aurora sera déconnecté aussi."
+"Set Hotkey" = "Définir le raccourci"
+"Press the key or key combo you would like to bind." = "Appuyez sur la ou les touches à associer"
+"Overlay shortcut key(s)" = "Raccourci clavier de l'overlay"
+"Take a screenshot" = "Prendre une capture d'écran"
+"Usual shortcut keys" = "Raccourcis habituels"
+"Shift, Ctrl and Alt are not enough. Press another key with them." = "Shift, Ctrl et Alt ne suffisent pas. Ajoutez une autre touche."
+"Esc already closes the overlay." = "Échap ferme déjà l'overlay."
+"Aurora can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home." = "Aurora ne reconnaît pas cette touche dans tous les jeux. Prenez une lettre, un chiffre ou une touche comme F10, Insert ou Home."
+"Games need this key all the time. Hold Ctrl or Alt with it." = "Les jeux se servent sans cesse de cette touche. Ajoutez Ctrl ou Alt."
+"Many games show the score with Tab. Hold Shift, Ctrl or Alt with it." = "Beaucoup de jeux affichent les scores avec Tab. Ajoutez Shift, Ctrl ou Alt."
+"The overlay and the screenshot need different keys." = "L'overlay et la capture d'écran ont besoin de touches différentes."
 
 # --- Properties of a game ---
 "Backup software files" = "Sauvegarder les fichiers du logiciel"

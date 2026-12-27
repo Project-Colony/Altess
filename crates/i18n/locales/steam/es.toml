@@ -1082,6 +1082,17 @@
 "Aurora will sign out and forget the saved sign-in. You will need your account name, password and Steam Guard to come back." = "Aurora cerrará la sesión y olvidará el inicio de sesión guardado. Para volver necesitarás tu nombre de cuenta, tu contraseña y Steam Guard."
 "Whoever uses this device will need your account name, password and Steam Guard to sign in again." = "Para volver a iniciar sesión en él harán falta tu nombre de cuenta, tu contraseña y Steam Guard."
 "Steam did not say which of the devices is this computer. If it is this one, Aurora will be signed out too." = "Steam no ha indicado cuál de los dispositivos es este ordenador. Si es este, también se cerrará la sesión de Aurora."
+"Set Hotkey" = "Definir tecla rápida"
+"Press the key or key combo you would like to bind." = "Pulsa la tecla o combinación de teclas que quieras asignar."
+"Overlay shortcut key(s)" = "Tecla(s) de acceso directo a la interfaz superpuesta"
+"Take a screenshot" = "Hacer una captura de pantalla"
+"Usual shortcut keys" = "Teclas de acceso habituales"
+"Shift, Ctrl and Alt are not enough. Press another key with them." = "Shift, Ctrl y Alt no bastan. Pulsa otra tecla junto con ellas."
+"Esc already closes the overlay." = "Esc ya cierra la interfaz superpuesta."
+"Aurora can't notice this key in every game. Take a letter, a digit or a key like F10, Insert or Home." = "Aurora no puede detectar esta tecla en todos los juegos. Elige una letra, un número o una tecla como F10, Insert o Home."
+"Games need this key all the time. Hold Ctrl or Alt with it." = "Los juegos usan esta tecla constantemente. Púlsala junto con Ctrl o Alt."
+"Many games show the score with Tab. Hold Shift, Ctrl or Alt with it." = "Muchos juegos muestran la puntuación con Tab. Púlsala junto con Shift, Ctrl o Alt."
+"The overlay and the screenshot need different keys." = "La interfaz superpuesta y la captura necesitan teclas distintas."
 
 # --- Properties of a game ---
 "Backup software files" = "Realizar copia de seguridad de los archivos del software"

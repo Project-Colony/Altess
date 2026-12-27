@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::builtin::settings_account::{AccountPages, AccountView};
+use crate::overlay_keys::{Ask, Chord, OverlayKeys, Which};
 use crate::builtin::storage_ui::{RestoreDialog, StorageDialog};
 use crate::steam::glyphs::{self as g, Glyph};
 use crate::steam::settings_window::{self as window, Entry};
@@ -114,7 +115,7 @@ impl Settings {
             Section::Downloads => _ = ctx.settings_for("downloads", ui),
             Section::Folders => {}
             Section::Cloud => cloud(ui, &self.flags),
-            Section::Overlay => in_game(ui, ctx, &self.flags),
+            Section::Overlay => in_game(ui, t, ctx, &self.flags, &mut self.ask_keys),
             Section::Compatibility => {
                 compatibility(ui);
                 #[cfg(target_os = "linux")]
@@ -366,12 +367,20 @@ fn cloud(ui: &mut Ui, flags: &SharedFlags) {
     });
 }
 
-fn in_game(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
+fn in_game(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, ask: &mut Option<Ask>) {
+    let usual = OverlayKeys::default();
     edit(flags, |f| {
         s::group_title(ui, t!("Aurora Overlay"));
         s::setting_switch(ui, t!("Enable the Aurora Overlay while in-game"), "", &mut f.overlay_enabled);
-        let help = t!("Press Shift+Tab (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press F12 to take a screenshot.");
-        if button(ui, t!("Preview overlay"), help, t!("Show")) {
+        if key_button(ui, t!("Overlay shortcut key(s)"), f.overlay_keys.overlay) {
+            *ask = Some(Ask::new(Which::Overlay, f.overlay_keys));
+        }
+        if f.overlay_keys != usual && button(ui, t!("Usual shortcut keys"), &usual.names(), t!("Reset")) {
+            f.overlay_keys = usual;
+        }
+        let (keys, shot) = (f.overlay_keys.overlay.label(), f.overlay_keys.screenshot.label());
+        let help = t!("Press {keys} (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press {shot} to take a screenshot.", keys = keys, shot = shot);
+        if button(ui, t!("Preview overlay"), &help, t!("Show")) {
             ctx.act(Action::ToggleOverlay);
         }
         s::group_title(ui, t!("Overlay Performance Monitor"));
@@ -380,7 +389,20 @@ fn in_game(ui: &mut Ui, ctx: &mut Ctx, flags: &SharedFlags) {
         if f.fps_counter != FpsCorner::Off {
             s::setting_switch(ui, t!("High contrast color"), "", &mut f.fps_high_contrast);
         }
+        s::group_title(ui, t!("Screenshots|steam"));
+        if key_button(ui, t!("Take a screenshot"), f.overlay_keys.screenshot) {
+            *ask = Some(Ask::new(Which::Screenshot, f.overlay_keys));
+        }
+        crate::overlay_keys::ask(ui.ctx(), t, ask, &mut f.overlay_keys);
     });
+}
+
+/// A setting whose button shows the keys that are chosen. True when it was clicked.
+fn key_button(ui: &mut Ui, label: &str, keys: Chord) -> bool {
+    s::setting(ui, label, "", |ui| {
+        let margin = egui::Margin::symmetric(0, 2);
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| s::button_sized(ui, &keys.label(), s::Look::Card, 34.0, 13.0, 116.0).clicked()).inner
+    })
 }
 
 /// Which Proton runs Windows games.
@@ -794,6 +816,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_keys_of_the_overlay_can_be_changed_and_put_back() {
+        let mut stage = Stage::new("");
+        let usual = OverlayKeys::default();
+        assert!(!window::texts(&stage.show(Section::Overlay)).iter().any(|t| t.0 == "Reset"));
+        let shot = find(&stage.show(Section::Overlay), "F12").center();
+        stage.click(shot);
+        stage.frame(vec![]);
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        stage.frame(vec![Event::Key { key: egui::Key::P, physical_key: None, pressed: true, repeat: false, modifiers: ctrl }]);
+        let confirm = find(&stage.frame(vec![]), "Confirm").center();
+        stage.click(confirm);
+        let keys = stage.settings.flags.lock().unwrap().overlay_keys;
+        assert_eq!((keys.overlay, keys.screenshot.label()), (usual.overlay, "Ctrl+P".to_owned()));
+        let reset = find(&stage.frame(vec![]), "Reset").center();
+        stage.click(reset);
+        assert_eq!(stage.settings.flags.lock().unwrap().overlay_keys, usual);
     }
 
     #[test]

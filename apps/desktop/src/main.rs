@@ -21,6 +21,7 @@ mod notes;
 mod notify;
 mod offline_ui;
 mod overlay;
+mod overlay_keys;
 mod shell;
 mod steam;
 mod taskbar;

@@ -113,6 +113,8 @@ pub struct AppFlags {
     pub drm_host_ack: bool,
     /// Enable the in-game overlay.
     pub overlay_enabled: bool,
+    /// What opens it in a game and what takes a screenshot there.
+    pub overlay_keys: crate::overlay_keys::OverlayKeys,
     /// Where to draw the in-game FPS counter.
     pub fps_counter: FpsCorner,
     /// High-contrast green color for the in-game FPS counter.
@@ -136,6 +138,8 @@ pub struct Settings {
     /// Cached "are we the steam:// handler?" (registry lookups are slow).
     handler: Option<bool>,
     restore: Option<super::storage_ui::StorageDialog>,
+    /// The dialog that waits for a key of the overlay.
+    ask_keys: Option<crate::overlay_keys::Ask>,
     /// What the Steam view of the pages remembers.
     steam: steam::State,
 }
@@ -152,6 +156,7 @@ impl Settings {
             option_hex_bufs: Default::default(),
             handler: None,
             restore: None,
+            ask_keys: None,
             steam: Default::default(),
         }
     }
@@ -266,7 +271,7 @@ impl Extension for Settings {
                             ctx.settings_for("store", ui);
                         });
                     }
-                    Section::Overlay => overlay(ui, &t, ctx, &self.flags),
+                    Section::Overlay => overlay(ui, &t, ctx, &self.flags, &mut self.ask_keys),
                     Section::Controller => self.controller.show(ui, &t, ctx),
                     Section::Folders => folders(ui, &t, ctx, &mut self.restore),
                     Section::About => about(ui, &t),
@@ -1196,14 +1201,16 @@ fn steam_links(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, handler: &mut Option<bool>
     });
 }
 
-fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
+fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags, ask: &mut Option<crate::overlay_keys::Ask>) {
+    use crate::overlay_keys::{Ask, OverlayKeys, Which};
     w::page_title(ui, t, t!("In-game overlay"), None);
     let mut f = flags.lock().unwrap();
+    let (keys, shot) = (f.overlay_keys.overlay.label(), f.overlay_keys.screenshot.label());
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(w::text_semibold(t!("Shift+Tab"), 15.0, t.text));
+        ui.label(w::text_semibold(&keys, 15.0, t.text));
         ui.add(egui::Label::new(w::text(
-            t!("Press Shift+Tab (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press F12 to take a screenshot."),
+            t!("Press {keys} (or the controller Guide button) while playing to open the overlay: friends, chat, achievements, guides, discussions, screenshots and per-game notes. Press {shot} to take a screenshot.", keys = keys, shot = shot),
             13.5,
             t.text_dim,
         )).wrap());
@@ -1215,6 +1222,18 @@ fn overlay(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, flags: &SharedFlags) {
         }
     });
     ui.add_space(14.0);
+    if info_row(ui, t, t!("Overlay shortcut key(s)"), &keys, Some(t!("Change"))) {
+        *ask = Some(Ask::new(Which::Overlay, f.overlay_keys));
+    }
+    if info_row(ui, t, t!("Take a screenshot"), &shot, Some(t!("Change"))) {
+        *ask = Some(Ask::new(Which::Screenshot, f.overlay_keys));
+    }
+    let usual = OverlayKeys::default();
+    if f.overlay_keys != usual && info_row(ui, t, t!("Usual shortcut keys"), &usual.names(), Some(t!("Reset"))) {
+        f.overlay_keys = usual;
+    }
+    crate::overlay_keys::ask(ui.ctx(), t, ask, &mut f.overlay_keys);
+    ui.add_space(8.0);
     w::card(t).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(w::text_semibold(t!("In-game FPS counter"), 15.0, t.text));

@@ -683,7 +683,7 @@ fn performance_rows(rows: &mut DrawerRows<'_>, bp: &mut BigPicture, f: &mut Fram
         shared.lock().unwrap().overlay_enabled = !flags.overlay_enabled;
         rows.ui.ctx().request_repaint();
     }
-    rows.note(t!("Open in supported games with Shift+Tab or Guide. Applies on the next game launch."));
+    rows.note(&t!("Open in supported games with {keys} or Guide. Applies on the next game launch.", keys = flags.overlay_keys.overlay.label()));
     let item = qa_id("fps");
     let delta = choice(rows, step, item, icons::CHART_BAR, t!("FPS counter"), flags.fps_counter.label());
     if delta != 0 {
