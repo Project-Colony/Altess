@@ -2876,7 +2876,7 @@ pub mod chat {
     mod emoticons;
     mod markup;
     pub use emoticons::{Emoticons, Owned, recent};
-    pub use markup::{Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
+    pub use markup::{Card, CardOf, Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls, store_app};
 
     const MAX_CHAT_MEDIA: usize = 8;
 
@@ -3112,7 +3112,16 @@ pub mod chat {
                 continue;
             }
             return Some(match v.strip_prefix('"') {
-                Some(q) => q.split('"').next().unwrap_or("").to_string(),
+                Some(quoted) => {
+                    // A quotation mark in the value has a backslash before it.
+                    let mut escaped = false;
+                    let ends = |c: char| {
+                        let ends = c == '"' && !escaped;
+                        escaped = c == '\\' && !escaped;
+                        ends
+                    };
+                    quoted.split(ends).next().unwrap_or("").replace("\\\"", "\"")
+                }
                 None => v.split(char::is_whitespace).next().unwrap_or("").to_string(),
             });
         }
@@ -3222,6 +3231,14 @@ pub mod chat {
                                     push_media_classified(&mut media, &href, Some(label), false);
                                 }
                             }
+                            // Its words stay out, or they would become a link again.
+                            "filteredurl" if !closing => {
+                                out.push_str(markup::REMOVED);
+                                rest = &rest[end + 1..];
+                                rest = rest.split_once("[/filteredurl]").map_or(rest, |(_, after)| after);
+                                continue;
+                            }
+                            "og" | "publishedfile" | "tradeofferlink" if !closing && rest[end + 1..].starts_with("[/") => out.push_str(&attr(tag, "url").unwrap_or_default()),
                             _ => {}
                         }
                         rest = &rest[end + 1..];
