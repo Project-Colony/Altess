@@ -11,8 +11,11 @@ use tokio::sync::mpsc;
 
 const PROTOCOL_VERSION: u32 = 65580;
 pub(crate) const OS_TYPE_WIN11: u32 = 20;
-/// Status | PlayerName | Presence | LastSeen | GameExtraInfo | RichPresence
-const PERSONA_FLAGS: u32 = 1 | 2 | 16 | 64 | 256 | 4096;
+/// Status | PlayerName | QueryPort | SourceID | Presence | LastSeen |
+/// GameExtraInfo | GameDataBlob | RichPresence. Steam names a friend's lobby
+/// only to those who ask for the game's details too. An answer replaces what
+/// is known of a friend's game, so every request asks for the same.
+pub(crate) const PERSONA_FLAGS: u32 = 1 | 2 | 4 | 8 | 16 | 64 | 256 | 512 | 4096;
 
 type Cmds = mpsc::UnboundedReceiver<Command>;
 
@@ -6664,6 +6667,23 @@ mod reorder_tests {
     fn receive(st: &mut super::Online, kind: u32, body: &impl proto::Message, sink: &crate::Sink) {
         let raw = net::Packet::encode(kind, &proto::CMsgProtoBufHeader::default(), body);
         st.handle(net::Packet::decode(&raw).unwrap().unwrap(), sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_friend_in_a_lobby_can_be_joined() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let new = 76561198000000777;
+        let friend = proto::c_msg_client_friends_list::Friend { ulfriendid: Some(new), efriendrelationship: Some(3) };
+        receive(&mut st, net::emsg::CLIENT_FRIENDS_LIST, &proto::CMsgClientFriendsList { friends: vec![friend], ..Default::default() }, &sink);
+        let asked: proto::CMsgClientRequestFriendData = net::Packet::decode(&sent.try_recv().unwrap()).unwrap().unwrap().body().unwrap();
+        // The query port, the source and the game data: without them there is no lobby.
+        assert_eq!((asked.friends.contains(&new), asked.persona_state_requested() & (4 | 8 | 512)), (true, 4 | 8 | 512));
+
+        let friend = proto::c_msg_client_persona_state::Friend { friendid: Some(new), persona_state: Some(1), game_played_app_id: Some(526870), game_lobby_id: Some(109775242473528898), ..Default::default() };
+        receive(&mut st, net::emsg::CLIENT_PERSONA_STATE, &proto::CMsgClientPersonaState { friends: vec![friend], ..Default::default() }, &sink);
+        assert_eq!(st.personas[&new].join_args().as_deref(), Some("+connect_lobby 109775242473528898"));
     }
 
     #[tokio::test]
