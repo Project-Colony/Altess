@@ -769,6 +769,7 @@
 "Wait for the download to finish or cancel it before moving this game." = "Espera a que termine la descarga o cancélala antes de mover este juego."
 "Close the game before backing it up." = "Cierra el juego antes de hacer una copia de seguridad."
 "Wait for the download to finish before backing up this game." = "Espera a que termine la descarga antes de hacer una copia de seguridad de este juego."
+"This game is being updated, verified, or moved. You can play when that finishes." = "Este juego se está actualizando, verificando o moviendo. Podrás jugar cuando termine."
 "Another backup restore is already in progress." = "Ya hay otra restauración en curso."
 "Close the game before restoring a backup for it." = "Cierra el juego antes de restaurar una de sus copias de seguridad."
 "Wait for the download to finish before restoring a backup for this game." = "Espera a que termine la descarga antes de restaurar una copia de seguridad de este juego."

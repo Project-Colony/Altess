@@ -1367,6 +1367,8 @@ impl Library {
                 item(ui, icons::X, t!("Cancel download"), MenuAct::CancelDownload);
             } else if self.queued.contains(&id) {
                 item(ui, icons::X, t!("Remove from download queue"), MenuAct::CancelDownload);
+            } else if installed && ctx.state.half_updated(id) {
+                item(ui, icons::DOWNLOAD, t!("Update"), MenuAct::Play);
             } else if installed {
                 item(ui, icons::PLAY, t!("Play"), MenuAct::Play);
             } else {
@@ -1566,7 +1568,9 @@ impl Library {
         if ctx.with_ext("downloads", |d: &mut super::downloads::Downloads, _| d.hours_allow()) == Some(false) {
             return;
         }
-        let mine = ctx.local.games.iter().filter(|g| g.state == model::InstallState::UpdateRequired && self.updates_by_itself(ctx, g.app_id));
+        // The one of a game that runs is looked at when it ends.
+        let due = |g: &&InstalledGame| g.state == model::InstallState::UpdateRequired && ctx.state.playing != Some(g.app_id) && self.updates_by_itself(ctx, g.app_id);
+        let mine = ctx.local.games.iter().filter(due);
         let (later, now): (Vec<_>, Vec<_>) = mine.map(|g| (g, self.planned(g))).partition(|(_, at)| at.is_some());
         self.next_planned = later.iter().filter_map(|(_, at)| *at).min();
         let mut due: Vec<(AppId, std::path::PathBuf)> = now.into_iter().map(|(g, _)| (g.app_id, g.library.clone())).collect();
@@ -1602,6 +1606,14 @@ impl Library {
             2 => Some(false),
             _ => None,
         }
+    }
+
+    /// The games with a choice of their own about updates, and about downloads
+    /// beside them.
+    pub(crate) fn own_rules(&self) -> (BTreeMap<AppId, bool>, BTreeMap<AppId, bool>) {
+        let by_itself = self.games.iter().filter(|(_, s)| s.auto_update != 0).map(|(id, s)| (*id, s.auto_update != 1));
+        let beside = self.games.keys().filter_map(|id| Some((*id, self.downloads_beside(*id)?)));
+        (by_itself.collect(), beside.collect())
     }
 
     /// Draw a frame then, even if nothing happens until there.
@@ -4212,7 +4224,8 @@ impl Library {
         if let Some(d) = ctx.state.downloads.get(&id).filter(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed)) {
             return MainAction::Busy { fraction: d.fraction(), verifying: d.verifying(), paused: d.paused };
         }
-        if ctx.state.download_queue.contains(&id) {
+        // The update of a game that runs waits for its end.
+        if ctx.state.download_queue.contains(&id) && ctx.state.playing != Some(id) {
             return MainAction::Queued;
         }
         let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
@@ -4345,6 +4358,11 @@ impl Library {
     /// Start a game, or — the first time a Steam-DRM game is launched — show
     /// the one-time notice about the background Steam instance first.
     fn launch_or_notice(&mut self, ctx: &mut Ctx, id: AppId, install_dir: PathBuf, args: client::LaunchArgs) {
+        // The rest of the update comes first.
+        if ctx.state.half_updated(id) {
+            let library = ctx.local.games.iter().find(|g| g.app_id == id).map(|g| g.library.clone());
+            return self.queue_install(ctx, id, library);
+        }
         let is_drm = ctx.state.apps.as_ref().and_then(|a| a.get(&id)).is_some_and(|o| is_steam_drm(&client::launch_mode_cached(o, &install_dir)));
         let acked = self.flags.as_ref().is_some_and(|f| f.lock().unwrap().drm_host_ack);
         if is_drm && !acked {
@@ -4363,10 +4381,10 @@ impl Library {
             if ui.add_enabled_ui(true, |ui| w::button(ui, t, Some(icons::DOWNLOAD), &label, w::Kind::Secondary, w::Size::Lg)).inner.on_hover_text(t!("Open Downloads")).clicked() {
                 ctx.navigate("downloads", None);
             }
-        } else if ctx.state.download_queue.contains(&id) {
-            ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::CLOCK), t!("Queued"), w::Kind::Secondary, w::Size::Lg));
         } else if ctx.state.playing == Some(id) {
             ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::PLAY), t!("Running"), w::Kind::Play, w::Size::Lg));
+        } else if ctx.state.download_queue.contains(&id) {
+            ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::CLOCK), t!("Queued"), w::Kind::Secondary, w::Size::Lg));
         } else if ctx.state.launching == Some(id) {
             ui.add_enabled_ui(false, |ui| w::button(ui, t, Some(icons::CLOCK), t!("Launching…"), w::Kind::Play, w::Size::Lg));
         } else if self.needs_update(ctx, g) {

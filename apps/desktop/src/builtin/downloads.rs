@@ -58,8 +58,8 @@ pub struct Downloads {
     settings: DownloadSettings,
     /// Last limits sent to the engine.
     sent: Option<(u64, u32)>,
-    /// Last hours for automatic updates sent to the engine.
-    sent_hours: Option<Option<(u8, u8)>>,
+    /// What automatic updates keep to, as it was last sent to the engine.
+    sent_rules: Option<client::download::UpdateRules>,
     /// Downloads we paused because a game started.
     auto_paused: Vec<model::AppId>,
     /// Network and disk speed (bytes/s), one sample a second, for the graph.
@@ -83,7 +83,7 @@ fn running(state: &client::State) -> impl Iterator<Item = &model::DownloadStatus
 
 impl Downloads {
     pub fn new(flags: super::settings::SharedFlags) -> Self {
-        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, sent_hours: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
+        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, sent_rules: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
     }
 
     /// Whether downloads go on while this game runs.
@@ -135,7 +135,7 @@ impl Extension for Downloads {
         match event {
             client::Event::LoggedIn { .. } => {
                 self.sent = None;
-                self.sent_hours = None;
+                self.sent_rules = None;
                 self.region_sent = false;
             }
             client::Event::Regions(list) => {
@@ -163,9 +163,11 @@ impl Extension for Downloads {
             _ => {}
         }
         self.sync_limits(ctx);
+        self.sync_rules(ctx);
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
+        self.sync_rules(ctx);
         self.steam_tick(ctx);
     }
 
@@ -304,10 +306,16 @@ impl Downloads {
             ctx.send(client::Command::DownloadLimits { limit_kbps: want.0, concurrency: want.1 });
             self.sent = Some(want);
         }
-        let hours = self.update_hours();
-        if self.sent_hours != Some(hours) {
-            ctx.send(client::Command::UpdateHours(hours));
-            self.sent_hours = Some(hours);
+    }
+
+    /// Tell the engine what updates that run by themselves keep to. The choices
+    /// for a game are made in several places, so they are compared each time.
+    fn sync_rules(&mut self, ctx: &mut Ctx) {
+        let (by_itself, beside_game) = ctx.with_ext("library", |lib: &mut super::library::Library, _| lib.own_rules()).unwrap_or_default();
+        let rules = client::download::UpdateRules { hours: self.update_hours(), beside: self.settings.while_playing, beside_game, by_itself };
+        if self.sent_rules.as_ref() != Some(&rules) {
+            ctx.send(client::Command::UpdateRules(rules.clone()));
+            self.sent_rules = Some(rules);
         }
     }
 

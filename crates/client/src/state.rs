@@ -119,8 +119,8 @@ pub struct State {
     /// What the pages of the games opened so far show.
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
-    /// The games that download next. An update that waits for its hours is only
-    /// in `download_requests`.
+    /// The games that download next. An update that waits for its hours, or for
+    /// the player, is only in `download_requests`.
     pub download_queue: Vec<AppId>,
     /// What was asked for each game of the queue.
     pub download_requests: Vec<crate::download::InstallRequest>,
@@ -224,6 +224,12 @@ fn now() -> u64 {
 }
 
 impl State {
+    /// An update of this game has made room before its end, so its files are of
+    /// two builds.
+    pub fn half_updated(&self, id: AppId) -> bool {
+        self.download_requests.iter().any(|r| r.app_id == id && r.fetched.0 > 0)
+    }
+
     /// The `cc` of the store with this account's prices; `None` until known.
     pub fn store_country(&self) -> Option<String> {
         model::store_country(&self.wallet_country, self.wallet.map(|(_, currency)| currency), &self.country)

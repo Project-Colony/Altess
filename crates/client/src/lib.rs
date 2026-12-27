@@ -383,12 +383,11 @@ pub enum Command {
     /// Forget these finished or failed downloads.
     ClearDownloads(Vec<AppId>),
     /// Whether downloads may resume by themselves on startup ("Automatic
-    /// updates"). Sent at launch and whenever the setting changes.
+    /// updates"), and whether updates that Aurora has queued by itself may run.
+    /// Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
-    /// The hours in which updates may run by themselves: from, to (0 to 23, on
-    /// the clock of this computer). `None`: at any time. See
-    /// [`download::InstallRequest::auto`].
-    UpdateHours(Option<(u8, u8)>),
+    /// When these updates may run otherwise.
+    UpdateRules(download::UpdateRules),
     /// Measure every download region from this PC.
     ProbeRegions,
     /// Download from this Steam region (`None` = automatic), or prefer one
@@ -605,7 +604,7 @@ impl std::fmt::Debug for Command {
             Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
             Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
-            Command::UpdateHours(hours) => f.debug_tuple("UpdateHours").field(hours).finish(),
+            Command::UpdateRules(rules) => f.debug_tuple("UpdateRules").field(rules).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),

@@ -4,7 +4,7 @@
 use model::{AppId, DownloadPhase, DownloadStatus, OwnedApp};
 use net::{Connection, emsg, eresult};
 use proto::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -48,9 +48,24 @@ pub struct InstallRequest {
     /// chosen for them. What the player asks for never waits.
     #[serde(default)]
     pub auto: bool,
-    /// It waits for these hours now. Set in [`crate::Event::DownloadQueue`].
+    /// It doesn't come next: these hours are over, or automatic updates are off
+    /// for this game now. Set in [`crate::Event::DownloadQueue`].
     #[serde(skip)]
     pub waits: bool,
+}
+
+/// What the updates that run by themselves keep to, see [`InstallRequest::auto`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateRules {
+    /// The hours for them, from and to (0 to 23) on the clock of this computer.
+    /// `None`: at any time.
+    pub hours: Option<(u8, u8)>,
+    /// Whether they go on while a game runs, and the games that differ.
+    pub beside: bool,
+    pub beside_game: BTreeMap<AppId, bool>,
+    /// The games for which [`crate::Command::SetAutoDownloads`] doesn't count:
+    /// updated by itself all the same, or only when the player asks.
+    pub by_itself: BTreeMap<AppId, bool>,
 }
 
 /// Whether updates may start by themselves at `hour`. The hours go from the
@@ -62,13 +77,6 @@ pub fn in_hours(hours: Option<(u8, u8)>, hour: u8) -> bool {
         Some((from, to)) if from > to => hour >= from || hour < to,
         _ => true,
     }
-}
-
-/// Take the next download out of the queue. Outside their hours automatic
-/// updates are passed over and keep their place.
-pub(crate) fn take_next(queue: &mut std::collections::VecDeque<InstallRequest>, in_hours: bool) -> Option<InstallRequest> {
-    let at = queue.iter().position(|q| in_hours || !q.auto)?;
-    queue.remove(at)
 }
 
 impl InstallRequest {
@@ -1255,15 +1263,8 @@ mod update_hours_tests {
     }
 
     #[test]
-    fn automatic_updates_wait_and_the_downloads_of_the_player_do_not() {
-        let req = |app_id, auto| InstallRequest { app_id, auto, ..Default::default() };
-        let mut queue: std::collections::VecDeque<_> = [req(1, true), req(2, false), req(3, true)].into();
-        assert_eq!(take_next(&mut queue, false).map(|r| r.app_id), Some(2));
-        assert!(take_next(&mut queue, false).is_none());
-        assert_eq!(queue.iter().map(|r| r.app_id).collect::<Vec<_>>(), [1, 3]);
-        assert_eq!(take_next(&mut queue, true).map(|r| r.app_id), Some(1));
-        // A queue that an older version saved doesn't say who asked.
-        let mut old = serde_json::to_value(req(4, true)).unwrap();
+    fn a_queue_of_an_older_version_does_not_say_who_asked() {
+        let mut old = serde_json::to_value(InstallRequest { auto: true, ..Default::default() }).unwrap();
         old.as_object_mut().unwrap().remove("auto");
         assert!(!serde_json::from_value::<InstallRequest>(old).unwrap().auto);
     }

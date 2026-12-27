@@ -769,6 +769,7 @@
 "Wait for the download to finish or cancel it before moving this game." = "请等待下载完成或将其取消后再移动此游戏。"
 "Close the game before backing it up." = "请先关闭游戏再备份。"
 "Wait for the download to finish before backing up this game." = "请等待下载完成后再备份此游戏。"
+"This game is being updated, verified, or moved. You can play when that finishes." = "此游戏正在更新、验证或移动。完成后即可开始游戏。"
 "Another backup restore is already in progress." = "已有另一项恢复操作正在进行。"
 "Close the game before restoring a backup for it." = "请先关闭游戏再恢复其备份。"
 "Wait for the download to finish before restoring a backup for this game." = "请等待下载完成后再恢复此游戏的备份。"

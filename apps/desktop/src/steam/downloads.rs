@@ -1709,16 +1709,15 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_hears_the_hours_once() {
+    fn the_engine_hears_the_rules_once() {
         let mut bench = Bench::new(client::State::default(), Default::default());
         let mut told = |from: Option<u8>| {
             let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
             let (client, mut actions) = (client::Client::from_sender(sender), Vec::new());
             let Bench { state, local, theme, registry, page, .. } = &mut bench;
             (page.settings.schedule, page.settings.schedule_from) = (from.is_some(), from.unwrap_or(1));
-            let ctx = Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions);
-            page.sync_limits(&ctx);
-            std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|c| if let Command::UpdateHours(h) = c { Some(h) } else { None }).collect::<Vec<_>>()
+            page.sync_rules(&mut Ctx::new(state, local, theme, 1.0, &client, registry, &mut actions));
+            std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|c| if let Command::UpdateRules(r) = c { Some(r.hours) } else { None }).collect::<Vec<_>>()
         };
         assert_eq!([told(None), told(None), told(Some(22)), told(Some(22)), told(None)], [vec![None], vec![], vec![Some((22, 7))], vec![], vec![None]]);
     }
