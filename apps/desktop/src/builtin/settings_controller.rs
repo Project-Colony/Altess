@@ -1491,7 +1491,7 @@ fn available_games(ctx: &Ctx) -> Vec<(AppId, String, PathBuf)> {
         list.push((g.app_id, g.name.clone(), g.install_dir.clone(), true));
     }
     if let Some(apps) = &ctx.state.apps {
-        for a in apps.values().filter(|a| !a.is_dlc() && !a.name.is_empty()) {
+        for a in apps.values().filter(|a| a.listed() && !a.name.is_empty()) {
             if !list.iter().any(|(id, _, _, _)| *id == a.app_id) {
                 list.push((a.app_id, a.name.clone(), PathBuf::new(), false));
             }
