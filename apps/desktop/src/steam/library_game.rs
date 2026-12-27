@@ -1292,10 +1292,7 @@ impl Library {
     /// `copy`: whose is used. True when another copy is to be chosen.
     pub(crate) fn steam_family_row(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, copy: Option<SteamId>, copies: usize) -> bool {
         let me = ctx.state.steam_id;
-        let members = ctx.state.family.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.family.as_ref()).map(|f| f.members.as_slice()).unwrap_or_default();
-        // Steam says who has taken the only copy; Aurora sees it when that person is a friend.
-        let player = members.iter().map(|m| m.steam_id).filter(|_| copies == 1).find(|m| *m != me && ctx.state.persona(*m).game_app_id == Some(id));
-        let (text, who) = family_words(me, copy, copies, player);
+        let (text, who) = family_words(me, copy, copies, family_player(ctx.state, id, copies));
         let who = who.map(|id| {
             let mut p = ctx.state.persona(id);
             if p.name.is_empty() {
@@ -1429,6 +1426,17 @@ fn question(ui: &Ui, id: egui::Id, title: &str, text: &str, yes: &str) -> Option
 pub(super) fn enter(ui: &Ui) -> bool {
     let press = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. });
     ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.events.iter().any(press))
+}
+
+/// Who in the family plays a game that has so many `copies`, once all are in
+/// use. Steam says so. Until it has, a friend's own status can tell.
+fn family_player(state: &client::State, id: AppId, copies: usize) -> Option<SteamId> {
+    let others = || state.family_running.get(&id).into_iter().flatten().copied().filter(|m| *m != state.steam_id);
+    if others().count() >= copies.max(1) {
+        return others().next();
+    }
+    let members = &state.family.as_ref()?.as_ref().ok()?.family.as_ref()?.members;
+    members.iter().map(|m| m.steam_id).filter(|_| copies == 1).find(|m| *m != state.steam_id && state.persona(*m).game_app_id == Some(id))
 }
 
 /// What the line about a shared game says, with "{name}" for the person after
@@ -1966,6 +1974,22 @@ pub(super) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_player_shows_once_every_copy_is_in_use() {
+        let member = |steam_id| model::FamilyMember { steam_id, ..Default::default() };
+        let family = model::Family { members: vec![member(1), member(2), member(3)], ..Default::default() };
+        let mut state = client::State { steam_id: 1, family: Some(Ok(model::FamilyStatus { family: Some(family), ..Default::default() })), ..Default::default() };
+        assert_eq!(family_player(&state, 620, 1), None);
+        state.apply(&client::Event::Personas(vec![model::Persona { steam_id: 3, game_app_id: Some(620), ..Default::default() }]));
+        assert_eq!(family_player(&state, 620, 1), Some(3), "a friend's status");
+        state.apply(&client::Event::FamilyRunning([(620, vec![1, 2])].into()));
+        assert_eq!((family_player(&state, 620, 1), family_player(&state, 620, 2)), (Some(2), None));
+        state.apply(&client::Event::FamilyRunning([(620, vec![2, 3])].into()));
+        assert_eq!(family_player(&state, 620, 2), Some(2));
+        state.apply(&client::Event::Link(client::Link::Offline));
+        assert_eq!(family_player(&state, 620, 2), None);
     }
 
     #[test]

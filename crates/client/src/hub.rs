@@ -530,15 +530,13 @@ pub fn language_id(name: &str) -> i32 {
 /// Items per page of someone's files.
 pub const USER_PAGE: u32 = 30;
 
-const PERSONA_FLAGS: u32 = 1 | 2 | 16 | 64 | 256 | 4096;
-
 /// Ask Steam for names and avatars (they arrive as persona updates).
 fn want_personas(conn: &Connection, ids: Vec<SteamId>) {
     let mut ids: Vec<SteamId> = ids.into_iter().filter(|i| *i > BASE_ID).collect();
     ids.sort_unstable();
     ids.dedup();
     if !ids.is_empty() {
-        let _ = conn.send(net::emsg::CLIENT_REQUEST_FRIEND_DATA, &CMsgClientRequestFriendData { persona_state_requested: Some(PERSONA_FLAGS), friends: ids });
+        let _ = conn.send(net::emsg::CLIENT_REQUEST_FRIEND_DATA, &CMsgClientRequestFriendData { persona_state_requested: Some(crate::session::PERSONA_FLAGS), friends: ids });
     }
 }
 

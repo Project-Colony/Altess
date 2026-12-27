@@ -582,6 +582,13 @@ pub struct LaunchArgs {
     /// Start although another computer isn't done with its saves of the game.
     #[serde(default)]
     pub cloud_anyway: bool,
+    /// Start although the family plays every copy of the game.
+    #[serde(default)]
+    pub copies_anyway: bool,
+    /// Whose game `connect` joins, for a game that runs already (see
+    /// [`crate::Command::JoinRunningGame`]).
+    #[serde(default)]
+    pub friend: model::SteamId,
 }
 
 impl LaunchArgs {
@@ -589,8 +596,14 @@ impl LaunchArgs {
         Self { user: user.into(), ..Self::default() }
     }
 
+    /// Join a server.
     pub fn connect(connect: impl Into<String>) -> Self {
-        Self { connect: connect.into(), ..Self::default() }
+        Self::join(0, connect)
+    }
+
+    /// Join `friend` in their game; 0 for a server.
+    pub fn join(friend: model::SteamId, connect: impl Into<String>) -> Self {
+        Self { connect: connect.into(), friend, ..Self::default() }
     }
 
     pub fn with_controller(mut self, controller: u8) -> Self {
@@ -4667,6 +4680,9 @@ mod tests {
         assert_eq!(safe_connect_args("+connect 192.168.1.10:27015").unwrap(), words(&["+connect", "192.168.1.10:27015"]));
         assert_eq!(safe_connect_args("+connect [2001:db8::1]:27015 +password s3cr3t_pw").unwrap(), words(&["+connect", "[2001:db8::1]:27015", "+password", "s3cr3t_pw"]));
         assert_eq!(safe_connect_args("+connect play.example-srv_1.com:27015").unwrap(), words(&["+connect", "play.example-srv_1.com:27015"]));
+        // Arma, DayZ.
+        assert_eq!(safe_connect_args("-connect=192.168.1.10 -port=2302 -password=pw1").unwrap(), words(&["-connect=192.168.1.10", "-port=2302", "-password=pw1"]));
+        assert_eq!(safe_connect_args("-port=2302 -connect=play.example.com").unwrap(), words(&["-connect=play.example.com", "-port=2302"]));
 
         for bad in [
             "LD_PRELOAD=/tmp/evil.so /bin/sh %command%",
@@ -4696,6 +4712,20 @@ mod tests {
             "+invite +123",
             "+invite 30095787509687845 -launchsource2",
             "+connect\t1.2.3.4:27015",
+            "-connect=1.2.3.4 -connect=5.6.7.8",
+            "-port=2302",
+            "-connect=1.2.3.4 -port=99999",
+            "-connect=1.2.3.4 -port=+80",
+            "-connect=1.2.3.4 -mod=@evil",
+            "-connect=1.2.3.4 -password=a;b",
+            "-connect=1.2.3.4 -password=%command%",
+            "-connect=1.2.3.4 -password=%Command%",
+            "-connect=1.2.3.4 -password=",
+            "-connect=1.2.3.4 -password=pw LD_PRELOAD=/tmp/evil.so",
+            "-connect=1.2.3.4 +exec evil",
+            "-connect=",
+            "-connect=-evil",
+            "-connect 1.2.3.4",
         ] {
             assert!(safe_connect_args(bad).is_err(), "expected rejection for {bad:?}");
         }

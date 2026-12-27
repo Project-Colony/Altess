@@ -420,23 +420,23 @@ fn status_block(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, page: &ProfilePage, perso
     }
     // Steam's green "Join Game", when the game can be joined.
     if class == "in-game" {
-        let join = join_from_link(&page.join_link, persona.game_app_id).or_else(|| Some((persona.game_app_id?, persona.join_args()?)));
-        if let Some((app_id, connect)) = join {
+        let join = join_from_link(&page.join_link, persona).or_else(|| Some((persona.game_app_id?, persona.join()?)));
+        if let Some((app_id, (friend, connect))) = join {
             ui.add_space(4.0);
             if join_button(ui, t!("Join Game")).on_hover_text(&connect).clicked() {
-                ctx.act(extensions::Action::JoinGame { app_id, connect });
+                ctx.act(extensions::Action::JoinGame { app_id, friend, connect });
             }
         }
     }
 }
 
-/// The game and join arguments in a Steam join link:
+/// The game and [`Persona::join`] in a Steam join link:
 /// `steam://joinlobby/<app>/<lobby>/<owner>` or `steam://connect/<server>`.
-fn join_from_link(link: &str, app: Option<model::AppId>) -> Option<(model::AppId, String)> {
+fn join_from_link(link: &str, persona: &Persona) -> Option<(model::AppId, (model::SteamId, String))> {
     let target = link.strip_prefix("steam://")?;
     if let Some(server) = target.strip_prefix("connect/") {
-        let app = app?;
-        return valid_server_address(server).then(|| (app, format!("+connect {server}")));
+        let app = persona.game_app_id?;
+        return valid_server_address(server).then(|| (app, (0, format!("+connect {server}"))));
     }
     let mut parts = target.split('/').filter(|part| !part.is_empty());
     if parts.next()? != "joinlobby" {
@@ -444,7 +444,7 @@ fn join_from_link(link: &str, app: Option<model::AppId>) -> Option<(model::AppId
     }
     let game = parts.next()?.parse().ok()?;
     let lobby = parts.next()?.parse::<u64>().ok()?;
-    Some((game, format!("+connect_lobby {lobby}")))
+    Some((game, (persona.steam_id, format!("+connect_lobby {lobby}"))))
 }
 
 fn valid_server_address(server: &str) -> bool {
@@ -764,7 +764,11 @@ fn more_box(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, g: &RecentGame) {
 
 #[cfg(test)]
 mod tests {
-    use super::join_from_link;
+    use super::{Persona, join_from_link};
+
+    fn player() -> Persona {
+        Persona { steam_id: 7, game_app_id: Some(440), ..Default::default() }
+    }
 
     #[test]
     fn connect_links_reject_invalid_server_addresses() {
@@ -772,15 +776,15 @@ mod tests {
             "", "1.2.3.4 -exec evil", "+exec", "-exec", "host;quit", "host\nquit", "host\"quit", "host'quit", "host:65536", "host:0", "host:", "bad..host", "256.2.3.4", "user@host", "host?foo", "host#foo",
             "/host", "host/password", &"a".repeat(256),
         ] {
-            assert_eq!(join_from_link(&format!("steam://connect/{server}"), Some(440)), None, "{server:?}");
+            assert_eq!(join_from_link(&format!("steam://connect/{server}"), &player()), None, "{server:?}");
         }
     }
 
     #[test]
     fn connect_links_accept_supported_server_addresses() {
         for server in ["1.2.3.4", "1.2.3.4:27015", "game-server.example.org:27015", "localhost", "::1", "[2001:db8::1]:27015"] {
-            assert_eq!(join_from_link(&format!("steam://connect/{server}"), Some(440)), Some((440, format!("+connect {server}"))));
+            assert_eq!(join_from_link(&format!("steam://connect/{server}"), &player()), Some((440, (0, format!("+connect {server}")))));
         }
-        assert_eq!(join_from_link("steam://joinlobby/440/1234/5678", None), Some((440, "+connect_lobby 1234".into())));
+        assert_eq!(join_from_link("steam://joinlobby/440/1234/5678", &Persona { game_app_id: None, ..player() }), Some((440, (7, "+connect_lobby 1234".into()))));
     }
 }

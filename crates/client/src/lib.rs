@@ -157,7 +157,10 @@ pub enum Command {
     /// The player accepted an invite (or "Join game") for a game that's
     /// running: hand it to the game like Steam does (GameLobbyJoinRequested_t
     /// for "+connect_lobby <id>", else GameRichPresenceJoinRequested_t).
-    /// Start a game that isn't running with `connect` as its arguments instead.
+    /// Only games on our steamclient hear it ([`State::hears_joins`]). `friend`
+    /// is whose game it is; with 0, "+connect <address>" is a server that the
+    /// player picked (GameServerChangeRequested_t). Start a game that isn't
+    /// running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
     /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
@@ -464,7 +467,7 @@ pub enum Command {
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
     /// already for a friend).
-    CartAdd { package_id: u32, gift: bool, gift_to: Option<SteamId> },
+    CartAdd { article: model::Article, gift: bool, gift_to: Option<SteamId> },
     /// Switch a cart line between "For my account" and "This is a gift"
     /// (optionally for a friend), like the dropdown in Steam's cart.
     CartModify { line_item_id: u64, gift: bool, gift_to: Option<SteamId> },
@@ -672,7 +675,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
             Command::MaybePaid => f.write_str("MaybePaid"),
             Command::LoadCart => f.write_str("LoadCart"),
-            Command::CartAdd { package_id, gift, gift_to } => f.debug_struct("CartAdd").field("package_id", package_id).field("gift", gift).field("gift_to", gift_to).finish(),
+            Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
@@ -719,8 +722,8 @@ pub enum Event {
     CloudSkipped { app_id: AppId },
     LoggedIn { steam_id: SteamId, account: String },
     AccountInfo { persona_name: String, country: String },
-    /// Number of licenses; owned apps follow in [`Event::Apps`].
-    Licenses { count: usize },
+    /// The packages the account has a license of; owned apps follow in [`Event::Apps`].
+    Licenses(Vec<u32>),
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
@@ -749,6 +752,10 @@ pub enum Event {
     /// redistributables aren't installed. Send the launch again with
     /// [`LaunchArgs::without_tools`] to start on what there is.
     ToolsMissing { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool, missing: tools::Missing },
+    /// Launch paused because members of the family (`playing`) play every copy
+    /// of a game that isn't yours. Steam tells late, so this is a question: send
+    /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
+    SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
@@ -886,6 +893,8 @@ pub enum Event {
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),
     Family { steam_id: SteamId, result: Result<model::FamilyStatus, String> },
+    /// Who in the family plays which game now, all of them each time.
+    FamilyRunning(std::collections::HashMap<AppId, Vec<SteamId>>),
     /// Steam's response to a preferred-copy change from the Library.
     PreferredCopyChanged { request_id: u64, steam_id: SteamId, family_id: u64, app_id: AppId, lender: SteamId, result: Result<(), String> },
     /// Outcome of a Steam Family management action.
