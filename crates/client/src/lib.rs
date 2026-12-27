@@ -489,6 +489,9 @@ pub enum Command {
     /// Move an installed game (and its manifest / workshop content) to another library folder.
     MoveGame { game: model::InstalledGame, dest_library: PathBuf },
     CancelMove { app_id: AppId },
+    /// Look now which games have closed that an earlier Aurora left running, and
+    /// send their saves: somebody waits for them.
+    LookAtLeftGames,
     /// Finish or undo the moves in these libraries that were cut off when Aurora
     /// or the computer stopped. Each one ends with [`Event::MoveFinished`].
     SettleMoves { libraries: Vec<PathBuf> },
@@ -734,6 +737,7 @@ impl std::fmt::Debug for Command {
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
             Command::MoveGame { game, dest_library } => f.debug_struct("MoveGame").field("app_id", &game.app_id).field("dest_library", dest_library).finish(),
+            Command::LookAtLeftGames => f.write_str("LookAtLeftGames"),
             Command::SettleMoves { libraries } => f.debug_struct("SettleMoves").field("libraries", libraries).finish(),
             Command::BringSaves { app_id, from, .. } => f.debug_struct("BringSaves").field("app_id", app_id).field("from", from).finish(),
             Command::CancelMove { app_id } => f.debug_struct("CancelMove").field("app_id", app_id).finish(),

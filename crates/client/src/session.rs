@@ -2261,6 +2261,7 @@ async fn online(
                     }
                     st.save_downloads();
                 }
+                Some(Command::LookAtLeftGames) => st.look_at_left_games(&closed_tx),
                 Some(Command::ClearDownloads(ids)) => {
                     st.take_off(&ids);
                     sink(Event::DownloadsCleared(ids));
@@ -5754,6 +5755,22 @@ impl Online {
         }
     }
 
+    /// [`Self::flush_cloud`] looks every [`LEFTOVER_CHECK`], which is long for
+    /// somebody who waits. This also works offline: the saves are noted for later.
+    fn look_at_left_games(&self, closed: &mpsc::UnboundedSender<Vec<(AppId, std::path::PathBuf)>>) {
+        // Without the library nobody knows which saves a game has.
+        if self.apps.is_empty() || self.steam_root.is_none() || self.leftover.is_empty() {
+            return;
+        }
+        let (mut left, closed) = (self.leftover.clone(), closed.clone());
+        tokio::task::spawn_blocking(move || {
+            left.retain(|(_, dir)| !launch::in_use(dir));
+            if !left.is_empty() {
+                let _ = closed.send(left);
+            }
+        });
+    }
+
     /// Games of [`Online::leftover`] have closed.
     fn settle_leftover(&mut self, games: Vec<(AppId, std::path::PathBuf)>, sink: &Sink, closed: &mpsc::UnboundedSender<Vec<(AppId, std::path::PathBuf)>>) {
         for (app_id, dir) in games {
@@ -6467,6 +6484,15 @@ mod reorder_tests {
         drop(moving);
         st.settle_leftover(rx.recv().await.unwrap(), &sink, &tx);
         assert!(st.leftover.is_empty());
+
+        // Somebody waits for it. Without the library nothing is known about its saves.
+        st.leftover = games.clone();
+        let apps = std::mem::take(&mut st.apps);
+        st.look_at_left_games(&tx);
+        st.apps = apps;
+        st.look_at_left_games(&tx);
+        assert_eq!(rx.recv().await.unwrap(), games);
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -7064,8 +7090,8 @@ mod reorder_tests {
                 if !busy() { break; }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-            assert_eq!(std::fs::read_dir(&game).map_or(0, Iterator::count), left, "{id}");
-            assert_eq!(game.join("save.dat").exists(), left == 1);
+            assert_eq!(std::fs::read_dir(&game).map_or(0, Iterator::count), usize::from(saved), "{id}");
+            assert_eq!((game.exists(), game.join("save.dat").exists()), (saved, saved));
             let _ = std::fs::remove_dir_all(&top);
         }
     }

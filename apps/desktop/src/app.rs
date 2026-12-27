@@ -306,34 +306,46 @@ pub(crate) enum ExitAnswer {
 
 /// An exit that waits for saves on their way to Steam Cloud, or the computer
 /// that waits for them before it is suspended, turned off or restarted.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ExitWait {
     since: std::time::Instant,
     /// What the computer is to do then. `None`: Aurora exits.
     power: Option<Power>,
     /// Aurora exits to install an update of itself.
     update: bool,
-    /// A game that has closed or is told to, although the session doesn't say so
-    /// yet. That takes it up to 3 s, and only then it sends the saves.
-    closed: Option<model::AppId>,
+    /// The games that have closed or are told to, and whose saves the session
+    /// hasn't sent yet. It takes up to 3 s to see that a game has closed. `None`
+    /// until it is known which ones run.
+    closed: Option<Vec<model::AppId>>,
 }
 
 impl ExitWait {
     /// What isn't sent by then goes up after the next sign-in.
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-    /// The wait before `power`, or before Aurora exits, and the game to close for
-    /// it. `game`: see [`SteamApp::saves_to_come`]. Aurora can exit without a game
+    /// How often to look which games run, before the exit and during it.
+    const LOOK: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// The games whose saves Aurora sends once they have closed are known, each with
+    /// whether it runs. Returns the one to close: Aurora can exit without a game
     /// that runs. The computer ends it, too late for its saves to be sent.
-    fn begin(power: Option<Power>, game: Option<(model::AppId, bool)>) -> (Self, Option<model::AppId>) {
-        let ends = matches!(power, Some(Power::TurnOff | Power::Restart));
-        let stop = game.and_then(|(id, closed)| (ends && !closed).then_some(id));
-        let closed = game.and_then(|(id, closed)| (closed || ends).then_some(id));
-        (Self { since: std::time::Instant::now(), power, update: false, closed }, stop)
+    /// shortcut: only the one that was started last (`playing`) is closed for that.
+    fn know(&mut self, games: &[(model::AppId, bool)], playing: Option<model::AppId>) -> Option<model::AppId> {
+        let ends = matches!(self.power, Some(Power::TurnOff | Power::Restart));
+        if let Some(closed) = &mut self.closed {
+            // One had only begun to start. One that was told to close takes a moment.
+            closed.retain(|id| ends || !games.contains(&(*id, true)));
+            return None;
+        }
+        let stop = games.iter().find(|(id, runs)| *runs && ends && Some(*id) == playing).map(|g| g.0);
+        self.closed = Some(games.iter().filter(|(id, runs)| !runs || Some(*id) == stop).map(|g| g.0).collect());
+        stop
     }
 
-    fn over(&self, state: &client::State, now: std::time::Instant) -> bool {
-        let to_come = self.closed.is_some() && state.playing == self.closed;
+    /// `open`: the games whose saves the session hasn't sent yet, see
+    /// [`client::offline::cloud_open`].
+    fn over(&self, state: &client::State, open: &[model::AppId], now: std::time::Instant) -> bool {
+        let to_come = self.closed.as_ref().is_none_or(|closed| closed.iter().any(|id| open.contains(id)));
         (state.cloud_sending.is_empty() && !to_come) || now.saturating_duration_since(self.since) >= Self::LIMIT
     }
 
@@ -458,6 +470,8 @@ pub struct SteamApp {
     /// there to send its saves.
     exit_games: Vec<model::AppId>,
     exit_looked: std::time::Instant,
+    /// The answer of the look at them that goes on, see [`Self::look_at_games`].
+    exit_look: Option<mpsc::Receiver<Vec<(model::AppId, bool)>>>,
     pub(crate) exit_wait: Option<ExitWait>,
     /// What the computer is to do, until the system answers. `None`: it wasn't
     /// asked yet.
@@ -737,6 +751,7 @@ impl SteamApp {
             tray_game: false,
             exit_games: Vec::new(),
             exit_looked: std::time::Instant::now(),
+            exit_look: None,
             exit_wait: None,
             power: None,
             web_game: None,
@@ -1957,40 +1972,78 @@ impl SteamApp {
         if self.exit_wait.is_some() {
             return;
         }
-        if self.exit_asks() {
+        if self.exit_asks(ctx) {
             self.confirm_exit = true;
         } else {
             self.answer_exit(ctx, ExitAnswer::Exit);
         }
     }
 
-    /// Whether there is something to ask before exiting.
-    pub(crate) fn exit_asks(&mut self) -> bool {
-        self.exit_games = client::offline::still_open(self.state.steam_id);
-        self.exit_looked = std::time::Instant::now();
-        self.downloading() || !self.exit_games.is_empty()
+    /// Whether there is something to ask before exiting. Until it is known which
+    /// games run, which takes a moment, it is all whose saves are to be sent.
+    pub(crate) fn exit_asks(&mut self, ctx: &egui::Context) -> bool {
+        self.exit_games = self.look_at_games(ctx);
+        self.exit_reasons_left()
     }
 
-    /// The game whose saves Aurora sends once it has closed, and whether it has.
-    /// This reads `/proc` for about a tenth of a second while there is one.
-    fn saves_to_come(&self) -> Option<(model::AppId, bool)> {
-        let id = self.state.playing?;
-        let (_, dir) = client::offline::cloud_open(self.state.steam_id).into_iter().find(|(open, _)| *open == id)?;
-        Some((id, !client::in_use(&dir)))
+    fn exit_reasons_left(&self) -> bool {
+        self.downloading() || still_run(&self.exit_games, &self.state).next().is_some()
+    }
+
+    /// Find out which of the games run whose saves Aurora sends once they have
+    /// closed. That reads `/proc` for about a tenth of a second for each, so it
+    /// happens on a thread; [`Self::games_looked_at`] takes the answer. Returns the games.
+    fn look_at_games(&mut self, ctx: &egui::Context) -> Vec<model::AppId> {
+        let me = self.state.steam_id;
+        let games: Vec<_> = client::offline::cloud_open(me).into_iter().map(|g| g.0).collect();
+        self.exit_looked = std::time::Instant::now();
+        self.exit_look = (!games.is_empty()).then(|| {
+            let ((tx, rx), ctx) = (mpsc::channel(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(client::offline::which_run(me));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
+            rx
+        });
+        games
+    }
+
+    fn look_again(&mut self, ctx: &egui::Context) {
+        if self.exit_look.is_none() && self.exit_looked.elapsed() >= ExitWait::LOOK {
+            self.look_at_games(ctx);
+        }
+    }
+
+    /// Take the answer of [`Self::look_at_games`], if it is there.
+    fn games_looked_at(&mut self) {
+        let games = match self.exit_look.as_ref().map(|look| look.try_recv()) {
+            Some(Ok(games)) => games,
+            Some(Err(mpsc::TryRecvError::Empty)) => return,
+            // Nothing to look at.
+            Some(Err(mpsc::TryRecvError::Disconnected)) | None => Vec::new(),
+        };
+        if self.exit_look.take().is_some() {
+            self.exit_games = games.iter().filter(|g| g.1).map(|g| g.0).collect();
+        }
+        let Some(wait) = &mut self.exit_wait else { return };
+        let first = wait.closed.is_none();
+        if let Some(app_id) = wait.know(&games, self.state.playing) {
+            self.client.send(Command::StopGame { app_id });
+        }
+        if first && games.iter().any(|g| !g.1) {
+            self.client.send(Command::LookAtLeftGames);
+        }
     }
 
     /// Whether the question before exiting still has a reason. The download can
     /// end and the games can close while it is open.
     pub(crate) fn exit_still_asks(&mut self, ctx: &egui::Context) -> bool {
-        const LOOK: std::time::Duration = std::time::Duration::from_secs(3);
         if !self.exit_games.is_empty() {
             // Nothing tells of a game that an earlier Aurora has started.
-            ctx.request_repaint_after(LOOK);
-            if self.exit_looked.elapsed() >= LOOK {
-                return self.exit_asks();
-            }
+            ctx.request_repaint_after(ExitWait::LOOK);
+            self.look_again(ctx);
         }
-        self.downloading() || still_run(&self.exit_games, &self.state).next().is_some()
+        self.exit_reasons_left()
     }
 
     /// What the question before exiting says, one text for each reason to ask.
@@ -2005,9 +2058,14 @@ impl SteamApp {
         download.into_iter().chain(games).collect()
     }
 
+    /// It isn't known yet whether there is anything to wait for.
+    pub(crate) fn exit_wait_hidden(&self, wait: &ExitWait) -> bool {
+        wait.closed.is_none() && self.state.cloud_sending.is_empty()
+    }
+
     /// What the exit waits for.
     pub(crate) fn exit_waits_for(&self, wait: &ExitWait) -> String {
-        let games: std::collections::BTreeSet<_> = self.state.cloud_sending.iter().chain(&wait.closed).filter_map(|id| self.state.app_name(*id)).collect();
+        let games: std::collections::BTreeSet<_> = self.state.cloud_sending.iter().chain(wait.closed.iter().flatten()).filter_map(|id| self.state.app_name(*id)).collect();
         let games = games.into_iter().collect::<Vec<_>>().join(", ");
         if wait.power.is_some() {
             return i18n::t!("The saves of {game} go to Steam Cloud first. If you don't wait for them, they are sent later.", game = games);
@@ -2017,12 +2075,18 @@ impl SteamApp {
 
     /// Exit once the saves that are on their way have arrived.
     fn finish_exit(&mut self, ctx: &egui::Context) {
-        let Some(wait) = self.exit_wait else { return };
-        if !wait.over(&self.state, std::time::Instant::now()) {
+        self.games_looked_at();
+        let Some(wait) = &self.exit_wait else { return };
+        let closed = wait.closed.as_deref().unwrap_or_default();
+        let open: Vec<_> = if closed.is_empty() { Vec::new() } else { client::offline::cloud_open(self.state.steam_id).into_iter().map(|g| g.0).filter(|id| closed.contains(id)).collect() };
+        if !wait.over(&self.state, &open, std::time::Instant::now()) {
             ctx.request_repaint_after_for(std::time::Duration::from_millis(250), egui::ViewportId::ROOT);
+            if !open.is_empty() {
+                self.look_again(ctx);
+            }
             return;
         }
-        if !self.state.cloud_sending.is_empty() {
+        if !self.state.cloud_sending.is_empty() || !open.is_empty() {
             tracing::warn!("saves are still on their way to Steam Cloud after {} s; they go up after the next sign-in", ExitWait::LIMIT.as_secs());
         }
         // A start since the last frame got its answer and ended, so it counts on this copy.
@@ -2039,7 +2103,7 @@ impl SteamApp {
     /// Go on with what waited for the saves.
     pub(crate) fn end_wait(&mut self, ctx: &egui::Context) {
         let wait = self.exit_wait.take();
-        if wait.is_some_and(|wait| wait.update) && !crate::updater::install() {
+        if wait.as_ref().is_some_and(|wait| wait.update) && !crate::updater::install() {
             return;
         }
         match wait.and_then(|wait| wait.power) {
@@ -2091,7 +2155,10 @@ impl SteamApp {
         }
         let t = self.prefs.theme.clone();
         let couch = self.bigpicture.active;
-        if let Some(wait) = self.exit_wait {
+        if let Some(wait) = self.exit_wait.clone() {
+            if self.exit_wait_hidden(&wait) {
+                return;
+            }
             let (mut exit, mut cancel) = (false, false);
             let modal = ui::widgets::modal(ctx, egui::Id::unique("exit-wait")).show(ctx, |ui| {
                 ui.set_width(500.0);
@@ -2197,11 +2264,8 @@ impl SteamApp {
         if let Some(app_id) = self.state.launching.filter(|id| power != Some(Power::Suspend) && self.state.cloud_syncing.contains(id)) {
             self.client.send(Command::StopGame { app_id });
         }
-        let (wait, stop) = ExitWait::begin(power, self.saves_to_come());
-        if let Some(app_id) = stop {
-            self.client.send(Command::StopGame { app_id });
-        }
-        self.exit_wait = Some(ExitWait { update, ..wait });
+        self.look_at_games(ctx);
+        self.exit_wait = Some(ExitWait { since: std::time::Instant::now(), power, update, closed: None });
         self.finish_exit(ctx);
     }
 }
@@ -3025,46 +3089,58 @@ mod tests {
         let (t0, s) = (std::time::Instant::now(), std::time::Duration::from_secs);
         let mut state = State::default();
         let sent = Event::CloudReport { report: model::CloudReport { app_id: 620, ..Default::default() }, held_launch: None };
-        let wait = ExitWait { since: t0, power: None, update: false, closed: None };
-        let off = ExitWait { power: Some(Power::TurnOff), ..wait };
+        let wait = ExitWait { since: t0, power: None, update: false, closed: Some(Vec::new()) };
+        let off = ExitWait { power: Some(Power::TurnOff), ..wait.clone() };
         assert_eq!((wait.title(), wait.skip(), off.title(), off.skip()), ("Shutdown", "Exit Now", "Turn Off System", "Turn Off System"));
-        assert!(wait.over(&state, t0), "nothing is on its way");
+        assert!(wait.over(&state, &[], t0), "nothing is on its way");
         // The page of a game looks at the cloud: nothing would be lost.
         state.apply(&Event::CloudSyncing { app_id: 440, sends: false });
-        assert!(wait.over(&state, t0));
+        assert!(wait.over(&state, &[], t0));
         state.apply(&Event::CloudSyncing { app_id: 620, sends: true });
-        assert!(!wait.over(&state, t0 + ExitWait::LIMIT - s(1)));
-        assert!(wait.over(&state, t0 + ExitWait::LIMIT));
+        assert!(!wait.over(&state, &[], t0 + ExitWait::LIMIT - s(1)));
+        assert!(wait.over(&state, &[], t0 + ExitWait::LIMIT));
         state.apply(&sent);
-        assert!(wait.over(&state, t0));
+        assert!(wait.over(&state, &[], t0));
 
-        // The game has closed, and the session hasn't noticed yet.
+        // Until it is known which games run.
+        assert!(!ExitWait { closed: None, ..wait.clone() }.over(&state, &[], t0));
+        // Games have closed, also one that an earlier Aurora has started, and the
+        // session hasn't noticed yet.
         state.apply(&Event::GameStarted { app_id: 620 });
-        assert!(wait.over(&state, t0), "nobody waits for a game that runs");
-        let wait = ExitWait { closed: Some(620), ..wait };
-        assert!(!wait.over(&state, t0 + s(1)) && wait.over(&state, t0 + ExitWait::LIMIT));
+        assert!(wait.over(&state, &[620, 440], t0), "nobody waits for a game that runs");
+        let wait = ExitWait { closed: Some(vec![620, 440]), ..wait };
+        assert!(!wait.over(&state, &[620, 440], t0 + s(1)) && wait.over(&state, &[620, 440], t0 + ExitWait::LIMIT));
         for event in [Event::CloudSyncing { app_id: 620, sends: true }, Event::GameStopped { app_id: 620 }] {
             state.apply(&event);
-            assert!(!wait.over(&state, t0 + s(2)));
+            assert!(!wait.over(&state, &[620, 440], t0 + s(2)));
         }
         state.apply(&sent);
-        assert!(wait.over(&state, t0 + s(3)));
+        assert!(!wait.over(&state, &[440], t0 + s(3)), "the other one is still to come");
+        assert!(wait.over(&state, &[], t0 + s(4)));
     }
 
     #[test]
     fn turning_off_closes_the_game_and_waits_for_its_saves() {
-        let begin = |power, game| {
-            let (wait, stop) = ExitWait::begin(power, game);
-            (wait.closed, stop)
+        let know = |power, games: &[(model::AppId, bool)]| {
+            let mut wait = ExitWait { since: std::time::Instant::now(), power, update: false, closed: None };
+            let stop = wait.know(games, Some(620));
+            (wait.closed.unwrap(), stop)
         };
         for power in [Power::TurnOff, Power::Restart] {
-            assert_eq!(begin(Some(power), Some((620, false))), (Some(620), Some(620)));
-            assert_eq!(begin(Some(power), Some((620, true))), (Some(620), None), "it has closed by itself");
-            assert_eq!(begin(Some(power), None), (None, None), "nothing runs, or the official client sends the saves");
+            assert_eq!(know(Some(power), &[(620, true)]), (vec![620], Some(620)));
+            assert_eq!(know(Some(power), &[(620, false), (440, false)]), (vec![620, 440], None), "they have closed by themselves");
+            assert_eq!(know(Some(power), &[(620, true), (440, true)]), (vec![620], Some(620)));
+            assert_eq!(know(Some(power), &[]), (vec![], None), "nothing runs, or the official client sends the saves");
         }
         for power in [None, Some(Power::Suspend)] {
-            assert_eq!(begin(power, Some((620, false))), (None, None), "the game goes on");
-            assert_eq!(begin(power, Some((620, true))), (Some(620), None));
+            assert_eq!(know(power, &[(620, true)]), (vec![], None), "the game goes on");
+            assert_eq!(know(power, &[(620, false), (440, true)]), (vec![620], None));
+        }
+        // A later look: 620 had only begun to start, or was told to close.
+        for (power, left) in [(None, vec![440]), (Some(Power::TurnOff), vec![620, 440])] {
+            let mut wait = ExitWait { since: std::time::Instant::now(), power, update: false, closed: Some(vec![620, 440]) };
+            assert_eq!(wait.know(&[(620, true), (440, false)], Some(620)), None);
+            assert_eq!(wait.closed, Some(left));
         }
     }
 

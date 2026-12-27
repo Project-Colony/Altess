@@ -180,10 +180,10 @@ pub fn cloud_open(steam_id: SteamId) -> Vec<(AppId, PathBuf)> {
     read(&cloud_open_path(steam_id)).unwrap_or_default()
 }
 
-/// The games of that list that still run, also those that an earlier Aurora has
-/// left running. This reads `/proc` for about a tenth of a second for each game.
-pub fn still_open(steam_id: SteamId) -> Vec<AppId> {
-    cloud_open(steam_id).into_iter().filter(|(_, dir)| crate::launch::in_use(dir)).map(|(app, _)| app).collect()
+/// The games of that list, each with whether it still runs, also when an earlier
+/// Aurora has started it. This reads `/proc` for about a tenth of a second for each.
+pub fn which_run(steam_id: SteamId) -> Vec<(AppId, bool)> {
+    cloud_open(steam_id).into_iter().map(|(app, dir)| (app, crate::launch::in_use(&dir))).collect()
 }
 
 pub fn add_cloud_open(steam_id: SteamId, app_id: AppId, install_dir: &Path) {
@@ -373,12 +373,12 @@ mod tests {
                 runs.push(std::process::Command::new("sleep").arg("60").current_dir(dir).spawn().unwrap());
             }
         }
-        assert_eq!(still_open(ME), [1, 3], "two at a time, and not the one that has closed");
+        assert_eq!(which_run(ME), [(1, true), (2, false), (3, true)], "two at a time, and not the one that has closed");
         for mut run in runs {
             let _ = run.kill();
             let _ = run.wait();
         }
-        assert!(still_open(ME).is_empty());
+        assert!(which_run(ME).iter().all(|g| !g.1));
         (1..=3).for_each(|app| _ = remove_cloud_open(ME, app));
     }
 

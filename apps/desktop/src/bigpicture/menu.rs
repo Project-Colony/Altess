@@ -280,7 +280,7 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
             menu.closing = Some(now);
         }
         Some(MenuAction::Quit) => {
-            if menu.view != View::ConfirmQuit && f.app.exit_asks() {
+            if menu.view != View::ConfirmQuit && f.app.exit_asks(ui.ctx()) {
                 menu.set_view(View::ConfirmQuit);
                 ui.ctx().request_repaint();
             } else {
