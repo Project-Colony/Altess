@@ -59,6 +59,9 @@ pub enum Request {
     Vote { file_id: u64, up: bool },
     /// Add an item or guide to your favorites, or take it out.
     Favorite { app_id: AppId, file_id: u64, add: bool },
+    /// Whether you subscribe to these Workshop items of a game, and how you
+    /// rated them.
+    Marks { app_id: AppId, file_ids: Vec<u64> },
     /// Your friends' activity feed (`start` = 0 for the newest, else the
     /// `next` time of the page before). Read-only (madonchik123 PR #101).
     Activity { start: u64, language: String },
@@ -82,9 +85,19 @@ pub enum Response {
     Achievements { steam_id: SteamId, app_id: AppId, result: Result<Vec<model::Achievement>, String> },
     Voted { file_id: u64, up: bool, result: Result<(), String> },
     Favorited { file_id: u64, add: bool, result: Result<(), String> },
+    Marks { marks: Vec<(u64, Mark)> },
     Activity { start: u64, result: Result<crate::feed::Feed, String> },
     Explore { key: String, result: Result<crate::feed::Feed, String> },
     StatusPosted { result: Result<(), String> },
+}
+
+/// What you have to do with a shared file, as far as it is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mark {
+    pub subscribed: Option<bool>,
+    /// Your vote: `Some(true)` up, `Some(false)` down.
+    pub vote: Option<bool>,
+    pub reported: bool,
 }
 
 /// Kinds of shared files a game can have.
@@ -196,6 +209,10 @@ pub struct FileEntry {
     /// Flagged by Steam as sexual content.
     pub mature: bool,
     pub spoiler: bool,
+    /// The awards it was given, by Steam's number, and how many of each. Only
+    /// with the page of the file itself.
+    #[serde(default)]
+    pub awards: Vec<(u32, u32)>,
 }
 
 impl FileEntry {
@@ -408,6 +425,8 @@ pub struct Cache {
     pub achievements: crate::read_cache::ReadCache<(SteamId, AppId), Result<Vec<model::Achievement>, String>, 32>,
     /// Favorites you changed this session.
     pub favorites: HashMap<u64, bool>,
+    /// What you have to do with files, as Steam answered or as you changed it.
+    pub marks: HashMap<u64, Mark>,
     /// Pages of your friends' activity by their start time.
     pub activity: crate::read_cache::ReadCache<u64, Result<crate::feed::Feed, String>, 64>,
     /// Pages of the community-wide feed by [`crate::feed::ExploreQuery::key`].
@@ -415,6 +434,13 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// Items that are subscribed to now, or no longer.
+    pub fn subscribe(&mut self, ids: &[u64], on: bool) {
+        for id in ids {
+            self.marks.entry(*id).or_default().subscribed = Some(on);
+        }
+    }
+
     pub fn apply(&mut self, r: &Response) {
         match r {
             Response::Item { file_id, result } => {
@@ -445,6 +471,7 @@ impl Cache {
                 self.achievements.insert((*steam_id, *app_id), result.clone());
             }
             Response::Voted { file_id, up, result: Ok(()) } => {
+                self.marks.entry(*file_id).or_default().vote = Some(*up);
                 if let Some(Ok(item)) = self.items.get_mut(file_id) {
                     // Move our vote over in the counts.
                     match item.my_vote {
@@ -463,6 +490,7 @@ impl Cache {
             Response::Favorited { file_id, add, result: Ok(()) } => {
                 self.favorites.insert(*file_id, *add);
             }
+            Response::Marks { marks } => self.marks.extend(marks.iter().copied()),
             Response::Activity { start, result } => {
                 self.activity.insert(*start, result.clone());
             }
@@ -593,7 +621,12 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
     let out = |r: Response| sink(Event::Hub(r));
     if let Some(answer) = read_page(&web_or_anon, &req).await {
         return out(match (answer, req) {
-            (Response::Explore { key, result }, Request::Explore(q)) => Response::Explore { key, result: complete(&conn, result, &q.language).await },
+            (Response::Explore { key, mut result }, Request::Explore(q)) => {
+                if let Ok(feed) = &mut result {
+                    complete(&conn, me, &mut feed.posts, &q.language).await;
+                }
+                Response::Explore { key, result }
+            }
             (answer, _) => answer,
         });
     }
@@ -655,6 +688,7 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
             };
             out(Response::Favorited { file_id, add, result });
         }
+        Request::Marks { app_id, file_ids } => out(Response::Marks { marks: marks(&conn, app_id, &file_ids).await }),
         Request::Activity { start, language } => {
             let result = match web {
                 Ok(w) => crate::feed::activity(&w, me, start, &language).await,
@@ -677,24 +711,45 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
     }
 }
 
-/// Ask Steam about the shared files of a feed: the page leaves most authors
-/// out, and only its label (in the reader's language) tells a screenshot from
-/// artwork.
-async fn complete(conn: &Connection, mut result: Result<crate::feed::Feed, String>, language: &str) -> Result<crate::feed::Feed, String> {
-    if let Ok(f) = &mut result {
-        let ids: Vec<u64> = f.posts.iter().filter(|p| p.file_id != 0).map(|p| p.file_id).collect();
-        if !ids.is_empty() {
-            if let Ok(found) = details(conn, ids, language, false).await {
-                for d in found.iter().filter(|d| d.result() == 1) {
-                    for p in f.posts.iter_mut().filter(|p| p.file_id == d.publishedfileid()) {
-                        crate::feed::fill_from_details(p, d.creator(), d.file_type(), d.title(), d.time_created() as u64);
-                    }
-                }
+/// Ask Steam about the shared files among posts: the page leaves most authors
+/// out, and does not say how you rated them.
+pub(crate) async fn complete(conn: &Connection, me: SteamId, posts: &mut [crate::feed::Post], language: &str) {
+    let ids: Vec<u64> = posts.iter().filter(|p| p.file_id != 0).map(|p| p.file_id).collect();
+    if !ids.is_empty() {
+        let (found, votes) = tokio::join!(details(conn, ids.clone(), language, false), async { if me == 0 { Vec::new() } else { votes(conn, &ids).await } });
+        for d in found.iter().flatten().filter(|d| d.result() == 1) {
+            for p in posts.iter_mut().filter(|p| p.file_id == d.publishedfileid()) {
+                crate::feed::fill_from_details(p, d.creator(), d.file_type(), d.title(), d.time_created() as u64);
             }
         }
-        want_personas(conn, f.posts.iter().map(|p| p.author).collect());
+        for (id, mark) in votes {
+            posts.iter_mut().filter(|p| p.file_id == id).for_each(|p| p.my_vote = mark.vote);
+        }
     }
-    result
+    want_personas(conn, posts.iter().map(|p| p.author).collect());
+}
+
+/// How you rated these files, and whether you reported them.
+async fn votes(conn: &Connection, ids: &[u64]) -> Vec<(u64, Mark)> {
+    let answer: Result<CPublishedFileGetUserVoteSummaryResponse, _> = conn.call("PublishedFile.GetUserVoteSummary#1", &CPublishedFileGetUserVoteSummaryRequest { publishedfileids: ids.to_vec() }).await;
+    let vote = |s: &c_published_file_get_user_vote_summary_response::VoteSummary| if s.vote_for() { Some(true) } else if s.vote_against() { Some(false) } else { None };
+    answer.map(|r| r.summaries.iter().map(|s| (s.publishedfileid(), Mark { subscribed: None, vote: vote(s), reported: s.reported() })).collect()).unwrap_or_default()
+}
+
+/// What you have to do with items of a game's Workshop. An item that Steam says
+/// nothing about is left out.
+async fn marks(conn: &Connection, app_id: AppId, ids: &[u64]) -> Vec<(u64, Mark)> {
+    let mut out: HashMap<u64, Mark> = HashMap::new();
+    for ids in ids.chunks(100) {
+        let ask = CPublishedFileAreFilesInSubscriptionListRequest { appid: Some(app_id), publishedfileids: ids.to_vec(), listtype: Some(1), ..Default::default() };
+        let (lists, votes) = tokio::join!(conn.call::<_, CPublishedFileAreFilesInSubscriptionListResponse>("PublishedFile.AreFilesInSubscriptionList#1", &ask), votes(conn, ids));
+        out.extend(votes);
+        match lists {
+            Ok(r) => r.files.iter().for_each(|f| out.entry(f.publishedfileid()).or_default().subscribed = Some(f.inlist())),
+            Err(e) => tracing::warn!("subscriptions of {app_id}: {e}"),
+        }
+    }
+    out.into_iter().collect()
 }
 
 pub(crate) fn valid_http_url(raw: &str) -> Option<String> {
@@ -750,6 +805,7 @@ fn entry(d: &PublishedFileDetails) -> FileEntry {
         tags: d.tags.iter().filter(|t| !t.adminonly()).map(|t| if t.display_name().is_empty() { t.tag() } else { t.display_name() }.to_string()).filter(|t| !t.is_empty()).collect(),
         mature: d.maybe_inappropriate_sex() || d.content_descriptorids.iter().any(|c| MATURE.contains(c)),
         spoiler: d.spoiler_tag(),
+        awards: d.reactions.iter().map(|r| (r.reactionid(), r.count())).filter(|r| r.1 > 0).collect(),
     }
 }
 
@@ -788,6 +844,7 @@ async fn details(conn: &Connection, ids: Vec<u64>, language: &str, full: bool) -
         includeadditionalpreviews: Some(full),
         includechildren: Some(full),
         includevotes: Some(true),
+        includereactions: Some(full),
         short_description: Some(!full),
         language: Some(language_id(language)),
         ..Default::default()
@@ -852,11 +909,7 @@ async fn item(conn: &Connection, me: SteamId, file_id: u64, language: &str) -> R
         }
     }
     if me != 0 {
-        if let Ok(r) = conn.call::<_, CPublishedFileGetUserVoteSummaryResponse>("PublishedFile.GetUserVoteSummary#1", &CPublishedFileGetUserVoteSummaryRequest { publishedfileids: vec![file_id] }).await {
-            if let Some(s) = r.summaries.first() {
-                it.my_vote = if s.vote_for() { Some(true) } else if s.vote_against() { Some(false) } else { None };
-            }
-        }
+        it.my_vote = votes(conn, &[file_id]).await.first().and_then(|v| v.1.vote);
     }
     Ok(it)
 }
@@ -1255,6 +1308,18 @@ pub fn parse_thread(body: &str) -> Result<Thread, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_follow_what_steam_says_and_what_is_changed() {
+        let mut state = crate::State::default();
+        let mark = |state: &crate::State, id: u64| state.hub.marks.get(&id).copied().unwrap_or_default();
+        state.apply(&Event::Hub(Response::Marks { marks: vec![(1, Mark { subscribed: Some(true), vote: Some(false), reported: false })] }));
+        state.apply(&Event::WorkshopChanged { on: vec![2], off: vec![1] });
+        state.apply(&Event::WorkshopSubscribed { file_id: 3, result: Err("busy".into()) });
+        state.apply(&Event::Hub(Response::Voted { file_id: 1, up: true, result: Ok(()) }));
+        assert_eq!(mark(&state, 1), Mark { subscribed: Some(false), vote: Some(true), reported: false });
+        assert_eq!((mark(&state, 2).subscribed, mark(&state, 3).subscribed), (Some(true), None));
+    }
 
     #[test]
     fn reads_the_game_menu_of_someones_files() {

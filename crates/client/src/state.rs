@@ -910,7 +910,13 @@ impl State {
                     self.launching = None;
                 }
             }
-            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } => {}
+            Event::WorkshopSubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], true),
+            Event::WorkshopUnsubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], false),
+            Event::WorkshopChanged { on, off } => {
+                self.hub.subscribe(on, true);
+                self.hub.subscribe(off, false);
+            }
+            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } | Event::WorkshopChangeDone { .. } => {}
             Event::WorkshopResults { .. } | Event::WorkshopSubscribed { .. } | Event::WorkshopSync { .. } | Event::FreeLicense { .. } => {}
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
