@@ -848,6 +848,7 @@
 "Nothing in the folder is deleted. Adding it again brings its games back." = "文件夹中的内容不会被删除。重新添加后，其中的游戏会再次出现。"
 "Repaired files and folders: {n}" = "已修复的文件和文件夹：{n}"
 "Not enough space|steam" = "空间不足"
+"The folder of this game already has files here." = "此游戏的文件夹在这里已有文件。"
 "Wait for the file operation to finish first." = "请先等待文件操作完成。"
 "Create Dynamic Collection" = "创建动态收藏"
 "Save as Dynamic Collection" = "保存为动态收藏"

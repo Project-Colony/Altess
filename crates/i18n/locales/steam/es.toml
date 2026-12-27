@@ -848,6 +848,7 @@
 "Nothing in the folder is deleted. Adding it again brings its games back." = "No se borra nada de la carpeta. Si vuelves a añadirla, sus juegos vuelven a aparecer."
 "Repaired files and folders: {n}" = "Archivos y carpetas reparados: {n}"
 "Not enough space|steam" = "No hay suficiente espacio"
+"The folder of this game already has files here." = "La carpeta de este juego ya contiene archivos aquí."
 "Wait for the file operation to finish first." = "Espera primero a que termine la operación con los archivos."
 "Create Dynamic Collection" = "Crear una colección dinámica"
 "Save as Dynamic Collection" = "Guardar como colección dinámica"

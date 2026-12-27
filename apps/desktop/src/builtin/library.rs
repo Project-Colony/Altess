@@ -3720,6 +3720,9 @@ impl Library {
                     dlg.library = p;
                 }
             }
+            if dlg.has_files() {
+                ui.label(w::text(t!("The folder of this game already has files here."), 12.5, t.text_dim));
+            }
             if dlg.choose_platform {
                 ui.add_space(8.0);
                 ui.label(w::text_medium(t!("Version"), 12.5, t.text_dim));
@@ -3733,7 +3736,7 @@ impl Library {
             let size = dlg.size(ctx);
             if size > 0 {
                 ui.label(w::text(t!("Space required: {size}", size = ui::bytes(size)), 13.5, t.text));
-                if fs4_free(&dlg.library).is_some_and(|f| f < size) {
+                if !dlg.has_files() && fs4_free(&dlg.library).is_some_and(|f| f < size) {
                     ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Not enough free space on this drive.")), 13.0, t.danger));
                 }
             }
@@ -4622,6 +4625,8 @@ pub(crate) struct InstallDialog {
     app: AppId,
     libraries: Vec<std::path::PathBuf>,
     library: std::path::PathBuf,
+    /// The library in which the folder of the game has files already.
+    found: Option<std::path::PathBuf>,
     desktop: bool,
     /// The build to download, "windows" or "linux".
     platform: String,
@@ -4634,7 +4639,19 @@ pub(crate) struct InstallDialog {
 }
 
 impl InstallDialog {
+    /// Goes to the library that has files of the game, else to the usual one.
     pub(crate) fn new(app: AppId, ctx: &Ctx) -> Self {
+        let mut dlg = Self::unsearched(app, ctx);
+        let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
+        dlg.found = owned.and_then(|o| client::download::library_with_files(o, std::iter::once(&dlg.library).chain(&dlg.libraries))).cloned();
+        if let Some(found) = &dlg.found {
+            dlg.library = found.clone();
+        }
+        dlg
+    }
+
+    /// Without a look for files, which reads the disks.
+    fn unsearched(app: AppId, ctx: &Ctx) -> Self {
         let mut libraries = ctx.local.libraries.clone();
         if libraries.is_empty() {
             let default = client::store::config_dir().join("Library");
@@ -4644,7 +4661,13 @@ impl InstallDialog {
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
         let choose_platform = cfg!(not(windows)) && owned.is_some_and(|o| client::download::has_build(o, "linux") && client::download::has_build(o, "windows"));
         let library = super::storage_ui::usual_library(&libraries).unwrap_or_default();
-        Self { app, libraries, library, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
+        Self { app, libraries, library, found: None, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
+    }
+
+    /// The files that are there take part of the room that the game needs. The
+    /// download counts them before it begins.
+    fn has_files(&self) -> bool {
+        self.found.as_ref() == Some(&self.library)
     }
 
     /// Download size of the chosen build (base game, no DLC).
@@ -6839,8 +6862,10 @@ mod themed_library_tests {
 pub(crate) struct InstallPlan {
     /// Library folders with their free space.
     pub libraries: Vec<(std::path::PathBuf, u64)>,
-    /// The one with the most free space.
+    /// The one with files of the game, else the usual one.
     pub default: std::path::PathBuf,
+    /// The one with files of the game.
+    pub found: Option<std::path::PathBuf>,
     /// Size on disk.
     pub size: u64,
     pub choose_platform: bool,
@@ -6852,7 +6877,7 @@ impl Library {
         d.platform = platform.into();
         let libraries = d.libraries.iter().map(|l| (l.clone(), fs4_free(l).unwrap_or(0))).collect();
         let size = d.size(ctx);
-        InstallPlan { libraries, default: d.library, size, choose_platform: d.choose_platform }
+        InstallPlan { libraries, default: d.library, found: d.found, size, choose_platform: d.choose_platform }
     }
 
     /// Install to a chosen folder, with a desktop shortcut afterwards if asked.

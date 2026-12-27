@@ -848,6 +848,7 @@
 "Nothing in the folder is deleted. Adding it again brings its games back." = "Файлы в папке не удаляются. Если добавить её снова, игры вернутся в библиотеку."
 "Repaired files and folders: {n}" = "Исправлено файлов и папок: {n}"
 "Not enough space|steam" = "Недостаточно места"
+"The folder of this game already has files here." = "В папке этой игры здесь уже есть файлы."
 "Wait for the file operation to finish first." = "Сначала дождитесь окончания операции с файлами."
 "Create Dynamic Collection" = "Динамическая"
 "Save as Dynamic Collection" = "Сохранить как динамическую коллекцию"

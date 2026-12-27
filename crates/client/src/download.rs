@@ -308,6 +308,14 @@ pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
     depot::install::validate_folder_name(trimmed).map_err(|e| e.to_string())
 }
 
+/// The first of these libraries in which the folder of this game has files. An
+/// install there keeps those that are right and fetches the rest.
+pub fn library_with_files<'a>(app: &OwnedApp, libraries: impl IntoIterator<Item = &'a PathBuf>) -> Option<&'a PathBuf> {
+    let folder = install_folder_name(app).ok()?;
+    let has_files = |l: &&PathBuf| std::fs::read_dir(l.join("steamapps").join("common").join(&folder)).is_ok_and(|mut files| files.next().is_some());
+    libraries.into_iter().find(has_files)
+}
+
 /// How a download ends that makes room for another one. It is in the queue
 /// again by then, and its files stay.
 pub(crate) const SET_ASIDE: &str = "set aside";
@@ -1201,6 +1209,29 @@ mod cancel_tests {
         assert_eq!(install_folder_name(&mk("", "NUL")).is_err(), cfg!(windows));
         assert_eq!(install_folder_name(&mk("Half-Life 2", "HL2")).unwrap(), "Half-Life 2");
         assert_eq!(install_folder_name(&mk("", "Half-Life: Source")).unwrap(), "Half-Life_ Source");
+    }
+}
+
+#[cfg(test)]
+mod found_files_tests {
+    use super::*;
+
+    #[test]
+    fn a_game_goes_where_its_files_are() {
+        let top = std::env::temp_dir().join(format!("sir-found-{}", std::process::id()));
+        let libraries = ["one", "two", "three"].map(|l| top.join(l));
+        let app = OwnedApp { app_id: 1, name: "The Game".into(), install_dir: "Game".into(), ..Default::default() };
+        let folder = |l: &Path| l.join("steamapps").join("common").join("Game");
+        assert_eq!(library_with_files(&app, &libraries), None, "no library is there");
+        std::fs::create_dir_all(folder(&libraries[0])).unwrap();
+        for l in &libraries[1..] {
+            std::fs::create_dir_all(folder(l)).unwrap();
+            std::fs::write(folder(l).join("game.pak"), "x").unwrap();
+        }
+        assert_eq!(library_with_files(&app, &libraries), Some(&libraries[1]), "an empty folder says nothing");
+        assert_eq!(library_with_files(&app, libraries.iter().rev()), Some(&libraries[2]));
+        assert_eq!(library_with_files(&OwnedApp { install_dir: "../two".into(), ..app }, &libraries), None);
+        let _ = std::fs::remove_dir_all(&top);
     }
 }
 
