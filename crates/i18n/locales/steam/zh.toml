@@ -1716,6 +1716,12 @@
 "Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Aurora uses the same files." = "Steam 不允许此帐户下载该工具。请在官方 Steam 客户端中安装（库，筛选“工具”）：Aurora 使用相同的文件。"
 "No Proton is installed. The settings list the versions you can install." = "未安装 Proton。设置中列出了可以安装的版本。"
 
+# --- Shared copies, before a game ---
+"All copies of {name} are in use" = "{name} 的所有副本都在使用中"
+"In use by your Steam Family: {names}" = "您的 Steam 家庭中的当前使用者：{names}"
+"If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet." = "如果没有空闲的副本，Steam 可能会在几分钟后关闭游戏。也可能已有副本空出，只是 Aurora 尚未得知。"
+"Start anyway" = "仍然启动"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "云过期"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "您上次在“{machine}”上玩 {name}（{when}），那份存档还没有上传到云端。（{state}）"

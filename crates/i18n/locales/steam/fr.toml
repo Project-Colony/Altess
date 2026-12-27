@@ -1716,6 +1716,12 @@
 "Steam doesn't let this account download this tool. Install it in the official Steam client (Library, filter Tools): Aurora uses the same files." = "Steam n'autorise pas ce compte à télécharger cet outil. Installez-le dans le client Steam officiel (Bibliothèque, filtre Outils) : Aurora utilise les mêmes fichiers."
 "No Proton is installed. The settings list the versions you can install." = "Aucun Proton n'est installé. Les paramètres listent les versions que vous pouvez installer."
 
+# --- Shared copies, before a game ---
+"All copies of {name} are in use" = "Toutes les copies de {name} sont utilisées"
+"In use by your Steam Family: {names}" = "Utilisé par votre famille Steam : {names}"
+"If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet." = "Si aucune copie n'est libre, Steam peut fermer le jeu au bout de quelques minutes. Une copie s'est peut-être libérée sans qu'Aurora le sache encore."
+"Start anyway" = "Lancer quand même"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Cloud obsolète"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Vous avez joué à {name} sur « {machine} » ({when}). Cette sauvegarde n'est pas encore sur le cloud ({state})."
