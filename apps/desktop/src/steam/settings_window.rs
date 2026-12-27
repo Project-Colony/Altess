@@ -38,6 +38,8 @@ pub struct State {
     asked: bool,
     /// It is on screen.
     seen: bool,
+    /// The settings were on screen in the last frame, here or over a game.
+    shown: bool,
     /// A button here opened something in the main window, which has to come to
     /// the front, or out of the tray.
     pub to_main: bool,
@@ -49,6 +51,11 @@ impl State {
     pub fn show(&mut self, arg: Option<&str>) -> bool {
         self.asked = true;
         !std::mem::replace(&mut self.open, true) && arg.is_none()
+    }
+
+    /// Whether the settings went since the last frame, in whatever way.
+    pub fn went(&mut self, shown: bool) -> bool {
+        std::mem::replace(&mut self.shown, shown) && !shown
     }
 
     /// Nobody is signed in: the window goes with the account it was about, and
@@ -179,11 +186,16 @@ fn reopen(ctx: &Context, id: ViewportId) {
 /// A window of the Steam interface: the light at its top edge, the three
 /// buttons, the edges to resize it by. `size` is the first size and the
 /// smallest one. False once it has been closed.
-pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
+pub fn window(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], add: impl FnMut(&mut Ui)) -> bool {
+    window_from(ctx, id, title, size, size, add)
+}
+
+/// [`window`] that can be made smaller than it opens, down to `least`.
+pub fn window_from(ctx: &Context, id: ViewportId, title: &str, size: [f32; 2], least: [f32; 2], mut add: impl FnMut(&mut Ui)) -> bool {
     ctx.with_plugin(|wheel: &mut Wheel| _ = wheel.windows.entry(id).or_default());
     let mut open = true;
-    ctx.show_viewport_immediate(id, builder(ctx, id, title, size, size), |ui, _| {
-        open &= framed(ui, id, size, 1.0, |ui| {
+    ctx.show_viewport_immediate(id, builder(ctx, id, title, size, least), |ui, _| {
+        open &= framed(ui, id, least, 1.0, |ui| {
             crate::chrome::drag_area(ui, ui.max_rect().with_max_y(32.0), true);
             add(ui);
         });
@@ -495,6 +507,12 @@ mod tests {
         assert!(state.signed_out() && !state.open);
         assert!(!state.signed_out(), "only once");
         assert!(!state.show(Some("family")), "a link names the page");
+    }
+
+    #[test]
+    fn the_settings_go_once() {
+        let mut state = State::default();
+        assert_eq!([false, true, true, false, false, true].map(|shown| state.went(shown)), [false, false, false, true, false, false]);
     }
 
     #[test]

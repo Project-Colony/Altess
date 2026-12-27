@@ -331,7 +331,7 @@ impl Screenshots {
         }
         let chosen = || items.iter().filter(|i| self.view.chosen.contains(&i.key()));
         let bin = place(48.0);
-        if glyph_button(ui, bin, glyphs::TRASH, t!("Delete"), false, some).clicked() {
+        if glyph_button(ui, bin, glyphs::BIN, t!("Delete"), false, some).clicked() {
             let ask = self.delete.is_none();
             self.delete = ask.then(|| chosen().cloned().collect());
             self.view.bin = ask.then_some(bin);
@@ -841,7 +841,7 @@ impl Screenshots {
         {
             crate::links::open_http(&page);
         }
-        if glyph_button(ui, place(48.0), glyphs::TRASH, t!("Delete"), false, !self.deleting.contains(&item.key())).clicked() {
+        if glyph_button(ui, place(48.0), glyphs::BIN, t!("Delete"), false, !self.deleting.contains(&item.key())).clicked() {
             (self.delete, self.view.bin) = (Some(vec![item.clone()]), None);
         }
         first - 8.0

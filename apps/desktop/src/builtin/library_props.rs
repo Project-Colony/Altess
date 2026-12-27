@@ -709,7 +709,7 @@ impl Library {
                 }
             },
         );
-        section(ui, t, t!("In-game overlay"), t!("Open friends and chat with Shift+Tab while playing."), |ui| {
+        section(ui, t, t!("In-game overlay"), &t!("Open friends and chat with {keys} while playing.", keys = crate::overlay_keys::current().overlay.label()), |ui| {
             if ui.add(crate::builtin::settings::toggle(&mut s.overlay_on)).changed() {
                 client::set_app_overlay(app, s.overlay_on);
             }
@@ -844,7 +844,7 @@ impl Library {
                             }
                         }
                         let (icon, label, cmd) = if d.paused {
-                            (icons::PLAY, t!("Resume download"), Command::ResumeDownload { app_id: app })
+                            (icons::PLAY, t!("Resume download"), Command::StartDownload { app_id: app })
                         } else {
                             ("\u{E39E}", t!("Pause download"), Command::PauseDownload { app_id: app })
                         };

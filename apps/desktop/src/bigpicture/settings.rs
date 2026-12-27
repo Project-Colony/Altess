@@ -867,7 +867,7 @@ fn rows(bp: &mut BigPicture, f: &mut Frame, ctx: &egui::Context) -> Vec<Row> {
                 toggle(
                     "ov-enabled",
                     t!("Show the overlay in games"),
-                    t!("Open in supported games with Shift+Tab or Guide. Applies on the next game launch."),
+                    &t!("Open in supported games with {keys} or Guide. Applies on the next game launch.", keys = flags.overlay_keys.overlay.label()),
                     flags.overlay_enabled,
                     flag(|x| &mut x.overlay_enabled),
                 ),

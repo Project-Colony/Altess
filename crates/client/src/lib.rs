@@ -39,9 +39,12 @@ pub mod game_inventory;
 pub mod game_servers;
 mod input_config;
 pub mod account;
+mod chat;
 pub mod chat_groups;
 mod chat_attachments;
+mod devices;
 mod notify;
+mod notify_prefs;
 pub mod pads;
 pub(crate) mod vpad;
 
@@ -57,6 +60,7 @@ mod private_apps;
 pub mod screenshots;
 mod friend_categories;
 pub mod support;
+pub mod voice;
 mod pics;
 mod session;
 #[cfg_attr(windows, allow(dead_code))]
@@ -65,6 +69,7 @@ pub mod state;
 pub mod store;
 
 pub use auth::Guard;
+pub use cloud_game::machine_name;
 pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
@@ -81,7 +86,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -154,7 +159,13 @@ pub enum Command {
     /// for "+connect_lobby <id>", else GameRichPresenceJoinRequested_t).
     /// Start a game that isn't running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
+    /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
+    /// Add a reaction to a message of a chat with a friend, or take it back.
+    /// See [`model::MessageReaction`] for the form of `reaction`.
+    UpdateFriendReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
+    /// Ask Steam for the emoticons, stickers and chat effects you own.
+    LoadEmoticons,
     SendChatAttachment { recipient: ChatRecipient, attachment: ChatAttachment },
     /// Invite a friend into the running game's lobby: lets them in (private
     /// lobbies) and sends a game invite that joins it.
@@ -193,6 +204,7 @@ pub enum Command {
     OpenChatGroup { group_id: GroupChatId },
     /// Fetch message history for a group chat channel (`before`: `(server_timestamp, ordinal)` for older messages).
     LoadGroupHistory { group_id: GroupChatId, chat_id: ChatRoomId, before: Option<(u32, u32)> },
+    /// `text` is markup, see [`model::chat::encode_mentions`] and [`model::chat::escape`].
     SendGroupMessage { group_id: GroupChatId, chat_id: ChatRoomId, text: String },
     AckGroupMessage { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32 },
     /// Create a new group chat with optional initial name and invited friends.
@@ -305,12 +317,21 @@ pub enum Command {
     LoadNotifications,
     /// Mark notifications as read (empty = all).
     MarkNotificationsRead { ids: Vec<u64> },
+    /// Change where each kind of notification shows (the whole list).
+    SetNotifyPrefs(model::NotifyPrefs),
+    /// Which emails the account refuses.
+    LoadEmailOptOut,
+    SetEmailOptOut(model::EmailOptOut),
     /// Your Steam Support requests.
     LoadSupportTickets,
     /// The messages in one support request.
     LoadSupportTicket { id: String, url: String },
     /// Steam Guard, authenticator, phone, remembered devices (read only).
     LoadAccountSecurity,
+    /// The computers, phones and browsers signed in to the account.
+    LoadDevices,
+    /// Sign one of them out, by its [`model::SignedInDevice::id`].
+    SignOutDevice { id: u64 },
     /// Purchase history: the first page, or the next after `cursor`.
     LoadPurchases { language: String, cursor: Option<String> },
     /// Licenses and product key activations.
@@ -364,15 +385,19 @@ pub enum Command {
     /// Install or update a game (queued; one download runs at a time).
     Install(download::InstallRequest),
     PauseDownload { app_id: AppId },
+    /// Go on after a pause that Aurora made by itself. For the player it is
+    /// `StartDownload`: what was asked for doesn't wait for any hours.
     ResumeDownload { app_id: AppId },
     CancelDownload { app_id: AppId },
     /// Delete an installed Proton, runtime or the redistributables.
     RemoveTool { tool: model::InstalledGame },
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
-    ReorderDownloads(Vec<AppId>),
-    /// Start this queued game at once. The one that is downloading comes next,
-    /// and goes on from what it has. Ends a pause of all downloads.
+    /// `moved`: the one that the player has given another place.
+    ReorderDownloads { order: Vec<AppId>, moved: AppId },
+    /// Start this queued game at once, or go on with the one that is paused. Another
+    /// one that is downloading comes next, and goes on from what it has. Ends
+    /// a pause of all downloads.
     StartDownload { app_id: AppId },
     /// Pause all downloads, or let them go on: while they are paused the
     /// queue doesn't move either.
@@ -380,8 +405,11 @@ pub enum Command {
     /// Forget these finished or failed downloads.
     ClearDownloads(Vec<AppId>),
     /// Whether downloads may resume by themselves on startup ("Automatic
-    /// updates"). Sent at launch and whenever the setting changes.
+    /// updates"), and whether updates that Aurora has queued by itself may run.
+    /// Sent at launch and whenever the setting changes.
     SetAutoDownloads(bool),
+    /// When these updates may run otherwise.
+    UpdateRules(download::UpdateRules),
     /// Measure every download region from this PC.
     ProbeRegions,
     /// Download from this Steam region (`None` = automatic), or prefer one
@@ -425,6 +453,9 @@ pub enum Command {
     WishlistRemove { app_id: AppId },
     /// Put wishlisted `app_id` at `to` (0-based in "Your rank" order).
     WishlistMove { app_id: AppId, to: usize },
+    /// Something may have been paid in the web window: ask again for the cart, the
+    /// wallet and the wishlist. A few seconds later, as such news comes in bursts.
+    MaybePaid,
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
@@ -440,6 +471,8 @@ pub enum Command {
     Screenshots(screenshots::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
+    /// Voice chat: calls, its settings and the microphone test.
+    Voice(model::voice::VoiceOp),
     LogOut,
 }
 
@@ -466,6 +499,8 @@ impl std::fmt::Debug for Command {
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
             Command::JoinRunningGame { app_id, friend, connect } => f.debug_struct("JoinRunningGame").field("app_id", app_id).field("friend", friend).field("connect", connect).finish(),
             Command::SendMessage { to, text } => f.debug_struct("SendMessage").field("to", to).field("text", text).finish(),
+            Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateFriendReaction").field("friend", friend).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
+            Command::LoadEmoticons => f.write_str("LoadEmoticons"),
             Command::SendChatAttachment { recipient, .. } => f.debug_struct("SendChatAttachment").field("recipient", recipient).finish_non_exhaustive(),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
@@ -556,9 +591,14 @@ impl std::fmt::Debug for Command {
             Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
             Command::LoadNotifications => f.write_str("LoadNotifications"),
             Command::MarkNotificationsRead { ids } => f.debug_struct("MarkNotificationsRead").field("ids", ids).finish(),
+            Command::SetNotifyPrefs(prefs) => f.debug_tuple("SetNotifyPrefs").field(prefs).finish(),
+            Command::LoadEmailOptOut => f.write_str("LoadEmailOptOut"),
+            Command::SetEmailOptOut(out) => f.debug_tuple("SetEmailOptOut").field(out).finish(),
             Command::LoadSupportTickets => f.write_str("LoadSupportTickets"),
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
+            Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
             Command::LoadPurchases { language, cursor } => f.debug_struct("LoadPurchases").field("language", language).field("cursor", cursor).finish(),
             Command::LoadLicenses { language } => f.debug_struct("LoadLicenses").field("language", language).finish(),
             Command::LoadFamily { language } => f.debug_struct("LoadFamily").field("language", language).finish(),
@@ -595,11 +635,12 @@ impl std::fmt::Debug for Command {
             Command::ResumeDownload { app_id } => f.debug_struct("ResumeDownload").field("app_id", app_id).finish(),
             Command::CancelDownload { app_id } => f.debug_struct("CancelDownload").field("app_id", app_id).finish(),
             Command::RemoveTool { tool } => f.debug_struct("RemoveTool").field("app_id", &tool.app_id).finish(),
-            Command::ReorderDownloads(ids) => f.debug_tuple("ReorderDownloads").field(ids).finish(),
+            Command::ReorderDownloads { order, moved } => f.debug_struct("ReorderDownloads").field("order", order).field("moved", moved).finish(),
             Command::StartDownload { app_id } => f.debug_struct("StartDownload").field("app_id", app_id).finish(),
             Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
             Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),
             Command::SetAutoDownloads(on) => f.debug_tuple("SetAutoDownloads").field(on).finish(),
+            Command::UpdateRules(rules) => f.debug_tuple("UpdateRules").field(rules).finish(),
             Command::ProbeRegions => f.write_str("ProbeRegions"),
             Command::DownloadRegion { cell_id, host } => f.debug_struct("DownloadRegion").field("cell_id", cell_id).field("host", host).finish(),
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),
@@ -624,6 +665,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistAdd { app_id } => f.debug_struct("WishlistAdd").field("app_id", app_id).finish(),
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
+            Command::MaybePaid => f.write_str("MaybePaid"),
             Command::LoadCart => f.write_str("LoadCart"),
             Command::CartAdd { package_id, gift, gift_to } => f.debug_struct("CartAdd").field("package_id", package_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
@@ -632,6 +674,7 @@ impl std::fmt::Debug for Command {
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::Screenshots(_) => f.write_str("Screenshots"),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
+            Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
     }
@@ -645,6 +688,8 @@ pub enum Event {
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.
     WebPageWaits,
+    /// Something may have been paid in the web window: the cart and the wallet can be old.
+    MaybePaid,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
@@ -713,7 +758,9 @@ pub enum Event {
     /// name, or `None` once it's done and the game starts next.
     InstallScript { app_id: AppId, step: Option<String> },
     /// Steam Cloud is syncing a game's saves (before launch or after exit).
-    CloudSyncing { app_id: AppId },
+    /// `sends`: saves of this computer go up, if there are new ones. Without
+    /// it they are only looked at, or come down.
+    CloudSyncing { app_id: AppId, sends: bool },
     /// Result of a Steam Cloud sync. `held_launch` is set when the game
     /// wasn't started because of conflicts (its launch arguments).
     CloudReport { report: model::CloudReport, held_launch: Option<LaunchArgs> },
@@ -731,6 +778,10 @@ pub enum Event {
     Message(ChatMessage),
     Typing { from: SteamId },
     History { friend: SteamId, messages: Vec<ChatMessage> },
+    /// `reactor` reacted to a message of the chat with `friend`, or took it back.
+    MessageReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, reactor: SteamId, is_add: bool },
+    /// The emoticons, stickers and chat effects you own.
+    Emoticons(model::chat::Emoticons),
     ChatGroups(Vec<ChatGroup>),
     ChatGroupUpdated(ChatGroup),
     GroupHeaderUpdated(ChatGroup),
@@ -817,9 +868,15 @@ pub enum Event {
     Notifications(model::Notifications),
     /// New notifications just arrived (for a toast).
     NotificationsArrived(Vec<model::Notification>),
+    /// Where each kind of notification shows; `None` when Steam didn't say.
+    NotifyPrefs(Option<model::NotifyPrefs>),
+    EmailOptOut(Result<model::EmailOptOut, String>),
     SupportTickets(Result<Vec<model::SupportTicket>, String>),
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),
+    Devices(Result<Vec<model::SignedInDevice>, String>),
+    /// Answer to [`Command::SignOutDevice`].
+    DeviceSignedOut { id: u64, result: Result<(), String> },
     /// A page of purchase history; `more` is true when it continues the list.
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),
@@ -899,6 +956,7 @@ pub enum Event {
     Hub(hub::Response),
     /// Answer to a [`Command::Screenshots`] request.
     Screenshots(screenshots::Response),
+    Voice(model::voice::VoiceEvent),
 }
 
 /// How the client is connected to Steam right now.

@@ -1,6 +1,7 @@
 //! A snapshot of the session built purely from [`Event`]s.
 
 use crate::{Event, Guard};
+use model::voice::{AudioDevice, VoiceEvent};
 use model::{
     AppId, ChatGroup, ChatMessage, ChatRoomId, GroupBanInfo, GroupChatId, GroupInviteInfo, GroupInviteLink, GroupMessage, OwnedApp, Persona,
     PersonaState, ProfileInfo, Relationship, SteamId, steam_id_to_account,
@@ -49,6 +50,8 @@ pub struct State {
     /// Last Steam Cloud result per game, and games syncing right now.
     pub cloud: HashMap<AppId, model::CloudReport>,
     pub cloud_syncing: std::collections::HashSet<AppId>,
+    /// Those of `cloud_syncing` whose saves are on their way up.
+    pub cloud_sending: std::collections::HashSet<AppId>,
     /// Games whose shaders are compiling before launch: (done, total).
     pub shader_compiling: HashMap<AppId, (u32, u32)>,
     /// Games whose install script is running before they start: the step.
@@ -82,9 +85,24 @@ pub struct State {
     pub groups: HashMap<SteamId, Result<Vec<model::UserGroup>, String>>,
     /// Card collections by (profile, game, foil).
     pub card_sets: HashMap<(SteamId, AppId, bool), Result<model::CardSet, String>>,
+    /// What the bell lists and counts: `sent_notifications` without the kinds
+    /// that the account keeps out of its feed.
     pub notifications: Option<model::Notifications>,
+    /// All of them, as Steam sent them.
+    pub sent_notifications: Option<model::Notifications>,
+    /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
+    pub notify_prefs: Option<model::NotifyPrefs>,
+    pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
+    /// The voice call you're in and who's ringing you.
+    pub voice: model::voice::VoiceState,
+    pub voice_settings: model::voice::VoiceSettings,
+    /// Microphones and speakers, once asked for.
+    pub voice_devices: (Vec<AudioDevice>, Vec<AudioDevice>),
+    /// The microphone test, and how loud the microphone is while it records.
+    pub mic_test: (model::voice::MicTest, f32),
     pub support_tickets: Option<Result<Vec<model::SupportTicket>, String>>,
     pub account_security: Option<Result<model::AccountSecurity, String>>,
+    pub devices: Option<Result<Vec<model::SignedInDevice>, String>>,
     /// Purchase history loaded so far (pages appended).
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
@@ -119,6 +137,8 @@ pub struct State {
     /// What the pages of the games opened so far show.
     pub game_pages: HashMap<AppId, crate::game_page::GamePage>,
     pub downloads: HashMap<AppId, model::DownloadStatus>,
+    /// The games that download next. An update that waits for its hours, or for
+    /// the player, is only in `download_requests`.
     pub download_queue: Vec<AppId>,
     /// What was asked for each game of the queue.
     pub download_requests: Vec<crate::download::InstallRequest>,
@@ -137,6 +157,8 @@ pub struct State {
     pub personas: HashMap<SteamId, Persona>,
     /// Your categories of friends, by name.
     pub friend_categories: Vec<model::FriendCategory>,
+    /// The emoticons, stickers and chat effects you own, once Steam has sent them.
+    pub emoticons: Option<model::chat::Emoticons>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -222,6 +244,12 @@ fn now() -> u64 {
 }
 
 impl State {
+    /// An update of this game has made room before its end, so its files are of
+    /// two builds.
+    pub fn half_updated(&self, id: AppId) -> bool {
+        self.download_requests.iter().any(|r| r.app_id == id && r.fetched.0 > 0)
+    }
+
     /// The `cc` of the store with this account's prices; `None` until known.
     pub fn store_country(&self) -> Option<String> {
         model::store_country(&self.wallet_country, self.wallet.map(|(_, currency)| currency), &self.country)
@@ -247,7 +275,11 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.notify_prefs = None;
+                    self.email_opt_out = None;
+                    self.devices = None;
                     self.friend_categories.clear();
+                    self.emoticons = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
                     self.wallet_country.clear();
@@ -407,11 +439,15 @@ impl State {
                     self.install_script.remove(app_id);
                 }
             },
-            Event::CloudSyncing { app_id } => {
+            Event::CloudSyncing { app_id, sends } => {
                 self.cloud_syncing.insert(*app_id);
+                if *sends {
+                    self.cloud_sending.insert(*app_id);
+                }
             }
             Event::CloudReport { report, held_launch } => {
                 self.cloud_syncing.remove(&report.app_id);
+                self.cloud_sending.remove(&report.app_id);
                 if held_launch.is_some() && self.launching == Some(report.app_id) {
                     self.launching = None;
                 }
@@ -425,11 +461,23 @@ impl State {
             Event::Notifications(n) => {
                 let mut notifications = n.clone();
                 notifications.items.sort_by_key(|n| std::cmp::Reverse(n.time));
-                self.notifications = Some(notifications);
+                self.sent_notifications = Some(notifications);
+                self.fill_feed();
             }
             Event::NotificationsArrived(_) => {}
+            Event::NotifyPrefs(prefs) => {
+                self.notify_prefs = prefs.clone();
+                self.fill_feed();
+            }
+            Event::EmailOptOut(r) => self.email_opt_out = Some(r.clone()),
             Event::SupportTickets(r) => self.support_tickets = Some(r.clone()),
             Event::AccountSecurity(r) => self.account_security = Some(r.clone()),
+            Event::Devices(r) => self.devices = Some(r.clone()),
+            Event::DeviceSignedOut { id, result } => {
+                if let (Ok(()), Some(Ok(devices))) = (result, &mut self.devices) {
+                    devices.retain(|d| d.id != *id);
+                }
+            }
             Event::Purchases { more, result } => match (more, &mut self.purchases, result) {
                 (true, Some(Ok(page)), Ok(next)) => {
                     page.rows.extend(next.rows.iter().cloned());
@@ -565,23 +613,33 @@ impl State {
             }
             Event::Message(m) => {
                 let chat = self.chats.get_or_default(m.friend);
-                // The server echoes our own messages; skip exact duplicates.
-                if !chat.iter().rev().take(5).any(|c| c.from == m.from && c.text == m.text && c.invite == m.invite && c.time.abs_diff(m.time) < 5) {
+                // Steam echoes our own messages. The time and the ordinal are the name of a message.
+                if !chat.iter().rev().any(|c| (c.time, c.ordinal) == (m.time, m.ordinal)) {
                     chat.push(m.clone());
                 }
                 if m.from != self.steam_id {
                     *self.unread.entry(m.friend).or_default() += 1;
                     self.typing.remove(&m.friend);
+                } else if let Some(e) = &mut self.emoticons {
+                    e.used_in(&m.raw, m.time);
                 }
             }
+            Event::MessageReaction { friend, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
+                let mine = *reactor == self.steam_id;
+                if let Some(m) = self.chats.get_mut(friend).and_then(|chat| chat.iter_mut().find(|m| (m.time, m.ordinal) == (*timestamp as u64, *ordinal))) {
+                    model::MessageReaction::count(&mut m.reactions, *reaction_type, reaction, mine, *is_add);
+                }
+                self.reaction_used(*reaction_type, reaction, mine && *is_add);
+            }
+            Event::Emoticons(e) => self.emoticons = Some(e.clone()),
             Event::Typing { from } => {
                 self.typing.insert(*from, now());
             }
             Event::History { friend, messages } => {
                 let chat = self.chats.get_or_default(*friend);
-                let newest_loaded = messages.last().map(|m| m.time).unwrap_or(0);
+                let newest_loaded = messages.last().map(|m| (m.time, m.ordinal));
                 let mut merged = messages.clone();
-                merged.extend(chat.iter().filter(|m| m.time > newest_loaded).cloned());
+                merged.extend(chat.iter().filter(|m| Some((m.time, m.ordinal)) > newest_loaded).cloned());
                 *chat = merged;
             }
             Event::ChatGroups(list) => {
@@ -685,6 +743,9 @@ impl State {
                     chat.push(m.clone());
                     chat.sort_by_key(|x| (x.time, x.ordinal));
                 }
+                if m.from == self.steam_id && let Some(e) = &mut self.emoticons {
+                    e.used_in(&m.raw, m.time);
+                }
                 if let Some(g) = self.chat_groups.get_mut(&m.group_id) {
                     let group_muted = g.unread_muted;
                     if let Some(ch) = g.channel_mut(m.chat_id) {
@@ -714,34 +775,10 @@ impl State {
             Event::GroupMessageReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, reactor, is_add } => {
                 if let Some(list) = self.group_messages.get_mut(&(*group_id, *chat_id)) {
                     if let Some(msg) = list.iter_mut().find(|m| m.time as u32 == *timestamp && m.ordinal == *ordinal) {
-                        let mine = *reactor == self.steam_id;
-                        if let Some(r) = msg.reactions.iter_mut().find(|r| r.reaction_type == *reaction_type && r.reaction == *reaction) {
-                            if *is_add {
-                                if !mine || !r.reacted {
-                                    r.count = r.count.saturating_add(1);
-                                }
-                                if mine {
-                                    r.reacted = true;
-                                }
-                            } else {
-                                if !mine || r.reacted {
-                                    r.count = r.count.saturating_sub(1);
-                                }
-                                if mine {
-                                    r.reacted = false;
-                                }
-                            }
-                            msg.reactions.retain(|r| r.count > 0);
-                        } else if *is_add {
-                            msg.reactions.push(model::MessageReaction {
-                                reaction_type: *reaction_type,
-                                reaction: reaction.clone(),
-                                count: 1,
-                                reacted: mine,
-                            });
-                        }
+                        model::MessageReaction::count(&mut msg.reactions, *reaction_type, reaction, *reactor == self.steam_id, *is_add);
                     }
                 }
+                self.reaction_used(*reaction_type, reaction, *is_add && *reactor == self.steam_id);
             }
             Event::GroupAck { group_id, chat_id, timestamp } => {
                 if let Some(ch) = self.chat_groups.get_mut(group_id).and_then(|g| g.channel_mut(*chat_id)) {
@@ -879,7 +916,7 @@ impl State {
                 self.downloads.insert(d.app_id, d.clone());
             }
             Event::DownloadQueue(q) => {
-                self.download_queue = q.iter().map(|r| r.app_id).collect();
+                self.download_queue = q.iter().filter(|r| !r.waits).map(|r| r.app_id).collect();
                 self.download_requests = q.clone();
             }
             Event::DownloadsHeld(on) => self.downloads_held = *on,
@@ -927,6 +964,13 @@ impl State {
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
+            Event::Voice(e) => match e {
+                VoiceEvent::State(v) => self.voice = v.clone(),
+                VoiceEvent::Settings(s) => self.voice_settings = s.clone(),
+                VoiceEvent::Devices { inputs, outputs } => self.voice_devices = (inputs.clone(), outputs.clone()),
+                VoiceEvent::MicTest { state, level } => self.mic_test = (*state, *level),
+                VoiceEvent::Ended(_) | VoiceEvent::Problem(_) => {}
+            },
             Event::LaunchMode { app_id, mode } => {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
@@ -946,6 +990,7 @@ impl State {
             | Event::WebLink(_)
             | Event::WebPageFailed(_)
             | Event::WebPageWaits
+            | Event::MaybePaid
             | Event::WebWindowToFront { .. } => {}
             Event::GameServerList { .. } | Event::LanServerList { .. } => {}
             Event::ServerPlayers { addr, result } => {
@@ -1063,6 +1108,13 @@ impl State {
         (had_unread && ts > 0).then_some(ts)
     }
 
+    /// A reaction of one's own makes its emoticon or sticker a recent one.
+    fn reaction_used(&mut self, reaction_type: i32, reaction: &str, add: bool) {
+        if add && let Some(e) = &mut self.emoticons {
+            e.used(reaction_type == 2, reaction.trim_matches(':'), now());
+        }
+    }
+
     /// True if the friend sent a typing notice in the last 8 seconds.
     pub fn is_typing(&self, id: SteamId) -> bool {
         self.typing.get(&id).is_some_and(|t| now().saturating_sub(*t) < 8)
@@ -1072,6 +1124,35 @@ impl State {
     /// changed: not connected, or Steam didn't give the list.
     pub fn app_private(&self, id: AppId) -> Option<bool> {
         self.private_apps.as_ref().filter(|_| self.link == crate::Link::Online).map(|apps| apps.contains(&id))
+    }
+
+    /// Whether the account wants a pop-up for this notification.
+    pub fn wants_toast(&self, n: &model::Notification) -> bool {
+        self.wants(n, model::NotifyPrefs::TOAST)
+    }
+
+    /// Whether the account wants this notification at `place`. Steam's word for
+    /// the single one counts where there is no choice for its kind.
+    fn wants(&self, n: &model::Notification, place: u32) -> bool {
+        match self.notify_prefs.as_ref().and_then(|prefs| prefs.targets(n.kind)) {
+            Some(targets) => targets & place != 0,
+            None => n.targets == 0 || n.targets & place != 0,
+        }
+    }
+
+    /// As in Steam's client, a kind that is kept out of the feed is neither
+    /// listed nor counted. Gifts, friend requests and confirmations that wait
+    /// for an answer have counts of their own and stay.
+    fn fill_feed(&mut self) {
+        let Some(mut feed) = self.sent_notifications.clone() else { return };
+        feed.items.retain(|n| {
+            let wanted = self.wants(n, model::NotifyPrefs::FEED);
+            if !wanted && !n.read {
+                feed.unread = feed.unread.saturating_sub(1);
+            }
+            wanted
+        });
+        self.notifications = Some(feed);
     }
 
     pub fn app_name(&self, id: AppId) -> Option<&str> {
@@ -1252,6 +1333,19 @@ mod family_tests {
     }
 
     #[test]
+    fn a_pop_up_follows_the_choice_for_its_kind_and_then_what_steam_says() {
+        let mut state = State::default();
+        let n = |kind, targets| model::Notification { kind, targets, ..Default::default() };
+        assert!(state.wants_toast(&n(2, 9)) && !state.wants_toast(&n(2, 3)) && state.wants_toast(&n(2, 0)));
+        state.apply(&Event::NotifyPrefs(Some(model::NotifyPrefs(vec![(2, 1), (4, 9)]))));
+        assert!(!state.wants_toast(&n(2, 9)) && state.wants_toast(&n(4, 1)));
+        assert!(!state.wants_toast(&n(10, 1)), "a kind without a choice");
+        // The choices belong to the account.
+        state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
+        assert!(state.notify_prefs.is_none());
+    }
+
+    #[test]
     fn private_games_are_known_only_from_steam_and_while_connected() {
         let mut state = State::default();
         state.apply(&Event::LoggedIn { steam_id: 20, account: "me".into() });
@@ -1337,6 +1431,26 @@ mod notification_tests {
         let ids: Vec<_> = state.notifications.unwrap().items.iter().map(|n| n.id).collect();
         assert_eq!(ids, [2, 3, 1, 4]);
     }
+
+    #[test]
+    fn the_bell_leaves_out_what_the_account_wants_nowhere() {
+        let mut state = State::default();
+        let item = |id, kind, read, targets| Notification { id, kind, read, targets, ..Default::default() };
+        // Of kind 7 there is no choice: Steam's word for each of them counts.
+        let items = vec![item(1, 4, false, 9), item(2, 4, true, 9), item(3, 8, false, 0), item(4, 7, false, 2), item(5, 7, false, 0)];
+        state.apply(&Event::Notifications(Notifications { items, unread: 4, pending_gifts: 1, ..Default::default() }));
+        let seen = |state: &State| {
+            let bell = state.notifications.as_ref().unwrap();
+            (bell.items.iter().map(|n| n.id).collect::<Vec<_>>(), bell.unread, bell.pending_gifts)
+        };
+        assert_eq!(seen(&state), (vec![1, 2, 3, 5], 3, 1));
+        // A choice counts at once, and gives back what it had hidden.
+        let choose = |state: &mut State, items| state.apply(&Event::NotifyPrefs(Some(model::NotifyPrefs(vec![(4, items), (8, 1), (2, 0)]))));
+        choose(&mut state, 0);
+        assert_eq!(seen(&state), (vec![3, 5], 2, 1));
+        choose(&mut state, 1);
+        assert_eq!(seen(&state), (vec![1, 2, 3, 5], 3, 1));
+    }
 }
 
 #[cfg(test)]
@@ -1372,6 +1486,7 @@ mod group_tests {
             reactions: Vec::new(),
             mentioned_me: false,
             media: Vec::new(),
+            ..Default::default()
         };
         s.apply(&Event::GroupMessage(msg.clone()));
         // Duplicate delivery is ignored.
@@ -1400,6 +1515,56 @@ mod group_tests {
         // Delete marks message deleted.
         s.apply(&Event::GroupMessageDeleted { group_id: 100, chat_id: 1, messages: vec![(50, 1)] });
         assert!(s.group_messages.get(&(100, 1)).unwrap()[0].deleted);
+    }
+
+    #[test]
+    fn a_message_is_known_by_its_time_and_ordinal() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let message = |raw: &str, name| ChatMessage::new(friend, me, raw, name);
+        let texts = |s: &State| s.chats.get(&friend).unwrap().iter().map(|m| (m.text.clone(), m.time, m.ordinal)).collect::<Vec<_>>();
+        // The same words again after a second, and twice in one second.
+        for name in [(50, 0), (51, 0), (51, 1)] {
+            s.apply(&Event::Message(message("ok", name)));
+            // The echo of Steam.
+            s.apply(&Event::Message(message("ok", name)));
+        }
+        assert_eq!(texts(&s), [("ok".into(), 50, 0), ("ok".into(), 51, 0), ("ok".into(), 51, 1)]);
+        // A history that ends in the middle of a second keeps what came after it.
+        s.apply(&Event::History { friend, messages: vec![message("hello", (40, 0)), message("ok", (50, 0)), message("ok", (51, 0))] });
+        assert_eq!(texts(&s).len(), 4);
+        s.apply(&Event::History { friend, messages: vec![] });
+        assert_eq!(texts(&s).len(), 4);
+    }
+
+    #[test]
+    fn a_reaction_counts_once_for_its_answer_and_its_notice() {
+        let (me, friend) = (76561197960265729, 76561197960265730);
+        let mut s = State { steam_id: me, ..Default::default() };
+        let owned = |name: &str| model::chat::Owned { name: name.into(), ..Default::default() };
+        s.apply(&Event::Emoticons(model::chat::Emoticons { emoticons: vec![owned("steamhappy")], stickers: vec![owned("Sticker_Hi")], effects: Vec::new() }));
+        s.apply(&Event::Message(ChatMessage::new(friend, friend, "hi", (50, 0))));
+        s.apply(&Event::Message(ChatMessage::new(friend, friend, "there", (50, 1))));
+        let react = |s: &mut State, reactor, (reaction_type, reaction): (i32, &str), is_add| {
+            s.apply(&Event::MessageReaction { friend, timestamp: 50, ordinal: 1, reaction_type, reaction: reaction.into(), reactor, is_add });
+            s.chats.get(&friend).unwrap()[1].reactions.iter().map(|r| (r.reaction.clone(), r.count, r.reacted)).collect::<Vec<_>>()
+        };
+        let happy = (1, ":steamhappy:");
+        react(&mut s, me, happy, true);
+        assert_eq!(react(&mut s, me, happy, true), [(":steamhappy:".into(), 1, true)]);
+        assert_eq!(react(&mut s, friend, happy, true), [(":steamhappy:".into(), 2, true)]);
+        react(&mut s, me, happy, false);
+        assert_eq!(react(&mut s, me, happy, false), [(":steamhappy:".into(), 1, false)]);
+        assert_eq!(react(&mut s, friend, happy, false), []);
+        // Taking back what nobody gave changes nothing.
+        assert_eq!(react(&mut s, me, happy, false), []);
+        assert_eq!(react(&mut s, me, (2, "Sticker_Hi"), true), [("Sticker_Hi".into(), 1, true)]);
+        assert!(s.chats.get(&friend).unwrap()[0].reactions.is_empty());
+        // What one reacted with is a recent emoticon or sticker, and another account has its own.
+        let e = s.emoticons.as_ref().unwrap();
+        assert!(e.emoticons[0].last_used > 0 && e.stickers[0].last_used > 0);
+        s.apply(&Event::LoggedIn { steam_id: friend, account: "other".into() });
+        assert!(s.emoticons.is_none());
     }
 
     #[test]
