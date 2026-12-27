@@ -1,6 +1,7 @@
 //! The card of a friend that comes up while the pointer rests on their picture.
 
 use super::friends::{Cx, away, game_name, main_name, nickname, state_line, state_word, tone};
+use crate::builtin::profile::backdrop;
 use client::Command;
 use egui::{Align, Color32, CornerRadius, Id, Order, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use i18n::t;
@@ -131,8 +132,13 @@ fn paint(ui: &Ui, cx: &Cx, p: &Persona, rect: Rect) {
     let profile = cx.state.profiles.get(&p.steam_id);
     let c = tone(p);
     ui.painter().add(egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) }.as_shape(rect, 0));
-    let drawn = profile.and_then(|i| i.mini_background.as_deref()).is_some_and(|url| w::paint_cover(ui, rect, url, CornerRadius::ZERO));
-    if !drawn {
+    let still = profile.and_then(|i| i.mini_background.as_deref()).and_then(|url| w::cover_texture(ui, &[url], rect.size())).map(|t| (t.id, t.size));
+    let film = profile.and_then(|i| i.mini_background_video.as_deref()).and_then(|url| backdrop::picture(ui, url));
+    if let Some((texture, size)) = film.or(still) {
+        // What does not fit is cut at the left and at the foot.
+        let uv = w::cover_uv(size, rect.size());
+        clip.image(texture, rect, uv.translate(vec2(1.0 - uv.right(), -uv.top())), Color32::WHITE);
+    } else {
         let light = rect.lerp_inside(vec2(0.2, 0.3));
         let reach = vec2(rect.width() * 0.8, rect.height() * 0.7) * std::f32::consts::SQRT_2;
         clip.add(s::shaded(rect, 16, 12, 0.0, |at| {
@@ -269,6 +275,32 @@ mod tests {
         let (texts, _) = b.frame(vec![]);
         assert!(texts.iter().all(|t| t.1.left() >= 0.0 && t.1.top() >= 0.0), "{texts:?}");
         assert_eq!(names(&b.frame(vec![Event::PointerMoved(pos2(150.0, 400.0))]).0), 1);
+    }
+
+    #[test]
+    fn the_film_of_a_card_takes_the_place_of_its_colors() {
+        let mut b = Bench::new(&[friend(2, "Nova", PersonaState::Online, None)]);
+        b.size = vec2(720.0, 900.0);
+        b.state.profiles.insert(2, model::ProfileInfo { steam_id: 2, mini_background_video: Some("https://example.com/card.mp4".into()), ..Default::default() });
+        b.frame(vec![]);
+        let row = place(&b.frame(vec![]).0, "Nova");
+        b.frame(vec![Event::PointerMoved(pos2(row.left() - 25.0, row.bottom()))]);
+        for _ in 0..12 {
+            b.frame(vec![]);
+        }
+        let film = b.egui.load_texture("film", egui::ColorImage::filled([64, 57], Color32::RED), Default::default());
+        let drawn = |b: &mut Bench| -> Vec<(Rect, Vec<Pos2>)> {
+            b.frame(vec![]);
+            b.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { (m.texture_id == film.id()).then(|| (m.calc_bounds(), m.vertices.iter().map(|v| v.uv).collect())) } else { None }).collect()
+        };
+        assert!(drawn(&mut b).is_empty(), "without a picture yet");
+        backdrop::tests::SHOWN.with_borrow_mut(|s| s.insert("https://example.com/card.mp4".into(), (film.id(), vec2(640.0, 570.0))));
+        let shown = drawn(&mut b);
+        // It fills the card, which is wide and low here: its foot is cut off.
+        let [(rect, uv)] = &shown[..] else { panic!("{shown:?}") };
+        assert_eq!(Some(*rect), b.egui.memory(|m| m.area_rect(Id::unique("steam-friend-card"))));
+        let uv = Rect::from_points(uv);
+        assert!(uv.min == Pos2::ZERO && (uv.right() - 1.0).abs() < 1e-5 && (0.3..0.6).contains(&uv.bottom()), "{uv:?}");
     }
 
     #[test]

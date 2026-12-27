@@ -36,8 +36,8 @@ pub struct State {
     pub profiles: crate::read_cache::ReadCache<SteamId, ProfileInfo, 64>,
     /// Loaded inventories by (account, app, context).
     pub inventories: crate::read_cache::ReadCache<(SteamId, AppId, u64), model::Inventory, 32>,
-    /// Market prices by (app, market hash name).
-    pub market_prices: crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 128>,
+    /// Market prices by (app, market hash name), all in [`State::wallet_currency`].
+    pub market_prices: crate::read_cache::ReadCache<(AppId, String), Result<model::MarketPrice, String>, 4096>,
     pub my_listings: Option<Result<model::MyListings, String>>,
     /// Why the last request for them failed. The list from before stays in `my_listings`.
     pub my_listings_error: Option<String>,
@@ -163,6 +163,8 @@ pub struct State {
     /// Proton versions and runtimes that Steam lists for Linux.
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
+    /// Wishlists of other people, in their order. One that is hidden is empty.
+    pub user_wishlists: crate::read_cache::ReadCache<SteamId, Result<Vec<(AppId, u64)>, String>, 64>,
     pub cart: Option<Vec<model::CartLine>>,
     /// The packages the account has a license of. A game can come in several.
     pub packages: std::collections::HashSet<u32>,
@@ -291,6 +293,11 @@ impl State {
         model::store_country(&self.wallet_country, self.wallet.map(|(_, currency)| currency), &self.country)
     }
 
+    /// The currency code of prices: the wallet's, and dollars without one.
+    pub fn wallet_currency(&self) -> i32 {
+        self.wallet.map(|w| w.1).filter(|c| *c > 0).unwrap_or(1)
+    }
+
     pub fn apply(&mut self, e: &Event) {
         match e {
             Event::Connecting => {
@@ -339,7 +346,11 @@ impl State {
             }
             Event::Level(l) => self.level = Some(*l),
             Event::Wallet { balance, currency, pending } => {
+                let before = self.wallet_currency();
                 self.wallet = Some((*balance, *currency));
+                if self.wallet_currency() != before {
+                    self.market_prices.clear();
+                }
                 self.wallet_pending = *pending;
             }
             Event::WalletCountry(c) => self.wallet_country = c.clone(),
@@ -349,20 +360,34 @@ impl State {
             Event::Inventory(inv) => {
                 self.inventories.insert((inv.steam_id, inv.app_id, inv.context_id), inv.clone());
             }
+            // Asked for with another wallet: by the account before, or before this one was known.
+            Event::MarketPrice { result: Ok(price), .. } if price.currency != self.wallet_currency() => {}
             Event::MarketPrice { app_id, hash_name, result } => {
-                // Keep order-book numbers from an earlier full load.
+                // Keep what only a full load has, whichever came first.
                 let mut result = result.clone();
                 if let (Ok(new), Some(Ok(old))) = (&mut result, self.market_prices.get(&(*app_id, hash_name.clone()))) {
                     new.lowest_sell = new.lowest_sell.or(old.lowest_sell);
                     new.highest_buy = new.highest_buy.or(old.highest_buy);
                     new.sell_count = new.sell_count.or(old.sell_count);
                     new.buy_count = new.buy_count.or(old.buy_count);
+                    new.median = new.median.take().or_else(|| old.median.clone());
+                    new.volume = new.volume.or(old.volume);
+                    new.fee_rules = new.fee_rules.or(old.fee_rules);
+                    for (new, old) in [(&mut new.sell_ladder, &old.sell_ladder), (&mut new.buy_ladder, &old.buy_ladder)] {
+                        if new.is_empty() {
+                            new.clone_from(old);
+                        }
+                    }
+                    if new.history.is_empty() {
+                        new.history.clone_from(&old.history);
+                    }
                 }
                 if let Ok(Some(r)) = result.as_ref().map(|p| p.fee_rules) {
                     self.fee_rules = r;
                 }
                 self.market_prices.insert((*app_id, hash_name.clone()), result);
             }
+            Event::MarketPricesDone { .. } => {}
             Event::MyListings(r) => {
                 // A failed reload leaves the list from before.
                 self.my_listings_error = r.as_ref().err().cloned();
@@ -1046,6 +1071,7 @@ impl State {
                 }
             }
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
+            Event::UserWishlist { steam_id, result } => self.user_wishlists.insert(*steam_id, result.clone()),
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
             Event::Voice(e) => match e {
@@ -1391,6 +1417,42 @@ mod family_tests {
             ..Default::default()
         };
         Event::Family { steam_id, result: Ok(FamilyStatus { family: Some(family), ..Default::default() }) }
+    }
+
+    #[test]
+    fn a_price_from_a_list_leaves_what_the_page_of_the_item_had() {
+        let mut state = State::default();
+        let mut price = |p| state.apply(&Event::MarketPrice { app_id: 730, hash_name: "Case".into(), result: Ok(model::MarketPrice { currency: 1, ..p }) });
+        price(model::MarketPrice { lowest_sell: Some(16), median: Some("0,17€".into()), volume: Some(9), history: vec![(1, 0.2, 3)], sell_ladder: vec![(16, 2)], ..Default::default() });
+        price(model::MarketPrice { lowest_sell: Some(15), lowest: Some("0,15€".into()), ..Default::default() });
+        let Some(Ok(p)) = state.market_prices.get(&(730, "Case".into())) else { panic!() };
+        assert_eq!((p.lowest_sell, p.lowest.as_deref(), p.median.as_deref(), p.volume), (Some(15), Some("0,15€"), Some("0,17€"), Some(9)));
+        assert_eq!((p.history.len(), p.sell_ladder.len()), (1, 1));
+    }
+
+    #[test]
+    fn prices_are_those_of_the_wallet() {
+        let mut state = State::default();
+        let wallet = |currency| Event::Wallet { balance: 0, currency, pending: 0 };
+        let price = |lowest_sell, currency| Event::MarketPrice { app_id: 730, hash_name: "Case".into(), result: Ok(model::MarketPrice { lowest_sell: Some(lowest_sell), currency, ..Default::default() }) };
+        let seen = |state: &State| state.market_prices.get(&(730, "Case".into())).map(|p| p.as_ref().unwrap().lowest_sell.unwrap());
+        // Dollars until the wallet is known, or when there is none.
+        state.apply(&price(12, 1));
+        assert_eq!(seen(&state), Some(12));
+        state.apply(&wallet(3));
+        assert_eq!(seen(&state), None);
+        state.apply(&price(10, 3));
+        state.apply(&wallet(3));
+        assert_eq!(seen(&state), Some(10));
+
+        // Somebody else signs in, and then an answer of the account before arrives.
+        state.apply(&Event::LoggedOut { reason: String::new() });
+        state.apply(&wallet(5));
+        state.apply(&price(10, 3));
+        assert_eq!(seen(&state), None);
+        state.apply(&price(900, 5));
+        state.apply(&price(10, 3));
+        assert_eq!(seen(&state), Some(900));
     }
 
     #[test]

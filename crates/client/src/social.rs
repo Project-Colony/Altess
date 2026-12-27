@@ -35,6 +35,23 @@ pub(crate) async fn thread(http: &reqwest::Client, kind: &str, owner: SteamId, s
     page(&v)
 }
 
+/// What the page of a profile lets its visitor do with the comments. Their
+/// list doesn't tell: Steam answers with an empty one where there are none.
+pub(crate) fn wall_permission(html: &str, steam_id: SteamId) -> model::ProfileWall {
+    use model::ProfileWall::*;
+    // The sign-in was lost on the way.
+    if html.contains("g_steamID = false") {
+        return Unknown;
+    }
+    let part = |name: &str| html.contains(&format!("id=\"commentthread_Profile_{steam_id}_{name}\""));
+    if part("area") {
+        return if part("textarea") { Open } else { ReadOnly };
+    }
+    // Without them it has to be this profile's page, and not an error.
+    let profile = between(html, "g_rgProfileData = ", "\n").and_then(|raw| serde_json::from_str::<Value>(raw.trim().trim_end_matches(';')).ok());
+    if profile.is_some_and(|p| p["steamid"].as_str() == Some(&steam_id.to_string())) { Closed } else { Unknown }
+}
+
 fn page(v: &Value) -> Result<model::Comments, String> {
     if v.get("success").and_then(|s| s.as_bool()) != Some(true) {
         return Err(v.get("error").and_then(|e| e.as_str()).unwrap_or("Comments aren't available").to_string());
@@ -545,6 +562,27 @@ pub fn parse_workshop_tags(body: &str) -> Result<Vec<model::WorkshopTagCategory>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_profile_says_who_may_write_on_it() {
+        use model::ProfileWall::*;
+        let id = 76561197967511585;
+        let profile = format!("g_steamID = \"76561197960265729\";\ng_rgProfileData = {{\"steamid\":\"{id}\"}};\n");
+        let thread = format!("{profile}<div id=\"commentthread_Profile_{id}_area\"></div>");
+        let composer = format!("{thread}<textarea id=\"commentthread_Profile_{id}_textarea\"></textarea>");
+        assert_eq!(super::wall_permission(&composer, id), Open);
+        assert_eq!(super::wall_permission(&thread, id), ReadOnly);
+        assert_eq!(super::wall_permission(&profile, id), Closed);
+        assert_eq!(super::wall_permission(&format!("{profile}<div class=\"profile_private_info\"></div>"), id), Closed);
+        // Another profile, an error, a page for somebody who is not signed in.
+        assert_eq!(super::wall_permission(&profile, id + 1), Unknown);
+        assert_eq!(super::wall_permission("<html>Sign in</html>", id), Unknown);
+        assert_eq!(super::wall_permission(&thread.replace("\"76561197960265729\"", "false"), id), Unknown);
+        let empty = serde_json::json!({"success": true, "total_count": 0, "comments_html": ""});
+        assert_eq!(super::page(&empty).unwrap().total, 0);
+        let private = serde_json::json!({"success": false, "error": "This profile is private."});
+        assert!(super::page(&private).is_err());
+    }
+
     #[test]
     fn reads_vanity_profile_xml() {
         let xml = "<?xml version=\"1.0\"?><profile><steamID64>76561198000000001</steamID64><steamID><![CDATA[x]]></steamID></profile>";

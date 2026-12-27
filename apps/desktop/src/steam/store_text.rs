@@ -96,8 +96,7 @@ impl Films {
             let url = source.url().to_owned();
             let at = self.playing.iter().position(|p| p.url == url).or_else(|| {
                 (self.playing.len() < PLAYING).then(|| {
-                    let options = video::Options { autoplay: true, muted: true, volume: 0.0, looping: true, width: rect.width() as u32 };
-                    let player = video::Player::with_file(rt, ui.ctx(), source, options, self.files.get(&url).cloned());
+                    let player = video::Player::film(rt, ui.ctx(), source, rect.width() as u32, self.files.get(&url).cloned());
                     self.playing.push(Playing { url, player, seen: true });
                     self.playing.len() - 1
                 })

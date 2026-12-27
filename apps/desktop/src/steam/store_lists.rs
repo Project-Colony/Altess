@@ -86,10 +86,11 @@ impl Store {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.add_space(28.0);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-            let me = ctx.state.persona(ctx.state.steam_id);
-            let name = if ctx.state.persona_name.is_empty() { &me.name } else { &ctx.state.persona_name };
+            let of = if let View::WishlistOf(id) = self.view { id } else { ctx.state.steam_id };
+            let who = ctx.state.persona(of);
+            let name = if of != ctx.state.steam_id || ctx.state.persona_name.is_empty() { &who.name } else { &ctx.state.persona_name };
             let picture = Rect::from_min_size(head.min, Vec2::splat(40.0));
-            s::avatar_in(ui, picture, &model::art::avatar(me.avatar_hash.as_deref()), None);
+            s::avatar_in(ui, picture, &model::art::avatar(who.avatar_hash.as_deref()), None);
             let title = web::cut(ui.painter(), &t!("{name}'s wishlist", name = name), w::font(26.0), Color32::WHITE, head.width() - 60.0);
             s::galley(ui.painter(), pos2(picture.right() + 14.0, picture.center().y), Align::Min, title, Color32::WHITE);
             self.wishlist_page(ui, t, ctx);
@@ -111,7 +112,7 @@ impl Store {
             WishSort::Released => shown.sort_by_key(|i| Reverse(i.released)),
             WishSort::Reviews => shown.sort_by_key(|i| Reverse((i.review_percent, i.review_count))),
         }
-        let movable = self.wish.sort == WishSort::Rank && !self.wish.grid && more::wishlist_filter_count(&self.wish) == 0;
+        let movable = self.view == View::Wishlist && self.wish.sort == WishSort::Rank && !self.wish.grid && more::wishlist_filter_count(&self.wish) == 0;
         self.wish.start_rows(movable);
         self.split(
             ui,
@@ -176,7 +177,7 @@ impl Store {
         let y = bar.center().y;
         s::line(ui.painter(), pos2(bar.left() + 326.0, y), Align::Min, &t!("{n} games · {sale} on sale now", n = web::count(count as u64), sale = web::count(on_sale as u64)), w::font(12.0), web::GREY);
 
-        let shown = i18n::tr_dyn(self.wish.sort.label());
+        let shown = self.wish_order(self.wish.sort);
         let text = web::cut(ui.painter(), &shown, w::font(12.0), web::LINK, 200.0);
         let drop = Rect::from_min_max(pos2((bar.right() - 10.0 - text.size().x - 34.0).round(), y - 12.0), pos2(bar.right() - 10.0, y + 12.0));
         let resp = web::spot(ui, "wish-order", drop, &shown);
@@ -187,7 +188,7 @@ impl Store {
         let list = s::List { fill: hex(0x2b4a5f), pad: [0, 0], row: 24.0, indent: 8.0, text: 12.0 };
         s::drop_list(&resp, list, |ui| {
             for order in WishSort::ALL {
-                if s::drop_row(ui, list, &i18n::tr_dyn(order.label()), order == self.wish.sort).clicked() {
+                if s::drop_row(ui, list, &self.wish_order(order), order == self.wish.sort).clicked() {
                     self.wish.sort = order;
                     ui.close();
                 }
@@ -262,29 +263,33 @@ impl Store {
                 picked = Some(tag);
             }
         }
-        // The cross at the right takes the game off the list.
-        let cross = Rect::from_center_size(pos2(right - 6.0, row.top() + 24.0), Vec2::splat(20.0));
-        let gone = web::spot(ui, ("unwish", item.app_id), cross, t!("Remove from wishlist"));
-        glyphs::paint(ui, cross.shrink(3.0), glyphs::CLOSE, w::mix(web::GREY, Color32::WHITE, web::over(ui, &gone)));
-        let gone = gone.on_hover_text(t!("Remove from wishlist"));
+        // The cross at the right takes the game off the list. What stands on the
+        // list of somebody else is bought for them, also when the account has it.
+        let gift = matches!(self.view, View::WishlistOf(_));
+        let gone = !gift && {
+            let cross = Rect::from_center_size(pos2(right - 6.0, row.top() + 24.0), Vec2::splat(20.0));
+            let gone = web::spot(ui, ("unwish", item.app_id), cross, t!("Remove from wishlist"));
+            glyphs::paint(ui, cross.shrink(3.0), glyphs::CLOSE, w::mix(web::GREY, Color32::WHITE, web::over(ui, &gone)));
+            gone.on_hover_text(t!("Remove from wishlist")).clicked()
+        };
         let corner = pos2(right, row.bottom() - 10.0);
-        let owned = self.owned.contains(&item.app_id);
+        let owned = self.owned.contains(&item.app_id) && !gift;
         let mut buy = false;
         if owned {
             s::line(&p, pos2(right, corner.y - 18.0), Align::Max, t!("In library"), w::font(14.0), web::LINK);
-        } else if item.coming_soon || item.package_id.is_none() {
-            let words = if item.is_free { t!("Free") } else if item.coming_soon { t!("Coming soon") } else { "" };
+        } else if item.coming_soon || item.package_id.is_none() || gift && !item.giftable {
+            let words = if item.is_free { t!("Free") } else if item.coming_soon { t!("Coming soon") } else { item.formatted_price.as_deref().filter(|_| gift).unwrap_or_default() };
             s::line(&p, pos2(right, corner.y - 18.0), Align::Max, words, w::font(14.0), web::TEXT);
         } else {
             if let Some(ends) = more::discount_ends_text(item.discount_ends) {
                 s::line(&p, pos2(right, corner.y - 50.0), Align::Max, &ends, w::font(11.0), web::GREY);
             }
-            buy = web::purchase(ui, ("wish-buy", item.app_id), corner, Some(&item.price), t!("Add to cart|steam"), Look::Buy).clicked();
+            buy = web::purchase(ui, ("wish-buy", item.app_id), corner, Some(&item.price), if gift { t!("Purchase as a gift|store") } else { t!("Add to cart|steam") }, Look::Buy).clicked();
         }
-        if gone.clicked() {
+        if gone {
             self.toggle_wishlist(ctx, item.app_id, true);
         } else if let (true, Some(package)) = (buy, item.package_id) {
-            self.add_to_cart(ctx, more::CartPopup::of(item, package, owned));
+            self.add_to_cart(ctx, more::CartPopup::of(item, package, gift || owned));
         } else if let Some(tag) = picked {
             self.open_tag(tag);
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -365,6 +370,55 @@ mod tests {
         assert_eq!(price_steps("JPY")[1..3], [50_000, 100_000]);
         assert_eq!((price_steps("GBP")[1], price_steps("GBP").last()), (400, Some(&4000)));
         assert_eq!(price_steps("VND").last(), Some(&120_000_000));
+    }
+
+    #[test]
+    fn the_wishlist_of_a_friend_has_neither_ranks_nor_crosses() {
+        use extensions::Extension;
+        let mut bench = Bench::new();
+        bench.state.personas.insert(7, model::Persona { steam_id: 7, name: "Ferris".into(), ..Default::default() });
+        bench.store.on_navigate("store", Some("wishlist/7"));
+        assert!(bench.store.page_url(1).ends_with("/wishlist/profiles/7/"));
+        let draw = |bench: &mut Bench| -> Vec<String> { bench.frame(|store, ui, t, ctx| store.steam_wishlist(ui, t, ctx)).1.into_iter().map(|t| t.1).collect() };
+        draw(&mut bench);
+        draw(&mut bench);
+        assert!(matches!(bench.sent[..], [client::Command::LoadUserWishlist { steam_id: 7 }]), "asked once");
+        let answer = |bench: &mut Bench, result: Result<Vec<(AppId, u64)>, String>| bench.state.apply(&client::Event::UserWishlist { steam_id: 7, result });
+        // Steam does not tell an empty list from a hidden one.
+        answer(&mut bench, Ok(vec![]));
+        assert!(draw(&mut bench).contains(&"This wishlist is empty or not public".to_owned()));
+        answer(&mut bench, Err("timed out".into()));
+        assert!(draw(&mut bench).contains(&"Couldn't load this wishlist".to_owned()));
+
+        let game = |app_id, name: &str| QueryItem { app_id, name: name.into(), package_id: Some(app_id), giftable: app_id != 3, formatted_price: Some("9,99€".into()), price: store::Price { final_: Some(999), ..Default::default() }, ..Default::default() };
+        let items: Arc<[QueryItem]> = Arc::from([game(3, "Three"), game(5, "Five"), game(9, "Nine")]);
+        answer(&mut bench, Ok(vec![(9, 0), (5, 0), (3, 0)]));
+        bench.store.wish_items = Some((vec![3, 5, 9], Arc::new(Mutex::new(Load::Ready(items)))));
+        bench.store.owned.insert(9);
+        let texts = draw(&mut bench);
+        let at = |text: &str| texts.iter().position(|t| t == text).unwrap_or_else(|| panic!("no {text} in {texts:?}"));
+        assert!(at("Ferris's wishlist") < at("Nine") && at("Nine") < at("Five"), "in the order of Ferris");
+        assert_eq!(texts.iter().filter(|t| *t == "Purchase as a gift").count(), 2, "also what the account has, but not what can't be given");
+        at("Ranked Order");
+        assert!(!texts.iter().any(|t| ["1", "2", "Your rank", "Add to Cart"].contains(&t.as_str())), "{texts:?}");
+        // The same games on the account's own list.
+        bench.store.on_navigate("store", Some("wishlist"));
+        bench.state.wishlist = Some(vec![(9, 0), (5, 0), (3, 0)]);
+        let texts = draw(&mut bench);
+        assert!(["1", "2", "Your rank", "In library"].iter().all(|t| texts.iter().any(|x| x == t)), "{texts:?}");
+
+        // Its filters stay behind when another list opens, the order does not.
+        bench.store.wish.query = "nine".into();
+        bench.store.wish.on_sale = true;
+        bench.store.wish.sort = more::WishSort::Name;
+        assert!(draw(&mut bench).contains(&"No results".to_owned()));
+        bench.store.on_navigate("store", Some("wishlist/7"));
+        let texts = draw(&mut bench);
+        assert!(["Three", "Five", "Nine", "Name"].iter().all(|t| texts.iter().any(|x| x == t)), "{texts:?}");
+        bench.store.wish.max_price = Some(500);
+        assert!(draw(&mut bench).contains(&"No results".to_owned()));
+        bench.store.on_navigate("store", Some("wishlist"));
+        assert!(draw(&mut bench).contains(&"Nine".to_owned()));
     }
 
     #[test]

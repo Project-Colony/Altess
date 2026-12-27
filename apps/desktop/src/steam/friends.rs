@@ -1632,6 +1632,8 @@ pub(super) mod bench {
         pub asked: Vec<Ask>,
         pub actions: Vec<Action>,
         pub size: Vec2,
+        /// What the last frame painted.
+        pub shapes: Vec<egui::epaint::ClippedShape>,
         theme: Theme,
         local: LocalState,
         client: Client,
@@ -1662,7 +1664,7 @@ pub(super) mod bench {
             }
             Self {
                 egui, state, saved: Saved { hint_read: true, ..Default::default() }, favorites: Vec::new(), view: State::default(), asked: Vec::new(), actions: Vec::new(),
-                size: vec2(300.0, 650.0), theme, local: LocalState::default(), client: Client::from_sender(tx), sent, time: 0.0,
+                size: vec2(300.0, 650.0), shapes: Vec::new(), theme, local: LocalState::default(), client: Client::from_sender(tx), sent, time: 0.0,
             }
         }
 
@@ -1685,7 +1687,8 @@ pub(super) mod bench {
             });
             out.textures_delta.clear();
             let rects = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect();
-            (settings_window::texts(&out.shapes), rects)
+            self.shapes = out.shapes;
+            (settings_window::texts(&self.shapes), rects)
         }
 
         /// Frames of the whole window.

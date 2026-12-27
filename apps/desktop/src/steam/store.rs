@@ -115,7 +115,7 @@ impl Store {
             View::Points => self.steam_points(ui, t, ctx),
             View::Section(id) => self.steam_section(ui, t, &id),
             View::Search(_) | View::Creator(..) | View::Browse => self.steam_results(ui, ctx),
-            View::Wishlist => self.steam_wishlist(ui, t, ctx),
+            View::Wishlist | View::WishlistOf(_) => self.steam_wishlist(ui, t, ctx),
             View::Cart => self.steam_cart(ui, t, ctx),
             View::Charts(chart) => self.steam_charts(ui, &chart),
         }
