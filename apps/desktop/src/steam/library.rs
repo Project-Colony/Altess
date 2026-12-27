@@ -36,6 +36,7 @@ mod small_mode;
 pub(crate) use downloads::WaitingUpdate;
 pub(crate) use filter::languages;
 pub(super) use game_menu::custom_menu;
+pub(crate) use give_up::offered as removal_offered;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
 

@@ -322,6 +322,7 @@ struct Saved {
 pub(crate) use news::Reader;
 pub(crate) use props::custom_art;
 pub(crate) use steam::WaitingUpdate;
+pub(crate) use steam::removal_offered;
 
 #[derive(Clone, Copy)]
 enum MenuAct {
