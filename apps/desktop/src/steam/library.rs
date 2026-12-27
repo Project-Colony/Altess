@@ -62,12 +62,12 @@ impl State {
     }
 
     pub(super) fn on_event(&mut self, event: &client::Event) {
-        use client::Event::{Apps, Family, FriendApps, GameStarted, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
+        use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
+        self.recent.on_event(event);
         match event {
             LoggedIn { steam_id, .. } => self.filter.signed_in(*steam_id),
             Apps(_) | PlayerGames { .. } | FriendApps { .. } | Family { .. } | PreferredCopyChanged { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),
             PlayNext(answer) => self.home.suggest(answer),
-            GameStarted { app_id } => self.recent.game_started(*app_id),
             _ => {}
         }
     }
