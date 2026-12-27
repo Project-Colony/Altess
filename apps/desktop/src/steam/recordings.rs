@@ -545,6 +545,12 @@ fn length_words(ms: u64) -> String {
     if min > 0 { format!("{}{sec}", t!("{n}min ", n = min)) } else { sec }
 }
 
+/// The number under which Steam keeps recordings and pictures of a game that was
+/// added to it.
+pub fn long_id(app: AppId) -> u64 {
+    u64::from(app) << 32 | 0x0200_0000
+}
+
 /// A name that can be a file.
 pub fn file_name(name: &str) -> String {
     // The same signs as in Steam.
@@ -558,14 +564,20 @@ pub fn file_name(name: &str) -> String {
 // ---------- the grid ----------
 
 impl Screenshots {
-    /// What can be played of a game, for its page.
+    /// What can be played of a game, for its page. None until it is read.
     /// shortcut: they are read when the page opens. Read them again when the game
     /// ends, should a new recording be missed there.
-    pub fn tapes_of(&mut self, ctx: &Ctx, game: u64) -> Vec<Tape> {
+    pub fn tapes_of(&mut self, ctx: &Ctx, game: u64) -> Option<Vec<Tape>> {
         if self.tapes_for.replace(game) != Some(game) {
             self.read_tapes(ctx);
         }
-        self.tapes.iter().flatten().filter(|t| t.r.game == game && !t.r.sessions.is_empty()).cloned().collect()
+        Some(self.tapes.as_ref()?.iter().filter(|t| t.r.game == game && !t.r.sessions.is_empty()).cloned().collect())
+    }
+
+    /// The screenshots of a game that isn't from Steam, for its page.
+    pub fn shots_of(&self, game: u64) -> Option<Vec<client::ingame::LocalScreenshot>> {
+        let of = |s: &Shot| client::ingame::LocalScreenshot { path: s.path.clone(), thumb: s.thumbnail.clone(), name: s.name.clone(), modified: s.created };
+        Some(self.shots.as_ref()?.iter().filter(|s| s.game == game).map(of).collect())
     }
 
     /// The tile of a recording on the page of its game.
@@ -614,8 +626,10 @@ impl Screenshots {
             s::galley(p, pos2(picture.center().x, mark.bottom() + 18.0), Align::Center, text, Color32::WHITE);
         } else if tape.r.clip.is_some() {
             self.paint_poster(ui, picture, tape);
-        } else if lifted || picture.width() < 200.0 {
+        } else if picture.width() < 200.0 {
             // A small one, on the page of a game, has no room for the plate.
+            small_tile(ui, picture, tape.app());
+        } else if lifted {
             p.rect_filled(picture, SQUARE, Color32::BLACK);
             self.paint_still(ui, picture, &tape.r, tape.highlight().0);
         } else {
@@ -624,8 +638,10 @@ impl Screenshots {
             let wide = picture.width() * 0.75;
             let art = Rect::from_min_size(pos2(picture.center().x - wide / 2.0, picture.top() + picture.width() * 0.04), vec2(wide, picture.width() * 0.35));
             p.rect_filled(art, SQUARE, Color32::BLACK);
-            if let Ok(id) = u32::try_from(tape.r.game) {
-                w::paint_cover(ui, art, &model::art::header(id), SQUARE);
+            match tape.app() {
+                Some(id) => _ = w::paint_cover(ui, art, &model::art::header(id), SQUARE),
+                // A game that isn't from Steam has no picture there.
+                None => _ = self.paint_still(ui, art, &tape.r, tape.highlight().0),
             }
             let plate = Rect::from_min_size(art.left_bottom(), vec2(wide, 30.0));
             p.rect_filled(plate, ROUND, s::CARD);
@@ -643,7 +659,11 @@ impl Screenshots {
             return;
         }
         let (glyph, color, text) = if tape.r.clip.is_some() { (glyphs::SCISSORS, GOLD, timeline::time(tape.length() + 500)) } else { (glyphs::REC, s::BLUE, length_words(tape.length())) };
-        let at = pos2(picture.left() + 4.0, picture.bottom() - 13.0);
+        let small = tape.r.clip.is_none() && picture.width() < 200.0;
+        if small {
+            p.rect_filled(picture.with_min_y(picture.bottom() - 26.0), SQUARE, Color32::from_rgba_unmultiplied(0, 0x56, 0xd6, 0x30));
+        }
+        let at = pos2(picture.left() + if small { 8.0 } else { 4.0 }, picture.bottom() - 13.0);
         let icon = Rect::from_center_size(at + vec2(10.0, 0.0), egui::Vec2::splat(20.0));
         for (offset, color) in [(vec2(1.0, 1.0), s::DIALOG), (egui::Vec2::ZERO, color)] {
             glyphs::paint(ui, icon.translate(offset), glyph, color);
@@ -1524,6 +1544,16 @@ fn set_full(ui: &Ui, film: &mut Film, full: bool) {
     (film.full, film.moved) = (full, ui.input(|i| i.time));
 }
 
+/// A recording of a game where there is only room for a little.
+fn small_tile(ui: &Ui, rect: Rect, app: Option<AppId>) {
+    w::gradient(ui.painter(), rect, hex(0x3d4450), hex(0x23262e), true);
+    if let Some(soft) = app.and_then(|id| w::blurred_texture(ui, &model::art::header(id), rect.size())) {
+        ui.painter().image(soft.id, rect, WHOLE, Color32::WHITE.gamma_multiply(0.4));
+    }
+    let size = (rect.height() * 64.0 / 126.0).min(64.0);
+    glyphs::paint(ui, Rect::from_center_size(rect.center() - vec2(0.0, size * 10.0 / 64.0), egui::Vec2::splat(size)), glyphs::FILM, SOFT);
+}
+
 /// When a round was, and what the game says about it: its values, the signs of its
 /// tags, and the names of tags without a sign.
 fn round_panel(ui: &mut Ui, rect: Rect, evening: &Evening, round: &Phase, k: f32) {
@@ -1847,6 +1877,12 @@ impl Screenshots {
             Told::List { steam, own } => {
                 let tapes = steam.iter().map(|r| (r, false)).chain(own.iter().map(|r| (r, true)));
                 self.tapes = Some(tapes.map(|(r, own)| Tape::new(r.clone(), own)).collect());
+                // The number of a game that was added to Steam holds the one in the list of those games.
+                let added: HashSet<u64> = self.tapes.iter().flatten().filter(|t| t.app().is_none()).map(|t| t.r.game).collect();
+                if !added.is_empty() {
+                    let names = local::shortcuts::load(&ctx.local.steam_root, Some(model::account_id(ctx.state.steam_id)).filter(|a| *a != 0));
+                    self.tape_names = names.iter().map(|s| (long_id(s.app_id), s.display_name())).filter(|n| added.contains(&n.0) && !n.1.is_empty()).collect();
+                }
                 if let Some(dir) = self.view.tapes.awaited.take()
                     && let Some(tape) = self.tapes.iter().flatten().find(|t| t.r.clip.as_ref().is_some_and(|c| c.dir == dir))
                 {
@@ -2144,7 +2180,7 @@ mod tests {
         b.asked.clear();
         for _ in 0..2 {
             let mut places = Vec::new();
-            b.with(|page, ctx| places = page.tapes_of(ctx, 620).iter().map(Tape::place).collect());
+            b.with(|page, ctx| places = page.tapes_of(ctx, 620).unwrap().iter().map(Tape::place).collect());
             assert_eq!(places, ["recording", "clip_620_1"]);
         }
         assert!(matches!(&b.asked[..], [Ask::List { .. }]), "read once for the page: {:?}", b.asked);
@@ -2347,6 +2383,29 @@ mod tests {
         let at = button(&mut b, "Toggle Mute");
         b.click(at);
         assert_eq!((sound(&b.egui), video::widget::prefs(&b.egui)), ((1.0, true), (0.7, true)));
+    }
+
+    #[test]
+    fn a_game_that_was_added_to_steam_has_its_name() {
+        // The list of such games as Steam writes it.
+        let root = std::env::temp_dir().join(format!("aurora-tape-names-{}", std::process::id()));
+        let config = root.join("userdata/1/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let id: u32 = 0x8000_0007;
+        let text = |key: &str, value: &str| [&[1][..], key.as_bytes(), &[0], value.as_bytes(), &[0]].concat();
+        let list = [b"\0shortcuts\0\x000\0\x02appid\0".to_vec(), id.to_le_bytes().to_vec(), text("AppName", "My Game"), text("Exe", "/g/game"), vec![8, 8, 8]].concat();
+        std::fs::write(config.join("shortcuts.vdf"), list).unwrap();
+        let (mut b, _rt) = bench(vec![], vec![]);
+        b.local.steam_root = root.clone();
+        let long = long_id(id);
+        tell(&mut b, Told::List { steam: vec![Recording { game: long, ..game() }, game()], own: vec![] });
+        std::fs::remove_dir_all(&root).unwrap();
+        b.page.view.opened = Some(format!("recording:{long}"));
+        assert!(b.has("My Game"));
+        let tape = film(&b).tape.clone();
+        assert!(b.page.clip_name(&b.state, &tape, 30_000, 42_000).starts_with("My Game - "));
+        assert_eq!(b.page.game_name(&b.state, 620, None), "Unknown App #620");
+        assert_eq!(b.with(|page, ctx| page.tapes_of(ctx, long)).unwrap().len(), 1);
     }
 
     #[test]

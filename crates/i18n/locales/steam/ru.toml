@@ -2003,6 +2003,9 @@
 "Its video files are damaged." = "Её видеофайлы повреждены."
 "About this phase" = "Об этом этапе"
 "Aurora can't write to {place}. Choose another folder." = "Aurora не может записывать в {place}. Выберите другую папку."
+"Change My Screenshot Key" = "Изменить клавишу скриншота"
+"You haven't taken any screenshots yet" = "Вы ещё не делали скриншотов"
+"You can take a screenshot by pressing {keys} while in game." = "Чтобы сделать скриншот, нажмите клавишу {keys} во время игры."
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "Все копии {name} сейчас используются"

@@ -2003,6 +2003,9 @@
 "Its video files are damaged." = "Sus archivos de vídeo están dañados."
 "About this phase" = "Acerca de esta fase"
 "Aurora can't write to {place}. Choose another folder." = "Aurora no puede escribir en {place}. Elige otra carpeta."
+"Change My Screenshot Key" = "Cambiar mi tecla de captura de pantallas"
+"You haven't taken any screenshots yet" = "Todavía no has capturado ninguna pantalla."
+"You can take a screenshot by pressing {keys} while in game." = "Captura pantallas de la partida con {keys}."
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "Todas las copias de {name} están en uso"

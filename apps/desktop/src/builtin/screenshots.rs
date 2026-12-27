@@ -269,6 +269,8 @@ pub struct Screenshots {
     /// What Steam recorded and the clips; `None` until they are read. Only the
     /// Steam interface asks for them.
     tapes: Option<Vec<Tape>>,
+    /// The names of recorded games that aren't from Steam.
+    tape_names: HashMap<u64, String>,
     /// The game whose page asked for them last.
     tapes_for: Option<u64>,
     /// Pictures out of recordings.
@@ -316,7 +318,7 @@ impl Screenshots {
     fn game_name(&self, state: &client::State, game: u64, shortcut: Option<&str>) -> String {
         let id = u32::try_from(game).ok();
         let known = id.and_then(|id| state.app_name(id).map(String::from).or_else(|| self.profile_games.get(&id).cloned().filter(|n| !n.is_empty())));
-        known.or_else(|| shortcut.map(String::from)).unwrap_or_else(|| t!("Unknown App #{n}", n = game))
+        known.or_else(|| shortcut.map(String::from)).or_else(|| self.tape_names.get(&game).cloned()).unwrap_or_else(|| t!("Unknown App #{n}", n = game))
     }
 
     /// Deletes what the player was asked about.

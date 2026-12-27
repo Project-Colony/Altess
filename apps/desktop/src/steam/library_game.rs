@@ -1665,6 +1665,7 @@ pub(super) mod tests {
         pub local: local::LocalState,
         pub library: Library,
         pub egui: egui::Context,
+        pub registry: extensions::Registry,
         pub size: Vec2,
         time: f64,
     }
@@ -1676,7 +1677,7 @@ pub(super) mod tests {
             ui::install_fonts(&egui);
             steam().apply(&egui);
             let local = with_ctx(&steam(), if installed { &[620] } else { &[] }, |cx| cx.local.clone());
-            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, size: vec2(1008.0, 1254.0), time: 0.0 };
+            let mut bench = Self { state: client::State::default(), local, library: Library::default(), egui, registry: Default::default(), size: vec2(1008.0, 1254.0), time: 0.0 };
             bench.sign_in(20);
             bench
         }
@@ -1697,8 +1698,8 @@ pub(super) mod tests {
         pub fn with(&mut self, f: impl FnOnce(&mut Library, &mut Ctx)) -> Vec<String> {
             let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
             let client = client::Client::from_sender(tx);
-            let (theme, mut registry, mut actions) = (steam(), extensions::Registry::default(), Vec::new());
-            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut registry, &mut actions));
+            let (theme, mut actions) = (steam(), Vec::new());
+            f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &theme, 1.0, &client, &mut self.registry, &mut actions));
             let sent = std::iter::from_fn(|| commands.try_recv().ok()).map(|c| format!("{c:?}"));
             sent.chain(actions.iter().filter_map(|a| if let extensions::Action::Navigate { page, .. } = a { Some(format!("open {page}")) } else { None })).collect()
         }
