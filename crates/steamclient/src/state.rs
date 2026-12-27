@@ -9,6 +9,8 @@ use std::time::Instant;
 
 /// Callback ids (k_iCallback values) used here.
 pub mod cb {
+    pub const PERSONA_STATE_CHANGE: i32 = 304;
+    pub const FRIEND_RICH_PRESENCE_UPDATE: i32 = 336;
     pub const API_CALL_COMPLETED: i32 = 703;
     pub const CHECK_FILE_SIGNATURE: i32 = 705;
     pub const FILE_DETAILS_RESULT: i32 = 1023;

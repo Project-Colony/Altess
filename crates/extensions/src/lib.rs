@@ -119,8 +119,9 @@ pub enum Action {
     ReloadLocal,
     ToggleOverlay,
     /// Accept a game invite: start the game with `connect` (its launch
-    /// arguments, e.g. `+connect_lobby 123`), or install it first.
-    JoinGame { app_id: model::AppId, connect: String },
+    /// arguments, e.g. `+connect_lobby 123`), or install it first. `friend` is
+    /// whose game it is, 0 for a server.
+    JoinGame { app_id: model::AppId, friend: model::SteamId, connect: String },
     /// Switch the interface language (`"en"`, `"ru"`).
     SetLanguage(String),
     /// Activate an installed theme by id, or `None` to use the default Aurora UI.

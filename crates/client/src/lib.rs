@@ -156,7 +156,10 @@ pub enum Command {
     /// The player accepted an invite (or "Join game") for a game that's
     /// running: hand it to the game like Steam does (GameLobbyJoinRequested_t
     /// for "+connect_lobby <id>", else GameRichPresenceJoinRequested_t).
-    /// Start a game that isn't running with `connect` as its arguments instead.
+    /// Only games on our steamclient hear it ([`State::hears_joins`]). `friend`
+    /// is whose game it is; with 0, "+connect <address>" is a server that the
+    /// player picked (GameServerChangeRequested_t). Start a game that isn't
+    /// running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
     /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
@@ -740,6 +743,10 @@ pub enum Event {
     /// redistributables aren't installed. Send the launch again with
     /// [`LaunchArgs::without_tools`] to start on what there is.
     ToolsMissing { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool, missing: tools::Missing },
+    /// Launch paused because members of the family (`playing`) play every copy
+    /// of a game that isn't yours. Steam tells late, so this is a question: send
+    /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
+    SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
@@ -877,6 +884,8 @@ pub enum Event {
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),
     Family { steam_id: SteamId, result: Result<model::FamilyStatus, String> },
+    /// Who in the family plays which game now, all of them each time.
+    FamilyRunning(std::collections::HashMap<AppId, Vec<SteamId>>),
     /// Steam's response to a preferred-copy change from the Library.
     PreferredCopyChanged { request_id: u64, steam_id: SteamId, family_id: u64, app_id: AppId, lender: SteamId, result: Result<(), String> },
     /// Outcome of a Steam Family management action.

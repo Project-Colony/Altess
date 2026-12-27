@@ -373,6 +373,12 @@ pub enum GameEvent {
     /// runs: GameLobbyJoinRequested_t for a lobby, else
     /// GameRichPresenceJoinRequested_t with the connect string.
     JoinRequested { lobby: u64, friend: u64, connect: String },
+    /// The player picked another server while the game runs
+    /// (GameServerChangeRequested_t).
+    ServerRequested { server: String, password: String },
+    /// Something about a friend changed while the game runs
+    /// (PersonaStateChange_t).
+    FriendChanged(Friend),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,6 +468,19 @@ pub struct Friend {
     pub relationship: u32,
     /// Game they're playing (0 = none).
     pub game: u32,
+    /// The lobby they're in (0 = none). Games find a friend's session with it.
+    #[serde(default)]
+    pub lobby: u64,
+    /// Their game server (IPv4, host order) with its ports, 0 when none.
+    #[serde(default)]
+    pub server_ip: u32,
+    #[serde(default)]
+    pub server_port: u16,
+    #[serde(default)]
+    pub query_port: u16,
+    /// Their rich presence (key, value).
+    #[serde(default)]
+    pub rich: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
