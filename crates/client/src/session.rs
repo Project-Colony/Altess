@@ -40,6 +40,9 @@ fn storage_busy(jobs: &SharedStorageJobs, app_id: AppId) -> bool {
         || g.restoring.as_ref().is_some_and(|(id, _)| *id == app_id)
 }
 
+/// A choice that Steam refused; the one from before comes back.
+const NOT_SAVED: &str = "Steam didn't save your choice. Try again in a moment.";
+
 fn spawn_storage_ticker(
     progress: std::sync::Arc<local::manage::Progress>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1781,10 +1784,21 @@ async fn online(
                 }),
                 Some(Command::LoadNotifications) => st.load_notifications(sink),
                 Some(Command::MarkNotificationsRead { ids }) => st.mark_read(ids, sink),
+                Some(Command::SetNotifyPrefs(prefs)) => st.load_notify_prefs(Some(prefs), sink),
+                Some(Command::LoadEmailOptOut) => st.load_email_opt_out(None, sink),
+                Some(Command::SetEmailOptOut(out)) => st.load_email_opt_out(Some(out), sink),
                 Some(Command::LoadSupportTickets) => st.support_tickets(sink),
                 Some(Command::LoadAccountSecurity) => {
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::AccountSecurity(crate::account::security(&conn).await)) });
+                }
+                Some(Command::LoadDevices) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
+                }
+                Some(Command::SignOutDevice { id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::DeviceSignedOut { id, result: crate::devices::sign_out(&conn, id).await }) });
                 }
                 Some(Command::LoadFamily { language }) => {
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
@@ -2668,6 +2682,9 @@ impl Online {
                         sink(Event::NotificationsArrived(items));
                     }
                     self.load_notifications(sink);
+                } else if name.starts_with("SteamNotificationClient.PreferencesUpdated") {
+                    let n: proto::webui::CSteamNotificationPreferencesUpdatedNotification = p.body()?;
+                    sink(Event::NotifyPrefs(Some(crate::notify_prefs::read(&n.preferences))));
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
                     sink(Event::PrivateApps(Some(crate::private_apps::ids(n.private_apps))));
@@ -3401,6 +3418,40 @@ impl Online {
             }
             let list = crate::private_apps::list(&conn).await.inspect_err(|e| tracing::warn!("private games: {e}"));
             sink(Event::PrivateApps(list.ok()));
+        });
+    }
+
+    /// Change where notifications show, if asked, or read it. After a refusal
+    /// the choices are read again, which puts the old ones back.
+    fn load_notify_prefs(&self, change: Option<model::NotifyPrefs>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if change.is_some() {
+            sink(Event::NotifyPrefs(change.clone()));
+        }
+        tokio::spawn(async move {
+            if let Some(prefs) = change {
+                let Err(e) = crate::notify_prefs::set(&conn, &prefs).await else { return };
+                tracing::warn!("notification choices: {e}");
+                sink(Event::StoreError(NOT_SAVED.into()));
+            }
+            let prefs = crate::notify_prefs::list(&conn).await.inspect_err(|e| tracing::warn!("notification choices: {e}"));
+            sink(Event::NotifyPrefs(prefs.ok()));
+        });
+    }
+
+    /// The same for the emails that the account refuses.
+    fn load_email_opt_out(&self, change: Option<model::EmailOptOut>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if let Some(out) = change.clone() {
+            sink(Event::EmailOptOut(Ok(out)));
+        }
+        tokio::spawn(async move {
+            if let Some(out) = change {
+                let Err(e) = crate::notify_prefs::set_emails(&conn, &out).await else { return };
+                tracing::warn!("email choices: {e}");
+                sink(Event::StoreError(NOT_SAVED.into()));
+            }
+            sink(Event::EmailOptOut(crate::notify_prefs::emails(&conn).await));
         });
     }
 
@@ -5039,7 +5090,7 @@ impl Online {
     }
 
     /// What a fresh connection needs: our status, the game we're in, level,
-    /// notifications and private games. Steam sends licenses, friends and personas itself.
+    /// notifications and their places, private games. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
         let _ = set_persona(&self.conn, self.persona_state);
         self.sync_playing_presence();
@@ -5051,6 +5102,7 @@ impl Online {
             }
         });
         self.load_notifications(sink);
+        self.load_notify_prefs(None, sink);
         self.load_private_apps(None, sink);
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
@@ -6617,6 +6669,40 @@ mod reorder_tests {
             assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
         }
         assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn refused_notification_choices_come_back() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
+        let prefs = |targets| model::NotifyPrefs(vec![(2, targets)]);
+        let entry = |targets| vec![proto::webui::SteamNotificationPreference { notification_type: Some(2), notification_targets: Some(targets) }];
+        let mut reply = |method: &str, code: i32, body: Vec<u8>| {
+            let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
+            let p = asked.find(|p| p.header.target_job_name() == method).unwrap_or_else(|| panic!("{method} not asked"));
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+            let asked = p.body.clone();
+            conn.receive(net::Packet { header, body, ..p });
+            asked
+        };
+
+        st.load_notify_prefs(Some(prefs(9)), &sink);
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(9)), "shown at once");
+        tokio::task::yield_now().await;
+        let asked = reply("SteamNotification.SetPreferences#1", 2, vec![]);
+        assert_eq!(asked, proto::Message::encode_to_vec(&proto::webui::CSteamNotificationSetPreferencesRequest { preferences: entry(9) }));
+        assert!(matches!(events.recv().await, Some(crate::Event::StoreError(_))));
+        tokio::task::yield_now().await;
+        reply("SteamNotification.GetPreferences#1", 1, proto::Message::encode_to_vec(&proto::webui::CSteamNotificationGetPreferencesResponse { preferences: entry(1) }));
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(1)));
+
+        // The official client changed them.
+        let header = proto::CMsgProtoBufHeader { target_job_name: Some("SteamNotificationClient.PreferencesUpdated#1".into()), ..Default::default() };
+        let raw = net::Packet::encode(net::emsg::SERVICE_METHOD, &header, &proto::webui::CSteamNotificationPreferencesUpdatedNotification { preferences: entry(3) });
+        st.handle(net::Packet::decode(&raw).unwrap().unwrap(), &sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(3)));
     }
 
     #[tokio::test]

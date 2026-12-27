@@ -7,6 +7,7 @@ mod bigpicture;
 mod builtin;
 mod chrome;
 mod demo;
+mod diagnostics;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod friends_window;
@@ -21,6 +22,7 @@ mod notes;
 mod notify;
 mod offline_ui;
 mod overlay;
+mod overlay_keys;
 mod shell;
 mod steam;
 mod taskbar;
@@ -65,6 +67,7 @@ fn main() -> eframe::Result {
     }
 
     init_logging();
+    diagnostics::watch_crashes();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -194,7 +197,7 @@ fn init_logging() {
     let dir = client::store::config_dir();
     let file = open_log_file(&dir);
     let to_file = file.map(|f| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(f)).with_filter(filter()));
-    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).init();
+    tracing_subscriber::registry().with(tracing_subscriber::fmt::layer().with_filter(filter())).with(to_file).with(diagnostics::Recent.with_filter(filter())).init();
 }
 
 #[cfg(all(test, unix))]

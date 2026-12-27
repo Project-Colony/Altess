@@ -60,7 +60,7 @@ pub(crate) fn client_id() -> u64 {
 }
 
 /// The name of this computer, which the question on another one shows.
-pub(crate) fn machine_name() -> String {
+pub fn machine_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .iter()
         .find_map(|name| std::env::var(name).ok())

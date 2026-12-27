@@ -176,7 +176,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 
 | | |
 | --- | --- |
-| Opens over the running game with Shift+Tab, only while the game's window is in front | Done |
+| Opens over the running game with Shift+Tab, or other keys chosen in Settings > In game, only while the game's window is in front | Done |
 | Drawn inside the game, like Steam's, so it works in exclusive full screen and the game keeps focus | Done for D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and IAT-linked Vulkan games Aurora starts with its steamclient (32- and 64-bit, Windows and Proton). Vulkan games that load `vulkan-1.dll` strictly via `GetProcAddress` (without a registered implicit Vulkan layer JSON) and any other unhooked games automatically fall back to the window overlay |
 | Mouse and keyboard go to the overlay while it's open; the cursor shows and the game gets `GameOverlayActivated_t` | Done |
 | Game overview, achievements, friends, chat, notes, guides, discussions, hub, store page | Done, in floating windows |
@@ -190,6 +190,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | All Steam notification types with game art or avatars, toasts | Done |
+| Where each kind shows: email, pop-up, mobile app, bell | Done in the Steam Desktop theme, not tried with a real account. The choice of wishlist categories is missing |
 | Tray icon with Steam's menu, close to tray | Done |
 
 ## Settings, languages, updates
@@ -197,6 +198,8 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | Settings: account, friends, security, notifications, interface, appearance, store, library, downloads, storage, cloud, in game, accessibility, plugins | Done |
+| Devices signed in to the account, and signing one out | Done in the Steam Desktop theme, not tried with a real account. Steam may ask for the website instead |
+| System information, and a report with the last crash and the end of the log, to read and to copy | Done. Nothing is sent |
 | Themes, accent color, UI scale | Done |
 | English and Russian, picked from the system language | Done. Other languages aren't translated yet |
 | Installer, uninstaller, background updates checked with SHA-256 | Done |

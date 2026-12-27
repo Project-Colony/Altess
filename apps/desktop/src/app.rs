@@ -38,6 +38,9 @@ pub struct Prefs {
     pub page: String,
     pub friends_open: bool,
     pub overlay_enabled: bool,
+    /// What opens the overlay in a game and what takes a screenshot there.
+    #[serde(default)]
+    pub overlay_keys: crate::overlay_keys::OverlayKeys,
     #[serde(default)]
     pub fps_counter: crate::builtin::settings::FpsCorner,
     #[serde(default)]
@@ -176,6 +179,7 @@ impl Default for Prefs {
             page: "library".into(),
             friends_open: true,
             overlay_enabled: true,
+            overlay_keys: Default::default(),
             fps_counter: crate::builtin::settings::FpsCorner::Off,
             fps_high_contrast: false,
             show_whats_new: true,
@@ -330,6 +334,8 @@ pub struct SteamApp {
     pub registry: Registry,
     pub prefs: Prefs,
     pub saved: Vec<SavedAccount>,
+    /// Aurora crashed the last time, and nobody was told yet.
+    crashed: bool,
     /// First launch: the language picker is showing, with this one picked.
     pub ask_language: Option<i18n::Lang>,
     pub login: crate::login::LoginForm,
@@ -420,6 +426,8 @@ impl SteamApp {
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled(&Theme::default()));
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        prefs.overlay_keys = prefs.overlay_keys.checked();
+        crate::overlay_keys::set(prefs.overlay_keys);
         let cfg_dir = client::store::config_dir();
         let mut theme_manager = themes::ThemeManager::new(cfg_dir.join("themes"), cfg_dir.join("theme-data"));
         match theme_manager.sync_bundled_themes() {
@@ -529,6 +537,7 @@ impl SteamApp {
             startup_status: prefs.startup_status,
             drm_host_ack: prefs.drm_host_ack,
             overlay_enabled: prefs.overlay_enabled,
+            overlay_keys: prefs.overlay_keys,
             fps_counter: prefs.fps_counter,
             fps_high_contrast: prefs.fps_high_contrast,
             show_whats_new: prefs.show_whats_new,
@@ -554,6 +563,10 @@ impl SteamApp {
         }
 
         let saved = client::store::load();
+        crate::diagnostics::hide(saved.iter().flat_map(|a| [a.account_name.clone(), a.persona_name.clone(), model::account_id(a.steam_id).to_string()]));
+        if let Some(gl) = &cc.gl {
+            crate::diagnostics::note_graphics(gl);
+        }
         // Someone who already signed in here has used the app before.
         let ask_language = ask_language.filter(|_| saved.is_empty());
         let mut auto_account = None;
@@ -637,6 +650,7 @@ impl SteamApp {
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
+            crashed: !demo && crate::diagnostics::crashed_before(),
             tray_start: start_in_tray.then(|| std::time::Instant::now() + TRAY_HOST_WAIT),
             pending_memory_trim: 0,
             applied_theme: None,
@@ -820,7 +834,8 @@ impl SteamApp {
                 }
             }
             if let (Event::NotificationsArrived(list), true) = (&e, self.prefs.toast_notifications) {
-                for n in list.iter().filter(|n| !n.read).take(3) {
+                let wanted: Vec<_> = list.iter().filter(|n| !n.read && self.state.wants_toast(n)).take(3).collect();
+                for n in wanted {
                     let (_, text) = crate::shell::notification_text(&self.state, n);
                     self.alert(now, hidden, i18n::tr_dyn("Notification"), text, TrayCmd::Show, News::Steam(Box::new(n.clone())));
                 }
@@ -841,7 +856,12 @@ impl SteamApp {
                 self.state.unread.remove(&m.friend);
             }
             match &e {
-                Event::LoggedIn { account, .. } => {
+                Event::LoggedIn { account, steam_id } => {
+                    crate::diagnostics::hide([account.clone(), model::account_id(*steam_id).to_string()]);
+                    if std::mem::take(&mut self.crashed) {
+                        let body = if ui::steam(&self.prefs.theme) { i18n::t!("Help > System Report shows what is known about it.") } else { i18n::t!("Settings > About has a report about it.") };
+                        self.toast(now, i18n::t!("Aurora crashed the last time"), body);
+                    }
                     // Also after a lost connection, when some messages were missed.
                     self.steam.chat.load_again(&self.client);
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
@@ -886,7 +906,10 @@ impl SteamApp {
                         crate::steam::login::saved_failed(self, account, msg);
                     }
                 }
-                Event::AccountInfo { .. } => self.saved = client::store::load(),
+                Event::AccountInfo { persona_name, .. } => {
+                    crate::diagnostics::hide([persona_name.clone()]);
+                    self.saved = client::store::load();
+                }
                 Event::GroupJoined(gid) => {
                     if !crate::steam::chat::open(self, ctx, ChatTarget::Group(*gid)) && self.friends_window.open {
                         self.friends_window.chat = Some(crate::builtin::group_chat::ChatTarget::Group(*gid));
@@ -1936,6 +1959,10 @@ impl eframe::App for SteamApp {
             }
             self.prefs.drm_host_ack = f.drm_host_ack;
             self.prefs.overlay_enabled = f.overlay_enabled;
+            if self.prefs.overlay_keys != f.overlay_keys {
+                self.prefs.overlay_keys = f.overlay_keys;
+                self.overlay.set_keys(f.overlay_keys);
+            }
             self.prefs.fps_counter = f.fps_counter;
             self.prefs.fps_high_contrast = f.fps_high_contrast;
             self.prefs.show_whats_new = f.show_whats_new;
@@ -2594,6 +2621,16 @@ mod tests {
         let prefs = Prefs { steam_profile_ui: true, ..Prefs::default() };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(serde_json::from_str::<Prefs>(&json).unwrap().steam_profile_ui);
+    }
+
+    #[test]
+    fn prefs_keep_the_keys_of_the_overlay() {
+        use crate::overlay_keys::{Chord, OverlayKeys};
+        let legacy: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.overlay_keys, OverlayKeys::default());
+        let own = OverlayKeys { overlay: Chord { mods: client::ingame::wire::MOD_CTRL, vk: 0x4F }, ..Default::default() };
+        let json = serde_json::to_string(&Prefs { overlay_keys: own, ..Prefs::default() }).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap().overlay_keys, own);
     }
 
     #[test]
