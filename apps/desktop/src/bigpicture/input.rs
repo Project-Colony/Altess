@@ -453,14 +453,18 @@ pub fn key_map(typing: bool) -> Vec<(Key, Press)> {
     map
 }
 
+/// A held Enter or Space selects once, like a held button: it must not also
+/// answer the question that it opened.
+pub fn select_once(ctx: &egui::Context) {
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter | Key::Space, repeat: true, .. })));
+}
+
 pub fn keyboard(ctx: &egui::Context, typing: bool) -> Vec<Press> {
+    select_once(ctx);
     let mut out = Vec::new();
     ctx.input_mut(|i| {
         for (key, press) in key_map(typing) {
-            // A held key selects once, like a held button: it must not also
-            // answer the question that it opened.
-            let held = press == Press::A && i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, repeat: true, .. } if *k == key));
-            if i.consume_key(Modifiers::NONE, key) && !held {
+            if i.consume_key(Modifiers::NONE, key) {
                 out.push(press);
             }
         }
@@ -505,6 +509,9 @@ mod tests {
             assert_eq!(frame(&[(key, true)]), [], "the keyboard repeats it");
             assert_eq!(frame(&[(key, false), (key, true)]), [Press::A], "let go and pressed again");
             frame(&[(key, false)]);
+            // A frame that took longer than the keyboard waits.
+            assert_eq!(frame(&[(key, true), (key, true)]), [Press::A], "the press and its first repeat");
+            assert_eq!(frame(&[(key, true), (key, false)]), []);
         }
         let down = Press::Move(Dir::Down);
         assert_eq!((frame(&[(Key::ArrowDown, true)]), frame(&[(Key::ArrowDown, true)])), (vec![down], vec![down]));
