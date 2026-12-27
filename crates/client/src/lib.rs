@@ -9,6 +9,7 @@
 //! can render, so extensions see exactly the same data as built-in pages.
 
 pub mod download;
+mod given_up;
 pub mod feed;
 pub mod workshop;
 pub mod hub;

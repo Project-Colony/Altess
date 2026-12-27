@@ -105,6 +105,11 @@ fn handle_storage_command(
                 let result = local::manage::move_game(&game, &dest_library, &progress, &launch::in_use);
                 if let Ok(report) = &result {
                     offline::game_moved(app_id, &report.new_install_dir);
+                    // What downloads have left has moved along.
+                    let [from, to] = [&report.from_library, &report.to_library].map(|library| local::manage::download_traces(library, app_id));
+                    if std::fs::copy(&from, to).is_ok() {
+                        let _ = std::fs::remove_file(from);
+                    }
                     if report.other_prefix {
                         crate::cloud::forget_snapshots(app_id);
                     }
@@ -606,6 +611,8 @@ struct Online {
     active: Option<(AppId, std::sync::Arc<depot::Progress>)>,
     /// The running download's request, kept so it can be saved and resumed.
     active_req: Option<crate::download::InstallRequest>,
+    /// Downloads that have failed. Their files stay until they are taken off the list.
+    failed: HashMap<AppId, crate::download::InstallRequest>,
     /// Unfinished downloads from the last run were put back in the queue.
     downloads_restored: bool,
     /// The library came from Steam this session (not just the saved copy
@@ -817,6 +824,7 @@ async fn online(
         starts: HashMap::new(),
         queue: Default::default(),
         active_req: None,
+        failed: HashMap::new(),
         downloads_restored: false,
         apps_fresh: false,
         tools: Vec::new(),
@@ -2042,7 +2050,10 @@ async fn online(
                     }
                     st.save_downloads();
                 }
-                Some(Command::ClearDownloads(ids)) => sink(Event::DownloadsCleared(ids)),
+                Some(Command::ClearDownloads(ids)) => {
+                    st.take_off(&ids);
+                    sink(Event::DownloadsCleared(ids));
+                }
                 Some(Command::SetAutoDownloads(on)) => {
                     st.auto_downloads = on;
                     // Turned back on: pick up anything saved and get it going
@@ -2943,6 +2954,7 @@ impl Online {
     fn add_download(&mut self, mut req: crate::download::InstallRequest) {
         use std::sync::atomic::Ordering::Relaxed;
         let app_id = req.app_id;
+        self.failed.remove(&app_id);
         if !req.auto {
             self.asked_for(app_id);
         }
@@ -3087,7 +3099,25 @@ impl Online {
             self.active_req = None;
         }
         let waited = self.queue.iter().position(|q| q.app_id == app_id).and_then(|i| self.queue.remove(i));
-        if let Some((req, app)) = waited.zip(self.apps.get(&app_id).cloned()) {
+        if let Some(req) = waited.or_else(|| self.failed.remove(&app_id)) {
+            self.discard(req);
+        }
+        self.save_downloads();
+        self.tell_queue(sink);
+    }
+
+    /// These downloads have ended and are taken off the list.
+    fn take_off(&mut self, ids: &[AppId]) {
+        for req in ids.iter().filter_map(|id| self.failed.remove(id)).collect::<Vec<_>>() {
+            self.discard(req);
+        }
+    }
+
+    /// Delete what a download that was given up has left.
+    fn discard(&self, req: crate::download::InstallRequest) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let app_id = req.app_id;
+        if let Some(app) = self.apps.get(&app_id).cloned() {
             // One that has just made room may not have stopped yet.
             let stopping = self.active.as_ref().filter(|a| a.0 == app_id).map(|a| a.1.clone());
             // Until it is gone, the game isn't installed again into the same folder.
@@ -3100,8 +3130,6 @@ impl Online {
                 drop(changing);
             });
         }
-        self.save_downloads();
-        self.tell_queue(sink);
     }
 
     /// Put a queued game first. The one that is downloading makes room: it goes
@@ -3134,8 +3162,11 @@ impl Online {
     /// The running download has stopped: what that means for the player.
     fn download_ended(&mut self, app_id: AppId, result: Result<String, String>) -> Event {
         // With another choice for the same game it has to run once more.
-        let made_room = self.active.take().is_some_and(|(_, p)| p.set_aside.load(std::sync::atomic::Ordering::Relaxed) && p.next.lock().unwrap().is_none());
-        self.active_req = None;
+        let ended = self.active.take().map(|a| a.1);
+        let made_room = ended.as_ref().is_some_and(|p| p.set_aside.load(std::sync::atomic::Ordering::Relaxed) && p.next.lock().unwrap().is_none());
+        // One that was cancelled has cleaned up after itself.
+        let cancelled = ended.is_some_and(|p| p.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        self.failed.extend(self.active_req.take().filter(|_| result.is_err() && !cancelled).map(|req| (app_id, req)));
         self.auto_paused = false;
         if result.as_ref().is_err_and(|e| e == crate::download::SET_ASIDE) {
             return Event::DownloadsCleared(vec![app_id]);
@@ -3183,7 +3214,7 @@ impl Online {
         let (library, steam_open, playing) = (req.library.clone(), launch::steam_running(), self.playing());
         // Without a folder it fails in a moment, and says why.
         let dest = crate::download::game_folder(&req, &app).ok();
-        req.fresh |= dest.as_ref().is_some_and(|d| !d.exists());
+        req.fresh |= dest.as_ref().is_some_and(|d| crate::download::vacant(d));
         self.active_req = Some(req.clone());
         let progress = std::sync::Arc::new(depot::Progress::default());
         progress.limit_kbps.store(self.limit_kbps, std::sync::atomic::Ordering::Relaxed);
@@ -6185,6 +6216,7 @@ mod reorder_tests {
             starts: HashMap::new(),
             queue: Default::default(),
             active_req: None,
+        failed: HashMap::new(),
             downloads_restored: false,
             apps_fresh: false,
             tools: Vec::new(),
@@ -6640,6 +6672,50 @@ mod reorder_tests {
             assert_eq!(game.join("save.dat").exists(), left == 1);
             let _ = std::fs::remove_dir_all(&top);
         }
+    }
+
+    /// A failed download can be tried again. Its files go when it is taken off the list.
+    #[tokio::test]
+    async fn a_failed_download_goes_with_its_row() {
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let failed = |id: u32, name: &str, fresh: bool| {
+            let (top, game) = begun(name, "Nine");
+            let mut st = session(&net::Connection::loopback().0, 76561198000000126, 76561198000000999);
+            st.apps.insert(id, app(id, "Nine"));
+            let req = crate::download::InstallRequest { app_id: id, library: top.clone(), steam_root: top.clone(), fresh, ..Default::default() };
+            (st.active, st.active_req) = (Some((id, Default::default())), Some(req.clone()));
+            st.download_ended(id, Err("disk error".into()));
+            assert!(st.active.is_none() && game.join("big.pak.sirpart").exists());
+            (st, req, top, game)
+        };
+        let settled = async |id| {
+            for _ in 0..200 {
+                if crate::tools::changing(id).is_none() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let (mut st, req, top, game) = failed(990_011, "failed", true);
+        st.add_download(req);
+        assert!(st.failed.is_empty() && game.join("save.dat").exists(), "tried again");
+        let _ = std::fs::remove_dir_all(&top);
+
+        // The folder of a new install goes, one with other files in it stays.
+        for (id, fresh) in [(990_012, true), (990_013, false)] {
+            let (mut st, _, top, game) = failed(id, &format!("failed-{id}"), fresh);
+            st.take_off(&[5, id]);
+            settled(id).await;
+            assert_eq!((game.exists(), game.join("big.pak.sirpart").exists(), st.failed.len()), (!fresh, false, 0));
+            let _ = std::fs::remove_dir_all(&top);
+        }
+
+        // A cancelled one has cleaned up after itself.
+        let mut st = session(&net::Connection::loopback().0, 76561198000000127, 76561198000000999);
+        let progress = depot::Progress::default();
+        progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        (st.active, st.active_req) = (Some((9, progress.into())), Some(crate::download::InstallRequest { app_id: 9, ..Default::default() }));
+        st.cancel_download(9, &sink);
+        st.download_ended(9, Err("Cancelled".into()));
+        assert!(st.failed.is_empty());
     }
 
     /// Tools of an invented Steam folder, and games that run with them. The

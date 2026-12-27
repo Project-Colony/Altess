@@ -57,6 +57,8 @@ pub struct Progress {
     /// Another version may have left files of the same size: read those that
     /// look installed, too.
     pub recheck: AtomicBool,
+    /// The same for single files, by their path in lower case and with `/`.
+    pub suspects: Mutex<HashSet<String>>,
     /// Somebody waits for this download, such as the start of a game: a network
     /// cut ends it after one round of attempts, and is not waited out.
     pub waited_for: AtomicBool,
@@ -402,6 +404,7 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
         let mut work: Vec<Work> = Vec::new();
         // Reuse one 256 KiB buffer across all file checks instead of mmap/munmap per file.
         let mut hash_buf = vec![0u8; 256 * 1024];
+        let suspects = std::mem::take(&mut *progress_plan.suspects.lock().unwrap());
         for (job_index, job) in jobs.iter().enumerate() {
             let key = Arc::new(crypto::DepotKey::new(&job.key)?);
             let mut old_files: HashMap<String, &FileEntry> = HashMap::new();
@@ -437,7 +440,7 @@ pub async fn install(cdn: Arc<Cdn>, dir: &Path, jobs: Vec<DepotJob>, progress: A
                 progress_plan.disk_total.fetch_add(f.size, Ordering::Relaxed);
                 report.files += 1;
                 // Unchanged since the installed version and the size matches: trust it.
-                let same_as_old = !progress_plan.recheck.load(Ordering::Relaxed) && old_files.get(&fkey).is_some_and(|o| f.sha.len() == 20 && o.sha == f.sha);
+                let same_as_old = !progress_plan.recheck.load(Ordering::Relaxed) && !suspects.contains(&fkey) && old_files.get(&fkey).is_some_and(|o| f.sha.len() == 20 && o.sha == f.sha);
                 let size_ok = fs::symlink_metadata(&path)
                     .map(|m| !is_symlink_or_reparse(&m) && m.is_file() && m.len() == f.size)
                     .unwrap_or(false);
@@ -1197,13 +1200,17 @@ mod security_tests {
         let chunk = Chunk { sha: Sha1::digest(b"main").to_vec(), offset: 0, size: 4, compressed: 3, crc: None };
         let file = FileEntry { size: 4, sha: Sha1::digest(b"main").to_vec(), chunks: vec![chunk], ..empty_file("a.pak") };
         let manifest = Manifest { depot: 1, gid: 1, files: vec![file], ..Default::default() };
-        let to_fetch = async |recheck: bool| {
-            let progress = Arc::new(Progress { recheck: AtomicBool::new(recheck), ..Default::default() });
+        let to_fetch_with = async |recheck: bool, suspects: &[&str]| {
+            let suspects = Mutex::new(suspects.iter().map(|s| s.to_string()).collect());
+            let progress = Arc::new(Progress { recheck: AtomicBool::new(recheck), suspects, ..Default::default() });
             let job = DepotJob { depot: 1, manifest: manifest.clone(), key: vec![0; 32], old: Some(manifest.clone()) };
             let _ = install(Arc::new(Cdn::new(vec![])), &dir, vec![job], progress.clone()).await;
             progress.download_total.load(Ordering::Relaxed)
         };
+        let to_fetch = async |recheck| to_fetch_with(recheck, &[]).await;
         assert_eq!(to_fetch(false).await, 0, "the size is trusted");
+        assert_eq!((to_fetch_with(false, &["b.pak"]).await, to_fetch_with(false, &["a.pak"]).await), (0, 3), "but not of this file");
+        let _ = fs::remove_file(dir.join("a.pak.sirpart"));
         assert_eq!(to_fetch(true).await, 3);
         fs::write(dir.join("a.pak"), b"main").unwrap();
         assert_eq!(to_fetch(true).await, 0);

@@ -227,6 +227,12 @@ pub fn verify(steam_root: &Path, game: &InstalledGame, progress: &Progress) -> V
     report
 }
 
+/// Where Aurora keeps what downloads of an app have left in its folder that
+/// didn't get to their end.
+pub fn download_traces(library: &Path, app_id: AppId) -> PathBuf {
+    library.join("steamapps").join(format!(".aurora-download-{app_id}.json"))
+}
+
 /// Delete a game's files and its app manifest. Refuses anything that isn't
 /// a folder inside `<library>/steamapps/common`.
 pub fn uninstall(game: &InstalledGame) -> Result<(), String> {
@@ -326,6 +332,7 @@ pub fn uninstall_with(game: &InstalledGame, progress: &Progress) -> Result<(), S
     if fs::symlink_metadata(&manifest).is_ok() {
         fs::remove_file(&manifest).map_err(|e| format!("could not delete {}: {e}", manifest.display()))?;
     }
+    let _ = fs::remove_file(download_traces(&game.library, game.app_id));
     Ok(())
 }
 
