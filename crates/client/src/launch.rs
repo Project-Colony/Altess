@@ -610,6 +610,10 @@ pub struct LaunchArgs {
     /// Start although the family plays every copy of the game.
     #[serde(default)]
     pub copies_anyway: bool,
+    /// Start with new saves although another library has some of an earlier
+    /// installation (see [`crate::Event::SavesElsewhere`]).
+    #[serde(default)]
+    pub without_saves: bool,
     /// The player chose one of the launch entries for this start, or none was to be chosen.
     #[serde(default)]
     pub entry_chosen: bool,

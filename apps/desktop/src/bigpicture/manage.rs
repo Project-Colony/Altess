@@ -448,7 +448,7 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
                 .activated
                 {
                     let target = branch.name.clone();
-                    with_library(f.app, f.actions, |lib, _| lib.set_game_branch(id, target));
+                    with_library(f.app, f.actions, |lib, _| lib.set_game_branch(id, target, &installed_branch));
                 }
                 y += row_step;
             }

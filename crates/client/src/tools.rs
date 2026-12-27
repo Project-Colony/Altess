@@ -30,6 +30,7 @@ pub fn is_tool(app: &OwnedApp) -> bool {
 static CHANGING: Mutex<Vec<(AppId, &str)>> = Mutex::new(Vec::new());
 pub(crate) const DOWNLOADING: &str = "What this game runs with is being downloaded. You can play when that finishes.";
 pub(crate) const UNINSTALLING: &str = "What this game runs with is being uninstalled. Press Play again in a moment.";
+pub(crate) const MOVING: &str = "What this game runs with is being moved. You can play when that finishes.";
 
 /// Keeps a tool in [`CHANGING`].
 pub(crate) struct Changing(AppId);
@@ -244,17 +245,34 @@ fn platform(app_id: AppId) -> &'static str {
     if app_id == REDISTRIBUTABLES { "windows" } else { "linux" }
 }
 
+/// Whether a tool has its place in Steam's own folder
+/// (`requiredefaultinstallfolder` in its app info), so that it isn't moved.
+pub fn stays_with_steam(app_id: AppId) -> bool {
+    matches!(app_id, REDISTRIBUTABLES | compat::LEGACY_RUNTIME)
+}
+
+/// Delete what the containers of earlier games have left in a runtime. The next
+/// one makes it again. Some of it is links with the full path of the runtime,
+/// which would break in another folder.
+pub(crate) fn clear_runs(tool: &InstalledGame) {
+    for old in std::fs::read_dir(tool.install_dir.join("var")).into_iter().flatten().flatten() {
+        if old.file_type().is_ok_and(|t| t.is_dir())
+            && let Err(e) = std::fs::remove_dir_all(old.path())
+        {
+            tracing::warn!("couldn't remove {}: {e}", old.path().display());
+        }
+    }
+}
+
 /// Make a request for a tool, from wherever it was started, one that the
 /// official client agrees with: where the tool is now and in its branch, or a
 /// new one in the folder that its app info asks for.
 pub(crate) fn complete(req: &mut InstallRequest) {
-    /// `requiredefaultinstallfolder` in the app info.
-    const IN_STEAMS_FOLDER: [AppId; 2] = [REDISTRIBUTABLES, compat::LEGACY_RUNTIME];
     let libraries = local::library_folders(&req.steam_root).unwrap_or_default();
     if let Some(now) = local::installed_tools(&libraries).into_iter().find(|t| t.app_id == req.app_id) {
         req.branch = local::manage::installed_build(&now).1;
         req.library = now.library;
-    } else if IN_STEAMS_FOLDER.contains(&req.app_id) {
+    } else if stays_with_steam(req.app_id) {
         req.library = req.steam_root.clone();
     }
     req.platform = platform(req.app_id).into();
