@@ -301,8 +301,9 @@ impl MoveDialog {
         let step = step(&mut self.job, part, there);
         let folders = self.folders.get(ctx).to_vec();
         let (size, wait) = (self.game.size_on_disk, held_up(ctx, app));
-        let fits = self.dest.as_deref().and_then(available_space).is_none_or(|free| free >= size);
-        let saves = saves_note(&self.game, self.dest.as_deref());
+        let fits = step != Step::Ask || self.room(ui.ctx()).1;
+        // Once the move has begun, the folders no longer tell what was in them.
+        let saves = if step == Step::Ask { saves_note(&self.game, self.dest.as_deref()) } else { self.saves };
         let show_saves = |ui: &mut Ui| {
             if let Some((note, care)) = saves {
                 ui.add_space(6.0);
@@ -344,6 +345,7 @@ impl MoveDialog {
         if button == Some(0) && let Some(dest_library) = self.dest.clone() {
             go = true;
             ctx.send(Command::MoveGame { game: self.game.clone(), dest_library });
+            self.saves = saves;
             self.job = Some(Job { at: Instant::now(), seen: false });
         }
         if other && let Some(path) = new_folder(ctx) {
@@ -668,7 +670,7 @@ mod tests {
         let mut state = client::State::default();
         let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let client = client::Client::from_sender(sender);
-        let mut dialog = StorageDialog::Move(MoveDialog { game, name: "Game".into(), libraries: vec![to.clone()], dest: Some(to.clone()), folders: Folders::default(), job: None });
+        let mut dialog = StorageDialog::Move(MoveDialog { game, name: "Game".into(), libraries: vec![to.clone()], dest: Some(to.clone()), folders: Folders::default(), job: None, beside: None, saves: None });
         let mut frame = |state: &client::State, events: Vec<egui::Event>| {
             let mut shapes = Vec::new();
             for events in [vec![], events] {
@@ -709,6 +711,8 @@ mod tests {
 
         state.moving.clear();
         std::fs::rename(record(&from), record(&to)).unwrap();
+        // What is there now would give another answer about the saves.
+        std::fs::remove_dir_all(to.join("steamapps/compatdata")).unwrap();
         let (texts, _) = frame(&state, vec![]);
         at(&texts, "All content moved successfully");
         at(&texts, notes[1]);

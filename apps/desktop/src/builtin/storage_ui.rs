@@ -44,9 +44,29 @@ pub(super) struct MoveDialog {
     dest: Option<PathBuf>,
     folders: Folders,
     job: Option<steam::Job>,
+    /// The size of its prefix, shaders and workshop items. Counted on a thread
+    /// of its own, because a prefix can have thousands of files.
+    beside: Option<std::sync::Arc<std::sync::OnceLock<[u64; 3]>>>,
+    /// What was said about the saves when the move began.
+    saves: Option<(&'static str, bool)>,
 }
 
 impl MoveDialog {
+    /// How many bytes the move copies, and whether there is room for them.
+    fn room(&mut self, egui: &egui::Context) -> (u64, bool) {
+        let beside = self.beside.get_or_insert_with(|| {
+            let sizes = std::sync::Arc::new(std::sync::OnceLock::new());
+            let (out, egui, game) = (sizes.clone(), egui.clone(), self.game.clone());
+            std::thread::spawn(move || {
+                let _ = out.set(local::manage::sizes_beside(&game));
+                egui.request_repaint();
+            });
+            sizes
+        });
+        let beside = beside.get().copied().unwrap_or_default();
+        self.dest.as_deref().map_or((self.game.size_on_disk, true), |to| local::manage::room_for_move(&self.game, to, beside))
+    }
+
     pub(super) fn new(game: InstalledGame, name: String, ctx: &Ctx) -> Self {
         let libraries: Vec<PathBuf> = ctx
             .local
@@ -59,7 +79,7 @@ impl MoveDialog {
             .iter()
             .max_by_key(|l| available_space(l).unwrap_or(0))
             .cloned();
-        Self { game, name, libraries, dest, folders: Folders::default(), job: None }
+        Self { game, name, libraries, dest, folders: Folders::default(), job: None, beside: None, saves: None }
     }
 
     fn show(&mut self, ui: &Ui, t: &Theme, ctx: &mut Ctx, salt: &str) -> bool {
@@ -67,7 +87,7 @@ impl MoveDialog {
         let running = ctx.state.playing == Some(app);
         let downloading = is_downloading(ctx, app);
         let busy = ctx.state.moving.contains_key(&app) || ctx.state.backing_up.contains_key(&app);
-        let need = self.game.size_on_disk;
+        let (need, enough_space) = self.room(ui.ctx());
         let mut go = false;
         let mut close = false;
 
@@ -126,11 +146,6 @@ impl MoveDialog {
             if need > 0 {
                 ui.label(w::text(t!("Space required: {size}", size = ui::bytes(need)), 13.0, t.text));
             }
-            let enough_space = self
-                .dest
-                .as_deref()
-                .and_then(available_space)
-                .is_none_or(|avail| avail >= need);
             if !enough_space {
                 ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Not enough free space on this drive.")), 13.0, t.danger));
             }
