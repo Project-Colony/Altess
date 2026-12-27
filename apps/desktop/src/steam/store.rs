@@ -69,10 +69,7 @@ impl Store {
                 ui.spacing_mut().item_spacing = spacing;
                 self.discovery_page(ui, t, ctx, pos);
             }
-            View::Points => {
-                ui.add_space(20.0);
-                w::centered(ui, WIDE, 26.0, |ui| self.points_page(ui, t, ctx));
-            }
+            View::Points => self.steam_points(ui, t, ctx),
             View::Section(id) => self.steam_section(ui, t, &id),
             View::Search(_) | View::Creator(..) => self.steam_results(ui),
             View::Browse => self.browse_page(ui, t, ctx),
