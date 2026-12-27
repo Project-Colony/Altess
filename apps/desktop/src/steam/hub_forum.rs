@@ -289,7 +289,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
                     let resp = web::spot(ui, ("more", i), rect, title);
                     let p = ui.painter();
                     p.rect_filled(rect, CornerRadius::ZERO, parts::row_fill(web::over(ui, &resp)));
-                    let left = s::line(p, pos2(rect.right() - 15.0, rect.center().y), Align::Max, &parts::count((*replies).into()), w::font(14.0), web::TEXT).left();
+                    let left = s::line(p, pos2(rect.right() - 15.0, rect.center().y), Align::Max, &replies.to_string(), w::font(14.0), web::TEXT).left();
                     glyphs::paint(ui, Rect::from_center_size(pos2(left - 13.0, rect.center().y), egui::Vec2::splat(15.0)), glyphs::BUBBLES, hex(0xb8c4d0));
                     s::galley(p, rect.left_center() + vec2(5.0, 0.0), Align::Min, web::cut(p, title, w::font_bold(14.0), Color32::WHITE, left - rect.left() - 34.0), Color32::WHITE);
                     if resp.clicked() {
@@ -318,10 +318,10 @@ fn author(ui: &Ui, io: &mut Io, at: Pos2, post: &Post, name_color: Color32, seco
     let online = persona.is_some_and(|p| !matches!(p.state, model::PersonaState::Offline | model::PersonaState::Invisible));
     let picture = post.avatar.clone().unwrap_or_else(|| art::avatar(persona.and_then(|p| p.avatar_hash.as_deref())));
     parts::portrait(ui, at + vec2(13.0, 13.0), &picture, online, persona.is_some_and(|p| p.in_game()));
-    let name = web::link_at(ui, ("author", post.id, post.time), at + vec2(65.0, 24.5), &post.name, w::font_bold(14.0), name_color);
+    let name = web::link_at(ui, ("author", post.id, post.time), at + vec2(65.0, 26.0), &post.name, w::font_bold(14.0), name_color);
     let mut x = name.rect.right() + 8.0;
     if post.owns {
-        glyphs::paint(ui, Rect::from_center_size(pos2(x + 8.0, at.y + 24.5), egui::Vec2::splat(13.0)), glyphs::LINES, hex(0x9aa4ae));
+        ui.painter().text(pos2(x + 8.0, at.y + 26.0), egui::Align2::CENTER_CENTER, ui::icons::BOOKS, w::font(18.0), hex(0x9aa4ae));
         x += 24.0;
     }
     if post.awards > 0 {

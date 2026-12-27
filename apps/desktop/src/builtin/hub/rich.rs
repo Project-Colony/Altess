@@ -645,6 +645,8 @@ fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width
     let mut links = Vec::new();
     // Steam's pages: titles are blue and thin, links have a line under them.
     let web = ui::steam(t);
+    // The last text was a title; the room under it comes after its line ends.
+    let (mut after_title, mut room_due) = (false, false);
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -679,21 +681,48 @@ fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width
         } else if web {
             f.line_height = Some(line);
         }
+        let empty = |high: f32| TextFormat { font_id: w::font(1.0), line_height: Some(high), ..Default::default() };
+        // Steam leaves a little room over and under a title.
+        let title = web && st.heading > 0;
+        if web && title != after_title && !job.text.is_empty() {
+            let newline = !job.text.ends_with('\n') && s.text.starts_with('\n');
+            if job.text.ends_with('\n') && !s.text.starts_with('\n') {
+                job.append("\n", 0.0, empty(if title { 8.0 } else { 6.0 }));
+                links.resize(job.sections.len(), None);
+            } else if newline && !title {
+                room_due = true;
+            }
+        }
+        after_title = title;
         for (i, text) in s.text.split(GAP).enumerate() {
             if i > 0 {
                 // Steam leaves half a line free, not a whole one.
-                let room = if web { TextFormat { font_id: w::font(1.0), line_height: Some(gap), ..Default::default() } } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
+                let room = if web { empty(gap) } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
                 job.append("\n", 0.0, room);
                 // Text in the same format joins the section before it.
                 links.resize(job.sections.len(), None);
             }
-            if !text.is_empty() {
-                job.append(text, 0.0, f.clone());
+            for line in lines(text, web) {
+                // An entry of a list stands a little to the right.
+                job.append(line, if web && line.starts_with("•  ") { 14.0 } else { 0.0 }, f.clone());
                 links.resize(job.sections.len(), st.link);
+                if std::mem::take(&mut room_due) {
+                    job.append("\n", 0.0, empty(6.0));
+                    links.resize(job.sections.len(), None);
+                }
             }
         }
     }
     (job, links)
+}
+
+/// The text itself, or on Steam's pages line by line.
+fn lines(text: &str, web: bool) -> Vec<&str> {
+    match text {
+        "" => vec![],
+        _ if web => text.split_inclusive('\n').collect(),
+        _ => vec![text],
+    }
 }
 
 /// Draw a document. Returns a link the user clicked (to open natively when
@@ -866,6 +895,17 @@ mod tests {
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
         let (job, links) = job(&Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
         assert_eq!((job.text.as_str(), links.len()), ("One\n\n\n\nTwo", job.sections.len()));
+    }
+
+    #[test]
+    fn on_steams_pages_titles_have_room_and_lists_stand_in() {
+        let d = parse("[h1]Install[/h1]\nPut it in.\n[list][*]one[*]two[/list]");
+        let Block::Para(spans) = &d.blocks[0] else { panic!() };
+        let steam = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
+        let (job, links) = job(&steam, spans, of(14.0), Color32::WHITE, 300.0, false);
+        assert_eq!(links.len(), job.sections.len());
+        assert_eq!(job.sections.iter().filter(|s| s.leading_space > 0.0).count(), 2);
+        assert!(job.sections.iter().any(|s| s.format.line_height == Some(6.0)), "room under the title");
     }
 
     #[test]

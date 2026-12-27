@@ -221,8 +221,8 @@ fn label(ui: &mut Ui, text: &str) {
 
 /// The line between two parts of a list.
 fn rule(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(LIST, 21.0), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.top() + 6.5, Stroke::new(1.0, hex(0x3b718d)));
+    let (rect, _) = ui.allocate_exact_size(vec2(LIST, 19.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.top() + 4.5, Stroke::new(1.0, hex(0x3b718d)));
 }
 
 /// A row to click on, with a small arrow at its right. Its words are the caller's.

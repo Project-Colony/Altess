@@ -122,7 +122,7 @@ impl Store {
         shade(&t!("Points Shop|steam").to_uppercase(), 32.0, 69.0, hex(0xa3c4ea));
         shade(t!("Buy games to earn points"), 16.0, 104.0, hex(0xb4cfee));
         shade(t!("Personalize your Steam presence with Points Shop items"), 16.0, 127.0, hex(0xa3c4ea));
-        let label = t!("How do points work?");
+        let label = t!("How do points work|button");
         let button = Rect::from_min_size(pos2(x, from.y + 148.5), vec2(p.layout_no_wrap(label.to_owned(), w::font(12.0), TEXT).size().x + 20.0, 31.0));
         let resp = web::spot(ui, "points-how", button, label);
         let k = web::over(ui, &resp);

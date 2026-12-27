@@ -211,7 +211,7 @@ fn set_part(ui: &Ui, id: u64, part: Part) {
 fn item_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
     let e = &it.entry;
     ui.add_space(3.0);
-    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 73.0), Sense::hover());
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 69.0), Sense::hover());
     rating(ui, pos2(head.right() - 19.0, head.top()), it);
     s::galley(ui.painter(), head.min + vec2(0.0, 17.0), Align::Min, web::cut(ui.painter(), &e.title, w::font(30.0), Color32::WHITE, head.width() - 180.0), Color32::WHITE);
     let part = part_of(ui, e.id);
@@ -222,7 +222,7 @@ fn item_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
     if let Some(part) = part_tabs(ui, part, &entries) {
         set_part(ui, e.id, part);
     }
-    ui.add_space(12.0);
+    ui.add_space(7.0);
     match part {
         Part::Description => {
             showcase(hv, ui, t, io, it);
@@ -440,7 +440,7 @@ fn plus(p: &egui::Painter, rect: Rect, color: Color32) {
 
 /// A part of the page with its small title under a rule.
 fn part_title(ui: &mut Ui, title: &str, count: Option<usize>) {
-    let top = ui.cursor().top();
+    let top = ui.cursor().top() + 7.0;
     parts::part_light(ui, top);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 45.0), Sense::hover());
     let end = s::line(ui.painter(), rect.min + vec2(0.0, 21.0), Align::Min, &title.to_uppercase(), w::font(11.0), hex(0x61696d)).right();
@@ -480,13 +480,20 @@ fn tidy(text: &str) -> String {
     out
 }
 
+/// The title of a panel here, a little lower than in the lists.
+fn heading(ui: &mut Ui, title: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+    let text = web::cut(ui.painter(), &title.to_uppercase(), w::font(11.0), web::GREY, rect.width());
+    s::galley(ui.painter(), rect.min + vec2(0.0, 13.0), Align::Min, text, web::GREY);
+}
+
 /// The items that this one needs.
 fn required(ui: &mut Ui, io: &mut Io, it: &Item) {
     if it.required.is_empty() {
         return;
     }
     parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 10 }, |ui| {
-        parts::panel_title(ui, t!("Required items"));
+        heading(ui, t!("Required items"));
         ui.add_space(2.0);
         web::paragraph(ui, t!("This item requires all of the following other items"), w::font(12.0), 17.0, parts::FAINT, 0);
         ui.add_space(6.0);
@@ -528,7 +535,7 @@ fn person_box(ui: &mut Ui, io: &mut Io, id: SteamId) {
 
 fn maker(ui: &mut Ui, io: &mut Io, it: &Item) {
     parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 22 }, |ui| {
-        parts::panel_title(ui, t!("Created by"));
+        heading(ui, t!("Created by"));
         ui.add_space(2.0);
         person_box(ui, io, it.entry.creator);
     });
@@ -571,12 +578,12 @@ fn changes(ui: &mut Ui, t: &Theme, it: &Item) {
 
 fn collection_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
     let e = &it.entry;
-    ui.add_space(31.0);
+    ui.add_space(27.0);
     let part = part_of(ui, e.id);
     if let Some(part) = part_tabs(ui, part, &[(Part::Description, t!("Description"), None), (Part::Comments, t!("Comments"), Some(e.comments))]) {
         set_part(ui, e.id, part);
     }
-    ui.add_space(12.0);
+    ui.add_space(7.0);
     if part != Part::Description {
         return comments(hv, ui, t, io, e);
     }
@@ -603,7 +610,7 @@ fn collection_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &I
         },
         |ui, (_, io)| {
             parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 14 }, |ui| {
-                parts::panel_title(ui, &t!("A collection of {n} items created by", n = it.required.len()));
+                heading(ui, &t!("A collection of {n} items created by", n = it.required.len()));
                 ui.add_space(8.0);
                 person_box(ui, io, e.creator);
             });
@@ -720,6 +727,7 @@ fn picture_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item
             let words = if e.title.trim().is_empty() { it.description.trim() } else { e.title.trim() };
             if !words.is_empty() {
                 web::paragraph(ui, t!("Caption"), w::font(14.0), 20.0, hex(0x969696), 1);
+                ui.add_space(3.0);
                 let color = hex(0x7cc5fb);
                 let format = egui::TextFormat { italics: true, line_height: Some(23.0), ..egui::TextFormat::simple(s::font_light(18.0), color) };
                 let mut job = egui::text::LayoutJob::single_section(format!("\"{words}\""), format);
@@ -727,13 +735,13 @@ fn picture_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item
                 let galley = ui.painter().layout_job(job);
                 let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
                 ui.painter().galley(rect.min, galley, color);
-                ui.add_space(23.0);
+                ui.add_space(20.0);
             }
             comments(hv, ui, t, io, e);
         },
         |ui, (_, io)| {
             parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 20 }, |ui| {
-                parts::panel_title(ui, t!("Created by"));
+                heading(ui, t!("Created by"));
                 ui.add_space(2.0);
                 person_box(ui, io, e.creator);
                 ui.add_space(14.0);
@@ -813,22 +821,22 @@ fn guide_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) 
                 if top < clip.top() + 120.0 {
                     now = i + 1;
                 }
-                parts::part_light(ui, top);
-                let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                s::galley(ui.painter(), head.min + vec2(0.0, 26.0), Align::Min, web::cut(ui.painter(), &section.title, w::font(18.0), HEAD, head.width()), HEAD);
+                parts::part_light(ui, top + 7.0);
+                let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 55.0), Sense::hover());
+                s::galley(ui.painter(), head.min + vec2(0.0, 33.0), Align::Min, web::cut(ui.painter(), &section.title, w::font(18.0), HEAD, head.width()), HEAD);
                 rich_text(hv, ui, t, io, &section.html, hex(0x969696), 14.0);
-                ui.add_space(24.0);
+                ui.add_space(17.0);
             }
             comments(hv, ui, t, io, e);
         },
         |ui, (_, io)| {
-            parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 12 }, |ui| {
-                parts::panel_title(ui, t!("Created by"));
+            parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 20 }, |ui| {
+                heading(ui, t!("Created by"));
                 ui.add_space(2.0);
                 person_box(ui, io, e.creator);
                 ui.add_space(22.0);
                 parts::panel_line(ui, 10.0);
-                ui.add_space(12.0);
+                ui.add_space(20.0);
                 // The tags of a guide are its categories and its language.
                 let (kinds, languages): (Vec<_>, Vec<_>) = e.tags.iter().partition(|tag| files::GUIDE_CATEGORIES.contains(&tag.as_str()));
                 if !kinds.is_empty() {
@@ -837,7 +845,7 @@ fn guide_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) 
                 }
                 if !languages.is_empty() {
                     labelled(ui, &format!("{} ", t!("Languages:|guide")), &languages.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
-                    ui.add_space(12.0);
+                    ui.add_space(20.0);
                 }
                 parts::panel_line(ui, 10.0);
                 ui.add_space(9.0);
@@ -846,7 +854,7 @@ fn guide_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) 
             numbers(ui, it);
             if !sections.is_empty() {
                 parts::panel(ui, Margin { left: 11, right: 10, top: 10, bottom: 10 }, |ui| {
-                    parts::panel_title(ui, t!("Guide index"));
+                    heading(ui, t!("Guide index"));
                     ui.add_space(9.0);
                     parts::panel_line(ui, 10.0);
                     ui.add_space(3.0);
@@ -896,7 +904,7 @@ fn comments(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, e: &FileEntry
     ui.painter().rect_filled(head, CornerRadius::ZERO, hex(0x223349));
     glyphs::paint(ui, Rect::from_center_size(head.left_center() + vec2(12.0, 0.0), egui::Vec2::splat(15.0)), glyphs::BUBBLES, web::TEXT);
     let pages = total.div_ceil(10).max(1);
-    if let Some(page) = parts::pages_at(ui, "comments", head.left() + 28.0..=head.right() - 6.0, head.center().y, parts::QUIET, &t!("{n} comments", n = parts::count(total.into())), start / 10 + 1, pages) {
+    if let Some(page) = parts::pages_at(ui, "comments", head.left() + 28.0..=head.right() - 6.0, head.center().y, (web::GREY, parts::QUIET.1), &t!("{n} comments", n = parts::count(total.into())), start / 10 + 1, pages) {
         let start = (page - 1) * 10;
         hv.pages.insert(key, start);
         io.send(Command::Hub(Request::FileComments { file_id: id, creator, start }));
@@ -920,8 +928,8 @@ fn comments(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, e: &FileEntry
         if web::link_at(ui, ("commenter", i), from + vec2(63.0, 20.5), &c.name, w::font(14.0), hex(0xebebeb)).clicked() && c.author != 0 {
             io.go(View::Page("profile".into(), Some(c.author.to_string())));
         }
-        s::line(ui.painter(), from + vec2(63.0, 40.0), Align::Min, &parts::stamp(c.time), w::font(13.0), Color32::from_white_alpha(128));
-        let place = Rect::from_min_max(from + vec2(63.0, 49.0), pos2(ui.max_rect().right() - 12.0, f32::INFINITY));
+        s::line(ui.painter(), from + vec2(63.0, 38.5), Align::Min, &parts::stamp(c.time), w::font(13.0), Color32::from_white_alpha(128));
+        let place = Rect::from_min_max(from + vec2(63.0, 49.0), pos2(ui.max_rect().right() - 12.0, f32::INFINITY)).translate(vec2(0.0, -1.0));
         let mut text = ui.new_child(egui::UiBuilder::new().max_rect(place));
         if let Some(click) = rich::show(&mut text, &rest, &rich::parse(&c.html), 13.0) {
             hv.follow(io, click);

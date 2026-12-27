@@ -297,9 +297,9 @@ fn head(ui: &mut Ui, io: &mut Io, app: AppId) {
 
 /// The black band with the order, the languages and a search. True when something was chosen.
 fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if tab == HubTab::News { 46.0 } else { 54.0 }), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), match tab { HubTab::News => 46.0, HubTab::Reviews => 100.0, _ => 54.0 }), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(102));
-    let y = rect.center().y;
+    let y = if tab == HubTab::Reviews { rect.top() + 23.0 } else { rect.center().y };
     let label = |x: f32, text: &str| s::line(ui.painter(), pos2(x, y), Align::Min, &text.to_uppercase(), w::font(11.0), hex(0x2f89bc)).right();
     let mut changed = false;
     let mut x = label(rect.left() + 17.0, t!("Showing|filter")) + 20.0;
@@ -338,7 +338,8 @@ fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
     x = place.right() + 20.0;
     if tab == HubTab::Reviews {
         let ratings = [t!("All|reviews"), t!("Positive only"), t!("Negative only")];
-        let place = Rect::from_min_size(pos2(x, y - 14.0), vec2(180.0, 26.0));
+        x += 22.0;
+        let place = Rect::from_min_size(pos2(x, y - 14.0), vec2(150.0, 26.0));
         parts::select(ui, "rating", place, ratings[choice.rating as usize % 3], |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             for (i, rating) in ratings.iter().enumerate() {
@@ -348,7 +349,7 @@ fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
                 }
             }
         });
-        x = label(place.right() + 20.0, t!("Language|filter")) + 20.0;
+        x = label(place.right() + 30.0, t!("Language|filter")) + 20.0;
         let own = if i18n::language() == i18n::Lang::English { t!("English|language").to_owned() } else { t!("My language and English").to_owned() };
         let languages = [own, t!("All languages").to_owned()];
         let place = Rect::from_min_max(pos2(x, y - 14.0), pos2((x + 215.0).min(rect.right() - 10.0), y + 12.0));
@@ -361,9 +362,18 @@ fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
                 }
             }
         });
+        about(ui, pos2(rect.left() + 17.0, rect.top() + 62.0), t!("About Reviews"), "https://store.steampowered.com/reviews/");
         return changed;
     }
-    let place = Rect::from_min_size(pos2(x + 27.0, y - 14.0), vec2(242.0, 28.0));
+    // What the order means, then the search.
+    let hint = web::spot(ui, "order-means", Rect::from_center_size(pos2(x + 1.0, y), vec2(18.0, 20.0)), t!("What does popular mean?"));
+    s::line(ui.painter(), pos2(x - 5.0, y), Align::Min, "(?)", w::font(12.0), hex(0x5aa9d6));
+    hint.on_hover_ui(|ui| {
+        ui.set_max_width(280.0);
+        ui.label(egui::RichText::new(t!("What does popular mean?")).strong());
+        ui.label(t!("What you see was rated up more often than down in the time that is chosen."));
+    });
+    let place = Rect::from_min_size(pos2(x + 32.0, y - 14.0), vec2(242.0, 28.0));
     ui.painter().rect_filled(place, CornerRadius::same(3), Color32::from_black_alpha(51));
     parts::frame(ui.painter(), place, Color32::BLACK, 3);
     let glass = Rect::from_center_size(place.right_center() - vec2(14.0, 0.0), vec2(26.0, 26.0));
@@ -374,7 +384,26 @@ fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
         choice.search = choice.typed.trim().to_owned();
         changed = true;
     }
+    let after = pos2(place.right() + 26.0, y - 11.0);
+    match tab {
+        HubTab::Screenshots => about(ui, after, t!("How do I share a screenshot?"), "https://steamcommunity.com/sharedfiles/filedetails/?id=181142704"),
+        HubTab::Videos => about(ui, after, t!("Upload a video"), "https://steamcommunity.com/my/videos"),
+        _ => {}
+    }
     changed
+}
+
+/// A small blue button to a page of Steam, 22 high.
+fn about(ui: &Ui, at: egui::Pos2, label: &str, url: &str) {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
+    let rect = Rect::from_min_size(at, vec2(text.size().x + 12.0, 22.0));
+    let resp = web::spot(ui, label, rect, label);
+    let k = web::over(ui, &resp);
+    ui.painter().rect_filled(rect, CornerRadius::same(2), w::mix(web::LINK.gamma_multiply(0.2), hex(0x417a9b), k));
+    s::galley(ui.painter(), rect.center(), Align::Center, text, w::mix(HEAD, Color32::WHITE, k));
+    if resp.on_hover_text(crate::links::where_it_opens()).clicked() {
+        crate::links::open_http(url);
+    }
 }
 
 /// What was clicked on a card.
@@ -423,7 +452,29 @@ fn places(row: Row, wide: f32, pictures: &[Option<&dyn Fn(f32) -> f32>]) -> (Vec
     }
 }
 
+/// More letters than this give a review a row of its own.
+const LONG: usize = 200;
+
+/// Short reviews in pairs, a long one by itself, in the order they came.
+fn paired<'a>(posts: &[&'a Post]) -> Vec<&'a Post> {
+    let mut out = Vec::with_capacity(posts.len());
+    let mut alone: Option<&Post> = None;
+    for post in posts {
+        if post.text.chars().count() > LONG {
+            out.push(*post);
+        } else if let Some(first) = alone.take() {
+            out.extend([first, *post]);
+        } else {
+            alone = Some(*post);
+        }
+    }
+    out.extend(alone);
+    out
+}
+
 fn cards(ui: &mut Ui, t: &Theme, io: &mut Io, tab: HubTab, posts: &[&Post]) -> Option<Click> {
+    let reviews = tab == HubTab::Reviews;
+    let posts = &if reviews { paired(posts) } else { posts.to_vec() }[..];
     let mut click = None;
     let mut at = 0;
     for row in rows(tab).iter().cycle() {
@@ -432,7 +483,7 @@ fn cards(ui: &mut Ui, t: &Theme, io: &mut Io, tab: HubTab, posts: &[&Post]) -> O
         }
         let left = posts.len() - at;
         // The last cards fill their row.
-        let row = if left >= row.cards() { *row } else if left == 2 { Row::Two } else { Row::One };
+        let row = if reviews && posts[at].text.chars().count() > LONG { Row::One } else if left >= row.cards() { *row } else if left == 2 { Row::Two } else { Row::One };
         let group = &posts[at..at + row.cards()];
         let measures: Vec<Box<dyn Fn(f32) -> f32>> = group.iter().map(|p| Box::new(|w: f32| picture_height(ui, p, w)) as Box<dyn Fn(f32) -> f32>).collect();
         let pictures: Vec<Option<&dyn Fn(f32) -> f32>> = group.iter().zip(&measures).map(|(p, m)| (!is_text(p)).then_some(&**m)).collect();
@@ -519,6 +570,19 @@ fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, rect: Rect, post: &Post) 
                 if thumb(ui, ("rate", i), pos2(rect.left() + x, y - 11.0), up).clicked() {
                     click = Some(Click::Vote(post.file_id, up));
                 }
+            }
+        }
+        if post.file_id != 0 && !video && !post.live {
+            let label = t!("Award");
+            let text = p.layout_no_wrap(label.to_owned(), w::font(12.0), Color32::PLACEHOLDER);
+            let button = Rect::from_min_size(pos2(rect.left() + 70.0, y - 11.0), vec2(text.size().x + 30.0, 22.0));
+            let give = web::spot(ui, ("award", i), button, label);
+            let k = web::over(ui, &give);
+            p.rect_filled(button, CornerRadius::same(2), w::mix(hex(0x080b10), hex(0x3d4450), k));
+            glyphs::paint(ui, Rect::from_center_size(button.left_center() + vec2(12.0, 0.0), egui::Vec2::splat(18.0)), glyphs::RIBBON, hex(0xffc82c));
+            s::galley(&p, button.left_center() + vec2(24.0, 0.0), Align::Min, text, Color32::WHITE);
+            if give.on_hover_text(crate::links::where_it_opens()).clicked() {
+                crate::links::open_http(&format!("https://steamcommunity.com/sharedfiles/filedetails/?id={}", post.file_id));
             }
         }
         let title = web::cut(&p, &post.title, w::font(12.0), QUIET, rect.width() - 12.0);
@@ -611,16 +675,19 @@ fn guide(ui: &mut Ui, area: Rect, post: &Post) {
 fn review(ui: &mut Ui, area: Rect, post: &Post) {
     let p = ui.painter().clone();
     let mut y = area.top() + 20.0;
+    let mut x = area.left() + 10.0;
     if post.votes_up > 0 {
         let text = t!("{n} people found this review helpful", n = parts::count(post.votes_up.into()));
-        s::galley(&p, pos2(area.left() + 10.0, y), Align::Min, web::cut(&p, &text, w::font(12.0), QUIET, area.width() - 80.0), QUIET);
+        x = s::galley(&p, pos2(x, y), Align::Min, web::cut(&p, &text, w::font(12.0), QUIET, area.width() - 80.0), QUIET).right() + 13.0;
     }
-    number(ui, area.right() - 10.0, y, post.awards, glyphs::RIBBON, LIKED);
+    glyphs::paint(ui, Rect::from_center_size(pos2(x + 6.0, y), egui::Vec2::splat(15.0)), glyphs::RIBBON, LIKED);
+    s::line(&p, pos2(x + 16.0, y), Align::Min, &parts::count(post.awards.into()), w::font(14.0), LIKED);
     y += 24.0;
     let good = post.recommended.unwrap_or(true);
     let thumb = Rect::from_min_size(pos2(area.left() + 10.0, y), egui::Vec2::splat(44.0));
-    p.rect_filled(thumb, CornerRadius::ZERO, if good { hex(0x174766) } else { hex(0x4a2a24) });
-    glyphs::paint(ui, thumb.shrink(9.0), if good { glyphs::THUMB } else { glyphs::THUMB_DOWN }, if good { HEAD } else { hex(0xc35c2c) });
+    let (top, end) = if good { (hex(0x1f5476), hex(0x123c58)) } else { (hex(0x5e2c31), hex(0x49181d)) };
+    w::gradient(&p, thumb, top, end, false);
+    glyphs::paint(ui, thumb.shrink(6.0), if good { glyphs::THUMB } else { glyphs::THUMB_DOWN }, if good { HEAD } else { hex(0xdf6262) });
     s::line(&p, pos2(thumb.right() + 10.0, y + 15.0), Align::Min, if good { t!("Recommended|review") } else { t!("Not Recommended") }, w::font(16.0), hex(0xd6d7d8));
     s::line(&p, pos2(thumb.right() + 10.0, y + 36.0), Align::Min, &post.hours, w::font(12.0), hex(0xd6d7d8));
     let top = y + 62.0;
@@ -744,6 +811,14 @@ fn article(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_reviews_come_in_pairs() {
+        let post = |n: usize| Post { text: "x".repeat(n), ..Default::default() };
+        let posts = [post(10), post(500), post(20), post(300), post(30)];
+        let order: Vec<usize> = paired(&posts.iter().collect::<Vec<_>>()).iter().map(|p| p.text.len()).collect();
+        assert_eq!(order, [500, 10, 20, 300, 30]);
+    }
 
     #[test]
     fn rows_of_cards_share_the_width_of_the_page() {
