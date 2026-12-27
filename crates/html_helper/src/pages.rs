@@ -362,6 +362,8 @@ struct Page {
     /// That page came with a valid certificate.
     locked: Cell<bool>,
     payment: Cell<Payment>,
+    /// The window whose page opened this one.
+    opener: Option<&'static Page>,
     /// The page of the last `LOAD`, until the app knows what became of it.
     asked: RefCell<Option<CString>>,
     /// The player did something since an address was last given to the app.
@@ -544,7 +546,7 @@ fn name_buttons(page: &Page) {
 
 /// A window with its page. `opener`: the page that opens it, which shares its
 /// session with it and can be reached from it.
-fn new_page(app: &App, opener: Option<&Page>) -> &'static Page {
+fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
     let api = api();
     let (row, column) = (0, 1);
     unsafe {
@@ -616,7 +618,7 @@ fn new_page(app: &App, opener: Option<&Page>) -> &'static Page {
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
         let buttons = [minimize, maximize, close, back, forward, reload];
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, buttons, says, at, locked, payment, asked, acted, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, buttons, says, at, locked, payment, opener, asked, acted, left, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -853,7 +855,7 @@ unsafe extern "C" fn on_address(view: Ptr, _: Ptr, page: &Page) {
 ///
 /// Without a click only Steam's page of a payment gets one, or a frame in it:
 /// it opens the window for the bank when the server has answered, seconds later.
-unsafe extern "C" fn on_create(_: Ptr, action: Ptr, opener: &Page) -> Ptr {
+unsafe extern "C" fn on_create(_: Ptr, action: Ptr, opener: &'static Page) -> Ptr {
     let clicked = unsafe { (api().webkit_navigation_action_is_user_gesture)(action) } != 0;
     if !clicked && (opener.payment.get() != Payment::On || abroad(opener)) {
         return std::ptr::null_mut();
@@ -1078,6 +1080,12 @@ unsafe extern "C" fn on_cookie_kept(_: Ptr, _: Ptr, _: Ptr) {
     });
 }
 
+/// Whether a window that `page` opened, or one that such a window opened, has a payment in it.
+fn waits_for_window(app: &App, page: &Page) -> bool {
+    let from_here = |open: &&Page| std::iter::successors(open.opener, |by| by.opener).any(|by| std::ptr::eq(by, page));
+    app.pages.borrow().iter().copied().filter(from_here).any(|open| open.payment.get() == Payment::On)
+}
+
 fn show_waiting(app: &App) {
     if app.cookies.get() > 0 {
         return;
@@ -1085,7 +1093,8 @@ fn show_waiting(app: &App) {
     let Some(url) = app.waiting.take() else { return };
     let to_pay = url.to_str().is_ok_and(|url| Payment::None.after(url, &[], &app.paying.borrow()) == Payment::On);
     // A window with a payment is left alone, unless this asks for Steam's page for it again.
-    let open = app.main.get().filter(|page| page.payment.get() != Payment::On || to_pay && !abroad(page));
+    // Not while PayPal or a bank has a window of that page: it brings the answer there.
+    let open = app.main.get().filter(|page| page.payment.get() != Payment::On || to_pay && !abroad(page) && !waits_for_window(app, page));
     let page = open.unwrap_or_else(|| new_page(app, None));
     app.main.set(Some(page));
     page.acted.set(true);
