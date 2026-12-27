@@ -82,7 +82,11 @@ pub struct State {
     pub groups: HashMap<SteamId, Result<Vec<model::UserGroup>, String>>,
     /// Card collections by (profile, game, foil).
     pub card_sets: HashMap<(SteamId, AppId, bool), Result<model::CardSet, String>>,
+    /// What the bell lists and counts: `sent_notifications` without the kinds
+    /// that the account keeps out of its feed.
     pub notifications: Option<model::Notifications>,
+    /// All of them, as Steam sent them.
+    pub sent_notifications: Option<model::Notifications>,
     /// Where each kind of notification shows (`None`: unknown, Steam hasn't said).
     pub notify_prefs: Option<model::NotifyPrefs>,
     pub email_opt_out: Option<Result<model::EmailOptOut, String>>,
@@ -432,10 +436,14 @@ impl State {
             Event::Notifications(n) => {
                 let mut notifications = n.clone();
                 notifications.items.sort_by_key(|n| std::cmp::Reverse(n.time));
-                self.notifications = Some(notifications);
+                self.sent_notifications = Some(notifications);
+                self.fill_feed();
             }
             Event::NotificationsArrived(_) => {}
-            Event::NotifyPrefs(prefs) => self.notify_prefs = prefs.clone(),
+            Event::NotifyPrefs(prefs) => {
+                self.notify_prefs = prefs.clone();
+                self.fill_feed();
+            }
             Event::EmailOptOut(r) => self.email_opt_out = Some(r.clone()),
             Event::SupportTickets(r) => self.support_tickets = Some(r.clone()),
             Event::AccountSecurity(r) => self.account_security = Some(r.clone()),
@@ -1083,13 +1091,33 @@ impl State {
         self.private_apps.as_ref().filter(|_| self.link == crate::Link::Online).map(|apps| apps.contains(&id))
     }
 
-    /// Whether the account wants a pop-up for this notification. Steam's word
-    /// for the single one counts where there is no choice for its kind.
+    /// Whether the account wants a pop-up for this notification.
     pub fn wants_toast(&self, n: &model::Notification) -> bool {
+        self.wants(n, model::NotifyPrefs::TOAST)
+    }
+
+    /// Whether the account wants this notification at `place`. Steam's word for
+    /// the single one counts where there is no choice for its kind.
+    fn wants(&self, n: &model::Notification, place: u32) -> bool {
         match self.notify_prefs.as_ref().and_then(|prefs| prefs.targets(n.kind)) {
-            Some(targets) => targets & model::NotifyPrefs::TOAST != 0,
-            None => n.targets == 0 || n.targets & model::NotifyPrefs::TOAST != 0,
+            Some(targets) => targets & place != 0,
+            None => n.targets == 0 || n.targets & place != 0,
         }
+    }
+
+    /// As in Steam's client, a kind that is kept out of the feed is neither
+    /// listed nor counted. Gifts, friend requests and confirmations that wait
+    /// for an answer have counts of their own and stay.
+    fn fill_feed(&mut self) {
+        let Some(mut feed) = self.sent_notifications.clone() else { return };
+        feed.items.retain(|n| {
+            let wanted = self.wants(n, model::NotifyPrefs::FEED);
+            if !wanted && !n.read {
+                feed.unread = feed.unread.saturating_sub(1);
+            }
+            wanted
+        });
+        self.notifications = Some(feed);
     }
 
     pub fn app_name(&self, id: AppId) -> Option<&str> {
@@ -1367,6 +1395,26 @@ mod notification_tests {
 
         let ids: Vec<_> = state.notifications.unwrap().items.iter().map(|n| n.id).collect();
         assert_eq!(ids, [2, 3, 1, 4]);
+    }
+
+    #[test]
+    fn the_bell_leaves_out_what_the_account_wants_nowhere() {
+        let mut state = State::default();
+        let item = |id, kind, read, targets| Notification { id, kind, read, targets, ..Default::default() };
+        // Of kind 7 there is no choice: Steam's word for each of them counts.
+        let items = vec![item(1, 4, false, 9), item(2, 4, true, 9), item(3, 8, false, 0), item(4, 7, false, 2), item(5, 7, false, 0)];
+        state.apply(&Event::Notifications(Notifications { items, unread: 4, pending_gifts: 1, ..Default::default() }));
+        let seen = |state: &State| {
+            let bell = state.notifications.as_ref().unwrap();
+            (bell.items.iter().map(|n| n.id).collect::<Vec<_>>(), bell.unread, bell.pending_gifts)
+        };
+        assert_eq!(seen(&state), (vec![1, 2, 3, 5], 3, 1));
+        // A choice counts at once, and gives back what it had hidden.
+        let choose = |state: &mut State, items| state.apply(&Event::NotifyPrefs(Some(model::NotifyPrefs(vec![(4, items), (8, 1), (2, 0)]))));
+        choose(&mut state, 0);
+        assert_eq!(seen(&state), (vec![3, 5], 2, 1));
+        choose(&mut state, 1);
+        assert_eq!(seen(&state), (vec![1, 2, 3, 5], 3, 1));
     }
 }
 
