@@ -277,7 +277,7 @@ pub(super) enum Line {
     Focus(bool),
     Copy,
     Cut,
-    Paste(CString),
+    Paste(String),
     Go(i32),
     Reload,
     Find(CString),
@@ -311,7 +311,7 @@ pub(super) fn parse(line: &str) -> Option<Line> {
         "FOCUS" => Line::Focus(rest == "1"),
         "COPY" => Line::Copy,
         "CUT" => Line::Cut,
-        "PASTE" => Line::Paste(CString::new(plain(rest)).ok()?),
+        "PASTE" => Line::Paste(plain(rest)),
         "GO" => Line::Go(next(words)?),
         "RELOAD" => Line::Reload,
         "FIND" => Line::Find(CString::new(plain(rest)).ok()?),
@@ -425,6 +425,8 @@ struct Shown {
     looks: Cell<u32>,
     /// The selected text, in case nothing comes through the clipboard.
     selected: RefCell<String>,
+    /// What is pasted right now, see [`paste`].
+    pasted: RefCell<CString>,
     /// The page is being asked for the hint under the pointer.
     asks_hint: Cell<bool>,
     said: RefCell<[String; 3]>,
@@ -543,6 +545,7 @@ pub(super) fn take(page: &'static Page) {
             preedit: RefCell::default(),
             looks: Cell::new(0),
             selected: RefCell::default(),
+            pasted: RefCell::default(),
             asks_hint: Cell::new(false),
             said: RefCell::default(),
         };
@@ -718,7 +721,8 @@ pub(super) fn arrived(page: &Page) {
 }
 
 /// The page tells by itself that it is hidden. A page that waits for its styles
-/// is not drawn either, so the lack of a picture counts only later.
+/// is not drawn either, however long that takes, so the seconds count from the
+/// end of the load.
 unsafe extern "C" fn on_second(_: Ptr) -> c_int {
     unsafe extern "C" fn seen(view: Ptr, answer: Ptr, _: Ptr) {
         if unsafe { answer_of(view, answer) }.is_some_and(|state| state != "visible") {
@@ -726,6 +730,9 @@ unsafe extern "C" fn on_second(_: Ptr) -> c_int {
         }
     }
     let Some((_, shown)) = both().filter(|(_, shown)| !shown.page.closed.get()) else { return 0 };
+    if unsafe { (api().webkit_web_view_is_loading)(shown.page.view) } != 0 {
+        return 1;
+    }
     let second = shown.seconds.get() + 1;
     shown.seconds.set(second);
     if second == 3 {
@@ -861,8 +868,12 @@ unsafe extern "C" fn on_lost(_: Ptr, _event: c_int, url: Str, error: *const [c_i
     1
 }
 
+/// The most places of a text that are found.
+const FOUND: c_uint = 1000;
+
+/// WebKit says a very high number when there are more.
 unsafe extern "C" fn on_found(_: Ptr, count: c_uint, _: Ptr) {
-    emit(&format!("FOUND {count}"));
+    emit(&format!("FOUND {}", count.min(FOUND)));
 }
 
 unsafe extern "C" fn on_not_found(_: Ptr, _: Ptr) {
@@ -998,6 +1009,46 @@ fn copy(shown: &Shown, cut: bool) {
     ask(shown, SELECTION, if cut { cut_out } else { copy });
 }
 
+/// Paste a text the way a browser does: the page hears of it first and may put
+/// it in by itself, as Steam's fields for a code do. WebKit would take the text
+/// from the clipboard of the desktop, and that belongs to the app.
+/// shortcut: a frame of another site only gets the text, until WebKit can paste a given one.
+const PASTE: &str = "(text => {
+    let page = document, at = page.activeElement;
+    for (;;) {
+        const frame = at && at.contentDocument;
+        if (frame) [page, at] = [frame, frame.activeElement];
+        else if (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+        else break;
+    }
+    if (at && at.localName == 'iframe') return 'elsewhere';
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true, composed: true });
+    if (!(at || page).dispatchEvent(event)) return 'done';
+    // Outside of a field the end of a line is no letter.
+    (at && at.isContentEditable ? text.split('\\n') : [text]).forEach((line, n) => {
+        if (n) page.execCommand('insertParagraph');
+        page.execCommand('insertText', false, line);
+    });
+    return 'done';
+})";
+
+fn paste(shown: &Shown, text: String) {
+    unsafe extern "C" fn pasted(view: Ptr, answer: Ptr, _: Ptr) {
+        let done = unsafe { answer_of(view, answer) }.is_some_and(|answer| answer == "done");
+        if let Some((gtk, shown)) = both() {
+            let text = shown.pasted.take();
+            if !done {
+                unsafe { (gtk.webkit_web_view_execute_editing_command_with_argument)(view, c"InsertText".as_ptr(), text.as_ptr()) };
+            }
+        }
+    }
+    // A text as Rust writes it for debugging is one of JavaScript as well.
+    ask(shown, &format!("{PASTE}({text:?})"), pasted);
+    shown.pasted.replace(CString::new(text).unwrap_or_default());
+}
+
 // ---------- what the app says ----------
 
 /// Send `widget` an event of this `kind`, filled in by `fill`. Not through the
@@ -1116,17 +1167,17 @@ pub(super) fn on_line(line: Line) {
         Line::Cut => copy(shown, true),
         Line::Paste(text) => {
             page.acted.set(true);
-            unsafe { (gtk.webkit_web_view_execute_editing_command_with_argument)(view, c"InsertText".as_ptr(), text.as_ptr()) };
+            paste(shown, text);
         }
         Line::Go(way) => unsafe { if way < 0 { pages::on_back(view, page) } else { pages::on_forward(view, page) } },
         Line::Reload => unsafe { pages::on_reload(view, page) },
         Line::Find(text) => unsafe {
             let find = (gtk.webkit_web_view_get_find_controller)(view);
-            let (any_case, from_the_top_again, most) = (1, 16, 1000);
+            let (any_case, from_the_top_again) = (1, 16);
             if text.is_empty() {
                 (gtk.webkit_find_controller_search_finish)(find);
             } else {
-                (gtk.webkit_find_controller_search)(find, text.as_ptr(), any_case | from_the_top_again, most);
+                (gtk.webkit_find_controller_search)(find, text.as_ptr(), any_case | from_the_top_again, FOUND);
             }
         },
         Line::Seek(way) => unsafe {
@@ -1185,7 +1236,7 @@ mod tests {
             ("TEXT  é", Line::Text(" é".into())),
             ("PREEDIT 1 に ほ", Line::Preedit(1, c"に ほ".into())),
             ("PREEDIT 0 ", Line::Preedit(0, c"".into())),
-            (r"PASTE one\ntwo\\n", Line::Paste(c"one\ntwo\\n".into())),
+            (r"PASTE one\ntwo\\n", Line::Paste("one\ntwo\\n".into())),
             ("FOCUS 0", Line::Focus(false)),
             ("GO -1", Line::Go(-1)),
             ("FIND two words", Line::Find(c"two words".into())),
@@ -1199,7 +1250,7 @@ mod tests {
         ] {
             assert_eq!(parse(line).as_ref(), Some(&meaning), "{line}");
         }
-        for bad in ["", "SIZE 0 10 1", "SIZE 10 9000 1", "SIZE 10 10 0", "SIZE 10 10 NaN", "SIZE 10 10", "MOVE 1", "PRESS 1 2 3", "KEY 1", "PREEDIT x y", "PASTE a\0b", "PICK", "LOAD x"] {
+        for bad in ["", "SIZE 0 10 1", "SIZE 10 9000 1", "SIZE 10 10 0", "SIZE 10 10 NaN", "SIZE 10 10", "MOVE 1", "PRESS 1 2 3", "KEY 1", "PREEDIT x y", "COMMIT a\0b", "PICK", "LOAD x"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }

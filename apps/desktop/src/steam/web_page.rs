@@ -8,7 +8,7 @@
 //! or in the browser, as it does without this file.
 
 use crate::app::SteamApp;
-use client::web_view::{Asks, End, Input, List, Menu, Question, Seen, View};
+use client::web_view::{Asks, End, FOUND, Input, List, Menu, Question, Seen, View};
 use egui::{Color32, CursorIcon, Event, ImeEvent, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Response, Sense, TextureHandle, Ui, Vec2, ViewportId, pos2, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
 use i18n::t;
@@ -355,8 +355,9 @@ impl WebPage {
                 say = Some(Input::Find(&find.text));
             }
             let shown = if find.text.is_empty() { 0 } else { found };
+            let more = if shown == FOUND { "+" } else { "" };
             let (count, _) = ui.allocate_exact_size(vec2(60.0, 32.0), Sense::hover());
-            s::line(ui.painter(), count.center(), egui::Align::Center, &format!("{}/{shown}", (find.at + 1).min(shown)), w::font(12.0), Color32::WHITE);
+            s::line(ui.painter(), count.center(), egui::Align::Center, &format!("{}/{shown}{more}", (find.at + 1).min(shown)), w::font(12.0), Color32::WHITE);
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if s::icon_button(ui, icons::CARET_UP, t!("Previous"), false, 0, 32.0).clicked() && shown > 0 {
                 find.at = (find.at + shown - 1) % shown;

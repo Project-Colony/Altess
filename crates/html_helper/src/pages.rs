@@ -463,10 +463,13 @@ menu separator { background: #67707b; min-height: 1px; margin: 0; }
 
 /// Steam's client shows its pages without the header of the website, which has
 /// the logo, the sign-out and a link to install Steam. The second line is for
-/// the pages in the newer style, such as the Market. Only the named hosts get it.
+/// the pages in the newer style, such as the Market. On a narrow page the header
+/// for phones leaves its place empty, which Steam's client is not sent at all.
+/// Only the named hosts get it.
 const PAGE_CSS: &CStr = c"
 #global_header, .responsive_header, #responsive_page_menu { display: none !important; }
 header:has(> div > a[href='https://store.steampowered.com/']) { display: none !important; }
+.responsive_page_frame { --responsive-menu-floating-height: 0px !important; }
 ";
 
 /// Steam's player asks for its trailers as `video/mp4; codecs="avc1.640029, mp4a.40.2`,

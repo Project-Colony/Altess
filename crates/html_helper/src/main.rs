@@ -116,8 +116,9 @@ fn picture_file() -> Option<std::fs::File> {
     use std::os::fd::FromRawFd;
     let mut args = std::env::args().skip(2);
     let number = args.find(|arg| arg == "--hidden").and_then(|_| args.next())?.parse().ok()?;
-    // Nothing else in this process knows the number.
-    Some(unsafe { std::fs::File::from_raw_fd(number) })
+    // Nothing else in this process knows the number. The programs that WebKit starts
+    // inherit that one, but not a copy.
+    unsafe { std::fs::File::from_raw_fd(number) }.try_clone().ok()
 }
 
 #[cfg(target_os = "linux")]

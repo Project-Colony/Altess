@@ -107,13 +107,16 @@ pub struct Seen {
     pub full: bool,
     /// The address where no server answered, until something else loads.
     pub lost: Option<String>,
-    /// How often [`Input::Find`] was found.
+    /// How often [`Input::Find`] was found, at most [`FOUND`] times.
     pub found: usize,
     /// For the clipboard.
     pub copied: Option<String>,
     pub end: Option<End>,
     frame: Option<Frame>,
 }
+
+/// There may be more places of a text than this.
+pub const FOUND: usize = 1000;
 
 /// What the player does. Places are pixels of the page. `held` has the keys and
 /// buttons that are down, in the bits of GDK, which also numbers the keys.
