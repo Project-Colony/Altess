@@ -5,6 +5,7 @@
 use super::glyphs::{self, Glyph};
 use super::shell;
 use crate::app::{News, SteamApp, Toast};
+use crate::bigpicture::system::local_time;
 use crate::builtin::group_chat::ChatTarget;
 use crate::notify::FriendNews;
 use crate::shell::{notification_cover, notification_text, notifications_waiting, open_notification};
@@ -225,9 +226,8 @@ fn said_in(data: &Value, part: &str, key: &str) -> Option<String> {
     data.get(part)?.get(key)?.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
 
-/// The time today, the day otherwise. `ahead`: seconds of the local clock before UTC.
-fn when(time: u64, now: u64, ahead: i64) -> String {
-    let (time, now) = (time.saturating_add_signed(ahead), now.saturating_add_signed(ahead));
+/// The time today, the day otherwise. Both are on the local clock.
+fn when(time: u64, now: u64) -> String {
     if time / 86_400 == now / 86_400 {
         return format!("{:02}:{:02}", time / 3600 % 24, time / 60 % 60);
     }
@@ -347,8 +347,7 @@ fn list(ui: &mut Ui, state: &client::State, client: &client::Client, data: &mode
         return empty(ui);
     }
     ui.add_space(4.0);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let ahead = crate::bigpicture::system::clock_offset(now);
+    let now = local_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
         for (sign, text, kind) in waiting {
             if count_row(ui, sign, &text) {
@@ -357,7 +356,7 @@ fn list(ui: &mut Ui, state: &client::State, client: &client::Client, data: &mode
             }
         }
         for n in data.items.iter().take(40) {
-            if row(ui, state, n, &when(n.time, now, ahead)) {
+            if row(ui, state, n, &when(local_time(n.time), now)) {
                 if !n.read {
                     client.send(Command::MarkNotificationsRead { ids: vec![n.id] });
                 }
@@ -691,11 +690,9 @@ mod tests {
     #[test]
     fn a_notification_has_the_time_today_and_the_day_before() {
         let noon = 1_798_286_400; // 26 December 2026, 12:00 UTC
-        assert_eq!(when(noon - 3600, noon, 0), "11:00");
-        assert_eq!(when(noon - 3600, noon, 3600), "12:00");
-        assert_eq!(when(noon - 86_400, noon, 0), "Dec 25");
-        // After midnight here, still the day before in UTC.
-        assert_eq!(when(noon - 13 * 3600, noon, 2 * 3600), "01:00");
+        assert_eq!(when(noon - 3600, noon), "11:00");
+        assert_eq!(when(noon - 86_400, noon), "Dec 25");
+        assert_eq!(when(noon - 13 * 3600, noon), "Dec 25", "an hour before midnight");
     }
 
     /// What `add` paints in the third frame: egui measures a new popup in the first one.

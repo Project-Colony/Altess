@@ -58,6 +58,8 @@ pub struct Downloads {
     settings: DownloadSettings,
     /// Last limits sent to the engine.
     sent: Option<(u64, u32)>,
+    /// What automatic updates keep to, as it was last sent to the engine.
+    sent_rules: Option<client::download::UpdateRules>,
     /// Downloads we paused because a game started.
     auto_paused: Vec<model::AppId>,
     /// Network and disk speed (bytes/s), one sample a second, for the graph.
@@ -81,7 +83,7 @@ fn running(state: &client::State) -> impl Iterator<Item = &model::DownloadStatus
 
 impl Downloads {
     pub fn new(flags: super::settings::SharedFlags) -> Self {
-        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
+        Self { flags, regions: None, probing: false, region_sent: false, settings: Default::default(), sent: None, sent_rules: None, auto_paused: Vec::new(), history: Default::default(), last_sample: None, dragging: None, pending_order: None, steam: Default::default() }
     }
 
     /// Whether downloads go on while this game runs.
@@ -133,6 +135,7 @@ impl Extension for Downloads {
         match event {
             client::Event::LoggedIn { .. } => {
                 self.sent = None;
+                self.sent_rules = None;
                 self.region_sent = false;
             }
             client::Event::Regions(list) => {
@@ -160,9 +163,11 @@ impl Extension for Downloads {
             _ => {}
         }
         self.sync_limits(ctx);
+        self.sync_rules(ctx);
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
+        self.sync_rules(ctx);
         self.steam_tick(ctx);
     }
 
@@ -303,6 +308,22 @@ impl Downloads {
         }
     }
 
+    /// Tell the engine what updates that run by themselves keep to. The choices
+    /// for a game are made in several places, so they are compared each time.
+    fn sync_rules(&mut self, ctx: &mut Ctx) {
+        let (by_itself, beside_game) = ctx.with_ext("library", |lib: &mut super::library::Library, _| lib.own_rules()).unwrap_or_default();
+        let rules = client::download::UpdateRules { hours: self.update_hours(), beside: self.settings.while_playing, beside_game, by_itself };
+        if self.sent_rules.as_ref() != Some(&rules) {
+            ctx.send(client::Command::UpdateRules(rules.clone()));
+            self.sent_rules = Some(rules);
+        }
+    }
+
+    /// The hours in which updates may run by themselves. `None`: always.
+    fn update_hours(&self) -> Option<(u8, u8)> {
+        self.settings.schedule.then_some((self.settings.schedule_from, self.settings.schedule_to))
+    }
+
     fn rate(&self, bytes_per_sec: u64) -> String {
         if self.settings.show_bits {
             format!("{} Mbps", i18n::decimal(bytes_per_sec as f64 * 8.0 / 1_000_000.0, 1))
@@ -358,7 +379,7 @@ impl Downloads {
                         if d.verifying() {
                         } else if d.paused {
                             if w::icon_button(ui, t, ui::icons::PLAY, t!("Resume"), false, 0).clicked() {
-                                ctx.send(client::Command::ResumeDownload { app_id: d.app_id });
+                                ctx.send(client::Command::StartDownload { app_id: d.app_id });
                             }
                         } else if w::icon_button(ui, t, "\u{E39E}", t!("Pause"), false, 0).clicked() {
                             ctx.send(client::Command::PauseDownload { app_id: d.app_id });
@@ -414,7 +435,7 @@ impl Downloads {
         }
         let n = queue.len();
         let mut rects = Vec::with_capacity(n);
-        let mut moved: Option<Vec<model::AppId>> = None;
+        let mut moved: Option<(Vec<model::AppId>, model::AppId)> = None;
         for (i, &id) in queue.iter().enumerate() {
             let name = ctx.state.app_name(id).unwrap_or_default().to_string();
             let dragged = self.dragging == Some(id);
@@ -437,16 +458,16 @@ impl Downloads {
                     let mut order = queue.clone();
                     if ui.add_enabled_ui(i + 1 < n, |ui| w::icon_button(ui, t, icons::CARET_DOWN, t!("Move down"), false, 0)).inner.clicked() {
                         order.swap(i, i + 1);
-                        moved = Some(order.clone());
+                        moved = Some((order.clone(), id));
                     }
                     if ui.add_enabled_ui(i > 0, |ui| w::icon_button(ui, t, icons::CARET_UP, t!("Move up"), false, 0)).inner.clicked() {
                         order.swap(i, i - 1);
-                        moved = Some(order.clone());
+                        moved = Some((order.clone(), id));
                     }
                     if i > 1 && w::icon_button(ui, t, icons::LIGHTNING, t!("Download next"), false, 0).clicked() {
                         order.remove(i);
                         order.insert(0, id);
-                        moved = Some(order);
+                        moved = Some((order, id));
                     }
                 });
             });
@@ -474,7 +495,7 @@ impl Downloads {
                     let mut order: Vec<model::AppId> = others.iter().map(|(id, _)| *id).collect();
                     order.insert(at.min(order.len()), d);
                     if order != queue {
-                        moved = Some(order);
+                        moved = Some((order, d));
                     }
                     self.dragging = None;
                 }
@@ -483,8 +504,8 @@ impl Downloads {
                 self.dragging = None;
             }
         }
-        if let Some(order) = moved {
-            ctx.send(client::Command::ReorderDownloads(order.clone()));
+        if let Some((order, moved)) = moved {
+            ctx.send(client::Command::ReorderDownloads { order: order.clone(), moved });
             self.pending_order = Some(order);
         }
     }
