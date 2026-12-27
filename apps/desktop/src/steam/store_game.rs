@@ -839,15 +839,13 @@ impl Store {
             ui.add_space(28.0 - gap);
             self.offers(ui, ctx, id, &editions, offers.bundles);
         }
-        if let Some(items) = &items {
-            self.addons(ui, ctx, id, d.demo, items, d.dlc.len(), page, around.addon.as_ref());
-        }
+        let addons = items.as_ref().is_some_and(|items| self.addons(ui, ctx, id, d.demo, items, d.dlc.len(), page, around.addon.as_ref()));
         if !upgrades.is_empty() {
             self.offers(ui, ctx, id, &upgrades, 0);
         }
         // Steam says nothing of the kind about games in early access.
         if page.early.is_none() && self.deck_favorite(id) {
-            ui.add_space(-16.0);
+            ui.add_space(if addons && upgrades.is_empty() { -40.0 } else { -16.0 });
             deck_banner(ui, &d.name);
         }
         self.game_news(ui, t, ctx, id);
@@ -1276,63 +1274,73 @@ impl Store {
     }
 
     /// The add-ons of the game with their prices: five, or all once they were asked for.
+    /// False when there are none.
     #[allow(clippy::too_many_arguments)]
-    fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page, first: Option<&(AppId, String)>) {
+    fn addons(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, demo: Option<AppId>, items: &[QueryItem], total: usize, page: &Page, first: Option<&(AppId, String)>) -> bool {
         const FOLDED: usize = 5;
         let all = ready(&self.steam.game.addons, id);
         let mut list: Vec<&QueryItem> = all.as_deref().unwrap_or(items).iter().filter(|i| i.app_id != id && Some(i.app_id) != demo && self.shown_now(i.app_id)).collect();
         if list.is_empty() {
-            return;
+            return false;
         }
         // The one that Steam puts first has a picture, and mostly a word that says why.
-        list.sort_by_key(|i| first.is_none_or(|f| f.0 != i.app_id));
+        if let Some(at) = first.and_then(|f| list.iter().position(|i| i.app_id == f.0)) {
+            list[..=at].rotate_right(1);
+        }
         let folded = all.is_none() && total > FOLDED;
         if folded {
             list.truncate(FOLDED);
         }
         let more = t!("Browse all ({n})", n = web::count(total as u64));
+        ui.add_space(-2.0);
         if web::section(ui, t!("Content for this game"), Some(more.as_str())) {
             crate::links::open_http(&format!("https://store.steampowered.com/dlc/{id}/"));
         }
         // Its rows begin right under the line.
-        ui.add_space(-9.0);
+        ui.add_space(-7.0);
         let shown = list.len();
         // Steam can name an add-on twice, so its place is a part of the id.
         for (place, item) in list.into_iter().enumerate() {
             let big = first.filter(|f| place == 0 && f.0 == item.app_id);
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), if big.is_some() { 78.0 } else { 26.0 }), Sense::hover());
+            // A row is as high as its price, with 4 above and below.
+            let cut = !self.owned.contains(&item.app_id) && item.package_id.is_some() && item.price.discount > 0 && item.price.lowest.is_none();
+            let high = if big.is_some() { 77.0 } else if cut { 23.0 } else { 25.0 };
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), high + 1.0), Sense::hover());
             if !ui.is_rect_visible(row) {
                 continue;
             }
-            let row = row.with_max_y(row.bottom() - if big.is_some() { 1.0 } else { 3.0 });
+            let row = row.with_max_y(row.bottom() - 1.0);
             let resp = web::spot(ui, ("addon", place, item.app_id), row, &item.name);
             let k = web::over(ui, &resp);
             let p = ui.painter();
             w::gradient(p, row, w::mix(hex(0x3e4a57), web::LINK, 0.4 * k), w::mix(hex(0x576573), web::LINK, 0.4 * k), true);
             let label = web::price_text(&item.price);
-            let mut edge = row.right() - 8.0;
+            let mut edge = row.right() - 9.0;
             if self.owned.contains(&item.app_id) {
                 edge = s::line(p, pos2(edge, row.center().y), Align::Max, t!("In library"), w::font(12.0), web::LINK).left();
             } else if label.is_empty() || (item.package_id.is_none() && !item.is_free) {
                 // What is sold in a bundle only has no price of its own.
                 edge = s::line(p, pos2(edge, row.center().y), Align::Max, t!("N/A"), w::font(12.0), Color32::WHITE).left();
+            } else if item.price.discount == 0 {
+                edge = s::line(p, pos2(edge, row.center().y), Align::Max, &label, w::font(12.0), Color32::WHITE).left();
             } else {
                 let old = web::before(&item.price);
-                let size = |text: &str| p.layout_no_wrap(text.to_owned(), w::font(12.0), Color32::WHITE).size().x;
-                let wide = size(&label) + old.as_deref().map_or(0.0, |old| size(old) + 4.0) + 12.0;
-                let block = Rect::from_min_max(pos2((edge - wide).round(), row.top() + 3.0), pos2(edge, row.bottom() - 3.0));
+                let size = |text: &str| p.layout_no_wrap(text.to_owned(), w::font(11.0), Color32::WHITE).size().x;
+                let wide = size(&label) + old.as_deref().map_or(0.0, |old| size(old) + 4.0) + 10.0;
+                let block = Rect::from_center_size(row.center(), vec2(0.0, if cut { 15.0 } else { 17.0 }));
+                let block = Rect::from_x_y_ranges((edge - wide).round()..=edge, block.y_range());
                 p.rect_filled(block, web::SQUARE, Color32::BLACK);
-                let left = s::line(p, block.right_center() - vec2(6.0, 0.0), Align::Max, &label, w::font(12.0), Color32::WHITE).left();
+                let left = s::line(p, block.right_center() - vec2(5.0, 0.0), Align::Max, &label, w::font(11.0), Color32::WHITE).left();
                 if let Some(old) = old {
-                    web::old_price(p, pos2(left - 4.0, block.center().y), &old, 12.0, hex(0x626366));
+                    web::old_price(p, pos2(left - 4.0, block.center().y), &old, 11.0, hex(0x8b929a));
                 }
                 edge = block.left();
                 if item.price.lowest.is_some() {
                     let green = Rect::from_min_max(pos2(edge - 17.0, block.top()), block.left_bottom());
                     web::sale_tag(p, green, 15.0, web::OFFER, web::OFFER_TEXT);
                     edge = green.left();
-                } else if item.price.discount > 0 {
-                    let text = p.layout_no_wrap(format!("-{}%", item.price.discount), w::font(12.0), hex(0xbeee11));
+                } else {
+                    let text = p.layout_no_wrap(format!("-{}%", item.price.discount), w::font_medium(12.0), hex(0xbeee11));
                     let green = Rect::from_min_max(pos2((edge - text.size().x - 8.0).round(), block.top()), block.left_bottom());
                     p.rect_filled(green, web::SQUARE, hex(0x4c6b22));
                     s::galley(p, green.center(), Align::Center, text, hex(0xbeee11));
@@ -1352,8 +1360,9 @@ impl Store {
                     at.y = row.top() + 49.0;
                 }
             }
-            let name = web::cut(p, &item.name, w::font(12.0), hex(0xc7ccd1), edge - at.x - 12.0);
-            s::galley(p, at, Align::Min, name, hex(0xc7ccd1));
+            let color = w::mix(hex(0xa8b2ba), Color32::WHITE, k);
+            let name = web::cut(p, &item.name, w::font(12.0), color, edge - at.x - 12.0);
+            s::galley(p, at, Align::Min, name, color);
             if resp.clicked() {
                 self.open(View::App(item.app_id));
             }
@@ -1369,12 +1378,13 @@ impl Store {
                 Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })))
             };
         }
-        ui.add_space(28.0);
+        ui.add_space(52.0);
+        true
     }
 
     /// The line under the first add-ons: how many there are, and a button for the rest.
     fn unfold_addons(&mut self, ui: &mut Ui, shown: usize, total: usize) -> bool {
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
         let words = s::capitals(ui.painter(), t!("See All|addons"), w::font(10.0), 0.0, Color32::PLACEHOLDER);
         let button = row.with_min_x(row.right() - words.size().x - 44.0);
         let resp = web::spot(ui, "all add-ons", button, t!("See All|addons"));
@@ -1400,7 +1410,7 @@ impl Store {
         // Steam sends the price of all of them only.
         let price = page.addons_price.clone().filter(|_| missing.len() == page.addons.len());
         let price = price.map(|text| store::Price { final_: Some(1), formatted: Some(text), ..Default::default() });
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
         let corner = pos2(row.right(), row.bottom() - 2.0);
         if web::purchase(ui, "all addons", corner, price.as_ref(), t!("Add all DLC to Cart"), Look::Buy).clicked() {
             let there = |package: u32| in_cart(ctx, Article::Package(package));
@@ -2354,23 +2364,30 @@ mod tests {
     fn five_add_ons_stand_there_before_the_rest_is_asked_for() {
         let addon = |app_id| QueryItem { app_id, name: format!("Map {app_id}"), price: price(500, 500, 0), package_id: Some(app_id), ..Default::default() };
         let mut items: Vec<QueryItem> = (2..=8).map(addon).collect();
-        // One is in a bundle only, and Steam names one twice.
+        // One is in a bundle only, one is cheaper, and Steam names one twice.
         items[1].package_id = None;
+        items[2].price = price(500, 400, 20);
         items[6] = addon(7);
         let mut bench = Bench::new();
         bench.state.steam_id = 1;
         bench.store.steam.game.items = Some((1, Arc::new(std::sync::Mutex::new(Load::Ready(Arc::from(items.clone()))))));
         let page = Page { addons: vec![2, 4], addons_price: Some("$10.00".into()), ..Default::default() };
         let first = (7, "Coming Soon".to_owned());
-        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.addons(ui, ctx, 1, None, &items, 7, &page, Some(&first));
+        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            store.addons(ui, ctx, 1, None, &items, 7, &page, Some(&first));
+        };
         let texts = bench.frame(draw).1;
         let count = |texts: &[(Rect, String)], text: &str| texts.iter().filter(|t| t.1 == text).count();
         let first = texts.iter().find(|t| t.1.starts_with("Map")).unwrap();
         assert_eq!((first.1.as_str(), count(&texts, "COMING SOON"), count(&texts, "N/A"), count(&texts, "SHOWING 1 - 5 OF 7")), ("Map 7", 1, 1, 1), "{texts:?}");
-        assert_eq!((count(&texts, "Map 7"), count(&texts, "Map 5"), count(&texts, "Map 6"), count(&texts, "Add all DLC to Cart")), (2, 0, 0, 0));
+        assert_eq!((count(&texts, "Map 7"), count(&texts, "Map 5"), count(&texts, "Map 6"), count(&texts, "Add all DLC to Cart")), (1, 1, 0, 0));
+        // One with a percentage is 23 high instead of 25, and 1 stands between two of them.
+        let y = |text: &str| texts.iter().find(|t| t.1 == text).unwrap().0.center().y;
+        assert_eq!([y("Map 3") - y("Map 2"), y("Map 5") - y("Map 4")].map(f32::round), [26.0, 25.0], "{texts:?}");
         bench.click(texts.iter().find(|t| t.1 == "SEE ALL").unwrap().0.center(), draw);
         let texts = bench.frame(draw).1;
-        assert_eq!((count(&texts, "Map 6"), count(&texts, "SEE ALL"), count(&texts, "Add all DLC to Cart")), (1, 0, 1), "{texts:?}");
+        assert_eq!((count(&texts, "Map 7"), count(&texts, "SEE ALL"), count(&texts, "Add all DLC to Cart")), (2, 0, 1), "{texts:?}");
     }
 
     #[test]
