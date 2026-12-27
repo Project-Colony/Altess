@@ -363,7 +363,7 @@ impl Library {
         let (found, egui) = (dlg.found.clone(), ui.ctx().clone());
         let fits = |folder: &Folder| size < folder.free + found.as_ref().map_or(0, |f| f.there(&egui, &folder.path));
         let room = folders.iter().find(|f| f.path == dlg.library).is_some_and(fits);
-        let (mut manage, mut go, mut close) = (false, false, false);
+        let (mut manage, mut go, mut close, mut other_pc) = (false, false, false, false);
         let modal = w::modal(ui.ctx(), egui::Id::unique(("steam-install", id))).show(ui.ctx(), |ui| {
             // The size of the window that Steam opens for it.
             ui.set_width(492.0);
@@ -409,6 +409,13 @@ impl Library {
                 let text = s::cut(ui.painter(), t!("The folder of this game already has files here."), w::font(12.0), s::TEXT_DIM, line.width());
                 s::galley(ui.painter(), pos2(line.left(), line.bottom() - 8.5), Align::Min, text, s::TEXT_DIM);
             }
+            // Not in Steam's window, where a game comes from another PC by itself.
+            if all.len() == 1 {
+                other_pc = s::button_sized(ui, t!("Install from another PC (Steam)"), Look::Grey, 28.0, 13.0, 0.0).clicked();
+                ui.add_space(4.0);
+                ui.label(w::text(t!("Opens the official client. The other PC must run Steam on the same network."), 12.0, s::TEXT_DIM));
+                ui.add_space(12.0);
+            }
             // The buttons stand at the foot of the dialog.
             ui.add_space((area.top() + 432.0 - 48.0 - ui.cursor().top()).max(0.0));
             let main = if room { t!("Install|steam") } else { t!("Manage Storage") };
@@ -422,6 +429,10 @@ impl Library {
         });
         if manage {
             ctx.navigate("settings", Some("storage".into()));
+        }
+        if other_pc {
+            ctx.act(extensions::Action::HandOver(client::Errand::Install(id)));
+            close = true;
         }
         if go {
             let d = self.install_dialog.take().expect("open");
@@ -963,6 +974,14 @@ mod tests {
         assert!(bench.library.install_dialog.is_none());
         // Only now that it is in the queue can it go before the others.
         assert!(matches!(&bench.sent[..], [Command::Install(r), Command::StartDownload { app_id: 1 }] if r.app_id == 1 && r.library == folders[1]));
+        // Steam's own client gets it instead, and nothing goes into the queue.
+        open(&mut bench);
+        bench.sent.clear();
+        bench.actions.clear();
+        let other = draw(&mut bench, vec![], install).text("Install from another PC (Steam)").center();
+        click(&mut bench, other, install);
+        assert!(bench.library.install_dialog.is_none() && bench.sent.is_empty());
+        assert!(matches!(bench.actions[..], [extensions::Action::HandOver(client::Errand::Install(1))]), "{:?}", bench.actions);
         let _ = std::fs::remove_dir_all(&top);
     }
 
