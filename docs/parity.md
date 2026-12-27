@@ -124,6 +124,8 @@ All native, no web view.
 | Profiles: background, avatar frame, level, badges, showcases, comments (read and post) | Done |
 | Someone's games, inventory, screenshots, artwork, videos, Workshop items and guides | Done |
 | Your own screenshots, on this computer and on your profile: share with a caption, spoiler tag and visibility, save, send to a chat, delete | Done, with the profile's list in the Steam Desktop theme. Uploading and deleting there weren't tried with a real account. Not for games that aren't from Steam |
+| Game recordings that Steam made on this computer: list, play with the timeline and its marks, cut clips, export to MP4 as they are or with another size, frame rate, bitrate and codec | Done in the Steam Desktop theme. Steam does the recording, for games that start through the official client. New clips stay in Aurora: Steam doesn't list them. H.265 and AV1 recordings can be cut and exported but not played. Not tried yet with a recording of Steam's own |
+| Recordings: set marks on the timeline, share a clip by link, send it to a chat, a phone or another PC, copy it as a file | Not yet |
 | Community hub per game: screenshots, artwork, videos, news | Done |
 | Workshop item pages: media, description, required items, change notes, comments; subscribe, rate, favorite | Done. Rating and favoriting weren't tested on a real account |
 | Guides: list, sorts, search, reader with contents | Done |
