@@ -376,13 +376,16 @@ impl State {
         }
         // Lighter than the buttons of a card, once they can be used.
         let look = |ready: bool| if ready { Look::Grey } else { Look::Card };
-        // shortcut: tools stay in their folder, because moving doesn't check
-        // whether a game runs with them; let it ask `client::tools` first.
-        let (removes, moves) = (game.is_some() && !busy && needed_by.is_none(), game.is_some() && !busy && drives > 1 && tool.is_none());
+        let stays = tool.is_some_and(|t| client::tools::stays_with_steam(t.app_id));
+        let (removes, moves) = (game.is_some() && !busy && needed_by.is_none(), game.is_some() && !busy && drives > 1 && !stays);
         let mut side = ui.new_child(egui::UiBuilder::new().max_rect(row.shrink2(vec2(16.0, 0.0))).layout(Layout::right_to_left(Align::Min)));
         side.spacing_mut().item_spacing.x = 16.0;
         side.add_enabled_ui(moves, |ui| {
-            if s::button_sized(ui, t!("Move|steam"), look(moves), 34.0, 13.0, width).clicked()
+            let mut resp = s::button_sized(ui, t!("Move|steam"), look(moves), 34.0, 13.0, width);
+            if stays {
+                resp = resp.on_disabled_hover_text(t!("Steam keeps this in its own folder."));
+            }
+            if resp.clicked()
                 && let Some(game) = game.clone()
             {
                 let name = game.name.clone();
@@ -497,7 +500,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top);
         std::fs::create_dir_all(top.join("steamapps/common/Proton")).unwrap();
         std::fs::write(top.join("steamapps/common/Proton/toolmanifest.vdf"), r#""manifest" { "require_tool_appid" "4183110" }"#).unwrap();
-        for (id, name, folder) in [(4628710, "Proton 11.0", "Proton"), (4183110, "Steam Linux Runtime 4.0", "Runtime"), (7, "Game", "Game")] {
+        std::fs::create_dir_all(top.join("other/steamapps")).unwrap();
+        for (id, name, folder) in [(4628710, "Proton 11.0", "Proton"), (4183110, "Steam Linux Runtime 4.0", "Runtime"), (local::REDISTRIBUTABLES, "Steamworks Common Redistributables", "Shared"), (7, "Game", "Game")] {
             let text = format!(r#""AppState" {{ "appid" "{id}" "name" "{name}" "installdir" "{folder}" "StateFlags" "4" "SizeOnDisk" "{id}" }}"#);
             std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), text).unwrap();
         }
@@ -506,12 +510,13 @@ mod tests {
         let theme = Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() };
         theme.apply(&egui);
         let (state, client) = (client::State::default(), client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0));
-        let local = local::LocalState { steam_root: top.clone(), games: local::scan_library(&top), libraries: vec![top.clone()], ..Default::default() };
+        let local = local::LocalState { steam_root: top.clone(), games: local::scan_library(&top), libraries: vec![top.clone(), top.join("other")], ..Default::default() };
         let mut view = State::default();
+        let mut dialog = None;
         let mut frame = |view: &mut State, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 800.0))), events, ..Default::default() };
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
-            let mut out = egui.run_ui(input, |ui| view.show(ui, &theme, &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions), &mut None));
+            let mut out = egui.run_ui(input, |ui| view.show(ui, &theme, &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions), &mut dialog));
             out.textures_delta.clear();
             crate::steam::settings_window::texts(&out.shapes)
         };
@@ -526,15 +531,23 @@ mod tests {
         }
         let at = |texts: &[(String, Rect)], text: &str| texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>())).1.center();
         assert!(at(&texts, "Proton 11.0").y < at(&texts, "Steam Linux Runtime 4.0").y && at(&texts, "Steam Linux Runtime 4.0").y < at(&texts, "Game").y, "by size");
-        for (id, asks) in [(4183110, false), (4628710, true)] {
+        // The redistributables have their place in Steam's folder.
+        let moves = [("Move", local::REDISTRIBUTABLES, "Move Content", false), ("Move", 4628710, "Move Content", true)];
+        let removals = [("Uninstall", 4183110, "Uninstall Proton 11.0?", false), ("Uninstall", 4628710, "Uninstall Proton 11.0?", true)];
+        for (label, id, name, asks) in removals.into_iter().chain(moves) {
             view.ticked = Some(id);
-            let button = at(&frame(&mut view, vec![]), "Uninstall");
+            if label == "Move" {
+                // The question before is answered.
+                for pressed in [true, false] {
+                    frame(&mut view, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+                }
+            }
+            let button = at(&frame(&mut view, vec![]), label);
             let press = |pressed| egui::Event::PointerButton { pos: button, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
             for events in [vec![egui::Event::PointerMoved(button)], vec![press(true)], vec![press(false)]] {
                 frame(&mut view, events);
             }
-            let name = "Uninstall Proton 11.0?";
-            assert_eq!(frame(&mut view, vec![]).iter().any(|t| t.0 == name), asks);
+            assert_eq!(frame(&mut view, vec![]).iter().any(|t| t.0 == name), asks, "{label} {id}");
         }
         let _ = std::fs::remove_dir_all(&top);
     }

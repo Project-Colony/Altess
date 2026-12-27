@@ -78,17 +78,17 @@ pub fn open_http(url: &str) -> bool {
         && let Some(client) = &*WEB_WINDOW.lock().unwrap()
     {
         let _ = parsed.set_scheme("https");
-        let language = i18n::language();
-        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
-        client.send(client::Command::OpenWebPage(client::web_window::WebPage {
-            url: parsed.into(),
-            language: language.steam_name(),
-            code: language.code(),
-            words: words.join("\t"),
-        }));
+        client.send(client::Command::OpenWebPage(web_page(parsed)));
         return true;
     }
     open_in_browser(url)
+}
+
+/// What a page of Steam's website needs to be shown by Aurora.
+pub fn web_page(url: reqwest::Url) -> client::web_window::WebPage {
+    let language = i18n::language();
+    let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
+    client::web_window::WebPage { url: url.into(), language: language.steam_name(), code: language.code(), words: words.join("\t") }
 }
 
 /// Open an external `https://` or `http://` URL in the user's browser.
@@ -250,6 +250,7 @@ pub(crate) fn retained_page_arg<'a>(page: &str, arg: Option<&'a str>) -> Option<
         ("library", Some(("friend", _))) => None,
         ("library", Some((_, id))) => Some(id),
         ("servers", Some(("connect", _))) => None,
+        (crate::builtin::community_home::PAGE, Some(("watch", _))) => None,
         ("library", _) if matches!(arg, "restore" | "add") => None,
         _ => Some(arg),
     }
@@ -274,9 +275,14 @@ pub enum Link {
     Install(u32),
     Uninstall(u32),
     Validate(u32),
+    CdKeys(u32),
     Store(u32),
     Connect { addr: String, password: Option<String> },
+    /// The broadcast of somebody.
+    Watch(u64),
     Page(&'static str),
+    /// What Steam recorded of a game.
+    Recording(u32),
     /// The friends list: a window in the Steam interface, a page elsewhere.
     Friends,
     Show,
@@ -341,18 +347,21 @@ fn parse_command(command: &str) -> Option<Link> {
         "install" => Link::Install(id()?),
         "uninstall" => Link::Uninstall(id()?),
         "validate" => Link::Validate(id()?),
+        "cdkeys" => Link::CdKeys(id()?),
         "store" | "advertise" => Link::Store(id()?),
         "connect" => Link::Connect {
             addr: valid_connect_addr(parts.next()?)?,
             password: valid_connect_password(parts.next()),
         },
+        "broadcast" if parts.next() == Some("watch") => Link::Watch(parts.next()?.parse().ok()?),
         "nav" | "open" => match parts.next().unwrap_or_default() {
             "downloads" => Link::Page("downloads"),
             "friends" => Link::Friends,
             "settings" => Link::Page("settings"),
             "games" | "library" => Link::Page("library"),
             "servers" => Link::Page("servers"),
-            "screenshots" => Link::Page("screenshots"),
+            "screenshots" | "media" => Link::Page("screenshots"),
+            "recording" => Link::Recording(parts.next()?.parse().ok()?),
             "" | "main" => Link::Show,
             _ => return None,
         },
@@ -1145,6 +1154,8 @@ mod tests {
         assert_eq!(parse("steam://install/440"), Some(Link::Install(440)));
         assert_eq!(parse("steam://store/620"), Some(Link::Store(620)));
         assert_eq!(parse("steam://open/downloads"), Some(Link::Page("downloads")));
+        assert_eq!(parse("steam://open/media"), Some(Link::Page("screenshots")));
+        assert_eq!((parse("steam://open/recording/620"), parse("steam://open/recording/x")), (Some(Link::Recording(620)), Some(Link::Unsupported)));
         assert_eq!((parse("steam://open/friends"), parse("steam://friends")), (Some(Link::Friends), Some(Link::Friends)));
         assert_eq!(
             parse("steam://connect/198.51.100.1:27015"),
@@ -1154,6 +1165,9 @@ mod tests {
             parse("steam://connect/play.example.com:27015/secret"),
             Some(Link::Connect { addr: "play.example.com:27015".into(), password: Some("secret".into()) })
         );
+        assert_eq!(parse("steam://broadcast/watch/76561198000000001"), Some(Link::Watch(76561198000000001)));
+        assert_eq!(parse("steam://broadcast/watch/me"), Some(Link::Unsupported));
+        assert_eq!(parse("steam://cdkeys/17330"), Some(Link::CdKeys(17330)));
         let connect = |addr: &str| Some(Link::Connect { addr: addr.into(), password: None });
         assert_eq!(parse("steam://connect/1.2.3.4"), connect("1.2.3.4:27015"));
         assert_eq!(parse("steam://connect/play.example.com/"), connect("play.example.com:27015"));

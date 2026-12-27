@@ -22,7 +22,7 @@ pub fn init_thread() -> Result<()> {
 
 /// The `ffmpeg` to run, and whether it knows `-fps_mode` (5.1+; `-vsync`
 /// before, gone in 9). `None` when it isn't installed.
-fn ffmpeg() -> Option<&'static (String, bool)> {
+pub fn ffmpeg() -> Option<&'static (String, bool)> {
     static FOUND: OnceLock<Option<(String, bool)>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
@@ -172,6 +172,8 @@ pub struct H264 {
     /// Times of the access units sent and not yet seen come out. The decoder
     /// returns pictures in presentation order, so each one has the smallest.
     pending: BinaryHeap<Pts>,
+    /// Times that no picture came although it was waited for.
+    missed: u32,
 }
 
 impl H264 {
@@ -181,7 +183,7 @@ impl H264 {
         }
         ffmpeg().ok_or("FFmpeg isn't installed")?;
         // NV12 needs even sizes; ffmpeg scales to exactly this.
-        Ok(Self { width: (width as usize + 1) & !1, height: (height as usize + 1) & !1, proc: None, pending: BinaryHeap::new() })
+        Ok(Self { width: (width as usize + 1) & !1, height: (height as usize + 1) & !1, proc: None, pending: BinaryHeap::new(), missed: 0 })
     }
 
     fn start(&mut self) -> Result<&mut Proc> {
@@ -223,21 +225,32 @@ impl H264 {
         // while a segment decodes, not all at its end. Never forever: a
         // stream that holds more frames just runs a bit later.
         let mut in_flight = self.pending.len().saturating_sub(got.len());
+        let patience = std::time::Duration::from_millis(if self.lost() { 5 } else { 250 });
         while in_flight > IN_FLIGHT {
-            match p.out.recv_timeout(std::time::Duration::from_millis(250)) {
+            match p.out.recv_timeout(patience) {
                 Ok(b) => {
                     got.push(b);
                     in_flight -= 1;
                 }
-                Err(_) => break,
+                Err(_) => {
+                    self.missed += 1;
+                    break;
+                }
             }
         }
         out.extend(got.into_iter().filter_map(|b| self.picture(b)));
         Ok(())
     }
 
+    /// Whether access units went in that no picture comes of, because they are
+    /// damaged. The times of the next pictures are wrong then, until a new start.
+    pub fn lost(&self) -> bool {
+        self.missed >= 4
+    }
+
     /// End of stream: the last pictures.
     pub fn drain(&mut self, out: &mut Vec<Picture>) -> Result<()> {
+        self.missed = 0;
         let Some(mut p) = self.proc.take() else { return Ok(()) };
         let mut got = Vec::new();
         p.finish(|b| got.push(b));
@@ -250,6 +263,7 @@ impl H264 {
     pub fn flush(&mut self) {
         self.proc = None;
         self.pending.clear();
+        self.missed = 0;
     }
 }
 

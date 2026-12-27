@@ -218,6 +218,9 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
 /// and exits; Aurora can go on without its window.
 pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
     if let Some(wait) = &app.exit_wait {
+        if app.exit_wait_hidden(wait) {
+            return true;
+        }
         let text = app.exit_waits_for(wait);
         let couch = app.bigpicture.active;
         let modal = w::modal(ctx, egui::Id::unique("steam-exit-wait")).show(ctx, |ui| exit_wait(ui, wait.title(), &text, wait.skip(), couch));

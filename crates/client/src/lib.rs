@@ -9,6 +9,7 @@
 //! can render, so extensions see exactly the same data as built-in pages.
 
 pub mod download;
+mod given_up;
 pub mod feed;
 pub mod workshop;
 pub mod hub;
@@ -21,6 +22,7 @@ pub mod shaders;
 mod installscript;
 pub mod market;
 pub mod web_pages;
+pub mod web_view;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
@@ -46,6 +48,8 @@ pub mod chat_groups;
 mod chat_attachments;
 pub use chat_attachments::ChatPicture;
 mod devices;
+pub mod agreements;
+pub mod broadcast;
 pub mod client_comm;
 mod notify;
 mod notify_prefs;
@@ -61,6 +65,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod recordings;
 pub mod screenshots;
 mod friend_categories;
 pub mod friends_add;
@@ -91,7 +96,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{Errand, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -383,6 +388,9 @@ pub enum Command {
     LoadDevices,
     /// Sign one of them out, by its [`model::SignedInDevice::id`].
     SignOutDevice { id: u64 },
+    /// Watch the Steam broadcast of somebody, who is asked first if need be.
+    /// Answered with [`Event::Broadcast`], also more than once. `None` stops.
+    WatchBroadcast(Option<SteamId>),
     /// A page that shows the other computers of the account is open. Send it
     /// again now and then while it stays open: only what is due goes to Steam.
     LoadRemotePcs,
@@ -437,6 +445,12 @@ pub enum Command {
     /// list is visible has to stop at `Failed`, or it asks on every frame.
     LoadGameActivity { app_id: AppId, language: String, before: u64 },
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
+    /// Ask for the product key of an owned game. Answered with [`Event::CdKey`].
+    LoadCdKey { app_id: AppId, key: model::CdKey },
+    /// Ask for the text of an agreement. Answered with [`Event::AgreementText`].
+    LoadAgreement { url: String, language: String },
+    /// The player accepted an agreement of a game.
+    AcceptAgreement { id: String, version: u32 },
     /// Redeem a product key (CD key).
     ActivateKey { key: String },
     /// Install or update a game (queued; one download runs at a time).
@@ -491,6 +505,15 @@ pub enum Command {
     /// Move an installed game (and its manifest / workshop content) to another library folder.
     MoveGame { game: model::InstalledGame, dest_library: PathBuf },
     CancelMove { app_id: AppId },
+    /// Look now which games have closed that an earlier Aurora left running, and
+    /// send their saves: somebody waits for them.
+    LookAtLeftGames,
+    /// Finish or undo the moves in these libraries that were cut off when Aurora
+    /// or the computer stopped. Each one ends with [`Event::MoveFinished`].
+    SettleMoves { libraries: Vec<PathBuf> },
+    /// The answer to [`Event::SavesElsewhere`]: move them to the library of the
+    /// game first. [`Event::SavesBrought`] follows, or a failed move.
+    BringSaves { app_id: AppId, install_dir: PathBuf, from: PathBuf, args: LaunchArgs },
     /// Back up an installed game's manifest and files into `dest_dir`.
     BackupGame { game: model::InstalledGame, dest_dir: PathBuf },
     CancelBackup { app_id: AppId },
@@ -532,10 +555,14 @@ pub enum Command {
     Hub(hub::Request),
     /// Your screenshots on Steam: list, upload, delete.
     Screenshots(screenshots::Request),
+    /// What Steam recorded on this computer, and clips of it.
+    Recordings(recordings::Request),
     /// A page of steamcommunity.com that Aurora draws itself: Workshop, Market, forums.
     WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
+    /// Show a page of Steam's website inside Aurora's own window, signed in.
+    OpenWebView { door: web_view::Door, page: web_window::WebPage },
     /// Voice chat: calls, its settings and the microphone test.
     Voice(model::voice::VoiceOp),
     LogOut,
@@ -678,6 +705,10 @@ impl std::fmt::Debug for Command {
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::LoadAgreement { url, language } => f.debug_struct("LoadAgreement").field("url", url).field("language", language).finish(),
+            Command::AcceptAgreement { id, version } => f.debug_struct("AcceptAgreement").field("id", id).field("version", version).finish(),
+            Command::LoadCdKey { app_id, .. } => f.debug_struct("LoadCdKey").field("app_id", app_id).finish_non_exhaustive(),
+            Command::WatchBroadcast(who) => f.debug_tuple("WatchBroadcast").field(who).finish(),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
             Command::LoadRemotePcs => f.write_str("LoadRemotePcs"),
             Command::AskRemotePc { pc, ask } => f.debug_struct("AskRemotePc").field("pc", pc).field("ask", ask).finish(),
@@ -733,6 +764,9 @@ impl std::fmt::Debug for Command {
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
             Command::MoveGame { game, dest_library } => f.debug_struct("MoveGame").field("app_id", &game.app_id).field("dest_library", dest_library).finish(),
+            Command::LookAtLeftGames => f.write_str("LookAtLeftGames"),
+            Command::SettleMoves { libraries } => f.debug_struct("SettleMoves").field("libraries", libraries).finish(),
+            Command::BringSaves { app_id, from, .. } => f.debug_struct("BringSaves").field("app_id", app_id).field("from", from).finish(),
             Command::CancelMove { app_id } => f.debug_struct("CancelMove").field("app_id", app_id).finish(),
             Command::BackupGame { game, dest_dir } => f.debug_struct("BackupGame").field("app_id", &game.app_id).field("dest_dir", dest_dir).finish(),
             Command::CancelBackup { app_id } => f.debug_struct("CancelBackup").field("app_id", app_id).finish(),
@@ -760,8 +794,10 @@ impl std::fmt::Debug for Command {
             Command::Hub(hub::Request::GroupComment { group, .. }) => f.debug_struct("HubGroupComment").field("group", group).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::Screenshots(_) => f.write_str("Screenshots"),
+            Command::Recordings(_) => f.write_str("Recordings"),
             Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
+            Command::OpenWebView { .. } => f.write_str("OpenWebView"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
         }
@@ -773,6 +809,9 @@ pub enum Event {
     /// An address in the web window that isn't Steam's, a file or `steam://`; or
     /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
+    /// An address for the web window, or for the browser, from a page inside
+    /// Aurora's window: something is paid there, or it is to open beside the page.
+    WebBeside(String),
     /// Valve's programs did not get this, and why.
     HandOverFailed { errand: Errand, error: String },
     /// The web window can't show this page, so it is for the browser.
@@ -852,6 +891,24 @@ pub enum Event {
     /// of a game that isn't yours. Steam tells late, so this is a question: send
     /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
     SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
+    /// Launch paused because the game would start with a new Proton prefix while
+    /// the library `from` still has one: an earlier Aurora moved games without
+    /// it. Send [`Command::BringSaves`], or the launch again with
+    /// [`LaunchArgs::without_saves`].
+    SavesElsewhere { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, from: PathBuf },
+    /// They are where the game is now, and it can be launched.
+    SavesBrought { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
+    /// A start or a first install paused because the game has license agreements
+    /// that the player hasn't accepted. Send `then` again once they are.
+    AgreementsWait { app_id: AppId, agreements: Vec<model::Agreement>, then: Box<Command> },
+    /// A start paused because the game has several launch entries. Choose one with
+    /// [`choose_launch_entry`] or [`set_app_launch_entry`], then send the launch
+    /// again with [`LaunchArgs::entry_chosen`].
+    LaunchChoice { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, entries: Vec<model::LaunchOption> },
+    /// A start paused because the game may ask for its product key. Show that, then
+    /// send the launch again with [`LaunchArgs::key_shown`].
+    CdKeyFirst { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
+    AgreementText { url: String, language: String, result: Result<agreements::Text, String> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
@@ -991,6 +1048,10 @@ pub enum Event {
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),
     Devices(Result<Vec<model::SignedInDevice>, String>),
+    Broadcast { steam_id: SteamId, answer: broadcast::Answer },
+    /// The product key of a game, or why there is none. [`State`] doesn't keep
+    /// it: it belongs to the dialog that asked.
+    CdKey { app_id: AppId, result: Result<model::Secret, String> },
     /// Answer to [`Command::SignOutDevice`].
     DeviceSignedOut { id: u64, result: Result<(), String> },
     /// The other computers that are signed in to the account (full list).
@@ -1087,6 +1148,8 @@ pub enum Event {
     Hub(hub::Response),
     /// Answer to a [`Command::Screenshots`] request.
     Screenshots(screenshots::Response),
+    /// Answer to a [`Command::Recordings`] request.
+    Recordings(recordings::Response),
     /// Answer to a [`Command::WebPage`] request.
     WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),

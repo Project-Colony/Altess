@@ -2,9 +2,10 @@
 //! through the CM connection, then hands the transfer to the `depot` crate.
 
 use model::{AppId, DownloadPhase, DownloadStatus, OwnedApp};
+use crate::given_up::{self, Traces, Version, norm};
 use net::{Connection, emsg, eresult};
 use proto::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -34,7 +35,7 @@ pub struct InstallRequest {
     #[serde(default)]
     pub depots: Vec<u32>,
     /// The game's folder is this download's own: if the player cancels it, also
-    /// after it was interrupted and went on, the whole folder goes.
+    /// after it was interrupted and went on, its files go, see [`give_up`].
     #[serde(default)]
     pub fresh: bool,
     /// What it had fetched and what it fetches in all, once it has made room
@@ -102,6 +103,14 @@ pub fn has_build(app: &OwnedApp, os: &str) -> bool {
     app.depots.iter().any(|d| d.dlc_app.is_none() && d.is_global_realm() && !d.manifests.is_empty() && d.os.split(',').any(|o| o.trim() == os))
 }
 
+/// "Download high quality audio files", see [`set_high_quality_audio`].
+static HIGH_QUALITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the lossless files of soundtracks are downloaded as well.
+pub fn set_high_quality_audio(on: bool) {
+    HIGH_QUALITY.store(on, Ordering::Relaxed);
+}
+
 /// Choose the depots a 64-bit install of the chosen build needs (see `platform_for`). `installed` = the
 /// depots on disk now (empty for a new install). Like Steam, a new install
 /// gets the owned DLC, and an update only keeps the DLC already installed
@@ -121,7 +130,7 @@ pub fn pick_depots<'a>(app: &'a OwnedApp, owned: &HashSet<AppId>, req: &InstallR
     // Only a language that the player chose replaces another one.
     let was = |d: &&model::DepotInfo| installed.contains(&d.id) && (lang_ok(d) || !req.language_chosen);
     let has_part = |dlc| app.depots.iter().any(|d| d.dlc_app == Some(dlc) && installed.contains(&d.id));
-    let base_ok = |d: &&model::DepotInfo| !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
+    let base_ok = |d: &&model::DepotInfo| (!d.high_quality || HIGH_QUALITY.load(Ordering::Relaxed) || was(d)) && !d.low_violence && !d.shared_install && d.is_global_realm() && !d.manifests.is_empty();
     let dlc_ok = |d: &&model::DepotInfo| match d.dlc_app {
         Some(dlc) => owned.contains(&dlc) && !req.skip_dlc.contains(&dlc) && (installed.is_empty() || was(d) || req.add_dlc.contains(&dlc) || req.language_chosen && has_part(dlc)),
         None => true,
@@ -262,7 +271,7 @@ pub(crate) fn recorded(req: &InstallRequest) -> bool {
     recorded_in(&req.library, req.app_id)
 }
 
-fn recorded_in(library: &Path, app_id: AppId) -> bool {
+pub(crate) fn recorded_in(library: &Path, app_id: AppId) -> bool {
     library.join("steamapps").join(format!("appmanifest_{app_id}.acf")).exists()
 }
 
@@ -289,7 +298,13 @@ pub(crate) fn still_due(req: &InstallRequest, app: &OwnedApp) -> bool {
 
 /// The folder of the game that `req` installs or updates.
 pub(crate) fn game_folder(req: &InstallRequest, app: &OwnedApp) -> Result<PathBuf, String> {
-    Ok(req.library.join("steamapps").join("common").join(install_folder_name(app)?))
+    let folder = install_folder_name(app)?;
+    Ok(content_dir(&req.library, app, &folder).join(folder))
+}
+
+/// The folder of a library that gets the folder of `app`.
+fn content_dir(library: &Path, app: &OwnedApp, folder: &str) -> PathBuf {
+    local::content_dir(library, app.app_id, folder, Some(app.kind == "music"))
 }
 
 /// Bytes that a new install puts on the disk.
@@ -322,6 +337,7 @@ pub fn status(app_id: AppId, p: &depot::Progress, speed: u64) -> DownloadStatus 
         install_dir: None,
         disk_speed: 0,
         ended: None,
+        from_cache: p.from_cache.load(Ordering::Relaxed),
     }
 }
 
@@ -345,7 +361,7 @@ pub(crate) fn install_folder_name(app: &OwnedApp) -> Result<String, String> {
 /// install there keeps those that are right and fetches the rest.
 pub fn library_with_files<'a>(app: &OwnedApp, libraries: impl IntoIterator<Item = &'a PathBuf>) -> Option<&'a PathBuf> {
     let folder = install_folder_name(app).ok()?;
-    let has_files = |l: &&PathBuf| std::fs::read_dir(l.join("steamapps").join("common").join(&folder)).is_ok_and(|mut files| files.next().is_some());
+    let has_files = |l: &&PathBuf| std::fs::read_dir(content_dir(l, app, &folder).join(&folder)).is_ok_and(|mut files| files.next().is_some());
     libraries.into_iter().find(has_files)
 }
 
@@ -367,7 +383,7 @@ pub async fn run(
     progress.set_phase(depot::Phase::Preparing);
     let tool = crate::tools::is_tool(&app);
     let folder = install_folder_name(&app)?;
-    let common = req.library.join("steamapps").join("common");
+    let common = content_dir(&req.library, &app, &folder);
     let dir = depot::install::resolve_inside(&common, &folder).map_err(|e| e.to_string())?;
     let old = installed_manifests(&req);
     let on_disk: HashSet<u32> = old.iter().map(|(d, _)| *d).collect();
@@ -380,7 +396,7 @@ pub async fn run(
     if let Some(host) = preferred_host {
         cdn = cdn.prefer(&host);
     }
-    let cdn = Arc::new(cdn);
+    let cdn = Arc::new(cdn.find_cache().await);
     if cdn.server_count() == 0 {
         return Err("Steam returned no HTTPS content servers".into());
     }
@@ -444,22 +460,39 @@ pub async fn run(
         }
     }
     installed.extend(kept.iter().copied());
+    // Earlier downloads may have ended halfway, and so may this one.
+    let before = Traces::read(&req.library, req.app_id);
+    let cache = req.steam_root.join("depotcache");
+    let _ = std::fs::create_dir_all(&cache);
+    for m in &manifests {
+        cache_manifest(&cache, m);
+    }
+    let list = |v: Version| manifests.iter().find(|m| (m.depot, m.gid) == v).cloned().or_else(|| cached(&cache, v));
+    let wanted: BTreeSet<Version> = manifests.iter().map(|m| (m.depot, m.gid)).collect();
+    let given_up = || before.versions.difference(&wanted).copied();
+    let suspects = given_up::suspects(given_up().filter(|v| !old.contains(v)), &manifests, &list);
     // A new install creates its folder; an update writes into the game's.
-    let fresh = (req.fresh || !dir.exists()) && !recorded(&req);
+    let made = vacant(&dir);
+    let fresh = (req.fresh || before.fresh || made) && !recorded(&req);
     progress.fresh.store(fresh, Ordering::Relaxed);
     // Files of the language that goes may stand in place of the game's own.
     let other_language = dropped.iter().any(|(id, _)| app.depots.iter().any(|d| d.id == *id && !d.language.is_empty()));
-    progress.recheck.store(req.recheck || other_language, Ordering::Relaxed);
+    progress.recheck.store(req.recheck || other_language || suspects.is_none(), Ordering::Relaxed);
+    *progress.suspects.lock().unwrap() = suspects.unwrap_or_default();
+    let traces = Traces { fresh, versions: before.versions.union(&wanted).copied().collect() };
+    traces.write(&req.library, req.app_id);
     let report = match depot::install(cdn, &dir, jobs, progress.clone()).await {
         Ok(r) => r,
         Err(depot::Error::Cancelled) if progress.set_aside.load(Ordering::Relaxed) => {
             if let Some(next) = &*progress.next.lock().unwrap() {
-                remove_unwanted(&req, &dir, &manifests, &old, next);
+                // Another choice takes the place of this one.
+                let dropped = wanted.iter().copied().filter(|(d, _)| !next.contains(d) && !on_disk.contains(d));
+                tokio::task::block_in_place(|| given_up::clear(&req, &dir, dropped, &old, &list));
             }
             return Err(SET_ASIDE.into());
         }
         Err(depot::Error::Cancelled) => {
-            undo(&req, &dir, fresh, &manifests, &old);
+            tokio::task::block_in_place(|| give_up(&req, &dir, made, traces, &old, &list));
             return Err(depot::Error::Cancelled.to_string());
         }
         Err(e) => return Err(e.to_string()),
@@ -474,15 +507,18 @@ pub async fn run(
     if !dropped.is_empty() {
         remove_dropped(&req, &dir, &dropped, &manifests);
     }
+    let here: Vec<Version> = installed.iter().map(|(depot, gid, ..)| (*depot, *gid)).collect();
+    given_up::clear(&req, &dir, given_up(), &here, &list);
     // Leave the same records Steam does, so both clients agree.
-    let cache = req.steam_root.join("depotcache");
-    let _ = std::fs::create_dir_all(&cache);
-    for m in &manifests {
-        cache_manifest(&cache, m);
-    }
     let scripts = install_scripts(&req, &manifests, &kept);
     write_app_manifest(&req, &app, &folder, &installed, &scripts, need, owner).map_err(|e| e.to_string())?;
+    Traces::default().write(&req.library, req.app_id);
     Ok(report)
+}
+
+/// The list of files of a version that was downloaded once.
+fn cached(cache: &Path, (depot, gid): Version) -> Option<depot::Manifest> {
+    depot::Manifest::parse(&std::fs::read(cache.join(format!("{depot}_{gid}.manifest"))).ok()?).ok()
 }
 
 /// Keep a manifest in Steam's `depotcache`. One that is there already is
@@ -510,11 +546,10 @@ fn check_size(need: u64, new: bool, room: Option<u64>) -> Result<(), String> {
 /// Delete the files of depots that are no longer installed (a DLC turned
 /// off), except files another installed depot still has.
 fn remove_dropped(req: &InstallRequest, dir: &Path, dropped: &[(u32, u64)], kept: &[depot::Manifest]) {
-    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
     let keep: HashSet<String> = kept.iter().flat_map(|m| m.files.iter().map(|f| norm(&f.name))).collect();
     let cache = req.steam_root.join("depotcache");
     for (depot, gid) in dropped {
-        let Some(m) = std::fs::read(cache.join(format!("{depot}_{gid}.manifest"))).ok().and_then(|b| depot::Manifest::parse(&b).ok()) else {
+        let Some(m) = cached(&cache, (*depot, *gid)) else {
             tracing::warn!("depot {depot} dropped but its manifest isn't cached; its files stay");
             continue;
         };
@@ -529,68 +564,56 @@ fn remove_dropped(req: &InstallRequest, dir: &Path, dropped: &[(u32, u64)], kept
     }
 }
 
-/// Another choice takes the place of a download: delete the files of depots it
-/// was adding that are not in `next`.
-/// shortcut: files that a new version adds to a depot that was installed before
-/// stay, as after a cancelled update.
-fn remove_unwanted(req: &InstallRequest, dir: &Path, manifests: &[depot::Manifest], before: &[(u32, u64)], next: &HashSet<u32>) {
-    let given_up: Vec<&depot::Manifest> = manifests.iter().filter(|m| !next.contains(&m.depot) && !before.iter().any(|(d, _)| *d == m.depot)).collect();
-    if !given_up.is_empty() {
-        remove_added(req, dir, &given_up, before);
+/// Whether there is nothing in a folder, or no folder.
+pub(crate) fn vacant(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut files) => files.next().is_none(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
-/// After a cancelled download: delete what it brought. `fresh`: it made the folder
-/// of the game. `before`: the depots that were installed when it began.
-fn undo(req: &InstallRequest, dir: &Path, fresh: bool, manifests: &[depot::Manifest], before: &[(u32, u64)]) {
-    // The official client may have installed the game in the meantime, or still
-    // does: what is there now is its own.
-    let steams = before.is_empty() && recorded(req);
+/// A download is given up. The folder that it has `made` goes. Any other keeps
+/// what neither this download nor an earlier one has brought.
+fn give_up(req: &InstallRequest, dir: &Path, made: bool, traces: Traces, old: &[Version], list: &dyn Fn(Version) -> Option<depot::Manifest>) {
+    // The official client may have installed the game in the meantime, or another
+    // one into the same folder.
+    let fresh = traces.fresh && !recorded(req);
+    let own = fresh && !local::manage::shares_folder(&req.library, req.app_id, dir);
     // Unfinished files are reserved at full size: give the space back.
-    remove_unfinished(req, dir, fresh && !steams);
-    // An update that was adding depots (e.g. DLC): undo those too, finished
-    // files included, so the game is as it was.
-    let added: Vec<&depot::Manifest> = manifests.iter().filter(|m| !before.iter().any(|(d, _)| *d == m.depot)).collect();
-    if !fresh && !steams && !added.is_empty() {
-        remove_added(req, dir, &added, before);
+    remove_unfinished(req, dir, own && made);
+    let versions = if own && made {
+        BTreeSet::new()
+    } else if old.is_empty() && !fresh {
+        // The files may have been there before, or the official client is at work.
+        traces.versions
+    } else {
+        // What the installed version has too can't be put right without its files.
+        given_up::clear(req, dir, traces.versions, old, list)
+    };
+    if own && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        let _ = depot::install::remove_empty(dir);
     }
+    Traces { fresh: fresh && !versions.is_empty(), versions }.write(&req.library, req.app_id);
 }
 
-/// After a cancelled update: delete the files of depots it was adding,
-/// except files the depots installed before also have.
-fn remove_added(req: &InstallRequest, dir: &Path, added: &[&depot::Manifest], before: &[(u32, u64)]) {
-    let norm = |s: &str| s.replace('\\', "/").to_lowercase();
-    let cache = req.steam_root.join("depotcache");
-    let keep: HashSet<String> = before
-        .iter()
-        .filter_map(|(d, g)| std::fs::read(cache.join(format!("{d}_{g}.manifest"))).ok().and_then(|b| depot::Manifest::parse(&b).ok()))
-        .flat_map(|m| m.files.into_iter().map(|f| norm(&f.name)))
-        .collect();
-    let mut removed = 0;
-    for m in added {
-        for f in m.files.iter().filter(|f| !f.directory && !keep.contains(&norm(&f.name))) {
-            removed += usize::from(depot::install::remove_entry(dir, f));
-        }
-    }
-    tracing::info!("cancelled: removed {removed} files of depots this update was adding");
-}
-
-/// Delete what is left of a download that made room for another one and was
-/// then taken out of the queue.
-/// shortcut: finished files stay when the folder was there before (a DLC that
-/// an update was adding), because the queue doesn't know the manifests.
+/// Give up a download that isn't running: it made room for another one or has
+/// failed, and was then taken off the list.
 pub(crate) fn discard(req: &InstallRequest, app: &OwnedApp) {
     match game_folder(req, app) {
-        Ok(dir) => remove_unfinished(req, &dir, req.fresh && !recorded(req)),
-        Err(e) => tracing::warn!("removed from the queue: {e}"),
+        Ok(dir) => {
+            let traces = Traces::read(&req.library, req.app_id);
+            let cache = req.steam_root.join("depotcache");
+            give_up(req, &dir, false, Traces { fresh: req.fresh || traces.fresh, ..traces }, &installed_manifests(req), &|v| cached(&cache, v));
+        }
+        Err(e) => tracing::warn!("removed from the list: {e}"),
     }
 }
 
-/// After a cancelled download: delete the folder of a new install, or just
-/// the unfinished `*.sirpart` files of an update (the game stays playable).
+/// After a cancelled download: delete the folder that it has made (`fresh`), or
+/// just the unfinished `*.sirpart` files (the game stays playable).
 fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
-    // Only ever inside <library>/steamapps/common/<game>.
-    let common = req.library.join("steamapps").join("common");
+    // Only ever inside <library>/steamapps/common/<game>, or music/<soundtrack>.
+    let common = req.library.join("steamapps").join(local::content_folder(dir));
     if let Err(e) = local::validate_common_child(&common, dir) {
         tracing::warn!("cancelled: {e}");
         return;
@@ -667,7 +690,7 @@ fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
 /// What the folder of a game holds in this library. An install there takes that
 /// much less room, see [`check_size`].
 pub fn size_there(app: &OwnedApp, library: &Path) -> u64 {
-    install_folder_name(app).map_or(0, |folder| dir_size(&library.join("steamapps").join("common").join(folder)))
+    install_folder_name(app).map_or(0, |folder| dir_size(&content_dir(library, app, &folder).join(&folder)))
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -763,6 +786,30 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soundtrack_goes_to_the_music_folder_without_its_lossless_files() {
+        let library = std::env::temp_dir().join(format!("sir-music-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&library);
+        std::fs::create_dir_all(library.join("steamapps").join("common")).unwrap();
+        let depot = |id, high_quality| model::DepotInfo { id, high_quality, manifests: vec![("public".into(), 1, 5)], ..Default::default() };
+        let app = OwnedApp { app_id: 1, name: "Songs".into(), install_dir: "Songs".into(), kind: "music".into(), depots: vec![depot(2, false), depot(3, true)], ..Default::default() };
+        let req = InstallRequest { app_id: 1, library: library.clone(), language: "english".into(), ..Default::default() };
+        let picked = |installed: &[u32]| pick_depots(&app, &HashSet::new(), &req, &installed.iter().copied().collect()).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!((picked(&[]), picked(&[2, 3])), (vec![2], vec![2, 3]));
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        assert_eq!(game_folder(&req, &OwnedApp { kind: "game".into(), ..app.clone() }).unwrap(), library.join("steamapps/common/Songs"));
+        // The folder of a game with the same name is not for it.
+        std::fs::create_dir_all(library.join("steamapps/common/Songs")).unwrap();
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        // One that an earlier version put with the games stays there.
+        let record = |id: u32| std::fs::write(library.join(format!("steamapps/appmanifest_{id}.acf")), format!(r#""AppState" {{ "appid" "{id}" "installdir" "Songs" }}"#)).unwrap();
+        record(1);
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/common/Songs"));
+        record(2);
+        assert_eq!(game_folder(&req, &app).unwrap(), library.join("steamapps/music/Songs"));
+        let _ = std::fs::remove_dir_all(&library);
+    }
 
     #[test]
     fn only_confirmed_key_denials_exclude_depots() {
@@ -1121,6 +1168,120 @@ mod uninstall_tests {
 mod cancel_tests {
     use super::*;
 
+    fn entry(name: &str, content: &[u8]) -> depot::manifest::FileEntry {
+        use sha1::Digest;
+        depot::manifest::FileEntry { name: name.into(), size: content.len() as u64, sha: sha1::Sha1::digest(content).to_vec(), ..Default::default() }
+    }
+
+    /// A library with the game 1 in `Game` and its record, which says that this
+    /// version of depot 11 is installed, and Steam's lists of files.
+    struct Lab {
+        top: tempfile::TempDir,
+        req: InstallRequest,
+        game: PathBuf,
+        record: PathBuf,
+    }
+
+    impl Lab {
+        fn new() -> Self {
+            let top = tempfile::tempdir().unwrap();
+            let root = top.path().to_path_buf();
+            let (game, record) = (root.join("steamapps/common/Game"), root.join("steamapps/appmanifest_1.acf"));
+            std::fs::create_dir_all(&game).unwrap();
+            std::fs::create_dir_all(root.join("depotcache")).unwrap();
+            let req = InstallRequest { app_id: 1, library: root.clone(), steam_root: root, ..Default::default() };
+            let lab = Self { top, req, game, record };
+            lab.installed(1, "Game");
+            lab
+        }
+
+        fn installed(&self, app: AppId, folder: &str) {
+            let record = format!(r#""AppState" {{ "appid" "{app}" "installdir" "{folder}" "InstalledDepots" {{ "11" {{ "manifest" "1" }} }} }}"#);
+            std::fs::write(self.top.path().join(format!("steamapps/appmanifest_{app}.acf")), record).unwrap();
+        }
+
+        fn version(&self, (depot, gid): Version, files: &[(&str, &str)]) {
+            let files = files.iter().map(|(name, content)| entry(name, content.as_bytes())).collect();
+            let m = depot::Manifest { depot, gid, created: 9, files, ..Default::default() };
+            std::fs::write(self.list(depot, gid), m.to_bytes()).unwrap();
+        }
+
+        fn list(&self, depot: u32, gid: u64) -> PathBuf {
+            self.top.path().join(format!("depotcache/{depot}_{gid}.manifest"))
+        }
+
+        fn files(&self, files: &[(&str, &str)]) {
+            for (name, content) in files {
+                let path = self.game.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+        }
+
+        fn note(&self, fresh: bool, versions: &[Version]) {
+            Traces { fresh, versions: versions.iter().copied().collect() }.write(&self.req.library, 1);
+        }
+
+        /// Take the download off the list. Returns what is left in the folder.
+        fn discard(&self) -> Vec<String> {
+            discard(&self.req, &OwnedApp { app_id: 1, name: "Game".into(), install_dir: "Game".into(), ..Default::default() });
+            let (mut names, mut dirs) = (Vec::new(), vec![self.game.clone()]);
+            while let Some(dir) = dirs.pop() {
+                for path in std::fs::read_dir(dir).into_iter().flatten().map(|e| e.unwrap().path()) {
+                    if path.is_dir() { dirs.push(path) } else { names.push(path.strip_prefix(&self.game).unwrap().to_str().unwrap().to_owned()) }
+                }
+            }
+            names.sort();
+            names
+        }
+    }
+
+    /// The note says that the folder was made for a download, but that was long ago.
+    #[test]
+    fn an_old_note_does_not_take_the_saves_along() {
+        let lab = Lab::new();
+        lab.version((11, 1), &[("game.exe", "one"), ("data/a.pak", "a"), ("settings.ini", "default")]);
+        // The official client has installed the game since, and removed it. It was played.
+        std::fs::remove_file(&lab.record).unwrap();
+        lab.note(true, &[(11, 1)]);
+        lab.files(&[("Saves/slot1.sav", "forty hours"), ("settings.ini", "mine"), ("game.exe", "one"), ("data/a.pak", "a"), ("b.pak.sirpart", "half")]);
+        assert_eq!(lab.discard(), ["Saves/slot1.sav", "settings.ini"]);
+        assert!(!lab.game.join("data").exists() && !local::manage::download_traces(lab.top.path(), 1).exists());
+
+        // With a record the folder is no longer the one of a download.
+        lab.note(true, &[(11, 2)]);
+        assert!(Traces::read(lab.top.path(), 1).fresh);
+        lab.installed(1, "Game");
+        assert_eq!(Traces::read(lab.top.path(), 1), Traces { fresh: false, versions: [(11, 2)].into() });
+    }
+
+    /// Two games in one folder, as Half-Life and Counter-Strike have it.
+    #[test]
+    fn the_folder_of_another_game_is_left_alone() {
+        let lab = Lab::new();
+        lab.version((71, 1), &[("valve/pak0.pak", "both")]);
+        lab.files(&[("valve/pak0.pak", "both"), ("cstrike/config.cfg", "mine"), ("valve/pak1.pak.sirpart", "half")]);
+        std::fs::remove_file(&lab.record).unwrap();
+        lab.installed(10, "game");
+        lab.note(true, &[(71, 1)]);
+        assert_eq!(lab.discard(), ["cstrike/config.cfg", "valve/pak0.pak"]);
+        // Nor when the download itself had found the folder empty.
+        lab.note(true, &[(71, 1)]);
+        give_up(&lab.req, &lab.game, true, Traces::read(lab.top.path(), 1), &[], &|_| None);
+        assert!(lab.game.join("cstrike/config.cfg").exists());
+        assert_eq!(Traces::read(lab.top.path(), 1).versions, [(71, 1)].into(), "it is still known what came from the download");
+    }
+
+    #[test]
+    fn a_file_of_the_player_is_not_one_of_the_new_version() {
+        let lab = Lab::new();
+        lab.version((11, 1), &[("game.exe", "one")]);
+        lab.version((11, 2), &[("game.exe", "two"), ("dxgi.dll", "of the update"), ("settings.ini", "[a]"), ("new.pak", "new")]);
+        lab.files(&[("game.exe", "one"), ("dxgi.dll", "ReShade"), ("settings.ini", "[b]"), ("new.pak", "new")]);
+        lab.note(false, &[(11, 2)]);
+        assert_eq!(lab.discard(), ["dxgi.dll", "game.exe", "settings.ini"]);
+    }
+
     #[test]
     fn cancel_removes_only_unfinished_files() {
         let lib = std::env::temp_dir().join(format!("sir-cancel-{}", std::process::id()));
@@ -1137,18 +1298,18 @@ mod cancel_tests {
         let record = lib.join("steamapps/appmanifest_1.acf");
         std::fs::write(&record, "").unwrap();
         std::fs::write(game.join("more.pak.sirpart"), b"half").unwrap();
-        let exe = depot::manifest::FileEntry { name: "game.exe".into(), size: 4, sha: vec![0; 20], ..Default::default() };
-        let manifests = [depot::Manifest { depot: 7, gid: 1, files: vec![exe], ..Default::default() }];
+        let list = |(depot, gid): Version| Some(depot::Manifest { depot, gid, files: if depot == 7 { vec![entry("game.exe", b"done")] } else { vec![] }, ..Default::default() });
+        let traces = |fresh| Traces { fresh, versions: [(7, 1)].into() };
         for fresh in [true, false] {
-            undo(&req, &game, fresh, &manifests, &[]);
+            give_up(&req, &game, fresh, traces(fresh), &[], &list);
             assert!(game.join("game.exe").exists() && !game.join("more.pak.sirpart").exists());
         }
         // What an update was adding goes.
-        undo(&req, &game, false, &manifests, &[(8, 1)]);
+        give_up(&req, &game, false, traces(false), &[(8, 1)], &list);
         assert!(game.exists() && !game.join("game.exe").exists());
         std::fs::remove_file(&record).unwrap();
         // A new install: the whole folder goes.
-        undo(&req, &game, true, &manifests, &[]);
+        give_up(&req, &game, true, traces(true), &[], &list);
         assert!(!game.exists());
         // Never outside steamapps/common.
         let other = lib.join("elsewhere");
@@ -1174,18 +1335,8 @@ mod cancel_tests {
             depot: 77,
             gid: 1,
             files: vec![
-                depot::manifest::FileEntry {
-                    name: "../victim.txt".into(),
-                    size: 8,
-                    sha: vec![0; 20],
-                    ..Default::default()
-                },
-                depot::manifest::FileEntry {
-                    name: "dlc.pak".into(),
-                    size: 3,
-                    sha: vec![0; 20],
-                    ..Default::default()
-                },
+                entry("../victim.txt", b"precious"),
+                entry("dlc.pak", b"dlc"),
             ],
             ..Default::default()
         };
@@ -1207,28 +1358,52 @@ mod cancel_tests {
         assert!(!game.join("dlc.pak").exists());
 
         std::fs::write(game.join("dlc.pak"), b"dlc").unwrap();
-        remove_added(&req, &game, &[&bad_manifest], &[]);
-        assert!(victim.exists(), "remove_added deleted outside install dir!");
+        given_up::clear(&req, &game, [(77, 1)], &[], &|v| cached(&cache, v));
+        assert!(victim.exists(), "a given up version deleted outside install dir!");
         assert!(!game.join("dlc.pak").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An update to another version that was adding a DLC is taken out of the queue.
     #[test]
-    fn only_the_dlc_that_is_given_up_goes() {
-        let root = std::env::temp_dir().join(format!("sir-unwanted-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let game = root.join("steamapps/common/Game");
-        std::fs::create_dir_all(&game).unwrap();
-        let depot_of = |depot, name: &str| {
-            std::fs::write(game.join(name), b"x").unwrap();
-            let file = depot::manifest::FileEntry { name: name.into(), size: 1, ..Default::default() };
-            depot::Manifest { depot, gid: 1, files: vec![file], ..Default::default() }
-        };
-        let all = [depot_of(11, "game.exe"), depot_of(71, "first.pak"), depot_of(72, "second.pak")];
-        // The game was there before, the first DLC is still wanted.
-        remove_unwanted(&crate::tools::request(1, &root, vec![]), &game, &all, &[(11, 1)], &[71].into());
-        assert!(game.join("game.exe").exists() && game.join("first.pak").exists() && !game.join("second.pak").exists());
-        let _ = std::fs::remove_dir_all(&root);
+    fn a_download_that_is_given_up_leaves_the_game_as_it_was() {
+        let lab = Lab::new();
+        let root = lab.top.path();
+        lab.version((11, 1), &[("game.exe", "1"), ("Data\\a.pak", "a")]);
+        lab.version((11, 2), &[("game.exe", "2"), ("data/a.pak", "a"), ("beta.pak", "b")]);
+        lab.version((71, 1), &[("dlc.pak", "d"), ("steam_api64.dll", "s")]);
+        lab.files(&[("game.exe", "1"), ("beta.pak", "b"), ("dlc.pak", "d"), ("mod.txt", "m"), ("big.pak.sirpart", "h")]);
+        lab.note(false, &[(11, 1), (11, 2), (71, 1)]);
+        assert_eq!(lab.discard(), ["game.exe", "mod.txt"]);
+        // The program may be the one of the beta: a later download looks into it.
+        let left = Traces::read(root, 1);
+        assert_eq!(left, Traces { fresh: false, versions: [(11, 2)].into() });
+        let list = |(depot, gid): Version| cached(&root.join("depotcache"), (depot, gid));
+        let wanted = list((11, 1)).unwrap();
+        assert_eq!(given_up::suspects(left.versions, &[wanted], &list), Some(["game.exe".to_string()].into()));
+
+        // Without the list of the installed version nobody knows which files it has too.
+        std::fs::remove_file(lab.list(11, 1)).unwrap();
+        lab.files(&[("beta.pak", "b"), ("dlc.pak", "d"), ("steam_api64.dll", "s"), ("big.pak.sirpart", "h")]);
+        lab.note(false, &[(11, 2), (71, 1)]);
+        let all = ["beta.pak", "dlc.pak", "game.exe", "mod.txt", "steam_api64.dll"];
+        assert_eq!((lab.discard(), Traces::read(root, 1).versions), (all.map(String::from).to_vec(), [(11, 2), (71, 1)].into()));
+
+        // No record says what is installed: files that the player had copied there stay.
+        std::fs::remove_file(&lab.record).unwrap();
+        assert_eq!(lab.discard(), all);
+
+        // A new install, which failed in an earlier run of Aurora.
+        std::fs::remove_file(lab.game.join("mod.txt")).unwrap();
+        lab.files(&[("game.exe", "2")]);
+        lab.note(true, &[(11, 2), (71, 1)]);
+        assert!(lab.discard().is_empty());
+        assert!(!lab.game.exists() && !local::manage::download_traces(root, 1).exists());
+        assert!(vacant(&lab.game));
+        std::fs::create_dir(&lab.game).unwrap();
+        assert!(vacant(&lab.game));
+        lab.files(&[("mod.txt", "m")]);
+        assert!(!vacant(&lab.game));
     }
 
     #[cfg(unix)]

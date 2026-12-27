@@ -20,7 +20,7 @@ const LIBRARY_TYPES: &[&str] = &["game", "demo", "application", "tool", "music",
 
 /// Bump when [`parse_app`] reads something new, so saved libraries are
 /// fetched again in full instead of missing the new field.
-const PARSE_VERSION: u32 = 6;
+const PARSE_VERSION: u32 = 7;
 /// The package that every Steam account has. It holds demos, free games and
 /// tools that Steam doesn't count as yours.
 const EVERYONE: u32 = 0;
@@ -512,6 +512,10 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
                             .and_then(|c| c.str("betakey"))
                             .unwrap_or_default()
                             .into(),
+                        kind: o.str("type").unwrap_or_default().to_lowercase(),
+                        arch: o.obj("config").and_then(|c| c.str("osarch")).unwrap_or_default().into(),
+                        dlc: o.obj("config").and_then(|c| c.u64("ownsdlc")).map(|id| id as AppId).filter(|id| *id != 0),
+                        localized: o.obj("description_loc").map(|l| l.iter().filter_map(|(k, v)| Some((k.to_owned(), v.as_str()?.to_owned()))).collect()).unwrap_or_default(),
                     })
                 })
                 .collect()
@@ -545,12 +549,82 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         languages: common.obj("supported_languages").map(|l| l.iter().map(|(k, _)| k.to_lowercase()).collect()).unwrap_or_default(),
         newer_linux_runtime: newer_linux_runtime(info),
         no_media_upload: common.u64("disable_user_media_upload") == Some(1),
+        cd_key: cd_key(info),
+        agreements: agreements(common),
+        album: album(info),
     })
 }
 
 /// A numbered list of ids: `"store_tags" { "0" "19" "1" "492" }`.
 fn ids(o: &vdf::Obj, key: &str) -> Vec<u32> {
     o.obj(key).map(|l| l.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default()
+}
+
+/// The tracks and pictures of a soundtrack.
+fn album(info: &vdf::Obj) -> Option<model::Album> {
+    let all = info.obj("albummetadata")?;
+    let hash = |s: &str| (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_owned());
+    // English first; an album from elsewhere may have the name in its own language only.
+    let artist = all.path(&["metadata", "artist"]).map(|a| {
+        let named = |o: &vdf::Obj| o.iter().filter_map(|(_, v)| v.as_str()).find(|s| !s.trim().is_empty()).map(String::from);
+        a.str("english").filter(|s| !s.trim().is_empty()).map(String::from).or_else(|| named(a)).unwrap_or_default()
+    });
+    let assets = all.obj("cdn_assets");
+    let mut tracks: Vec<model::Track> = all
+        .obj("tracks")
+        .map(|t| t.iter().filter_map(|(_, v)| v.as_obj()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| {
+            let number = |key| t.u64(key).unwrap_or(0).min(u32::MAX.into()) as u32;
+            model::Track {
+                disc: number("discnumber").max(1),
+                number: number("tracknumber"),
+                name: crate::social::unescape(t.str("originalname").unwrap_or_default()),
+                seconds: number("m").saturating_mul(60).saturating_add(number("s")),
+            }
+        })
+        .collect();
+    tracks.sort_by_key(|t| (t.disc, t.number));
+    Some(model::Album {
+        artist: artist.unwrap_or_default(),
+        cover: assets.and_then(|a| hash(a.str("album_cover")?)),
+        pictures: assets.and_then(|a| a.obj("album_additional_images")).map(|l| l.iter().filter_map(|(_, v)| hash(v.get("image")?.as_str()?)).collect()).unwrap_or_default(),
+        tracks,
+    })
+}
+
+/// The license agreements for playing. The Workshop has some of its own.
+fn agreements(common: &vdf::Obj) -> Vec<model::Agreement> {
+    let Some(all) = common.obj("eulas") else { return Vec::new() };
+    let one = |o: &vdf::Obj| {
+        let countries = o.str("countries").or(o.str("allowed_countries")).unwrap_or_default();
+        Some(model::Agreement {
+            id: o.str("id")?.to_owned(),
+            url: o.str("url")?.to_owned(),
+            version: o.u64("version").unwrap_or(0) as u32,
+            countries: countries.split([',', ' ']).filter(|c| !c.is_empty()).map(String::from).collect(),
+        })
+    };
+    all.iter().filter_map(|(_, v)| v.as_obj()).filter(|o| o.u64("required") != Some(0)).filter_map(one).collect()
+}
+
+fn cd_key(info: &vdf::Obj) -> Option<model::CdKey> {
+    let extended = info.obj("extended")?;
+    let on = |key| extended.u64(key).is_some_and(|n| n > 0);
+    let (menu, start) = (on("ShowCDKeyInMenu"), on("ShowCDKeyOnLaunch"));
+    (menu || start || extended.str("legacykeyregistrationmethod").is_some_and(|m| !m.is_empty())).then(|| model::CdKey {
+        menu,
+        start,
+        copy: on("SupportsCDKeyCopyToClipboard"),
+        of: extended.u64("legacykeyfromapp").map(|a| a as AppId).filter(|a| *a != 0),
+        system: match info.path(&["common"]).and_then(|c| c.str("oslist")) {
+            Some("windows") => 0,
+            Some("macos") => -102,
+            Some("linux") => -203,
+            _ => -1,
+        },
+    })
 }
 
 /// Does Steam run the default branch's Linux build in a runtime newer than
@@ -708,6 +782,7 @@ fn parse_depots(info: &vdf::Obj) -> Vec<model::DepotInfo> {
                 dlc_app: o.u64("dlcappid").map(|d| d as AppId),
                 shared_install: o.str("sharedinstall") == Some("1") || (!tool && o.u64("depotfromapp").is_some()),
                 from_app: o.u64("depotfromapp").map(|a| a as AppId),
+                high_quality: c("highqualityaudio") == "1",
                 manifests,
             })
         })
@@ -1019,6 +1094,46 @@ mod cache_tests {
         assert_eq!(apps[1].acquired_at, Some(100));
         assert_eq!(apps[2].acquired_at, None);
         assert_eq!(apps[3].acquired_at, None);
+    }
+
+    #[test]
+    fn the_tracks_of_a_soundtrack_come_in_the_order_of_the_discs() {
+        let app = parse_app(1606200, r#""appinfo" { "common" { "name" "Songs" "type" "Music" } "depots" {
+            "1606201" { "manifests" { "public" "11" } }
+            "1606202" { "config" { "highqualityaudio" "1" } "manifests" { "public" "12" } }
+        } "albummetadata" {
+            "cdn_assets" { "album_cover" "b8cc3cb49c5979e86781e2d9449a7d5d74db397d" "album_additional_images" { "0" { "image" "013e5d64722d448370887dd710af9c257f9bcebe" } "1" { "image" "../x" } } }
+            "metadata" { "artist" { "english" "" "schinese" "Eamon" } }
+            "tracks" {
+                "0" { "discnumber" "2" "tracknumber" "1" "originalname" "Coda" "m" "0" "s" "46" }
+                "1" { "discnumber" "1" "tracknumber" "2" "originalname" "Salt &amp; Snow" "m" "3" "s" "5" }
+                "2" { "tracknumber" "1" "originalname" "Overture" "m" "1" "s" "55" }
+            }
+        } }"#).unwrap();
+        assert_eq!(app.depots.iter().map(|d| (d.id, d.high_quality)).collect::<Vec<_>>(), [(1606201, false), (1606202, true)]);
+        let album = app.album.unwrap();
+        assert_eq!((album.artist.as_str(), album.pictures.len(), album.cover.is_some()), ("Eamon", 1, true));
+        assert_eq!(album.tracks.iter().map(|t| (t.disc, t.number, t.name.as_str(), t.seconds)).collect::<Vec<_>>(), [(1, 1, "Overture", 115), (1, 2, "Salt & Snow", 185), (2, 1, "Coda", 46)]);
+    }
+
+    #[test]
+    fn the_agreements_of_an_app_are_listed_without_those_of_the_workshop() {
+        let app = parse_app(431960, r#""appinfo" { "common" { "name" "x" "eulas" {
+            "0" { "id" "431960_eula_0" "name" "EULA" "url" "https://store.steampowered.com//eula/431960_eula_0" "version" "3" "workshop" "1" "required" "0" }
+            "1" { "id" "431960_eula_1" "url" "http://store.steampowered.com/eula/431960_eula_1" "allowed_countries" "US CA" }
+            "2" { "id" "431960_eula_2" "url" "http://store.steampowered.com/eula/431960_eula_2" "version" "2" "countries" "JP,FR" "required" "1" }
+        } } }"#).unwrap();
+        let read: Vec<_> = app.agreements.iter().map(|a| (a.id.as_str(), a.version, a.countries.join("+"))).collect();
+        assert_eq!(read, [("431960_eula_1", 0, "US+CA".to_owned()), ("431960_eula_2", 2, "JP+FR".to_owned())]);
+    }
+
+    #[test]
+    fn the_product_key_of_an_app_is_described() {
+        let key = |extended: &str| parse_app(9050, &format!(r#""appinfo" {{ "common" {{ "name" "x" "oslist" "windows" }} "extended" {{ {extended} }} }}"#)).unwrap().cd_key;
+        assert_eq!(key(r#""ShowCDKeyInMenu" "1" "SupportsCDKeyCopyToClipboard" "1""#), Some(model::CdKey { menu: true, start: false, copy: true, of: None, system: 0 }));
+        assert_eq!(key(r#""showcdkeyonlaunch" "1""#), Some(model::CdKey { start: true, ..Default::default() }));
+        assert_eq!(key(r#""legacykeyregistrationmethod" "registry" "legacykeyfromapp" "17330""#), Some(model::CdKey { menu: false, start: false, copy: false, of: Some(17330), system: 0 }));
+        assert_eq!(key(r#""ShowCDKeyInMenu" "0" "developer" "x""#), None);
     }
 
     #[test]

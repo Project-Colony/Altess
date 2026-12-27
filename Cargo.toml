@@ -85,6 +85,10 @@ debug = false
 [profile.dev.package.video]
 opt-level = 3
 
+# So are the pictures of web pages.
+[profile.dev.package.html_helper]
+opt-level = 3
+
 # Subpixel (LCD) text anti-aliasing: epaint rasterizes glyphs per RGB
 # subpixel and egui_glow blends them per channel. See vendor/README.md.
 [patch.crates-io]
