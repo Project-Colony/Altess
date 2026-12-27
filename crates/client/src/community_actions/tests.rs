@@ -155,10 +155,19 @@ fn builds_and_reads_joining_and_leaving() {
     assert_eq!(join_form(&GROUP.to_string(), "abc").unwrap().0, format!("https://steamcommunity.com/gid/{GROUP}"));
     assert_eq!(join_form("1337", "abc").unwrap().0, "https://steamcommunity.com/groups/1337");
     assert!(join_form("../evil", "abc").is_err());
-    assert_eq!(join_answer("<div class=\"grouppage_header_name\">A group</div>"), Ok(()));
+    let (asked, page) = ("https://steamcommunity.com/groups/nightowls", "<div class=\"grouppage_header_name\">A group</div>");
+    for (from, body, answer) in [
+        (asked, page, Ok(())),
+        ("https://steamcommunity.com/groups/NightOwls/?l=french", page, Ok(())),
+        // Another page, and none of a group.
+        ("https://steamcommunity.com/groups/others", page, Err(PLACE[1].to_string())),
+        (asked, "<html>sign in</html>", Err(PLACE[1].to_string())),
+    ] {
+        assert_eq!(join_answer(asked, from, body), answer, "{from}");
+    }
     let error = r#"<div class="error_ctn"><div id="message"><h1>Sorry!</h1><p class="sectionText">An error was encountered:<br><br></p>
 		<h3>You&#39;ve joined too many groups.</h3></div></div>"#;
-    assert_eq!(join_answer(error).unwrap_err(), "You've joined too many groups.");
+    assert_eq!(join_answer(asked, asked, error).unwrap_err(), "You've joined too many groups.");
 
     let (url, fields) = leave_form(ME, "abc", GROUP).unwrap();
     assert_eq!(url, format!("https://steamcommunity.com/profiles/{ME}/friends/action"));
@@ -192,8 +201,44 @@ async fn a_form_that_never_left_is_told_from_one_without_an_answer() {
         second.write_all(format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         asked
     });
-    assert_eq!(send(&web, &form, COMMUNITY).await.unwrap_err(), UNSURE);
-    assert_eq!(comment_answer(&send(&web, &form, COMMUNITY).await.unwrap()).unwrap_err(), "Closed");
+    assert_eq!(send(&web, &form, COMMUNITY, WRITTEN).await.unwrap_err(), UNSURE);
+    assert_eq!(comment_answer(&send(&web, &form, COMMUNITY, WRITTEN).await.unwrap().1).unwrap_err(), "Closed");
     assert!(server.await.unwrap().to_lowercase().contains("referer: https://steamcommunity.com"));
-    assert_eq!(send(&web, &form, COMMUNITY).await.unwrap_err(), NOT_SENT);
+    assert_eq!(send(&web, &form, COMMUNITY, WRITTEN).await.unwrap_err(), NOT_SENT);
+    // Nobody speaks of a post when it was about a group.
+    assert_eq!(send_join(&web, &form).await.unwrap_err(), PLACE[0]);
+}
+
+#[tokio::test]
+async fn a_form_that_a_redirect_swallowed_is_no_yes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                assert!(stream.read_buf(&mut got).await.unwrap() > 0);
+            }
+            let first = String::from_utf8_lossy(&got).lines().next().unwrap().to_owned();
+            let to = match first.split_whitespace().take(2).collect::<Vec<_>>()[..] {
+                ["POST", "/gid/7"] => Some("/groups/1337"),
+                // Back to the page that the form was on, now without the form.
+                ["POST", "/groups/1337"] => Some("/groups/1337"),
+                ["POST", "/groups/out"] => Some("/login/home/?goto=groups%2Fout"),
+                _ => None,
+            };
+            let page = "<div class=\"grouppage_header_name\">1337</div>";
+            let answer = match to {
+                Some(to) => format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                None => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()),
+            };
+            stream.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    let web = Web::anonymous();
+    for (path, answer) in [("gid/7", Err(PLACE[1].to_string())), ("groups/1337", Ok(())), ("groups/out", Err(super::SIGNED_OUT.to_string()))] {
+        assert_eq!(send_join(&web, &(format!("http://{at}/{path}"), vec![("action", "join".into())])).await, answer, "{path}");
+    }
 }

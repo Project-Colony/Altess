@@ -15,8 +15,15 @@ use serde_json::Value;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
 /// A form was sent and its answer is lost, or is none: it may have arrived.
-const UNSURE: &str = "Steam didn't answer. Check whether it was posted before you send it again.";
+pub const UNSURE: &str = "Steam didn't answer. Check whether it was posted before you send it again.";
 const NOT_SENT: &str = "Steam can't be reached. Nothing was posted.";
+const SIGNED_OUT: &str = "Steam has signed you out of its website. Try again in a moment.";
+
+/// What there is to say about a form that never left, and about one that may have arrived.
+type Lost = [&'static str; 2];
+const WRITTEN: Lost = [NOT_SENT, UNSURE];
+/// The same for joining and leaving a group.
+const PLACE: Lost = ["Steam can't be reached. Your groups have not changed.", "Steam didn't answer. Look at your groups before you try again."];
 
 /// The address of a form and its fields.
 type Form = (String, Vec<(&'static str, String)>);
@@ -94,12 +101,18 @@ pub(crate) async fn chat_of(conn: &Connection, group: SteamId) -> Result<model::
     Some(id).filter(|id| *id != 0).ok_or_else(|| "This group has no chat.".into())
 }
 
-/// Steam says why it refuses something in the body of its error answers too, so
-/// their status does not count here.
-async fn send(web: &Web, (url, fields): &Form, referer: &str) -> Result<String, String> {
+/// The answer to a form, and the address it came from in the end. Steam says why
+/// it refuses something in the body of its error answers too, so their status
+/// does not count here.
+async fn send(web: &Web, (url, fields): &Form, referer: &str, [not_sent, unsure]: Lost) -> Result<(String, String), String> {
     let ask = web.http.post(url).header("Referer", referer).form(fields);
-    let answer = ask.send().await.map_err(|e| if e.is_connect() { NOT_SENT } else { UNSURE })?;
-    answer.text().await.map_err(|_| UNSURE.to_string())
+    let answer = ask.send().await.map_err(|e| if e.is_connect() { not_sent } else { unsure })?;
+    // Whoever is signed out is sent to the page for signing in, without the form.
+    if answer.url().path().starts_with("/login") {
+        return Err(SIGNED_OUT.into());
+    }
+    let from = answer.url().to_string();
+    Ok((from, answer.text().await.map_err(|_| unsure)?))
 }
 
 /// `address` if it is one of the community, or else its front page.
@@ -120,7 +133,7 @@ fn refusal(v: &Value) -> String {
         Some(15) => "You can't write in this place.".into(),
         Some(16) => UNSURE.into(),
         Some(17) => "You are banned from this place.".into(),
-        Some(21) => "Steam has signed you out of its website. Try again in a moment.".into(),
+        Some(21) => SIGNED_OUT.into(),
         Some(25 | 84) => "You are posting too often. Wait a little and try again.".into(),
         Some(code) => format!("Steam refused it (error {code})"),
         None => UNSURE.into(),
@@ -140,9 +153,14 @@ fn join_form(key: &str, session_id: &str) -> Result<Form, String> {
     Ok((format!("{COMMUNITY}/{path}"), vec![("action", "join".into()), ("sessionID", session_id.into())]))
 }
 
-/// The answer is a page, and Steam's page for errors says why not.
-fn join_answer(body: &str) -> Result<(), String> {
-    let Some(at) = body.find("class=\"error_ctn\"") else { return Ok(()) };
+/// The answer is a page. Steam's page for errors says why not, and that of the
+/// group is a yes. A redirect to another page loses the form.
+fn join_answer(asked: &str, from: &str, body: &str) -> Result<(), String> {
+    let Some(at) = body.find("class=\"error_ctn\"") else {
+        let page = |url: &str| url.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/').to_ascii_lowercase();
+        let yes = page(asked) == page(from) && body.contains("class=\"grouppage_header_name\"");
+        return if yes { Ok(()) } else { Err(PLACE[1].into()) };
+    };
     let message = ["<h3>", "class=\"sectionText\">", "<p>"].iter().find_map(|open| {
         let text = &body[at..][body[at..].find(open)? + open.len()..];
         Some(decode(text.split('<').next()?.trim())).filter(|m| !m.is_empty())
@@ -151,8 +169,12 @@ fn join_answer(body: &str) -> Result<(), String> {
 }
 
 pub(crate) async fn join(web: &Web, key: &str) -> Result<(), String> {
-    let form = join_form(key, &web.session_id)?;
-    join_answer(&send(web, &form, &form.0).await?)
+    send_join(web, &join_form(key, &web.session_id)?).await
+}
+
+async fn send_join(web: &Web, form: &Form) -> Result<(), String> {
+    let (from, body) = send(web, form, &form.0, PLACE).await?;
+    join_answer(&form.0, &from, &body)
 }
 
 /// What Steam's list of your groups sends for "Leave Group".
@@ -166,8 +188,7 @@ fn leave_form(me: SteamId, session_id: &str, group: SteamId) -> Result<Form, Str
 
 pub(crate) async fn leave(web: &Web, me: SteamId, group: SteamId) -> Result<(), String> {
     let form = leave_form(me, &web.session_id, group)?;
-    let body = send(web, &form, &format!("{COMMUNITY}/profiles/{me}/groups/")).await?;
-    leave_answer(&body)
+    leave_answer(&send(web, &form, &format!("{COMMUNITY}/profiles/{me}/groups/"), PLACE).await?.1)
 }
 
 fn leave_answer(body: &str) -> Result<(), String> {
@@ -223,7 +244,7 @@ fn comment_answer(body: &str) -> Result<(), String> {
 
 /// Answer a discussion, under the name of the account and for everybody to read.
 pub(crate) async fn reply(web: &Web, thread_url: &str, target: &ReplyTarget, text: &str) -> Result<(), String> {
-    comment_answer(&send(web, &reply_form(target, &web.session_id, text)?, referer(thread_url)).await?)
+    comment_answer(&send(web, &reply_form(target, &web.session_id, text)?, referer(thread_url), WRITTEN).await?.1)
 }
 
 fn group_comment_form(group: SteamId, session_id: &str, text: &str) -> Result<Form, String> {
@@ -236,7 +257,7 @@ fn group_comment_form(group: SteamId, session_id: &str, text: &str) -> Result<Fo
 
 /// Write a comment on the page of a group.
 pub(crate) async fn group_comment(web: &Web, group: SteamId, text: &str) -> Result<(), String> {
-    comment_answer(&send(web, &group_comment_form(group, &web.session_id, text)?, &format!("{COMMUNITY}/gid/{group}")).await?)
+    comment_answer(&send(web, &group_comment_form(group, &web.session_id, text)?, &format!("{COMMUNITY}/gid/{group}"), WRITTEN).await?.1)
 }
 
 // ---------- a new discussion ----------
@@ -374,7 +395,7 @@ fn topic_answer(body: &str) -> Result<String, String> {
 
 /// Start a discussion. Answers with its address.
 pub(crate) async fn new_topic(web: &Web, form: &NewTopicForm, subject: &str, text: &str, subforum: Option<&str>) -> Result<String, String> {
-    topic_answer(&send(web, &new_topic_form(form, &web.session_id, subject, text, subforum)?, referer(&form.forum_url)).await?)
+    topic_answer(&send(web, &new_topic_form(form, &web.session_id, subject, text, subforum)?, referer(&form.forum_url), WRITTEN).await?.1)
 }
 
 #[cfg(test)]
