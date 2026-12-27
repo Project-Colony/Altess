@@ -435,8 +435,9 @@ pub struct SteamApp {
     /// there to send its saves.
     exit_game: Option<model::AppId>,
     pub(crate) exit_wait: Option<ExitWait>,
-    /// What the computer was asked to do, until the system answers.
-    power: Option<(Power, mpsc::Receiver<Result<(), String>>)>,
+    /// What the computer is to do, until the system answers. `None`: it wasn't
+    /// asked yet.
+    power: Option<(Power, Option<mpsc::Receiver<Result<(), String>>>)>,
     /// "Start this game?" is showing, for a link of the web window.
     web_game: Option<(model::AppId, String)>,
     window_mode: Option<WindowMode>,
@@ -1884,20 +1885,31 @@ impl SteamApp {
         match self.exit_wait.take().and_then(|wait| wait.power) {
             // The demo leaves the computer alone.
             Some(_) if self.demo => {}
-            Some(what) => self.power = Some((what, crate::power::run(what, ctx))),
+            Some(what) => {
+                self.power = Some((what, None));
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
             None => self.quit(ctx),
         }
     }
 
-    /// The system's answer to what the computer was asked to do.
-    fn finish_power(&mut self, ctx: &egui::Context) {
+    /// Have the computer do what it is to do, and take the system's answer.
+    fn finish_power(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let Some((what, answer)) = self.power.take() else { return };
+        let Some(answer) = answer else {
+            // Save first: the session can end before Aurora has exited.
+            if let Some(storage) = frame.storage_mut() {
+                eframe::App::save(self, storage);
+                storage.flush();
+            }
+            self.power = Some((what, Some(crate::power::run(what, ctx))));
+            return;
+        };
         match answer.try_recv() {
-            // Exit by ourselves: the end of the session gives no time to save.
             Ok(Ok(())) if what != Power::Suspend => self.quit(ctx),
             Ok(Ok(())) | Err(mpsc::TryRecvError::Disconnected) => {}
             Ok(Err(why)) => self.toast(ctx.input(|i| i.time), what.label(), i18n::t!("The system refused: {why}", why = why)),
-            Err(mpsc::TryRecvError::Empty) => self.power = Some((what, answer)),
+            Err(mpsc::TryRecvError::Empty) => self.power = Some((what, Some(answer))),
         }
     }
 
@@ -2087,8 +2099,8 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
-        self.finish_power(ctx);
         self.finish_exit(ctx);
+        self.finish_power(ctx, frame);
         if self.exiting {
             return;
         }
