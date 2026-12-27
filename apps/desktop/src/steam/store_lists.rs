@@ -302,11 +302,11 @@ pub(super) fn flip(ui: &mut Ui, label: &str, count: Option<u64>, on: &mut bool) 
 
 /// The slider for the highest price: free, some amounts, any price at the right end.
 pub(super) fn price_slider(ui: &mut Ui, max: &mut Option<u32>, currency: &str) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 65.0), Sense::click_and_drag());
     let limits = price_steps(currency);
     let steps = limits.len();
     let mut at = max.map_or(steps, |m| limits.iter().position(|l| *l >= m).unwrap_or(steps));
-    let track = Rect::from_min_max(pos2(rect.left() + 17.0, rect.top() + 9.0), pos2(rect.right() - 20.0, rect.top() + 12.0));
+    let track = Rect::from_min_max(pos2(rect.left() + 17.0, rect.top() + 12.0), pos2(rect.right() - 20.0, rect.top() + 15.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() || resp.clicked()) {
         at = (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * steps as f32).round() as usize;
     }
@@ -329,8 +329,8 @@ pub(super) fn price_slider(ui: &mut Ui, max: &mut Option<u32>, currency: &str) {
     p.rect_filled(track, CornerRadius::same(1), hex(0x2b3a4a));
     p.rect_filled(track.with_max_x(x), CornerRadius::same(1), web::LINK);
     p.circle_filled(pos2(x, track.center().y), 6.5, Color32::WHITE);
-    s::line(p, pos2(rect.center().x, rect.top() + 31.0), Align::Center, &words, w::font(13.0), web::LABEL);
-    p.hline(rect.shrink(12.0).x_range(), rect.top() + 53.0, Stroke::new(1.0, hex(0x2a3a4a)));
+    s::line(p, pos2(rect.center().x, rect.top() + 34.0), Align::Center, &words, w::font(13.0), web::LABEL);
+    p.hline(rect.shrink(12.0).x_range(), rect.top() + 56.0, Stroke::new(1.0, hex(0x323e4c)));
     s::focus(ui, &resp, Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(14.0)), CornerRadius::same(7));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 }

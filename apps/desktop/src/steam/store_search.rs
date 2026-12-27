@@ -375,7 +375,7 @@ impl Store {
                 let shown = matching(list, &words, |c| &c.1, any);
                 pick_rows(ui, n, languages.param, shown.into_iter(), &[]);
                 more_field(ui, "steam-store-languages", &mut self.steam.search.language_words, t!("Search for more languages"));
-                if small_link(ui, t!("Manage language preferences")) {
+                if small_link(ui, t!("Manage language preferences"), 15.0, 32.0) {
                     crate::links::open_http("https://store.steampowered.com/account/languagepreferences");
                 }
             });
@@ -396,7 +396,7 @@ impl Store {
             let counts: Vec<(String, u64)> = counts.into_iter().map(|(class, count)| (class.to_string(), count)).collect();
             web::filter_block(ui, &deck.title, true, |ui| {
                 pick_rows(ui, n, deck.param, deck.choices.iter(), &counts);
-                if small_link(ui, t!("Learn more|deck")) {
+                if small_link(ui, t!("Learn more|deck"), 5.0, 14.0) {
                     crate::links::open_http("https://www.steamdeck.com/verified");
                 }
             });
@@ -431,7 +431,7 @@ impl Store {
         for (tag, count, name) in matching(named, &words, |t| &t.2, any) {
             let mut on = n.tags.contains(&tag);
             let row = web::filter_row(ui, &name, (count > 0).then_some(count), on);
-            let place = Rect::from_center_size(pos2(row.rect.right() - 17.0, row.rect.center().y), Vec2::splat(20.0));
+            let place = Rect::from_center_size(pos2(row.rect.right() - 17.0, row.rect.center().y - 1.0), Vec2::splat(20.0));
             let without = n.not_tags.contains(&tag);
             let not = web::spot(ui, ("without", tag), place, &t!("Leave out results with the tag {name}", name = name));
             let mark = place.shrink(3.0);
@@ -454,6 +454,7 @@ impl Store {
             }
         }
         more_field(ui, "steam-store-tags", &mut self.steam.search.tag_words, t!("Search for more tags"));
+        ui.add_space(4.0);
     }
 
     // ---------- parts ----------
@@ -689,18 +690,23 @@ fn pick_block(ui: &mut Ui, n: &mut Search, group: &Group, open: bool, counts: &[
     web::filter_block(ui, &group.title, open || any, |ui| pick_rows(ui, n, group.param, group.choices.iter(), counts));
 }
 
-/// The field at the end of a block that looks for more of its rows.
+/// The field at the end of a block that looks for more of its rows: darker than
+/// the others, with a light edge under it.
 fn more_field(ui: &mut Ui, id: &str, words: &mut String, hint: &str) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(9.0);
-        web::field(ui, Id::unique(id), words, hint, vec2(214.0, 28.0));
-    });
+    ui.add_space(5.0);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    let field = Rect::from_min_size(row.min + vec2(10.0, 0.0), vec2(213.0, 28.0));
+    let round = CornerRadius::same(3);
+    ui.painter().rect_filled(field, round, hex(0x495360));
+    ui.painter().rect_filled(Rect::from_min_max(field.min, field.max - Vec2::splat(1.0)), round, hex(0x0f161f));
+    ui.painter().rect_filled(field.shrink(1.0), round, hex(0x16202d));
+    web::entry(ui, Id::unique(id), field.shrink2(vec2(6.0, 1.0)), words, (hint, hex(0x7092a5)));
 }
 
-fn small_link(ui: &mut Ui, text: &str) -> bool {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
-    web::link_at(ui, ("small", text), row.left_center() + vec2(5.0, 0.0), text, w::font(12.0), Color32::WHITE).clicked()
+/// A line of small text at the end of a block, `high` with the space around it.
+fn small_link(ui: &mut Ui, text: &str, left: f32, high: f32) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+    web::link_at(ui, ("small", text), row.left_center() + vec2(left, 0.0), text, w::font(12.0), Color32::WHITE).clicked()
 }
 
 #[cfg(test)]
