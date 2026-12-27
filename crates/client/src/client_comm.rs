@@ -110,6 +110,11 @@ impl RemoteApp {
         self.downloading || self.uninstalling
     }
 
+    /// It runs, waits or changes: a state that ends sooner or later.
+    fn passes(&self) -> bool {
+        !matches!(self.doing(), Doing::Absent | Doing::Unavailable | Doing::Here)
+    }
+
     fn read(a: &CClientCommGetClientAppListResponseAppData) -> Self {
         Self {
             name: a.app().to_string(),
@@ -177,7 +182,9 @@ struct Entry {
     /// When the list of all games is due, and the one of those that change.
     full: Instant,
     changing: Instant,
-    /// When all games may be read before their time.
+    /// Games to ask for by themselves: what they did may be over.
+    ended: Vec<AppId>,
+    /// When that may be done again for what doesn't change by itself.
     early: Instant,
     busy: bool,
 }
@@ -194,15 +201,17 @@ fn or(seconds: u32, usual: u32) -> u32 {
 impl Entry {
     fn new(id: u64) -> Self {
         let now = Instant::now();
-        Self { pc: Pc { id, ..Default::default() }, waits: WAITS, full: now, changing: now, early: now, busy: false }
+        Self { pc: Pc { id, ..Default::default() }, waits: WAITS, full: now, changing: now, ended: Vec::new(), early: now, busy: false }
     }
 
-    /// The list to ask for, in Steam's words.
-    fn due(&self, now: Instant) -> Option<&'static str> {
+    /// The list to ask for, in Steam's words, and the games when it is only for some.
+    fn due(&mut self, now: Instant) -> Option<(&'static str, Vec<AppId>)> {
         if now >= self.full {
-            Some("none")
+            Some(("none", Vec::new()))
+        } else if !self.ended.is_empty() {
+            Some(("none", std::mem::take(&mut self.ended)))
         } else {
-            (now >= self.changing).then_some("changing")
+            (now >= self.changing).then(|| ("changing", Vec::new()))
         }
     }
 
@@ -211,7 +220,8 @@ impl Entry {
         self.changing = after(if moves { self.waits.updating } else { self.waits.changing });
     }
 
-    fn take(&mut self, filter: &str, r: CClientCommGetClientAppListResponse) {
+    /// `only`: the games that were asked for, none for all of them.
+    fn take(&mut self, filter: &str, only: &[AppId], r: CClientCommGetClientAppListResponse) {
         self.waits = Waits {
             full: or(r.refetch_interval_sec_full(), WAITS.full),
             changing: or(r.refetch_interval_sec_changing(), WAITS.changing),
@@ -219,22 +229,31 @@ impl Entry {
         };
         self.pc.error = None;
         let news: HashMap<AppId, RemoteApp> = r.apps.iter().map(|a| (a.appid(), RemoteApp::read(a))).collect();
-        if filter == "none" {
+        if filter == "none" && only.is_empty() {
             self.pc.apps = Some(news);
             self.full = after(self.waits.full);
+            self.early = after(self.waits.changing);
             // As in Steam, what changes is asked for right after it.
             self.changing = Instant::now();
             return;
         }
         let apps = self.pc.apps.get_or_insert_default();
-        // What was downloaded or removed and is no longer among those that
-        // change is done. Only the whole list says how that ended.
-        let ended = apps.iter().any(|(id, a)| a.moves() && !news.contains_key(id));
-        apps.extend(news);
-        if ended && Instant::now() >= self.early {
-            self.full = Instant::now();
-            self.early = after(self.waits.changing);
+        if filter == "none" {
+            // Steam's pages never ask for single games. Should that not work, all of them tell.
+            if only.iter().any(|id| !news.contains_key(id)) {
+                self.full = self.full.min(self.early);
+            }
+        } else {
+            // What runs, waits or is downloaded and is not among those that
+            // change may be over, and this list does not say how it ended.
+            // Whether it holds what only runs or waits is not known.
+            let open = Instant::now() >= self.early;
+            self.ended = apps.iter().filter(|(id, a)| (a.moves() || open && a.passes()) && !news.contains_key(id)).map(|(id, _)| *id).collect();
+            if open && !self.ended.is_empty() {
+                self.early = after(self.waits.changing);
+            }
         }
+        apps.extend(news);
         self.wait();
     }
 
@@ -320,9 +339,9 @@ fn look(known: &Arc<Mutex<Known>>, conn: &Connection, sink: &Sink) {
         tokio::spawn(read_list(Arc::downgrade(known), conn.clone(), sink.clone()));
     }
     for e in k.pcs.iter_mut().filter(|e| !e.busy) {
-        if let Some(filter) = e.due(now) {
+        if let Some((filter, only)) = e.due(now) {
             e.busy = true;
-            tokio::spawn(read_apps(Arc::downgrade(known), conn.clone(), sink.clone(), e.pc.id, filter));
+            tokio::spawn(read_apps(Arc::downgrade(known), conn.clone(), sink.clone(), e.pc.id, filter, only));
         }
     }
 }
@@ -347,17 +366,17 @@ async fn read_list(watch: Weak<Mutex<Known>>, conn: Connection, sink: Sink) {
     look(&known, &conn, &sink);
 }
 
-async fn read_apps(watch: Weak<Mutex<Known>>, conn: Connection, sink: Sink, pc: u64, filter: &'static str) {
+async fn read_apps(watch: Weak<Mutex<Known>>, conn: Connection, sink: Sink, pc: u64, filter: &'static str, only: Vec<AppId>) {
     // Steam's pages also ask for facts about the computer. They hold its
     // network addresses, and nothing here shows them.
-    let req = CClientCommGetClientAppListRequest { fields: Some("games".into()), filters: Some(filter.into()), client_instanceid: Some(pc), ..Default::default() };
+    let req = CClientCommGetClientAppListRequest { fields: Some("games".into()), filters: Some(filter.into()), client_instanceid: Some(pc), filter_appids: only.clone(), ..Default::default() };
     let answer = conn.call("ClientComm.GetClientAppList#1", &req).await;
     let Some(known) = watch.upgrade() else { return };
     let mut k = known.lock().unwrap();
     let Some(e) = k.pcs.iter_mut().find(|e| e.pc.id == pc) else { return };
     e.busy = false;
     match answer {
-        Ok(r) => e.take(filter, r),
+        Ok(r) => e.take(filter, &only, r),
         Err(why) => {
             tracing::warn!("the games on another computer: {why}");
             // It may have signed out: 21 is NotLoggedOn, 16 Timeout.
@@ -517,6 +536,56 @@ mod tests {
         (m.client_instanceid(), m.filters().to_owned())
     }
 
+    /// The games that the list was asked for, none for all of them.
+    fn only(p: &Packet) -> Vec<AppId> {
+        p.body::<CClientCommGetClientAppListRequest>().unwrap().filter_appids
+    }
+
+    #[tokio::test]
+    async fn a_state_does_not_outlive_its_end() {
+        let state = |change: fn(&mut App)| {
+            let mut app = game(true);
+            change(&mut app);
+            app
+        };
+        let running = state(|a| a.running = Some(true));
+        let queued = state(|a| (a.bytes_to_download, a.queue_position) = (Some(9), Some(0)));
+        let paused = state(|a| (a.bytes_to_download, a.download_paused, a.queue_position) = (Some(9), Some(true), Some(0)));
+        // Steam's list of what changes never has them, and it may not know how to tell of one game alone.
+        for (app, alone) in [(running.clone(), true), (queued, true), (paused, true), (running, false)] {
+            let mut b = Bench::with(vec![app.clone()]).await;
+            let (mut seen, mut whole) = (None, 0);
+            for minute in 1..=20 {
+                // After ten minutes it is over there.
+                let now = if minute > 10 { game(true) } else { app.clone() };
+                b.pass(60);
+                b.look();
+                loop {
+                    let sent = b.sent().await;
+                    if sent.is_empty() {
+                        break;
+                    }
+                    for p in sent {
+                        if p.header.target_job_name().contains("LogonInfo") {
+                            b.answer(p, 1, list(vec![session(7, "attic", 1)])).await;
+                            continue;
+                        }
+                        let all = asked_for(&p).1 == "none" && only(&p).is_empty();
+                        whole += u32::from(all);
+                        let known = all || only(&p) == [GAME] && alone;
+                        b.answer(p, 1, games(if known { vec![now.clone()] } else { vec![] })).await;
+                    }
+                }
+                if b.watch.0.lock().unwrap().pcs[0].pc.apps.as_ref().unwrap()[&GAME].doing() == Doing::Here {
+                    seen = Some(minute);
+                    break;
+                }
+            }
+            assert!(seen.is_some_and(|m| m == 11 || !alone && m == 12), "{seen:?}");
+            assert_eq!(whole, if alone { 0 } else { seen.unwrap() / 2 }, "all games are asked for only when one alone can't be");
+        }
+    }
+
     #[tokio::test]
     async fn two_computers_and_never_this_one() {
         let mut b = Bench::new(5);
@@ -610,19 +679,18 @@ mod tests {
         b.look();
         let (_, p) = b.call().await;
         assert_eq!((asked_for(&p).1.as_str(), b.pcs().await[0].apps.as_ref().unwrap()[&GAME].part()), ("changing", 0.25));
-        // It is not among those that change any more: the whole list says how it ended.
+        // It is not among those that change any more: asked for by itself it says how it ended.
         b.answer(p, 1, waits(vec![])).await;
         let (_, p) = b.call().await;
-        assert_eq!(asked_for(&p).1, "none");
+        assert_eq!((asked_for(&p).1.as_str(), only(&p)), ("none", vec![GAME]));
         b.answer(p, 1, waits(vec![game(true)])).await;
-        let (_, p) = b.call().await;
-        b.answer(p, 1, waits(vec![])).await;
+        assert!(b.sent().await.is_empty());
         assert_eq!(b.pcs().await[0].apps.as_ref().unwrap()[&GAME].doing(), Doing::Here);
-        // 700 seconds after that the whole list is due, and 1000 after the first answer the computers.
-        b.pass(700);
+        // 700 seconds after the first answer the whole list is due, and after 1000 the computers.
+        b.pass(590);
         b.look();
         let (_, p) = b.call().await;
-        assert_eq!(asked_for(&p).1, "none");
+        assert_eq!((asked_for(&p).1.as_str(), only(&p)), ("none", vec![]));
         b.pass(300);
         b.look();
         assert_eq!(b.call().await.0, "GetAllClientLogonInfo");
