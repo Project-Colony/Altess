@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mollie2999/Aurora/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/mollie2999/Aurora?style=flat-square&color=F07A4A"></a>
+  <a href="https://github.com/Project-Colony/Aurora/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Project-Colony/Aurora?style=flat-square&color=F07A4A"></a>
   <img alt="Linux and Windows" src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows-F07A4A?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2FB36B?style=flat-square">
 </p>
@@ -168,7 +168,7 @@ Full methodology, script, and every individual run:
 ## Download
 
 Get the latest build from
-[GitHub Releases](https://github.com/mollie2999/Aurora/releases/latest):
+[GitHub Releases](https://github.com/Project-Colony/Aurora/releases/latest):
 
 | File | Platform & install |
 | --- | --- |
@@ -247,7 +247,7 @@ details and the [changelog](CHANGELOG.md) for release history.
 Needs [Rust](https://rustup.rs). On Linux, install the libudev development package (`libudev-dev` on Debian and Ubuntu).
 
 ```sh
-git clone https://github.com/mollie2999/Aurora.git
+git clone https://github.com/Project-Colony/Aurora.git
 cd Aurora
 cargo build --release -p aurora -p steamhost -p html_helper
 target/release/aurora            # sign in with your account

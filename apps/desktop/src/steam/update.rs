@@ -263,7 +263,7 @@ pub(crate) fn settings(ui: &mut Ui) {
         Status::Available(r) => t!("Version {v} is available", v = r.version),
         Status::Downloading(r, f) => t!("Downloading {v}… {pct}%", v = r.version, pct = (f * 100.0) as u32),
         Status::Ready(r, _, _) => t!("Version {v} is ready to install", v = r.version),
-        Status::Failed(e) => t!("Couldn't check for updates: {error}", error = e),
+        Status::Failed(e) => e.clone(),
     };
     s::setting(ui, t!("Updates"), &line, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;

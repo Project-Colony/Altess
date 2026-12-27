@@ -40,6 +40,7 @@ pub enum Status {
     Available(Release),
     Downloading(Release, f32),
     Ready(Release, PathBuf, String),
+    /// What failed and why, as a sentence for the player.
     Failed(String),
 }
 
@@ -48,6 +49,9 @@ pub struct PendingUpdate {
     pub version: String,
     pub path: PathBuf,
     pub sha256: String,
+    /// The repository that it comes from. An Aurora of another one uses the same file.
+    #[serde(default)]
+    pub repo: String,
 }
 
 fn deserialize_pending<'de, D>(deserializer: D) -> Result<Option<PendingUpdate>, D::Error>
@@ -58,14 +62,12 @@ where
     #[serde(untagged)]
     enum Repr {
         Current(PendingUpdate),
-        Tuple3((String, PathBuf, String)),
-        LegacyTuple2((serde::de::IgnoredAny, serde::de::IgnoredAny)),
+        // How older versions wrote it, all of the original project.
+        Older(serde::de::IgnoredAny),
     }
     Ok(match Option::<Repr>::deserialize(deserializer)? {
-        Some(Repr::Current(p)) => Some(p),
-        Some(Repr::Tuple3((version, path, sha256))) => Some(PendingUpdate { version, path, sha256 }),
-        // Legacy entries without an expected SHA-256 are discarded fail-closed.
-        Some(Repr::LegacyTuple2(_)) | None => None,
+        Some(Repr::Current(p)) if p.repo == REPO => Some(p),
+        _ => None,
     })
 }
 
@@ -397,7 +399,7 @@ pub fn check(ctx: egui::Context, manual: bool) {
             Ok(latest) => up_to_date(latest.as_ref()),
             Err(e) => {
                 tracing::debug!("update check: {e}");
-                if manual { Status::Failed(e) } else { Status::Idle }
+                if manual { Status::Failed(t!("Couldn't check for updates: {error}", error = e)) } else { Status::Idle }
             }
         };
         // Asked from the menu: always say how it went, like Steam does.
@@ -430,11 +432,11 @@ fn download(ctx: egui::Context, r: Release) {
         let mut g = state.lock().unwrap();
         g.status = match result {
             Ok((path, sha256)) => {
-                g.settings.pending = Some(PendingUpdate { version: r.version.clone(), path: path.clone(), sha256: sha256.clone() });
+                g.settings.pending = Some(PendingUpdate { version: r.version.clone(), path: path.clone(), sha256: sha256.clone(), repo: REPO.into() });
                 save(&g.settings);
                 Status::Ready(r, path, sha256)
             }
-            Err(e) => Status::Failed(e),
+            Err(e) => Status::Failed(t!("Download failed: {error}", error = e)),
         };
         ctx.request_repaint();
     });
@@ -591,14 +593,21 @@ async fn fetch_setup(r: &Release, progress: impl Fn(f32)) -> Result<(PathBuf, St
 }
 
 /// Let the setup of the update that is ready replace this copy, which exits
-/// now. The new one starts by itself. False if there is no such setup.
+/// now. The new one starts by itself. False if there is no such setup, which the
+/// window with the update says then.
 pub(crate) fn install() -> bool {
     let mut g = STATE.lock().unwrap();
     let Status::Ready(_, setup, sha256) = g.status.clone() else { return false };
     g.settings.pending = None;
     save(&g.settings);
     drop(g);
-    run_setup(&setup, &sha256)
+    let runs = run_setup(&setup, &sha256);
+    if !runs {
+        let mut g = STATE.lock().unwrap();
+        g.status = Status::Failed(t!("The update that was downloaded can't be installed. Try again to download it once more.").into());
+        g.open = true;
+    }
+    runs
 }
 
 /// The update window: what's new, and install now or later.
@@ -624,7 +633,7 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                 let text = match &status {
                     Status::Checking => t!("Checking for updates…").to_string(),
                     Status::UpToDate(_) => t!("Your Aurora client is already up to date ({v}).", v = env!("CARGO_PKG_VERSION")),
-                    Status::Failed(e) => t!("Couldn't check for updates: {error}", error = e),
+                    Status::Failed(e) => e.clone(),
                     _ => String::new(),
                 };
                 ui.add(egui::Label::new(w::text(text, 13.5, t.text_dim)).wrap());
@@ -686,8 +695,9 @@ fn window(app: &mut SteamApp, ctx: &egui::Context) {
                 match (ready, &status) {
                     (true, _) => {
                         if w::button(ui, &t, Some(icons::REFRESH), t!("Restart and update"), w::Kind::Primary, w::Size::Md).clicked() {
+                            // Closed first: it opens again if this comes to nothing.
+                            STATE.lock().unwrap().open = false;
                             app.update_after_saves(ctx);
-                            close = true;
                         }
                         if w::button(ui, &t, None, t!("On next start"), w::Kind::Ghost, w::Size::Md).on_hover_text(t!("It installs the next time you open Aurora")).clicked() {
                             close = true;
@@ -798,7 +808,7 @@ pub fn settings_ui(ui: &mut Ui, t: &Theme) {
             Status::Available(r) => t!("Version {v} is available", v = r.version),
             Status::Downloading(r, f) => t!("Downloading {v}… {pct}%", v = r.version, pct = (f * 100.0) as u32),
             Status::Ready(r, _, _) => t!("Version {v} is ready to install", v = r.version),
-            Status::Failed(e) => t!("Couldn't check for updates: {error}", error = e),
+            Status::Failed(e) => e.clone(),
         };
         ui.label(w::text(line, 13.0, t.text_dim));
         if !is_installed() {
@@ -842,7 +852,9 @@ mod tests {
         let release = super::Release { version: "9.9.9".into(), notes: String::new(), page: String::new(), setup_url: String::new(), setup_name: String::new(), sums_url: None };
         ready(super::Status::Ready(release, "/nowhere/Aurora-Setup.exe".into(), "0".repeat(64)));
         assert!(!super::install(), "it has gone, so Aurora stays open");
-        ready(super::Status::Idle);
+        let mut state = super::STATE.lock().unwrap();
+        assert!(matches!(state.status, super::Status::Failed(_)) && state.open, "and says why");
+        (state.status, state.open) = (super::Status::Idle, false);
     }
 
     #[test]
@@ -922,17 +934,20 @@ mod tests {
         let s = super::Settings {
             auto: true,
             skipped: Some("0.8.0".into()),
-            pending: Some(super::PendingUpdate { version: "0.9.1".into(), path: staged.clone(), sha256: want.clone() }),
+            pending: Some(super::PendingUpdate { version: "0.9.1".into(), path: staged.clone(), sha256: want.clone(), repo: super::REPO.into() }),
         };
         let json = serde_json::to_string(&s).unwrap();
         let back: super::Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.pending.as_ref().unwrap().sha256, want);
 
-        let legacy = r#"{"auto":false,"skipped":"0.8.0","pending":["0.9.1","/tmp/Aurora-Setup.exe"]}"#;
-        let legacy_parsed: super::Settings = serde_json::from_str(legacy).unwrap();
-        assert!(!legacy_parsed.auto);
-        assert_eq!(legacy_parsed.skipped.as_deref(), Some("0.8.0"));
-        assert!(legacy_parsed.pending.is_none(), "legacy pending without SHA-256 must be discarded");
+        // Neither does the setup of another repository, or one that doesn't say where it is from.
+        let object = |repo: &str| format!(r#"{{"version":"9.9.9","path":"/tmp/Aurora-Setup.exe","sha256":"{want}"{repo}}}"#);
+        let others = [r#"["0.9.1","/tmp/Aurora-Setup.exe"]"#.to_string(), format!(r#"["0.9.1","/tmp/Aurora-Setup.exe","{want}"]"#), object(""), object(r#","repo":"someone/Aurora""#), "null".into()];
+        for pending in others {
+            let read: super::Settings = serde_json::from_str(&format!(r#"{{"auto":false,"skipped":"0.8.0","pending":{pending}}}"#)).unwrap();
+            assert!(!read.auto && read.pending.is_none(), "{pending}");
+            assert_eq!(read.skipped.as_deref(), Some("0.8.0"));
+        }
 
         // Pre-spawn verification succeeds on matching hash inside updates_root...
         assert!(super::verify_staged_setup_in(&updates, &staged, &want));
