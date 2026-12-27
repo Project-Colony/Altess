@@ -30,8 +30,9 @@ pub struct WebPage {
     pub code: &'static str,
     /// What the window says, with a tab between the words: back, forward,
     /// reload, copied, not secure, minimize, maximize, close, why a page with a
-    /// wrong certificate is not shown, that a page crashed, what to do then, and
-    /// what stands before the host of a site that isn't Steam's.
+    /// wrong certificate is not shown, that a page crashed, what to do then,
+    /// what stands before the host of a site that isn't Steam's, and that a
+    /// payment does not go to `{site}`.
     pub words: String,
 }
 

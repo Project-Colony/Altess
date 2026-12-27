@@ -64,7 +64,7 @@ pub fn open_http(url: &str) -> bool {
     {
         let _ = parsed.set_scheme("https");
         let language = i18n::language();
-        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:"].map(i18n::tr);
+        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
         client.send(client::Command::OpenWebPage(client::web_window::WebPage {
             url: parsed.into(),
             language: language.steam_name(),
@@ -1034,7 +1034,7 @@ mod tests {
         use_web_window(None);
         let Some(client::Command::OpenWebPage(page)) = rx.try_recv().ok() else { panic!("no page") };
         assert_eq!(page.url, "https://steamcommunity.com/market/search?q=a%20b");
-        assert_eq!(page.words.split('\t').count(), 12);
+        assert_eq!(page.words.split('\t').count(), 13);
         assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://store.steampowered.com/cart"));
         assert!(rx.try_recv().is_err());
     }

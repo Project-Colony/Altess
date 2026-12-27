@@ -83,6 +83,8 @@ library! {
     gtk_label_set_text(Ptr, Str);
     gtk_label_set_ellipsize(Ptr, c_int);
     gtk_label_set_xalign(Ptr, f32);
+    gtk_label_set_line_wrap(Ptr, c_int);
+    gtk_label_set_line_wrap_mode(Ptr, c_int);
     gtk_widget_show_all(Ptr);
     gtk_widget_destroy(Ptr);
     gtk_widget_grab_focus(Ptr);
@@ -206,6 +208,7 @@ enum Word {
     Crashed,
     ReloadIt,
     OtherSite,
+    Refused,
 }
 
 enum Line {
@@ -245,6 +248,8 @@ fn parse(line: &str) -> Option<Line> {
 /// - Then every https page may follow: by a redirect, a form, a link or a script.
 /// - A window that a page opens goes on with the payment of its opener.
 /// - It ends with any other page of Steam, or with the window.
+///
+/// Files, plain http and other programs are refused, see [`refuse`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Payment {
     None,
@@ -303,9 +308,21 @@ fn place(url: &str, hosts: &[String], payment: Payment) -> Place {
 
 /// Whose page this is: the whole host with its port, or the address itself when it has no host.
 fn site(url: &str) -> &str {
-    let Some(rest) = url.strip_prefix("https://") else { return url };
+    url.strip_prefix("https://").map_or(url, host)
+}
+
+/// The host with its port, of an address without its scheme.
+fn host(rest: &str) -> &str {
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     host.rsplit('@').next().unwrap_or_default()
+}
+
+/// The host of an address that was refused, or the protocol of another program.
+fn refused(url: &str) -> &str {
+    match url.split_once("://") {
+        Some(("http" | "https", rest)) => host(rest),
+        _ => url.split_inclusive(':').next().unwrap_or_default(),
+    }
 }
 
 #[derive(Default)]
@@ -353,6 +370,8 @@ struct Page {
     lock: Ptr,
     spinner: Ptr,
     text: Ptr,
+    /// The line under the bars, see [`refuse`].
+    refusal: Ptr,
     /// Those with a name, in the order of [`name_buttons`].
     buttons: [Ptr; 6],
     /// Shown for a second in place of the address.
@@ -410,6 +429,7 @@ const CSS: &CStr = c"
 #aurora #aurora-bar button.address label { margin-left: 7px; }
 #aurora #aurora-bar button.abroad, #aurora #aurora-bar button.abroad:hover { background: #e5b143; color: #171d25; }
 #aurora #aurora-bar button.unsafe, #aurora #aurora-bar button.unsafe:hover { background: none; color: #de3618; }
+#aurora #aurora-refusal { background: #3d4450; color: #dcdedf; font-size: 12px; padding: 8px 16px; }
 tooltip, tooltip.background { background: #c5c8cc; border: none; border-radius: 2px; }
 tooltip label { color: #17181c; font-size: 12px; }
 menu { background: #3d4450; border: none; border-radius: 0; padding: 4px 0; }
@@ -608,8 +628,16 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
             (api.webkit_user_content_manager_add_style_sheet)((api.webkit_web_view_get_user_content_manager)(view), sheet);
             view
         };
+        let refusal = (api.gtk_label_new)(c"".as_ptr());
+        (api.gtk_widget_set_name)(refusal, c"aurora-refusal".as_ptr());
+        (api.gtk_widget_set_no_show_all)(refusal, 1);
+        (api.gtk_label_set_xalign)(refusal, 0.0);
+        let word_or_char = 2;
+        (api.gtk_label_set_line_wrap)(refusal, 1);
+        (api.gtk_label_set_line_wrap_mode)(refusal, word_or_char);
         let all = (api.gtk_box_new)(column, 0);
         (api.gtk_box_pack_start)(all, bar, 0, 0, 0);
+        (api.gtk_box_pack_start)(all, refusal, 0, 0, 0);
         (api.gtk_box_pack_start)(all, view, 1, 1, 0);
         (api.gtk_container_add)(window, all);
 
@@ -618,7 +646,7 @@ fn new_page(app: &App, opener: Option<&'static Page>) -> &'static Page {
         let (asked, [next_notice, notice]) = (RefCell::new(None), [const { Cell::new(None) }; 2]);
         let buttons = [minimize, maximize, close, back, forward, reload];
         let page: &'static Page =
-            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, buttons, says, at, locked, payment, opener, asked, acted, left, next_notice, notice, closed }));
+            Box::leak(Box::new(Page { window, view, title, back, forward, address, lock, spinner, text, refusal, buttons, says, at, locked, payment, opener, asked, acted, left, next_notice, notice, closed }));
         let data = std::ptr::from_ref(page) as Ptr;
         for (object, signal, handler) in [
             (minimize, c"clicked", on_minimize as *const c_void),
@@ -673,7 +701,7 @@ fn refresh(page: &Page) {
         let (start, end) = (1, 3);
         (api.gtk_label_set_ellipsize)(page.text, if abroad { start } else { end });
         set_class(page.address, c"abroad", abroad);
-        let refused = page.notice.get() == Some(Notice::BadCertificate) || page.says.get() == Some(Word::NotSecure);
+        let refused = page.notice.get() == Some(Notice::BadCertificate);
         set_unsafe(page, refused);
         (api.gtk_widget_set_sensitive)(page.back, can_go_back(page) as c_int);
         (api.gtk_widget_set_sensitive)(page.forward, (api.webkit_web_view_can_go_forward)(page.view));
@@ -905,12 +933,34 @@ fn stay(page: &Page) {
 
 /// Give an address to the app, which opens it or refuses it. Only one for each
 /// click or key: a script must not fill the desktop with windows of the browser.
-/// None from another site in a payment.
 fn give(page: &Page, url: &str) {
-    if page.acted.take() && !abroad(page) {
+    if page.acted.take() {
         emit(&format!("LINK {url}"));
     }
     stay(page);
+}
+
+/// Do not follow an address in a payment, and do not tell the app about it. The
+/// window stays, even with nothing in it yet, and says so until another page
+/// comes: the player may be waiting for this one.
+fn refuse(page: &Page, url: &str) {
+    let text = CString::new(word(Word::Refused).to_string_lossy().replace("{site}", refused(url))).unwrap_or_default();
+    unsafe {
+        (api().gtk_label_set_text)(page.refusal, text.as_ptr());
+        (api().gtk_widget_set_visible)(page.refusal, 1);
+    }
+    settle(page, "SHOWN");
+}
+
+/// Whether an address belongs to a payment in this window: one of another site, or
+/// anything that a page of another site asks for.
+fn of_payment(page: &Page, url: &str) -> bool {
+    abroad(page) || matches!(place_of(page, url), Place::ForPayment | Place::Unprotected)
+}
+
+/// A file or an address that this window cannot show.
+fn give_or_refuse(page: &Page, url: &str) {
+    if of_payment(page, url) { refuse(page, url) } else { give(page, url) }
 }
 
 /// Go to `url`, which this window does not show as it is.
@@ -921,7 +971,7 @@ fn leave(page: &Page, url: &str) {
                 unsafe { (api().webkit_web_view_load_uri)(page.view, url.as_ptr()) };
             }
         }
-        _ => give(page, url),
+        _ => give_or_refuse(page, url),
     }
 }
 
@@ -948,7 +998,7 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
             return ignore();
         }
         if unsafe { (api.webkit_response_policy_decision_is_mime_type_supported)(decision) } == 0 {
-            give(page, &url); // A file.
+            give_or_refuse(page, &url); // A file.
             return ignore();
         }
         return 0;
@@ -958,17 +1008,14 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
     let clicked = unsafe { (api.webkit_navigation_action_is_user_gesture)(action) } != 0;
     let way = unsafe { (api.webkit_navigation_action_get_navigation_type)(action) };
     let (link, history, form_again) = (0, 2, 4);
+    let in_payment = page.payment.get() == Payment::On;
     match place_of(page, &url) {
         // Reload and the arrows would send the form of a payment a second time.
-        Place::Here | Place::ForPayment if way == form_again && page.payment.get() == Payment::On => ignore(),
+        Place::Here | Place::ForPayment if way == form_again && in_payment => ignore(),
         Place::Here | Place::ForPayment => 0,
         Place::Secure(_) if kind == new_window => 0,
         Place::Unprotected => {
-            // It may be only for a frame, so the page stays and nothing takes its place.
-            if clicked {
-                say(page, Word::NotSecure);
-            }
-            stay(page);
+            refuse(page, &url);
             ignore()
         }
         // No way back to the bank: the browser would open its page a second time.
@@ -985,8 +1032,15 @@ unsafe extern "C" fn on_decide(_: Ptr, decision: Ptr, kind: c_int, page: &Page) 
             // A page cannot start a game by itself. But a click may have opened
             // the window or asked for the page, and Steam then sent it on.
             let nothing_yet = page.asked.borrow().is_some() || shown(page).is_null();
-            let sent_on = nothing_yet && unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
-            if clicked || sent_on { give(page, &url) } else { stay(page) }
+            let redirect = unsafe { (api.webkit_navigation_action_is_redirect)(action) } != 0;
+            // In a payment it may be another site that sends it on.
+            if in_payment && (redirect || abroad(page)) {
+                refuse(page, &url);
+            } else if clicked || nothing_yet && redirect {
+                give(page, &url);
+            } else {
+                stay(page);
+            }
             ignore()
         }
     }
@@ -1006,6 +1060,7 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
         }
     } else if event == committed {
         settle(page, "SHOWN");
+        unsafe { (api().gtk_widget_set_visible)(page.refusal, 0) };
         arrive(page);
     }
     refresh(page);
@@ -1065,7 +1120,7 @@ unsafe extern "C" fn on_download(_: Ptr, download: Ptr, _: Ptr) {
         let view = (api.webkit_download_get_web_view)(download);
         let page = APP.with(|app| app.pages.borrow().iter().copied().find(|page| page.view == view));
         if let Some((page, url)) = page.zip(request_url((api.webkit_download_get_request)(download))) {
-            give(page, &url);
+            give_or_refuse(page, &url);
         }
         (api.webkit_download_cancel)(download);
     }
@@ -1294,6 +1349,19 @@ mod tests {
             ("blob:https://bank.example/1", "blob:https://bank.example/1"),
         ] {
             assert_eq!(site(url), name);
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_host_or_the_program() {
+        for (url, name) in [
+            ("http://pay.example/step?token=1", "pay.example"),
+            ("https://bank.example:8443/voucher.zip", "bank.example:8443"),
+            ("http://store.steampowered.com@bank.example/", "bank.example"),
+            ("steam://run/440", "steam:"),
+            ("mailto:someone@example.com", "mailto:"),
+        ] {
+            assert_eq!(refused(url), name);
         }
     }
 
