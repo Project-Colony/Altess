@@ -518,6 +518,9 @@ pub struct DownloadStatus {
     /// When it finished or failed (Unix time).
     #[serde(default)]
     pub ended: Option<u64>,
+    /// The data comes from a cache server on the home network.
+    #[serde(default)]
+    pub from_cache: bool,
 }
 
 impl DownloadStatus {

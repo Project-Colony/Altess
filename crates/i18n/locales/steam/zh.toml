@@ -732,6 +732,7 @@
 "Starting Download" = "正在开始下载"
 "Validating files" = "正在验证文件"
 "Downloading data" = "正在下载数据"
+"From a cache on your network" = "来自您网络中的缓存服务器"
 "Downloading complete" = "下载已完成"
 "Patching files" = "正在修补文件"
 "Installing files" = "正在安装文件"
