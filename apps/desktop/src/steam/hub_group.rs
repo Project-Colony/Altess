@@ -366,14 +366,14 @@ fn announced(ui: &mut Ui, t: &Theme, i: usize, news: &Announced) -> bool {
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(shown.with_max_y(rect.top() + 2000.0)));
     inner.set_clip_rect(shown.intersect(ui.clip_rect()));
     inner.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    inner.add_space(2.0);
     let title = web::cut(inner.painter(), &news.title, w::font(24.0), Color32::PLACEHOLDER, rect.width()).text().to_owned();
     let mut open = web::link(&mut inner, &title, w::font(24.0), parts::HEAD).clicked();
-    let from = pos2(rect.left(), rect.top() + 45.0);
+    let from = pos2(rect.left(), rect.top() + 48.0);
     s::galley(inner.painter(), from, Align::Min, web::cut(inner.painter(), &news.about, w::font(12.0), FAINT, rect.width()), FAINT);
     let mut text = inner.new_child(egui::UiBuilder::new().max_rect(shown.with_min_y(rect.top() + 70.0).with_max_y(rect.top() + 2000.0)));
     text.set_clip_rect(shown.intersect(ui.clip_rect()));
-    let doc = rich::parse(&news.html);
+    // Empty paragraphs take no room on this page.
+    let doc = rich::parse(&news.html.replace("<p class=\"bb_paragraph\"></p>", ""));
     // A click anywhere in it opens the announcement, where its links work.
     let quiet = rich::Doc { links: vec![String::new(); doc.links.len()], blocks: doc.blocks };
     let rest = Theme { text: hex(0x969696), accent: web::TEXT, ..t.clone() };
@@ -419,8 +419,10 @@ fn comments(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &Group, co
     let words = t!("{n} comments", n = parts::count(total.into()));
     let mut go = parts::pages_at(ui, "group-comments", head.left() + 24.0..=head.right(), y, (MEMBERS, FAINT), &words, start / count + 1, pages);
     if count < own::COMMENTS && pages > 1 {
-        let words = ui.painter().layout_no_wrap(words, w::font(14.0), MEMBERS).size().x;
-        if web::link_at(ui, "all-comments", pos2(head.left() + 24.0 + words + 16.0, y), t!("View all"), w::font(14.0), Color32::WHITE).clicked() {
+        let all = t!("View all").to_lowercase();
+        let wide = ui.painter().layout_no_wrap(all.clone(), w::font(14.0), MEMBERS).size().x;
+        let at = pos2(parts::pages_left(ui, head.right(), start / count + 1, pages) - 12.0 - wide, y);
+        if web::link_at(ui, "all-comments", at, &all, w::font(14.0), Color32::WHITE).clicked() {
             io.go(View::Group { key: own::key_of(g), tab: GroupTab::Comments });
         }
     }
