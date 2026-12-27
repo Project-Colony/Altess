@@ -649,11 +649,14 @@ fn new_page(app: &App, opener: Option<&Page>) -> &'static Page {
 
 /// Bring the bars in line with the page. For a page of another site they say
 /// so and name its whole host. Its title does not show: it could be anything.
+/// The same goes for a window without a page yet, because the page that opened
+/// it can write into it.
 fn refresh(page: &Page) {
     let api = api();
     let at = page.at.borrow();
-    let abroad = abroad(page) && !at.is_empty();
-    let address = CString::new(if abroad { format!("{} {}", word(Word::OtherSite).to_string_lossy(), site(&at)) } else { at.clone() }).unwrap_or_default();
+    let abroad = abroad(page);
+    let whose = if at.is_empty() { "about:blank" } else { site(&at) };
+    let address = CString::new(if abroad { format!("{} {whose}", word(Word::OtherSite).to_string_lossy()) } else { at.clone() }).unwrap_or_default();
     unsafe {
         let title = (api.webkit_web_view_get_title)(page.view);
         let title = if abroad || title.is_null() || *title == 0 { c"Aurora".as_ptr() } else { title };
