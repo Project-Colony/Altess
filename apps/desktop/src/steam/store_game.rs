@@ -1401,6 +1401,10 @@ impl Store {
             let picture = card.with_max_y(card.top() + high);
             let own = model::art::header(id);
             let pictures: Vec<&str> = [event.capsule.as_deref(), event.header.as_deref(), Some(own.as_str())].into_iter().flatten().collect();
+            // A little of the picture's colors lies under the words.
+            if let Some(soft) = w::blurred_texture(ui, pictures[0], card.size()) {
+                p.image(soft.id, card, w::cover_uv(soft.size, card.size()), Color32::WHITE.gamma_multiply(0.12));
+            }
             if !w::paint_cover_first(ui, picture, &pictures, web::SQUARE) {
                 w::skeleton(ui, t, picture, web::SQUARE);
             }
