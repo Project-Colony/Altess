@@ -328,7 +328,8 @@ impl Store {
         // Two boxes to tick stand over the top sellers.
         let head = if tab == SELLERS { 92.0 } else { 75.0 };
         let rows = if games.is_none() { ROWS } else { shown.len() };
-        let list = rows as f32 * STEP - 10.0;
+        // Words stand in the place of the first row when there is none.
+        let list = rows.max(1) as f32 * STEP - 10.0;
         let high = (list + 26.0).max(beside.as_ref().map_or(0.0, |b| b.height)).max(825.0);
         // What is outside of the window is there for the keyboard, which moves the page to it.
         let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), head + high + 15.0), Sense::hover());
@@ -370,11 +371,27 @@ impl Store {
             let area = Rect::from_min_size(pos2(place.right() + 10.0, place.top() + down), vec2(side, beside.height));
             self.paint_beside(ui, area, item, &beside, on == Some(item.app_id), &paint);
         }
-        if let Some(Err(e)) = &games {
-            let text = web::cut(ui.painter(), &format!("{} ({e})", t!("The store didn't load")), w::font(14.0), web::GREY, place.width());
+        if let (Some(games), true) = (&games, shown.is_empty()) {
+            let page = self.steam.home.page.as_ref().and_then(|p| lists::snapshot(p)?.err());
+            let why = match games {
+                Err(e) => Some(e.clone()),
+                // Without Steam's page there is no list to show.
+                Ok(games) => page.clone().filter(|_| games.is_empty()),
+            };
+            let words = why.as_ref().map_or_else(|| t!("No games here").to_owned(), |e| format!("{} ({e})", t!("The store didn't load")));
+            let text = web::cut(ui.painter(), &words, w::font(14.0), web::GREY, place.width());
             s::galley(ui.painter(), pos2(place.left(), place.top() + 20.0), Align::Min, text, web::GREY);
+            let button = Rect::from_min_size(place.min + vec2(0.0, 40.0), vec2(web::button_width(ui, t!("Try again"), Look::Tint), 32.0));
+            if why.is_some() && web::button_at(ui, "tab again", button, t!("Try again"), Look::Tint).clicked() {
+                if page.is_some() {
+                    self.steam.home.page = None;
+                    self.steam.home.lists.clear();
+                } else {
+                    self.steam.home.lists.remove(tab);
+                }
+            }
         }
-        self.see_more(ui, pos2(place.right(), place.top() + list.max(0.0) + 13.0), tab);
+        self.see_more(ui, pos2(place.right(), place.top() + list + 13.0), tab);
         if let Some(id) = open {
             self.open(View::App(id));
         }
@@ -929,6 +946,27 @@ mod tests {
         // 2 over the price, whose lower right corner is 7 from that of the row.
         let tag = rects.iter().find(|r| r.1 == hex(0x2c3c49)).expect("the tag").0;
         assert_eq!((tag.max, tag.height()), (pos2(839.0, 142.0), 18.0));
+    }
+
+    #[test]
+    fn a_tab_without_games_says_why() {
+        let mut bench = tabbed(None);
+        bench.store.steam.home.tab = Some("free");
+        // All of them are in the library.
+        bench.store.owned.extend(301..=312);
+        let texts = bench.frame(tabs).1;
+        let has = |texts: &[(Rect, String)], text: &str| texts.iter().any(|t| t.1 == text);
+        assert!(has(&texts, "No games here") && !has(&texts, "Try again"), "{texts:?}");
+        // Steam's page could not be read: no other answer has this list.
+        bench.store.steam.home.page = Some(Arc::new(Mutex::new(Load::Failed("busy".into()))));
+        bench.store.steam.home.lists.insert("free", loaded(Arc::from([])));
+        let texts = bench.frame(tabs).1;
+        assert!(has(&texts, "The store didn't load (busy)"), "{texts:?}");
+        let at = |text: &str| texts.iter().find(|t| t.1 == text).expect("a button").0.center();
+        assert!(at("Free to Play").y > at("Try again").y + 30.0, "the ways to more of it stand below");
+        bench.click(at("Try again"), tabs);
+        assert!(bench.store.steam.home.page.as_ref().is_some_and(|p| lists::snapshot(p).is_none()), "asked for again");
+        assert!(bench.store.steam.home.lists.is_empty());
     }
 
     #[test]
