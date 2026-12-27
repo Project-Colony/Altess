@@ -1566,6 +1566,8 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "Un bundle est une remise sur plusieurs produits achetés ensemble. Si vous en possédez déjà certains, vous ne payez que les autres et gardez la remise du bundle sur chacun d'eux."
 "Includes {n} items:" = "Comprend {n} article(s) :"
 "See all {n} bundles" = "Voir les {n} bundles"
+"Points Shop Items Available" = "Items disponibles dans la boutique des points"
+"View all ({n})|store" = "Tout afficher ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton et environnements d'exécution"

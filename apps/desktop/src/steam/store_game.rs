@@ -6,6 +6,7 @@ use super::*;
 use client::Command;
 use store::events::GameEvent;
 use store::offers::{Offer, OfferPart, Offers, YourPrice};
+use store::points::RewardPage;
 use store::query::QueryItem;
 use store::{Requirements, System};
 
@@ -32,6 +33,8 @@ pub(in super::super) struct State {
     items: Slot<[QueryItem]>,
     /// Its editions and the bundles it is in.
     offers: Slot<Offers>,
+    /// The first four items of the game in the Points Shop, and how many there are.
+    points: Slot<RewardPage>,
     news: Slot<[GameEvent]>,
     /// The game whose reviews were asked for.
     reviews: Option<AppId>,
@@ -236,6 +239,8 @@ impl Store {
             self.steam.game.items = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
             let (api, editions) = (self.api.clone(), d.editions.clone());
             self.steam.game.offers = Some((id, self.fetch(async move { api.offers(id, &editions).await.map(Arc::new) })));
+            let api = self.api.clone();
+            self.steam.game.points = Some((id, self.fetch(async move { api.reward_items(&[], &[id], None, 4).await.map(Arc::new) })));
             let api = self.api.clone();
             self.steam.game.news = Some((id, self.fetch(async move { api.events(id, 6).await.map(Arc::from) })));
             self.steam.game.post = None;
@@ -1034,6 +1039,10 @@ impl Store {
             });
         }
         self.language_table(ui, id, &languages(&d.languages));
+        if let Some(points) = ready(&self.steam.game.points, id) {
+            self.points_items(ui, id, &points);
+        }
+        self.about(ui, ctx, id, d);
         if let Some(score) = d.metacritic {
             dark(ui, 16.0, |ui| {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
@@ -1044,7 +1053,43 @@ impl Store {
                 s::line(ui.painter(), pos2(block.right() + 12.0, row.center().y), Align::Min, "Metacritic", w::font_bold(18.0), Color32::WHITE);
             });
         }
-        self.about(ui, ctx, id, d);
+    }
+
+    /// Four items of the game in the Points Shop, and the way to all of them.
+    fn points_items(&mut self, ui: &mut Ui, id: AppId, points: &RewardPage) {
+        if points.items.is_empty() {
+            return;
+        }
+        let mut open = false;
+        dark(ui, 16.0, |ui| {
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+            s::line(ui.painter(), head.min + vec2(0.0, 7.0), Align::Min, t!("Points Shop Items Available"), w::font(12.0), web::GREY);
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 78.0), Sense::hover());
+            let side = (row.width() / 5.0 - 4.0).round();
+            let tile = |i: usize| Rect::from_min_size(pos2((row.left() + (row.width() - side) / 4.0 * i as f32).round(), row.top()), Vec2::splat(side));
+            for (i, item) in points.items.iter().take(4).enumerate() {
+                let resp = web::spot(ui, ("points", i), tile(i), &item.name);
+                ui.painter().rect_filled(tile(i), web::SQUARE, Color32::BLACK);
+                w::paint_cover(ui, tile(i), &item.image, web::SQUARE);
+                open |= resp.on_hover_text(&item.name).clicked();
+            }
+            if points.total > 4 {
+                let label = t!("View all ({n})|store", n = web::count(points.total));
+                let resp = web::spot(ui, "points-all", tile(4), &label);
+                let color = w::mix(hex(0x9a9fa5), Color32::WHITE, web::over(ui, &resp));
+                ui.painter().rect_filled(tile(4), web::SQUARE, hex(0x1d1f23));
+                let format = egui::TextFormat { line_height: Some(14.0), ..egui::TextFormat::simple(w::font(13.0), color) };
+                let mut job = egui::text::LayoutJob::single_section(label, format);
+                job.wrap.max_width = side - 6.0;
+                job.halign = Align::Center;
+                let text = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(tile(4).center().x, tile(4).center().y - text.size().y / 2.0), text, color);
+                open |= resp.clicked();
+            }
+        });
+        if open {
+            self.open_points_game(id);
+        }
     }
 
     /// Why the game could be of interest: what Steam knows from the account.
@@ -1495,6 +1540,25 @@ mod tests {
         let (texts, height, sent) = offered(&one, &[1], "Add to cart");
         assert!(has(&texts, "SPECIAL PROMOTION!") && !has(&texts, "Includes 1 items:") && !has(&texts, "View info"), "{texts:?}");
         assert!(height == 92.0 && matches!(sent[..], [Command::CartAdd { gift: true, .. }]), "{height} {sent:?}");
+    }
+
+    #[test]
+    fn items_of_the_points_shop_lead_there() {
+        let item = |name: &str| store::points::RewardItem { name: name.into(), ..Default::default() };
+        let mut page = RewardPage { items: vec![item("Frame"), item("Avatar"), item("Sticker"), item("Backdrop")], total: 39, next: None };
+        let mut bench = Bench::new();
+        let (rects, texts) = bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page));
+        // Four pictures and the tile beside them, all of one size.
+        let tiles: Vec<Rect> = rects.iter().filter(|r| r.1 == Color32::BLACK || r.1 == hex(0x1d1f23)).map(|r| r.0).collect();
+        assert!(tiles.len() == 5 && tiles.iter().all(|t| t.size() == tiles[0].size() && t.top() == 36.0), "{tiles:?}");
+        assert!(texts.iter().any(|t| t.1 == "Points Shop Items Available") && texts.iter().any(|t| t.1 == "View all (39)"), "{texts:?}");
+        bench.click(tiles[4].center(), |store, ui, _, _| store.points_items(ui, 1, &page));
+        assert!(bench.store.view == View::Points && bench.store.points.shelf == crate::builtin::store::points::Shelf::Game(1));
+        // No more than these, and none at all.
+        page.total = 4;
+        assert!(!bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page)).1.iter().any(|t| t.1.starts_with("View all")));
+        page.items.clear();
+        assert!(bench.frame(|store, ui, _, _| store.points_items(ui, 1, &page)).1.is_empty());
     }
 
     #[test]

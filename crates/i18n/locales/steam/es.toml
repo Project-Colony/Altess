@@ -1566,6 +1566,8 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "Un lote es un descuento por comprar varios productos juntos. Si ya tienes algunos, pagas solo los demás y conservas el descuento del lote en cada uno."
 "Includes {n} items:" = "Incluye {n} artículo(s):"
 "See all {n} bundles" = "Ver los {n} lotes"
+"Points Shop Items Available" = "Artículos de la tienda de puntos disponibles"
+"View all ({n})|store" = "Ver todos ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton y entornos de ejecución"

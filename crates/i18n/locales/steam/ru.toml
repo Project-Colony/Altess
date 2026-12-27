@@ -1566,6 +1566,8 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "Набор — это скидка на несколько товаров сразу. Если часть из них у вас уже есть, вы платите только за остальные и сохраняете скидку набора на каждый."
 "Includes {n} items:" = "Включенные товары ({n}):"
 "See all {n} bundles" = "Просмотреть все наборы ({n})"
+"Points Shop Items Available" = "Товары в магазине предметов за очки"
+"View all ({n})|store" = "Показать все ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton и среды выполнения"

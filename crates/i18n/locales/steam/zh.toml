@@ -1566,6 +1566,8 @@
 "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each." = "捆绑包是对多件产品一起购买的折扣。如果您已拥有其中一些，则只需为其余产品付款，且每件仍享受捆绑包折扣。"
 "Includes {n} items:" = "包含 {n} 件物品："
 "See all {n} bundles" = "查看所有 {n} 个捆绑包"
+"Points Shop Items Available" = "可用点数商店物品"
+"View all ({n})|store" = "查看所有 ({n})"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton 与运行时"
