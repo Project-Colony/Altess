@@ -369,6 +369,9 @@ pub struct ConnectedPadSummary {
     pub non_xbox_enabled: usize,
     /// Physical `(vendor_id, product_id)` pairs of enabled non-Xbox controllers.
     pub non_xbox_vid_pids: Vec<(u16, u16)>,
+    /// The same of enabled Xbox controllers. One that calls itself what the virtual pad does is left out:
+    /// a game that is told to pass over it would pass over both.
+    pub xbox_vid_pids: Vec<(u16, u16)>,
     /// SDL3 mapping strings for connected controllers (`SDL_GAMECONTROLLERCONFIG`).
     pub sdl_mappings: Vec<String>,
     pub sdl_active: bool,
@@ -963,7 +966,7 @@ fn vpad_active() -> bool {
     VPAD_USERS.load(std::sync::atomic::Ordering::Acquire) > 0
 }
 
-fn vpad_include_xbox() -> bool {
+pub(crate) fn vpad_include_xbox() -> bool {
     VPAD_INCLUDE_XBOX.load(std::sync::atomic::Ordering::Acquire) > 0
 }
 
@@ -1716,6 +1719,7 @@ mod platform {
                 xbox_enabled: if cfg.families.xbox { total } else { 0 },
                 non_xbox_enabled: 0,
                 non_xbox_vid_pids: Vec::new(),
+                xbox_vid_pids: Vec::new(),
                 sdl_mappings: Vec::new(),
                 sdl_active: false,
             });
@@ -2032,6 +2036,10 @@ mod platform {
                 if cfg.families.is_enabled(o.family) {
                     if o.family == ControllerFamily::Xbox {
                         summary.xbox_enabled += 1;
+                        let vp = (o.vendor, o.product);
+                        if vp != (0x045e, 0x028e) && !summary.xbox_vid_pids.contains(&vp) {
+                            summary.xbox_vid_pids.push(vp);
+                        }
                     } else {
                         summary.non_xbox_enabled += 1;
                         if o.vendor != 0 || o.product != 0 {
@@ -2585,6 +2593,10 @@ mod platform {
                 if cfg.families.is_enabled(pad.family) {
                     if pad.family == ControllerFamily::Xbox {
                         summary.xbox_enabled += 1;
+                        let vp = (pad.vendor_id, pad.product_id);
+                        if vp != (0x045e, 0x028e) && !summary.xbox_vid_pids.contains(&vp) {
+                            summary.xbox_vid_pids.push(vp);
+                        }
                     } else {
                         summary.non_xbox_enabled += 1;
                         if pad.vendor_id != 0 || pad.product_id != 0 {
@@ -2675,19 +2687,6 @@ mod tests {
     use shm::FAMILY_ALL;
 
     #[test]
-    fn touchpad_pulse_routes_each_strength_to_requested_motors() {
-        for (kind, strength, ms) in [
-            (TouchpadHaptic::KeyCross, 0x3000, 14),
-            (TouchpadHaptic::PressClick, 0x8500, 28),
-            (TouchpadHaptic::LongPress, 0xB000, 42),
-        ] {
-            assert_eq!(kind.pulse(HapticSide::Left), (strength, 0, ms));
-            assert_eq!(kind.pulse(HapticSide::Right), (0, strength, ms));
-            assert_eq!(kind.pulse(HapticSide::Both), (strength, strength, ms));
-        }
-    }
-
-    #[test]
     fn a_whole_controller_keeps_its_fingers_grips_and_middle_button() {
         let finger = |x, y, click| TouchpadFinger { down: true, click, x, y };
         let raw: RawPad = (0x1000, true, false, [false, true, false, false], [0, 32767, 0, 0], [0, 32767], Some(([0.0, 9.8, 0.0], [0.0; 3])));
@@ -2700,6 +2699,19 @@ mod tests {
         assert!(left.is_none() && right.is_some_and(|v| (v[0] + 0.5).abs() < 0.001) && whole.is_some_and(|v| (v[0] - 0.25).abs() < 0.001));
         assert_eq!(ps.extra, 0b1101);
         assert_eq!(back_buttons([true, true, false, false], 0x28de, 0x1102), 0b1100, "the only grips are the lower ones");
+    }
+
+    #[test]
+    fn touchpad_pulse_routes_each_strength_to_requested_motors() {
+        for (kind, strength, ms) in [
+            (TouchpadHaptic::KeyCross, 0x3000, 14),
+            (TouchpadHaptic::PressClick, 0x8500, 28),
+            (TouchpadHaptic::LongPress, 0xB000, 42),
+        ] {
+            assert_eq!(kind.pulse(HapticSide::Left), (strength, 0, ms));
+            assert_eq!(kind.pulse(HapticSide::Right), (0, strength, ms));
+            assert_eq!(kind.pulse(HapticSide::Both), (strength, strength, ms));
+        }
     }
 
     #[test]

@@ -686,8 +686,8 @@ pub(crate) fn steam_input_env_vars(
 }
 
 /// Pass Aurora's SDL3 controller mappings (`SDL_GAMECONTROLLERCONFIG`) and,
-/// when an external OS virtual Xbox 360 pad is translating non-Xbox controllers,
-/// suppress raw physical non-Xbox VID:PIDs in SDL games (`SDL_GAMECONTROLLER_IGNORE_DEVICES`)
+/// when an external OS virtual Xbox 360 pad is translating controllers,
+/// suppress the raw physical VID:PIDs of those in SDL games (`SDL_GAMECONTROLLER_IGNORE_DEVICES`)
 /// to prevent double input without any DLL injection.
 fn apply_sdl_controller_env(cmd: &mut Command, ignore_translated_physical: bool) {
     let summary = crate::pads::connected_summary();
@@ -703,12 +703,13 @@ fn apply_sdl_controller_env(cmd: &mut Command, ignore_translated_physical: bool)
         }
         cmd.env("SDL_GAMECONTROLLERCONFIG", lines.join("\n"));
     }
-    if ignore_translated_physical && !summary.non_xbox_vid_pids.is_empty() {
+    let xbox: &[_] = if crate::pads::vpad_include_xbox() { &summary.xbox_vid_pids } else { &[] };
+    if ignore_translated_physical && !(summary.non_xbox_vid_pids.is_empty() && xbox.is_empty()) {
         let mut entries: Vec<String> = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES")
             .ok()
             .map(|s| s.split(',').map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
             .unwrap_or_default();
-        for (vid, pid) in &summary.non_xbox_vid_pids {
+        for (vid, pid) in summary.non_xbox_vid_pids.iter().chain(xbox) {
             let item = format!("0x{vid:04X}/0x{pid:04X}");
             if !entries.iter().any(|e| e.eq_ignore_ascii_case(&item)) {
                 entries.push(item);
