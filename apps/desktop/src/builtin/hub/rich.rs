@@ -735,7 +735,9 @@ fn job(ui: Option<&Ui>, t: &Theme, spans: &[Span], (size, line, gap): Type, colo
         let large = (fs * 18.0 / 14.0).round();
         let mut put = |job: &mut LayoutJob, ui: &Ui, size: f32, what: Picture| {
             pictures.push(Inline { at: job.text.len(), size, what });
-            job.append(chat_render::WIDE_SPACE.encode_utf8(&mut [0; 4]), 0.0, TextFormat { font_id: chat_render::slot_font(ui, size), ..f.clone() });
+            // The line stays as high as its words, so that the picture stands beside them.
+            let line_height = f.line_height.or_else(|| Some(ui.fonts_mut(|fonts| fonts.row_height(&f.font_id))));
+            job.append(chat_render::WIDE_SPACE.encode_utf8(&mut [0; 4]), 0.0, TextFormat { font_id: chat_render::slot_font(ui, size), line_height, ..f.clone() });
         };
         if let Some(ui) = ui.filter(|_| st.emoticon) {
             let name = s.text.trim_matches(':');

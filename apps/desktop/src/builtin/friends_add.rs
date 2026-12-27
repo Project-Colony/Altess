@@ -89,7 +89,7 @@ impl AddFriend {
         section(ui, t, 51, |ui| self.by_link(ui, t, ctx));
         section(ui, t, 102, |ui| {
             heading(ui, t, t!("Or try searching for your friend"));
-            ui.add_space(20.0);
+            ui.add_space(2.0);
             self.name_field(ui, t, ctx);
         });
     }
@@ -100,6 +100,7 @@ impl AddFriend {
         ui.add_space(8.0);
         let code = model::steam_id_to_account(ctx.state.steam_id).to_string();
         self.copy_row(ui, t, Copied::Code, &code, 32.0);
+        ui.add_space(-10.0);
         paragraph(ui, t, t!("Enter your friend's Friend Code to invite them to connect."));
         ui.add_space(-5.0);
         paragraph(ui, t, t!("The address of their profile or a link that invites you works too."));
@@ -146,7 +147,7 @@ impl AddFriend {
         let frame = if steam {
             egui::Frame::new().fill(hex(0x2c3842)).corner_radius(4).inner_margin(15).shadow(Shadow { offset: [0, 4], blur: 20, spread: 0, color: Color32::from_black_alpha(64) })
         } else {
-            egui::Frame::new().fill(t.raised).corner_radius(t.corner()).inner_margin(15)
+            egui::Frame::new().fill(t.surface).corner_radius(t.corner_small()).inner_margin(15)
         };
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
@@ -198,9 +199,10 @@ impl AddFriend {
     /// The link that invites others.
     fn by_link(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         heading(ui, t, t!("Or send a Quick Invite"));
-        ui.add_space(-3.0);
+        ui.add_space(-7.0);
         paragraph(ui, t, t!("Generate a link to share via email or SMS. You and your friends will be instantly connected when they accept. Be cautious if sharing in a public place."));
         paragraph(ui, t, t!("NOTE: Each link can only be used once and automatically expires after 30 days."));
+        ui.add_space(10.0);
         match self.link.clone() {
             Some(Ok(Some(invite))) => self.copy_row(ui, t, Copied::Link, &invite.link, 14.0),
             Some(Err(_)) => {
@@ -219,7 +221,6 @@ impl AddFriend {
 
     /// A code or a link in large letters, with the button that copies it.
     fn copy_row(&mut self, ui: &mut Ui, t: &Theme, what: Copied, text: &str, size: f32) {
-        ui.add_space(if what == Copied::Code { 0.0 } else { 15.0 });
         let steam = ui::steam(t);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(620.0), if what == Copied::Code { 58.0 } else { 46.0 }), Sense::hover());
         ui.add_space(15.0);
@@ -227,7 +228,8 @@ impl AddFriend {
         ui.painter().rect_filled(rect, 4, ground);
         let now = ui.input(|i| i.time);
         let copied = self.copied.is_some_and(|(last, at)| last == what && now - at < 1.0);
-        let label = if copied { t!("Copied") } else { t!("Copy") }.to_uppercase();
+        let label = if copied { t!("Copied") } else { t!("Copy") };
+        let label = if steam { label.to_uppercase() } else { label.to_owned() };
         let wide = ui.painter().layout_no_wrap(label.clone(), w::font(14.0), bright).size().x + if rect.width() < 420.0 { 28.0 } else { 80.0 };
         let place = Rect::from_min_max(pos2(rect.right() - 7.0 - wide, rect.top() + 7.0), rect.max - Vec2::splat(7.0));
         let words = s::cut(ui.painter(), text, w::font(size), bright, place.left() - rect.left() - 28.0);
@@ -447,7 +449,7 @@ fn text_field(ui: &mut Ui, t: &Theme, id: &str, value: &mut String, hint: &str) 
     if ui::steam(t) {
         return s::input(ui, value, hint, wide, false).with_edit_menu();
     }
-    let edit = egui::TextEdit::singleline(value).id(ui.scope_id().with(id)).hint_text(hint).desired_width(wide - 20.0).margin(vec2(10.0, 8.0));
+    let edit = egui::TextEdit::singleline(value).id(ui.scope_id().with(id)).hint_text(hint).background_color(t.surface).desired_width(wide - 20.0).margin(vec2(10.0, 8.0));
     ui.add(edit).with_edit_menu()
 }
 
