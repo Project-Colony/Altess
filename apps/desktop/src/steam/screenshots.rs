@@ -924,14 +924,7 @@ impl Screenshots {
     }
 
     fn copy(&mut self, ui: &Ui, item: &Item, at: Pos2) {
-        let picture = match &item.shot {
-            Some(shot) => Self::decode_image_capped(&shot.path, None),
-            None => image_bytes(ui, item).and_then(|bytes| {
-                let picture = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.to_rgba8();
-                Ok(egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw()))
-            }),
-        };
-        let word = match picture {
+        let word = match image_bytes(ui, item).and_then(|bytes| decode(&bytes)) {
             Ok(picture) => {
                 ui.ctx().copy_image(picture);
                 t!("Copied!").to_owned()
@@ -1237,12 +1230,24 @@ fn fetch(ui: &Ui, item: &Item) {
     }
 }
 
-/// The file of a picture that is only on the profile, as the window shows it.
+/// The file of a picture. The window has the one of the profile, see [`fetch`].
 fn image_bytes(ui: &Ui, item: &Item) -> Result<Vec<u8>, String> {
+    if let Some(shot) = &item.shot {
+        return std::fs::read(&shot.path).map_err(|e| e.to_string());
+    }
     match ui.ctx().try_load_bytes(&item.picture()) {
         Ok(egui::load::BytesPoll::Ready { bytes, .. }) => Ok(bytes.to_vec()),
         _ => Err(t!("There was a problem loading this screenshot").to_owned()),
     }
+}
+
+fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(16_384), Some(16_384), Some(256 << 20));
+    reader.limits(limits);
+    let picture = reader.decode().map_err(|e| e.to_string())?.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw()))
 }
 
 fn save_images(ui: &Ui, items: &[Item]) -> Result<(), String> {
@@ -1541,7 +1546,6 @@ mod tests {
         theme: ui::Theme,
         sent: Vec<Request>,
         time: f64,
-        rt: tokio::runtime::Runtime,
     }
 
     impl Bench {
@@ -1552,16 +1556,15 @@ mod tests {
             egui.add_plugin(settings_window::Wheel::new(Default::default()));
             let theme = ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() };
             theme.apply(&egui);
-            let rt = tokio::runtime::Runtime::new().unwrap();
             let mut state = client::State::default();
             state.apply(&Event::LoggedIn { steam_id: 76561197960265729, account: "a".into() });
-            let mut bench = Self { page: Screenshots::new(rt.handle().clone(), egui.clone()), egui, state, theme, sent: Vec::new(), time: 0.0, rt };
+            let mut bench = Self { page: Screenshots::default(), egui, state, theme, sent: Vec::new(), time: 0.0 };
             bench.answer(Response::Local(shots));
             bench
         }
 
         fn with<R>(&mut self, f: impl FnOnce(&mut Screenshots, &mut Ctx) -> R) -> R {
-            let (tx, mut sent) = mpsc::unbounded_channel();
+            let (tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
             let (client, local) = (client::Client::from_sender(tx), local::LocalState::default());
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
             let out = f(&mut self.page, &mut Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions));
@@ -1577,7 +1580,6 @@ mod tests {
             self.time += 0.4;
             let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, PAGE)), time: Some(self.time), events, ..Default::default() };
             let egui = self.egui.clone();
-            let _rt = self.rt.handle().clone();
             let mut out = self.with(|page, ctx| egui.run_ui(input, |ui| page.steam_page(ui, ctx)));
             out.textures_delta.clear();
             out.shapes

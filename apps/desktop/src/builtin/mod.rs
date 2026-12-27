@@ -47,7 +47,7 @@ pub fn registry(
     r.register(workshop::Workshop::default());
     r.register(hub::Hub::default());
     r.register(inventory::Inventory::default());
-    r.register(screenshots::Screenshots::new(rt.clone(), ctx.clone()));
+    r.register(screenshots::Screenshots::default());
     r.register(servers::Servers::default());
     r.register(support::Support::default());
     r.register(plugins::Plugins::new());

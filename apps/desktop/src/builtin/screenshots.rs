@@ -7,21 +7,17 @@
 
 use client::screenshots::{Online, Request, Response};
 use client::{Command, Event};
-use egui::{Align, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui, vec2};
+use egui::{Align, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
 use i18n::t;
 use local::screenshots::{Note, Shot, Visibility};
 use model::AppId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tokio::sync::mpsc;
 use ui::{icons, widgets as w};
 
 #[path = "../steam/screenshots.rs"]
 pub mod steam;
-
-const MAX_SHOT_DIM: u32 = 8192;
-const MAX_SHOT_ALLOC: u64 = 64 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum ShotSort {
@@ -166,16 +162,8 @@ impl Share {
     }
 }
 
-enum DecodeResult {
-    Thumb { key: PathBuf, image: Result<egui::ColorImage, String> },
-    Full { key: PathBuf, image: Result<egui::ColorImage, String> },
-}
-
+#[derive(Default)]
 pub struct Screenshots {
-    rt: tokio::runtime::Handle,
-    ctx: egui::Context,
-    tx: mpsc::UnboundedSender<DecodeResult>,
-    rx: mpsc::UnboundedReceiver<DecodeResult>,
     /// Whose screenshots these are.
     account: model::SteamId,
     /// Those of the account on this computer; `None` until they are read.
@@ -196,43 +184,11 @@ pub struct Screenshots {
     delete: Option<Vec<Item>>,
     /// What is being deleted.
     deleting: HashSet<String>,
-    thumbs: HashMap<PathBuf, Option<TextureHandle>>,
-    in_flight: HashSet<PathBuf>,
     viewer: Option<PathBuf>,
-    viewer_tex: Option<(PathBuf, TextureHandle)>,
-    viewer_err: Option<String>,
     view: steam::View,
 }
 
 impl Screenshots {
-    pub fn new(rt: tokio::runtime::Handle, ctx: egui::Context) -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
-        Self {
-            rt,
-            ctx,
-            tx,
-            rx,
-            account: 0,
-            shots: None,
-            others: Vec::new(),
-            loaded_once: false,
-            profile: HashMap::new(),
-            profile_games: BTreeMap::new(),
-            space: None,
-            filter_app: None,
-            sort: ShotSort::Newest,
-            share: None,
-            delete: None,
-            deleting: HashSet::new(),
-            thumbs: HashMap::new(),
-            in_flight: HashSet::new(),
-            viewer: None,
-            viewer_tex: None,
-            viewer_err: None,
-            view: steam::View::default(),
-        }
-    }
-
     /// Ask for the screenshots of this computer again.
     fn read(&self, ctx: &Ctx) {
         ctx.send(Command::Screenshots(Request::Local { steam_root: ctx.local.steam_root.clone() }));
@@ -341,93 +297,6 @@ impl Screenshots {
             }
         }
         self.view.stale();
-    }
-
-    fn decode_image_capped(path: &Path, max_thumb: Option<(u32, u32)>) -> Result<egui::ColorImage, String> {
-        let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err("Refused non-regular file or symlink".into());
-        }
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(MAX_SHOT_DIM);
-        limits.max_image_height = Some(MAX_SHOT_DIM);
-        limits.max_alloc = Some(MAX_SHOT_ALLOC);
-        let reader = image::ImageReader::open(path)
-            .map_err(|e| e.to_string())?
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?;
-        let mut reader = reader;
-        reader.limits(limits);
-        let mut img = reader.decode().map_err(|e| e.to_string())?;
-        if let Some((w, h)) = max_thumb {
-            if img.width() > w || img.height() > h {
-                img = img.thumbnail(w, h);
-            }
-        }
-        let rgba = img.to_rgba8();
-        let size = [rgba.width() as usize, rgba.height() as usize];
-        Ok(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
-    }
-
-    fn request_thumb(&mut self, key: &Path, src: &Path) {
-        if self.thumbs.contains_key(key) || !self.in_flight.insert(key.to_path_buf()) {
-            return;
-        }
-        let key_owned = key.to_path_buf();
-        let src_owned = src.to_path_buf();
-        let tx = self.tx.clone();
-        let egui_ctx = self.ctx.clone();
-        self.rt.spawn_blocking(move || {
-            let image = Self::decode_image_capped(&src_owned, Some((420, 260)));
-            let _ = tx.send(DecodeResult::Thumb { key: key_owned, image });
-            egui_ctx.request_repaint();
-        });
-    }
-
-    fn request_full(&mut self, path: &Path) {
-        let key_owned = path.to_path_buf();
-        self.viewer_tex = None;
-        self.viewer_err = None;
-        let tx = self.tx.clone();
-        let egui_ctx = self.ctx.clone();
-        self.rt.spawn_blocking(move || {
-            let image = Self::decode_image_capped(&key_owned, Some((1920, 1200)));
-            let _ = tx.send(DecodeResult::Full { key: key_owned, image });
-            egui_ctx.request_repaint();
-        });
-    }
-
-    fn drain_decoded(&mut self, egui_ctx: &egui::Context) {
-        while let Ok(msg) = self.rx.try_recv() {
-            match msg {
-                DecodeResult::Thumb { key, image } => {
-                    self.in_flight.remove(&key);
-                    match image {
-                        Ok(ci) => {
-                            let h = egui_ctx.load_texture(format!("shot-thumb:{}", key.display()), ci, TextureOptions::LINEAR);
-                            self.thumbs.insert(key, Some(h));
-                        }
-                        Err(_) => {
-                            self.thumbs.insert(key, None);
-                        }
-                    }
-                }
-                DecodeResult::Full { key, image } => {
-                    if self.viewer.as_ref() == Some(&key) {
-                        match image {
-                            Ok(ci) => {
-                                let h = egui_ctx.load_texture(format!("shot-full:{}", key.display()), ci, TextureOptions::LINEAR);
-                                self.viewer_tex = Some((key, h));
-                                self.viewer_err = None;
-                            }
-                            Err(e) => {
-                                self.viewer_err = Some(e);
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -558,7 +427,6 @@ impl Extension for Screenshots {
         if ui::steam(&t) && ui.ctx().viewport_id() == steam::window_id() {
             return self.steam_page(ui, ctx);
         }
-        self.drain_decoded(ui.ctx());
         if !self.loaded_once {
             self.reload(ctx);
         }
@@ -637,8 +505,6 @@ impl Extension for Screenshots {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         for (shot, mine) in row {
-                            let src = shot.thumbnail.as_deref().unwrap_or(&shot.path);
-                            self.request_thumb(&shot.path, src);
                             let game_name = self.game_name(ctx.state, shot.game, shot.shortcut.as_deref());
                             let item = Item { shot: Some(shot.clone()), online: None };
                             let frame_resp = egui::Frame::new()
@@ -646,26 +512,10 @@ impl Extension for Screenshots {
                                 .stroke(Stroke::new(1.0, t.border))
                                 .corner_radius(t.corner_small())
                                 .inner_margin(Margin::same(8))
-                                .show(ui, |ui| {
+                                .show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(card_w - 16.0);
                                     let (img_rect, img_resp) = ui.allocate_exact_size(vec2(card_w - 16.0, img_h), Sense::click());
-                                    match self.thumbs.get(&shot.path).and_then(|o| o.as_ref()) {
-                                        Some(tex) => {
-                                            ui.painter().rect_filled(img_rect, CornerRadius::same(4), t.raised);
-                                            let ts = tex.size_vec2();
-                                            let scale = (img_rect.width() / ts.x.max(1.0)).min(img_rect.height() / ts.y.max(1.0)).min(1.0);
-                                            let dst = Rect::from_center_size(img_rect.center(), ts * scale);
-                                            ui.painter().image(
-                                                tex.id(),
-                                                dst,
-                                                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                                Color32::WHITE,
-                                            );
-                                        }
-                                        None => {
-                                            w::skeleton(ui, &t, img_rect, CornerRadius::same(4));
-                                        }
-                                    }
+                                    picture(ui, &t, img_rect, &shot.path);
                                     if img_resp.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
                                         open_shot = Some(shot.path.clone());
                                     }
@@ -689,7 +539,7 @@ impl Extension for Screenshots {
                                             }
                                         });
                                     });
-                                })
+                                }))
                                 .response;
                             if frame_resp.hovered() {
                                 ui.painter().rect_stroke(frame_resp.rect, t.corner_small(), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
@@ -702,13 +552,10 @@ impl Extension for Screenshots {
         });
 
         if reload_now {
-            self.thumbs.clear();
-            self.in_flight.clear();
             self.reload(ctx);
         }
-        if let Some(path) = open_shot {
-            self.viewer = Some(path.clone());
-            self.request_full(&path);
+        if open_shot.is_some() {
+            self.viewer = open_shot;
         }
         self.ask(ui, &t, ctx);
 
@@ -736,32 +583,22 @@ impl Extension for Screenshots {
                 });
                 ui.add_space(8.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(820.0, 480.0), Sense::hover());
-                match &self.viewer_tex {
-                    Some((p, tex)) if *p == view_path => {
-                        let ts = tex.size_vec2();
-                        let scale = (rect.width() / ts.x.max(1.0)).min(rect.height() / ts.y.max(1.0)).min(1.0);
-                        let sz = ts * scale;
-                        let dst = Rect::from_center_size(rect.center(), sz);
-                        ui.painter().image(
-                            tex.id(),
-                            dst,
-                            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    }
-                    _ => {
-                        if let Some(err) = &self.viewer_err {
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, err, w::font(13.0), t.danger);
-                        } else {
-                            ui.put(Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), egui::Spinner::new().size(28.0).color(t.accent));
-                        }
-                    }
-                }
+                picture(ui, &t, rect, &view_path);
             });
             if close {
                 self.viewer = None;
-                self.viewer_tex = None;
             }
+        }
+    }
+}
+
+/// A picture of this computer inside `rect`, as large as fits.
+fn picture(ui: &Ui, t: &ui::Theme, rect: Rect, path: &Path) {
+    let uri = crate::local_art::picture(path);
+    if !w::paint_contain(ui, rect, &uri, egui::Align2::CENTER_CENTER) {
+        match w::image_state(ui, &uri) {
+            w::ImageState::Missing => w::placeholder(ui, t, rect, t!("There was a problem loading this screenshot"), t.corner_small()),
+            _ => w::skeleton(ui, t, rect, t.corner_small()),
         }
     }
 }
