@@ -1504,11 +1504,21 @@ async fn online(
                             continue;
                         };
                         sink(Event::CloudSyncing { app_id, sends: false });
-                        let (conn, sink) = (conn.clone(), sink.clone());
+                        let (conn, sink, me) = (conn.clone(), sink.clone(), st.me);
+                        let by_itself = !st.cloud_off.contains(&app_id);
                         tokio::spawn(async move {
                             let _guard = guard;
                             let deleted = crate::cloud::delete(&conn, &target, &names).await;
                             let mut report = crate::cloud::sync(&conn, &target, crate::cloud::Mode::Check, None).await;
+                            // A save that found no room before may fit now.
+                            if by_itself && report.waiting > 0 && crate::cloud_game::settled(&report) {
+                                sink(Event::CloudSyncing { app_id, sends: true });
+                                report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
+                                if !crate::cloud_game::settled(&report) {
+                                    offline::add_cloud_pending(me, app_id, &install_dir);
+                                    sink(cloud_pending(me));
+                                }
+                            }
                             if let Err(e) = deleted {
                                 report.errors.push((String::new(), format!("Couldn't delete from Steam Cloud: {e}")));
                             }
