@@ -223,8 +223,10 @@ impl Screenshots {
         self.rebuild();
         let items = self.view.items.clone();
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        // Escape and the arrows belong to what is open over the pictures.
+        let menu = egui::Popup::is_any_open(ui.ctx()) || self.view.sheet.is_some();
+        let quiet = !menu && self.share.is_none() && self.delete.is_none() && self.view.send.is_none();
         self.sheet(ui, ctx);
-        let quiet = self.share.is_none() && self.delete.is_none() && self.view.send.is_none() && self.view.sheet.is_none();
         // One that is gone leads back to the others.
         let opened = self.view.opened.as_ref().and_then(|key| items.iter().position(|i| i.key() == *key));
         if let Some(at) = opened {
@@ -669,6 +671,7 @@ impl Screenshots {
         let frame = Rect::from_min_max(pos2(all.left(), all.top() + 52.0), pos2(all.right(), foot - 4.0));
         ui.painter().rect_filled(frame, SQUARE, Color32::from_black_alpha(0x99));
         let resp = ui.interact(frame, ui.scope_id().with("picture"), Sense::click());
+        fetch(ui, item);
         if !paint(ui, frame, item) && missing(ui, item) {
             ui.painter().rect_filled(frame, SQUARE, s::MENU);
             let mark = Rect::from_center_size(frame.center() - vec2(0.0, 30.0), egui::Vec2::splat((frame.height() / 3.0).min(120.0)));
@@ -855,6 +858,7 @@ impl Screenshots {
         if items.is_empty() {
             return;
         }
+        items.iter().for_each(|i| fetch(ui, i));
         let mut open = true;
         let mut done = false;
         let popup = egui::Popup::new(ui.scope_id().with(("share", sheet.chats.is_some())), ui.ctx().clone(), sheet.at, ui.layer_id());
@@ -1223,6 +1227,13 @@ fn missing(ui: &Ui, item: &Item) -> bool {
 fn show_folder(shot: &Shot) {
     if let Some(dir) = shot.path.parent() {
         let _ = open::that_detached(dir);
+    }
+}
+
+/// Has the file of a picture that is only on the profile at hand for [`image_bytes`].
+fn fetch(ui: &Ui, item: &Item) {
+    if item.shot.is_none() {
+        let _ = ui.ctx().try_load_bytes(&item.picture());
     }
 }
 
@@ -1707,6 +1718,32 @@ mod tests {
         bench.click(delete);
         assert_eq!(bench.asked().len(), 4);
         assert!(!bench.page.view.choosing);
+    }
+
+    #[test]
+    fn the_arrows_turn_the_pictures_and_escape_leads_back() {
+        let mut bench = Bench::new((0..3).map(|n| shot(620, &format!("{n}.jpg"), 900_000 - n)).collect());
+        let press = |key| vec![Input::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+        let opened = |bench: &Bench| bench.page.view.opened.clone().map(|key| key.rsplit('/').next().unwrap().to_owned());
+        bench.click(pos2(180.0, 230.0));
+        for (key, there) in [(Key::ArrowLeft, "0.jpg"), (Key::ArrowRight, "1.jpg"), (Key::ArrowRight, "2.jpg"), (Key::ArrowRight, "2.jpg"), (Key::ArrowLeft, "1.jpg")] {
+            bench.frame(press(key));
+            assert_eq!(opened(&bench).as_deref(), Some(there));
+        }
+        // The keys belong to a question as long as it is open.
+        let share = bench.text("Share");
+        bench.click(share);
+        bench.frame(press(Key::ArrowLeft));
+        assert_eq!(opened(&bench).as_deref(), Some("1.jpg"));
+        bench.frame(press(Key::Escape));
+        assert!(bench.page.view.sheet.is_none() && opened(&bench).is_some());
+        bench.frame(vec![]);
+        bench.frame(press(Key::Escape));
+        assert_eq!(opened(&bench), None);
+        // A picture that a link names is opened as soon as the pictures are read.
+        bench.page.on_navigate("screenshots", Some("620/2.jpg"));
+        bench.frame(vec![]);
+        assert_eq!((bench.page.filter_app, opened(&bench).as_deref()), (Some(620), Some("2.jpg")));
     }
 
     #[test]
