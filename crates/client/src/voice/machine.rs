@@ -117,6 +117,12 @@ struct Active {
     voice_chat: Option<u64>,
     /// We picked up their call (so there's no ringing step).
     answered: bool,
+    /// One of the two picked up, or we were in the call or channel. From then on
+    /// its number stands, and another attempt needs no ringing.
+    agreed: bool,
+    /// Steam was asked to ring or to join, so it has to hear when we go. Another
+    /// attempt changes nothing about that.
+    told: bool,
     /// How many times in a row the audio connection failed.
     failures: u32,
     engine_up: bool,
@@ -332,6 +338,8 @@ impl Machine {
             phase: CallPhase::Connecting,
             voice_chat: None,
             answered: false,
+            agreed: false,
+            told: false,
             failures: 0,
             engine_up: false,
             session: None,
@@ -347,10 +355,17 @@ impl Machine {
     /// Pick up: Steam hears first, then the audio connection is set up.
     fn accept(&mut self, friend: SteamId, voice_chat: u64, out: &mut Vec<Action>) {
         self.incoming.retain(|(f, _)| *f != friend);
+        if self.active.as_ref().is_some_and(|a| a.target == CallTarget::Friend(friend)) {
+            // We were calling them too. Ending that would end theirs: Steam
+            // knows a call between two people by the people.
+            self.active = None;
+            out.push(Action::Transmit(false));
+            out.push(Action::StopEngine);
+        }
         self.start(CallTarget::Friend(friend), out);
         if let Some(a) = &mut self.active {
             a.voice_chat = Some(voice_chat);
-            a.answered = true;
+            (a.answered, a.agreed, a.told) = (true, true, true);
         }
         out.push(Action::AnswerCall { friend, voice_chat, accept: true });
     }
@@ -359,19 +374,11 @@ impl Machine {
     fn finish(&mut self, why: CallEnd, tell_steam: bool, out: &mut Vec<Action>) {
         let Some(a) = self.active.take() else { return };
         self.generation += 1;
-        if tell_steam {
-            match a.target {
-                CallTarget::Friend(friend) => {
-                    if a.voice_chat.is_some() || a.join_started {
-                        out.push(Action::EndCall(friend));
-                    }
-                }
-                CallTarget::Room { group, room } => {
-                    if a.join_started {
-                        out.push(Action::LeaveRoom { group, room });
-                    }
-                }
-            }
+        if tell_steam && a.told {
+            out.push(match a.target {
+                CallTarget::Friend(friend) => Action::EndCall(friend),
+                CallTarget::Room { group, room } => Action::LeaveRoom { group, room },
+            });
         }
         out.push(Action::Transmit(false));
         out.push(Action::StopEngine);
@@ -383,7 +390,7 @@ impl Machine {
     }
 
     /// The audio connection failed: try again later. Who was in the call stays
-    /// on show, and a call that was picked up needs no ringing again.
+    /// on show.
     fn retry(&mut self, why: &str, out: &mut Vec<Action>) {
         let Some(old) = self.active.take() else { return };
         tracing::info!("voice: {why}, attempt {} follows", old.failures + 2);
@@ -395,7 +402,7 @@ impl Machine {
         people.values_mut().for_each(|p| p.talking = false);
         self.active = Some(Active {
             phase: CallPhase::Connecting,
-            voice_chat: old.voice_chat.filter(|_| old.answered || old.joined),
+            voice_chat: old.voice_chat.filter(|_| old.agreed),
             failures: old.failures + 1,
             engine_up: false,
             session: None,
@@ -442,13 +449,17 @@ impl Machine {
         let (true, Some(session), false) = (a.engine_up, a.session, a.join_started) else { return };
         a.join_started = true;
         match a.target {
-            CallTarget::Room { group, room } => out.push(Action::JoinRoom { group, room }),
+            CallTarget::Room { group, room } => {
+                a.told = true;
+                out.push(Action::JoinRoom { group, room });
+            }
             CallTarget::Friend(friend) => {
                 // Known already: we picked up, or were in it before a failure.
                 if let Some(voice_chat) = a.voice_chat {
                     out.push(Action::Report { voice_chat, session });
                 } else {
                     a.phase = CallPhase::Ringing;
+                    a.told = true;
                     out.push(Action::RequestCall(friend));
                     out.push(Action::RingTimer);
                 }
@@ -479,7 +490,7 @@ impl Machine {
                 let me = self.me;
                 let Some(a) = &mut self.active else { return };
                 a.phase = CallPhase::InCall;
-                a.joined = true;
+                (a.joined, a.agreed) = (true, true);
                 a.failures = 0;
                 a.people.entry(me).or_insert(Participant { steam_id: me, ..Default::default() });
                 let speakers = a.roster.ssrcs();
@@ -533,21 +544,28 @@ impl Machine {
                 // You're both calling each other: that's a call.
                 if self.active.as_ref().is_some_and(|a| a.target == CallTarget::Friend(from)) {
                     self.accept(from, voice_chat, out);
-                } else if !self.incoming.iter().any(|(f, _)| *f == from) {
+                } else if let Some(ringing) = self.incoming.iter_mut().find(|(f, _)| *f == from) {
+                    // They began again, and wait in the new call.
+                    ringing.1 = voice_chat;
+                } else {
                     self.incoming.push((from, voice_chat));
                 }
             }
             Notice::CallResponse { voice_chat, from, accepted } => {
                 let Some(a) = &mut self.active else { return };
-                if a.target != CallTarget::Friend(from) || a.phase != CallPhase::Ringing || a.voice_chat.is_some_and(|v| v != voice_chat) {
+                // It also counts while our connection is being made again.
+                if a.target != CallTarget::Friend(from) || !a.told || a.agreed || a.voice_chat.is_some_and(|v| v != voice_chat) {
                     return;
                 }
                 if accepted {
                     a.voice_chat = Some(voice_chat);
-                    a.phase = CallPhase::Connecting;
-                    if let Some(session) = a.session {
+                    a.agreed = true;
+                    if a.phase == CallPhase::Ringing
+                        && let Some(session) = a.session
+                    {
                         out.push(Action::Report { voice_chat, session });
                     }
+                    a.phase = CallPhase::Connecting;
                 } else {
                     self.finish(CallEnd::Declined, true, out);
                 }
@@ -589,8 +607,10 @@ impl Machine {
                     self.generation += 1;
                     out.push(Action::Transmit(false));
                     out.push(Action::StopEngine);
-                    drop(old);
                     self.start(target, out);
+                    if let Some(a) = &mut self.active {
+                        a.told = old.told;
+                    }
                     out.push(Action::Connect);
                 }
             }
@@ -773,7 +793,8 @@ mod tests {
         op(&mut m, VoiceOp::CallFriend(FRIEND));
         link_up(&mut m);
         let a = notice(&mut m, Notice::CallRequested { voice_chat: 55, from: FRIEND });
-        assert!(a.contains(&Action::AnswerCall { friend: FRIEND, voice_chat: 55, accept: true }));
+        assert_eq!(a, [Action::Transmit(false), Action::StopEngine, Action::AnswerCall { friend: FRIEND, voice_chat: 55, accept: true }, Action::Ring(false)], "nothing ends");
+        assert_eq!(phase(&m), Some(CallPhase::Connecting));
     }
 
     #[test]
@@ -988,6 +1009,84 @@ mod tests {
         reply(&mut m, Reply::Offer(Err(no("refused", false))));
         assert_eq!(m.handle(Input::Retry), [Action::AnswerCall { friend: FRIEND, voice_chat: 55, accept: true }]);
         assert_eq!(reply(&mut m, Reply::Answered(Ok(()))), [Action::Connect]);
+    }
+
+    #[test]
+    fn a_call_that_was_on_does_not_ring_again_after_two_failures_in_a_row() {
+        let mut m = machine();
+        op(&mut m, VoiceOp::CallFriend(FRIEND));
+        link_up(&mut m);
+        reply(&mut m, Reply::Requested(Ok(55)));
+        notice(&mut m, Notice::CallResponse { voice_chat: 55, from: FRIEND, accepted: true });
+        reply(&mut m, Reply::Reported(Ok(())));
+        for _ in 0..3 {
+            m.handle(Input::Engine(EngineEvent::Failed("cut".into())));
+            assert_eq!(m.handle(Input::Retry), [Action::Connect]);
+        }
+        assert_eq!(link_up(&mut m), [Action::Report { voice_chat: 55, session: SESSION }]);
+
+        let mut m = machine();
+        in_room(&mut m);
+        for _ in 0..3 {
+            m.handle(Input::Engine(EngineEvent::Failed("cut".into())));
+            m.handle(Input::Retry);
+        }
+        assert_eq!(link_up(&mut m), [Action::JoinRoom { group: 10, room: 20 }]);
+        assert_eq!(m.state().call.unwrap().people.len(), 1, "the people stay on show");
+    }
+
+    #[test]
+    fn hanging_up_between_two_attempts_is_told_to_steam() {
+        let mut m = machine();
+        op(&mut m, VoiceOp::CallFriend(FRIEND));
+        link_up(&mut m);
+        reply(&mut m, Reply::Requested(Ok(55)));
+        for _ in 0..2 {
+            m.handle(Input::Engine(EngineEvent::Failed("cut".into())));
+        }
+        assert!(op(&mut m, VoiceOp::Leave).contains(&Action::EndCall(FRIEND)), "or they ring on");
+
+        for moved in [false, true] {
+            let mut m = machine();
+            in_room(&mut m);
+            if moved {
+                notice(&mut m, Notice::Rejoin { group: 10, room: 20 });
+            } else {
+                m.handle(Input::Engine(EngineEvent::Failed("cut".into())));
+            }
+            assert!(op(&mut m, VoiceOp::Leave).contains(&Action::LeaveRoom { group: 10, room: 20 }));
+        }
+    }
+
+    #[test]
+    fn an_answer_between_two_attempts_counts() {
+        let cut_while_ringing = || {
+            let mut m = machine();
+            op(&mut m, VoiceOp::CallFriend(FRIEND));
+            link_up(&mut m);
+            reply(&mut m, Reply::Requested(Ok(55)));
+            m.handle(Input::Engine(EngineEvent::Failed("cut".into())));
+            m
+        };
+        let mut m = cut_while_ringing();
+        let a = notice(&mut m, Notice::CallResponse { voice_chat: 55, from: FRIEND, accepted: false });
+        assert!(a.contains(&Action::Ended(CallEnd::Declined)));
+        assert!(m.handle(Input::Retry).is_empty(), "they aren't rung again");
+
+        let mut m = cut_while_ringing();
+        assert!(notice(&mut m, Notice::CallResponse { voice_chat: 55, from: FRIEND, accepted: true }).is_empty());
+        m.handle(Input::Retry);
+        assert_eq!(link_up(&mut m), [Action::Report { voice_chat: 55, session: SESSION }]);
+    }
+
+    #[test]
+    fn a_friend_who_rings_again_waits_in_the_new_call() {
+        let mut m = machine();
+        notice(&mut m, Notice::CallRequested { voice_chat: 55, from: FRIEND });
+        notice(&mut m, Notice::CallRequested { voice_chat: 56, from: FRIEND });
+        assert_eq!(m.state().incoming, [FRIEND]);
+        assert!(notice(&mut m, Notice::Ended { voice_chat: 55 }).is_empty(), "the first one is over, the second is not");
+        assert!(op(&mut m, VoiceOp::Accept(FRIEND)).contains(&Action::AnswerCall { friend: FRIEND, voice_chat: 56, accept: true }));
     }
 
     #[test]

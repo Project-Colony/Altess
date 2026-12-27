@@ -11,6 +11,7 @@ mod tests;
 pub use ::voice::ptt;
 
 use crate::{Event, Sink};
+use futures_util::FutureExt;
 use ::voice::audio::{Backend, System};
 use ::voice::ring::Ringer;
 use ::voice::{Description, Engine, EngineConfig, MicTester, TestEvent, Transport};
@@ -36,6 +37,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 struct Parts {
     /// Makes a connection to a voice server. `None`: there is no way to one.
     transport: Option<Arc<dyn Fn() -> Box<dyn Transport> + Send + Sync>>,
+    /// Whether there is an Opus library, or what to tell the person.
+    codec: fn() -> Result<(), String>,
     sound: Arc<dyn Fn() -> Box<dyn Backend> + Send + Sync>,
     settings: PathBuf,
 }
@@ -66,12 +69,12 @@ pub struct Voice {
 
 impl Voice {
     pub fn spawn(sink: Sink) -> Self {
-        Self::with(Parts { transport: None, sound: Arc::new(|| Box::new(System)), settings: crate::store::config_dir().join(SETTINGS_FILE) }, sink)
+        Self::with(Parts { transport: None, codec: ::voice::codec::check, sound: Arc::new(|| Box::new(System)), settings: crate::store::config_dir().join(SETTINGS_FILE) }, sink)
     }
 
     fn with(parts: Parts, sink: Sink) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let can_call = parts.transport.is_some();
+        let can_call = parts.transport.is_some() && (parts.codec)().is_ok();
         tokio::spawn(run(parts, rx, tx.clone(), sink));
         Self { tx, can_call }
     }
@@ -236,6 +239,21 @@ struct Runner {
 }
 
 impl Runner {
+    /// Sends right away, so that Steam gets the requests in the order of the
+    /// actions. Only the answer takes a task.
+    fn request<Req, Resp>(&self, method: &'static str, req: Req, done: impl FnOnce(Result<Resp, net::Error>) + Send + 'static)
+    where
+        Req: prost::Message + Send + 'static,
+        Resp: prost::Message + Default + Send + 'static,
+    {
+        let Some(conn) = self.conn.clone() else { return done(Err(net::Error::Disconnected)) };
+        let mut call = Box::pin(async move { done(conn.call(method, &req).await) });
+        // The first poll sends it.
+        if (&mut call).now_or_never().is_none() {
+            tokio::spawn(call);
+        }
+    }
+
     /// Ask Steam something, and hand the answer to the call that asked.
     fn ask<Req, Resp>(&self, generation: u64, method: &'static str, req: Req, done: impl FnOnce(Result<Resp, Refusal>) -> Reply + Send + 'static)
     where
@@ -243,14 +261,7 @@ impl Runner {
         Resp: prost::Message + Default + Send + 'static,
     {
         let tx = self.tx.clone();
-        let Some(conn) = self.conn.clone() else {
-            let _ = tx.send(Msg::ForCall(generation, Input::Reply(done(Err(refusal(&net::Error::Disconnected))))));
-            return;
-        };
-        tokio::spawn(async move {
-            let r = conn.call::<_, Resp>(method, &req).await.map_err(|e| refusal(&e));
-            let _ = tx.send(Msg::ForCall(generation, Input::Reply(done(r))));
-        });
+        self.request(method, req, move |r| _ = tx.send(Msg::ForCall(generation, Input::Reply(done(r.map_err(|e| refusal(&e)))))));
     }
 
     /// Tell Steam something without waiting on the answer.
@@ -259,9 +270,8 @@ impl Runner {
         Req: prost::Message + Send + 'static,
         Resp: prost::Message + Default + Send + 'static,
     {
-        let Some(conn) = self.conn.clone() else { return };
-        tokio::spawn(async move {
-            if let Err(e) = conn.call::<_, Resp>(method, &req).await {
+        self.request(method, req, move |r: Result<Resp, _>| {
+            if let Err(e) = r {
                 tracing::debug!("voice: {method} failed: {e}");
             }
         });
@@ -360,7 +370,7 @@ impl Runner {
             match action {
                 Action::Connect => {
                     self.end_test();
-                    let codec = ::voice::codec::check();
+                    let codec = (self.parts.codec)();
                     let Some(transport) = self.parts.transport.as_ref().filter(|_| codec.is_ok()) else {
                         let why = codec.err().unwrap_or_else(|| "Voice chat isn't available in this version.".into());
                         let _ = self.tx.send(Msg::ForCall(g, Input::Broken(why)));
