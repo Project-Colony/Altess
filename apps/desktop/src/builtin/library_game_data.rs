@@ -19,7 +19,7 @@ impl Library {
     /// Every frame of a game's page calls this, in any theme. The session is
     /// told when the page opens, and once a minute after that; it knows what
     /// is still fresh.
-    pub(super) fn load_game_page(&mut self, ui: &Ui, ctx: &Ctx, id: AppId) {
+    pub(crate) fn load_game_page(&mut self, ui: &Ui, ctx: &Ctx, id: AppId) {
         const EVERY: Duration = Duration::from_secs(60);
         let page = (id, ctx.state.steam_id, ctx.state.online(), i18n::language());
         if self.page_asked.is_none_or(|(last, at)| last != page || at.elapsed() >= EVERY) {
@@ -60,11 +60,7 @@ impl Library {
 /// The address to draw a screenshot of `GamePage::screenshots` with.
 #[allow(dead_code)] // until a page shows them
 pub(super) fn shot_uri(path: &std::path::Path) -> String {
-    match path.to_str() {
-        // The demo has pictures of the store in their place.
-        Some(web) if web.starts_with("https://") => web.into(),
-        _ => crate::local_art::uri(path),
-    }
+    crate::local_art::picture(path)
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ pub mod programs;
 pub mod servers;
 
 pub mod compat;
+pub mod screenshots;
 pub mod steam_settings;
 
 use model::{AppId, InstallState, InstalledGame, LocalAccount};

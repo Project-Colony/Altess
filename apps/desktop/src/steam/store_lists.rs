@@ -122,7 +122,7 @@ fn price_steps(currency: &str) -> Vec<u32> {
     (0..=12).map(|n| n * step * 100).collect()
 }
 
-fn snapshot<T: Clone>(slot: &Shared<T>) -> Option<Result<T, String>> {
+pub(super) fn snapshot<T: Clone>(slot: &Shared<T>) -> Option<Result<T, String>> {
     match &*slot.lock().unwrap() {
         Load::Loading => None,
         Load::Ready(v) => Some(Ok(v.clone())),
@@ -145,10 +145,7 @@ impl Store {
             self.filters = Filters::default();
             return self.open(View::Browse);
         }
-        // Steam hides descriptors 3 and 4 from everybody without an account. Somebody who
-        // lets Aurora show one of them gets all, and Aurora's own filter leaves out the rest.
-        let adult = !(self.hidden.contains(&3) && self.hidden.contains(&4));
-        let want = Search { term, maker, adult, ..self.steam.lists.find.clone() };
+        let want = Search { term, maker, adult: self.adult(), ..self.steam.lists.find.clone() };
         // A knob that is held passes amounts that nobody asks for.
         if self.steam.lists.found.search != want && !ui.input(|i| i.pointer.any_down()) {
             if self.steam.lists.found.begin(want.clone()) {
@@ -201,6 +198,12 @@ impl Store {
             |store, ui| store.narrow_blocks(ui),
         );
         self.steam.lists.found.items = items;
+    }
+
+    /// Steam hides descriptors 3 and 4 from everybody without an account. Somebody who
+    /// lets Aurora show one of them gets all, and Aurora's own filter leaves out the rest.
+    pub(in super::super) fn adult(&self) -> bool {
+        !(self.hidden.contains(&3) && self.hidden.contains(&4))
     }
 
     fn next_results(&mut self) {
@@ -667,7 +670,7 @@ impl Store {
             let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_else(|| format!("{} %", item.review_percent));
             fact(52.0, t!("Overall reviews:"), &format!("{words} ({})", web::count(item.review_count)), if item.review_percent >= 70 { web::LINK } else { hex(0xb9a074) });
         }
-        let date = if item.coming_soon { i18n::tr_dyn(&item.release_text) } else if item.released > 0 { ui::date(item.released) } else { String::new() };
+        let date = release_day(item);
         if !date.is_empty() {
             fact(72.0, t!("Release date:"), &date, web::GREY);
         }
@@ -711,8 +714,7 @@ impl Store {
         if gone.clicked() {
             self.toggle_wishlist(ctx, item.app_id, true);
         } else if let (true, Some(package)) = (buy, item.package_id) {
-            let price = item.formatted_price.clone().map(|p| (p, item.formatted_original.clone(), item.price.discount));
-            self.add_to_cart(ctx, item.app_id, package, &item.name, price, owned);
+            self.add_to_cart(ctx, more::CartPopup::of(item, package, owned));
         } else if let Some(tag) = picked {
             self.open_tag(tag);
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -751,7 +753,7 @@ fn result(ui: &Ui, row: Rect, item: &QueryItem, mark: Mark) -> Response {
     if item.review_count > 0 {
         web::verdict(ui, Rect::from_min_size(pos2(row.right() - 201.0, row.top() + 45.0), Vec2::splat(16.0)), item.review_percent);
     }
-    let date = if item.coming_soon { i18n::tr_dyn(&item.release_text) } else if item.released > 0 { ui::date(item.released) } else { String::new() };
+    let date = release_day(item);
     s::line(p, pos2(row.right() - 209.0, y), Align::Max, &date, w::font(12.0), hex(0x4c6c8c));
     if item.review_count > 0 {
         let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_default();

@@ -670,6 +670,10 @@ impl Extension for Library {
                 self.collections_loaded = false;
                 self.send_cloud_settings(ctx);
                 ctx.send(Command::LoadSteamCollections);
+                // Also asks who in the family plays what: Play looks at that.
+                if ctx.state.online() {
+                    self.load_family(ctx);
+                }
                 // Account-wide play history, for "Recent games".
                 ctx.send(Command::LoadPlayerGames { steam_id: *steam_id, language: i18n::language().steam_name().into() });
             }
@@ -2929,6 +2933,11 @@ impl Library {
     /// A non-Steam game's place in the list, from Aurora's id for it.
     fn custom_index(&self, id: AppId) -> Option<usize> {
         self.custom.iter().position(|g| g.id == id)
+    }
+
+    /// The name of a non-Steam game, from Aurora's id for it.
+    pub(crate) fn custom_name(&self, id: u64) -> Option<&str> {
+        self.custom.iter().find(|g| u64::from(g.id) == id).map(|g| g.name.as_str())
     }
 
     /// Give every non-Steam game that has none an id of its own.
@@ -5239,7 +5248,7 @@ impl ActivityGroup {
             Self::NoActivity => t!("No recorded activity").to_string(),
             Self::Year(std::cmp::Reverse(year)) => year.to_string(),
             Self::Month(std::cmp::Reverse((year, month))) => {
-                let months = [t!("January"), t!("February"), t!("March"), t!("April"), t!("May"), t!("June"), t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December")];
+                let months = [t!("January"), t!("February"), t!("March"), t!("April"), t!("May|month"), t!("June"), t!("July"), t!("August"), t!("September"), t!("October"), t!("November"), t!("December")];
                 let name = months[(month - 1) as usize];
                 if year == current_year {
                     name.to_string()

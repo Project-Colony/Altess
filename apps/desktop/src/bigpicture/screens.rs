@@ -8,6 +8,7 @@ use crate::app::SteamApp;
 use crate::builtin::library::{Library, MainAction};
 use crate::builtin::store::Store;
 use client::Command;
+use client::game_page::PlayTime;
 use egui::{Align2, Color32, Id, Rect, Ui, Vec2, pos2, vec2};
 use extensions::Action;
 use i18n::t;
@@ -1111,14 +1112,12 @@ fn game(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId) ->
     }
     y += 100.0 * s;
 
-    // Achievements, when Steam already sent them.
+    // Achievements and friends, when Steam already sent them.
+    with_library(f.app, f.actions, |lib, cx| lib.load_game_page(ui, cx, id));
     let list = match f.app.state.achievement_list.get(&id) {
         Some(Ok(list)) => list.clone(),
         _ => Vec::new(),
     };
-    if f.app.state.achievement_list.get(&id).is_none() && !f.app.demo && f.app.state.online() && bp.asked.insert(id) {
-        f.app.client.send(Command::LoadAchievements { app_id: id, language: i18n::language().steam_name().into() });
-    }
     if !list.is_empty() {
         y += 10.0 * s;
         heading(ui, f, &mut y, t!("Achievements"));
@@ -1162,7 +1161,87 @@ fn game(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId) ->
         }
         y += 80.0 * s;
     }
+    y = game_friends(bp, ui, f, y, id);
     y - top + 40.0 * s
+}
+
+/// The groups of [`client::State::friends_of_game`] that have somebody: key,
+/// title, friends.
+fn friend_groups(state: &client::State, id: AppId) -> Vec<(&'static str, &'static str, Vec<PlayTime>)> {
+    let of = state.friends_of_game(id);
+    let mut groups = vec![
+        ("playing", t!("Friends playing now"), of.playing),
+        ("recent", t!("Friends who played recently"), of.recent),
+        ("earlier", t!("Friends who played before"), of.earlier),
+        ("own", t!("Friends who own it"), of.own),
+        ("wishlist", t!("Friends who have it on their wishlist"), of.wishlist),
+    ];
+    groups.retain(|(.., friends)| !friends.is_empty());
+    groups
+}
+
+/// The same in every group: the focus stays with a friend who starts or stops
+/// playing. Only the wishlist can have somebody who is in another group too.
+fn friend_card_id(group: &str, friend: model::SteamId) -> Id {
+    Id::unique(("bp-game-friend", group == "wishlist", friend))
+}
+
+/// How long a friend has played: the past two weeks, then in all.
+fn friend_times(f: &PlayTime) -> Vec<String> {
+    let mut out = Vec::new();
+    if f.recent > 0 {
+        out.push(t!("{time} past 2 weeks", time = ui::playtime(f.recent.into())));
+    }
+    if f.total > 0 {
+        out.push(t!("{time} on record", time = ui::playtime(f.total.into())));
+    }
+    out
+}
+
+/// Friends who play the game, played it, own it or wish for it: a row for
+/// each group, from `y`; A opens a friend's page. Returns where they end.
+fn game_friends(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, mut y: f32, id: AppId) -> f32 {
+    let s = f.s;
+    for (key, title, friends) in friend_groups(&f.app.state, id) {
+        y += 10.0 * s;
+        heading(ui, f, &mut y, title);
+        let card = |i: usize| friend_card_id(key, friends[i].steam_id);
+        let tiles = shelf(bp, ui, f, &mut y, &format!("friends-{key}"), friends.len(), vec2(480.0 * s, 132.0 * s), card);
+        for (i, r, hit) in tiles {
+            let fr = f.app.state.persona(friends[i].steam_id);
+            let shown = paint::grow(r, 1.0 + 0.03 * hit.glow);
+            ui.painter().rect_filled(shown, paint::radius(16.0 * s), w::mix(Color32::from_black_alpha(100), Color32::from_white_alpha(26), hit.glow));
+            let color = crate::shell::status_color(&f.t, &fr);
+            let av = Rect::from_center_size(pos2(shown.left() + 70.0 * s, shown.center().y), vec2(84.0 * s, 84.0 * s));
+            if !w::paint_cover(ui, av, &art::avatar_full(fr.avatar_hash.as_deref()), paint::radius(42.0 * s)) {
+                ui.painter().circle_filled(av.center(), 42.0 * s, f.t.raised);
+            }
+            ui.painter().circle_stroke(av.center(), 45.0 * s, egui::Stroke::new(3.0 * s, color));
+            // The name over their hours, or over their status without any.
+            let mut lines = friend_times(&friends[i]);
+            let line_color = if lines.is_empty() { color } else { f.t.text_dim };
+            if lines.is_empty() {
+                lines.push(crate::shell::status_text(&f.app.state, &fr));
+            }
+            let tx = av.right() + 26.0 * s;
+            let tw = shown.right() - tx - 20.0 * s;
+            let mut ty = shown.center().y - (34.0 + 25.0 * lines.len() as f32) * s / 2.0;
+            paint::line(ui.painter(), pos2(tx, ty), Align2::LEFT_TOP, &fr.display_name(), w::font_semibold(26.0 * s), f.t.text, tw);
+            ty += 34.0 * s;
+            for line in &lines {
+                paint::line(ui.painter(), pos2(tx, ty), Align2::LEFT_TOP, line, w::font(19.0 * s), line_color, tw);
+                ty += 25.0 * s;
+            }
+            if hit.focused {
+                bp.focus.ring_around(shown, 16.0 * s);
+            }
+            if hit.activated {
+                bp.open(Page::Friend(fr.steam_id), f.now);
+            }
+        }
+        y += 34.0 * s;
+    }
+    y
 }
 
 #[cfg(target_os = "linux")]
@@ -1387,7 +1466,7 @@ fn store_tab(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
     if hit.activated {
         bp.open(Page::Search, f.now);
     }
-    if !f.app.demo && f.app.state.wishlist.is_none() && f.app.state.online() && bp.asked.insert(0) {
+    if !f.app.demo && f.app.state.wishlist.is_none() && f.app.state.online() && !std::mem::replace(&mut bp.wishlist_asked, true) {
         f.app.client.send(Command::LoadWishlist);
     }
     y += 72.0 * s + 44.0 * s;
@@ -2347,12 +2426,12 @@ fn friend_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: mo
     };
     let game = fr.game_app_id.filter(|_| fr.in_game());
     let game_name = game.map(|g| f.app.state.app_name(g).map(String::from).unwrap_or_else(|| t!("the game").to_string()));
-    if let (Some(g), Some(args)) = (game, fr.join_args()) {
+    if let (Some(g), Some((friend, connect))) = (game, fr.join()) {
         if next(bp, ui, f, "join", icons::PLAY, t!("Join game"), Kind::Play) {
             let name = game_name.clone().unwrap_or_default();
             match f.app.local.games.iter().find(|x| x.app_id == g) {
                 Some(installed) => {
-                    f.actions.push(Action::JoinGame { app_id: installed.app_id, connect: args });
+                    f.actions.push(Action::JoinGame { app_id: installed.app_id, friend, connect });
                     f.actions.push(Action::Toast(t!("Joining {name} in {game}…", name = fr.display_name(), game = name)));
                 }
                 None => f.actions.push(Action::Toast(t!("Install {game} to join {name}.", game = name, name = fr.display_name()))),
@@ -2675,6 +2754,41 @@ fn embedded(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, page: &str, arg: Op
         ui.painter().text(area.center(), Align2::CENTER_CENTER, t!("This page isn't available"), w::font(24.0 * f.s), f.t.text_dim);
     }
     f.view.height()
+}
+
+#[cfg(test)]
+mod friends_tests {
+    use super::*;
+
+    #[test]
+    fn friends_of_a_game_stand_in_groups_without_empty_ones() {
+        let mut state = client::State::default();
+        crate::demo::events(&local::LocalState::default()).iter().for_each(|e| state.apply(e));
+        let keys = |state: &client::State| friend_groups(state, 620).iter().map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(keys(&state), ["playing"], "who plays is known before Steam answers");
+        // Somebody who plays the game has it on their wishlist too.
+        let ferris = PlayTime { steam_id: state.friends_playing(620)[0].steam_id, recent: 30, total: 90 };
+        let other = PlayTime { steam_id: ferris.steam_id + 1, ..Default::default() };
+        let known = client::game_page::Gameplay { in_game: vec![ferris], owns: vec![other], in_wishlist: vec![ferris], ..Default::default() };
+        state.apply(&client::Event::GamePage { steam_id: state.steam_id, app_id: 620, part: client::game_page::Part::Friends(known) });
+        assert_eq!(keys(&state), ["playing", "own", "wishlist"]);
+        assert_eq!(friend_groups(&state, 620)[0].2, [ferris], "with the hours that Steam knows");
+        // Ferris closes the game: another group, the same card.
+        let cards = |state: &client::State| friend_groups(state, 620).into_iter().map(|(key, _, f)| (key, friend_card_id(key, f[0].steam_id))).collect::<Vec<_>>();
+        let before = cards(&state);
+        assert_eq!(before.iter().map(|c| c.1).collect::<std::collections::HashSet<_>>().len(), 3, "no two cards share an id");
+        let left = model::Persona { game_app_id: None, ..state.persona(ferris.steam_id) };
+        state.apply(&client::Event::Personas(vec![left]));
+        let after = cards(&state);
+        assert_eq!((before[0].0, after[0].0), ("playing", "recent"));
+        assert_eq!(before[0].1, after[0].1);
+    }
+
+    #[test]
+    fn a_friend_has_hours_only_when_there_are_some() {
+        let times = |recent, total| friend_times(&PlayTime { steam_id: 8, recent, total }).len();
+        assert_eq!((times(0, 0), times(0, 90), times(30, 90)), (0, 1, 2));
+    }
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use i18n::t;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
-use model::AppId;
+use model::{AppId, Article};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -79,6 +79,8 @@ pub struct Store {
     egui: egui::Context,
     api: StoreClient,
     front: Option<Shared<Arc<StoreFront>>>,
+    /// When it was asked for (unix seconds).
+    front_asked: u64,
     details: HashMap<AppId, Shared<Arc<Details>>>,
     browse: HashMap<AppId, Shared<Arc<BrowseInfo>>>,
     /// Games whose details, info, players and price history are kept.
@@ -146,7 +148,7 @@ pub struct Store {
     hide_owned: bool,
     wish: more::WishView,
     wish_items: Option<(Vec<AppId>, Shared<Arc<[store::query::QueryItem]>>)>,
-    cart_names: Option<(Vec<u32>, Shared<Vec<(u32, String, String, AppId)>>)>,
+    cart_names: Option<(Vec<Article>, Shared<Vec<(Article, String, String, Vec<AppId>)>>)>,
     /// Steam's "Added to your cart!" popup, for one game.
     cart_popup: Option<more::CartPopup>,
     gift: Option<more::Gift>,
@@ -199,6 +201,7 @@ impl Store {
             egui,
             api: StoreClient::default(),
             front: None,
+            front_asked: unix_now(),
             details: HashMap::new(),
             browse: HashMap::new(),
             recent: super::RecentApps::new(24),
@@ -638,10 +641,7 @@ impl Store {
         if !self.sync_locale(ctx) {
             return None;
         }
-        if self.front.is_none() {
-            let api = self.api.clone();
-            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
-        }
+        self.ask_front();
         self.flush_ratings();
         self.front_data()
     }
@@ -717,6 +717,10 @@ impl Extension for Store {
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
+        self.steam_voted(event);
+        if let client::Event::ReviewVoted { result: Err(e), .. } = event {
+            ctx.toast(i18n::tr_dyn(e));
+        }
         if let client::Event::Wishlist(_) = event {
             self.wish.pending = None;
         }
@@ -738,12 +742,15 @@ impl Extension for Store {
             self.demo_ignored.clear();
             self.demo_wish_removed.clear();
             self.demo_wish_added.clear();
+            self.steam_forget_demo();
         }
         if let client::Event::FreeLicense { app_id, result } = event {
             if self.free_pending == Some(*app_id) {
                 self.free_pending = None;
             }
+            let installs = self.steam_demo_license(*app_id, result.is_ok());
             match result {
+                Ok(()) if installs => {}
                 Ok(()) => ctx.toast(t!("Added to your library. You can install it from there.")),
                 Err(e) => ctx.toast(i18n::tr_dyn(e).to_string()),
             }
@@ -791,7 +798,8 @@ impl Extension for Store {
         self.in_nav = false;
     }
 
-    fn tick(&mut self, _ctx: &mut Ctx) {
+    fn tick(&mut self, ctx: &mut Ctx) {
+        self.steam_demo(ctx);
         self.frames += 1;
         if self.frames.saturating_sub(self.drawn_frame) > 2 {
             self.trailer = None;
@@ -823,10 +831,7 @@ impl Extension for Store {
             ctx.send(client::Command::LoadWishlist);
             ctx.send(client::Command::LoadCart);
         }
-        if self.front.is_none() {
-            let api = self.api.clone();
-            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
-        }
+        self.ask_front();
         let url = self.page_url(ctx.state.steam_id);
         crate::links::page_url_menu(ui, &url);
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(("store", view_key(&self.view))).auto_shrink([false, false])).show(ui, |ui| {
@@ -1075,6 +1080,14 @@ fn plan_subnav_middle(available_width: f32, right_tabs_width: f32, saved_tab_wid
 }
 
 impl Store {
+    fn ask_front(&mut self) {
+        if self.front.is_none() {
+            let api = self.api.clone();
+            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
+            self.front_asked = unix_now();
+        }
+    }
+
     fn front_data(&self) -> Option<Result<Arc<StoreFront>, String>> {
         match &*self.front.as_ref()?.lock().unwrap() {
             Load::Loading => None,
@@ -1768,11 +1781,12 @@ impl Store {
                     blocks(ui, t, &d.about, left_w);
                     ui.add_space(24.0);
                     w::section(ui, t, t!("System requirements"), None);
+                    let needs = d.requirements.iter().find(|r| r.system == store::System::Windows);
                     ui.columns(2, |cols| {
                         cols[0].label(w::text_semibold(t!("Minimum"), 14.0, t.text_dim));
-                        blocks(&mut cols[0], t, &d.requirements_min, left_w / 2.0);
+                        blocks(&mut cols[0], t, needs.map_or(&[], |r| &r.minimum), left_w / 2.0);
                         cols[1].label(w::text_semibold(t!("Recommended"), 14.0, t.text_dim));
-                        blocks(&mut cols[1], t, &d.requirements_rec, left_w / 2.0);
+                        blocks(&mut cols[1], t, needs.map_or(&[], |r| &r.recommended), left_w / 2.0);
                     });
                 });
                 ui.vertical(|ui| {
@@ -2071,11 +2085,15 @@ pub fn blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], width: f32) {
                 });
             }
             Block::Image(url) => {
-                ui.add_space(6.0);
                 let max_w = width.min(860.0);
                 let sized = crate::sized_images::inline_url(url, max_w, 1200.0, ui.ctx().pixels_per_point());
-                ui.add(egui::Image::new(sized).max_width(max_w).corner_radius(t.corner_small()));
-                ui.add_space(6.0);
+                let image = egui::Image::new(sized).max_width(max_w).corner_radius(t.corner_small());
+                // One that can't be shown (Steam also has AVIF) leaves no trace.
+                if image.load_for_size(ui.ctx(), ui.available_size()).is_ok() {
+                    ui.add_space(6.0);
+                    ui.add(image);
+                    ui.add_space(6.0);
+                }
             }
             Block::Video(id) => {
                 let Some(id) = crate::links::valid_youtube_id(id) else { continue };

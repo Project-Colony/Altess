@@ -1,3 +1,12 @@
+message CUserReviews_GetFriendsRecommendedApp_Request {
+	optional uint32 appid = 1;
+}
+
+message CUserReviews_GetFriendsRecommendedApp_Response {
+	repeated uint32 accountids_recommended = 1;
+	repeated uint32 accountids_not_recommended = 3;
+}
+
 message CUserReviews_GetIndividualRecommendations_Request {
 	message RecommendationRequest {
 		optional uint64 steamid = 1;
@@ -28,5 +37,6 @@ message CUserReviews_GetIndividualRecommendations_Response {
 }
 
 service UserReviews {
+	rpc GetFriendsRecommendedApp (.CUserReviews_GetFriendsRecommendedApp_Request) returns (.CUserReviews_GetFriendsRecommendedApp_Response);
 	rpc GetIndividualRecommendations (.CUserReviews_GetIndividualRecommendations_Request) returns (.CUserReviews_GetIndividualRecommendations_Response);
 }

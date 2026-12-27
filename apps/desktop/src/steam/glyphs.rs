@@ -57,6 +57,7 @@ glyph!(PENGUIN, r##"<path d="M8 0C5.6 0 4.6 1.8 4.6 4.2c0 2-3 4.4-3 7.6C1.6 14.6
 glyph!(PLAYER, r##"<path d="M4.7 4.3a3.3 3.3 0 1 0 6.6 0 3.3 3.3 0 1 0-6.6 0z"/><path d="M8 8.4c3.2 0 5.2 1.8 5.2 4.4 0 2-1.6 3-5.2 3s-5.2-1-5.2-3c0-2.6 2-4.4 5.2-4.4z"/>"##);
 glyph!(TOOL, r##"<path d="M10.8 1.2a4 4 0 0 0-4.9 5l-4.5 4.5a2.2 2.2 0 1 0 3.1 3.1L9 9.3a4 4 0 0 0 5-4.9l-2.4 2.3-2.2-.6-.6-2.2z"/>"##);
 glyph!(DONE, r##"<path d="M1.6 8.4 6 12.8 14.6 3.6" fill="none" stroke="#fff" stroke-width="2.4"/>"##);
+glyph!(STAR_LINE, r##"<path d="m8 1.600 1.900 4.300 4.700.500-3.500 3.100 1 4.600L8 11.700l-4.100 2.400 1-4.600L1.400 6.400l4.700-.500z" fill="none" stroke="#fff" stroke-width="1.100"/>"##);
 glyph!(STAR, r##"<path d="m8 1 2.1 4.7 5.1.5-3.8 3.4 1.1 5L8 12l-4.5 2.6 1.1-5L.8 6.2l5.1-.5z"/>"##);
 glyph!(PUZZLE, r##"<path d="M1 5.2h3.6C3.6 3.4 4.6 1.6 6.4 1.6s2.8 1.8 1.8 3.6h3.4v3.4c1.8-1 3.6 0 3.6 1.8s-1.8 2.8-3.6 1.8V15H8.6c.8-1.6 0-2.8-1.6-2.8S4.6 13.4 5.4 15H1z"/>"##);
 glyph!(SPHERE, r##"<path fill-rule="evenodd" d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1zM5.8 3.4a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z"/>"##);
@@ -79,13 +80,31 @@ glyph!(SWAP, r##"<path d="M10 1.400 15 5l-5 3.600V6.200H1.400V3.800H10zM6 7.400v
 glyph!(LINES, r##"<path d="M1 2h14v2.6H1zM1 6.7h14v2.6H1zM1 11.4h14V14H1z"/>"##);
 glyph!(THUMB, r##"<path d="M.8 6.8h3v7.6h-3zM4.9 7l2.9-3.6L8.3.8c1.6-.4 2.6.7 2.4 2.4L10.2 6h3.6c1.1 0 1.6.9 1.3 1.8l-1.8 5.3c-.3.9-.9 1.3-1.8 1.3H7.1l-2.2-1z"/>"##);
 glyph!(THUMB_DOWN, r##"<path d="M15.2 9.2h-3V1.6h3zM11.1 9l-2.9 3.6-.5 2.6c-1.6.4-2.6-.7-2.4-2.4L5.8 10H2.2C1.1 10 .6 9.1.9 8.2l1.8-5.3c.3-.9.9-1.3 1.8-1.3h4.4l2.2 1z"/>"##);
+glyph!(BUBBLES, r##"<path d="M.8 1.800h8.400v6H5.200L3 10V7.800H.8z"/><path d="M10.600 5h4.600v6.600h-1.400v2.600l-2.600-2.600H6.600V9.200h4z"/>"##);
+glyph!(ENVELOPE, r##"<path d="M0 3.6 8 9l8-5.4v9.6H0z"/><path d="M.6 2.6h14.8L8 7.6z"/>"##);
+glyph!(PIN, r##"<path d="M4 1h8v1.6h-1.2l.6 4.2c1.3.5 2 1.3 2 2.6H9L8 15l-1-5.6H2.6c0-1.3.7-2.1 2-2.6l.6-4.2H4z"/>"##);
+// The pin as it stands on a card: put in from the right.
+glyph!(PIN_ASLANT, r##"<g transform="rotate(45 8 8)"><path d="M4 1h8v1.6h-1.2l.6 4.2c1.3.5 2 1.3 2 2.6H9L8 15l-1-5.6H2.6c0-1.3.7-2.1 2-2.6l.6-4.2H4z"/></g>"##);
+glyph!(RIBBON, r##"<path d="M8 .4a4.8 4.8 0 1 1 0 9.6A4.8 4.8 0 0 1 8 .4zm0 2.1a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z"/><path d="M5 9.8c.9.7 1.9 1 3 1s2.1-.3 3-1V16l-3-2-3 2z"/>"##);
+glyph!(FLAG, r##"<path d="M1.6 1.6H3V15H1.6zM4 2.6c1.8-1 3.4-.8 4.8 0s3 .8 5.4 0v6.6c-2.4.8-4 .8-5.4 0S5.8 8.200 4 9.200z"/>"##);
 glyph!(BUBBLE, r##"<path d="M2.4 1.6h11.2c1 0 1.6.6 1.6 1.6v6.2c0 1-.6 1.6-1.6 1.6H8.6L4.4 14.8V11h-2C1.4 11 .8 10.4.8 9.4V3.2c0-1 .6-1.6 1.6-1.6z"/>"##);
+glyph!(NOTE, r##"<path d="M4.4 2.4 15.2.4v10.9h-1.7V4L6.1 5.4v8H4.4z"/><path d="M.8 13.2a2.65 2.4 0 1 0 5.3 0 2.65 2.4 0 1 0-5.3 0zM9.9 11.2a2.65 2.4 0 1 0 5.3 0 2.65 2.4 0 1 0-5.3 0z"/>"##);
 glyph!(SEARCH, r##"<path d="M6.6 1.4a5.2 5.2 0 1 1 0 10.4 5.2 5.2 0 0 1 0-10.4z" fill="none" stroke="#fff" stroke-width="2.4"/><path d="m10.4 10.4 4.4 4.4" fill="none" stroke="#fff" stroke-width="2.8"/>"##);
 glyph!(CALENDAR, r##"<path d="M3.4.8h1.8v1.6h5.6V.8h1.8v1.6h2.2v12.8H1.2V2.4h2.2zM2.7 6v7.7h10.6V6z"/><path d="M4 7.2h1.8v1.6H4zM7.1 7.2h1.8v1.6H7.1zM10.2 7.2H12v1.6h-1.8zM4 10.6h1.8v1.6H4zM7.1 10.6h1.8v1.6H7.1z"/>"##);
 glyph!(HANDHELD, r##"<path d="M1.6 4h12.8c.9 0 1.4.5 1.4 1.4v5.2c0 .9-.5 1.4-1.4 1.4H1.6C.7 12 .2 11.5.2 10.6V5.4C.2 4.5.7 4 1.6 4zM3.9 5.2v5.6h8.2V5.2zM1.4 6.2v1.4h1.4V6.2zM13.2 6.2v1.4h1.4V6.2z"/>"##);
 glyph!(CARDS, r##"<path d="M1.4 2.6h8.4v10.8H1.4zM3 4.2v7.6h5.2V4.2z"/><path d="M10.8 3.4l3.8 1-2.5 9.4-1.3-.3z"/>"##);
 glyph!(CAST, r##"<path d="M1 2.4h14v11.2H9.4v-2h3.6V4.4H3v2.2H1z"/><path d="M1 11.6a2 2 0 0 1 2 2H1zM1 8.2a5.4 5.4 0 0 1 5.4 5.4H5A4 4 0 0 0 1 9.6z"/>"##);
 glyph!(HEADSET, r##"<path d="M3.2 3.8h9.6c1 0 1.6.5 1.7 1.4h.7c.4 0 .6.3.6.6v2.6c0 .4-.2.6-.6.6h-.7c-.3 2-1.3 3.2-3 3.2-1.4 0-2-1.6-3.5-1.6s-2.1 1.6-3.5 1.6c-1.7 0-2.7-1.2-3-3.2H.8c-.4 0-.6-.2-.6-.6V5.8c0-.3.2-.6.6-.6h.7c.1-.9.7-1.4 1.7-1.4z"/>"##);
+// In the window of the screenshots.
+glyph!(GRID_9, r##"<path d="M.4.4h4.3v4.3H.4zM5.9.4h4.3v4.3H5.9zM11.4.4h4.3v4.3h-4.3zM.4 5.9h4.3v4.3H.4zM5.9 5.9h4.3v4.3H5.9zM11.4 5.9h4.3v4.3h-4.3zM.4 11.4h4.3v4.3H.4zM5.9 11.4h4.3v4.3H5.9zM11.4 11.4h4.3v4.3h-4.3z"/>"##);
+glyph!(UPLOAD, r##"<path d="m8 .9 4.6 4.6-1.4 1.4L9 4.7v5.7H7V4.7L4.8 6.9 3.4 5.5z"/><path d="M.6 10.6h2.3v2.2h10.2v-2.2h2.3V15H.6z"/>"##);
+glyph!(BIN, r##"<path d="M5.9.9h4.2l1 1.9h3.3v1.9H1.6V2.8h3.3zM2.9 6.2h10.2l-.9 8.9H3.8z"/>"##);
+glyph!(EYE, r##"<path d="M1 8c1.7-2.9 4-4.3 7-4.3S13.3 5.1 15 8c-1.7 2.9-4 4.3-7 4.3S2.7 10.9 1 8zM8 5.3a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4z"/>"##);
+glyph!(COPY, r##"<path d="M1.4 4.6h2.8v8h6.4v2.6H1.4z"/><path d="M5.6.8h6l3 3v7.4h-9zM7 2.6V4h3.6V2.6zM7 5.4v1.4h5.8V5.4zM7 8.2v1.4h5.8V8.2z"/>"##);
+glyph!(NO_PICTURE, r##"<path d="M1 2.4h14v5l-2.6 2-2.5-2.2-3 2.4-2.3-2L1 9.8zM4.7 3.9a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6z"/><path d="m1 11.8 3.5-2.2 2.4 2 3-2.4 2.5 2.2 2.6-1.9v4.1H1z"/>"##);
+glyph!(LEFT, r##"<path d="M10.9 1.6 4.5 8l6.4 6.4" fill="none" stroke="#fff" stroke-width="2.3"/>"##);
+glyph!(RIGHT, r##"<path d="M5.1 1.6 11.5 8l-6.4 6.4" fill="none" stroke="#fff" stroke-width="2.3"/>"##);
+
 // The list of the settings window.
 glyph!(ACCOUNT, r##"<path d="M.8 2.4h14.4v11.2H.8zM3.6 6a1.8 1.8 0 1 0 3.6 0 1.8 1.8 0 1 0-3.6 0zM2.4 12v-.8c0-1.6 1.2-2.6 3-2.6s3 1 3 2.6v.8zM9.4 4.8v1.3h4V4.8zM9.4 7.6v1.3h4V7.6z"/>"##);
 glyph!(CONTACTS, r##"<circle cx="4.6" cy="5.2" r="2.1"/><path d="M.8 13.8v-2.6c0-2 1.4-3 3.8-3s3.8 1 3.8 3v2.6z"/><circle cx="11.7" cy="4" r="2.1"/><path d="M9.8 12.9v-1.8c0-1.3-.4-2.2-1.1-2.9.7-.7 1.7-1 3-1 2.4 0 3.6 1 3.6 3v2.7z"/>"##);
@@ -171,9 +190,9 @@ mod tests {
             DYNAMIC, BACK, FORWARD, NEWS, BELL, SCREEN, ADD, DOWNLOAD, FRIENDS, LOCK, MINIMISE, MAXIMISE, RESTORE, COG, ADD_ROUND, READY, GRIP, UNFOLD, FOLD, PENCIL,
             INSTALL, CLOSE, INFO, HEART, TO_TOP, CLOUD, CLOUD_DONE, CLOUD_WRONG, CLOCK, TROPHY, TOOLS, PERSON, PEOPLE, BURST, PAD, HIDDEN, MORE, PENGUIN,
             PLAYER, TOOL, PUZZLE, SPHERE, DONE, STAR, RETRY, PAPER, ALERT, ACCOUNT, CONTACTS, FAMILY, ADULT, CHILD, SHIELD, NOTICE, CART, GRID, SAVE, DRIVE, CLOUD_SYNC, PLAYING, WRENCH, ACCESS,
-            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
+            CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
-            FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE,
+            FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
             VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
             SMILE, FACE, RECENT, STICKER, TRASH, SPARKLES,
         ] {

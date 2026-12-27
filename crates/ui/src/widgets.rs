@@ -175,14 +175,16 @@ fn step(px: f32) -> Option<u32> {
 
 /// `url` with the size it's drawn at (`px`, in pixels), so the picture is
 /// decoded at that size instead of in full: `<url>#sir-fit=<cover|contain>,<w>x<h>`.
-/// Animations, unknown formats and very large draws keep the plain URL.
+/// Animations, unknown formats and very large draws keep the plain URL. A
+/// picture of this computer (`file://`) goes the same way: its loader only
+/// opens files that Aurora itself found.
 pub fn sized_url(url: &str, px: Vec2, cover: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url).as_bytes();
     let still = [b".jpg".as_slice(), b".jpeg", b".png", b".webp"].iter().any(|extension| {
         path.len() >= extension.len() && path[path.len() - extension.len()..].eq_ignore_ascii_case(extension)
     });
     match (still, step(px.x), step(px.y)) {
-        (true, Some(w), Some(h)) if url.starts_with("http") && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
+        (true, Some(w), Some(h)) if (url.starts_with("http") || url.starts_with("file://")) && !url.contains('#') => format!("{url}{SIZED}{},{w}x{h}", if cover { "cover" } else { "contain" }),
         _ => url.to_string(),
     }
 }
@@ -383,6 +385,44 @@ fn paint_capsule_texture(ui: &Ui, rect: Rect, url: &str, texture: egui::load::Si
     let band = banner.expand2(vec2(0.0, 3.0)).intersect(rect);
     ui.painter().rect_filled(band, CornerRadius::ZERO, Color32::from_black_alpha(75));
     egui::Image::from_texture(texture).paint_at(ui, banner);
+}
+
+/// Paint `url` at its own size from the middle of the top edge of `rect`: over
+/// all of it (CSS `repeat center top`) or, without `repeat`, once.
+pub fn tiled(ui: &Ui, rect: Rect, url: &str, repeat: bool) {
+    let Some(texture) = own_size(ui, url) else { return };
+    for (part, uv) in tiles(texture.size, rect, ui.clip_rect(), repeat) {
+        ui.painter().add(egui::Shape::image(texture.id, part, uv, Color32::WHITE));
+    }
+}
+
+/// `url` as a texture of its own size, `None` while it loads.
+/// shortcut: a picture over 2048 both ways comes out smaller, decode it in
+/// full if Steam ever has one that large.
+pub fn own_size(ui: &Ui, url: &str) -> Option<egui::load::SizedTexture> {
+    load(ui, url, Vec2::splat(2048.0 / ui.ctx().pixels_per_point()), true).1
+}
+
+/// Where the copies of a picture of size `tile` stand in the visible part of `rect`, and which part of it each shows.
+fn tiles(tile: Vec2, rect: Rect, seen: Rect, repeat: bool) -> Vec<(Rect, Rect)> {
+    let seen = rect.intersect(seen);
+    if tile.min_elem() < 8.0 || !seen.is_positive() {
+        return Vec::new();
+    }
+    let origin = pos2((rect.center().x - tile.x / 2.0).round(), rect.top());
+    let steps = |start: f32, end: f32, origin: f32, size: f32| if repeat { ((start - origin) / size).floor() as i32..((end - origin) / size).ceil() as i32 } else { 0..1 };
+    let mut out = Vec::new();
+    for j in steps(seen.top(), seen.bottom(), origin.y, tile.y) {
+        for i in steps(seen.left(), seen.right(), origin.x, tile.x) {
+            let whole = Rect::from_min_size(origin + tile * vec2(i as f32, j as f32), tile);
+            // Cut at the edges, not squeezed.
+            let part = whole.intersect(rect);
+            if part.is_positive() {
+                out.push((part, Rect::from_min_max(((part.min - whole.min) / tile).to_pos2(), ((part.max - whole.min) / tile).to_pos2())));
+            }
+        }
+    }
+    out
 }
 
 /// Draw the first of `urls` that exists, covering `rect`. A later URL is only
@@ -1023,8 +1063,20 @@ fn control_height(t: &Theme, height: f32) -> f32 {
     if t.widget_style == WidgetStyle::Adwaita { height.max(t.native_metrics.map(|m| m.min_height).unwrap_or(34.0)) } else { height }
 }
 
+fn shows_focus() -> egui::Id {
+    egui::Id::unique("w-shows-focus")
+}
+
+/// Mark the control that has the keyboard in every theme. For Big Picture: a
+/// controller moves between the buttons of a window, and nothing else says
+/// which one it is on.
+pub fn show_focus(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(shows_focus(), on));
+}
+
 fn focus_ring(ui: &Ui, t: &Theme, response: &Response, rect: Rect) {
-    if t.widget_style == WidgetStyle::Adwaita && response.has_focus() && ui.is_enabled() {
+    let marked = || t.widget_style == WidgetStyle::Adwaita || ui.data(|d| d.get_temp(shows_focus())).unwrap_or(false);
+    if response.has_focus() && ui.is_enabled() && marked() {
         ui.painter().rect_stroke(rect.expand(2.0), t.corner_small(), Stroke::new(2.0, t.accent), StrokeKind::Outside);
     }
 }
@@ -1882,6 +1934,27 @@ mod markup_tests {
     }
 
     #[test]
+    fn the_button_with_the_keyboard_is_marked_when_asked() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let theme = crate::Theme::aurora();
+        let rings = |on: bool| {
+            super::show_focus(&ctx, on);
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                for label in ["Turn Off System", "Cancel"] {
+                    let button = super::button(ui, &theme, None, label, super::Kind::Ghost, super::Size::Md);
+                    super::autofocus(&button, label == "Cancel");
+                }
+            });
+            output.textures_delta.clear();
+            let ring = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == theme.accent);
+            output.shapes.iter().filter(|s| ring(s)).count()
+        };
+        rings(false);
+        assert_eq!((rings(false), rings(true)), (0, 1));
+    }
+
+    #[test]
     fn placeholders_pulse_only_while_a_picture_is_on_its_way() {
         use egui::load::{ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1931,6 +2004,24 @@ mod markup_tests {
         let id = super::pending_id(&ctx);
         ctx.data_mut(|d| d.insert_temp(id, u64::MAX));
         assert_eq!(sleeps(&data), 5000);
+    }
+
+    #[test]
+    fn a_pattern_repeats_from_the_middle_of_the_top_edge() {
+        use egui::{Rect, pos2, vec2};
+        let page = Rect::from_min_size(pos2(0.0, 100.0), vec2(1250.0, 4000.0));
+        // Scrolled by 700: the row that begins at 600 above the window is cut by it, not by the page.
+        let seen = Rect::from_min_size(pos2(0.0, 800.0), vec2(1250.0, 900.0));
+        let tiles = super::tiles(vec2(500.0, 500.0), page, seen, true);
+        assert_eq!(tiles.len(), 9);
+        assert_eq!(tiles[1].0, Rect::from_min_size(pos2(375.0, 600.0), vec2(500.0, 500.0)));
+        // The outer ones show three quarters of themselves.
+        assert_eq!(tiles[0], (Rect::from_min_max(pos2(0.0, 600.0), pos2(375.0, 1100.0)), Rect::from_min_max(pos2(0.25, 0.0), pos2(1.0, 1.0))));
+        // Once, cut at the sides and below.
+        let top = Rect::from_min_size(pos2(0.0, 100.0), vec2(1250.0, 600.0));
+        let once = super::tiles(vec2(2500.0, 800.0), top, top, false);
+        assert_eq!(once, [(top, Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 0.75)))]);
+        assert!(super::tiles(vec2(500.0, 500.0), page, Rect::from_min_size(pos2(0.0, 0.0), vec2(1250.0, 90.0)), true).is_empty());
     }
 
     #[test]

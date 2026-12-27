@@ -47,6 +47,8 @@ pub struct State {
     /// Names of games not in your library.
     pub app_names: HashMap<AppId, String>,
     pub email: Option<(String, bool)>,
+    /// Steam said that the account is limited: it bought nothing yet.
+    pub limited: bool,
     /// Last Steam Cloud result per game, and games syncing right now.
     pub cloud: HashMap<AppId, model::CloudReport>,
     pub cloud_syncing: std::collections::HashSet<AppId>,
@@ -80,6 +82,10 @@ pub struct State {
     pub private_apps: Option<std::collections::HashSet<AppId>>,
     /// Your own review of each game looked up (`None`: none written).
     pub my_reviews: HashMap<AppId, Result<Option<model::UserReview>, String>>,
+    /// What your friends wrote about each game that was looked at.
+    pub friend_reviews: HashMap<AppId, Result<Vec<model::AppReview>, String>>,
+    /// Your votes on reviews since the start of Aurora. Steam's lists don't say how you voted before.
+    pub review_votes: HashMap<u64, model::ReviewVote>,
     /// The store's personal picks for this account (after sign-in).
     pub store_recs: Option<model::StoreRecommendations>,
     pub groups: HashMap<SteamId, Result<Vec<model::UserGroup>, String>>,
@@ -112,6 +118,8 @@ pub struct State {
     pub purchases: Option<Result<model::PurchasePage, String>>,
     pub licenses: Option<Result<Vec<model::License>, String>>,
     pub family: Option<Result<model::FamilyStatus, String>>,
+    /// Who in the family plays which game, as Steam last said.
+    pub family_running: HashMap<AppId, Vec<SteamId>>,
     /// Sequence number and outcome of the most recent family management action.
     pub family_action: Option<(u64, Result<model::FamilyActionDone, String>)>,
     pub support_messages: HashMap<String, Result<Vec<model::SupportMessage>, String>>,
@@ -153,7 +161,8 @@ pub struct State {
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
     pub cart: Option<Vec<model::CartLine>>,
-    pub license_count: usize,
+    /// The packages the account has a license of. A game can come in several.
+    pub packages: std::collections::HashSet<u32>,
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
@@ -196,6 +205,8 @@ pub struct State {
     pub guard_error: Option<String>,
     /// Community pages loaded so far (Workshop items, guides, discussions).
     pub hub: crate::hub::Cache,
+    /// The Workshop, the Market and Steam's forums, as far as they were opened.
+    pub web_pages: crate::web_pages::Cache,
     /// Online, offline mode, or reconnecting.
     pub link: crate::Link,
     /// Play time recorded while not connected: game -> (seconds in all,
@@ -280,7 +291,9 @@ impl State {
                     self.call_lines.clear();
                     self.family = None;
                     self.family_action = None;
+                    self.family_running.clear();
                     self.private_apps = None;
+                    self.packages.clear();
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
@@ -288,7 +301,10 @@ impl State {
                     self.emoticons = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
+                    self.friend_reviews.clear();
+                    self.review_votes.clear();
                     self.wallet_country.clear();
+                    self.limited = false;
                 }
                 self.phase = Phase::LoggedIn;
                 self.steam_id = *steam_id;
@@ -428,6 +444,7 @@ impl State {
             Event::WorkshopTags { .. } => {}
             Event::RelaunchForSteamDrm { .. } => {}
             Event::AppNames(list) => self.app_names.extend(list.iter().cloned()),
+            Event::LimitedAccount(limited) => self.limited = *limited,
             Event::Email { address, validated } => self.email = Some((address.clone(), *validated)),
             Event::Regions(_) => {}
             Event::SteamCollections(_) | Event::SteamCollectionsSaved { .. } | Event::PlayNext(_) => {}
@@ -497,6 +514,7 @@ impl State {
                     self.family = Some(result.clone());
                 }
             }
+            Event::FamilyRunning(running) => self.family_running = running.clone(),
             Event::PreferredCopyChanged { steam_id, family_id, app_id, lender, result, .. } => {
                 if self.phase == Phase::LoggedIn
                     && self.steam_id == *steam_id
@@ -547,7 +565,15 @@ impl State {
                 }
             }
             // Asked for by an account that has signed out since.
-            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::Achievements { steam_id, .. } | Event::AchievementProgress { steam_id, .. } | Event::GamePage { steam_id, .. } | Event::FriendReviews { steam_id, .. } if *steam_id != self.steam_id => {}
+            Event::FriendReviews { app_id, result, .. } => {
+                self.friend_reviews.insert(*app_id, result.clone());
+            }
+            Event::ReviewVoted { review, vote, result: Ok(()) } => {
+                // One vote at a time, as on Steam's pages.
+                self.review_votes.insert(*review, *vote);
+            }
+            Event::ReviewVoted { .. } => {}
             Event::Achievements { app_id, result, .. } => {
                 if let Ok(list) = result {
                     let unlocked = list.iter().filter(|a| a.unlocked).count() as u32;
@@ -566,7 +592,7 @@ impl State {
                     self.achievements.insert(*app, (*unlocked, *total));
                 }
             }
-            Event::Licenses { count } => self.license_count = *count,
+            Event::Licenses(packages) => self.packages = packages.iter().copied().collect(),
             Event::Apps(apps) => {
                 for a in apps.iter() {
                     for path in &a.art {
@@ -891,7 +917,7 @@ impl State {
             }
             Event::SteamTools(list) => self.tools = list.clone(),
             Event::ToolRemoved { .. } => {}
-            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::LaunchCancelled { app_id } => {
+            Event::AntiCheatWarning { app_id, .. } | Event::ToolsMissing { app_id, .. } | Event::SharedCopyInUse { app_id, .. } | Event::LaunchCancelled { app_id } => {
                 if self.launching == Some(*app_id) {
                     self.launching = None;
                 }
@@ -903,6 +929,8 @@ impl State {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
             Event::ChatAttachmentFailed(_) => {}
+            // The page of the screenshots keeps them.
+            Event::Screenshots(_) => {}
             Event::Error(msg) => {
                 if self.playing.is_none() {
                     self.launching = None;
@@ -914,7 +942,13 @@ impl State {
                     self.launching = None;
                 }
             }
-            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } => {}
+            Event::WorkshopSubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], true),
+            Event::WorkshopUnsubscribed { file_id, result: Ok(()) } => self.hub.subscribe(&[*file_id], false),
+            Event::WorkshopChanged { on, off } => {
+                self.hub.subscribe(on, true);
+                self.hub.subscribe(off, false);
+            }
+            Event::KeyActivated(_) | Event::WorkshopUnsubscribed { .. } | Event::WorkshopChangeDone { .. } => {}
             Event::WorkshopResults { .. } | Event::WorkshopSubscribed { .. } | Event::WorkshopSync { .. } | Event::FreeLicense { .. } => {}
             Event::Download(d) => {
                 self.downloads.insert(d.app_id, d.clone());
@@ -981,10 +1015,16 @@ impl State {
                 self.launch_modes.insert(*app_id, mode.clone());
             }
             Event::Hub(r) => self.hub.apply(r),
+            Event::WebPage(r) => self.web_pages.apply(r),
             Event::ConnectionError { message, .. } => {
                 *self = State { last_error: Some(message.clone()), ..Default::default() };
             }
-            Event::Link(l) => self.link = *l,
+            Event::Link(l) => {
+                self.link = *l;
+                if !self.online() {
+                    self.family_running.clear();
+                }
+            }
             Event::OfflinePlaytime(list) => self.offline_playtime = list.iter().map(|&(a, total, pending)| (a, (total, pending))).collect(),
             Event::CloudPending(list) => self.cloud_pending = list.iter().copied().collect(),
             Event::CloudSkipped { .. } => {}
@@ -1019,6 +1059,12 @@ impl State {
     /// Connected to Steam (not offline mode, not reconnecting).
     pub fn online(&self) -> bool {
         self.link == crate::Link::Online
+    }
+
+    /// Whether this running game can be told to join somebody. It can on our
+    /// steamclient, but not on Valve's (the windowless host, the official client).
+    pub fn hears_joins(&self, app_id: AppId) -> bool {
+        self.launch_modes.get(&app_id) == Some(&crate::LaunchMode::Aurora)
     }
 
     pub fn me(&self) -> Option<&Persona> {
@@ -1324,6 +1370,40 @@ mod family_tests {
     }
 
     #[test]
+    fn only_games_on_our_steamclient_hear_a_join() {
+        use crate::LaunchMode;
+        let mut state = State::default();
+        assert!(!state.hears_joins(10));
+        for (mode, hears) in [
+            (LaunchMode::Aurora, true),
+            (LaunchMode::HeadlessHost { steam_drm: false }, false),
+            (LaunchMode::OfficialSteam { anti_cheat: "Steam".into() }, false),
+            (LaunchMode::NoSteam { reason: String::new() }, false),
+        ] {
+            state.apply(&Event::LaunchMode { app_id: 10, mode });
+            assert_eq!(state.hears_joins(10), hears);
+        }
+    }
+
+    #[test]
+    fn votes_and_reviews_of_friends_belong_to_the_account() {
+        use model::ReviewVote::*;
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        let reviews = |steam_id| Event::FriendReviews { steam_id, app_id: 570, result: Ok(vec![Default::default()]) };
+        state.apply(&login(20));
+        state.apply(&reviews(20));
+        state.apply(&Event::ReviewVoted { review: 1, vote: Helpful, result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: Funny(true), result: Ok(()) });
+        state.apply(&Event::ReviewVoted { review: 1, vote: NotHelpful, result: Err("no".into()) });
+        assert_eq!(state.review_votes[&1], Funny(true), "a refused vote changes nothing");
+        // Somebody else signs in, then the last answer for the first account comes.
+        state.apply(&login(30));
+        state.apply(&reviews(20));
+        assert!(state.review_votes.is_empty() && state.friend_reviews.is_empty());
+    }
+
+    #[test]
     fn a_list_without_friends_is_not_one_that_has_yet_to_come() {
         let mut state = State::default();
         let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
@@ -1336,6 +1416,19 @@ mod family_tests {
         assert!(state.friends_loaded);
         state.apply(&login(30));
         assert!(!state.friends_loaded);
+    }
+
+    #[test]
+    fn packages_belong_to_the_account() {
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        state.apply(&login(20));
+        state.apply(&Event::Licenses(vec![7, 8]));
+        // The connection came back, then somebody else signs in.
+        state.apply(&login(20));
+        assert!(state.packages.contains(&7));
+        state.apply(&login(30));
+        assert!(state.packages.is_empty());
     }
 
     #[test]

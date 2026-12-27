@@ -689,7 +689,7 @@ fn group_message_body(
             super::chat_render::render_media(ui, t, &m.media);
             if let Some(inv) = &m.invite {
                 let mut join = None;
-                game_invite_card(ui, t, state, inv, m.from == state.steam_id, &mut join);
+                game_invite_card(ui, t, state, inv, m.from, &mut join);
                 if let Some(a) = join {
                     actions.push(a);
                 }

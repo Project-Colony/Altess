@@ -173,6 +173,9 @@ pub struct OwnedApp {
     /// (app info `config/app_mappings`), so it doesn't expect scout's libraries.
     #[serde(default)]
     pub newer_linux_runtime: bool,
+    /// Screenshots of the game can't be shared (app info `common/disable_user_media_upload`).
+    #[serde(default)]
+    pub no_media_upload: bool,
 }
 
 /// The place of a game's logo on its library picture, from its app info
@@ -388,11 +391,23 @@ pub struct WorkshopTagCategory {
     pub tags: Vec<(String, String)>,
 }
 
+/// What the store sells. Packages and bundles are numbered apart, so the
+/// number alone does not tell two of them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Article {
+    Package(u32),
+    /// Several packages with a discount.
+    Bundle(u32),
+}
+
 /// One line in the shopping cart.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CartLine {
     pub line_item_id: u64,
     pub package_id: u32,
+    /// Not 0 when the line is a bundle: it has no package then.
+    #[serde(default)]
+    pub bundle_id: u32,
     /// Formatted price as Steam shows it.
     pub price: String,
     /// Friend's account id when bought as a gift.
@@ -400,6 +415,12 @@ pub struct CartLine {
     /// A gift (Steam's "This is a gift"), with or without a recipient yet.
     #[serde(default)]
     pub is_gift: bool,
+}
+
+impl CartLine {
+    pub fn article(&self) -> Article {
+        if self.bundle_id != 0 { Article::Bundle(self.bundle_id) } else { Article::Package(self.package_id) }
+    }
 }
 
 /// Live state of one download, as shown on the Downloads page.
@@ -650,13 +671,19 @@ impl Persona {
 
     /// Launch arguments that join them in their game, if Steam says how.
     pub fn join_args(&self) -> Option<String> {
+        self.join().map(|(_, connect)| connect)
+    }
+
+    /// The same, and whose game it is. That is 0 for the address of a server:
+    /// a running game is told the address then, and not who plays there.
+    pub fn join(&self) -> Option<(SteamId, String)> {
         if let Some(tokens) = self.connect.as_deref().and_then(|c| safe_connect_tokens(c).ok()).filter(|t| !t.is_empty()) {
-            return Some(tokens.join(" "));
+            return Some((self.steam_id, tokens.join(" ")));
         }
         if let Some(s) = self.server.as_deref().map(str::trim).filter(|s| is_safe_host_port(s)) {
-            return Some(format!("+connect {s}"));
+            return Some((0, format!("+connect {s}")));
         }
-        self.lobby.map(|l| format!("+connect_lobby {l}"))
+        self.lobby.map(|l| (self.steam_id, format!("+connect_lobby {l}")))
     }
 
     pub fn in_game(&self) -> bool {
@@ -692,6 +719,26 @@ fn is_safe_connect_password(s: &str) -> bool {
         && !s.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '\\'))
 }
 
+/// "-connect=HOST" with "-port=N" and "-password=PW" if they are given
+/// (Bohemia's engines: Arma, DayZ), each once and in any order.
+fn dash_connect_tokens(tokens: &[&str]) -> Option<Vec<String>> {
+    let (mut host, mut port, mut password) = (None, None, None);
+    for t in tokens {
+        let (key, value) = t.split_once('=')?;
+        let slot = match key {
+            "-connect" if is_safe_host_port(value) => &mut host,
+            "-port" if is_u64_digits(value) && value.parse::<u16>().is_ok() => &mut port,
+            "-password" if is_safe_connect_password(value) => &mut password,
+            _ => return None,
+        };
+        if slot.replace(*t).is_some() {
+            return None;
+        }
+    }
+    host?;
+    Some([host, port, password].into_iter().flatten().map(String::from).collect())
+}
+
 /// Validate an untrusted remote join/invite `connect` string into argv tokens.
 /// Empty or whitespace-only strings return `Ok(Vec::new())`.
 pub fn safe_connect_tokens(connect: &str) -> Result<Vec<String>, &'static str> {
@@ -710,7 +757,7 @@ pub fn safe_connect_tokens(connect: &str) -> Result<Vec<String>, &'static str> {
         ["+connect", addr, "+password", pw] if is_safe_host_port(addr) && is_safe_connect_password(pw) => {
             Ok(vec!["+connect".into(), (*addr).into(), "+password".into(), (*pw).into()])
         }
-        _ => Err("unsafe connect arguments"),
+        _ => dash_connect_tokens(&tokens).ok_or("unsafe connect arguments"),
     }
 }
 
@@ -1412,6 +1459,14 @@ pub struct AppReview {
     pub early_access: bool,
     /// The player got the game for free.
     pub free: bool,
+}
+
+/// A vote on somebody's review. Only "funny" can be taken back (`false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewVote {
+    Helpful,
+    NotHelpful,
+    Funny(bool),
 }
 
 /// A game's reviews: the summary and one or more pages of reviews.
@@ -3552,6 +3607,11 @@ mod trade_url_tests {
         assert_eq!(ok_srv.join_args().as_deref(), Some("+connect 192.168.1.5:27015"));
         let ok_v6 = Persona { server: Some("[2001:db8::1]:27015".into()), ..Default::default() };
         assert_eq!(ok_v6.join_args().as_deref(), Some("+connect [2001:db8::1]:27015"));
+        // A server is joined by its address, a lobby or what the game says through the friend.
+        let at = |connect: Option<&str>, server: Option<&str>| super::Persona { steam_id: 7, connect: connect.map(Into::into), server: server.map(Into::into), lobby: Some(42), ..Default::default() }.join().unwrap();
+        assert_eq!(at(None, Some("1.2.3.4:27015")), (0, "+connect 1.2.3.4:27015".into()));
+        assert_eq!(at(Some("+connect 1.2.3.4:27015"), Some("1.2.3.4:27015")), (7, "+connect 1.2.3.4:27015".into()));
+        assert_eq!(at(None, None), (7, "+connect_lobby 42".into()));
 
         for bad in [
             "1.2.3.4:27015 --gpu-launcher=/bin/sh",
@@ -3569,6 +3629,7 @@ mod trade_url_tests {
             "LD_PRELOAD=/tmp/x.so /bin/sh %command%",
             "%command%",
             "+connect 1.2.3.4:27015 +password %COMMAND%",
+            "-connect=1.2.3.4 -password=%COMMAND%",
             "--gpu-launcher=/bin/sh",
             "+exec autoexec.cfg",
         ] {

@@ -20,6 +20,7 @@ mod launch;
 pub mod shaders;
 mod installscript;
 pub mod market;
+pub mod web_pages;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
@@ -57,6 +58,7 @@ pub(crate) fn http() -> reqwest::Client {
 pub mod offline;
 pub mod game_page;
 mod private_apps;
+pub mod screenshots;
 mod friend_categories;
 pub mod support;
 pub mod voice;
@@ -156,7 +158,10 @@ pub enum Command {
     /// The player accepted an invite (or "Join game") for a game that's
     /// running: hand it to the game like Steam does (GameLobbyJoinRequested_t
     /// for "+connect_lobby <id>", else GameRichPresenceJoinRequested_t).
-    /// Start a game that isn't running with `connect` as its arguments instead.
+    /// Only games on our steamclient hear it ([`State::hears_joins`]). `friend`
+    /// is whose game it is; with 0, "+connect <address>" is a server that the
+    /// player picked (GameServerChangeRequested_t). Start a game that isn't
+    /// running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
     /// Send `text` as it was typed.
     SendMessage { to: SteamId, text: String },
@@ -307,6 +312,10 @@ pub enum Command {
     /// Write or replace your review of a game.
     PostReview { app_id: AppId, text: String, recommended: bool, public: bool, allow_comments: bool, language: String },
     DeleteReview { app_id: AppId },
+    /// What your friends wrote about a game.
+    LoadFriendReviews { app_id: AppId },
+    /// Vote on somebody's review: only for a click of the user.
+    VoteReview { review: u64, vote: model::ReviewVote },
     /// The store's personal picks (discovery queues, friends, tags).
     LoadStoreRecommendations { language: String },
     /// The groups a profile belongs to.
@@ -422,6 +431,10 @@ pub enum Command {
     /// EPublishedFileQueryType (0 top rated, 1 newest, 3 trending, 9 most subscribed, 12 text search).
     WorkshopQuery { request_id: u64, app_id: AppId, query_type: u32, page: u32, search: String, days: u32, tags: Vec<String> },
     WorkshopSubscribe { app_id: AppId, file_id: u64 },
+    /// Subscribe to the items `add` of a game's Workshop, and unsubscribe from
+    /// `remove`, which also deletes their files. With `only`, every other
+    /// subscription of the game goes too.
+    WorkshopChange { app_id: AppId, add: Vec<u64>, remove: Vec<u64>, only: bool },
     /// Check an installed game's files against Steam's manifests, shown on
     /// the Downloads page like Steam's "Verify integrity of game files".
     VerifyGame { game: model::InstalledGame, steam_root: PathBuf },
@@ -459,13 +472,17 @@ pub enum Command {
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
     /// already for a friend).
-    CartAdd { package_id: u32, gift: bool, gift_to: Option<SteamId> },
+    CartAdd { article: model::Article, gift: bool, gift_to: Option<SteamId> },
     /// Switch a cart line between "For my account" and "This is a gift"
     /// (optionally for a friend), like the dropdown in Steam's cart.
     CartModify { line_item_id: u64, gift: bool, gift_to: Option<SteamId> },
     CartRemove { line_item_id: u64 },
     /// Community pages: Workshop items, guides, discussions, hub, achievements.
     Hub(hub::Request),
+    /// Your screenshots on Steam: list, upload, delete.
+    Screenshots(screenshots::Request),
+    /// A page of steamcommunity.com that Aurora draws itself: Workshop, Market, forums.
+    WebPage(web_pages::Request),
     /// Show a page of Steam's website in a window of Aurora, signed in.
     OpenWebPage(web_window::WebPage),
     /// Voice chat: calls, its settings and the microphone test.
@@ -583,6 +600,8 @@ impl std::fmt::Debug for Command {
             Command::LoadMyReview { app_id } => f.debug_struct("LoadMyReview").field("app_id", app_id).finish(),
             Command::PostReview { app_id, text, recommended, public, allow_comments, language } => f.debug_struct("PostReview").field("app_id", app_id).field("text", text).field("recommended", recommended).field("public", public).field("allow_comments", allow_comments).field("language", language).finish(),
             Command::DeleteReview { app_id } => f.debug_struct("DeleteReview").field("app_id", app_id).finish(),
+            Command::LoadFriendReviews { app_id } => f.debug_struct("LoadFriendReviews").field("app_id", app_id).finish(),
+            Command::VoteReview { review, vote } => f.debug_struct("VoteReview").field("review", review).field("vote", vote).finish(),
             Command::LoadStoreRecommendations { language } => f.debug_struct("LoadStoreRecommendations").field("language", language).finish(),
             Command::LoadGroups { steam_id } => f.debug_struct("LoadGroups").field("steam_id", steam_id).finish(),
             Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
@@ -643,6 +662,7 @@ impl std::fmt::Debug for Command {
             Command::DownloadLimits { limit_kbps, concurrency } => f.debug_struct("DownloadLimits").field("limit_kbps", limit_kbps).field("concurrency", concurrency).finish(),
             Command::UnsubscribeWorkshop { app_id, file_id } => f.debug_struct("UnsubscribeWorkshop").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::WorkshopQuery { request_id, app_id, query_type, page, search, days, tags } => f.debug_struct("WorkshopQuery").field("request_id", request_id).field("app_id", app_id).field("query_type", query_type).field("page", page).field("search", search).field("days", days).field("tags", tags).finish(),
+            Command::WorkshopChange { app_id, add, remove, only } => f.debug_struct("WorkshopChange").field("app_id", app_id).field("add", add).field("remove", remove).field("only", only).finish(),
             Command::WorkshopSubscribe { app_id, file_id } => f.debug_struct("WorkshopSubscribe").field("app_id", app_id).field("file_id", file_id).finish(),
             Command::VerifyGame { game, steam_root } => f.debug_struct("VerifyGame").field("game", game).field("steam_root", steam_root).finish(),
             Command::CancelVerify { app_id } => f.debug_struct("CancelVerify").field("app_id", app_id).finish(),
@@ -664,11 +684,13 @@ impl std::fmt::Debug for Command {
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
             Command::MaybePaid => f.write_str("MaybePaid"),
             Command::LoadCart => f.write_str("LoadCart"),
-            Command::CartAdd { package_id, gift, gift_to } => f.debug_struct("CartAdd").field("package_id", package_id).field("gift", gift).field("gift_to", gift_to).finish(),
+            Command::CartAdd { article, gift, gift_to } => f.debug_struct("CartAdd").field("article", article).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
+            Command::Screenshots(_) => f.write_str("Screenshots"),
+            Command::WebPage(req) => f.debug_tuple("WebPage").field(req).finish(),
             Command::OpenWebPage(_) => f.write_str("OpenWebPage"),
             Command::Voice(op) => f.debug_tuple("Voice").field(op).finish(),
             Command::LogOut => f.write_str("LogOut"),
@@ -710,8 +732,8 @@ pub enum Event {
     CloudSkipped { app_id: AppId },
     LoggedIn { steam_id: SteamId, account: String },
     AccountInfo { persona_name: String, country: String },
-    /// Number of licenses; owned apps follow in [`Event::Apps`].
-    Licenses { count: usize },
+    /// The packages the account has a license of; owned apps follow in [`Event::Apps`].
+    Licenses(Vec<u32>),
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
@@ -740,6 +762,10 @@ pub enum Event {
     /// redistributables aren't installed. Send the launch again with
     /// [`LaunchArgs::without_tools`] to start on what there is.
     ToolsMissing { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, skip_cloud: bool, missing: tools::Missing },
+    /// Launch paused because members of the family (`playing`) play every copy
+    /// of a game that isn't yours. Steam tells late, so this is a question: send
+    /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
+    SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
@@ -806,6 +832,8 @@ pub enum Event {
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },
+    /// Whether Steam limits your account, as long as it bought nothing.
+    LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
@@ -856,6 +884,10 @@ pub enum Event {
     MyReview { app_id: AppId, result: Result<Option<model::UserReview>, String> },
     /// A review was posted (`deleted`: removed) or failed.
     ReviewSaved { app_id: AppId, deleted: bool, result: Result<(), String> },
+    /// The reviews of a game by the friends of `steam_id`.
+    FriendReviews { steam_id: SteamId, app_id: AppId, result: Result<Vec<model::AppReview>, String> },
+    /// Steam took a vote on a review, or refused it.
+    ReviewVoted { review: u64, vote: model::ReviewVote, result: Result<(), String> },
     StoreRecommendations(model::StoreRecommendations),
     TradeOfferSent { partner: SteamId, result: Result<model::TradeOfferSent, String> },
     Groups { steam_id: SteamId, result: Result<Vec<model::UserGroup>, String> },
@@ -877,6 +909,8 @@ pub enum Event {
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),
     Family { steam_id: SteamId, result: Result<model::FamilyStatus, String> },
+    /// Who in the family plays which game now, all of them each time.
+    FamilyRunning(std::collections::HashMap<AppId, Vec<SteamId>>),
     /// Steam's response to a preferred-copy change from the Library.
     PreferredCopyChanged { request_id: u64, steam_id: SteamId, family_id: u64, app_id: AppId, lender: SteamId, result: Result<(), String> },
     /// Outcome of a Steam Family management action.
@@ -913,6 +947,12 @@ pub enum Event {
     WorkshopUnsubscribed { file_id: u64, result: Result<(), String> },
     WorkshopResults { request_id: u64, total: u64, items: Vec<model::WorkshopEntry> },
     WorkshopSubscribed { file_id: u64, result: Result<(), String> },
+    /// A part of a [`Command::WorkshopChange`] is done: items that are
+    /// subscribed to now, and items that no longer are.
+    WorkshopChanged { on: Vec<u64>, off: Vec<u64> },
+    /// All of it is done: how many came and went, and how many Steam refused,
+    /// with its last reason.
+    WorkshopChangeDone { on: usize, off: usize, failed: usize, why: String },
     /// A verification ended (its row leaves the Downloads page).
     VerifyFinished { app_id: AppId, result: Result<local::manage::VerifyReport, String> },
     /// `to`: the library folder that gets the game.
@@ -950,6 +990,10 @@ pub enum Event {
     Error(String),
     /// Answer to a [`Command::Hub`] request.
     Hub(hub::Response),
+    /// Answer to a [`Command::Screenshots`] request.
+    Screenshots(screenshots::Response),
+    /// Answer to a [`Command::WebPage`] request.
+    WebPage(web_pages::Response),
     Voice(model::voice::VoiceEvent),
 }
 

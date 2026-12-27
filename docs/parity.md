@@ -40,7 +40,7 @@ adding funds included.
 | Account details: email, phone, Steam Guard and authenticator with dates, password and email change dates, store country, wallet, VAC | Done, native (Credentials service) |
 | Purchase history with "load more", refunds marked | Done, native (read from Steam's history page, like Steam's client) |
 | Licenses and product key activations, searchable | Done, native |
-| Steam Families: members, roles, cooldowns, invites, shared library with owners | Done, native (FamilyGroups service). Inviting, removing and limits open Steam's website |
+| Steam Families: members, roles, cooldowns, invites, shared library with owners, a question before a shared game whose copies are all in use | Done, native (FamilyGroups service). Inviting, removing and limits open Steam's website |
 | Changing email, password, phone, Steam Guard | Open Steam's website (they need Steam's own confirmation) |
 
 ## Offline mode and reconnecting
@@ -123,6 +123,7 @@ All native, no web view.
 | --- | --- |
 | Profiles: background, avatar frame, level, badges, showcases, comments (read and post) | Done |
 | Someone's games, inventory, screenshots, artwork, videos, Workshop items and guides | Done |
+| Your own screenshots, on this computer and on your profile: share with a caption, spoiler tag and visibility, save, send to a chat, delete | Done, with the profile's list in the Steam Desktop theme. Uploading and deleting there weren't tried with a real account. Not for games that aren't from Steam |
 | Community hub per game: screenshots, artwork, videos, news | Done |
 | Workshop item pages: media, description, required items, change notes, comments; subscribe, rate, favorite | Done. Rating and favoriting weren't tested on a real account |
 | Guides: list, sorts, search, reader with contents | Done |
@@ -170,7 +171,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | Workshop (`ISteamUGC`): queries, subscriptions, votes, favorites, downloads, publishing/updating | Done (publishing supports create, metadata/tags/visibility, preview & single-file cloud content, delete; multi-file depot uploads not yet supported) |
 | Inventory (`ISteamInventory`): items, drops, promos, crafting, properties, item definitions | Done (item definitions load via CM / Web API with local digest cache; no purchases) |
 | Server browser (`ISteamMatchmakingServers`): internet and LAN lists, ping, players, rules | Done |
-| Screenshots (`ISteamScreenshots`) into the Steam screenshot folder | Done. Not uploaded |
+| Screenshots (`ISteamScreenshots`) into the Steam screenshot folder | Done. They enter Steam's own list once they are shared |
 | Steam Input on Xbox-style pads with the game's bindings, plus SDL3 gyro/accel (`GetMotionData`) | Done. No trackpads or binding panel |
 | Hosting game servers (`ISteamGameServer`, `ISteamGameServerStats`) | Partly: local/listen server lifecycle, metadata, A2S_INFO/PLAYER/RULES responder, fail-closed Steam auth ticket validation and server stats; public master-server registration needs a separate Steam GS connection |
 

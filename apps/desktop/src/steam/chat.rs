@@ -1076,7 +1076,7 @@ impl<'a, C: Sender> Shown<'a, C> {
         chat_render::render_media(ui, &self.links, m.media);
         ui.spacing_mut().item_spacing = CARD_SPACING;
         if let Some(invite) = m.invite {
-            game_invite_card(ui, self.t, self.state, invite, mine, join);
+            game_invite_card(ui, self.t, self.state, invite, m.from, join);
         }
         if let Some(invite) = m.group_invite {
             group_chat::invite_card(ui, self.t, self.state, self.client, invite, mine, join);

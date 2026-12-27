@@ -14,6 +14,7 @@ pub const USER: &str = "\u{E4C2}";
 pub const SHIELD: &str = "\u{E40C}";
 pub const FOLDER: &str = "\u{E256}";
 pub const POWER: &str = "\u{E3DA}";
+pub const MOON: &str = "\u{E330}";
 pub const DOWNLOAD: &str = "\u{E20C}";
 pub const LIST: &str = "\u{E2F0}";
 pub const GRID: &str = "\u{E464}";
