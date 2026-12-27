@@ -8,7 +8,7 @@ use super::{effects, glyphs};
 use crate::builtin::community::Sender;
 use crate::builtin::emoticons::{self, Kind};
 use client::{Command, State as Client};
-use egui::{Align2, Color32, Context, CornerRadius, Id, Key, Modifiers, Popup, Rect, Response, Role, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align2, Color32, Context, CornerRadius, Id, Key, Popup, Rect, Response, Role, ScrollArea, Sense, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2};
 use i18n::t;
 use model::MessageReaction;
 use model::chat::{Owned, recent};
@@ -139,7 +139,11 @@ pub fn contents(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, ef
     let (all, _) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
     let id = ui.scope_id().with("emoticon-picker");
     let pass = ui.ctx().cumulative_pass_nr();
-    let mut memory = ui.data(|d| d.get_temp::<Memory>(id)).filter(|m| m.pass + 1 >= pass).unwrap_or_default();
+    let before = ui.data(|d| d.get_temp::<Memory>(id)).filter(|m| m.pass + 1 >= pass);
+    // The keyboard goes to the search, and not to the field under the picker.
+    // Steam's client gives it to the first picture, which Enter chooses here too.
+    let mut to_search = before.is_none();
+    let mut memory = before.unwrap_or_default();
     memory.pass = pass;
 
     let recently = |list: &[Owned]| recent(list, now()).into_iter().cloned().collect::<Vec<_>>();
@@ -172,6 +176,7 @@ pub fn contents(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, ef
         if hand(resp).on_hover_text(name).clicked() {
             memory.tab = Some(tab);
             memory.filter.clear();
+            to_search = true;
         }
     }
     ui.painter().rect_filled(Rect::from_min_size(all.min + vec2(0.0, TABS - 2.0), vec2(SIZE, 2.0)), CornerRadius::ZERO, c.field);
@@ -188,11 +193,17 @@ pub fn contents(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, ef
         .margin(0)
         .align(Align2::LEFT_CENTER);
     let edit = ui.put(field.shrink2(vec2(8.0, 0.0)), edit);
-    s::focus(ui, &edit, field, 2);
+    if to_search {
+        edit.request_focus();
+    }
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
     let filter = memory.filter.trim().to_lowercase();
-    let fits = |list: &[Owned]| list.iter().filter(|e| e.name.to_lowercase().contains(&filter)).cloned().collect::<Vec<_>>();
+    // An emoticon is found by ":name:" too, and by ":na" if it begins with that.
+    let fits = |list: &[Owned], kind: Tab| {
+        let name = |e: &Owned| if kind == Tab::Emoticons { Kind::Emoticon.label(&e.name) } else { e.name.clone() };
+        list.iter().filter(|e| name(e).to_lowercase().contains(&filter)).cloned().collect::<Vec<_>>()
+    };
     let empty = model::chat::Emoticons::default();
     let whole = list.unwrap_or(&empty);
     let none = |of: &str| if filter.is_empty() { t!("You don't have any {things}", things = of) } else { t!("No Results|chat").to_string() };
@@ -200,12 +211,12 @@ pub fn contents(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, ef
         Tab::Recent => [(t!("Recent Emoticons"), &faces, Tab::Emoticons), (t!("Recent Stickers"), &stickers, Tab::Stickers)]
             .into_iter()
             .filter(|(_, list, _)| !list.is_empty())
-            .map(|(title, list, kind)| (title, fits(list), kind, t!("No Results|chat").to_string()))
+            .map(|(title, list, kind)| (title, fits(list, kind), kind, t!("No Results|chat").to_string()))
             .collect(),
         // Steam stops at a thousand emoticons.
-        Tab::Emoticons => vec![(t!("Emoticons"), fits(&whole.emoticons).into_iter().take(1000).collect(), front, none(t!("Emoticons")))],
-        Tab::Stickers => vec![(t!("Animated stickers"), fits(&whole.stickers), front, none(t!("Stickers")))],
-        Tab::Effects => vec![(t!("Room effects"), fits(&whole.effects), front, none(t!("Room Effects")))],
+        Tab::Emoticons => vec![(t!("Emoticons"), fits(&whole.emoticons, front).into_iter().take(1000).collect(), front, none(t!("Emoticons")))],
+        Tab::Stickers => vec![(t!("Animated stickers"), fits(&whole.stickers, front), front, none(t!("Stickers")))],
+        Tab::Effects => vec![(t!("Room effects"), fits(&whole.effects, front), front, none(t!("Room Effects")))],
     };
     let mut picked = None;
     let body = Rect::from_min_max(all.min + vec2(0.0, TABS), pos2(all.right(), all.bottom() - FOOT));
@@ -369,9 +380,17 @@ impl Completion {
         let cursor = TextEdit::load_state(ui.ctx(), field).and_then(|e| e.cursor.char_range()).filter(|r| r.is_empty()).map(|r| r.primary.index.0);
         let typed = cursor.filter(|_| ui.memory(|m| m.has_focus(field))).and_then(|cursor| begun(input, cursor).map(|b| (cursor, b)));
         let put_off = key.with("escaped");
+        // With Shift or Ctrl a key is for the field: a new line, or a selection.
+        let pressed = |key: Key| {
+            ui.input_mut(|i| {
+                let before = i.events.len();
+                i.events.retain(|e| !matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && modifiers.is_none()));
+                i.events.len() < before
+            })
+        };
         // Escape has taken the keyboard from the field before this looks at it.
         if let Some(list) = ui.data(|d| d.get_temp::<Self>(key)).filter(|l| !l.names.is_empty())
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            && pressed(Key::Escape)
         {
             ui.data_mut(|d| d.insert_temp(put_off, list.at));
             ui.data_mut(|d| d.remove::<Self>(key));
@@ -391,7 +410,6 @@ impl Completion {
         list.lit = if list.names == names { list.lit } else { 0 };
         (list.at, list.names) = (at, names);
         if !list.names.is_empty() {
-            let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             let last = list.names.len() - 1;
             if pressed(Key::ArrowDown) {
                 list.lit = if list.lit == last { 0 } else { list.lit + 1 };
@@ -571,7 +589,7 @@ fn who(state: &Client, r: &MessageReaction, label: &str, friend: Option<model::S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Event, PointerButton, RawInput, Shape};
+    use egui::{Event, Modifiers, PointerButton, RawInput, Shape};
     use model::chat::Emoticons;
     use std::cell::RefCell;
 
@@ -664,15 +682,33 @@ mod tests {
             assert_eq!(b.click(tab(n), true), None);
             assert_eq!(b.click(first, true), Some(picked));
         }
+        // The search has the keyboard at once, also after another tab.
         b.click(tab(1.0), true);
-        b.click(line.left_top() + vec2(60.0, SIZE - TABS - 18.0), true);
         b.picker(vec![Event::Text("SAD".into())], true);
+        let shapes = b.picker(vec![], true).1;
+        assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect(r) if !r.stroke.is_empty())), "no line around the field");
         let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         assert_eq!(b.picker(vec![enter], true).0, Some(Picked::Emoticon("steamsad".into())));
         // It begins anew when it was closed.
         b.frame(vec![], |_, _, _, _| ());
         b.picker(vec![], true);
         assert!(texts(&b.picker(vec![], true).1).iter().any(|t| t == "RECENT EMOTICONS"));
+    }
+
+    #[test]
+    fn a_search_takes_the_colons_of_a_name() {
+        for (typed, found) in [(":steamsad:", vec![":steamsad:"]), (":ste", vec![":steamhappy:", ":steamsad:"]), ("sad", vec![":steamsad:"]), (":sad", vec![]), (":", vec![":steamhappy:", ":steamsad:", ":luv:"])] {
+            let mut b = Bench::new();
+            let shapes = b.picker(vec![], true).1;
+            let line = shapes.iter().find_map(|s| if let Shape::Rect(r) = s { (r.fill == hex(0x2b2c2f)).then_some(r.rect) } else { None }).unwrap();
+            b.click(line.left_bottom() + vec2(44.0 + 18.0 + 80.0, -24.0), true);
+            b.picker(vec![Event::Text(typed.into())], true);
+            // Without a picture the name stands in its place, cut where it is too long.
+            let texts = texts(&b.picker(vec![], true).1);
+            let seen: Vec<_> = texts.iter().filter(|t| t.starts_with(':') && *t != typed || *t == ":steamsad:" && typed != ":steamsad:").collect();
+            assert_eq!(texts.iter().any(|t| t == "No Results"), found.is_empty(), "{typed}: {texts:?}");
+            assert!(seen.len() <= found.len(), "{typed}: {texts:?}");
+        }
     }
 
     #[test]

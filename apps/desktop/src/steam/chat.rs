@@ -1227,7 +1227,7 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
         });
     });
     let resp = resp.expect("the field is always added");
-    if allowed && free && (ui.data_mut(|d| d.remove_temp::<bool>(wants_field())).is_some() || !in_overlay && ui.memory(|m| m.focused().is_none())) {
+    if allowed && free && (ui.data_mut(|d| d.remove_temp::<bool>(wants_field())).is_some() || !in_overlay && ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx())) {
         resp.request_focus();
     }
     // The field is all of the hollow, not only the line in it.
@@ -1808,6 +1808,18 @@ mod tests {
             out.shapes
         }
 
+        fn click(&mut self, size: Vec2, pos: egui::Pos2, button: PointerButton) {
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![], pressed(pos, button, true), pressed(pos, button, false), vec![], vec![]] {
+                self.chat(size, events);
+            }
+        }
+
+        /// The account owns these emoticons.
+        fn owns(&mut self, names: &[&str]) {
+            let owned = |name: &&str| model::chat::Owned { name: name.to_string(), ..Default::default() };
+            self.state.emoticons = Some(model::chat::Emoticons { emoticons: names.iter().map(owned).collect(), ..Default::default() });
+        }
+
         fn chat(&mut self, size: Vec2, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
             self.run(size, events, |ui, t, state, client, input| {
                 let before = ui.cursor().top();
@@ -1815,6 +1827,14 @@ mod tests {
                 assert!(ui.cursor().top() - before <= size.y.max(80.0) + ui.spacing().item_spacing.y, "it takes the height it was given");
             })
         }
+    }
+
+    fn pressed(pos: egui::Pos2, button: PointerButton, pressed: bool) -> Vec<egui::Event> {
+        vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
     }
 
     fn message(from: SteamId, text: &str, time: u64) -> ChatMessage {
@@ -1852,8 +1872,7 @@ mod tests {
     #[test]
     fn a_list_offers_the_emoticons_that_one_owns() {
         let mut b = Bench::new();
-        let owned = |name: &str| model::chat::Owned { name: name.into(), ..Default::default() };
-        b.state.emoticons = Some(model::chat::Emoticons { emoticons: vec![owned("steamhappy"), owned("steamsad")], ..Default::default() });
+        b.owns(&["steamhappy", "steamsad"]);
         let size = vec2(740.0, 600.0);
         let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         b.chat(size, vec![]);
@@ -1874,6 +1893,48 @@ mod tests {
         assert!(!b.chat(size, vec![]).iter().any(|t| t.0 == ":steamhappy:"));
         b.chat(size, vec![key(Key::Enter)]);
         assert_eq!(b.sent.take().last().unwrap(), "SendMessage { to: 2, text: \":st\" }");
+    }
+
+    #[test]
+    fn shift_and_enter_begin_a_line_under_the_list_too() {
+        let mut b = Bench::new();
+        b.owns(&["steamhappy", "steamsad"]);
+        let size = vec2(740.0, 600.0);
+        b.chat(size, vec![]);
+        b.chat(size, vec![egui::Event::Text("hi :st".into())]);
+        b.chat(size, vec![]);
+        b.chat(size, key(Key::Enter, Modifiers::SHIFT));
+        assert_eq!(b.input, "hi :st\n");
+    }
+
+    #[test]
+    fn what_is_typed_under_the_picker_is_a_search() {
+        let mut b = Bench::new();
+        b.owns(&["steamhappy", "steamsad"]);
+        let size = vec2(740.0, 600.0);
+        b.chat(size, vec![]);
+        // The button is 46 wide, in a hollow of 99 that ends 24 before the edge.
+        let faces = pos2(size.x - 24.0 - 99.0 + 2.0 + 23.0, size.y - 8.0 - 25.0);
+        b.click(size, faces, PointerButton::Primary);
+        b.chat(size, vec![egui::Event::Text("sad".into())]);
+        place(&b.chat(size, vec![]), "EMOTICONS");
+        assert_eq!(b.input, "");
+        b.chat(size, key(Key::Enter, Modifiers::NONE));
+        b.chat(size, vec![]);
+        assert_eq!((b.input.as_str(), b.sent.take().iter().any(|c| c.starts_with("SendMessage"))), (":steamsad:", false));
+        // Then the keyboard is in the field again, also when nothing was chosen.
+        b.chat(size, vec![egui::Event::Text("!".into())]);
+        assert_eq!(b.input, ":steamsad:!");
+        b.click(size, faces, PointerButton::Primary);
+        for _ in 0..2 {
+            b.chat(size, key(Key::Escape, Modifiers::NONE));
+        }
+        for _ in 0..3 {
+            b.chat(size, vec![]);
+        }
+        assert!(!b.chat(size, vec![]).iter().any(|t| t.0 == "EMOTICONS"));
+        b.chat(size, vec![egui::Event::Text("?".into())]);
+        assert_eq!(b.input, ":steamsad:!?");
     }
 
     #[test]
