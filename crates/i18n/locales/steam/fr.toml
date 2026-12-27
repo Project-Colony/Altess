@@ -2006,6 +2006,7 @@
 "Change My Screenshot Key" = "Définir un nouveau raccourci"
 "You haven't taken any screenshots yet" = "Vous n'avez pris aucune capture d'écran"
 "You can take a screenshot by pressing {keys} while in game." = "Vous pouvez prendre une capture d'écran en appuyant sur {keys} pendant que vous êtes en jeu."
+"This game starts through the official Steam client in any case, so Steam can record it." = "Ce jeu se lance de toute façon par le client Steam officiel, donc Steam peut l'enregistrer."
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "Toutes les copies de {name} sont utilisées"

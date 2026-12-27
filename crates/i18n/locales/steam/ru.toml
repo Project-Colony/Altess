@@ -2006,6 +2006,7 @@
 "Change My Screenshot Key" = "Изменить клавишу скриншота"
 "You haven't taken any screenshots yet" = "Вы ещё не делали скриншотов"
 "You can take a screenshot by pressing {keys} while in game." = "Чтобы сделать скриншот, нажмите клавишу {keys} во время игры."
+"This game starts through the official Steam client in any case, so Steam can record it." = "Эта игра в любом случае запускается через официальный клиент Steam, поэтому Steam может её записывать."
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "Все копии {name} сейчас используются"

@@ -2006,6 +2006,7 @@
 "Change My Screenshot Key" = "更改我的截图键"
 "You haven't taken any screenshots yet" = "您还没有进行任何截图"
 "You can take a screenshot by pressing {keys} while in game." = "在游戏中按下 {keys} 可进行截图。"
+"This game starts through the official Steam client in any case, so Steam can record it." = "此游戏无论如何都会通过官方 Steam 客户端启动，因此 Steam 可以录制它。"
 
 # --- Shared copies, before a game ---
 "All copies of {name} are in use" = "{name} 的所有副本都在使用中"

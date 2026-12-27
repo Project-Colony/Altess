@@ -1260,11 +1260,19 @@ impl Library {
         if s::setting(ui, t!("Game Recording"), help, |ui| s::card_button(ui, t!("View Recordings")).clicked()) {
             ctx.navigate("screenshots", Some(format!("{}/recording", game.id)));
         }
-        let route = self.steam_choices(game.id).launch_route;
-        let mut on = route == client::LaunchRoute::OfficialSteam;
-        let help = t!("The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded.");
-        if s::setting_switch(ui, t!("Record with Steam"), help, &mut on) {
-            self.set_game_launch_route(game.id, if on { client::LaunchRoute::OfficialSteam } else { client::LaunchRoute::Auto });
+        let now = self.steam_choices(game.id);
+        let chosen = now.launch_route == client::LaunchRoute::OfficialSteam;
+        // Without that choice it goes to Steam too when it has anti-cheat, or when the settings say so for all games.
+        // shortcut: only known of a game that is installed.
+        let mode = || client::launch_mode_peek(game.owned.as_ref()?, &game.installed.as_ref()?.install_dir);
+        let anyway = !chosen && matches!(mode(), Some(client::LaunchMode::OfficialSteam { .. }));
+        let help = if anyway { t!("This game starts through the official Steam client in any case, so Steam can record it.") } else { t!("The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded.") };
+        let mut on = chosen || anyway;
+        if ui.add_enabled_ui(!anyway, |ui| s::setting_switch(ui, t!("Record with Steam"), help, &mut on)).inner {
+            if on {
+                self.settings_mut(game.id).route_before = now.launch_route;
+            }
+            self.set_game_launch_route(game.id, if on { client::LaunchRoute::OfficialSteam } else { now.route_before });
         }
     }
 
@@ -2003,11 +2011,32 @@ mod tests {
         bench.click(bench.text("View Recordings").center());
         assert_eq!(bench.went, [format!("screenshots {APP}/recording")]);
         let switch = pos2(bench.size.x - 24.0 - 12.0 - 19.0, bench.text("Record with Steam").center().y + 8.0);
-        for route in [client::LaunchRoute::OfficialSteam, client::LaunchRoute::Auto] {
-            bench.click(switch);
-            assert_eq!(bench.now().launch_route, route);
+        use client::LaunchRoute::{Auto, OfficialSteam, WindowlessHost};
+        let anyway = "This game starts through the official Steam client in any case, so Steam can record it.";
+        // The folder of this game can't be looked through for anti-cheat, so it goes to Steam by itself.
+        // The switch is on then, and nothing can be changed.
+        for _ in 0..500 {
+            bench.settle();
+            if bench.has(anyway) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        client::set_app_launch_route(APP, client::LaunchRoute::Auto);
+        assert!(bench.has(anyway));
+        bench.click(switch);
+        assert_eq!(bench.now().launch_route, Auto);
+        // Off again, a game starts as it did before.
+        bench.local.games.clear();
+        bench.settle();
+        assert!(!bench.has(anyway));
+        for before in [Auto, WindowlessHost] {
+            bench.library.set_game_launch_route(APP, before);
+            for route in [OfficialSteam, before] {
+                bench.click(switch);
+                assert_eq!(bench.now().launch_route, route);
+            }
+        }
+        client::set_app_launch_route(APP, Auto);
     }
 
     #[test]
