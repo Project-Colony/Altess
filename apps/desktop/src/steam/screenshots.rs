@@ -862,16 +862,16 @@ impl Screenshots {
         let mut open = true;
         let mut done = false;
         let popup = egui::Popup::new(ui.scope_id().with(("share", sheet.chats.is_some())), ui.ctx().clone(), sheet.at, ui.layer_id());
-        let popup = popup.open_bool(&mut open).align(egui::RectAlign::BOTTOM_START).gap(2.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        // The list of all chats is 250 wide, a menu as wide as its longest line or as four chats beside each other.
+        let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), w::font(13.0), s::TEXT).size().x + 58.0;
+        let lines = [t!("Share on Steam…"), t!("Copy to Clipboard"), t!("Save Image…"), t!("Save Images…")];
+        let width = if sheet.chats.is_some() { 242.0 } else { lines.map(wide).into_iter().fold(if items.len() == 1 { 288.0 } else { 0.0 }, f32::max).ceil() };
+        let popup = popup.width(width).open_bool(&mut open).align(egui::RectAlign::BOTTOM_START).gap(2.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let shadow = egui::Shadow { offset: [0, 0], blur: 12, spread: 0, color: Color32::from_black_alpha(0x77) };
         popup.frame(s::menu_frame(4).corner_radius(ROUND).shadow(shadow)).show(|ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-            // As wide as its longest line, or as four chats beside each other.
-            let wide = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), w::font(13.0), s::TEXT).size().x + 58.0;
-            let lines = [t!("Share on Steam…"), t!("Copy to Clipboard"), t!("Save Image…"), t!("Save Images…")];
-            ui.set_width(lines.map(wide).into_iter().fold(if items.len() == 1 { 288.0 } else { 0.0 }, f32::max).ceil());
+            ui.set_width(width);
             if let Some(search) = &mut sheet.chats {
-                ui.set_width(242.0);
                 if let Some(to) = all_chats(ui, ctx.state, search) {
                     self.view.send = Some((to.0, to.1, items[0].clone()));
                     done = true;
@@ -905,12 +905,12 @@ impl Screenshots {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
                     for (to, name, picture) in recent_chats(ctx.state).into_iter().take(3) {
-                        if chat_tile(ui, &name, picture.as_deref()).clicked() {
+                        if chat_tile(ui, &name, picture.as_deref(), glyphs::PEOPLE).clicked() {
                             self.view.send = Some((to, name, item.clone()));
                             done = true;
                         }
                     }
-                    if chat_tile(ui, t!("All chats"), None).clicked() {
+                    if chat_tile(ui, t!("All chats"), None, glyphs::BUBBLE).clicked() {
                         sheet.chats = Some(String::new());
                     }
                 });
@@ -1463,7 +1463,8 @@ fn recent_chats(state: &client::State) -> Vec<Chat> {
     all.into_iter().map(|c| c.1).collect()
 }
 
-fn chat_tile(ui: &mut Ui, name: &str, picture: Option<&str>) -> Resp {
+/// A chat of the share menu. `empty` stands for one without a picture.
+fn chat_tile(ui: &mut Ui, name: &str, picture: Option<&str>, empty: Glyph) -> Resp {
     let (rect, resp) = ui.allocate_exact_size(vec2(70.0, 68.0), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, name));
     let lit = resp.hovered() || resp.has_focus();
@@ -1474,7 +1475,7 @@ fn chat_tile(ui: &mut Ui, name: &str, picture: Option<&str>) -> Resp {
     let face = Rect::from_center_size(pos2(rect.center().x, rect.top() + 24.0), egui::Vec2::splat(32.0));
     match picture {
         Some(url) => _ = w::paint_cover(ui, face, url, SQUARE),
-        None => glyphs::paint(ui, face.shrink(4.0), glyphs::BUBBLE, color),
+        None => glyphs::paint(ui, face.shrink(4.0), empty, color),
     }
     let text = s::cut(ui.painter(), name, w::font(12.0), color, 54.0);
     s::galley(ui.painter(), pos2(rect.center().x, rect.top() + 53.0), Align::Center, text, color);
@@ -1508,10 +1509,12 @@ fn all_chats(ui: &mut Ui, state: &client::State, search: &mut String) -> Option<
             if lit {
                 ui.painter().rect_filled(rect, SQUARE, s::LIT);
             }
-            if let Some(url) = &picture {
-                w::paint_cover(ui, Rect::from_min_size(rect.min + vec2(12.0, 8.0), egui::Vec2::splat(32.0)), url, SQUARE);
-            }
             let color = if lit { s::MENU } else { s::TEXT };
+            let face = Rect::from_min_size(rect.min + vec2(12.0, 8.0), egui::Vec2::splat(32.0));
+            match &picture {
+                Some(url) => _ = w::paint_cover(ui, face, url, SQUARE),
+                None => glyphs::paint(ui, face.shrink(4.0), glyphs::PEOPLE, color),
+            }
             let text = s::cut(ui.painter(), &name, w::font(12.0), color, rect.width() - 62.0);
             s::galley(ui.painter(), pos2(rect.left() + 50.0, rect.center().y), Align::Min, text, color);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
