@@ -1930,6 +1930,7 @@ impl SteamApp {
             return;
         }
         let t = self.prefs.theme.clone();
+        let couch = self.bigpicture.active;
         if let Some(wait) = self.exit_wait {
             let (mut exit, mut cancel) = (false, false);
             let modal = ui::widgets::modal(ctx, egui::Id::unique("exit-wait")).show(ctx, |ui| {
@@ -1944,7 +1945,9 @@ impl SteamApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), wait.skip(), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
-                    cancel = ui::widgets::button(ui, &t, None, i18n::t!("Cancel"), ui::widgets::Kind::Ghost, ui::widgets::Size::Md).clicked();
+                    let button = ui::widgets::button(ui, &t, None, i18n::t!("Cancel"), ui::widgets::Kind::Ghost, ui::widgets::Size::Md);
+                    ui::widgets::autofocus(&button, couch);
+                    cancel = button.clicked();
                 });
             });
             if exit {
@@ -2275,6 +2278,11 @@ impl eframe::App for SteamApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
         }
+        let exit_asked = self.confirm_exit || self.exit_wait.is_some();
+        ui::widgets::show_focus(&ctx, self.bigpicture.active);
+        if self.bigpicture.active && self.bigpicture.launch_dialog {
+            crate::bigpicture::select_once(&ctx);
+        }
         self.exit_dialog(&ctx);
         // The sign-out was in the settings, which close: the sign-in takes their place.
         if !signed_in_now && self.steam.settings.signed_out() {
@@ -2305,7 +2313,8 @@ impl eframe::App for SteamApp {
         }
 
         let launch_dialog = self.launch_question(&mut actions);
-        self.bigpicture.launch_dialog = launch_dialog || self.confirm_exit || self.exit_wait.is_some();
+        // `exit_asked`: the key that has just closed one of these is not for the page behind it too.
+        self.bigpicture.launch_dialog = launch_dialog || exit_asked || self.confirm_exit || self.exit_wait.is_some();
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
 

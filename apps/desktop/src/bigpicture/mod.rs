@@ -25,7 +25,7 @@ use egui::{Align2, Color32, Id, Rect, Ui, pos2, vec2};
 use extensions::Action;
 use focus::{Dir, Focus, Place, Scroller, since};
 use i18n::t;
-pub use input::ButtonHintMode;
+pub use input::{ButtonHintMode, select_once};
 use input::{Device, PadEvent, Press};
 use model::{AppId, ChatRoomId, GroupChatId, SteamId};
 use std::collections::HashMap;
