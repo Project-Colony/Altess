@@ -54,6 +54,15 @@ struct Native {
     long: f64,
     /// Its parts can be copied one after the other.
     whole: bool,
+    /// What a copy of the pictures takes at most. It has whole pieces of the recording.
+    bytes: u64,
+}
+
+impl Native {
+    /// The bytes of a file, with the sound.
+    fn weight(&self, made: Option<Encode>) -> f64 {
+        made.map_or(self.bytes as f64, |e| f64::from(e.kbps) * 125.0 * self.long) + f64::from(SOUND) * 125.0 * self.long
+    }
 }
 
 pub struct Window {
@@ -75,8 +84,10 @@ impl Window {
         let parts = parts(&tape.r, from, to);
         let first = &parts.first()?.video;
         let long: f64 = parts.iter().map(|p| p.to - p.from).sum();
-        let bits: f64 = parts.iter().map(|p| f64::from(p.video.kbps) * (p.to - p.from)).sum();
-        let native = Native { size: first.size, fps: first.fps, kbps: (bits / long) as u32, h265: !first.codec.starts_with("avc"), long, whole: alike(&parts) };
+        // Of these parts alone: a menu that stands still takes a tenth of a fight.
+        let usual = |p: &Part| ((f64::from(p.video.kbps) * 125.0 * (p.to - p.from)) as u64, p.to - p.from);
+        let (bytes, held) = parts.iter().map(|p| p.video.weight(p.from, p.to).unwrap_or_else(|| usual(p))).fold((0, 0.0), |sum, p| (sum.0 + p.0, sum.1 + p.1));
+        let native = Native { size: first.size, fps: first.fps, kbps: (bytes as f64 / 125.0 / held) as u32, h265: !first.codec.starts_with("avc"), long, whole: alike(&parts), bytes };
         let videos = || directories::UserDirs::new().map(|d| d.video_dir().filter(|v| v.is_dir()).unwrap_or(d.home_dir()).to_path_buf());
         let folder = last.folder.clone().filter(|f| f.is_dir()).or_else(videos).unwrap_or_default();
         Some(Self { tape: tape.clone(), from, parts, native, choice: last.clone(), file: free_name(&folder, name), running: None, trouble: None, done: false })
@@ -194,13 +205,13 @@ fn encode(native: &Native, choice: &Choice) -> Option<Encode> {
             let most = (f64::from(file) * 1_048_576.0 * 8.0 / 1024.0 / native.long) as u32;
             // The sound is in the file too.
             let most = most.saturating_sub(SOUND);
-            if native.kbps <= most {
+            if native.weight(None) <= f64::from(file) * 1_048_576.0 {
                 None
             } else {
                 let (kbps, w, h, fps) = FITTING.into_iter().find(|f| f.0 <= most).unwrap_or(FITTING[5]);
                 let k = (f64::from(w) / f64::from(native.size.0)).min(f64::from(h) / f64::from(native.size.1)).min(1.0);
                 let size = ((f64::from(native.size.0) * k).round() as u32, (f64::from(native.size.1) * k).round() as u32);
-                Some(Encode { size, fps, kbps: kbps.min(most), codec: Codec::H264 })
+                Some(Encode { size, fps, kbps: kbps.min(most).min(native.kbps.max(1000)), codec: Codec::H264 })
             }
         }
         Kind::Custom => {
@@ -379,7 +390,7 @@ impl Screenshots {
         self.paint_still(ui, picture, &x.tape.r, x.from);
         let shown = made.unwrap_or(Encode { size: native.size, fps: native.fps, kbps: native.kbps, codec: if native.h265 { Codec::H265 } else { Codec::H264 } });
         let fps = if shown.fps == 0 { native.fps } else { shown.fps.min(native.fps.max(1)) };
-        let mb = f64::from(shown.kbps + SOUND) * 1000.0 * native.long / 8.0 / 1_048_576.0;
+        let mb = native.weight(made) / 1_048_576.0;
         let codec = match (made, native.h265) {
             // What it is, also when it is neither of the two.
             (None, true) => codec_name(&x.parts[0].video.codec).to_owned(),
@@ -475,7 +486,7 @@ impl Screenshots {
 mod tests {
     use super::*;
 
-    const HD: Native = Native { size: (1920, 1080), fps: 60, kbps: 12_000, h265: false, long: 30.0, whole: true };
+    const HD: Native = Native { size: (1920, 1080), fps: 60, kbps: 12_000, h265: false, long: 30.0, whole: true, bytes: 45_000_000 };
 
     #[test]
     fn the_choices_are_steams() {
@@ -506,7 +517,10 @@ mod tests {
         // 2 MB can't be had: the smallest is 25.
         assert_eq!(SIZES[least_file(&HD)], 25);
         assert_eq!(encode(&HD, &Choice { file: 2, ..choice(Kind::FileSize) }).unwrap().kbps, 5000);
-        for (file, native) in SIZES.iter().flat_map(|f| [5.0, 30.0, 200.0, 3000.0].map(|long| (*f, Native { long, kbps: 60_000, size: (3440, 1440), ..HD }))) {
+        // Four megabytes of whole pieces for a second of them: over the limit, though the second alone isn't.
+        let second = Native { long: 1.0, bytes: 4 << 20, ..HD };
+        assert_eq!((encode(&second, &Choice { file: 2, ..choice(Kind::FileSize) }).map(|e| e.kbps), encode(&second, &Choice { file: 5, ..choice(Kind::FileSize) })), (Some(12_000), None));
+        for (file, native) in SIZES.iter().flat_map(|f| [5.0, 30.0, 200.0, 3000.0].map(|long| (*f, Native { long, kbps: 60_000, size: (3440, 1440), bytes: (long * 7_500_000.0) as u64, ..HD }))) {
             let file = file.max(SIZES[least_file(&native)]);
             // Short ones are small enough as they are.
             let Some(made) = encode(&native, &Choice { file, ..choice(Kind::FileSize) }) else { continue };
@@ -522,6 +536,43 @@ mod tests {
         assert_eq!(encode(&several, &choice(Kind::Original)).map(|e| (e.size, e.kbps)), Some(((1920, 1080), 12_000)));
         // What was kept by an older version, or by a newer one.
         assert_eq!(serde_json::from_str::<Choice>("{\"kind\":\"Custom\",\"more\":1}").unwrap(), choice(Kind::Custom));
+    }
+
+    /// A picture that stands still for 24 s, then six seconds of snow.
+    fn still_and_snow(root: &Path) -> bool {
+        let dir = root.join("video/bg_620_20261227_200000");
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=gray:size=1280x720:rate=30:duration=24", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=6,noise=alls=40:allf=t"])
+            .args(["-filter_complex", "[0:v]setsar=1[a];[1:v]setsar=1[b];[a][b]concat=n=2:v=1:a=0,format=yuv420p[v]", "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "12000k", "-maxrate", "12000k", "-bufsize", "12000k"])
+            .args(["-g", "90", "-keyint_min", "90", "-sc_threshold", "0", "-f", "dash", "-seg_duration", "3", "session.mpd"])
+            .current_dir(&dir)
+            .status();
+        made.is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn a_part_that_moves_keeps_to_the_largest_size() {
+        let root = std::env::temp_dir().join(format!("aurora-export-size-{}", std::process::id()));
+        if still_and_snow(&root) {
+            let tape = Tape::new(local::recordings::list(&root).remove(0), false);
+            let last = Choice { kind: Kind::FileSize, file: 5, folder: Some(root.clone()), ..Default::default() };
+            let x = Window::new(&tape, (24_000, 30_000), "clip", &last).unwrap();
+            assert!(x.native.kbps > 9000 && tape.r.sessions[0].videos[0].kbps < 5000, "{} of its own, {} in the whole", x.native.kbps, tape.r.sessions[0].videos[0].kbps);
+            let export = Export::start(x.parts.clone(), encode(&x.native, &x.choice), x.file.clone(), &Context::default());
+            while export.result().is_none() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(export.result(), Some(Ok(())));
+            let size = std::fs::metadata(&x.file).unwrap().len();
+            assert!((1 << 20..=5 << 20).contains(&size), "{size}");
+            // The still part is a small file as it is.
+            let still = Window::new(&tape, (3000, 12_000), "still", &last).unwrap();
+            assert!(still.native.weight(None) < 1_048_576.0 && encode(&still.native, &still.choice).is_none(), "{}", still.native.weight(None));
+        } else {
+            eprintln!("no ffmpeg with libx264: skipped");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

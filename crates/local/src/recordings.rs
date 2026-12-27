@@ -272,6 +272,20 @@ impl Video {
     pub fn time(&self, second: f64) -> u64 {
         ((second * 1000.0).round() + self.zero as f64).clamp(0.0, LONGEST as f64) as u64
     }
+
+    /// The pieces of the picture that hold something between two seconds: their
+    /// bytes, and the seconds from the first one to the end of the last one. Only a
+    /// few of them are opened, not all as in [`Video::pieces`].
+    pub fn weight(&self, from: f64, to: f64) -> Option<(u64, f64)> {
+        let all = &self.picture.pieces;
+        let edge = |name: &String, end: bool| times(&self.dir.join(name), end).map(|t| if end { t.1 } else { t.0 } as f64 / f64::from(self.picture.scale));
+        let first = all.partition_point(|p| edge(p, false).is_none_or(|t| t <= from)).saturating_sub(1);
+        let last = all.partition_point(|p| edge(p, false).is_none_or(|t| t < to));
+        let some = all.get(first..last).filter(|s| !s.is_empty())?;
+        let long = some.iter().rev().find_map(|p| edge(p, true))? - some.iter().find_map(|p| edge(p, false))?;
+        let bytes = some.iter().filter_map(|p| fs::metadata(self.dir.join(p)).ok()).map(|m| m.len()).sum();
+        (long > 0.0).then_some((bytes, long))
+    }
 }
 
 // ---------- where they are ----------
@@ -1220,6 +1234,24 @@ mod tests {
         fs::write(folder.join("clip.pb"), pb.encode_to_vec()).unwrap();
         let clip = list(&mine).remove(0);
         assert!(clip.length() <= LONGEST && clip.sessions.iter().all(|s| s.skip <= LONGEST), "{clip:?}");
+    }
+
+    #[test]
+    fn a_stretch_has_its_own_weight() {
+        let root = Root::new();
+        let dir = root.video("bg_1_20261227_071500", 1..11);
+        // Pieces 8 to 10 are ten times as large as the others.
+        for n in 8..11 {
+            let file = dir.join(format!("chunk-stream0-{n:05}.m4s"));
+            fs::write(&file, [fs::read(&file).unwrap(), vec![0; 9000]].concat()).unwrap();
+        }
+        let v = list(&root.0).remove(0).sessions.remove(0).videos.remove(0);
+        let one = invented::piece(0, 180, 1).len() as u64;
+        assert_eq!(v.weight(0.0, 9.0), Some((3 * one, 9.0)));
+        assert_eq!(v.weight(22.0, 25.0), Some((2 * one + 18_000, 6.0)), "both pieces that it touches");
+        // One that can't be read is passed over.
+        fs::write(dir.join("chunk-stream0-00001.m4s"), "").unwrap();
+        assert_eq!(v.weight(0.0, 9.0).unwrap().1, 6.0);
     }
 
     #[test]
