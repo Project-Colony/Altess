@@ -1,6 +1,6 @@
 //! Pictures that move behind a profile and behind the card of a friend. One
 //! plays for as long as its window draws it. Then it is stopped and freed, as
-//! in Altess `c23b851` by `madonchik123`.
+//! in SteamInRust `c23b851` by `madonchik123`.
 
 use egui::{Context, Rect, TextureId, Ui, Vec2, ViewportId, pos2, vec2};
 use std::cell::RefCell;

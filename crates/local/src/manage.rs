@@ -1797,6 +1797,7 @@ pub fn backup_game(game: &InstalledGame, backup_dir: &Path, progress: &Progress)
     let final_game_dir = final_common.join(&src.folder_name);
 
     ensure_not_exists_or_symlink(&final_meta, "altess-backup.json")?;
+    ensure_not_exists_or_symlink(&backup_dir.join("aurora-backup.json"), "aurora-backup.json")?;
     ensure_not_exists_or_symlink(&final_acf, "backup appmanifest")?;
     if fs::symlink_metadata(&final_common).is_ok() {
         let _ = ensure_real_dir(&final_common, "backup common")?;
@@ -2044,8 +2045,13 @@ fn listed_links(links: &[BackupLink]) -> Result<Vec<(PathBuf, PathBuf)>, String>
     links.iter().map(|l| Ok((validate_rel_path(&l.path)?, Path::new(&l.target).components().collect()))).collect()
 }
 
+/// The description of a backup. Aurora, the program Altess comes from, wrote the same under its own name.
+fn backup_description(backup_dir: &Path) -> Option<PathBuf> {
+    ["altess-backup.json", "aurora-backup.json"].map(|name| backup_dir.join(name)).into_iter().find(|path| fs::symlink_metadata(path).is_ok())
+}
+
 fn read_and_validate_altess_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
-    let meta_path = backup_dir.join("altess-backup.json");
+    let meta_path = backup_description(backup_dir).ok_or("altess-backup.json is missing")?;
     let _ = ensure_real_file(&meta_path, "altess-backup.json")?;
     let file = fs::File::open(&meta_path).map_err(|e| format!("could not read altess-backup.json: {e}"))?;
     let mut raw_bytes = Vec::new();
@@ -2270,7 +2276,7 @@ fn find_standard_backup(backup_dir: &Path) -> Result<BackupLayout, String> {
 fn inspect_backup_layout(backup_dir: &Path) -> Result<BackupLayout, String> {
     ensure_safe_input_path(backup_dir, "backup folder")?;
     let _ = ensure_real_dir(backup_dir, "backup folder")?;
-    if fs::symlink_metadata(backup_dir.join("altess-backup.json")).is_ok() {
+    if backup_description(backup_dir).is_some() {
         read_and_validate_altess_backup(backup_dir)
     } else {
         find_standard_backup(backup_dir)
@@ -3668,6 +3674,11 @@ mod tests {
         assert_eq!(info.install_dir, "Hades");
         assert_eq!(info.build_id, 4242);
         assert_eq!(info.file_count, 2);
+        // A backup that Aurora made has another name for the same file.
+        fs::rename(bkp.join("altess-backup.json"), bkp.join("aurora-backup.json")).unwrap();
+        assert!(inspect_backup(&bkp).unwrap().is_altess);
+        assert!(backup_game(&game, &bkp, &Progress::default()).is_err(), "it is not written over");
+        fs::rename(bkp.join("aurora-backup.json"), bkp.join("altess-backup.json")).unwrap();
         let json = fs::read_to_string(bkp.join("altess-backup.json")).unwrap();
         assert!(json.contains("\"version\": 1,") && !json.contains("links"), "without links it is what an older Altess writes and reads");
 

@@ -569,7 +569,7 @@ fn appearance(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, themes_state: &crate::app::
 
     s::group_title(ui, t!("Theme files"));
     if button(ui, t!("Install a theme"), t!("A theme is a .zip or .altess-theme file."), t!("Install Theme…"))
-        && let Some(file) = rfd::FileDialog::new().add_filter("Altess Theme", &["zip", "altess-theme"]).pick_file()
+        && let Some(file) = rfd::FileDialog::new().add_filter("Altess Theme", &["zip", "altess-theme", "aurora-theme"]).pick_file()
     {
         match themes::install_zip(&file, &dir) {
             Ok(meta) => {

@@ -2,7 +2,7 @@
 //! last crash. It is only shown, to be read and copied. Nothing is sent.
 //!
 //! The recent lines, the note of a crash and the cleaning of a text are adapted
-//! from Altess by madonchik123.
+//! from SteamInRust by madonchik123.
 
 use i18n::t;
 use std::collections::{BTreeSet, VecDeque};

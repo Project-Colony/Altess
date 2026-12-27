@@ -10,7 +10,7 @@
 //! Also includes the Discussions landing and links to Altess's Friends & Chat
 //! page, Workshop, Market listings, and Broadcasts.
 //!
-//! Ported and adapted from upstream Altess (PR #101 & PR #107 by madonchik123).
+//! Ported and adapted from upstream SteamInRust (PR #101 & PR #107 by madonchik123).
 
 mod demo_data;
 #[path = "../steam/community.rs"]
