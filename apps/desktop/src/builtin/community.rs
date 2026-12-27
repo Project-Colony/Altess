@@ -931,7 +931,7 @@ impl Community {
                 ui.set_width(ui.available_width().min(720.0));
                 ui.horizontal(|ui| {
                     w::avatar(ui, t, &art::avatar(group.avatar_hash.as_deref()), 36.0, None);
-                    ui.label(w::text_semibold(&group.name, 14.0, t.text));
+                    ui.label(w::text_semibold(super::hub::group::name_of(ctx.state, id), 14.0, t.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for (accept, icon, label, kind) in [(false, icons::X, t!("Ignore"), w::Kind::Ghost), (true, icons::CHECK, t!("Accept"), w::Kind::Primary)] {
                             let clicked = ui.add_enabled_ui(!waiting, |ui| w::button(ui, t, Some(icon), label, kind, w::Size::Sm).clicked()).inner;
@@ -961,6 +961,10 @@ impl Community {
                         let name = if p.name.is_empty() { p.steam_id.to_string() } else { p.name.clone() };
                         ui.label(w::text_semibold(name, 14.0, t.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // The row of a group that was answered is gone, and this one may stand in its place.
+                            if incoming && super::hub::group::settling(ctx.state).is_some() {
+                                ui.disable();
+                            }
                             if incoming {
                                 if w::button(ui, t, Some(icons::X), t!("Ignore"), w::Kind::Ghost, w::Size::Sm).clicked() {
                                     ctx.send(client::Command::RemoveFriend { steam_id: p.steam_id });

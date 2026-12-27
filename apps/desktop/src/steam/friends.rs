@@ -1278,12 +1278,12 @@ fn requests(ui: &mut Ui, view: &mut State, cx: &mut Cx, rect: Rect) {
 
 /// A Steam group that invites, with how many are in it and the two choices.
 fn group_invite(ui: &mut Ui, cx: &mut Cx, id: SteamId) {
-    let group = cx.state.persona(id);
+    let (group, name) = (cx.state.persona(id), groups::name_of(cx.state, id));
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
     let row = row.shrink2(vec2(0.0, 2.0));
     let choices = row.with_min_x(row.right() - 86.0);
     let place = row.with_max_x(choices.left());
-    let resp = spot(ui, &format!("group-{id}"), place, &group.name);
+    let resp = spot(ui, &format!("group-{id}"), place, &name);
     let k = over(ui, &resp);
     let picture = Rect::from_center_size(pos2(row.left() + 30.0, row.center().y), Vec2::splat(31.0));
     if !w::paint_cover(ui, picture, &art::avatar(group.avatar_hash.as_deref()), SQUARE) {
@@ -1291,7 +1291,7 @@ fn group_invite(ui: &mut Ui, cx: &mut Cx, id: SteamId) {
     }
     let left = row.left() + 54.0;
     let clip = ui.painter().with_clip_rect(place.intersect(ui.clip_rect()));
-    s::line(&clip, pos2(left, row.center().y - 7.0), Align::Min, &group.name, w::font(14.0), w::mix(hex(0xcccccc), Color32::WHITE, k));
+    s::line(&clip, pos2(left, row.center().y - 7.0), Align::Min, &name, w::font(14.0), w::mix(hex(0xcccccc), Color32::WHITE, k));
     if let Some((members, online, in_game)) = cx.state.clan_counts.get(&id).copied() {
         let mut x = left;
         for (n, label, dot, color) in [(members, t!("{n} Members|group", n = members), Color32::WHITE, hex(0x888888)), (online, online.to_string(), hex(0x6dcff6), hex(0x6dcff6).gamma_multiply(0.7)), (in_game, in_game.to_string(), hex(0xa1f410), hex(0xa1f410).gamma_multiply(0.7))] {
@@ -1857,6 +1857,29 @@ mod tests {
         assert!(matches!(&b.actions[..], [Action::Navigate { page, arg: Some(arg) }] if page == "group" && *arg == group.to_string()));
         b.state.clans.insert(group, ClanRelationship::Member);
         assert!(!has(&b.frame(vec![]).0, "Night Owls"));
+    }
+
+    #[test]
+    fn a_second_click_does_not_answer_the_group_that_moved_up() {
+        let (first, second) = (103582791429521871, 103582791429521872);
+        let mut b = Bench::new(&[]);
+        let invited = |list: &[u64]| client::Event::Clans(list.iter().map(|id| (*id, ClanRelationship::Invited)).collect());
+        b.state.apply(&invited(&[first, second]));
+        // The name of the first one has not come.
+        b.state.personas.insert(second, Persona { steam_id: second, name: "Bakers".into(), ..Default::default() });
+        b.state.clans_changed = None;
+        b.view.requests = true;
+        b.frame(vec![]);
+        let (texts, _) = b.frame(vec![]);
+        assert!(has(&texts, "2") && place(&texts, "Steam group").top() < place(&texts, "Bakers").top());
+        let accept = place(&texts, "Accept").center();
+        b.click(accept, Primary);
+        b.state.apply(&invited(&[second]));
+        b.click(accept, Primary);
+        assert_eq!(b.sent(), [format!("Hub(AnswerGroupInvite {{ group: {first}, accept: true }})")]);
+        b.state.clans_changed = None;
+        b.click(accept, Primary);
+        assert_eq!(b.sent(), [format!("Hub(AnswerGroupInvite {{ group: {second}, accept: true }})")]);
     }
 
     #[test]

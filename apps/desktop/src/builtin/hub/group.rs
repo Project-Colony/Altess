@@ -192,15 +192,33 @@ pub(super) fn friends_in(state: &State, g: &Group) -> Vec<SteamId> {
     g.member_ids.iter().copied().filter(|id| state.friends.get(id) == Some(&Relationship::Friend)).collect()
 }
 
-/// The groups that invite the account and have a name by now, by that name.
+/// The groups that invite the account, by their id: a name that comes later
+/// moves no row.
 pub fn invitations(state: &State) -> Vec<SteamId> {
-    let mut list: Vec<(String, SteamId)> = state.clans.iter().filter(|(_, r)| **r == Clan::Invited).map(|(id, _)| (state.persona(*id).name, *id)).filter(|(name, _)| !name.is_empty()).collect();
-    list.sort_by(|a, b| model::cmp_ignore_case(&a.0, &b.0).then(a.1.cmp(&b.1)));
-    list.into_iter().map(|(_, id)| id).collect()
+    let mut list: Vec<SteamId> = state.clans.iter().filter(|(_, r)| **r == Clan::Invited).map(|(id, _)| *id).collect();
+    list.sort_unstable();
+    list
+}
+
+/// The name of a group that invites the account, or what stands there until it is known.
+pub fn name_of(state: &State, group: SteamId) -> String {
+    let name = state.persona(group).name;
+    if name.is_empty() { t!("Steam group").into() } else { name }
+}
+
+/// After a change other buttons and other rows stand where the pointer is. For
+/// this long they take no click, or a double click would press them as well.
+const SETTLING: Duration = Duration::from_secs(1);
+
+/// How much of that time is left.
+pub fn settling(state: &State) -> Option<Duration> {
+    SETTLING.checked_sub(state.clans_changed?.elapsed())
 }
 
 /// A change of that place, from the click until Steam's list shows it.
 struct Change {
+    /// Whose place it is.
+    account: SteamId,
     from: Clan,
     /// How many answers there were before.
     answers: u32,
@@ -243,14 +261,16 @@ fn settle(change: &mut Change, now: Clan, answer: Option<&(u32, Result<(), Strin
     }
 }
 
-/// The command for a change, unless one is on its way for this group.
+/// The command for a change, unless one is on its way for this group or the
+/// buttons have just moved. Leaving comes out of a question, which does not move.
 pub fn change_place(state: &State, group: SteamId, request: Request) -> Option<Command> {
     let mut changes = CHANGES.lock().unwrap();
-    if changes.iter().any(|(id, _)| *id == group) {
+    let moved = settling(state).is_some() && !matches!(request, Request::LeaveGroup { .. });
+    if moved || changes.iter().any(|(id, c)| *id == group && c.account == state.steam_id) {
         return None;
     }
     let answers = state.hub.group_changed.get(&group).map_or(0, |(n, _)| *n);
-    changes.push((group, Change { from: place(state, group), answers, since: Instant::now(), taken: None }));
+    changes.push((group, Change { account: state.steam_id, from: place(state, group), answers, since: Instant::now(), taken: None }));
     Some(Command::Hub(request))
 }
 
@@ -260,10 +280,12 @@ pub(super) fn change(io: &mut Io, group: SteamId, request: Request) {
     }
 }
 
-/// Whether a change is on its way, and what there is to say when nothing came of it.
+/// Whether the buttons have to wait, and what there is to say when nothing came of a change.
 pub fn changing(ctx: &egui::Context, state: &State, group: SteamId) -> (bool, Option<&'static str>) {
+    let left = settling(state);
+    left.into_iter().for_each(|left| ctx.request_repaint_after(left));
     let mut changes = CHANGES.lock().unwrap();
-    let Some(at) = changes.iter().position(|(id, _)| *id == group) else { return (false, None) };
+    let Some(at) = changes.iter().position(|(id, c)| *id == group && c.account == state.steam_id) else { return (left.is_some(), None) };
     match settle(&mut changes[at].1, place(state, group), state.hub.group_changed.get(&group)) {
         Wait::On => {
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -271,7 +293,7 @@ pub fn changing(ctx: &egui::Context, state: &State, group: SteamId) -> (bool, Op
         }
         wait => {
             changes.remove(at);
-            (false, if let Wait::Lost(why) = wait { Some(why) } else { None })
+            (left.is_some(), if let Wait::Lost(why) = wait { Some(why) } else { None })
         }
     }
 }
@@ -700,7 +722,7 @@ mod tests {
     use super::*;
 
     fn started(from: Clan) -> Change {
-        Change { from, answers: 2, since: Instant::now(), taken: None }
+        Change { account: 1, from, answers: 2, since: Instant::now(), taken: None }
     }
 
     fn ago(d: Duration) -> Instant {
@@ -741,16 +763,36 @@ mod tests {
         assert!(change_place(&state, id, Request::LeaveGroup { group: id }).is_some());
         state.apply(&client::Event::Hub(hub::Response::GroupChanged { group: id, result: Err("No".into()) }));
         assert_eq!(changing(&ctx, &state, id), (false, None), "it can be tried again");
+        // What an account has on its way is nothing to the next one.
+        assert!(change_place(&state, id, Request::LeaveGroup { group: id }).is_some());
+        state.steam_id = 2;
+        assert_eq!(changing(&ctx, &state, id), (false, None));
     }
 
     #[test]
-    fn invitations_stand_by_name_once_they_have_one() {
+    fn nothing_is_clicked_just_after_the_list_has_changed() {
+        let (id, ctx) = (103582791429521998, egui::Context::default());
+        let mut state = State { steam_id: 1, ..Default::default() };
+        let list = |state: &mut State, place| state.apply(&client::Event::Clans(vec![(id, place)]));
+        let join = |state: &State| change_place(state, id, Request::JoinGroup { group: id, key: "owls".into() });
+        list(&mut state, Clan::Invited);
+        assert!(changing(&ctx, &state, id).0 && join(&state).is_none());
+        state.clans_changed = ago(SETTLING).into();
+        assert_eq!(changing(&ctx, &state, id), (false, None));
+        // The same list once more moves nothing.
+        list(&mut state, Clan::Invited);
+        assert!(join(&state).is_some());
+    }
+
+    #[test]
+    fn an_invitation_without_a_name_stands_there_too() {
         let mut state = State::default();
-        for (n, name, place) in [(1, "owls", Clan::Invited), (2, "Bakers", Clan::Invited), (3, "", Clan::Invited), (4, "Cats", Clan::Member)] {
+        for (n, name, place) in [(3, "", Clan::Invited), (1, "owls", Clan::Invited), (2, "Bakers", Clan::Invited), (4, "Cats", Clan::Member)] {
             state.clans.insert(n, place);
             state.personas.insert(n, model::Persona { steam_id: n, name: name.into(), ..Default::default() });
         }
-        assert_eq!(invitations(&state), [2, 1]);
+        assert_eq!(invitations(&state), [1, 2, 3]);
+        assert_eq!([1, 3, 9].map(|n| name_of(&state, n)), ["owls", "Steam group", "Steam group"]);
     }
 
     #[test]
