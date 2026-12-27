@@ -247,9 +247,9 @@ impl CommunityHome {
             web::paragraph(&mut intro, t!("Welcome to the Steam Discussions"), w::font(24.0), 28.0, BLUE, 0);
             intro.add_space(14.0);
             for (head, rest) in [
-                (t!("Everyone is invited!"), t!("The discussions are for everyone, new and advanced players alike.")),
-                (t!("Searching is key!"), t!("Before you post a question, search the forum to see whether it has been answered.")),
-                (t!("Be kind."), t!("If someone is spamming or harassing, report the post and let the moderators take a look.")),
+                (t!("Everyone is invited!|steam"), t!("The Steam discussions are for everyone, new and advanced users alike!")),
+                (t!("Searching is key!|steam"), t!("Before you post a question, use the search of the forums to see whether your topic has already been covered.")),
+                (t!("Do not start flame wars!"), t!("If someone behaves in a way that hurts the discussion (spamming, harassment, etc.), report the post and it will be looked at.")),
             ] {
                 let text = |color| egui::TextFormat { line_height: Some(16.0), ..egui::TextFormat::simple(w::font(14.0), color) };
                 let mut job = egui::text::LayoutJob::single_section(format!("{head} "), text(web::TEXT));
@@ -271,12 +271,13 @@ impl CommunityHome {
             w::gradient(ui.painter(), side, hex(0x121924), hex(0x0b1017), true);
             s::line(ui.painter(), side.min + vec2(14.0, 17.5), Align::Min, &t!("Links & Resources").to_uppercase(), w::font(12.0), hex(0x61696d));
             ui.painter().hline(side.x_range().shrink(5.0), side.top() + 36.5, Stroke::new(1.0, hex(0x1e323f)));
-            for (y, label, url) in [
-                (66.0, t!("View Discussion Guidelines"), "https://support.steampowered.com/kb_article.php?ref=4045-USHJ-3810"),
-                (98.0, t!("View Online Conduct Rules"), "https://store.steampowered.com/online_conduct/"),
+            for (y, sign, label, url) in [
+                (66.0, "?", t!("View Discussion Guidelines"), "https://support.steampowered.com/kb_article.php?ref=4045-USHJ-3810"),
+                (98.0, "i", t!("View Online Conduct Rules"), "https://store.steampowered.com/online_conduct/"),
             ] {
                 let at = side.min + vec2(14.0, y);
-                glyphs::paint(ui, Rect::from_center_size(at + vec2(8.0, 0.0), Vec2::splat(16.0)), glyphs::INFO, hex(0xe1e1e1));
+                ui.painter().circle_stroke(at + vec2(8.0, 0.0), 7.3, Stroke::new(1.3, hex(0xe1e1e1)));
+                s::line(ui.painter(), at + vec2(8.0, 0.0), Align::Center, sign, w::font_bold(11.0), hex(0xe1e1e1));
                 let text = web::cut(ui.painter(), label, w::font(14.0), Color32::PLACEHOLDER, side.width() - 50.0).text().to_owned();
                 if web::link_at(ui, label, at + vec2(22.0, 0.0), &text, w::font(14.0), hex(0xe1e1e1)).clicked() {
                     crate::links::open_http(url);
@@ -297,7 +298,9 @@ impl CommunityHome {
             }
             let mut go = None;
             if self.steam.forums == Forums::Steam {
-                recent_forums(ui, t, state, &mut go);
+                if recent_forums(ui, t, state, &mut go) {
+                    self.steam.forums = Forums::Games;
+                }
             }
             match page {
                 None => {
@@ -372,15 +375,19 @@ fn forum_box(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect
     resp.clicked()
 }
 
-/// The forums of the games played last, three to a row.
-fn recent_forums(ui: &mut Ui, t: &Theme, state: &ClientState, go: &mut Option<String>) {
+/// The forums of the games played last, three to a row. True when the link to
+/// more of them was clicked.
+fn recent_forums(ui: &mut Ui, t: &Theme, state: &ClientState, go: &mut Option<String>) -> bool {
     let games = my_games(state);
     if games.is_empty() {
-        return;
+        return false;
     }
     ui.add_space(11.0);
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.0), Sense::hover());
     s::line(ui.painter(), head.min + vec2(0.0, 20.0), Align::Min, t!("Forums for your recent games"), w::font(18.0), parts::HEAD);
+    let more = t!("More game forums").to_uppercase();
+    let room = ui.painter().layout_no_wrap(more.clone(), w::font(11.0), web::LINK).size().x;
+    let more = web::link_at(ui, "more-forums", head.right_top() + vec2(-room, 20.0), &more, w::font(11.0), hex(0x417a9b)).clicked();
     let wide = ((ui.available_width() - 40.0) / 3.0).floor();
     for (r, row) in games.iter().take(6).collect::<Vec<_>>().chunks(3).enumerate() {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
@@ -389,10 +396,12 @@ fn recent_forums(ui: &mut Ui, t: &Theme, state: &ClientState, go: &mut Option<St
             if forum_box(ui, ("recent", r, i), rect, name, None, |ui, at| game_icon(ui, t, state, *app, at)) {
                 *go = Some(format!("https://steamcommunity.com/app/{app}/discussions/"));
             }
+            glyphs::paint(ui, Rect::from_center_size(rect.right_center() - vec2(19.0, 0.0), Vec2::splat(15.0)), glyphs::ENVELOPE, parts::HEAD);
         }
     }
     let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
     ui.painter().hline(rule.x_range(), rule.bottom() - 0.5, Stroke::new(1.0, hex(0x3b4a58)));
+    more
 }
 
 /// Forums as a table: name, last post and topics. The forums about features of

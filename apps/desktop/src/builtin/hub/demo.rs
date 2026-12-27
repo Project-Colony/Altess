@@ -136,7 +136,7 @@ pub fn events() -> Vec<Event> {
     let mut shot = entry(500, HADES, "Boss down on the first try", art::hero(HADES), friend(0), 300, 4, "", now);
     shot.size = 294_912;
     out.push(Event::Hub(Response::Item { file_id: 500, result: Ok(Item { entry: shot, app_name: "Hades".into(), file_type: 5, ..Default::default() }) }));
-    for (file_id, words) in [(1001, ["Works on the beach farm too, thank you!", "Which rug is the one from the second picture?", "Subscribed. The winter wallpapers are lovely."]), (1010, ["Nice picks.", "Is the greenhouse one still updated?", "It is, since last week."]), (500, ["First try? Respect.", "What build was that?", "Bow, and a lot of luck."])] {
+    for (file_id, words) in [(1001, ["Works on the beach farm too, thank you!", "Which rug is the one from the second picture?", "Subscribed. The winter wallpapers are lovely."]), (1010, ["Nice picks.", "Is the greenhouse one still updated?", "It is, since last week."]), (2001, ["The part about the mirror helped a lot.", "Is this still right after the patch?", "Yes, I looked yesterday."]), (500, ["First try? Respect.", "What build was that?", "Bow, and a lot of luck."])] {
         let items = words.iter().enumerate().map(|(i, text)| model::Comment { author: friend(i as u64 + 1), name: ["Nova", "Pixel", "Ferris"][i].into(), time: now - 5_400 * (i as u64 * 9 + 1), html: (*text).into(), ..Default::default() }).collect();
         out.push(Event::Hub(Response::FileComments { file_id, result: Ok(model::Comments { items, total: 3 }) }));
     }

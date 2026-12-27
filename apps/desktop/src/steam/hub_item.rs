@@ -5,7 +5,7 @@ use super::*;
 use crate::builtin::hub::{HubView, Io, View, error, files, rich, subscribed};
 use crate::steam::glyphs;
 use client::hub::{COLLECTION, FileEntry, FileKind, Item};
-use egui::{Id, Margin, Response, Stroke, pos2};
+use egui::{Id, Margin, Stroke, pos2};
 use parts::{HEAD, STARS};
 
 /// Text of a description.
@@ -253,7 +253,13 @@ fn item_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
 fn showcase(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
     let e = &it.entry;
     let strip = it.previews.len() > 2;
-    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), if strip { 508.0 + 46.0 } else { 508.0 - 81.0 + 46.0 }), Sense::hover());
+    // Five small pictures fit; more of them have a bar to slide them.
+    let under = match it.previews.len() {
+        ..=2 => 8.0,
+        3..=6 => 81.0,
+        _ => 100.0,
+    };
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 373.0 + under + 46.0), Sense::hover());
     let blue = hex(0x4080b7);
     w::gradient_rounded(ui.painter(), all, blue.gamma_multiply(0.4), blue.gamma_multiply(0.2), false, CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 });
     let big = Rect::from_min_size(all.min + vec2(15.0, 15.0), vec2(636.0, 358.0));
@@ -299,10 +305,12 @@ fn showcase(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) {
     let x = big.right() + 16.0;
     let mut side = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(x, big.top()), pos2(all.right() - 15.0, all.bottom()))));
     side.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    let (small, _) = side.allocate_exact_size(egui::Vec2::splat(side.available_width()), Sense::hover());
-    side.painter().rect_filled(small, CornerRadius::ZERO, Color32::from_black_alpha(80));
+    // As high as the picture is, once it is there.
+    let wide = side.available_width();
+    let ratio = e.preview.as_ref().and_then(|u| w::first_texture(&side, &[u], egui::Vec2::splat(wide)).1).map_or(1.0, |tex| (tex.size.y / tex.size.x).clamp(0.3, 1.1));
+    let (small, _) = side.allocate_exact_size(vec2(wide, (wide * ratio).round()), Sense::hover());
     if let Some(url) = &e.preview {
-        w::paint_contain(&side, small, url, Align2::CENTER_CENTER);
+        w::paint_cover(&side, small, url, CornerRadius::ZERO);
     }
     side.add_space(12.0);
     if !e.tags.is_empty() {
@@ -362,9 +370,9 @@ fn facts(ui: &mut Ui, it: &Item, wide: f32) {
     if e.size > 0 {
         rows.push((t!("File Size"), ui::bytes(e.size)));
     }
-    rows.push((t!("Posted"), parts::exact(e.created)));
+    rows.push((t!("Posted|file"), parts::exact(e.created)));
     if e.updated > e.created + 60 {
-        rows.push((t!("Updated"), parts::exact(e.updated)));
+        rows.push((t!("Updated|file"), parts::exact(e.updated)));
     }
     for (label, value) in rows {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
@@ -452,9 +460,24 @@ fn description(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, title: &st
 
 fn rich_text(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, text: &str, color: Color32, size: f32) {
     let rest = Theme { text: color, accent: hex(0xebebeb), ..t.clone() };
-    if let Some(click) = rich::show(ui, &rest, &rich::parse(text), size) {
+    if let Some(click) = rich::show(ui, &rest, &rich::parse(&tidy(text)), size) {
         hv.follow(io, click);
     }
+}
+
+/// Without the line breaks that Steam leaves out: after a title, and at the
+/// ends of a list.
+fn tidy(text: &str) -> String {
+    let mut out = text.replace("\r\n", "\n");
+    for tag in ["[/h1]", "[/h2]", "[/h3]", "[list]", "[olist]", "[/list]", "[/olist]"] {
+        while out.contains(&format!("{tag}\n\n")) {
+            out = out.replace(&format!("{tag}\n\n"), &format!("{tag}\n"));
+        }
+        if !matches!(tag, "[/list]" | "[/olist]") {
+            out = out.replace(&format!("{tag}\n"), tag);
+        }
+    }
+    out
 }
 
 /// The items that this one needs.
@@ -685,7 +708,7 @@ fn picture_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item
         _ => t!("View all screenshots"),
     };
     let color = w::mix(web::GREY, Color32::WHITE, k);
-    s::galley(ui.painter(), logo.right_top() + vec2(10.0, 32.0), Align::Min, web::cut(ui.painter(), more, w::font(11.0), color, 180.0), color);
+    s::galley(ui.painter(), logo.right_top() + vec2(10.0, 32.0), Align::Min, web::cut(ui.painter(), more, w::font(10.5), color, 184.0), color);
     if game.clicked() {
         io.go(View::Hub { app: e.app_id, tab: tab_of(it.file_type) });
     }
@@ -745,7 +768,7 @@ fn guide_page(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, it: &Item) 
     let x = picture.right() + 9.0;
     s::galley(ui.painter(), pos2(x, from.y + 35.0), Align::Min, web::cut(ui.painter(), &e.title, w::font(30.0), Color32::WHITE, wide - 290.0), Color32::WHITE);
     let authors = guide.and_then(|g| g.as_ref().ok()).map(|g| g.authors.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| person(io, e.creator));
-    s::line(ui.painter(), pos2(x, from.y + 62.0), Align::Min, &t!("By {name}", name = authors), w::font(14.0), hex(0x61696d));
+    s::line(ui.painter(), pos2(x, from.y + 62.0), Align::Min, &t!("By {name}|web", name = authors), w::font(14.0), hex(0x61696d));
     parts::dotted(ui.painter(), x..=from.x + wide - 16.0, from.y + 83.5, hex(0x61696d));
     ui.add_space(105.0);
     let overview = guide.and_then(|g| g.as_ref().ok()).map(|g| g.overview.as_str()).filter(|o| !o.is_empty()).unwrap_or(&it.description);
@@ -873,7 +896,7 @@ fn comments(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, e: &FileEntry
     ui.painter().rect_filled(head, CornerRadius::ZERO, hex(0x223349));
     glyphs::paint(ui, Rect::from_center_size(head.left_center() + vec2(12.0, 0.0), egui::Vec2::splat(15.0)), glyphs::BUBBLES, web::TEXT);
     let pages = total.div_ceil(10).max(1);
-    if let Some(page) = parts::pages_at(ui, "comments", head.left() + 28.0..=head.right() - 6.0, head.center().y, &t!("{n} comments", n = parts::count(total.into())), start / 10 + 1, pages) {
+    if let Some(page) = parts::pages_at(ui, "comments", head.left() + 28.0..=head.right() - 6.0, head.center().y, parts::QUIET, &t!("{n} comments", n = parts::count(total.into())), start / 10 + 1, pages) {
         let start = (page - 1) * 10;
         hv.pages.insert(key, start);
         io.send(Command::Hub(Request::FileComments { file_id: id, creator, start }));
@@ -923,6 +946,11 @@ mod tests {
         assert_eq!(belongs(&state, 7), None);
         state.hub.items.insert(7, Ok(Item { entry: FileEntry { app_id: 620, ..Default::default() }, file_type: 5, ..Default::default() }));
         assert_eq!(belongs(&state, 7), Some((620, HubTab::Screenshots)));
+    }
+
+    #[test]
+    fn titles_and_lists_leave_no_empty_lines() {
+        assert_eq!(tidy("[h2]Install[/h2]\n\n[list]\n[*]One\n[/list]\n\nText\n\nMore"), "[h2]Install[/h2][list][*]One\n[/list]\nText\n\nMore");
     }
 
     #[test]

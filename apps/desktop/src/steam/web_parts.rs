@@ -16,6 +16,8 @@ use ui::widgets as w;
 const GAP: f32 = 13.0;
 pub const SIDE: f32 = 295.0;
 /// Text that stands back, and the green of stars.
+/// The words beside the numbers of the pages, and the current one.
+pub const QUIET: (Color32, Color32) = (hex(0x56707f), hex(0x56707f));
 pub const FAINT: Color32 = hex(0x61686d);
 pub const STARS: Color32 = hex(0x9ad43f);
 /// Titles inside a text that somebody wrote.
@@ -48,7 +50,7 @@ pub fn page_light(ui: &Ui) {
 pub fn part_light(ui: &Ui, top: f32) {
     let all = Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(ui.available_width(), 220.0));
     light(ui.painter(), all, hex(0x21384c));
-    ui.painter().hline(all.x_range(), top + 0.5, Stroke::new(1.0, hex(0x3b4a58)));
+    ui.painter().hline(all.x_range(), top + 0.5, Stroke::new(1.0, hex(0x35465e)));
 }
 
 /// The main column beside the panels. Both get a ui of their own.
@@ -103,9 +105,9 @@ pub fn option(ui: &mut Ui, label: &str, count: Option<&str>, on: bool, out: f32)
     let p = ui.painter();
     if on {
         let body = Rect::from_min_max(pos2(rect.left() - out + 6.0, rect.top()), rect.max);
-        let (from, to) = (hex(0x15405c), hex(0x0c3049));
-        w::gradient(p, body, from, to, true);
-        p.add(Shape::convex_polygon(vec![body.left_top(), body.left_bottom(), pos2(body.left() - 18.0, body.center().y)], from, Stroke::NONE));
+        let (from, to) = (Color32::from_rgba_unmultiplied(16, 106, 158, 89), Color32::from_rgba_unmultiplied(0, 92, 138, 89));
+        w::gradient(p, body, from, to, false);
+        p.add(Shape::convex_polygon(vec![body.left_top(), body.left_bottom(), pos2(body.left() - 18.0, body.center().y)], w::mix(from, to, 0.5), Stroke::NONE));
     }
     let color = w::mix(hex(0xebebeb), web::LINK, if on { 0.0 } else { web::over(ui, &resp) });
     let mut room = rect.width();
@@ -187,7 +189,7 @@ fn page_numbers(page: u32, pages: u32) -> Vec<Option<u32>> {
 
 /// "Showing 1 to 15 of 270" and the pages, 20 high around `y` between `left`
 /// and `right`. Returns the page that was clicked.
-pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: std::ops::RangeInclusive<f32>, y: f32, text: &str, page: u32, pages: u32) -> Option<u32> {
+pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: std::ops::RangeInclusive<f32>, y: f32, (words, current): (Color32, Color32), text: &str, page: u32, pages: u32) -> Option<u32> {
     let p = ui.painter().clone();
     let mut to = None;
     let mut right = *x.end();
@@ -212,7 +214,7 @@ pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: s
             let text = p.layout_no_wrap(label.clone(), w::font(14.0), Color32::PLACEHOLDER);
             let rect = Rect::from_min_max(pos2(right - text.size().x, y - 10.0), pos2(right, y + 10.0));
             let resp = (!on).then(|| web::spot(ui, (id, "page", n), rect, &label));
-            let color = if on { hex(0x56707f) } else { w::mix(Color32::WHITE, web::LINK, resp.as_ref().map_or(0.0, |r| web::over(ui, r))) };
+            let color = if on { current } else { w::mix(Color32::WHITE, web::LINK, resp.as_ref().map_or(0.0, |r| web::over(ui, r))) };
             s::galley(&p, pos2(rect.left(), y), Align::Min, text, color);
             if resp.is_some_and(|r| r.clicked()) {
                 to = n;
@@ -225,8 +227,7 @@ pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: s
         }
         right -= 50.0;
     }
-    let color = hex(0x56707f);
-    s::galley(&p, pos2(*x.start(), y), Align::Min, web::cut(&p, text, w::font(14.0), color, right - x.start()), color);
+    s::galley(&p, pos2(*x.start(), y), Align::Min, web::cut(&p, text, w::font(14.0), words, right - x.start()), words);
     to
 }
 
@@ -234,7 +235,7 @@ pub fn pages_at(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, x: s
 pub fn pages(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug + Copy, text: &str, page: u32, pages: u32) -> Option<u32> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(3), hex(0x151f2c).gamma_multiply(0.7));
-    pages_at(ui, id, rect.left() + 6.0..=rect.right() - 6.0, rect.center().y, text, page, pages)
+    pages_at(ui, id, rect.left() + 6.0..=rect.right() - 6.0, rect.center().y, QUIET, text, page, pages)
 }
 
 /// Five stars from `at`, their top left. `n` of them have the color, the

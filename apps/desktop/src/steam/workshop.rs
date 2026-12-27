@@ -186,11 +186,11 @@ impl Workshop {
         }
         // The picture with the words of the game's makers.
         let (banner, _) = ui.allocate_exact_size(vec2(ui.available_width(), 203.0), Sense::hover());
-        ui.painter().rect_filled(banner, CornerRadius::ZERO, Color32::from_black_alpha(61));
+        ui.painter().rect_filled(banner, CornerRadius::ZERO, hex(0x26292f).gamma_multiply(0.85));
         let picture = banner.with_max_x(banner.left() + 948.0_f32.min(banner.width()));
         if let Some(url) = about.and_then(|a| a.picture.as_deref()) {
             if w::paint_cover(ui, picture, url, CornerRadius::ZERO) {
-                w::gradient(ui.painter(), picture.with_min_x(picture.center().x), GROUND.gamma_multiply(0.0), GROUND.gamma_multiply(0.96), true);
+                w::gradient(ui.painter(), picture.with_min_x(picture.center().x), hex(0x26292f).gamma_multiply(0.0), hex(0x26292f), true);
             }
         }
         if let Some(about) = about {
@@ -334,7 +334,7 @@ impl Workshop {
     fn lists(&mut self, ui: &mut Ui, ctx: &mut Ctx, app: AppId, home: &Home) {
         let lists = [
             (t!("Most popular|workshop tab"), t!("Top rated items over the last three months"), t!("See Most Popular"), &home.popular, "trend"),
-            (t!("Most subscribed"), t!("Items with the most subscribers"), t!("See Most Subscribed"), &home.subscribed, "totaluniquesubscribers"),
+            (t!("Most subscribed|workshop tab"), t!("Items with the most subscribers"), t!("See Most Subscribed"), &home.subscribed, "totaluniquesubscribers"),
             (t!("Last updated|workshop tab"), t!("Items that were updated last"), t!("See Last Updated"), &home.updated, "lastupdated"),
             (t!("New|workshop tab"), t!("Items that were posted last"), t!("See Most Recent"), &home.newest, "mostrecent"),
         ];
@@ -457,7 +457,7 @@ impl Workshop {
                     let text = t!("Showing {from}-{to} of {total} entries", from = from, to = from + items.items.len() as u64 - 1, total = web::count(items.total));
                     let (bar, _) = main.allocate_exact_size(vec2(main.available_width(), 32.0), Sense::hover());
                     main.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_black_alpha(94));
-                    if let Some(to) = parts::pages_at(&main, "workshop-pages", bar.left() + 12.0..=bar.right() - 6.0, bar.center().y, &text, page, pages) {
+                    if let Some(to) = parts::pages_at(&main, "workshop-pages", bar.left() + 12.0..=bar.right() - 6.0, bar.center().y, parts::QUIET, &text, page, pages) {
                         self.steam.query.page = to;
                         ui.scroll_to_rect(Rect::from_min_size(head.min, vec2(1.0, 1.0)), Some(Align::TOP));
                     }
@@ -527,7 +527,7 @@ impl Workshop {
     fn shops_page(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let language = i18n::language().steam_name().to_owned();
         let state = ctx.state;
-        let mut ask = |request: Request| {
+        let ask = |request: Request| {
             let got = state.web_pages.get(&request);
             if got.is_none() && page_wanted(&request) {
                 ctx.send(Command::WebPage(request));
@@ -558,6 +558,8 @@ impl Workshop {
 
     /// Title, then the box to browse all Workshops: list, order, pages.
     fn front(&mut self, ui: &mut Ui, t: &Theme, shown: Option<Result<&Page, &String>>, found: Option<Option<Result<&Page, &String>>>, go: &mut Option<AppId>) {
+        // The first 102 points lie under the band.
+        ui.add_space(102.0);
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 204.0), Sense::hover());
         let end = web::link_at(ui, "home", head.min + vec2(0.0, 83.0), t!("Workshop Home"), w::font(14.0), hex(0xebebeb));
         if end.clicked() {
@@ -568,12 +570,22 @@ impl Workshop {
         }
         s::galley(ui.painter(), head.min + vec2(0.0, 124.0), Align::Min, web::cut(ui.painter(), t!("Create, discover, and play content for your game"), w::font(30.0), Color32::WHITE, head.width()), Color32::WHITE);
         let mut under = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(head.min + vec2(0.0, 144.0), head.max)));
-        web::paragraph(&mut under, t!("Browse the pages below to find player created content for your games. Interested in creating content? See 'About Steam Workshop'."), w::font(14.0), 20.0, hex(0x737373), 2);
+        let here = format!("[url=https://steamcommunity.com/workshop/workshopsubmitinfo/]{}[/url]", t!("here|workshop"));
+        let words = t!("Browse the pages below to find player created content for your games. Interested in creating content? Click {here} to learn more.", here = here);
+        let grey = Theme { text: hex(0x737373), accent: hex(0x99a1a8), ..t.clone() };
+        if let Some(rich::Click::Link(url)) = rich::show(&mut under, &grey, &rich::parse(&words), 14.0) {
+            crate::links::open_http(&url);
+        }
 
         // The box.
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 491.0), Sense::hover());
         let p = ui.painter().clone();
-        p.add(s::shaded(all, 2, 4, 0.0, |at| w::mix(w::mix(hex(0x1d3850), hex(0x213c52), (at.x - all.left()) / all.width()), hex(0x1c3a4e), (at.y - all.top()) / all.height())));
+        // Blue, darker towards all four edges.
+        p.add(s::shaded(all, 24, 12, 0.0, |at| {
+            let light = |far: f32| 1.0 - 0.5 * (1.0 - far / 200.0).max(0.0).powi(2);
+            let k = light(at.x - all.left()) * light(all.right() - at.x) * light(at.y - all.top()) * light(all.bottom() - at.y);
+            w::mix(hex(0x1b2838), hex(0x264156), k)
+        }));
         let bar = all.with_max_y(all.top() + 50.0);
         p.rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(153));
         let end = s::line(&p, bar.left_center() + vec2(10.0, -1.0), Align::Min, t!("Browse|all workshops"), w::font(21.0), Color32::WHITE).right();
@@ -584,28 +596,6 @@ impl Workshop {
         }
         if self.steam.typed.trim().is_empty() {
             self.steam.find.clear();
-        }
-        // The orders at the right.
-        let mut side = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(all.right() - 180.0, all.top() + 68.0), all.max)));
-        side.spacing_mut().item_spacing = Vec2::ZERO;
-        let (title, _) = side.allocate_exact_size(vec2(180.0, 26.0), Sense::hover());
-        s::galley(side.painter(), title.left_top() + vec2(0.0, 9.0), Align::Min, web::cut(side.painter(), &t!("Sort Workshops by").to_uppercase(), w::font(12.0), hex(0x979797), 176.0), hex(0x979797));
-        for (i, sort) in ShopSort::ALL.into_iter().enumerate() {
-            if i > 0 {
-                side.add_space(3.0);
-            }
-            let label = match sort {
-                ShopSort::MostRecent => t!("Most Recent"),
-                ShopSort::Alphabetical => t!("Alphabetical|workshop"),
-                ShopSort::RecentlyPlayed => t!("Recently Played"),
-                ShopSort::Owned => t!("Your Games"),
-                ShopSort::RecentlyVisited => t!("Recently Viewed"),
-            };
-            if parts::option(&mut side, label, None, sort == self.steam.sort && self.steam.find.is_empty(), 14.0).clicked() {
-                (self.steam.sort, self.steam.page) = (sort, 1);
-                self.steam.typed.clear();
-                self.steam.find.clear();
-            }
         }
         // Two rows of four.
         let empty = Shops::default();
@@ -635,11 +625,33 @@ impl Workshop {
                 s::line(&p, middle, Align::Center, t!("No Workshop found"), w::font(16.0), web::GREY);
             }
         }
+        // The orders at the right.
+        let mut side = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(all.right() - 180.0, all.top() + 68.0), all.max)));
+        side.spacing_mut().item_spacing = Vec2::ZERO;
+        let (title, _) = side.allocate_exact_size(vec2(180.0, 26.5), Sense::hover());
+        s::galley(side.painter(), title.left_top() + vec2(0.0, 9.0), Align::Min, web::cut(side.painter(), &t!("Sort Workshops by").to_uppercase(), w::font(12.0), hex(0x979797), 176.0), hex(0x979797));
+        for (i, sort) in ShopSort::ALL.into_iter().enumerate() {
+            if i > 0 {
+                side.add_space(3.0);
+            }
+            let label = match sort {
+                ShopSort::MostRecent => t!("Most Recent"),
+                ShopSort::Alphabetical => t!("Alphabetical|workshop"),
+                ShopSort::RecentlyPlayed => t!("Recently Played"),
+                ShopSort::Owned => t!("Your Games"),
+                ShopSort::RecentlyVisited => t!("Recently Viewed"),
+            };
+            if parts::option(&mut side, label, None, sort == self.steam.sort && self.steam.find.is_empty(), 14.0).clicked() {
+                (self.steam.sort, self.steam.page) = (sort, 1);
+                self.steam.typed.clear();
+                self.steam.find.clear();
+            }
+        }
         if found.is_none() && total > 0 {
             let page = self.steam.page.max(1);
             let from = (page as u64 - 1) * SHOPS as u64 + 1;
             let text = t!("Showing {from}-{to} of {total}|workshops", from = from, to = from + shops.len() as u64 - 1, total = web::count(total));
-            if let Some(page) = parts::pages_at(ui, "workshops", all.left() + 20.0..=all.left() + 740.0, all.top() + 468.0, &text, page, total.div_ceil(SHOPS as u64) as u32) {
+            if let Some(page) = parts::pages_at(ui, "workshops", all.left() + 20.0..=all.left() + 740.0, all.top() + 468.0, (hex(0x969696), Color32::BLACK), &text, page, total.div_ceil(SHOPS as u64) as u32) {
                 self.steam.page = page;
             }
         }
@@ -694,17 +706,20 @@ fn stack(ui: &mut Ui, id: (usize, usize), rect: Rect, shop: &Shop) -> bool {
     let resp = web::spot(ui, ("shop", id), rect, &shop.name);
     let k = web::over(ui, &resp);
     let p = ui.painter().clone();
-    // The pile: two sheets behind the picture.
+    // The pile: two sheets behind the picture, in a box with its flaps open.
     let picture = Rect::from_min_size(rect.min + vec2(6.0, 15.0), vec2(149.0, 92.0));
-    for i in [2.0, 1.0] {
-        p.rect_filled(picture.translate(vec2(2.0 * i, -4.0 * i)).shrink2(vec2(2.0 * i, 0.0)), CornerRadius::ZERO, w::mix(hex(0x3a3a3a), hex(0x1f1f1f), i / 2.0));
+    for (left, right, up, color) in [(4.0, 0.0, 9.0, hex(0x53504c)), (9.0, 7.0, 5.0, hex(0x3c3f46))] {
+        p.rect_filled(Rect::from_min_max(picture.min + vec2(left, -up), picture.max + vec2(right, 0.0)), CornerRadius::ZERO, color);
+    }
+    for (out, inside) in [(rect.left(), picture.left()), (rect.right(), picture.right() + 7.0)] {
+        p.add(egui::Shape::convex_polygon(vec![pos2(out, picture.bottom()), pos2(inside, picture.bottom()), pos2(inside, picture.bottom() - 5.0)], hex(0x323233), Stroke::NONE));
     }
     p.rect_filled(picture, CornerRadius::ZERO, hex(0x3a3a3a));
     if let Some(url) = &shop.item {
         w::paint_cover(ui, picture, url, CornerRadius::ZERO);
     }
-    let front = Rect::from_min_max(pos2(rect.left(), picture.bottom() - 1.0), rect.max - vec2(0.0, 1.0));
-    w::gradient(&p, front, w::mix(hex(0x1d3a50), hex(0x35607f), k), w::mix(hex(0x232323), hex(0x24425a), k), false);
+    let front = Rect::from_min_max(pos2(rect.left(), picture.bottom()), rect.max - vec2(0.0, 1.0));
+    w::gradient(&p, front, w::mix(hex(0x2c465a), hex(0x35607f), k), w::mix(hex(0x1a1a1a), hex(0x24425a), k), false);
     let logo = Rect::from_min_size(pos2(rect.left() + 25.0, picture.bottom() + 7.0), vec2(120.0, 45.0));
     if let Some(url) = &shop.logo {
         if !w::paint_cover(ui, logo, url, CornerRadius::ZERO) {
@@ -747,19 +762,20 @@ fn news(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, page: Option<Result<&Page, &Strin
                 if title_link(ui, &item.title) {
                     crate::links::open_http(&item.url);
                 }
-                ui.add_space(3.0);
+                ui.add_space(1.0);
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
                 let end = s::line(ui.painter(), line.left_center(), Align::Min, &format!("{} - ", item.when), w::font(14.0), hex(0x737e87)).right();
                 s::line(ui.painter(), pos2(end, line.center().y), Align::Min, &item.author, w::font(14.0), hex(0xebebeb));
                 ui.add_space(20.0);
                 let rest = Theme { text: hex(0xbfc3c7), accent: hex(0xebebeb), ..t.clone() };
-                if let Some(rich::Click::Link(url)) = rich::show(ui, &rest, &rich::parse(&item.html), 14.0) {
+                // 13.6 gives the 19 points between lines that Steam has here.
+                if let Some(rich::Click::Link(url)) = rich::show(ui, &rest, &rich::parse(&item.html), 13.6) {
                     if let Some(action) = crate::links::web_action(&url) {
                         ctx.act(action);
                     }
                 }
                 ui.add_space(20.0);
-                let label = t!("View the {n} comments", n = web::count(item.comments.into()));
+                let label = t!("View the {n} comments", n = item.comments);
                 let text = ui.painter().layout_no_wrap(label.clone(), w::font(15.0), Color32::PLACEHOLDER);
                 let (rect, _) = ui.allocate_exact_size(vec2(text.size().x + 52.0, 32.0), Sense::hover());
                 let resp = web::spot(ui, ("news", &item.url), rect, &label);
@@ -943,7 +959,7 @@ fn stars(ui: &Ui, at: egui::Pos2, item: &Shared) {
 }
 
 fn by(author: &str) -> String {
-    if author.is_empty() { String::new() } else { t!("By {name}", name = author) }
+    if author.is_empty() { String::new() } else { t!("By {name}|web", name = author) }
 }
 
 /// An item: a square picture, stars, title and author under it.
@@ -1143,7 +1159,7 @@ mod tests {
         let ctx = egui::Context::default();
         ui::install_fonts(&ctx);
         Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::nevko() }.apply(&ctx);
-        let mut click = |query: &mut ItemQuery, tag: &str, x: f32| {
+        let click = |query: &mut ItemQuery, tag: &str, x: f32| {
             let at = pos2(x, 12.0);
             for pressed in [None, Some(true), Some(false)] {
                 let mut events = vec![egui::Event::PointerMoved(at)];

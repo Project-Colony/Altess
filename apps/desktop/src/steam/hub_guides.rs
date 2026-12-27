@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::builtin::hub::files::{GUIDE_CATEGORIES, category_label};
+use crate::steam::glyphs;
 use crate::builtin::hub::{HubView, Io, View, error};
 use client::web_pages::{self, Guides, Shared};
 use egui::{Id, Margin, Response, pos2};
@@ -44,6 +45,9 @@ pub(super) fn list(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
         Some(Ok(_)) => None,
         Some(Err(e)) => Some(Err(e)),
     };
+    if let Some(Ok(guides)) = data {
+        super::learn(app, &guides.game);
+    }
     ui.add_space(8.0);
     invitation(ui, app);
     ui.add_space(8.0);
@@ -87,12 +91,18 @@ fn invitation(ui: &mut Ui, app: AppId) {
 }
 
 /// A title of a part, 45 high with the rule over it, and the way to all of it.
+/// The list of guides has a sheet of paper before its title.
 fn title(ui: &mut Ui, text: &str, under: &str, action: &str) -> bool {
     let top = ui.cursor().top();
-    parts::part_light(ui, top);
+    parts::part_light(ui, top + 7.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 45.0), Sense::hover());
-    let y = rect.top() + 21.0;
-    let end = s::line(ui.painter(), pos2(rect.left(), y), Align::Min, text, w::font(17.0), HEAD).right();
+    let y = rect.top() + 26.0;
+    let mut left = rect.left();
+    if !under.is_empty() {
+        glyphs::paint(ui, Rect::from_center_size(pos2(left + 9.0, y - 3.0), egui::Vec2::splat(17.0)), glyphs::PAPER, hex(0xacb2b8));
+        left += 23.0;
+    }
+    let end = s::line(ui.painter(), pos2(left, y), Align::Min, text, w::font(17.0), HEAD).right();
     let room = rect.right() - end - 100.0;
     s::galley(ui.painter(), pos2(end + 6.0, y + 1.5), Align::Min, web::cut(ui.painter(), under, w::font(12.0), hex(0xb2b2b2), room), hex(0xb2b2b2));
     if action.is_empty() {
@@ -100,7 +110,36 @@ fn title(ui: &mut Ui, text: &str, under: &str, action: &str) -> bool {
     }
     let action = action.to_uppercase();
     let wide = ui.painter().layout_no_wrap(action.clone(), w::font(11.0), HEAD).size().x;
-    web::link_at(ui, ("all", text), pos2(rect.right() - wide, rect.top() + 15.5), &action, w::font(11.0), Color32::WHITE).clicked()
+    web::link_at(ui, ("all", text), pos2(rect.right() - wide, rect.top() + 22.0), &action, w::font(11.0), Color32::WHITE).clicked()
+}
+
+/// The name of a category, with Steam's word for the Workshop.
+fn label_of(tag: &str) -> String {
+    if tag == "Workshop" { t!("Workshop|steam").to_owned() } else { category_label(tag) }
+}
+
+/// A glyph for a category.
+fn sign(tag: &str) -> &'static str {
+    match tag {
+        "Achievements" => icons::TROPHY,
+        "Characters" => icons::USER,
+        "Classes" => icons::SHIELD,
+        "Co-op" => icons::USERS,
+        "Crafting" => icons::PUZZLE,
+        "Game Modes" => icons::DICE,
+        "Gameplay Basics" => icons::CONTROLLER,
+        "Loot" => icons::COINS,
+        "Maps or Levels" => icons::GLOBE,
+        "Modding or Configuration" => icons::GEAR,
+        "Multiplayer" => icons::USERS_THREE,
+        "Secrets" => icons::KEY,
+        "Story or Lore" => icons::SCROLL,
+        "Trading" => icons::SWAP,
+        "Walkthroughs" => icons::BOOKS,
+        "Weapons" => icons::LIGHTNING,
+        "Workshop" => icons::CUBE,
+        _ => icons::NOTE,
+    }
 }
 
 /// Six categories, or all of them, three to a row.
@@ -117,15 +156,15 @@ fn categories(ui: &mut Ui, choice: &mut Choice, guides: &Guides) {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
         for (i, (tag, _, count)) in row.iter().enumerate() {
             let rect = Rect::from_min_size(line.min + vec2(step * i as f32, 0.0), vec2(step - 8.0, 58.0));
-            let name = category_label(tag);
+            let name = label_of(tag);
             let resp = web::spot(ui, ("category", r, i), rect, &name);
             let k = web::over(ui, &resp);
             let p = ui.painter();
             w::gradient(p, rect.shrink(1.0), w::mix(hex(0x17435c), web::LINK, 0.3 * k), w::mix(hex(0x21658a), web::LINK, 0.3 * k), false);
             parts::frame(p, rect, hex(0x1c1d1d), 0);
-            // Steam has drawings here; the first letter stands for them.
+            // Steam has drawings of its own here.
             let mark = Rect::from_min_size(rect.min + vec2(1.0, 1.0), egui::Vec2::splat(56.0));
-            s::line(&p.with_clip_rect(mark.intersect(p.clip_rect())), mark.center() + vec2(-4.0, 4.0), Align::Center, &name.chars().next().unwrap_or(' ').to_uppercase().to_string(), w::font_bold(54.0), hex(0x0f3246));
+            p.text(mark.center(), Align2::CENTER_CENTER, sign(tag), w::font(40.0), w::mix(hex(0x0f3246), hex(0x1c4a66), k));
             let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(60.0, 8.0), rect.max - vec2(4.0, 0.0))));
             text.spacing_mut().item_spacing = egui::Vec2::ZERO;
             web::paragraph(&mut text, &name, w::font(14.0), 18.0, w::mix(Color32::WHITE, web::LINK, k), 2);
@@ -152,7 +191,7 @@ fn rows(ui: &mut Ui, io: &mut Io, choice: &mut Choice, guides: &Guides) {
             choice.sort = "trend";
         }
     } else {
-        title(ui, what, &choice.tags.iter().map(|t| category_label(t)).collect::<Vec<_>>().join(", "), "");
+        title(ui, what, &choice.tags.iter().map(|t| label_of(t)).collect::<Vec<_>>().join(", "), "");
     }
     if guides.guides.is_empty() {
         let (none, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
@@ -244,7 +283,7 @@ fn side(ui: &mut Ui, choice: &mut Choice) {
         parts::panel_title(ui, t!("Category|guides"));
         for tag in GUIDE_CATEGORIES {
             let on = choice.tags.contains(tag);
-            if parts::tick_row(ui, &category_label(tag), on) {
+            if parts::tick_row(ui, &label_of(tag), on) {
                 if !on {
                     choice.tags.insert(tag.to_owned());
                     if choice.sort == "home" {
@@ -270,6 +309,23 @@ fn side(ui: &mut Ui, choice: &mut Choice) {
                     (choice.tags, choice.search, choice.typed) = Default::default();
                 }
             }
+        }
+    });
+    parts::panel(ui, Margin { left: 9, right: 12, top: 10, bottom: 20 }, |ui| {
+        parts::panel_title(ui, t!("More about guides"));
+        ui.add_space(10.0);
+        parts::panel_line(ui, 8.0);
+        ui.add_space(13.0);
+        let words = t!("Click here to learn more about Steam Guides");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 112.0), Sense::hover());
+        let resp = web::spot(ui, "about-guides", rect, words);
+        let k = 0.3 * web::over(ui, &resp);
+        w::gradient(ui.painter(), rect, w::mix(hex(0x4a90c8), web::LINK, k), w::mix(hex(0x5f9fd2), web::LINK, k), false);
+        ui.painter().text(rect.right_center() - vec2(44.0, 14.0), Align2::CENTER_CENTER, icons::BOOKS, w::font(64.0), hex(0x3f82b8));
+        let mut text = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(6.0, 26.0), rect.max - vec2(6.0, 0.0))));
+        web::paragraph(&mut text, words, w::font(17.0), 25.0, Color32::WHITE, 3);
+        if resp.on_hover_text(crate::links::where_it_opens()).clicked() {
+            crate::links::open_http("https://steamcommunity.com/guides");
         }
     });
 }

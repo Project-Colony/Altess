@@ -376,7 +376,8 @@ fn picture_height(ui: &Ui, post: &Post, width: f32) -> f32 {
 }
 
 fn is_text(post: &Post) -> bool {
-    post.images.is_empty() || matches!(post.kind, PostKind::Announcement | PostKind::Discussion | PostKind::Guide | PostKind::Review | PostKind::Status | PostKind::Other)
+    // A broadcast keeps its frame while it has no picture yet.
+    post.images.is_empty() && post.kind != PostKind::Broadcast || matches!(post.kind, PostKind::Announcement | PostKind::Discussion | PostKind::Guide | PostKind::Review | PostKind::Status | PostKind::Other)
 }
 
 /// The places of the cards of one row, `wide` points wide, and its height.
@@ -470,28 +471,32 @@ fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, rect: Rect, post: &Post) 
         }
     } else {
         let picture = Rect::from_min_max(rect.min + vec2(6.0, 6.0), pos2(rect.right() - 6.0, rect.bottom() - FOOT));
-        let url = &post.images[0];
-        if post.kind == PostKind::Video {
+        if matches!(post.kind, PostKind::Video | PostKind::Broadcast) {
             p.rect_filled(picture, CornerRadius::ZERO, Color32::BLACK);
         }
-        if !w::paint_cover(ui, picture, url, CornerRadius::ZERO) {
-            w::skeleton(ui, t, picture, CornerRadius::ZERO);
+        if let Some(url) = post.images.first() {
+            if !w::paint_cover(ui, picture, url, CornerRadius::ZERO) {
+                w::skeleton(ui, t, picture, CornerRadius::ZERO);
+            }
         }
         if matches!(post.kind, PostKind::Video | PostKind::Broadcast) {
             let box_ = Rect::from_center_size(picture.center(), vec2(76.0, 52.0));
             p.rect_filled(box_, CornerRadius::same(12), hex(0x171a21).gamma_multiply(0.85 + 0.15 * k));
             s::play_glyph(&p, Rect::from_center_size(box_.center() + vec2(1.0, 0.0), egui::Vec2::splat(24.0)), Color32::from_gray(220));
         }
+        let video = post.kind == PostKind::Video;
         let y = picture.bottom() + 23.5;
-        let mut right = rect.right() - 7.0;
-        right = number(ui, right, y, post.comments, glyphs::BUBBLES, QUIET) - 10.0;
-        if post.live {
-            s::line(&p, pos2(right, y), Align::Max, &t!("{n} viewers", n = parts::count(post.views.into())), w::font(14.0), LIKED);
-        } else {
-            right = number(ui, right, y, post.awards, glyphs::RIBBON, LIKED) - 10.0;
-            number(ui, right, y, post.votes_up, glyphs::THUMB, LIKED);
+        // A video has only its title there.
+        if !video {
+            let mut right = number(ui, rect.right() - 7.0, y, post.comments, glyphs::BUBBLES, QUIET) - 10.0;
+            if post.live {
+                s::line(&p, pos2(right, y), Align::Max, &t!("{n} viewers", n = parts::count(post.views.into())), w::font(14.0), LIKED);
+            } else {
+                right = number(ui, right, y, post.awards, glyphs::RIBBON, LIKED) - 10.0;
+                number(ui, right, y, post.votes_up, glyphs::THUMB, LIKED);
+            }
         }
-        if post.file_id != 0 {
+        if post.file_id != 0 && !video {
             for (x, up) in [(6.0, true), (38.0, false)] {
                 if thumb(ui, ("rate", i), pos2(rect.left() + x, y - 11.0), up).clicked() {
                     click = Some(Click::Vote(post.file_id, up));
@@ -499,7 +504,7 @@ fn card(ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, rect: Rect, post: &Post) 
             }
         }
         let title = web::cut(&p, &post.title, w::font(12.0), QUIET, rect.width() - 12.0);
-        s::galley(&p, pos2(rect.left() + 6.0, picture.bottom() + 47.0), Align::Min, title, QUIET);
+        s::galley(&p, pos2(rect.left() + 6.0, picture.bottom() + if video { 27.5 } else { 47.0 }), Align::Min, title, QUIET);
     }
     p.hline(rect.x_range().shrink(1.0), foot + 0.5, Stroke::new(1.0, LINE));
     by(ui, io, i, rect.with_min_y(foot + 1.0), post).or(click).or_else(|| {
@@ -553,6 +558,10 @@ fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Cli
         PostKind::Video => (t!("View videos"), FileKind::Videos),
         PostKind::Workshop => (t!("View Workshop items"), FileKind::Items),
         PostKind::Guide => (t!("View all guides"), FileKind::Guides),
+        PostKind::Review => {
+            s::line(&p, rect.min + vec2(37.0, 32.0), Align::Min, &post.about_author, w::font(10.0), hex(0x555454));
+            return None;
+        }
         _ => return None,
     };
     let more = web::link_at(ui, ("more-by", i), rect.min + vec2(37.0, 32.0), label, w::font(10.0), hex(0x555454));
@@ -635,7 +644,7 @@ fn topic(ui: &mut Ui, area: Rect, post: &Post) {
 fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
     ui.add_space(18.0);
     web::paragraph(ui, &post.title, w::font(18.0), 26.0, Color32::WHITE, 3);
-    ui.add_space(14.0);
+    ui.add_space(17.0);
     web::paragraph(ui, &post.when, w::font(11.0), 15.0, hex(0x737271), 1);
     ui.add_space(9.0);
     let rest = Theme { text: WORDS, accent: web::LINK, ..t.clone() };
@@ -655,6 +664,7 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
                     let ratio = w::first_texture(ui, &[&url], vec2(280.0, 92.0)).1.map_or(0.33, |tex| tex.size.y / tex.size.x);
                     let (rect, _) = ui.allocate_exact_size(vec2(280.0, (280.0 * ratio).round()), Sense::hover());
                     w::paint_cover(ui, rect, &url, CornerRadius::ZERO);
+                    ui.add_space(8.0);
                 }
                 other => {
                     rich::show(ui, &rest, &quiet(std::slice::from_ref(other)), 14.0);

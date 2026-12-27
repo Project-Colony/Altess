@@ -124,6 +124,16 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, view: 
 pub(super) fn header(ui: &mut Ui, io: &mut Io, app: AppId, active: HubTab) {
     note(&mut SEEN.lock().unwrap(), app);
     let name = io.state.app_name(app).map(String::from).or_else(|| learned(app)).unwrap_or_default();
+    if name.is_empty() {
+        // The front of the hub has it.
+        let request = client::web_pages::Request::HubHead { app_id: app, language: io.lang() };
+        let state = io.state;
+        match state.web_pages.get(&request) {
+            Some(Ok(client::web_pages::Page::HubHead(head))) => learn(app, &head.name),
+            Some(_) => {}
+            None => io.ask_page(request),
+        }
+    }
     w::centered(ui, WIDE, 20.0, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 73.0), Sense::hover());

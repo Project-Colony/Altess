@@ -261,6 +261,7 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
             }
         },
         |ui, (hv, io)| {
+            ui.add_space(20.0);
             parts::panel(ui, Margin { left: 14, right: 14, top: 15, bottom: 17 }, |ui| {
                 for (label, value) in [(t!("Date Posted:"), parts::exact(data.op.time)), (t!("Posts:|topic"), parts::count(data.total.into()))] {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());

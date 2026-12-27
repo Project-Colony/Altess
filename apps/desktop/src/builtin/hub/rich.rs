@@ -637,16 +637,6 @@ fn strip(html: &str) -> String {
     out
 }
 
-/// The words alone, on lines of their own.
-pub fn plain(src: &str) -> String {
-    let words = |b: &Block| match b {
-        Block::Para(spans) => spans.iter().map(|s| s.text.replace(GAP, "\n")).collect(),
-        Block::Code(code) => code.clone(),
-        _ => String::new(),
-    };
-    parse(src).blocks.iter().map(words).collect::<Vec<String>>().join("\n").trim().to_owned()
-}
-
 // ---------- layout ----------
 
 fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<Option<usize>>) {
@@ -655,6 +645,8 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
     let mut links = Vec::new();
     // Steam's pages: titles are blue and thin, links have a line under them.
     let web = ui::steam(t);
+    // Lines of the text itself: 20 apart at 14 points, 18 at 13.
+    let line = (size * 1.4).round();
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -687,7 +679,7 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
         if st.heading > 0 {
             f.line_height = Some(fs * if web { 1.2 } else { 1.6 });
         } else if web {
-            f.line_height = Some((size * 1.4).round());
+            f.line_height = Some(line);
         }
         for (i, text) in s.text.split(GAP).enumerate() {
             if i > 0 {
