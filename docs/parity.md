@@ -188,6 +188,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | All Steam notification types with game art or avatars, toasts | Done |
+| Where each kind shows: email, pop-up, mobile app, bell | Done in the Steam Desktop theme, not tried with a real account. The choice of wishlist categories is missing |
 | Tray icon with Steam's menu, close to tray | Done |
 
 ## Settings, languages, updates
@@ -195,6 +196,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | Settings: account, friends, security, notifications, interface, appearance, store, library, downloads, storage, cloud, in game, accessibility, plugins | Done |
+| Devices signed in to the account, and signing one out | Done in the Steam Desktop theme, not tried with a real account. Steam may ask for the website instead |
 | System information, and a report with the last crash and the end of the log, to read and to copy | Done. Nothing is sent |
 | Themes, accent color, UI scale | Done |
 | English and Russian, picked from the system language | Done. Other languages aren't translated yet |

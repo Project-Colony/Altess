@@ -736,6 +736,9 @@ mod tests {
                 country: "FR".into(),
                 email: Some(("someone.with.a.name@example.com".into(), false)),
                 family: Some(Ok(model::FamilyStatus { family: Some(family), role: model::FamilyRole::Adult, ..Default::default() })),
+                notify_prefs: Some(model::NotifyPrefs([6, 5, 3, 4, 2, 9, 11, 12, 28, 8, 16, 17, 15, 18].map(|kind| (kind, 11)).into())),
+                email_opt_out: Some(Ok(Default::default())),
+                devices: Some(Ok(vec![model::SignedInDevice { name: "The computer with a long name in the living room".into(), this: true, last_seen: Some(model::DeviceUse { time: 1_766_700_000, place: "Saint-Germain-en-Laye, Île-de-France, FR".into() }), ..Default::default() }])),
                 ..Default::default()
             };
             Self { egui, theme, registry, settings, client, state, local: Default::default(), size: vec2(850.0, 3000.0), time: 0.0, _rt: rt }
