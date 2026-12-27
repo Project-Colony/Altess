@@ -472,9 +472,10 @@ menu separator { background: #67707b; min-height: 1px; margin: 0; }
 /// the logo, the sign-out and a link to install Steam. The second line is for
 /// the pages in the newer style, such as the Market. On a narrow page the header
 /// for phones leaves its place empty, which Steam's client is not sent at all.
+/// Nor does the store send it the blue bar that offers to open a game in Steam.
 /// Only the named hosts get it.
 const PAGE_CSS: &CStr = c"
-#global_header, .responsive_header, #responsive_page_menu { display: none !important; }
+#global_header, .responsive_header, #responsive_page_menu, .banner_open_in_steam { display: none !important; }
 header:has(> div > a[href='https://store.steampowered.com/']) { display: none !important; }
 .responsive_page_frame { --responsive-menu-floating-height: 0px !important; }
 ";
