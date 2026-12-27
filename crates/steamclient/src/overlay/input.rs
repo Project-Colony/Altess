@@ -391,8 +391,10 @@ fn hotkeys(vk: u16, held: u8, open: bool) -> bool {
     if !is(super::overlay_hotkey()) || !shared::with(|s| s.connected) {
         return false;
     }
+    // Also when raw input told it first: the character comes after WM_KEYDOWN,
+    // which has just cleared this.
+    EAT_CHAR.store(true, Ordering::Relaxed);
     if !seen(&TOGGLED_AT) {
-        EAT_CHAR.store(true, Ordering::Relaxed);
         shared::set_open(!open, true, true);
     }
     true
