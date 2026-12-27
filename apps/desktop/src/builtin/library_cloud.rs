@@ -260,6 +260,19 @@ mod tests {
     }
 
     #[test]
+    fn the_notice_about_steam_drm_ends_a_start_too() {
+        let mut bench = Bench::new(steam());
+        let escape = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        for escaped in [false, true] {
+            bench.library.dialog = Some(Dialog::DrmNotice { id: 292030, install_dir: PathBuf::new(), args: Default::default() });
+            assert!(bench.frame(vec![]).1.is_empty() && bench.library.launch_answer.is_none());
+            let sent = if escaped { bench.frame(vec![escape.clone()]).1 } else { bench.press("Cancel") };
+            assert!(sent.is_empty() && !bench.library.launch_dialog_pending());
+            assert_eq!(bench.library.launch_answer.take(), Some((292030, false)));
+        }
+    }
+
+    #[test]
     fn a_second_enter_does_not_start_the_game() {
         let mut bench = Bench::new(steam());
         bench.hold(elsewhere());

@@ -41,7 +41,9 @@ mod input_config;
 pub mod account;
 pub mod chat_groups;
 mod chat_attachments;
+mod devices;
 mod notify;
+mod notify_prefs;
 pub mod pads;
 pub(crate) mod vpad;
 
@@ -64,6 +66,7 @@ pub mod state;
 pub mod store;
 
 pub use auth::Guard;
+pub use cloud_game::machine_name;
 pub use input_config::{
     ActionSetSummary, BindingChoice, BindingOption, BindingOrigin, BuiltInTemplate, CommunityCursor, CommunityLayout,
     CommunityPage, Control, InputConfigReport, LayoutDocument, LayoutId, LayoutRequest, Output, TemplateChoice,
@@ -80,7 +83,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -304,12 +307,21 @@ pub enum Command {
     LoadNotifications,
     /// Mark notifications as read (empty = all).
     MarkNotificationsRead { ids: Vec<u64> },
+    /// Change where each kind of notification shows (the whole list).
+    SetNotifyPrefs(model::NotifyPrefs),
+    /// Which emails the account refuses.
+    LoadEmailOptOut,
+    SetEmailOptOut(model::EmailOptOut),
     /// Your Steam Support requests.
     LoadSupportTickets,
     /// The messages in one support request.
     LoadSupportTicket { id: String, url: String },
     /// Steam Guard, authenticator, phone, remembered devices (read only).
     LoadAccountSecurity,
+    /// The computers, phones and browsers signed in to the account.
+    LoadDevices,
+    /// Sign one of them out, by its [`model::SignedInDevice::id`].
+    SignOutDevice { id: u64 },
     /// Purchase history: the first page, or the next after `cursor`.
     LoadPurchases { language: String, cursor: Option<String> },
     /// Licenses and product key activations.
@@ -563,9 +575,14 @@ impl std::fmt::Debug for Command {
             Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
             Command::LoadNotifications => f.write_str("LoadNotifications"),
             Command::MarkNotificationsRead { ids } => f.debug_struct("MarkNotificationsRead").field("ids", ids).finish(),
+            Command::SetNotifyPrefs(prefs) => f.debug_tuple("SetNotifyPrefs").field(prefs).finish(),
+            Command::LoadEmailOptOut => f.write_str("LoadEmailOptOut"),
+            Command::SetEmailOptOut(out) => f.debug_tuple("SetEmailOptOut").field(out).finish(),
             Command::LoadSupportTickets => f.write_str("LoadSupportTickets"),
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
+            Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
             Command::LoadPurchases { language, cursor } => f.debug_struct("LoadPurchases").field("language", language).field("cursor", cursor).finish(),
             Command::LoadLicenses { language } => f.debug_struct("LoadLicenses").field("language", language).finish(),
             Command::LoadFamily { language } => f.debug_struct("LoadFamily").field("language", language).finish(),
@@ -723,7 +740,9 @@ pub enum Event {
     /// name, or `None` once it's done and the game starts next.
     InstallScript { app_id: AppId, step: Option<String> },
     /// Steam Cloud is syncing a game's saves (before launch or after exit).
-    CloudSyncing { app_id: AppId },
+    /// `sends`: saves of this computer go up, if there are new ones. Without
+    /// it they are only looked at, or come down.
+    CloudSyncing { app_id: AppId, sends: bool },
     /// Result of a Steam Cloud sync. `held_launch` is set when the game
     /// wasn't started because of conflicts (its launch arguments).
     CloudReport { report: model::CloudReport, held_launch: Option<LaunchArgs> },
@@ -827,9 +846,15 @@ pub enum Event {
     Notifications(model::Notifications),
     /// New notifications just arrived (for a toast).
     NotificationsArrived(Vec<model::Notification>),
+    /// Where each kind of notification shows; `None` when Steam didn't say.
+    NotifyPrefs(Option<model::NotifyPrefs>),
+    EmailOptOut(Result<model::EmailOptOut, String>),
     SupportTickets(Result<Vec<model::SupportTicket>, String>),
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),
+    Devices(Result<Vec<model::SignedInDevice>, String>),
+    /// Answer to [`Command::SignOutDevice`].
+    DeviceSignedOut { id: u64, result: Result<(), String> },
     /// A page of purchase history; `more` is true when it continues the list.
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),

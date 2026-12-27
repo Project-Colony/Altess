@@ -591,8 +591,7 @@ fn restart_to_update(app: &mut SteamApp, ctx: &egui::Context, setup: &std::path:
         save(&g.settings);
     }
     if run_setup(setup, expected_sha256) {
-        app.exiting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        app.quit(ctx);
     }
 }
 

@@ -709,7 +709,7 @@ impl Library {
                 }
             },
         );
-        section(ui, t, t!("In-game overlay"), t!("Open friends and chat with Shift+Tab while playing."), |ui| {
+        section(ui, t, t!("In-game overlay"), &t!("Open friends and chat with {keys} while playing.", keys = crate::overlay_keys::current().overlay.label()), |ui| {
             if ui.add(crate::builtin::settings::toggle(&mut s.overlay_on)).changed() {
                 client::set_app_overlay(app, s.overlay_on);
             }

@@ -358,7 +358,7 @@ impl Extension for Screenshots {
             }
 
             if visible.is_empty() {
-                w::empty(ui, &t, icons::CAMERA, t!("No screenshots yet"), t!("Take screenshots in-game with F12 or from the Shift+Tab overlay."));
+                w::empty(ui, &t, icons::CAMERA, t!("No screenshots yet"), &t!("Take screenshots in-game with {shot} or from the {keys} overlay.", shot = crate::overlay_keys::current().screenshot.label(), keys = crate::overlay_keys::current().overlay.label()));
                 return;
             }
 

@@ -1831,7 +1831,7 @@ pub(super) mod tests {
         let mut bench = Bench::new(true);
         bench.frame(vec![key(egui::Key::Tab)]);
         let main = bench.focused();
-        bench.apply(client::Event::CloudSyncing { app_id: 620 });
+        bench.apply(client::Event::CloudSyncing { app_id: 620, sends: false });
         for _ in 0..3 {
             let (said, _) = bench.frame(vec![key(egui::Key::Enter)]);
             assert!(!said.iter().any(|c| c.starts_with("Launch")), "{said:?}");

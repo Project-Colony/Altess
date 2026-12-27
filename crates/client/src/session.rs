@@ -40,6 +40,9 @@ fn storage_busy(jobs: &SharedStorageJobs, app_id: AppId) -> bool {
         || g.restoring.as_ref().is_some_and(|(id, _)| *id == app_id)
 }
 
+/// A choice that Steam refused; the one from before comes back.
+const NOT_SAVED: &str = "Steam didn't save your choice. Try again in a moment.";
+
 fn spawn_storage_ticker(
     progress: std::sync::Arc<local::manage::Progress>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -526,6 +529,12 @@ fn cloud_lock(app: AppId) -> std::sync::Arc<tokio::sync::Mutex<()>> {
 
 fn cloud_pending(me: SteamId) -> Event {
     Event::CloudPending(offline::cloud_pending(me).into_iter().map(|p| p.0).collect())
+}
+
+/// The games that Steam calls private. They are kept for a time without Steam.
+fn private_apps(me: SteamId, list: Vec<AppId>) -> Event {
+    offline::save_private_apps(me, &list);
+    Event::PrivateApps(Some(list))
 }
 
 /// The saves of a game aren't ready for its start: the player is asked, or has
@@ -1027,7 +1036,7 @@ async fn online(
                         tokio::spawn(async move {
                             // The saves of the last run may still be on their way up.
                             let _guard = lock.lock_owned().await;
-                            sink(Event::CloudSyncing { app_id });
+                            sink(Event::CloudSyncing { app_id, sends: false });
                             let (report, start) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, None, args.cloud_anyway, &stop).await;
                             if start {
                                 sink(Event::CloudReport { report, held_launch: None });
@@ -1321,8 +1330,8 @@ async fn online(
                         tokio::spawn(async move {
                             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
                             // A manual sync works even when automatic sync is off.
-                            sink(Event::CloudSyncing { app_id });
                             let sends = matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync);
+                            sink(Event::CloudSyncing { app_id, sends });
                             let (report, start) = match &then_launch {
                                 Some(args) => crate::cloud_game::before(&conn, &target, mode, keep, args.cloud_anyway, &stop).await,
                                 None if sends => (crate::cloud_game::after(&conn, &target, mode, keep).await, false),
@@ -1354,7 +1363,7 @@ async fn online(
                             sink(Event::Error("Steam Cloud is already syncing this game.".into()));
                             continue;
                         };
-                        sink(Event::CloudSyncing { app_id });
+                        sink(Event::CloudSyncing { app_id, sends: false });
                         let (conn, sink) = (conn.clone(), sink.clone());
                         tokio::spawn(async move {
                             let _guard = guard;
@@ -1785,10 +1794,21 @@ async fn online(
                 }),
                 Some(Command::LoadNotifications) => st.load_notifications(sink),
                 Some(Command::MarkNotificationsRead { ids }) => st.mark_read(ids, sink),
+                Some(Command::SetNotifyPrefs(prefs)) => st.load_notify_prefs(Some(prefs), sink),
+                Some(Command::LoadEmailOptOut) => st.load_email_opt_out(None, sink),
+                Some(Command::SetEmailOptOut(out)) => st.load_email_opt_out(Some(out), sink),
                 Some(Command::LoadSupportTickets) => st.support_tickets(sink),
                 Some(Command::LoadAccountSecurity) => {
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::AccountSecurity(crate::account::security(&conn).await)) });
+                }
+                Some(Command::LoadDevices) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
+                }
+                Some(Command::SignOutDevice { id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::DeviceSignedOut { id, result: crate::devices::sign_out(&conn, id).await }) });
                 }
                 Some(Command::LoadFamily { language }) => {
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
@@ -2677,9 +2697,12 @@ impl Online {
                         sink(Event::NotificationsArrived(items));
                     }
                     self.load_notifications(sink);
+                } else if name.starts_with("SteamNotificationClient.PreferencesUpdated") {
+                    let n: proto::webui::CSteamNotificationPreferencesUpdatedNotification = p.body()?;
+                    sink(Event::NotifyPrefs(Some(crate::notify_prefs::read(&n.preferences))));
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
-                    sink(Event::PrivateApps(Some(crate::private_apps::ids(n.private_apps))));
+                    sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));
                 } else if name.starts_with("FriendMessagesClient.IncomingMessage") {
                     let n: CFriendMessagesIncomingMessageNotification = p.body()?;
                     if !self.personas.contains_key(&n.steamid_friend()) {
@@ -3397,7 +3420,7 @@ impl Online {
     /// Change which games are private, if asked, then read the list. After a
     /// refusal that puts the old marks back.
     fn load_private_apps(&self, change: Option<(Vec<AppId>, bool)>, sink: &Sink) {
-        let (conn, sink) = (self.conn.clone(), sink.clone());
+        let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         if let Some((app_ids, private)) = change.clone() {
             sink(Event::PrivateAppsChanging { app_ids, private });
         }
@@ -3409,7 +3432,41 @@ impl Online {
                 sink(Event::StoreError("Steam didn't change the game's privacy. Try again in a moment.".into()));
             }
             let list = crate::private_apps::list(&conn).await.inspect_err(|e| tracing::warn!("private games: {e}"));
-            sink(Event::PrivateApps(list.ok()));
+            sink(list.map_or(Event::PrivateApps(None), |list| private_apps(me, list)));
+        });
+    }
+
+    /// Change where notifications show, if asked, or read it. After a refusal
+    /// the choices are read again, which puts the old ones back.
+    fn load_notify_prefs(&self, change: Option<model::NotifyPrefs>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if change.is_some() {
+            sink(Event::NotifyPrefs(change.clone()));
+        }
+        tokio::spawn(async move {
+            if let Some(prefs) = change {
+                let Err(e) = crate::notify_prefs::set(&conn, &prefs).await else { return };
+                tracing::warn!("notification choices: {e}");
+                sink(Event::StoreError(NOT_SAVED.into()));
+            }
+            let prefs = crate::notify_prefs::list(&conn).await.inspect_err(|e| tracing::warn!("notification choices: {e}"));
+            sink(Event::NotifyPrefs(prefs.ok()));
+        });
+    }
+
+    /// The same for the emails that the account refuses.
+    fn load_email_opt_out(&self, change: Option<model::EmailOptOut>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if let Some(out) = change.clone() {
+            sink(Event::EmailOptOut(Ok(out)));
+        }
+        tokio::spawn(async move {
+            if let Some(out) = change {
+                let Err(e) = crate::notify_prefs::set_emails(&conn, &out).await else { return };
+                tracing::warn!("email choices: {e}");
+                sink(Event::StoreError(NOT_SAVED.into()));
+            }
+            sink(Event::EmailOptOut(crate::notify_prefs::emails(&conn).await));
         });
     }
 
@@ -5072,7 +5129,7 @@ impl Online {
     }
 
     /// What a fresh connection needs: our status, the game we're in, level,
-    /// notifications and private games. Steam sends licenses, friends and personas itself.
+    /// notifications and their places, private games. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
         let _ = set_persona(&self.conn, self.persona_state);
         self.sync_playing_presence();
@@ -5084,6 +5141,7 @@ impl Online {
             }
         });
         self.load_notifications(sink);
+        self.load_notify_prefs(None, sink);
         self.load_private_apps(None, sink);
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
@@ -5157,10 +5215,15 @@ impl Online {
         if retry && guard.is_none() {
             return;
         }
-        sink(Event::CloudSyncing { app_id });
+        sink(Event::CloudSyncing { app_id, sends: true });
         let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         tokio::spawn(async move {
+            let waited = guard.is_none();
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
+            if waited {
+                // The report of the task before this one said that the sync is over.
+                sink(Event::CloudSyncing { app_id, sends: true });
+            }
             let dir = target.install_dir.clone();
             let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
             if crate::cloud_game::settled(&report) {
@@ -5848,6 +5911,40 @@ mod reorder_tests {
         drop(moving);
         st.settle_leftover(rx.recv().await.unwrap(), &sink, &tx);
         assert!(st.leftover.is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_games_are_known_without_steam_too() {
+        let (me, (tx, mut rx)) = (76561198000000126, tokio::sync::mpsc::unbounded_channel());
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        assert_eq!(crate::offline::private_apps(me), None, "Steam never told");
+        assert!(matches!(super::private_apps(me, vec![620]), crate::Event::PrivateApps(Some(list)) if list == [620]));
+        // Nobody answers this one.
+        let (conn, _) = net::Connection::loopback();
+        session(&conn, me, 76561198000000999).load_private_apps(None, &sink);
+        assert!(matches!(rx.recv().await.unwrap(), crate::Event::PrivateApps(None)));
+        assert_eq!(crate::offline::private_apps(me), Some(vec![620]));
+        super::private_apps(me, Vec::new());
+        assert_eq!(crate::offline::private_apps(me), Some(Vec::new()), "none is private any more");
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_waited_for_another_sync_is_seen() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        let (me, app_id) = (76561198000000125, 4_100_000_002);
+        let st = session(&net::Connection::loopback().0, me, 76561198000000999);
+        let mut state = crate::State::default();
+        // The page of the game looks at the cloud while the game closes.
+        let look = super::cloud_lock(app_id).try_lock_owned().unwrap();
+        let target = crate::cloud::Target { app_id, steam_id: me, install_dir: "/nowhere".into(), steam_root: None, config: None, cell_id: 0, prefix_user: None };
+        st.upload_saves(app_id, target, &sink, false);
+        state.apply(&rx.recv().await.unwrap());
+        state.apply(&crate::Event::CloudReport { report: model::CloudReport { app_id, ..Default::default() }, held_launch: None });
+        assert!(state.cloud_syncing.is_empty() && state.cloud_sending.is_empty());
+        drop(look);
+        state.apply(&rx.recv().await.unwrap());
+        assert!(state.cloud_syncing.contains(&app_id) && state.cloud_sending.contains(&app_id));
     }
 
     /// `me` with one friend, in a game while another session is playing.
@@ -6699,6 +6796,40 @@ mod reorder_tests {
             tokio::task::yield_now().await;
             assert_eq!(wallets.try_recv().ok(), news);
         }
+    }
+
+    #[tokio::test]
+    async fn refused_notification_choices_come_back() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
+        let prefs = |targets| model::NotifyPrefs(vec![(2, targets)]);
+        let entry = |targets| vec![proto::webui::SteamNotificationPreference { notification_type: Some(2), notification_targets: Some(targets) }];
+        let mut reply = |method: &str, code: i32, body: Vec<u8>| {
+            let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
+            let p = asked.find(|p| p.header.target_job_name() == method).unwrap_or_else(|| panic!("{method} not asked"));
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+            let asked = p.body.clone();
+            conn.receive(net::Packet { header, body, ..p });
+            asked
+        };
+
+        st.load_notify_prefs(Some(prefs(9)), &sink);
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(9)), "shown at once");
+        tokio::task::yield_now().await;
+        let asked = reply("SteamNotification.SetPreferences#1", 2, vec![]);
+        assert_eq!(asked, proto::Message::encode_to_vec(&proto::webui::CSteamNotificationSetPreferencesRequest { preferences: entry(9) }));
+        assert!(matches!(events.recv().await, Some(crate::Event::StoreError(_))));
+        tokio::task::yield_now().await;
+        reply("SteamNotification.GetPreferences#1", 1, proto::Message::encode_to_vec(&proto::webui::CSteamNotificationGetPreferencesResponse { preferences: entry(1) }));
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(1)));
+
+        // The official client changed them.
+        let header = proto::CMsgProtoBufHeader { target_job_name: Some("SteamNotificationClient.PreferencesUpdated#1".into()), ..Default::default() };
+        let raw = net::Packet::encode(net::emsg::SERVICE_METHOD, &header, &proto::webui::CSteamNotificationPreferencesUpdatedNotification { preferences: entry(3) });
+        st.handle(net::Packet::decode(&raw).unwrap().unwrap(), &sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(3)));
     }
 
     #[tokio::test]
