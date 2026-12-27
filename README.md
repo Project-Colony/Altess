@@ -206,7 +206,8 @@ and package.
 | Steam desktop feature | Aurora / 1 | Coverage and limits |
 | --- | ---: | --- |
 | Sign-in and accounts | 1 | Password, Steam Guard, QR sign-in, and saved accounts. Sensitive account changes open Steam's website. |
-| Steam Families | 0.75 | Shared library, family creation, invites, and member management. Parental controls and purchase requests open Steam's website. |
+| Steam Families | 0.75 | Shared library, family creation, invites, and member management. The family's playtime and requests can be read; answering a request opens Steam's website. |
+| Family View and parental controls | 0.75 | Closed games, parts of Steam, and playtime limits apply to every way of opening or starting something, also without a connection. The PIN ends Family View until Aurora closes. The limits are changed on Steam's website. Not yet tried with a real family. |
 | Offline mode and reconnecting | 0.75 | Cached library, offline launches for supported games, and automatic reconnect. Steam's handling of reported offline playtime is unconfirmed. |
 | Library and collections | 0.75 | Search, filters, non-Steam shortcuts, synced collections, and optional hiding of the What's new shelf. Steam's dynamic collections are filled by their filters; the Steam Desktop theme can make them and change their filters. |
 | Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Aurora's scope. |

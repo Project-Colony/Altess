@@ -41,6 +41,8 @@ adding funds included.
 | Purchase history with "load more", refunds marked | Done, native (read from Steam's history page, like Steam's client) |
 | Licenses and product key activations, searchable | Done, native |
 | Steam Families: members, roles, cooldowns, invites, shared library with owners, a question before a shared game whose copies are all in use | Done, native (FamilyGroups service). Inviting, removing and limits open Steam's website |
+| Family View (PIN) and the limits of a child: allowed games, closed parts of Steam, hours and minutes of play, content left out of the store and the community | Done. They apply to every page, link, shortcut, the tray, Big Picture and the overlay, and without a connection as they were at the last sign-in. A closed part or more time can be asked for. The limits themselves are changed on Steam's website. Tried with made-up families only |
+| Playtime and requests of a Steam Family | Done, for reading. An answer is given on Steam's website |
 | Changing email, password, phone, Steam Guard | Open Steam's website (they need Steam's own confirmation) |
 
 ## Offline mode and reconnecting
