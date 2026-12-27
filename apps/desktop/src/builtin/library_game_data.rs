@@ -19,7 +19,7 @@ impl Library {
     /// Every frame of a game's page calls this, in any theme. The session is
     /// told when the page opens, and once a minute after that; it knows what
     /// is still fresh.
-    pub(super) fn load_game_page(&mut self, ui: &Ui, ctx: &Ctx, id: AppId) {
+    pub(crate) fn load_game_page(&mut self, ui: &Ui, ctx: &Ctx, id: AppId) {
         const EVERY: Duration = Duration::from_secs(60);
         let page = (id, ctx.state.steam_id, ctx.state.online(), i18n::language());
         if self.page_asked.is_none_or(|(last, at)| last != page || at.elapsed() >= EVERY) {

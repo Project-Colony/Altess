@@ -28,7 +28,7 @@ use i18n::t;
 pub use input::ButtonHintMode;
 use input::{Device, PadEvent, Press};
 use model::{AppId, ChatRoomId, GroupChatId, SteamId};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc;
 use ui::{Theme, icons, widgets as w};
 
@@ -251,8 +251,8 @@ pub struct BigPicture {
     /// The game whose art the background should show this frame.
     bg_want: Option<AppId>,
     game_backdrop: Option<String>,
-    /// Achievement lists asked for this session.
-    asked: HashSet<AppId>,
+    /// The wishlist was asked for this session.
+    wishlist_asked: bool,
     /// Sliding highlight under the selected tab.
     tab_pill: Option<Rect>,
     /// How hidden the top bar is when scrolled down (0.0 = shown, 1.0 = tucked away).
