@@ -6,7 +6,7 @@
 //! its recordings and may be writing the next one.
 
 use local::recordings::{self as disk, Recording};
-use model::SteamId;
+use model::{AppId, SteamId};
 use std::path::{Path, PathBuf};
 
 /// What to ask for, as [`crate::Command::Recordings`]. The answer is an
@@ -18,6 +18,8 @@ pub enum Request {
     Save { from: Box<Recording>, start: u64, end: u64, name: String },
     /// It can't be undone. `own` for a clip in Aurora's folder.
     Delete { steam_root: PathBuf, recording: Box<Recording>, own: bool },
+    /// Keep a picture out of a recording as a screenshot: three bytes for each point.
+    Picture { steam_root: PathBuf, game: AppId, size: (u32, u32), rgb: Vec<u8> },
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,8 @@ pub enum Response {
     /// The folder of the new clip.
     Saved(Result<PathBuf, String>),
     Deleted { key: String, result: Result<(), String> },
+    /// The new screenshot.
+    Picture(Result<PathBuf, String>),
 }
 
 /// Shown when Steam's files are to be deleted while it runs.
@@ -42,9 +46,10 @@ fn own_folder() -> PathBuf {
 }
 
 /// Do what was asked in these two folders. `closed` tells whether nothing of
-/// Steam runs, at the moment of deleting.
-pub fn answer(request: Request, steam: impl Fn(&Path) -> PathBuf, own: &Path, closed: impl Fn() -> bool) -> Response {
+/// Steam runs, at the moment of deleting. `account` owns the new screenshots.
+pub fn answer(request: Request, account: u32, steam: impl Fn(&Path) -> PathBuf, own: &Path, closed: impl Fn() -> bool) -> Response {
     match request {
+        Request::Picture { steam_root, game, size, rgb } => Response::Picture(crate::ingame::save_screenshot_rgb(&steam_root, account, game, size.0, size.1, rgb)),
         Request::List { steam_root } => {
             let known = !steam_root.as_os_str().is_empty();
             Response::List { steam: if known { disk::list(&steam(&steam_root)) } else { Vec::new() }, own: disk::list(own) }
@@ -66,7 +71,7 @@ pub fn answer(request: Request, steam: impl Fn(&Path) -> PathBuf, own: &Path, cl
 
 pub(crate) async fn run(me: SteamId, request: Request, out: impl Fn(Response)) {
     let account = model::account_id(me);
-    let work = move || answer(request, |root| disk::folder(root, account), &own_folder(), || !crate::launch::steam_or_host_running());
+    let work = move || answer(request, account, |root| disk::folder(root, account), &own_folder(), || !crate::launch::steam_or_host_running());
     match tokio::task::spawn_blocking(work).await {
         Ok(response) => out(response),
         Err(e) => tracing::warn!("recordings: {e}"),
@@ -83,7 +88,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("aurora-client-recordings-{}", std::process::id()));
         let (steam, own) = (root.join("steam"), root.join("own"));
         invented::video(&steam.join("video/bg_620_20261227_071500"), 1..4, "avc1.640032");
-        let ask = |request, closed: bool| answer(request, Path::to_path_buf, &own, move || closed);
+        let ask = |request, closed: bool| answer(request, 0, Path::to_path_buf, &own, move || closed);
         let list = || match ask(Request::List { steam_root: steam.clone() }, false) {
             Response::List { steam, own } => (steam, own),
             other => panic!("{other:?}"),
