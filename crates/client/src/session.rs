@@ -784,6 +784,9 @@ struct Online {
     library_load: tokio::task::JoinSet<()>,
     /// The broadcast on show: asks for it and tells Steam that it is watched.
     broadcast: tokio::task::JoinSet<()>,
+    /// Questions to the Market. They stop with the session: the prices are in
+    /// the currency of its wallet, and many take minutes.
+    prices: tokio::task::JoinSet<()>,
     /// Games whose files are being verified, with the check's progress.
     verifying: HashMap<AppId, std::sync::Arc<local::manage::Progress>>,
     limit_kbps: u64,
@@ -994,6 +997,7 @@ async fn online(
         licenses: Vec::new(),
         library_load: Default::default(),
         broadcast: Default::default(),
+        prices: Default::default(),
         verifying: HashMap::new(),
         active: None,
         with_steam: Default::default(),
@@ -1719,7 +1723,7 @@ async fn online(
                 Some(Command::LoadInventory { steam_id, app_id, context_id, language }) => st.load_inventory(steam_id, app_id, context_id, language, sink),
                 Some(Command::LoadInventoryApps { steam_id }) => st.load_inventory_apps(steam_id, sink),
                 Some(Command::MarketPrice { app_id, hash_name, currency, country, full }) => st.market_price(app_id, hash_name, currency, country, full, sink),
-                Some(Command::MarketPrices { app_id, names, currency }) => st.with_web(sink, move |web, sink| async move {
+                Some(Command::MarketPrices { app_id, names, currency }) => st.ask_market(sink, move |web, sink| async move {
                     let found = |hash_name, price| sink(Event::MarketPrice { app_id, hash_name, result: Ok(price) });
                     if let Err(e) = crate::market::price_pages(web.as_deref().ok(), app_id, &names, currency, found).await {
                         tracing::info!("market prices of {app_id}: {e}");
@@ -4277,14 +4281,32 @@ impl Online {
         F: FnOnce(Result<std::sync::Arc<crate::market::Web>, String>, Sink) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
+        tokio::spawn(self.web_task(sink, f));
+    }
+
+    /// The same for prices: nothing of it is left once the session has ended.
+    fn ask_market<F, Fut>(&mut self, sink: &Sink, f: F)
+    where
+        F: FnOnce(Result<std::sync::Arc<crate::market::Web>, String>, Sink) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        while self.prices.try_join_next().is_some() {}
+        self.prices.spawn(self.web_task(sink, f));
+    }
+
+    fn web_task<F, Fut>(&self, sink: &Sink, f: F) -> impl Future<Output = ()> + Send + use<F, Fut>
+    where
+        F: FnOnce(Result<std::sync::Arc<crate::market::Web>, String>, Sink) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         let (conn, sink, me, refresh, cache) = (self.conn.clone(), sink.clone(), self.me, self.refresh_token.clone(), self.web.clone());
-        tokio::spawn(async move {
+        async move {
             let web = crate::market::web(&conn, me, &refresh, &cache).await;
             if let Err(e) = &web {
                 tracing::warn!("web sign-in: {e}");
             }
             f(web, sink).await;
-        });
+        }
     }
 
     /// Go into the chat of a group. A second click while the first one is on its
@@ -4316,8 +4338,8 @@ impl Online {
         });
     }
 
-    fn market_price(&self, app_id: AppId, hash_name: String, currency: i32, country: String, full: bool, sink: &Sink) {
-        self.with_web(sink, move |web, sink| async move {
+    fn market_price(&mut self, app_id: AppId, hash_name: String, currency: i32, country: String, full: bool, sink: &Sink) {
+        self.ask_market(sink, move |web, sink| async move {
             let result = crate::market::price(web.as_deref().ok(), app_id, &hash_name, currency, &country, full).await;
             sink(Event::MarketPrice { app_id, hash_name, result });
         });
@@ -6651,6 +6673,20 @@ mod reorder_tests {
     }
 
     #[tokio::test]
+    async fn a_question_to_the_market_ends_with_the_session() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        let mut st = session(&net::Connection::loopback().0, 76561198000000128, 76561198000000999);
+        // It waits for a sign-in to the website that nobody answers.
+        st.market_price(730, "Case".into(), 3, String::new(), false, &sink);
+        drop(sink);
+        let next = std::time::Duration::from_millis(200);
+        assert!(tokio::time::timeout(next, rx.recv()).await.is_err());
+        drop(st);
+        assert!(tokio::time::timeout(next, rx.recv()).await.expect("the task is gone").is_none());
+    }
+
+    #[tokio::test]
     async fn an_upload_that_waited_for_another_sync_is_seen() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
@@ -6677,6 +6713,7 @@ mod reorder_tests {
             licenses: Vec::new(),
             library_load: Default::default(),
             broadcast: Default::default(),
+            prices: Default::default(),
             conn: conn.clone(),
             me,
             account: "tester".into(),
