@@ -78,6 +78,8 @@ library! { Extra:
     gdk_atom_intern(Str, c_int) -> Ptr;
     gdk_selection_owner_get(Ptr) -> Ptr;
     gdk_display_sync(Ptr);
+    gdk_error_trap_push();
+    gdk_error_trap_pop_ignored();
     gdk_display_get_default_seat(Ptr) -> Ptr;
     gdk_seat_get_pointer(Ptr) -> Ptr;
     gdk_seat_get_keyboard(Ptr) -> Ptr;
@@ -945,7 +947,10 @@ unsafe fn send<T>(widget: Ptr, kind: c_int, device: Option<Ptr>, fill: impl FnOn
         if let Some(device) = device.filter(|device| !device.is_null()) {
             (gtk.gdk_event_set_device)(event, device);
         }
+        // On X11 GTK asks for the pointer in the offscreen window, which has no window there.
+        (gtk.gdk_error_trap_push)();
         (gtk.gtk_widget_event)(widget, event);
+        (gtk.gdk_error_trap_pop_ignored)();
         (gtk.gdk_event_free)(event);
     }
 }
