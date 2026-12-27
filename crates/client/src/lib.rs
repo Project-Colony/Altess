@@ -810,6 +810,8 @@ pub enum Event {
     Profile(ProfileInfo),
     /// Your account's email address (shown in Settings → Account).
     Email { address: String, validated: bool },
+    /// Whether Steam limits your account, as long as it bought nothing.
+    LimitedAccount(bool),
     Inventory(model::Inventory),
     MarketPrice { app_id: AppId, hash_name: String, result: Result<model::MarketPrice, String> },
     /// Result of [`Command::SellItem`]: `Ok(true)` = needs confirming on your phone.
