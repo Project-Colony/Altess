@@ -494,7 +494,7 @@ impl Workshop {
         glyphs::paint(ui, Rect::from_center_size(gear.center(), Vec2::splat(24.0)), glyphs::COG, hex(0xb8bcbf));
         let frame = egui::Frame::NONE.fill(FIELD).inner_margin(egui::Margin::same(12));
         let popup = egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        popup.frame(frame).gap(2.0).width(280.0).show(|ui| {
+        popup.frame(frame).gap(2.0).width(300.0).show(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             group_title(ui, t!("Dim these items:"));
             for (on, label) in self.steam.dim.iter_mut().zip([t!("In your subscription list"), t!("Voted up by you"), t!("Voted down by you"), t!("Reported by you")]) {
