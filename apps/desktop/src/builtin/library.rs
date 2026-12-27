@@ -4412,6 +4412,7 @@ impl Library {
         }
         if close {
             self.dialog = None;
+            self.launch_answer = Some((id, play));
         }
     }
 
