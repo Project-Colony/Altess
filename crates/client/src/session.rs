@@ -4231,7 +4231,10 @@ impl Online {
             return Ok(());
         };
         if self.running.contains_key(&app_id) {
-            if !self.join_running(app_id, args.friend, &args.connect) {
+            if self.join_running(app_id, args.friend, &args.connect) {
+                // Nothing starts: a window that waits for the game closes.
+                sink(Event::LaunchCancelled { app_id });
+            } else {
                 sink(Event::Error(format!("{} is already running", app.name)));
             }
             return Ok(());
@@ -6901,7 +6904,7 @@ mod reorder_tests {
 
         let game = st.ipc.register(730);
         assert!(play(&mut st, "")[0].contains("already running"), "a second Play is no join");
-        assert!(play(&mut st, "+connect_lobby 42").is_empty());
+        assert_eq!(play(&mut st, "+connect_lobby 42"), ["LaunchCancelled { app_id: 730 }"], "nothing starts, so no window waits for it");
         // What a friend's game says of itself, also about a server.
         assert!(st.join_running(730, friend, "+connect 10.0.0.1:27015"));
         // The same place through somebody in a group chat: nobody is named.

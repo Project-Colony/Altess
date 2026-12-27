@@ -1039,7 +1039,7 @@ impl SteamApp {
                         p.stage = crate::launch_popup::Stage::Running(now);
                     }
                 }
-                Event::LaunchCancelled { app_id } => crate::launch_popup::answered(self, now, *app_id, false),
+                Event::LaunchCancelled { app_id } => crate::launch_popup::answered(&mut self.launch_popup, now, *app_id, false),
                 Event::GameStopped { .. } => {
                     self.overlay.game_stopped(ctx);
                     self.reload_local_async(ctx);
@@ -1489,7 +1489,7 @@ impl SteamApp {
         let buttons = [(t!("Start anyway"), Look::Main), (t!("Cancel"), Look::Other)];
         let Some(answer) = question(ctx, &self.prefs.theme, "shared-copy", &title, &text, &buttons) else { return };
         let SharedCopyNotice { app_id, install_dir, args, .. } = self.shared_copy_notices.pop_front().unwrap();
-        crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, answer == 0);
+        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, answer == 0);
         if answer == 0 {
             self.client.send(Command::Launch { app_id, install_dir, args: client::LaunchArgs { copies_anyway: true, ..args } });
         }
@@ -1533,7 +1533,7 @@ impl SteamApp {
         }
         let notice = self.anti_cheat_notices.pop_front().unwrap();
         let launching = play || use_official;
-        crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, launching);
+        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, launching);
         if use_official {
             let env = extensions::Env {
                 state: &self.state,
@@ -2549,7 +2549,7 @@ impl eframe::App for SteamApp {
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
             if let Some((app_id, starts)) = answer {
-                crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, starts);
+                crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, starts);
             }
             self.web_game_question(&ctx);
             self.anti_cheat_notice(&ctx, &mut actions);
