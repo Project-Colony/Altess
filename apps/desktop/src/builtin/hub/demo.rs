@@ -142,10 +142,11 @@ pub fn events() -> Vec<Event> {
         locked: *locked,
         preview: "Short preview of the first post…".into(),
         url: format!("https://steamcommunity.com/app/1145360/discussions/0/{}/", 3000 + i),
+        awards: if i == 4 { 3 } else { 0 },
     })
     .collect();
     out.push(Event::Hub(Response::Topics { key: client::hub::topics_key(HADES, "", 1), result: Ok(TopicPage { forum: "General Discussions".into(), total: 247, page_size: 15, topics, forums }) }));
-    let post = |who: u64, name: &str, ago: u64, html: &str| Post { id: ago, author: friend(who), name: name.into(), avatar: None, time: now - ago, html: html.into() };
+    let post = |who: u64, name: &str, ago: u64, html: &str| Post { id: ago, author: friend(who), name: name.into(), avatar: None, time: now - ago, html: html.into(), owns: true, ..Default::default() };
     out.push(Event::Hub(Response::Thread {
         key: client::hub::thread_key(THREAD, 1),
         result: Ok(Thread {
@@ -160,7 +161,8 @@ pub fn events() -> Vec<Event> {
             ],
             total: 3,
             page_size: 15,
-            locked: false,
+            more: vec![("Best keepsake for the final boss?".into(), 31, "https://steamcommunity.com/app/1145360/discussions/0/3002/".into()), ("Finally beat 32 heat!".into(), 57, "https://steamcommunity.com/app/1145360/discussions/0/3004/".into())],
+            ..Default::default()
         }),
     }));
 

@@ -284,6 +284,7 @@ pub struct Topic {
     /// The first lines of the opening post.
     pub preview: String,
     pub url: String,
+    pub awards: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -304,6 +305,11 @@ pub struct Post {
     pub time: u64,
     /// Steam's HTML.
     pub html: String,
+    pub awards: u32,
+    /// The author has the game.
+    pub owns: bool,
+    /// Who changed it last, and when.
+    pub edited: Option<(String, u64)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -316,6 +322,9 @@ pub struct Thread {
     pub total: u32,
     pub page_size: u32,
     pub locked: bool,
+    pub pinned: bool,
+    /// Other topics of the forum: title, replies, address.
+    pub more: Vec<(String, u32, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -508,7 +517,9 @@ fn topics_url(app_id: AppId, forum: &str, page: u32, language: &str) -> Result<S
     if path.starts_with('/') || path.contains('?') || path.contains('#') || path.contains("://") || path.contains('\\') {
         return Err("not a forum".to_string());
     }
-    let mut url = crate::market::validate_steam_url(&format!("{COMMUNITY}/app/{app_id}/{path}"), "steamcommunity.com")
+    // Steam's own forums belong to no game: "discussions/forum/1/".
+    let page_of = if app_id == 0 { path.to_owned() } else { format!("app/{app_id}/{path}") };
+    let mut url = crate::market::validate_steam_url(&format!("{COMMUNITY}/{page_of}"), "steamcommunity.com")
         .map_err(|_| "not a forum".to_string())?;
     if url.query().is_some() || url.fragment().is_some() {
         return Err("not a forum".to_string());
@@ -532,11 +543,50 @@ fn thread_url(url: &str, page: u32, language: &str) -> Result<String, String> {
     Ok(parsed.into())
 }
 
+/// What the community's pages answer without the connection to Steam. `web`
+/// may be signed out. `None`: the request needs the connection.
+pub async fn read_page(web: &Web, req: &Request) -> Option<Response> {
+    Some(match req {
+        Request::UserFileGames { steam_id, kind, language } => {
+            let result = crate::market::page(web, &user_files_url(*steam_id, *kind, language)).await.map(|b| parse_user_file_games(&b));
+            Response::UserFileGames { steam_id: *steam_id, kind: *kind, result }
+        }
+        Request::Guide { file_id, language } => {
+            let result = crate::market::page(web, &guide_url(*file_id, language)).await.and_then(|b| parse_guide(&b));
+            Response::Guide { file_id: *file_id, result }
+        }
+        Request::FileComments { file_id, creator, start } => Response::FileComments { file_id: *file_id, result: file_comments(web, *file_id, *creator, *start).await },
+        Request::Topics { app_id, forum, page, language } => {
+            let result = match topics_url(*app_id, forum, *page, language) {
+                Ok(url) => crate::market::page(web, &url).await.and_then(|b| parse_topics(&b, *app_id)),
+                Err(e) => Err(e),
+            };
+            Response::Topics { key: topics_key(*app_id, forum, *page), result }
+        }
+        Request::Thread { url, page, language } => {
+            let result = match thread_url(url, *page, language) {
+                Ok(full) => crate::market::page(web, &full).await.and_then(|b| parse_thread(&b)),
+                Err(e) => Err(e),
+            };
+            Response::Thread { key: thread_key(url, *page), result }
+        }
+        Request::News { app_id, count } => Response::News { app_id: *app_id, result: news(*app_id, *count).await },
+        Request::Explore(q) => Response::Explore { key: q.key(), result: crate::feed::explore(web, q).await },
+        _ => return None,
+    })
+}
+
 /// Run one request; called by the session with the signed-in web session.
 pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, String>, req: Request, sink: Sink) {
     let anon = Arc::new(Web::anonymous());
     let web_or_anon = web.clone().unwrap_or(anon);
     let out = |r: Response| sink(Event::Hub(r));
+    if let Some(answer) = read_page(&web_or_anon, &req).await {
+        return out(match (answer, req) {
+            (Response::Explore { key, result }, Request::Explore(q)) => Response::Explore { key, result: complete(&conn, result, &q.language).await },
+            (answer, _) => answer,
+        });
+    }
     match req {
         Request::Item { file_id, language } => {
             let result = item(&conn, me, file_id, &language).await;
@@ -554,10 +604,6 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
                 want_personas(&conn, p.items.iter().map(|i| i.creator).collect());
             }
             out(Response::Files { key, result });
-        }
-        Request::UserFileGames { steam_id, kind, language } => {
-            let result = crate::market::page(&web_or_anon, &user_files_url(steam_id, kind, &language)).await.map(|b| parse_user_file_games(&b));
-            out(Response::UserFileGames { steam_id, kind, result });
         }
         Request::UserFiles { steam_id, kind, filter, page, language } => {
             let key = user_files_key(steam_id, kind, filter, page);
@@ -584,34 +630,6 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
             };
             out(Response::Files { key, result });
         }
-        Request::Guide { file_id, language } => {
-            let url = guide_url(file_id, &language);
-            let result = crate::market::page(&web_or_anon, &url).await.and_then(|b| parse_guide(&b));
-            out(Response::Guide { file_id, result });
-        }
-        Request::FileComments { file_id, creator, start } => {
-            let result = file_comments(&web_or_anon, file_id, creator, start).await;
-            out(Response::FileComments { file_id, result });
-        }
-        Request::Topics { app_id, forum, page, language } => {
-            let key = topics_key(app_id, &forum, page);
-            let result = match topics_url(app_id, &forum, page, &language) {
-                Ok(url) => crate::market::page(&web_or_anon, &url).await.and_then(|b| parse_topics(&b, app_id)),
-                Err(e) => Err(e),
-            };
-            out(Response::Topics { key, result });
-        }
-        Request::Thread { url, page, language } => {
-            let key = thread_key(&url, page);
-            let result = match thread_url(&url, page, &language) {
-                Ok(full) => crate::market::page(&web_or_anon, &full).await.and_then(|b| parse_thread(&b)),
-                Err(e) => Err(e),
-            };
-            out(Response::Thread { key, result });
-        }
-        Request::News { app_id, count } => {
-            out(Response::News { app_id, result: news(app_id, count).await });
-        }
         Request::Achievements { steam_id, app_id, language } => {
             let result = achievements(&conn, steam_id, app_id, &language).await;
             out(Response::Achievements { steam_id, app_id, result });
@@ -637,27 +655,6 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
             }
             out(Response::Activity { start, result });
         }
-        Request::Explore(q) => {
-            let key = q.key();
-            let mut result = crate::feed::explore(&web_or_anon, &q).await;
-            // Ask Steam about the shared files: the page leaves most authors
-            // out, and only its label (in the reader's language) tells a
-            // screenshot from artwork.
-            if let Ok(f) = &mut result {
-                let ids: Vec<u64> = f.posts.iter().filter(|p| p.file_id != 0).map(|p| p.file_id).collect();
-                if !ids.is_empty() {
-                    if let Ok(found) = details(&conn, ids, &q.language, false).await {
-                        for d in found.iter().filter(|d| d.result() == 1) {
-                            for p in f.posts.iter_mut().filter(|p| p.file_id == d.publishedfileid()) {
-                                crate::feed::fill_from_details(p, d.creator(), d.file_type(), d.title(), d.time_created() as u64);
-                            }
-                        }
-                    }
-                }
-                want_personas(&conn, f.posts.iter().map(|p| p.author).collect());
-            }
-            out(Response::Explore { key, result });
-        }
         Request::PostStatus { text, app_id } => {
             let result = match web {
                 Ok(w) => crate::feed::post_status(&w, me, &text, app_id).await,
@@ -665,10 +662,32 @@ pub(crate) async fn handle(conn: Connection, me: SteamId, web: Result<Arc<Web>, 
             };
             out(Response::StatusPosted { result });
         }
+        // Answered by `read_page`.
+        _ => {}
     }
 }
 
-fn valid_http_url(raw: &str) -> Option<String> {
+/// Ask Steam about the shared files of a feed: the page leaves most authors
+/// out, and only its label (in the reader's language) tells a screenshot from
+/// artwork.
+async fn complete(conn: &Connection, mut result: Result<crate::feed::Feed, String>, language: &str) -> Result<crate::feed::Feed, String> {
+    if let Ok(f) = &mut result {
+        let ids: Vec<u64> = f.posts.iter().filter(|p| p.file_id != 0).map(|p| p.file_id).collect();
+        if !ids.is_empty() {
+            if let Ok(found) = details(conn, ids, language, false).await {
+                for d in found.iter().filter(|d| d.result() == 1) {
+                    for p in f.posts.iter_mut().filter(|p| p.file_id == d.publishedfileid()) {
+                        crate::feed::fill_from_details(p, d.creator(), d.file_type(), d.title(), d.time_created() as u64);
+                    }
+                }
+            }
+        }
+        want_personas(conn, f.posts.iter().map(|p| p.author).collect());
+    }
+    result
+}
+
+pub(crate) fn valid_http_url(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.chars().any(|c| c.is_control()) {
         return None;
@@ -927,7 +946,7 @@ async fn news(app_id: AppId, count: u32) -> Result<Vec<News>, String> {
 
 // ---------- HTML ----------
 
-fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
+pub(crate) fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
     let a = s.find(start)? + start.len();
     let b = s[a..].find(end)? + a;
     Some(&s[a..b])
@@ -969,7 +988,7 @@ pub fn strip_tags(html: &str) -> String {
 
 /// The inside of the element whose opening tag starts at `at`, matching
 /// nested tags of the same name.
-fn inner(s: &str, at: usize) -> Option<&str> {
+pub(crate) fn inner(s: &str, at: usize) -> Option<&str> {
     let rest = &s[at..];
     let name: String = rest.get(1..)?.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
     let body_start = at + rest.find('>')? + 1;
@@ -999,7 +1018,7 @@ fn inner(s: &str, at: usize) -> Option<&str> {
 
 /// The inside of the first element with this exact opening text
 /// (e.g. `<div class="subSectionDesc"`).
-fn element<'a>(s: &'a str, open: &str) -> Option<&'a str> {
+pub(crate) fn element<'a>(s: &'a str, open: &str) -> Option<&'a str> {
     inner(s, s.find(open)?)
 }
 
@@ -1089,6 +1108,18 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
         // The forum page's breadcrumb as a fallback.
         between(body, "<div class=\"forum_breadcrumbs\">", "</div>").map(strip_tags).unwrap_or_default()
     });
+    let topics = topics_in(body);
+    let total = paging_total(body).unwrap_or(topics.len() as u64);
+    Ok(TopicPage { forum, total, page_size: 15, topics, forums })
+}
+
+/// The number after the award sign, or the one beside the replies.
+fn count_in(html: Option<&str>) -> u32 {
+    html.map(strip_tags).and_then(|n| n.replace([',', '.', ' ', '\u{a0}'], "").parse().ok()).unwrap_or(0)
+}
+
+/// The topics in a list of them.
+pub(crate) fn topics_in(body: &str) -> Vec<Topic> {
     let mut topics = Vec::new();
     let mut rest = body;
     while let Some(at) = rest.find("class=\"forum_topic ") {
@@ -1114,7 +1145,8 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
             id,
             title: strip_tags(name_html),
             author: element(block, "<div class=\"forum_topic_op\"").map(strip_tags).unwrap_or_default(),
-            replies: element(block, "<div class=\"forum_topic_reply_count\"").map(strip_tags).and_then(|n| n.replace([',', '.', ' '], "").parse().ok()).unwrap_or(0),
+            replies: count_in(element(block, "<div class=\"forum_topic_reply_count\"")),
+            awards: count_in(element(block, "<div class=\"forum_topic_award_count\"")),
             last_post: between(block, "data-timestamp=\"", "\"").and_then(|t| t.parse().ok()).unwrap_or(0),
             pinned: classes.split_whitespace().any(|c| c == "sticky"),
             locked: classes.split_whitespace().any(|c| c == "locked"),
@@ -1122,8 +1154,7 @@ pub fn parse_topics(body: &str, app_id: AppId) -> Result<TopicPage, String> {
             url,
         });
     }
-    let total = paging_total(body).unwrap_or(topics.len() as u64);
-    Ok(TopicPage { forum, total, page_size: 15, topics, forums })
+    topics
 }
 
 fn post(block: &str, author_class: &str, content_open: &str) -> Post {
@@ -1145,6 +1176,10 @@ fn post(block: &str, author_class: &str, content_open: &str) -> Post {
         avatar,
         time: between(block, "data-timestamp=\"", "\"").and_then(|t| t.parse().ok()).unwrap_or(0),
         html: element(block, content_open).unwrap_or_default().trim().to_string(),
+        // With several kinds of awards the last number is their sum.
+        awards: block.rsplit_once("class=\"community_award_count").and_then(|(_, n)| between(n, ">", "<")).and_then(|n| n.trim().replace(',', "").parse().ok()).unwrap_or(0),
+        owns: block.contains("class=\"inlibrary\""),
+        edited: element(block, "<div class=\"forum_audit\"").and_then(|a| Some((strip_tags(between(a, "class=\"hoverunderline\">", "</a>")?), between(a, "data-timestamp=\"", "\"")?.parse().ok()?))),
     }
 }
 
@@ -1178,7 +1213,17 @@ pub fn parse_thread(body: &str) -> Result<Thread, String> {
             rest = &rest[at + 10..];
         }
     }
-    Ok(Thread { title, forum, forum_url, op, posts, total, page_size, locked: !can_reply || op_block.contains("forum_icon_Locked") })
+    let more = body
+        .split("forum_topic_mini")
+        .skip(1)
+        .filter_map(|block| {
+            let link = &block[block.find("<a href=\"")?..];
+            let url = between(link, "href=\"", "\"").and_then(valid_http_url)?;
+            Some((strip_tags(between(link, ">", "</a>")?), count_in(element(block, "<div class=\"forum_topic_reply_count\"")), url))
+        })
+        .collect();
+    let pinned = body.contains("forum_topic_pinned_notice");
+    Ok(Thread { title, forum, forum_url, op, posts, total, page_size, locked: !can_reply || op_block.contains("forum_icon_Locked"), pinned, more })
 }
 
 #[cfg(test)]
