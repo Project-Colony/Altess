@@ -364,6 +364,21 @@ fn still_run<'a>(games: &'a [model::AppId], state: &'a client::State) -> impl It
     games.iter().copied().filter(|id| !state.cloud_sending.contains(id))
 }
 
+/// Takes the texts out of `actions` from the place `from` on. Those that `tell`
+/// can't tell now are returned: a pop-up is gone after [`Toast::TIME`], and nobody
+/// sees it beside the sign-in or in a window that is hidden.
+fn put_by(actions: &mut Vec<Action>, from: usize, mut tell: impl FnMut(&str) -> bool) -> Vec<String> {
+    let mut late = Vec::new();
+    for action in actions.split_off(from) {
+        match action {
+            Action::Toast(text) if tell(&text) => {}
+            Action::Toast(text) => late.push(text),
+            other => actions.push(other),
+        }
+    }
+    late
+}
+
 /// Whether a later start of Aurora brings up the window. An exit that waits is
 /// called off then.
 fn wants_window(request: &crate::links::LinkRequest, exit: &mut Option<ExitWait>) -> bool {
@@ -472,6 +487,8 @@ pub struct SteamApp {
     exit_looked: std::time::Instant,
     /// The answer of the look at them that goes on, see [`Self::look_at_games`].
     exit_look: Option<mpsc::Receiver<Vec<(model::AppId, bool)>>>,
+    /// How moves have ended while nobody could read it, see [`put_by`].
+    late_news: Vec<String>,
     pub(crate) exit_wait: Option<ExitWait>,
     /// What the computer is to do, until the system answers. `None`: it wasn't
     /// asked yet.
@@ -752,6 +769,7 @@ impl SteamApp {
             exit_games: Vec::new(),
             exit_looked: std::time::Instant::now(),
             exit_look: None,
+            late_news: Vec::new(),
             exit_wait: None,
             power: None,
             web_game: None,
@@ -1232,7 +1250,14 @@ impl SteamApp {
                 client: &self.client,
                 actions: &mut *actions,
             };
+            let before = env.actions.len();
             self.registry.broadcast(&e, env);
+            // One that was cut off is settled at the start, before the sign-in.
+            let away = hidden && self.overlay.ingame.is_none();
+            if matches!(e, Event::MoveFinished { .. }) && (away || self.state.phase != Phase::LoggedIn) {
+                let notice = |text: &str| crate::notify::Notice { title: i18n::BRAND.into(), body: text.into(), open: TrayCmd::Show, about: None };
+                self.late_news.extend(put_by(actions, before, |text| away && self.notifier.send(notice(text))));
+            }
             self.bigpicture.on_event(&e, &self.client, self.state.steam_id, actions);
         }
     }
@@ -2851,6 +2876,11 @@ impl eframe::App for SteamApp {
         } else {
             0.0
         };
+        if signed_in {
+            for text in std::mem::take(&mut self.late_news) {
+                self.toast(ctx.input(|i| i.time), text, "");
+            }
+        }
         crate::shell::toasts(self, &ctx, keyboard_inset);
         crate::builtin::chat_render::show_lightbox(&ctx, &self.prefs.theme);
         if !big_picture || self.bigpicture.is_windowed() {
@@ -3049,7 +3079,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_run, wants_window, way};
+    use super::{Action, put_by, ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_run, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -3141,6 +3171,19 @@ mod tests {
             let mut wait = ExitWait { since: std::time::Instant::now(), power, update: false, closed: Some(vec![620, 440]) };
             assert_eq!(wait.know(&[(620, true), (440, false)], Some(620)), None);
             assert_eq!(wait.closed, Some(left));
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_move_waits_until_somebody_can_read_it() {
+        let toast = |text: &str| Action::Toast(text.into());
+        for told in [false, true] {
+            let mut actions = vec![toast("before"), toast("moved"), Action::ReloadLocal, toast("some files are left")];
+            let mut said = Vec::new();
+            let late = put_by(&mut actions, 1, |text| told && { said.push(text.to_owned()); true });
+            assert!(matches!(&actions[..], [Action::Toast(text), Action::ReloadLocal] if text == "before"));
+            let texts = ["moved", "some files are left"].map(String::from);
+            assert_eq!((said, late), if told { (texts.to_vec(), vec![]) } else { (vec![], texts.to_vec()) });
         }
     }
 
