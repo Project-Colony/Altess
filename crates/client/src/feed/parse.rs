@@ -265,8 +265,8 @@ fn explore_card(card: &str) -> Option<Post> {
         }
     }
     // The kind from the card's markup: Steam writes the label in the
-    // reader's language. Screenshots and artwork look the same; the label
-    // tells them apart in English, Steam's file details in any language.
+    // reader's language. Screenshots and artwork look the same; the button to
+    // give an award knows which it is, else the label in English.
     let kind = label.rsplit(": ").next().unwrap_or_default().to_lowercase();
     let classes = attr(head, "class").unwrap_or_default();
     let has_class = |c: &str| classes.split_whitespace().any(|x| x == c);
@@ -294,6 +294,18 @@ fn explore_card(card: &str) -> Option<Post> {
     } else {
         PostKind::Other
     };
+    if let Some(kind) = file_type(card).and_then(super::kind_of).filter(|_| matches!(p.kind, PostKind::Screenshot | PostKind::Artwork)) {
+        p.kind = kind;
+    }
+    if let Some(picture) = tag_of(card, "apphub_CardContentPreviewImage") {
+        let side = |name| attr(picture, name).and_then(|v| v.parse().ok()).unwrap_or(0);
+        p.shape = (side("width"), side("height"));
+    }
+    if let Some(body) = div_inner(card, "apphub_CardTextContent") {
+        // As a browser counts it: quotes are one letter each.
+        p.markup = body.replace("&quot;", "'").replace("&#39;", "'").replace("&#039;", "'").encode_utf16().count() as u32;
+        p.pictured = body.contains("<img");
+    }
     let preview = tag_of(card, "apphub_CardContentPreviewImage").or_else(|| tag_of(card, "apphub_CardContentGuideImage")).and_then(|t| attr(t, "src"));
     p.images = preview.into_iter().filter(|s| s.starts_with("https://")).collect();
     // The author (Steam shows one on some cards only).
@@ -370,6 +382,11 @@ fn explore_card(card: &str) -> Option<Post> {
     // Never a card with nothing in it.
     let something = !p.title.is_empty() || !p.text.is_empty() || !p.images.is_empty();
     (something && (!p.url.is_empty() || !p.images.is_empty())).then_some(p)
+}
+
+/// Steam's `EWorkshopFileType` in "PublishedFileAward( '3856330107', 3 )".
+fn file_type(card: &str) -> Option<u32> {
+    between(card, "PublishedFileAward(", ")")?.split(',').nth(1)?.trim().parse().ok()
 }
 
 // ---------- small HTML helpers ----------

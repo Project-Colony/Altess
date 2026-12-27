@@ -66,6 +66,12 @@ pub struct Post {
     pub html: String,
     /// Pictures (a screenshot, artwork, achievement icons…).
     pub images: Vec<String>,
+    /// How wide and high the page says the picture is. 0: it does not say.
+    pub shape: (u32, u32),
+    /// How many letters of HTML the text has on a hub's page, and whether a
+    /// picture stands in it. Both decide where Steam puts the card.
+    pub markup: u32,
+    pub pictured: bool,
     /// Steam link to the post.
     pub url: String,
     /// When, as Steam wrote it ("12 Sep", "Posted: November 12").
@@ -77,6 +83,8 @@ pub struct Post {
     /// Hours on record, for reviews.
     pub hours: String,
     pub votes_up: u32,
+    /// Your vote: `Some(true)` up, `Some(false)` down.
+    pub my_vote: Option<bool>,
     pub awards: u32,
     /// Kept at the top by the developers.
     pub pinned: bool,
@@ -196,6 +204,18 @@ pub async fn explore(web: &Web, q: &ExploreQuery) -> Result<Feed, String> {
     Ok(Feed { posts: parse_explore(&body), next: 0 })
 }
 
+/// What Steam's `EWorkshopFileType` stands for.
+fn kind_of(file_type: u32) -> Option<PostKind> {
+    Some(match file_type {
+        0..=2 => PostKind::Workshop,
+        3 => PostKind::Artwork,
+        4 => PostKind::Video,
+        5 => PostKind::Screenshot,
+        9 | 10 => PostKind::Guide,
+        _ => return None,
+    })
+}
+
 /// Fill in a shared file's post from Steam's details of it: the author
 /// and title when the page left them out, when it was made, and what it
 /// is (Steam's `EWorkshopFileType`; the page only says it in words, in the
@@ -210,14 +230,7 @@ pub fn fill_from_details(p: &mut Post, creator: SteamId, file_type: u32, title: 
     if p.time == 0 {
         p.time = created;
     }
-    let kind = match file_type {
-        3 => Some(PostKind::Artwork),
-        4 => Some(PostKind::Video),
-        5 => Some(PostKind::Screenshot),
-        9 | 10 => Some(PostKind::Guide),
-        0..=2 => Some(PostKind::Workshop),
-        _ => None,
-    };
+    let kind = kind_of(file_type);
     // A guide card keeps its own layout; pictures get their true kind.
     if let Some(k) = kind.filter(|_| matches!(p.kind, PostKind::Screenshot | PostKind::Artwork | PostKind::Workshop | PostKind::Video | PostKind::Other)) {
         p.kind = k;
