@@ -433,7 +433,11 @@ fn comments(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &Group, co
     ui.add_space(29.0);
     match data {
         None => w::loading(ui, t, t!("Loading…")),
-        Some(Err(e)) => web::paragraph(ui, &i18n::tr_dyn(e), w::font(13.0), 19.0, web::GREY, 0),
+        Some(Err(e)) => {
+            if error(ui, t, e) {
+                hv.retry(io, Request::GroupComments { group: g.id, start, count });
+            }
+        }
         Some(Ok(d)) if d.items.is_empty() => web::paragraph(ui, t!("No comments yet."), w::font(13.0), 19.0, web::GREY, 0),
         Some(Ok(d)) => {
             for (i, c) in d.items.iter().enumerate() {
