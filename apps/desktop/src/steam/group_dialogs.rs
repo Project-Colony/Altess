@@ -1,15 +1,21 @@
 //! The questions and forms of group chats, in place of `group_chat::modals`:
-//! a new chat, invitations, the settings, channels, leaving, kicking and banning.
+//! a new chat, invitations, channels, roles, notifications, leaving, kicking and
+//! banning. The settings have a window, see `group_settings.rs`; here they stand
+//! over a game, where no other window can open.
 
 use super::friends_dialogs::{choice, tick_friends};
 use crate::builtin::community::Sender;
-use crate::builtin::group_chat::{GroupModal, GroupUiState, parse_invite_code};
+use crate::builtin::group_chat::{GroupModal, GroupUiState, mute, parse_invite_code};
 use client::{Command, State as Steam};
-use egui::{Id, Key, Ui};
+use egui::{Align, Color32, Id, Key, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use i18n::t;
-use model::{ChatGroup, GroupChatId, GroupInviteRef, SteamId, steam_id_to_account};
-use ui::steam_style::{self as s, Look};
+use model::{ChatGroup, GroupChange, GroupChatId, GroupInviteRef, SteamId, steam_id_to_account};
+use ui::steam_style::{self as s, Look, hex};
 use ui::widgets::{self as w, EditMenu};
+
+/// The titles over fields, and texts without a color of their own.
+const SOFT: Color32 = hex(0xacb2b8);
+const GREY: Color32 = hex(0x969696);
 
 /// How many links and banned people the settings show, as Aurora's own do.
 const MOST: usize = 6;
@@ -17,7 +23,8 @@ const MOST: usize = 6;
 pub fn show(ctx: &egui::Context, state: &Steam, client: &impl Sender, ui_state: &mut GroupUiState) -> bool {
     let Some(modal) = &mut ui_state.modal else { return true };
     // It fits in a window of 226 points.
-    let width = (ctx.content_rect().width() - 64.0).clamp(170.0, 460.0);
+    let most = if matches!(modal, GroupModal::Notifications { .. }) { 552.0 } else { 460.0 };
+    let width = (ctx.content_rect().width() - 64.0).clamp(170.0, most);
     let shown = w::modal(ctx, Id::unique("group-chat-modal")).show(ctx, |ui| {
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -107,9 +114,8 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
             answer(ui, (t!("Save"), Look::Blue, true), false, || save(client, g, perms.can_change_tagline_avatar_name, name.trim(), tagline.trim(), *unread_muted))
         }
         GroupModal::CreateChannel { group_id, name, allow_voice } => {
-            s::dialog_title(ui, t!("Create channel"), false);
-            let wanted = text_field(ui, t!("Channel name"), name);
-            s::check(ui, allow_voice, t!("Voice channel"));
+            s::dialog_title(ui, if *allow_voice { t!("Create new voice channel|group") } else { t!("Create new text channel") }, false);
+            let wanted = text_field(ui, t!("Name for this channel:"), name);
             answer(ui, (t!("Create"), Look::Blue, !name.trim().is_empty()), wanted, || {
                 client.send(Command::CreateChatChannel { group_id: *group_id, name: name.trim().to_owned(), allow_voice: *allow_voice });
             })
@@ -130,14 +136,50 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
             };
             question(ui, t!("Leave Group Chat"), &text, || client.send(Command::LeaveChatGroup { group_id: *group_id }))
         }
-        GroupModal::ConfirmKick { group_id, steam_id, name } => question(ui, t!("Kick|steam"), &t!("Are you sure you want to kick {name}?", name = name), || {
-            client.send(Command::KickGroupMember { group_id: *group_id, steam_id: *steam_id, expiration_secs: 300 });
-        }),
+        GroupModal::ConfirmKick { group_id, steam_id, name, seconds } => {
+            s::dialog_title(ui, &format!("{} · {name}", t!("Kick|steam")), true);
+            s::dialog_text(ui, t!("How long?"));
+            let times = [(3600, t!("An hour")), (86_400, t!("A day (24 hours)")), (604_800, t!("A week"))];
+            if let Some(chosen) = wide_list(ui, "kick", ui.available_width(), &times, *seconds) {
+                *seconds = chosen;
+            }
+            answer(ui, (t!("Kick|steam"), Look::Red, true), false, || {
+                client.send(Command::KickGroupMember { group_id: *group_id, steam_id: *steam_id, expiration_secs: *seconds });
+            })
+        }
         GroupModal::ConfirmBan { group_id, steam_id, name } => question(ui, t!("Ban|steam"), &t!("Are you sure you want to ban {name}?", name = name), || {
             client.send(Command::BanGroupMember { group_id: *group_id, steam_id: *steam_id, ban: true });
         }),
         GroupModal::ConfirmDeleteChannel { group_id, chat_id } => {
             question(ui, t!("Delete Channel|steam"), t!("Are you sure you want to delete this channel? What was written in it is lost."), || client.send(Command::DeleteChatChannel { group_id: *group_id, chat_id: *chat_id }))
+        }
+        GroupModal::Notifications { group_id } => {
+            let Some(g) = state.chat_groups.get(group_id) else { return true };
+            notifications(ui, state, client, g)
+        }
+        GroupModal::CreateRole { group_id, name } => {
+            s::dialog_title(ui, t!("Add a new Role"), false);
+            let wanted = text_field(ui, t!("Name for this Role:"), name);
+            answer(ui, (t!("OK"), Look::Blue, !name.trim().is_empty()), wanted, || {
+                client.send(Command::ChangeGroup { group_id: *group_id, change: GroupChange::CreateRole { name: name.trim().to_owned() } });
+            })
+        }
+        GroupModal::ConfirmDeleteRole { group_id, role, name } => asks(ui, t!("Delete Role"), t!("Are you sure you want to delete this Role?"), t!("Delete|steam"), name, || {
+            client.send(Command::ChangeGroup { group_id: *group_id, change: GroupChange::DeleteRole { role: *role } });
+        }),
+        GroupModal::ConfirmRevoke { group_id, steam_id } => asks(ui, t!("Revoke Invite"), t!("Are you sure you want to revoke this invite?"), t!("Revoke|invite"), &person(state, *steam_id), || {
+            client.send(Command::ChangeGroup { group_id: *group_id, change: GroupChange::RevokeInvite { steam_id: *steam_id } });
+        }),
+        GroupModal::ConfirmUnban { group_id, steam_id } => asks(ui, t!("Unban User"), t!("Are you sure you want to unban this user?"), t!("Unban|steam"), &person(state, *steam_id), || {
+            client.send(Command::BanGroupMember { group_id: *group_id, steam_id: *steam_id, ban: false });
+        }),
+        GroupModal::ConfirmDeleteLink { group_id, code } => asks(ui, t!("Delete Invite"), t!("Are you sure you want to delete this Invite Link?"), t!("Delete|steam"), &GroupInviteRef::link_url(code), || {
+            client.send(Command::DeleteGroupInviteLink { group_id: *group_id, code: code.clone() });
+        }),
+        GroupModal::Refused { why } => {
+            s::dialog_title(ui, t!("Error|steam"), false);
+            s::dialog_text(ui, why);
+            s::dialog_buttons(ui, &[(t!("OK"), Look::Grey, true)]).is_some()
         }
         GroupModal::ConfirmDelete { group_id, chat_id, message, name } => {
             s::dialog_title(ui, t!("Delete Message"), true);
@@ -167,6 +209,176 @@ fn question(ui: &mut Ui, title: &str, text: &str, yes: impl FnOnce()) -> bool {
     answer(ui, (title, Look::Red, true), false, yes)
 }
 
+/// [`question`] about one thing, which stands under the text in white. The
+/// button says only what happens.
+fn asks(ui: &mut Ui, title: &str, text: &str, button: &str, about: &str, yes: impl FnOnce()) -> bool {
+    s::dialog_title(ui, title, true);
+    s::dialog_text(ui, text);
+    s::text(ui, about, 14.0, 20.0, Color32::WHITE);
+    answer(ui, (button, Look::Red, true), false, yes)
+}
+
+fn person(state: &Steam, id: SteamId) -> String {
+    let p = state.persona(id);
+    if p.name.is_empty() { id.to_string() } else { p.display_name() }
+}
+
+/// The line between two parts of a page: lightest at a fifth of its length.
+pub(super) fn rule(p: &egui::Painter, line: egui::Rect) {
+    let (end, light) = (hex(0x393e47), hex(0x40464f));
+    let (left, right) = line.split_left_right_at_fraction(0.2);
+    w::gradient(p, left, end, light, true);
+    w::gradient(p, right, light, end, true);
+}
+
+/// A check box before a longer text, as Steam's chats have it. True on a click.
+pub(super) fn tick_line(ui: &mut Ui, text: &str, on: bool) -> bool {
+    let format = egui::TextFormat { line_height: Some(19.0), ..egui::TextFormat::simple(s::font_light(16.0), GREY) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = ui.available_width() - 38.0;
+    let words = ui.painter().layout_job(job);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), words.size().y.max(22.0) + 8.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, text));
+    let mark = egui::Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(22.0, 22.0));
+    let k = ui.ctx().animate_bool_with_time(resp.id.with("tick"), on, 0.18);
+    s::check_mark(ui.painter(), mark, k, resp.hovered(), true);
+    ui.painter().galley(rect.min + vec2(34.0, 4.0), words, GREY);
+    s::focus(ui, &resp, mark, 2);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// A text in which the words `link` are one. True when they were clicked.
+pub(super) fn text_with_link(ui: &mut Ui, text: &str, link: &str, font: egui::FontId, color: Color32) -> bool {
+    let (before, after) = text.split_once(link).unwrap_or((text, ""));
+    // A line of it is no higher than its letters.
+    let high = std::mem::take(&mut ui.spacing_mut().interact_size.y);
+    let clicked = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let part = |text: &str, color| egui::RichText::new(text).font(font.clone()).color(color);
+        ui.label(part(before, color));
+        let words = ui.add(egui::Label::new(part(link, Color32::WHITE).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+        words.widget_info(|| WidgetInfo::labeled(Role::Link, true, link));
+        ui.label(part(after, color));
+        words.clicked()
+    });
+    ui.spacing_mut().interact_size.y = high;
+    clicked.inner
+}
+
+fn wants_settings() -> Id {
+    Id::unique("group-dialog-to-settings")
+}
+
+/// Whether the dialog for the notifications of a group leads to the settings.
+pub fn to_settings(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(wants_settings())).is_some()
+}
+
+/// Which messages a group and its channels tell of. Each choice counts at once.
+fn notifications(ui: &mut Ui, state: &Steam, client: &impl Sender, g: &ChatGroup) -> bool {
+    let change = |change| client.send(Command::ChangeGroup { group_id: g.id, change });
+    s::dialog_title(ui, t!("Notifications"), false);
+    let name = state.group_display_name(g).to_uppercase();
+    let about = t!("for chatroom {name}", name = "\n").to_uppercase();
+    let (before, after) = about.split_once('\n').unwrap_or((&about, ""));
+    let mut job = egui::text::LayoutJob::default();
+    for (text, color) in [(before, SOFT), (&name, Color32::WHITE), (after, SOFT)] {
+        job.append(text, 0.0, egui::TextFormat::simple(s::font_light(13.0), color));
+    }
+    let words = s::cut_job(ui.painter(), job, ui.available_width());
+    s::gap(ui, 10.0);
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+    s::galley(ui.painter(), line.left_center(), Align::Min, words, SOFT);
+    let levels = [
+        (4, t!("Every message")),
+        (3, t!("@all, @online, and @mentions only")),
+        (2, t!("Direct @mentions only")),
+        (1, t!("None|notify")),
+    ];
+    ui.add_space(19.0);
+    s::field_title(ui, t!("Notify me for:"));
+    s::gap(ui, 13.0);
+    let level = g.notification_level();
+    if let Some(level) = wide_list(ui, "group", ui.available_width(), &levels, level) {
+        change(GroupChange::Notify { chat_id: None, level });
+    }
+    if level == 4 {
+        s::gap(ui, 16.0);
+    } else {
+        s::gap(ui, 11.0);
+        if tick_line(ui, t!("Display an indicator when there are any unread messages"), !g.unread_muted) {
+            change(GroupChange::MarkUnread(g.unread_muted));
+        }
+        s::gap(ui, 14.0);
+    }
+    // The home channel has messages, and a voice channel only while somebody is in it.
+    let mut rooms: Vec<_> = g.rooms.iter().filter(|r| r.id == g.default_chat_id || !r.voice_allowed || !r.members_in_voice.is_empty()).collect();
+    rooms.sort_by_key(|r| (r.voice_allowed, r.sort_order, r.id));
+    if rooms.len() > 1 || rooms.iter().any(|r| r.desktop_notification_level != 0) {
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        rule(ui.painter(), line);
+        let name_wide = (ui.available_width() * 0.35).min(172.0);
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 19.0), Sense::hover());
+        for (x, wide, text) in [(6.0, name_wide - 6.0, t!("Text Channels|steam")), (name_wide + 4.0, head.width() - name_wide - 4.0, t!("Setting override:"))] {
+            let words = s::cut(ui.painter(), &text.to_uppercase(), s::font_light(13.0), SOFT, wide);
+            s::galley(ui.painter(), pos2(head.left() + x, head.center().y), Align::Min, words, SOFT);
+        }
+        let own: Vec<(i32, &str)> = std::iter::once((0, t!("Don't override"))).chain(levels).collect();
+        let most = (ui.ctx().content_rect().height() - 420.0).clamp(96.0, 330.0);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(most).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+            for room in rooms {
+                ui.horizontal(|ui| {
+                    let (name, _) = ui.allocate_exact_size(vec2(name_wide, 42.0), Sense::hover());
+                    ui.painter().rect_filled(name, 3, Color32::from_rgba_unmultiplied(0x55, 0x55, 0x55, 0x11));
+                    let words = s::cut(ui.painter(), &room.name, s::font_light(16.0), GREY, name.width() - 24.0);
+                    s::galley(ui.painter(), name.left_center() + vec2(12.0, 0.0), Align::Min, words, GREY);
+                    let wide = ui.available_width();
+                    if let Some(level) = wide_list(ui, room.id, wide, &own, room.desktop_notification_level) {
+                        change(GroupChange::Notify { chat_id: Some(room.id), level });
+                    }
+                });
+            }
+        });
+    }
+    s::gap(ui, 34.0);
+    let page = t!("Settings");
+    let leads = text_with_link(ui, &t!("Edit more notification types in {page}", page = page), page, s::font_light(14.0), GREY);
+    if leads {
+        ui.data_mut(|d| d.insert_temp(wants_settings(), true));
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+    }
+    s::gap(ui, 1.0);
+    s::button_sized(ui, t!("Close"), Look::Blue, 32.0, 14.0, ui.available_width()).clicked() || leads
+}
+
+/// A drop list as wide as a field and as high. Returns another choice than `now`.
+fn wide_list(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, options: &[(i32, &str)], now: i32) -> Option<i32> {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+    let resp = ui.interact(rect, ui.scope_id().with(("wide-list", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let shown = options.iter().find(|o| o.0 == now).map_or("", |o| o.1);
+    resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, shown));
+    let fill = if resp.hovered() { Color32::from_rgba_unmultiplied(0x43, 0x49, 0x53, 0x99) } else { Color32::from_rgba_unmultiplied(0x3b, 0x3f, 0x48, 0x80) };
+    ui.painter().rect_filled(rect, 3, fill);
+    // The choice that changes nothing is faint.
+    let color = if now == 0 { s::TEXT.gamma_multiply(0.5) } else { s::TEXT };
+    let format = egui::TextFormat { italics: now == 0, ..egui::TextFormat::simple(s::font_light(16.0), color) };
+    let words = s::cut_job(ui.painter(), egui::text::LayoutJob::single_section(shown.to_owned(), format), rect.width() - 48.0);
+    s::galley(ui.painter(), rect.left_center() + vec2(12.0, 0.0), Align::Min, words, color);
+    s::arrow_down(ui.painter(), rect.right_center() - vec2(16.0, -2.0), s::BLUE);
+    s::focus(ui, &resp, rect, 3);
+    let mut picked = None;
+    s::drop_list(&resp, s::List::SETTINGS, |ui| {
+        for &(option, label) in options {
+            if s::drop_row(ui, s::List::SETTINGS, label, option == now).clicked() {
+                picked = Some(option);
+                ui.close();
+            }
+        }
+    });
+    picked.filter(|p| *p != now)
+}
+
 /// The first field of a dialog, which has the keyboard. True on Enter.
 fn text_field(ui: &mut Ui, title: &str, value: &mut String) -> bool {
     let field = s::field(ui, title, value, false).with_edit_menu();
@@ -192,7 +404,7 @@ fn save(client: &impl Sender, g: &ChatGroup, may_rename: bool, name: &str, tagli
         client.send(Command::SetChatGroupTagline { group_id: g.id, tagline: tagline.to_owned() });
     }
     if unread_muted != g.unread_muted {
-        client.send(Command::SetGroupNotificationPrefs { group_id: g.id, unread_muted, desktop_level: Some(g.desktop_notification_level) });
+        client.send(mute(g, unread_muted));
     }
 }
 
@@ -238,12 +450,8 @@ fn bans(ui: &mut Ui, state: &Steam, client: &impl Sender, group_id: GroupChatId)
         return;
     }
     s::field_title(ui, t!("Banned users"));
-    let name = |id: SteamId| {
-        let p = state.persona(id);
-        if p.name.is_empty() { id.to_string() } else { p.display_name() }
-    };
     for ban in bans.iter().take(MOST) {
-        if row(ui, &name(ban.steam_id), &[t!("Unban")]).is_some() {
+        if row(ui, &person(state, ban.steam_id), &[t!("Unban")]).is_some() {
             client.send(Command::BanGroupMember { group_id, steam_id: ban.steam_id, ban: false });
         }
     }
@@ -271,6 +479,10 @@ mod tests {
             state.friends.insert(id, Relationship::Friend);
             state.personas.insert(id, Persona { steam_id: id, name: name.into(), nickname, ..Default::default() });
         }
+        let room = |id, name: &str| model::ChatRoomChannel { id, name: name.into(), sort_order: id as u32, ..Default::default() };
+        let rooms = vec![room(4, "Home"), room(5, "raids")];
+        state.chat_groups.insert(8, ChatGroup { id: 8, name: "Raiders".into(), rooms: rooms.clone(), default_chat_id: 4, ..Default::default() });
+        state.chat_groups.insert(9, ChatGroup { id: 9, name: "Quiet".into(), rooms, desktop_notification_level: 1, ..Default::default() });
         state.chat_groups.insert(7, ChatGroup { id: 7, name: "Squad".into(), my_rank: 50, members: vec![model::ChatGroupMember { steam_id: 2, ..Default::default() }], ..Default::default() });
         state
     }
@@ -339,6 +551,33 @@ mod tests {
         let channel = GroupModal::ConfirmDeleteChannel { group_id: 7, chat_id: 4 };
         assert_eq!(click(channel.clone(), 226.0, &["Cancel"]), (vec![], true));
         assert_eq!(click(channel, 226.0, &["Delete Channel"]).0, ["DeleteChatChannel { group_id: 7, chat_id: 4 }"]);
+    }
+
+    #[test]
+    fn a_kick_lasts_as_long_as_was_chosen() {
+        let kick = GroupModal::kick(7, 2, "Wren".into());
+        assert_eq!(click(kick.clone(), 460.0, &["Kick"]).0, ["KickGroupMember { group_id: 7, steam_id: 2, expiration_secs: 3600 }"]);
+        assert_eq!(click(kick, 460.0, &["An hour", "A week", "Kick"]).0, ["KickGroupMember { group_id: 7, steam_id: 2, expiration_secs: 604800 }"]);
+    }
+
+    #[test]
+    fn notifications_have_a_level_for_each_channel() {
+        let ask = GroupModal::Notifications { group_id: 8 };
+        let change = |c: &str| format!("ChangeGroup {{ group_id: 8, change: {c} }}");
+        assert_eq!(click(ask.clone(), 700.0, &["Every message", "None"]), (vec![change("Notify { chat_id: None, level: 1 }")], false), "each choice counts at once");
+        // The first list of a channel is that of the second row: the one above it is the level of the group.
+        assert_eq!(click(ask.clone(), 700.0, &["Don't override", "Direct @mentions only"]).0, [change("Notify { chat_id: Some(5), level: 2 }")]);
+        assert_eq!(click(ask.clone(), 700.0, &["Close"]), (vec![], true));
+        let quiet = GroupModal::Notifications { group_id: 9 };
+        assert_eq!(click(quiet, 700.0, &["Display an indicator when there are any unread messages"]).0, ["ChangeGroup { group_id: 9, change: MarkUnread(false) }"]);
+    }
+
+    #[test]
+    fn a_role_gets_a_name_first() {
+        let role = GroupModal::CreateRole { group_id: 7, name: " Cooks ".into() };
+        assert_eq!(click(role, 460.0, &["OK"]).0, ["ChangeGroup { group_id: 7, change: CreateRole { name: \"Cooks\" } }"]);
+        assert_eq!(click(GroupModal::CreateRole { group_id: 7, name: String::new() }, 460.0, &["OK"]), (vec![], false));
+        assert_eq!(click(GroupModal::Refused { why: "No.".into() }, 460.0, &["OK"]), (vec![], true));
     }
 
     #[test]

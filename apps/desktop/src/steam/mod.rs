@@ -27,6 +27,7 @@ mod friends_menu;
 pub mod game_invite;
 pub mod glyphs;
 pub mod group_dialogs;
+pub mod group_settings;
 pub mod launch;
 pub mod login;
 pub mod market;
@@ -53,6 +54,7 @@ pub struct State {
     pub settings: settings_window::State,
     pub friends: friends::State,
     pub chat: chat::State,
+    pub group_settings: group_settings::State,
     pub login: login::State,
     pub launch: launch::State,
     pub small_mode: small_mode::State,
@@ -112,7 +114,11 @@ pub fn windows(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action
     let steam = ui::steam(&app.prefs.theme);
     if steam {
         voice::questions(app, ctx);
+        if group_dialogs::to_settings(ctx) {
+            actions.push(Action::Navigate { page: "settings".into(), arg: Some("notifications".into()) });
+        }
         settings_window::show(app, ctx, actions);
+        group_settings::show(app, ctx);
         crate::builtin::screenshots::steam::show(app, ctx, actions);
         system_info::show(app, ctx);
         menus::leaving(app, ctx);
