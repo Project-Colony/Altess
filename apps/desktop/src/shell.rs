@@ -604,7 +604,7 @@ fn notification_target(state: &client::State, n: &model::Notification) -> Notifi
             }
         }
         3 => {
-            if let Some(url) = notification_steam_url(n).filter(|u| u.contains("/discussions/") || u.contains("/app/")) {
+            if let Some(url) = notification_steam_url(n).filter(|u| ["/discussions/", "/app/", "/eventcomments/"].iter().any(|part| u.contains(part))) {
                 nav("thread", Some(url))
             } else if n.from.is_some_and(|id| id != me) {
                 match app {
@@ -1729,6 +1729,12 @@ mod tests {
             ),
             "thread",
             Some("https://steamcommunity.com/app/570/discussions/0/123/"),
+        );
+        // Under an announcement of a group.
+        assert_nav(
+            notification_target(&state, &model::Notification { kind: 3, from: Some(friend), data: r#"{"url":"https://steamcommunity.com/groups/nightowls/eventcomments/42/"}"#.into(), ..Default::default() }),
+            "thread",
+            Some("https://steamcommunity.com/groups/nightowls/eventcomments/42/"),
         );
 
         // Kind 4: inventory item (handles None and Some(0) cleanly).

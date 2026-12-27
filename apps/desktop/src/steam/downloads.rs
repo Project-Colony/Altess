@@ -175,7 +175,7 @@ fn when(time: u64, now: u64) -> String {
 }
 
 /// A day that is more than a week away: "Wed, February 24".
-fn far_day(time: u64) -> String {
+pub(crate) fn far_day(time: u64) -> String {
     let names = [t!("Thu"), t!("Fri"), t!("Sat"), t!("Sun"), t!("Mon"), t!("Tue"), t!("Wed")];
     let (_, month, day) = ui::calendar_date(time);
     let (name, month) = (names[(time / 86_400 % 7) as usize], chat::month_name(month));

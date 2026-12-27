@@ -620,8 +620,9 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
         "workshop" => format!("app/{first}/workshop/"),
         "workshop_item" => format!("sharedfiles/filedetails/?id={arg}"),
         "guides" => format!("app/{first}/guides/"),
-        // Steam's own forums belong to no game.
+        // The forums of Steam itself and of groups belong to no game.
         "discussions" if first == "0" => rest.into(),
+        "group" => format!("{}/{rest}", client::hub::group_path(first)?),
         "discussions" if rest.is_empty() => format!("app/{first}/discussions/"),
         "discussions" => format!("app/{first}/{rest}"),
         "hub" => match rest {
@@ -953,7 +954,8 @@ mod tests {
     fn an_address_leads_back_to_its_page() {
         let places = [
             ("hub", "620"), ("hub", "620/screenshots"), ("hub", "620/artwork"), ("hub", "620/news"), ("workshop", "620"), ("workshop_item", "1001"),
-            ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("achievements", "620"), ("achievements", "620/76561197960265828"),
+            ("guides", "620"), ("discussions", "620"), ("discussions", "620/tradingforum/"), ("discussions", "0/groups/nightowls/discussions/3/"),
+            ("group", "nightowls"), ("group", "nightowls/members"), ("group", "103582791429521412/comments"), ("achievements", "620"), ("achievements", "620/76561197960265828"),
             ("thread", "https://steamcommunity.com/app/620/discussions/0/3001/"), ("user_files", "76561197960265828/artwork"),
             ("user_files", "76561197960265828/guides"), ("user_files", "76561197960265828/workshop"), ("profile", "76561197960265828"),
             ("inventory", "76561197960265828"), ("hub", "620/reviews"), ("hub", "620/broadcasts"), ("market", "search/730/Red Line"),
