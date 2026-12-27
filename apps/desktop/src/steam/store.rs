@@ -42,6 +42,11 @@ impl State {
     pub(super) fn close_menu(&mut self) {
         self.bar = Default::default();
     }
+
+    /// The store is not on screen: nothing plays there.
+    pub(super) fn quiet(&mut self) {
+        self.game.stop_films();
+    }
 }
 
 /// The widest a page gets, and the front page, whose arrows stand beside it.

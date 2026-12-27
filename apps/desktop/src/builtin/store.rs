@@ -813,6 +813,7 @@ impl Extension for Store {
         if self.frames.saturating_sub(self.drawn_frame) > 2 {
             self.trailer = None;
             self.micro = Default::default();
+            self.steam.quiet();
         }
     }
 
@@ -859,7 +860,12 @@ impl Extension for Store {
                 });
                 if let Some(url) = bg_url {
                     let full = ui.max_rect();
-                    let bg = Rect::from_min_size(full.min, vec2(full.width(), 580.0));
+                    let mut bg = Rect::from_min_size(full.min, vec2(full.width(), 580.0));
+                    if ui::steam(&t) {
+                        // Whole, at most 2300 wide, in the middle of a wider window.
+                        let wide = full.width().min(2300.0);
+                        bg = Rect::from_min_size(pos2(full.center().x - wide / 2.0, full.top()), vec2(wide, (wide * 0.5635).round()));
+                    }
                     if w::paint_cover(ui, bg, &url, CornerRadius::ZERO) {
                         // Steam's own picture behind the page is much darker than the raw one.
                         ui.painter().rect_filled(bg, CornerRadius::ZERO, t.bg.gamma_multiply(if ui::steam(&t) { 0.85 } else { 0.55 }));
