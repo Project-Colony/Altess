@@ -9,6 +9,7 @@ pub mod disk;
 pub mod gift;
 pub mod events;
 pub mod itad;
+pub mod offers;
 pub mod points;
 pub mod query;
 pub mod search;
@@ -129,6 +130,8 @@ pub struct Details {
     pub content_notes: Option<String>,
     /// Package to add to the cart (the default purchase option).
     pub package_id: Option<u32>,
+    /// The other packages with a box of their own on Steam's page.
+    pub editions: Vec<u32>,
     /// DLC app ids.
     pub dlc: Vec<AppId>,
     /// The game that an add-on, a soundtrack or a demo belongs to.
@@ -366,6 +369,8 @@ impl RawDetails {
             })
             .filter(|r| !(r.minimum.is_empty() && r.recommended.is_empty()))
             .collect();
+        let group = d.package_groups.iter().find(|g| g.name == "default").or(d.package_groups.first());
+        let package_id = group.and_then(|g| g.subs.first()).map(|s| s.packageid).or(d.packages.first().copied());
         Details {
             app_id: id,
             name: d.name,
@@ -402,14 +407,9 @@ impl RawDetails {
             website: d.website.and_then(|w| html::valid_http_url(&w)),
             content_descriptors: d.content_descriptors.as_ref().map(|c| c.ids.clone()).unwrap_or_default(),
             content_notes: d.content_descriptors.and_then(|c| c.notes).filter(|n| !n.is_empty()),
-            package_id: d
-                .package_groups
-                .iter()
-                .find(|g| g.name == "default")
-                .or(d.package_groups.first())
-                .and_then(|g| g.subs.first())
-                .map(|s| s.packageid)
-                .or(d.packages.first().copied()),
+            package_id,
+            // Groups of another form are lists to choose from: a subscription, coins of a game.
+            editions: d.package_groups.iter().filter(|g| whole(&g.display_type) == Some(0)).flat_map(|g| &g.subs).map(|s| s.packageid).filter(|p| Some(*p) != package_id).collect(),
             dlc: d.dlc,
             base_game: whole(&d.fullgame["appid"]).map(|id| (id, d.fullgame["name"].as_str().unwrap_or_default().to_owned())),
             demo: whole(&d.demos[0]["appid"]),
@@ -614,6 +614,9 @@ struct RawDetails {
 struct RawPackageGroup {
     #[serde(default)]
     name: String,
+    /// 0, or "1" as text.
+    #[serde(default)]
+    display_type: serde_json::Value,
     #[serde(default)]
     subs: Vec<RawSub>,
 }
@@ -718,6 +721,16 @@ mod tests {
         // The demo of a game, cut down from the answer for Factorio.
         assert_eq!(read(r#"{"name":"Factorio","demos":[{"appid":452280,"description":"Factorio Demo"}]}"#).demo, Some(452280));
         assert_eq!((dlc.demo, read(r#"{"name":"Game","demos":[]}"#).demo), (None, None));
+    }
+
+    #[test]
+    fn editions_are_the_packages_with_a_box_of_their_own() {
+        // Cut down from a real appdetails answer, of an online game.
+        let json = r#"{"name":"Scrolls","packages":[164609,131841,1234049],"package_groups":[
+            {"name":"default","display_type":0,"subs":[{"packageid":164609},{"packageid":1234049}]},
+            {"name":"Crowns","display_type":"1","subs":[{"packageid":131841}]}]}"#;
+        let d = serde_json::from_str::<super::RawDetails>(json).unwrap().read(1);
+        assert_eq!((d.package_id, d.editions), (Some(164609), vec![1234049]));
     }
 
     #[test]

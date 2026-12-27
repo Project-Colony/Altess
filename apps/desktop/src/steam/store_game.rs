@@ -5,6 +5,7 @@
 use super::*;
 use client::Command;
 use store::events::GameEvent;
+use store::offers::{Offer, OfferPart, Offers, YourPrice};
 use store::query::QueryItem;
 use store::{Requirements, System};
 
@@ -16,16 +17,22 @@ const SOFT: Color32 = hex(0xacb2b8);
 /// The strip of small pictures: each 116 x 65, one every 120.
 const SHOT: Vec2 = Vec2::new(116.0, 65.0);
 const SHOT_STEP: f32 = 120.0;
+/// A box with something to buy, from left to right.
+const BOX: [Color32; 2] = [hex(0x2e3f4c), hex(0x5a6979)];
+/// The space between the last of them and what follows.
+const GAP: f32 = 64.0;
 /// The tag "+" that opens the rest of the tags.
 const PLUS: f32 = 21.0;
 
-type Slot<T> = Option<(AppId, Shared<Arc<[T]>>)>;
+type Slot<T> = Option<(AppId, Shared<Arc<T>>)>;
 
 #[derive(Default)]
 pub(in super::super) struct State {
     /// The game and its add-ons as Steam sells them: when an offer ends, prices of add-ons.
-    items: Slot<QueryItem>,
-    news: Slot<GameEvent>,
+    items: Slot<[QueryItem]>,
+    /// Its editions and the bundles it is in.
+    offers: Slot<Offers>,
+    news: Slot<[GameEvent]>,
     /// The game whose reviews were asked for.
     reviews: Option<AppId>,
     /// The game whose whole list of languages is open.
@@ -33,7 +40,7 @@ pub(in super::super) struct State {
     /// The game whose tags are all shown.
     tags: Option<AppId>,
     /// All add-ons of the game, once they were asked for.
-    addons: Slot<QueryItem>,
+    addons: Slot<[QueryItem]>,
     /// The announcement that is open over the page.
     post: Option<GameEvent>,
     /// The system that was chosen for the requirements of a game.
@@ -42,7 +49,7 @@ pub(in super::super) struct State {
     demo: Option<AppId>,
 }
 
-fn ready<T>(slot: &Slot<T>, id: AppId) -> Option<Arc<[T]>> {
+fn ready<T: ?Sized>(slot: &Slot<T>, id: AppId) -> Option<Arc<T>> {
     let (of, slot) = slot.as_ref()?;
     match &*slot.lock().unwrap() {
         Load::Ready(v) if *of == id => Some(v.clone()),
@@ -141,22 +148,69 @@ fn notice(ui: &mut Ui, colors: [Color32; 2], title: &str, text: Option<(String, 
 }
 
 /// A box with something to get, `gap` over what follows: its name and the
-/// systems it runs on. The button hangs 17 under it.
-fn ware(ui: &mut Ui, colors: [Color32; 2], height: f32, gap: f32, name: &str, (win, mac, linux): (bool, bool, bool)) -> Rect {
+/// systems it runs on. The button hangs 17 under it. `bundle`: a bundle that
+/// can be completed, and whether there is music in it.
+fn ware(ui: &mut Ui, colors: [Color32; 2], height: f32, gap: f32, name: &str, bundle: Option<bool>, (win, mac, linux): (bool, bool, bool)) -> Rect {
     let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), height + gap), Sense::hover());
     let rect = space.with_max_y(space.top() + height);
     w::gradient_rounded(ui.painter(), rect, colors[0], colors[1], true, CornerRadius::same(4));
-    let name = web::cut(ui.painter(), name, w::font(20.0), Color32::WHITE, rect.width() - 130.0);
-    s::galley(ui.painter(), rect.min + vec2(16.0, 27.0), Align::Min, name, Color32::WHITE);
-    let wide = [win, mac, linux].iter().filter(|p| **p).count() as f32 * 28.0 - 4.0;
-    let mut x = rect.right() - 18.0 - wide;
+    let p = ui.painter();
+    let word = p.layout_no_wrap(t!("BUNDLE").to_owned(), s::font_light(18.0), hex(0xa4d7f5));
+    let room = if bundle.is_some() { word.size().x + 30.0 } else { 0.0 };
+    let text = web::cut(p, name, w::font(20.0), Color32::WHITE, rect.width() - 130.0 - room);
+    let end = s::galley(p, rect.min + vec2(16.0, 27.0), Align::Min, text, Color32::WHITE).right();
+    if bundle.is_some() {
+        let label = s::galley(p, pos2(end + 6.0, rect.top() + 28.0), Align::Min, word, hex(0xa4d7f5));
+        let sign = s::line(p, pos2(label.right() + 5.0, rect.top() + 30.0), Align::Min, "(?)", w::font(12.0), web::GREY);
+        ui.interact(label.union(sign), ui.scope_id().with(("bundle", name)), Sense::hover()).on_hover_text(t!(
+            "A bundle is a discount on several products together. If you own some of them already, you pay only for the others and still get the discount of the bundle on each."
+        ));
+    }
+    let music = bundle == Some(true);
+    let mut x = rect.right() - 6.0 - 28.0 * [win, mac, linux, music].iter().filter(|p| **p).count() as f32;
     for system in [(win, false, false), (false, mac, false), (false, false, linux)] {
         if system.0 || system.1 || system.2 {
             web::platforms(ui, pos2(x, rect.top() + 26.0), system, 20.0, hex(0xe6eaee));
             x += 28.0;
         }
     }
+    if music {
+        glyphs::paint(ui, Rect::from_min_size(pos2(x, rect.top() + 18.0), Vec2::splat(16.0)), glyphs::NOTE, hex(0xe6eaee));
+    }
     rect
+}
+
+/// The line of a lower price, with its last day when Steam names one.
+fn sale(ends: u64) -> String {
+    match ends {
+        0 => t!("SPECIAL PROMOTION!").to_owned(),
+        ends => t!("SPECIAL PROMOTION! Offer ends {date}", date = ui::date(ends)),
+    }
+}
+
+/// "Includes 2 items:" and their names as links, as far as they fit in `row`.
+/// Returns the game that was clicked.
+fn contents(ui: &Ui, article: Article, row: Rect, parts: &[OfferPart]) -> Option<AppId> {
+    let (font, grey) = (w::font(13.0), hex(0xb0aeac));
+    let y = row.center().y;
+    let mut x = s::line(ui.painter(), row.left_center(), Align::Min, &t!("Includes {n} items:", n = parts.len()), font.clone(), hex(0x8bc53f)).right() + 4.0;
+    let mut open = None;
+    for (i, part) in parts.iter().enumerate() {
+        let name = web::cut(ui.painter(), &part.name, font.clone(), grey, row.right() - x - 10.0);
+        if name.elided {
+            s::galley(ui.painter(), pos2(x, y), Align::Min, name, grey);
+            break;
+        }
+        let resp = web::link_at(ui, ("holds", article, i), pos2(x, y), &part.name, font.clone(), grey);
+        x = resp.rect.right();
+        if i + 1 < parts.len() {
+            x = s::line(ui.painter(), pos2(x, y), Align::Min, ",", font.clone(), grey).right() + 4.0;
+        }
+        if resp.clicked() {
+            open = part.apps.first().copied();
+        }
+    }
+    open
 }
 
 /// A dark box of the right column; its content is 16 points in.
@@ -180,6 +234,8 @@ impl Store {
         if self.steam.game.items.as_ref().is_none_or(|i| i.0 != id) {
             let (api, ids) = (self.api.clone(), std::iter::once(id).chain(d.demo).chain(d.dlc.iter().copied().take(30)).collect::<Vec<_>>());
             self.steam.game.items = Some((id, self.fetch(async move { api.items(&ids).await.map(Arc::from) })));
+            let (api, editions) = (self.api.clone(), d.editions.clone());
+            self.steam.game.offers = Some((id, self.fetch(async move { api.offers(id, &editions).await.map(Arc::new) })));
             let api = self.api.clone();
             self.steam.game.news = Some((id, self.fetch(async move { api.events(id, 6).await.map(Arc::from) })));
             self.steam.game.post = None;
@@ -471,7 +527,12 @@ impl Store {
     fn game_main(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: AppId, d: &Details) {
         let items = ready(&self.steam.game.items, id);
         let item = |id| items.as_ref().and_then(|i| i.iter().find(|i| i.app_id == id));
-        self.offer(ui, ctx, id, d, item(id).map_or(0, |i| i.discount_ends), d.demo.and_then(item));
+        let gap = self.offer(ui, ctx, id, d, item(id).map_or(0, |i| i.discount_ends), d.demo.and_then(item));
+        if let Some(offers) = ready(&self.steam.game.offers, id).filter(|o| !o.list.is_empty()) {
+            // The boxes follow each other more closely than the rest of the page does.
+            ui.add_space(28.0 - gap);
+            self.offers(ui, ctx, id, &offers);
+        }
         if let Some(items) = &items {
             self.addons(ui, id, d.demo, items, d.dlc.len());
         }
@@ -545,7 +606,7 @@ impl Store {
     /// The green box of a demo. Its name stands where a price would.
     fn demo(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, name: &str, systems: (bool, bool, bool)) {
         let colors = [hex(0x5a8729), hex(0x406327)];
-        let rect = ware(ui, colors, 65.0, 50.0, &t!("Download {name}|store", name = name), systems);
+        let rect = ware(ui, colors, 65.0, 50.0, &t!("Download {name}|store", name = name), None, systems);
         let there = ctx.local.games.iter().any(|g| g.app_id == id);
         let label = match () {
             _ if there => t!("View in library|store"),
@@ -582,7 +643,8 @@ impl Store {
     }
 
     /// The box with the name, the price and the button. It hangs half over the lower edge.
-    fn offer(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, d: &Details, ends: u64, demo: Option<&QueryItem>) {
+    /// Returns the space it leaves over what follows.
+    fn offer(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, d: &Details, ends: u64, demo: Option<&QueryItem>) -> f32 {
         let owned = self.owned.contains(&id);
         if owned {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
@@ -603,7 +665,8 @@ impl Store {
         }
         // Nothing is left to buy or to add.
         if owned && d.is_free {
-            return ui.add_space(20.0);
+            ui.add_space(20.0);
+            return 32.0;
         }
         // Demos and soundtracks name a game too, but do without it.
         if let Some((base, name)) = d.base_game.as_ref().filter(|_| d.kind == "dlc") {
@@ -627,12 +690,9 @@ impl Store {
             _ if d.package_id.is_none() || d.coming_soon => d.name.clone(),
             _ => t!("Buy {name}", name = d.name),
         };
-        let rect = ware(ui, [hex(0x2e3f4c), hex(0x5a6979)], 92.0, 48.0, &title, d.platforms);
+        let rect = ware(ui, BOX, 92.0, GAP, &title, None, d.platforms);
         let under = match () {
-            _ if d.price.as_ref().is_some_and(|p| p.discount > 0) => match ends {
-                0 => t!("SPECIAL PROMOTION!").to_owned(),
-                ends => t!("SPECIAL PROMOTION! Offer ends {date}", date = ui::date(ends)),
-            },
+            _ if d.price.as_ref().is_some_and(|p| p.discount > 0) => sale(ends),
             _ if d.coming_soon && !presale => t!("Planned release date: {date}", date = d.release_date),
             _ if d.package_id.is_none() && !free => t!("Unavailable in your Region").to_owned(),
             _ => String::new(),
@@ -648,9 +708,9 @@ impl Store {
                 self.free_pending = Some(id);
                 ctx.send(Command::RequestFreeLicense { app_id: id });
             }
-            return;
+            return GAP;
         }
-        let Some(package) = d.package_id.filter(|_| !d.is_free) else { return };
+        let Some(package) = d.package_id.filter(|_| !d.is_free) else { return GAP };
         if let Some(cents) = d.price.as_ref().and_then(|p| p.final_) {
             self.log_price(id, cents);
         }
@@ -661,6 +721,138 @@ impl Store {
         if web::purchase(ui, "buy", corner, d.price.as_ref(), label, Look::Buy).clicked() {
             self.buy(ctx, popup, there);
         }
+        GAP
+    }
+
+    /// A box for each edition and bundle, 28 apart, and the way to the rest of the bundles.
+    fn offers(&mut self, ui: &mut Ui, ctx: &mut Ctx, id: AppId, offers: &Offers) {
+        for offer in &offers.list {
+            self.offer_box(ui, ctx, offer);
+        }
+        let shown = offers.list.iter().filter(|o| matches!(o.article, Article::Bundle(_))).count();
+        if offers.bundles > shown {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            if web::link_at(ui, "bundles", row.left_center(), &t!("See all {n} bundles", n = offers.bundles), w::font(13.0), Color32::WHITE).clicked() {
+                crate::links::open_http(&format!("https://store.steampowered.com/bundlelist/{id}"));
+            }
+        }
+        ui.add_space(GAP - 28.0);
+    }
+
+    /// One of them: what it holds, what of it is in the library, and the price of the rest.
+    fn offer_box(&mut self, ui: &mut Ui, ctx: &mut Ctx, o: &Offer) {
+        let owned = |app: AppId| self.owned.contains(&app);
+        let your = o.your_price(owned);
+        let (have, missing): (Vec<&OfferPart>, Vec<&OfferPart>) = o.parts.iter().partition(|p| p.is_owned(owned));
+        let count = o.parts.len();
+        let bundle = matches!(o.article, Article::Bundle(_));
+        // Steam counts for the bundles that can be completed. The others name what they hold, when that is more than one thing.
+        let counts = bundle && !o.as_set && count > 0;
+        let names = !counts && count > 1;
+        let reduced = o.price.as_ref().is_some_and(|p| p.discount > 0) && !bundle;
+        let pct = o.bundle_pct;
+        let lines = match &your {
+            _ if !counts => Vec::new(),
+            YourPrice::OwnAll => vec![format!("{} {}", t!("Collection Complete!"), t!("{n} of {total} items from this collection are already in your library.", n = count, total = count))],
+            YourPrice::Complete { missing, .. } | YourPrice::InCart { missing } => vec![
+                t!("{n} of {total} items from this bundle are already in your library.", n = count - missing, total = count),
+                t!("Buy this bundle to save {percent}% off the {n} items you don't yet have!", percent = pct, n = missing),
+                if matches!(your, YourPrice::Complete { .. }) { t!("Estimated price. Steam sets the final one in your cart.").to_owned() } else { t!("Steam works out the price of the other items in your cart.").to_owned() },
+            ],
+            _ if pct == 0 => vec![t!("Buy this bundle to get all {n} items!", n = count)],
+            _ => vec![t!("Buy this bundle to save {percent}% off all {n} items!", percent = pct, n = count)],
+        };
+        let pictures = counts || names && !bundle;
+        let text_top = if reduced { 58.0 } else { 42.0 };
+        let text_end = text_top + 19.0 * if names { 1.0 } else { lines.len() as f32 };
+        let height = (text_end + if pictures { 65.0 } else { 0.0 } + 34.0).max(92.0);
+        let rect = ware(ui, BOX, height, 28.0, &t!("Buy {name}", name = o.name), counts.then_some(o.music), o.platforms);
+        if reduced {
+            s::line(ui.painter(), rect.min + vec2(16.0, 48.0), Align::Min, &sale(o.ends), w::font(13.0), web::LINK);
+        }
+        for (i, line) in lines.iter().enumerate() {
+            let text = web::cut(ui.painter(), line, w::font(13.0), web::GREY, rect.width() - 32.0);
+            s::galley(ui.painter(), rect.min + vec2(16.0, text_top + 9.5 + 19.0 * i as f32), Align::Min, text, web::GREY);
+        }
+        let mut open = None;
+        if names {
+            open = contents(ui, o.article, Rect::from_min_size(rect.min + vec2(16.0, text_top), vec2(rect.width() - 32.0, 19.0)), &o.parts);
+        }
+        if counts && !have.is_empty() && !missing.is_empty() {
+            let text = ui.painter().layout_no_wrap(t!("COMPLETE YOUR COLLECTION!").to_owned(), w::font(11.0), hex(0x111111));
+            let flag = Rect::from_min_size(rect.min + vec2(18.0, -4.0), vec2(text.size().x + 16.0, 18.0));
+            ui.painter().rect_filled(flag, web::SQUARE, hex(0x4f95bd));
+            s::galley(ui.painter(), flag.center(), Align::Center, text, hex(0x111111));
+        }
+        if pictures {
+            let strip = Rect::from_min_size(rect.min + vec2(10.0, text_end + 8.0), vec2(rect.width() - 20.0, 57.0));
+            open = self.capsules(ui, o.article, strip, missing.into_iter().chain(have)).or(open);
+        }
+        if let Some(app) = open {
+            self.open(View::App(app));
+        }
+
+        // What is owned whole, or is sold whole and owned in part, can only be given away.
+        let give = bundle && matches!(your, YourPrice::OwnAll | YourPrice::WholeSet);
+        let price = match &your {
+            YourPrice::Complete { price, .. } => Some(price),
+            YourPrice::InCart { .. } => None,
+            _ => o.price.as_ref(),
+        };
+        let mut left = rect.right() - 16.0;
+        if o.price.is_some() {
+            let there = in_cart(ctx, o.article);
+            let label = if there { t!("In cart|steam") } else if give { t!("Purchase as a gift|store") } else { t!("Add to cart|steam") };
+            let (resp, edge) = web::purchase_bundle(ui, ("offer", o.article), pos2(left, rect.bottom() + 17.0), price, pct, label, Look::Buy);
+            left = edge - 4.0;
+            let resp = if give { resp.on_hover_text(t!("Your account can't buy this for itself: some or all of it is in your library. You can buy it as a gift for a friend.")) } else { resp };
+            if resp.clicked() {
+                // The estimate stays on this page: the cart has Steam's own price.
+                let price = price.filter(|_| !matches!(your, YourPrice::Complete { .. })).map(|p| (p.label(), p.original_label(), p.discount));
+                let app = o.parts.first().and_then(|p| p.apps.first()).map_or(0, |app| more::one_app(o.article, &[*app]));
+                let owned = give || your == YourPrice::OwnAll;
+                self.buy(ctx, more::CartPopup { app, article: o.article, name: o.name.clone(), art: o.art.clone(), price, owned, waiting: true }, there);
+            }
+        }
+        let (label, page) = match o.article {
+            Article::Bundle(id) => (t!("Bundle info"), format!("https://store.steampowered.com/bundle/{id}/")),
+            Article::Package(id) => (t!("View info|store"), format!("https://store.steampowered.com/sub/{id}/")),
+        };
+        // An edition of one thing has nothing more to tell.
+        if (bundle || names) && web::purchase(ui, ("offer-info", o.article), pos2(left, rect.bottom() + 17.0), None, label, Look::Info).clicked() {
+            crate::links::open_http(&page);
+        }
+    }
+
+    /// The small pictures of what an offer holds: at most nine, and more than
+    /// five lie over each other. Returns the game that was clicked.
+    fn capsules<'a>(&mut self, ui: &Ui, article: Article, strip: Rect, parts: impl Iterator<Item = &'a OfferPart>) -> Option<AppId> {
+        ui.painter().rect_filled(strip, web::SQUARE, Color32::from_black_alpha(128));
+        let strip = strip.shrink(6.0);
+        let parts: Vec<&OfferPart> = parts.take(9).collect();
+        let step = if parts.len() > 5 { strip.width() / parts.len() as f32 } else { 125.0 };
+        let mut open = None;
+        // The first one lies on top.
+        for (i, part) in parts.into_iter().enumerate().rev() {
+            let rect = Rect::from_min_size(strip.min + vec2((step * i as f32).round(), 0.0), vec2(120.0, 45.0));
+            let resp = web::spot(ui, ("capsule", article, i), rect, &part.name);
+            let app = part.apps.first().copied().unwrap_or(0);
+            let have = part.is_owned(|app| self.owned.contains(&app));
+            let shown = app != 0 && self.safe(app) == Some(true) && !part.art.is_empty() && w::paint_cover(ui, rect, &part.art, web::SQUARE);
+            if !shown {
+                ui.painter().rect_filled(rect, web::SQUARE, hex(0x0f1a26));
+                let name = web::cut(ui.painter(), &part.name, w::font(11.0), web::GREY, rect.width() - 12.0);
+                s::galley(ui.painter(), rect.center(), Align::Center, name, web::GREY);
+            }
+            if have {
+                ui.painter().rect_filled(rect, web::SQUARE, Color32::from_black_alpha((153.0 - 102.0 * web::over(ui, &resp)) as u8));
+            }
+            web::mark_square(ui, rect.translate(vec2(0.0, 8.0)), if have { Mark::Owned } else { self.steam_mark(app) });
+            if resp.on_hover_text(&part.name).clicked() && app != 0 {
+                open = Some(app);
+            }
+        }
+        open
     }
 
     /// Add a copy to the cart, or show those that are `there`.
@@ -1202,7 +1394,7 @@ mod tests {
     fn a_demo_asks_for_its_license_after_a_click_only() {
         let game = Details { name: "Game".into(), demo: Some(5), platforms: (true, false, false), ..Default::default() };
         let mut bench = Bench::new();
-        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| store.offer(ui, ctx, 1, &game, 0, None);
+        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| _ = store.offer(ui, ctx, 1, &game, 0, None);
         let (rects, texts) = bench.frame(draw);
         let has = |texts: &[(Rect, String)], text: &str| texts.iter().any(|t| t.1 == text);
         // The green box is 65 high, the button hangs 17 under it, and the box to buy begins 50 further down.
@@ -1231,13 +1423,96 @@ mod tests {
         assert!(!has(&bench.frame(draw).1, "Game Demo"));
     }
 
+    fn price(usual: u64, cents: u64, discount: u8) -> store::Price {
+        let text = |cents: u64| Some(format!("${}.{:02}", cents / 100, cents % 100));
+        store::Price { initial: Some(usual), final_: Some(cents), discount, currency: String::new(), formatted: text(cents), formatted_initial: text(usual) }
+    }
+
+    /// Four games of 10 dollars, 10 % off together.
+    fn four(article: Article) -> Offer {
+        let part = |app: AppId| OfferPart { apps: vec![app], name: format!("Game {app}"), art: String::new(), cents: Some(1000), usual: Some(1000) };
+        Offer { article, name: "All Four".into(), art: String::new(), platforms: (true, false, false), music: false, parts: (1..=4).map(part).collect(), price: Some(price(4000, 3600, 10)), bundle_pct: 10, as_set: false, ends: 0 }
+    }
+
+    /// What the box of `offer` says and how high it is, for an account with the games `owned`; then what a click on its green button asks for.
+    fn offered(offer: &Offer, owned: &[AppId], button: &str) -> (Vec<String>, f32, Vec<Command>) {
+        let mut bench = Bench::new();
+        bench.store.owned.extend(owned);
+        let draw = |store: &mut Store, ui: &mut Ui, _: &Theme, ctx: &mut Ctx| {
+            ui.add_space(20.0);
+            store.offer_box(ui, ctx, offer);
+        };
+        let (rects, texts) = bench.frame(draw);
+        let at = texts.iter().find(|t| t.1 == button).unwrap_or_else(|| panic!("no {button} in {texts:?}")).0.center();
+        // The frames of the buttons end 17 under the box, which begins at 20.
+        let bottom = rects.iter().filter(|r| r.1 == Color32::BLACK && r.0.height() == 36.0).map(|r| r.0.bottom()).fold(0.0, f32::max);
+        bench.click(at, draw);
+        (texts.into_iter().map(|t| t.1).collect(), bottom - 37.0, bench.sent)
+    }
+
+    #[test]
+    fn a_bundle_says_what_is_left_to_buy() {
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+        let bundle = four(Article::Bundle(7));
+        let added = |sent: &[Command], as_gift: bool| matches!(sent, [Command::CartAdd { article: Article::Bundle(7), gift, gift_to: None }] if *gift == as_gift);
+
+        let (texts, height, sent) = offered(&bundle, &[], "Add to cart");
+        assert!(has(&texts, "Buy All Four") && has(&texts, "BUNDLE") && has(&texts, "Bundle info") && has(&texts, "Buy this bundle to save 10% off all 4 items!"), "{texts:?}");
+        assert!(has(&texts, "$36.00") && has(&texts, "$40.00") && has(&texts, "-10%") && has(&texts, "Game 4"), "{texts:?}");
+        assert!(height == 160.0 && added(&sent, false), "{height} {sent:?}");
+
+        // Some of it is owned: the price of the rest, and that it is an estimate.
+        let (texts, height, sent) = offered(&bundle, &[1], "Add to cart");
+        for text in ["COMPLETE YOUR COLLECTION!", "1 of 4 items from this bundle are already in your library.", "Buy this bundle to save 10% off the 3 items you don't yet have!", "Estimated price. Steam sets the final one in your cart.", "$27.00", "$30.00"] {
+            assert!(has(&texts, text), "{text}: {texts:?}");
+        }
+        assert!(height == 198.0 && added(&sent, false) && !has(&texts, "$36.00"), "{height} {sent:?}");
+        // Without the price of every part there is none for the rest.
+        let mut unknown = bundle.clone();
+        unknown.parts[3].cents = None;
+        let (texts, _, _) = offered(&unknown, &[1], "Add to cart");
+        assert!(has(&texts, "Steam works out the price of the other items in your cart.") && !texts.iter().any(|t| t.contains('$')), "{texts:?}");
+
+        // All of it is owned, or a part of what is only sold whole: a gift.
+        let (texts, _, sent) = offered(&bundle, &[1, 2, 3, 4], "Purchase as a gift");
+        assert!(texts.iter().any(|t| t.starts_with("Collection Complete! 4 of 4")) && has(&texts, "$36.00") && added(&sent, true), "{texts:?} {sent:?}");
+        let set = Offer { as_set: true, ..bundle };
+        let (texts, height, sent) = offered(&set, &[1], "Purchase as a gift");
+        assert!(!has(&texts, "BUNDLE") && has(&texts, "Includes 4 items:") && has(&texts, "Game 4") && has(&texts, "$36.00"), "{texts:?}");
+        assert!(height == 95.0 && added(&sent, true), "{height} {sent:?}");
+        assert!(added(&offered(&set, &[], "Add to cart").2, false));
+    }
+
+    #[test]
+    fn an_edition_names_what_it_holds() {
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+        let edition = Offer { bundle_pct: 0, price: Some(price(4000, 4000, 0)), ..four(Article::Package(7)) };
+        let (texts, height, sent) = offered(&edition, &[1], "Add to cart");
+        assert!(has(&texts, "Includes 4 items:") && has(&texts, "View info") && has(&texts, "$40.00") && !has(&texts, "BUNDLE"), "{texts:?}");
+        assert!(height == 160.0 && matches!(sent[..], [Command::CartAdd { article: Article::Package(7), gift: false, .. }]), "{height} {sent:?}");
+        // One thing alone needs no list, and a lower price has a line.
+        let one = Offer { parts: edition.parts[..1].to_vec(), price: Some(price(4000, 2000, 50)), ..edition };
+        let (texts, height, sent) = offered(&one, &[1], "Add to cart");
+        assert!(has(&texts, "SPECIAL PROMOTION!") && !has(&texts, "Includes 1 items:") && !has(&texts, "View info"), "{texts:?}");
+        assert!(height == 92.0 && matches!(sent[..], [Command::CartAdd { gift: true, .. }]), "{height} {sent:?}");
+    }
+
+    #[test]
+    fn the_rest_of_the_bundles_is_a_link() {
+        let mut offers = Offers { list: vec![four(Article::Bundle(7))], bundles: 1 };
+        let mut link = |offers: &Offers| Bench::new().frame(|store, ui, _, ctx| store.offers(ui, ctx, 1, offers)).1.iter().any(|t| t.1.contains("bundles"));
+        assert!(!link(&offers));
+        offers.bundles = 20;
+        assert!(link(&offers));
+    }
+
     /// The texts of the box to buy `d`, and whether something in it looks like the green button.
     fn offer(owned: bool, d: Details) -> (Vec<String>, bool) {
         let mut bench = Bench::new();
         if owned {
             bench.store.owned.insert(1);
         }
-        let (rects, texts) = bench.frame(|store, ui, _, ctx| store.offer(ui, ctx, 1, &d, 0, None));
+        let (rects, texts) = bench.frame(|store, ui, _, ctx| _ = store.offer(ui, ctx, 1, &d, 0, None));
         // The black frame of the price with its button.
         (texts.into_iter().map(|t| t.1).collect(), rects.iter().any(|r| r.1 == Color32::BLACK && r.0.height() == 36.0))
     }

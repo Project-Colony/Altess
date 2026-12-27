@@ -163,13 +163,15 @@ pub enum Look {
     Line,
     /// Blue from left to right: the one thing to do.
     Main,
+    /// Blue in the black frame of a purchase: what is in a bundle.
+    Info,
 }
 
 impl Look {
     fn size(self) -> (f32, FontId, f32) {
         match self {
             Look::Light => (22.0, bold(13.0), 16.0),
-            Look::Tint | Look::On | Look::Buy => (32.0, w::font(15.0), 16.0),
+            Look::Tint | Look::On | Look::Buy | Look::Info => (32.0, w::font(15.0), 16.0),
             Look::Line => (22.0, w::font(12.0), 15.0),
             Look::Main => (32.0, w::font(15.0), 16.0),
         }
@@ -221,6 +223,11 @@ fn dress(ui: &Ui, resp: Response, label: &str, look: Look) -> Response {
             let (a, b) = (w::mix(hex(0x06beff), hex(0x47d0ff), k), w::mix(hex(0x2d73ff), hex(0x5c93ff), k));
             w::gradient_rounded(p, rect, a, b, true, ROUND);
             Color32::WHITE
+        }
+        Look::Info => {
+            let (a, b) = (w::mix(hex(0x3da3f1), hex(0x47bfff), k), w::mix(hex(0x2460cf), hex(0x3286e3), k));
+            w::gradient_rounded(p, rect, a, b, true, ROUND);
+            w::mix(hex(0xc3e1f8), Color32::WHITE, k)
         }
     };
     let color = if ui.is_enabled() { color } else { color.gamma_multiply(0.45) };
@@ -310,12 +317,20 @@ pub fn price_line(p: &Painter, at: Pos2, price: &Price) -> f32 {
 /// The price and the button of a purchase box: a black frame 36 high that ends
 /// at `corner`, its right bottom. `label` is the button. Returns the button.
 pub fn purchase(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos2, price: Option<&Price>, label: &str, look: Look) -> Response {
+    purchase_bundle(ui, id, corner, price, 0, label, look).0
+}
+
+/// The same for a bundle, whose own discount of `bundle` percent stands over the
+/// one of a sale, or alone in grey. Returns the left edge of the frame as well.
+pub fn purchase_bundle(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos2, price: Option<&Price>, bundle: u32, label: &str, look: Look) -> (Response, f32) {
     let p = ui.painter();
     let button = button_width(ui, label, look);
     let price = price.map(|price| (price, price_text(price))).filter(|(_, label)| !label.is_empty());
     let new = price.as_ref().map(|(_, label)| laid(p, label, w::font(14.0), Color32::WHITE));
     let old = price.as_ref().and_then(|(price, _)| price.original_label()).filter(|_| price.as_ref().is_some_and(|x| x.0.discount > 0));
-    let text = price.as_ref().filter(|x| x.0.discount > 0).map(|x| laid(p, &format!("-{}%", x.0.discount), w::font_medium(18.0), OFFER_TEXT));
+    let alone = price.as_ref().is_some_and(|x| u32::from(x.0.discount) == bundle);
+    let ink = if alone { hex(0xb8bcbf) } else { OFFER_TEXT };
+    let text = price.as_ref().filter(|x| x.0.discount > 0).map(|x| laid(p, &format!("-{}%", x.0.discount), w::font_medium(18.0), ink));
     let mid = new.as_ref().map_or(0.0, |g| {
         let old = old.as_ref().map_or(0.0, |o| laid(p, o, w::font(11.0), GREY).size().x);
         (g.size().x.max(old) + if old > 0.0 { 20.0 } else { 26.0 }).ceil()
@@ -326,8 +341,16 @@ pub fn purchase(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos
     let inner = frame.shrink(2.0);
     if let Some(text) = text {
         let block = inner.with_max_x(inner.left() + left);
-        p.rect_filled(block, SQUARE, OFFER);
-        s::galley(p, block.center(), Align::Center, text, OFFER_TEXT);
+        if alone {
+            p.vline(block.right() - 0.5, block.y_range(), Stroke::new(1.0, hex(0x626366)));
+        } else {
+            p.rect_filled(block, SQUARE, OFFER);
+        }
+        let both = bundle > 0 && !alone;
+        if both {
+            old_price(p, pos2(block.right() - 6.0, block.top() + 7.5), &format!("-{bundle}%"), 11.0, w::mix(OFFER, OFFER_TEXT, 0.5));
+        }
+        s::galley(p, block.center() + vec2(0.0, if both { 5.0 } else { 0.0 }), Align::Center, text, ink);
     }
     if let Some(new) = new {
         let right = inner.right() - button - 8.0;
@@ -341,7 +364,7 @@ pub fn purchase(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos
             }
         }
     }
-    button_at(ui, id, inner.with_min_x(inner.right() - button), label, look)
+    (button_at(ui, id, inner.with_min_x(inner.right() - button), label, look), frame.left())
 }
 
 // ---------- cards ----------
@@ -839,6 +862,12 @@ mod tests {
         let black = found.iter().find(|f| f.1 == Color32::BLACK).expect("the frame").0;
         assert_eq!((black.right_bottom(), black.height()), (pos2(796.0, 300.0), 36.0));
         assert_eq!(found.iter().find(|f| f.1 == OFFER).expect("the discount").0.height(), 32.0);
+        // Without a sale the discount of a bundle stands on black.
+        let found = frame(|ui| {
+            let left = purchase_bundle(ui, "buy", pos2(796.0, 300.0), Some(&sale()), 50, "Add to Cart", Look::Buy).1;
+            assert_eq!(left, black.left());
+        });
+        assert!(found.iter().all(|f| f.1 != OFFER));
     }
 
     #[test]
