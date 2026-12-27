@@ -276,7 +276,7 @@ impl CommunityHome {
             s::line(ui.painter(), side.min + vec2(14.0, 17.5), Align::Min, &t!("Links & Resources").to_uppercase(), w::font(12.0), hex(0x61696d));
             ui.painter().hline(side.x_range().shrink(5.0), side.top() + 36.5, Stroke::new(1.0, hex(0x1e323f)));
             for (y, sign, label, url) in [
-                (66.0, "?", t!("View Discussion Guidelines"), "https://support.steampowered.com/kb_article.php?ref=4045-USHJ-3810"),
+                (66.0, "?", t!("View Discussion Guidelines"), "https://help.steampowered.com/faqs/view/4045-USHJ-3810"),
                 (98.0, "i", t!("View Online Conduct Rules"), "https://store.steampowered.com/online_conduct/"),
             ] {
                 let at = side.min + vec2(14.0, y);
