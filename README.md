@@ -189,8 +189,8 @@ Store trailers on Linux need `ffmpeg`, and `libpulse` for sound. Pages that
 only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
 installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
 Ubuntu), otherwise in your browser. The cart and adding funds are among them:
-a payment goes on to PayPal or a bank in the same window, and a link in the
-cart opens the browser instead.
+a payment goes on to PayPal or a bank in the same window, which stays open if
+you exit Aurora meanwhile. A link in the cart opens the browser instead.
 
 ## Status
 
