@@ -40,6 +40,13 @@ pub(in super::super) struct State {
     on: bool,
 }
 
+impl State {
+    pub(super) fn without_answers(self) -> Self {
+        let Self { find, fresh, no_wished, no_ignored, on, .. } = self;
+        Self { find, fresh, no_wished, no_ignored, on, ..Default::default() }
+    }
+}
+
 /// The results of a search as far as they were scrolled to.
 #[derive(Default)]
 struct Found {
@@ -59,13 +66,18 @@ impl Found {
     /// Another search, from its start. True when its tags have to be asked for too.
     fn begin(&mut self, search: Search) -> bool {
         // The order alone changes neither the tags nor their numbers.
-        let new = Search { order: self.search.order, ..search.clone() } != self.search;
+        let new = self.unasked() || Search { order: self.search.order, ..search.clone() } != self.search;
         if (&search.term, &search.maker) != (&self.search.term, &self.search.maker) {
             self.items.clear();
             self.facts = Facts::default();
         }
         (self.search, self.total, self.next, self.failed) = (search, None, 0, None);
         new
+    }
+
+    /// Nothing was looked for so far.
+    fn unasked(&self) -> bool {
+        self.total.is_none() && self.page.is_none() && self.failed.is_none()
     }
 
     /// A page has arrived.
@@ -243,7 +255,7 @@ impl Store {
                 Chip::NotTag(tag) => next.not_tags.retain(|t| *t != tag),
             }
         }
-        if self.steam.search.found.search != want {
+        if self.steam.search.found.search != want || self.steam.search.found.unasked() {
             if self.steam.search.found.begin(want.clone()) {
                 let (api, want) = (self.api.clone(), want.clone());
                 self.steam.search.found.asked = Some(self.fetch(async move { api.result_facts(&want).await }));
@@ -788,6 +800,25 @@ mod tests {
         // Another word begins without them.
         bench.store.start_search("portal".into());
         assert!(found(&bench).picks.is_empty() && bench.store.steam.search.fresh);
+    }
+
+    #[test]
+    fn an_address_with_filters_can_be_the_first_page() {
+        let mut bench = Bench::new();
+        let address = "results:term=hades&untags=21&supportedlang=french,english&category2=22&deck_compatibility=3";
+        extensions::Extension::on_navigate(&mut bench.store, "store", Some(address));
+        // The country of the account is known a little later.
+        for country in ["us", "fr"] {
+            assert!(bench.store.sync_locale_to(country.into()));
+            bench.store.steam_is_on(true);
+            bench.frame(draw);
+        }
+        assert_eq!(bench.store.steam_results_url().as_deref(), Some("https://store.steampowered.com/search/?term=hades&untags=21&supportedlang=french%2Cenglish&category2=22&deck_compatibility=3"));
+        // A search for everything has tags with numbers too.
+        let mut bench = Bench::new();
+        extensions::Extension::on_navigate(&mut bench.store, "store", Some("results:"));
+        bench.frame(draw);
+        assert!(bench.store.steam.search.found.search == Search { adult: bench.store.adult(), ..Default::default() } && bench.store.steam.search.found.asked.is_some());
     }
 
     #[test]

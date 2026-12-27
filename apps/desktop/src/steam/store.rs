@@ -43,6 +43,13 @@ impl State {
         self.bar = Default::default();
     }
 
+    /// The country or the language has changed: all that Steam has said is of no
+    /// use, while what the user looks for stays.
+    pub(super) fn forget_answers(&mut self) {
+        let search = std::mem::take(&mut self.search).without_answers();
+        *self = Self { search, ..Default::default() };
+    }
+
     /// The store is not on screen: nothing plays there.
     pub(super) fn quiet(&mut self) {
         self.game.stop_films();

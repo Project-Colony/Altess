@@ -415,7 +415,7 @@ impl Store {
             self.tags = None;
             self.ratings.lock().unwrap().clear();
             self.ai_notes.lock().unwrap().clear();
-            self.steam = Default::default();
+            self.steam.forget_answers();
         }
         true
     }
