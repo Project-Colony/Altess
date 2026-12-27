@@ -560,7 +560,13 @@ fn page(ui: &mut Ui, t: &Theme, card: &Card) -> Response {
     let foot = Rect::from_min_max(pos2(rect.left() + PAD, rect.bottom() - PAD - 20.0), rect.max - Vec2::splat(PAD));
     let place = foot.with_max_x(foot.right() - 24.0);
     let over = ui.rect_contains_pointer(foot);
-    ui.painter().rect_filled(place, 4, Color32::from_black_alpha(if look.steam { 34 } else { 20 }));
+    if look.steam {
+        // Darker at the left, where the picture stands behind it.
+        let fades = |p: Pos2| Color32::from_black_alpha((51.0 - 25.0 * ((p.x - place.left()) / place.width() / 0.3).min(1.0)) as u8);
+        ui.painter().add(egui::Shape::mesh(s::shaded(place, 40, 1, 4.0, fades)));
+    } else {
+        ui.painter().rect_filled(place, 4, Color32::from_black_alpha(20));
+    }
     let color = if !look.steam { t.text_dim } else if over { hex(0xb1e3f7) } else { hex(0x8fc3d8) };
     let line = if over {
         s::cut(ui.painter(), &card.url, w::font(12.0), color, place.width() - 8.0)
