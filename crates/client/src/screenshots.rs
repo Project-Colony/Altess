@@ -233,11 +233,11 @@ pub fn delete_picture(steam_root: &Path, me: SteamId, path: &Path) -> Result<(),
     keep(steam_root, model::account_id(me), path, Change::Deleted, steam_closed())
 }
 
-/// Whether Steam's own client is closed, asked at the moment of writing.
+/// Whether nothing of Steam runs, asked at the moment of writing.
 type Closed = fn() -> bool;
 
 fn steam_closed() -> bool {
-    !crate::launch::steam_running()
+    !crate::launch::steam_or_host_running()
 }
 
 fn delete_file(root: &Path, account: u32, shot: &Shot, closed: Closed) -> Result<(), String> {
