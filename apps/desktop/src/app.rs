@@ -1241,18 +1241,18 @@ impl SteamApp {
                 Action::ToggleOverlay => self.overlay.toggle(),
                 Action::ToggleSmallMode => self.prefs.small_mode = !self.prefs.small_mode,
                 Action::EnterBigPicture => self.bigpicture.enter(ctx),
-                Action::JoinGame { app_id, connect } => {
+                Action::JoinGame { app_id, friend, connect } => {
                     let now = ctx.input(|i| i.time);
                     if let Err(msg) = client::safe_connect_args(&connect) {
                         self.toast(now, i18n::t!("Something went wrong"), msg);
                     } else if self.overlay.game.is_some_and(|(id, _)| id == app_id) && !connect.trim().is_empty() && self.state.hears_joins(app_id) {
-                        self.client.send(Command::JoinRunningGame { app_id, friend: 0, connect });
+                        self.client.send(Command::JoinRunningGame { app_id, friend, connect });
                     } else if self.overlay.game.is_some_and(|(id, _)| id == app_id) {
                         // A second copy would just fight the first one.
                         self.toast(now, i18n::tr("The game is already running"), i18n::tr("Join from the game's own menu."));
                     } else if let Some(g) = self.local.games.iter().find(|g| g.app_id == app_id) {
                         self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(app_id, g.name.clone(), now));
-                        self.client.send(Command::Launch { app_id, install_dir: g.install_dir.clone(), args: client::LaunchArgs::connect(connect) });
+                        self.client.send(Command::Launch { app_id, install_dir: g.install_dir.clone(), args: client::LaunchArgs::join(friend, connect) });
                     } else {
                         self.navigate("library".into(), Some(format!("install:{app_id}")));
                     }

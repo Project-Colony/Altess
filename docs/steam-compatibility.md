@@ -328,10 +328,12 @@ While developing, the launcher also finds
   back empty.
 - **The overlay**: Aurora's own Shift+Tab overlay, not Steam's. Global
   stats (`RequestGlobalStats`): "failed".
-- **Joining while the game runs** (`GameLobbyJoinRequested_t`,
-  `GameRichPresenceJoinRequested_t`): "Join game" in Aurora's friends list and
-  in the overlay reaches the running game. On the windowless host and with the
-  official client it doesn't; join from the game's own menu there.
+- **Joining while the game runs**: "Join game" in Aurora's friends list and
+  in the overlay reaches the running game: `GameLobbyJoinRequested_t` for a
+  lobby, `GameRichPresenceJoinRequested_t` for the text a friend's game
+  gives, `GameServerChangeRequested_t` for a server from the server list or
+  the one a friend plays on. On the windowless host and with the official
+  client it doesn't; join from the game's own menu there.
 
 ## 2. Anti-cheat and the official Steam fallback
 

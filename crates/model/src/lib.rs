@@ -668,13 +668,19 @@ impl Persona {
 
     /// Launch arguments that join them in their game, if Steam says how.
     pub fn join_args(&self) -> Option<String> {
+        self.join().map(|(_, connect)| connect)
+    }
+
+    /// The same, and whose game it is. That is 0 for the address of a server:
+    /// a running game is told the address then, and not who plays there.
+    pub fn join(&self) -> Option<(SteamId, String)> {
         if let Some(tokens) = self.connect.as_deref().and_then(|c| safe_connect_tokens(c).ok()).filter(|t| !t.is_empty()) {
-            return Some(tokens.join(" "));
+            return Some((self.steam_id, tokens.join(" ")));
         }
         if let Some(s) = self.server.as_deref().map(str::trim).filter(|s| is_safe_host_port(s)) {
-            return Some(format!("+connect {s}"));
+            return Some((0, format!("+connect {s}")));
         }
-        self.lobby.map(|l| format!("+connect_lobby {l}"))
+        self.lobby.map(|l| (self.steam_id, format!("+connect_lobby {l}")))
     }
 
     pub fn in_game(&self) -> bool {
@@ -3590,6 +3596,11 @@ mod trade_url_tests {
         assert_eq!(ok_srv.join_args().as_deref(), Some("+connect 192.168.1.5:27015"));
         let ok_v6 = Persona { server: Some("[2001:db8::1]:27015".into()), ..Default::default() };
         assert_eq!(ok_v6.join_args().as_deref(), Some("+connect [2001:db8::1]:27015"));
+        // A server is joined by its address, a lobby or what the game says through the friend.
+        let at = |connect: Option<&str>, server: Option<&str>| super::Persona { steam_id: 7, connect: connect.map(Into::into), server: server.map(Into::into), lobby: Some(42), ..Default::default() }.join().unwrap();
+        assert_eq!(at(None, Some("1.2.3.4:27015")), (0, "+connect 1.2.3.4:27015".into()));
+        assert_eq!(at(Some("+connect 1.2.3.4:27015"), Some("1.2.3.4:27015")), (7, "+connect 1.2.3.4:27015".into()));
+        assert_eq!(at(None, None), (7, "+connect_lobby 42".into()));
 
         for bad in [
             "1.2.3.4:27015 --gpu-launcher=/bin/sh",

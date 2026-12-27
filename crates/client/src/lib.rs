@@ -157,7 +157,8 @@ pub enum Command {
     /// running: hand it to the game like Steam does (GameLobbyJoinRequested_t
     /// for "+connect_lobby <id>", else GameRichPresenceJoinRequested_t).
     /// Only games on our steamclient hear it ([`State::hears_joins`]). `friend`
-    /// is 0 when it isn't known whose game it is. Start a game that isn't
+    /// is whose game it is; with 0, "+connect <address>" is a server that the
+    /// player picked (GameServerChangeRequested_t). Start a game that isn't
     /// running with `connect` as its arguments instead.
     JoinRunningGame { app_id: AppId, friend: SteamId, connect: String },
     /// Send `text` as it was typed.

@@ -585,6 +585,10 @@ pub struct LaunchArgs {
     /// Start although the family plays every copy of the game.
     #[serde(default)]
     pub copies_anyway: bool,
+    /// Whose game `connect` joins, for a game that runs already (see
+    /// [`crate::Command::JoinRunningGame`]).
+    #[serde(default)]
+    pub friend: model::SteamId,
 }
 
 impl LaunchArgs {
@@ -592,8 +596,14 @@ impl LaunchArgs {
         Self { user: user.into(), ..Self::default() }
     }
 
+    /// Join a server.
     pub fn connect(connect: impl Into<String>) -> Self {
-        Self { connect: connect.into(), ..Self::default() }
+        Self::join(0, connect)
+    }
+
+    /// Join `friend` in their game; 0 for a server.
+    pub fn join(friend: model::SteamId, connect: impl Into<String>) -> Self {
+        Self { connect: connect.into(), friend, ..Self::default() }
     }
 
     pub fn with_controller(mut self, controller: u8) -> Self {

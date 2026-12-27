@@ -105,7 +105,7 @@ impl Slot {
         let (recent, last, first) = (&self.recent, self.polled.get(&pid).copied(), self.polled.is_empty());
         // Whoever polled since then has the join. A game that restarts must not
         // be sent to the same place again.
-        let taken = |t: &Instant, e: &GameEvent| matches!(e, GameEvent::JoinRequested { .. }) && self.polled.values().any(|p| p >= t);
+        let taken = |t: &Instant, e: &GameEvent| matches!(e, GameEvent::JoinRequested { .. } | GameEvent::ServerRequested { .. }) && self.polled.values().any(|p| p >= t);
         let p = self.procs.entry(pid).or_insert_with(|| Proc {
             events: recent
                 .iter()

@@ -4231,7 +4231,7 @@ impl Online {
             return Ok(());
         };
         if self.running.contains_key(&app_id) {
-            if !self.join_running(app_id, 0, &args.connect) {
+            if !self.join_running(app_id, args.friend, &args.connect) {
                 sink(Event::Error(format!("{} is already running", app.name)));
             }
             return Ok(());
@@ -5006,17 +5006,25 @@ impl Online {
     /// Hand a join to a game that runs, like Steam does. `false` when there is
     /// nothing to join or the game doesn't use our steamclient.
     fn join_running(&self, app_id: AppId, friend: SteamId, connect: &str) -> bool {
+        use crate::ipc::protocol::GameEvent;
         if connect.trim().is_empty() || !self.ipc.running_apps().contains(&app_id) {
             return false;
         }
-        // An invite or a link doesn't say whose game it is.
-        let friend = if friend != 0 {
-            friend
-        } else {
-            let there = |p: &&Persona| p.game_app_id == Some(app_id) && p.join_args().as_deref() == Some(connect);
-            self.personas.values().find(there).map_or(0, |p| p.steam_id)
+        let words: Vec<&str> = connect.split_whitespace().collect();
+        let server = match words[..] {
+            ["+connect", server] => Some((server, "")),
+            ["+connect", server, "+password", password] => Some((server, password)),
+            _ => None,
         };
-        let event = crate::ipc::protocol::GameEvent::JoinRequested { lobby: lobby_of(connect), friend, connect: connect.into() };
+        // The callback for a server has room for 63 bytes of each.
+        let event = match server.filter(|(server, password)| friend == 0 && server.len() < 64 && password.len() < 64) {
+            Some((server, password)) => GameEvent::ServerRequested { server: server.into(), password: password.into() },
+            None => {
+                // In a group chat anybody can invite. Steam names friends only.
+                let friend = if self.friends.get(&friend) == Some(&Relationship::Friend) { friend } else { 0 };
+                GameEvent::JoinRequested { lobby: lobby_of(connect), friend, connect: connect.into() }
+            }
+        };
         self.ipc.push(app_id, event);
         true
     }
@@ -6882,7 +6890,7 @@ mod reorder_tests {
         (p.game_app_id, p.lobby) = (Some(730), Some(42));
         st.apps.insert(730, model::OwnedApp { app_id: 730, name: "Game".into(), ..Default::default() });
         let play = |st: &mut super::Online, connect: &str| {
-            st.launch(730, "/nowhere".as_ref(), &crate::LaunchArgs::connect(connect), &sink, &exit_tx).unwrap();
+            st.launch(730, "/nowhere".as_ref(), &crate::LaunchArgs::join(friend, connect), &sink, &exit_tx).unwrap();
             std::mem::take(&mut *told.lock().unwrap())
         };
         // On the windowless host only the overlay has a token: nobody would hear it.
@@ -6894,10 +6902,31 @@ mod reorder_tests {
         let game = st.ipc.register(730);
         assert!(play(&mut st, "")[0].contains("already running"), "a second Play is no join");
         assert!(play(&mut st, "+connect_lobby 42").is_empty());
+        // What a friend's game says of itself, also about a server.
+        assert!(st.join_running(730, friend, "+connect 10.0.0.1:27015"));
+        // The same place through somebody in a group chat: nobody is named.
         assert!(st.join_running(730, 7, "+connect 10.0.0.1:27015"));
         let events = st.ipc.waiting(&game);
-        let [GameEvent::JoinRequested { lobby: 42, friend: f, .. }, GameEvent::JoinRequested { lobby: 0, friend: 7, connect }] = &events[..] else { panic!("{events:?}") };
-        assert_eq!((*f, connect.as_str()), (friend, "+connect 10.0.0.1:27015"));
+        let joins: Vec<_> = events.iter().map(|e| if let GameEvent::JoinRequested { lobby, friend, connect } = e { (*lobby, *friend, connect.as_str()) } else { panic!("{e:?}") }).collect();
+        assert_eq!(joins, [(42, friend, "+connect_lobby 42"), (0, friend, "+connect 10.0.0.1:27015"), (0, 0, "+connect 10.0.0.1:27015")]);
+    }
+
+    #[tokio::test]
+    async fn a_running_game_gets_a_server_as_an_address() {
+        use crate::ipc::protocol::GameEvent;
+        let (me, friend) = (76561198000000123, 76561198000000999);
+        let mut st = session(&net::Connection::loopback().0, me, friend);
+        // They play there too, and are not named.
+        st.personas.get_mut(&friend).unwrap().server = Some("10.0.0.1:27015".into());
+        let game = st.ipc.register(730);
+        let long = format!("+connect {}.example.com", "a".repeat(60));
+        for connect in ["+connect 10.0.0.1:27015", "+connect 10.0.0.1:27015 +password pw", &long, "+connect_lobby 42"] {
+            assert!(st.join_running(730, 0, connect));
+        }
+        let events = st.ipc.waiting(&game);
+        let [GameEvent::ServerRequested { server: a, password: none }, GameEvent::ServerRequested { server: b, password }, GameEvent::JoinRequested { lobby: 0, friend: 0, connect }, GameEvent::JoinRequested { lobby: 42, friend: 0, .. }] = &events[..] else { panic!("{events:?}") };
+        assert_eq!([a, none, b, password], ["10.0.0.1:27015", "", "10.0.0.1:27015", "pw"]);
+        assert_eq!(*connect, long, "too long for the callback of a server");
     }
 
     #[test]

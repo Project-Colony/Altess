@@ -373,6 +373,9 @@ pub enum GameEvent {
     /// runs: GameLobbyJoinRequested_t for a lobby, else
     /// GameRichPresenceJoinRequested_t with the connect string.
     JoinRequested { lobby: u64, friend: u64, connect: String },
+    /// The player picked another server while the game runs
+    /// (GameServerChangeRequested_t).
+    ServerRequested { server: String, password: String },
     /// Something about a friend changed while the game runs
     /// (PersonaStateChange_t).
     FriendChanged(Friend),
