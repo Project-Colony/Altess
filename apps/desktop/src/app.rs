@@ -556,7 +556,7 @@ impl SteamApp {
         }
 
         let saved = client::store::load();
-        crate::diagnostics::hide(saved.iter().flat_map(|a| [a.account_name.clone(), a.persona_name.clone()]));
+        crate::diagnostics::hide(saved.iter().flat_map(|a| [a.account_name.clone(), a.persona_name.clone(), model::account_id(a.steam_id).to_string()]));
         if let Some(gl) = &cc.gl {
             crate::diagnostics::note_graphics(gl);
         }
@@ -848,8 +848,8 @@ impl SteamApp {
                 self.state.unread.remove(&m.friend);
             }
             match &e {
-                Event::LoggedIn { account, .. } => {
-                    crate::diagnostics::hide([account.clone()]);
+                Event::LoggedIn { account, steam_id } => {
+                    crate::diagnostics::hide([account.clone(), model::account_id(*steam_id).to_string()]);
                     if std::mem::take(&mut self.crashed) {
                         let body = if ui::steam(&self.prefs.theme) { i18n::t!("Help > System Report shows what is known about it.") } else { i18n::t!("Settings > About has a report about it.") };
                         self.toast(now, i18n::t!("Aurora crashed the last time"), body);

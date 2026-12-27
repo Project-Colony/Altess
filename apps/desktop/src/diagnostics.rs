@@ -94,7 +94,8 @@ fn told(folder: &Path) -> bool {
 
 // ---------- cleaning ----------
 
-/// Names that must not stand in a report: accounts, the name of the profile.
+/// Names that must not stand in a report: accounts with their numbers, from
+/// which anybody can work out the SteamID, and the name of the profile.
 pub fn hide(names: impl IntoIterator<Item = String>) {
     // Shorter ones are found in too many places that have nothing to do with them.
     NAMES.lock().unwrap().extend(names.into_iter().filter(|name| name.trim().chars().count() > 2));
@@ -126,6 +127,10 @@ fn clean_line(line: &str, home: &str, names: &BTreeSet<String>) -> String {
         }
     }
     line = without_secrets(&line);
+    // Folders that are named after the number of an account, whoever it is.
+    for folder in ["userdata", "offline"] {
+        line = replace_after(&line, folder, &['/', '\\'], |c| !c.is_ascii_digit(), "[account]");
+    }
     line = replace_runs(&line, |c| c.is_ascii_alphanumeric() || "-_.+".contains(c), |run, _| is_token(run).then_some("[token]"));
     line = replace_runs(&line, |c| c.is_alphanumeric() || "-_.+@".contains(c), |run, _| run.trim_matches('@').contains('@').then_some("[email]"));
     line = replace_runs(&line, |c| c.is_ascii_digit(), |run, _| (run.len() == 17 && run.starts_with("7656119")).then_some("[steamid]"));
@@ -197,6 +202,35 @@ fn replace_word(text: &str, word: &str) -> String {
     out + &text[from..]
 }
 
+/// Puts `by` in the place of what follows `word` and at least one of `between`,
+/// up to the first character that `ends` it, wherever `word` stands.
+fn replace_after(text: &str, word: &str, between: &[char], ends: impl Fn(char) -> bool, by: &str) -> String {
+    let low = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(after) = low[from..].find(word).map(|n| from + n + word.len()) {
+        let start = text.len() - text[after..].trim_start_matches(between).len();
+        let end = text[start..].find(&ends).map_or(text.len(), |n| start + n);
+        out.push_str(&text[from..start]);
+        if start > after && end > start {
+            out.push_str(by);
+            from = end;
+        } else {
+            from = start;
+        }
+    }
+    out + &text[from..]
+}
+
+/// Where `text` ends when its opening quote is the last one of `opening`: at the
+/// same quote with as many backslashes before it. One with more belongs to it.
+fn quote_end(opening: &str, text: &str) -> usize {
+    let slashes = |before: &str| before.len() - before.trim_end_matches('\\').len();
+    let at = opening.rfind(['"', '\'']).unwrap_or(0);
+    let (quote, level) = (&opening[at..at + 1], slashes(&opening[..at]));
+    text.match_indices(quote).find(|(n, _)| slashes(&text[..*n]) == level).map_or(text.len(), |(n, _)| n - level)
+}
+
 /// Takes the values out that follow a name such as `password=`, all of them.
 fn without_secrets(line: &str) -> String {
     /// Matched at the end of a longer name too: `access_token`, `client_secret`.
@@ -225,7 +259,7 @@ fn without_secrets(line: &str) -> String {
         let quoted = line[at..start].contains(['"', '\'']);
         let end = match quoted {
             _ if whole => line.len(),
-            true => line[start..].find(['"', '\'']).map_or(line.len(), |n| start + n),
+            true => start + quote_end(&line[at..start], &line[start..]),
             false => line[start..].find([' ', '\t', ',', ';', '&', ')', '}', ']']).map_or(line.len(), |n| start + n),
         };
         // The note of a crash is cleaned when it is written and again in the report.
@@ -237,15 +271,7 @@ fn without_secrets(line: &str) -> String {
             at = end;
         }
     }
-    let out = out + &line[from..];
-    match out.to_ascii_lowercase().find("bearer ") {
-        Some(n) => {
-            let start = n + "bearer ".len();
-            let end = out[start..].find([' ', '"', '\'', ',']).map_or(out.len(), |n| start + n);
-            format!("{}[redacted]{}", &out[..start], &out[end..])
-        }
-        None => out,
-    }
+    replace_after(&(out + &line[from..]), "bearer", &[' '], |c| [' ', '"', '\'', ','].contains(&c), "[redacted]")
 }
 
 // ---------- this computer ----------
@@ -372,14 +398,25 @@ mod tests {
         assert_eq!(cleaned("Cookie: sessionid=1; steamLoginSecure=2; browserid=3"), "Cookie: [redacted]");
         assert_eq!(cleaned("authorization: Bearer abc def"), "authorization: [redacted]");
         assert_eq!(cleaned("sent Bearer abc to them"), "sent Bearer [redacted] to them");
+        assert_eq!(cleaned("Bearer abc, bearer  def and forbearers"), "Bearer [redacted], bearer  [redacted] and forbearers");
         // Cleaned twice is the same as once.
-        for line in ["a token=abc [x] password: \"y\"", "Cookie: a=1; b=2", "sent Bearer abc to 10.0.0.1 and 76561198000000001"] {
+        for line in ["a token=abc [x] password: \"y\"", "Cookie: a=1; b=2", "sent Bearer abc to 10.0.0.1 and 76561198000000001", "/userdata/22202/x password=\"a\\\"b\""] {
             assert_eq!(cleaned(&cleaned(line)), cleaned(line));
         }
         // Words that only look like it stay.
         for line in ["token expired: ask again", "hotkey: F12", "monkey=1", "3 tokens", "keyboard: fr"] {
             assert_eq!(cleaned(line), line);
         }
+    }
+
+    #[test]
+    fn a_quote_inside_of_a_secret_does_not_end_it() {
+        assert_eq!(cleaned(r#"password="a\"b secret tail" left"#), r#"password="[redacted]" left"#);
+        assert_eq!(cleaned(r#"password="it's secret" left"#), r#"password="[redacted]" left"#);
+        // The same as a text inside of a text.
+        assert_eq!(cleaned(r#"body={\"password\":\"a\\\"b tail\",\"n\":1}"#), r#"body={\"password\":\"[redacted]\",\"n\":1}"#);
+        // Without an end the rest of the line goes.
+        assert_eq!(cleaned(r#"password="a\" b"#), r#"password="[redacted]"#);
     }
 
     #[test]
@@ -404,6 +441,11 @@ mod tests {
     fn steam_ids_are_taken_out_in_each_form() {
         assert_eq!(cleaned("76561198000000001 and id76561198000000002."), "[steamid] and id[steamid].");
         assert_eq!(cleaned("[U:1:22202] STEAM_0:0:11101"), "[[steamid]] [steamid]");
+        assert_eq!(cleaned("couldn't save /home/ferris/.config/x/offline/22202/library.json: full"), "couldn't save ~/.config/x/offline/[account]/library.json: full");
+        assert_eq!(cleaned(r"S:\Steam\userdata\22202\config S:\\Steam\\userdata\\22202"), r"S:\Steam\userdata\[account]\config S:\\Steam\\userdata\\[account]");
+        assert_eq!(cleaned("offline 22202 and userdata/anonymous/x"), "offline 22202 and userdata/anonymous/x");
+        let own = ["22202".to_owned()].into();
+        assert_eq!(clean("friend code 22202 not 122202", "", &own), "friend code [name] not 122202");
         assert_eq!(cleaned("account_id=22202 app 1145360 at 12:30:05"), "account_id=[redacted] app 1145360 at 12:30:05");
     }
 
