@@ -1147,6 +1147,9 @@ pub struct ProfilePage {
     pub workshop: Vec<PageWorkshop>,
     #[serde(default)]
     pub awards: Vec<PageAwards>,
+    /// What this account may do with the comments.
+    #[serde(default)]
+    pub wall: ProfileWall,
     #[serde(default)]
     pub collectors: Vec<PageCollector>,
     #[serde(default)]
@@ -1430,6 +1433,19 @@ pub struct Comment {
 pub struct Comments {
     pub items: Vec<Comment>,
     pub total: u32,
+}
+
+/// Whether a profile takes a comment from the account that looks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProfileWall {
+    /// Not said, or not to be trusted: the field is offered.
+    #[default]
+    Unknown,
+    /// Steam's page has no comments at all.
+    Closed,
+    /// They can be read only.
+    ReadOnly,
+    Open,
 }
 
 /// A review on a profile (its Reviews page).

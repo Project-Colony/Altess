@@ -505,6 +505,11 @@ impl Extension for Profile {
     }
 }
 
+/// What the page of a profile lets this account do with its comments, once it is here.
+fn wall(ctx: &Ctx, id: SteamId) -> model::ProfileWall {
+    ctx.state.profile_pages.get(&id).and_then(|p| p.as_ref().ok()).map(|p| p.wall).unwrap_or_default()
+}
+
 /// Where a profile link goes.
 enum Link {
     Page(&'static str, Option<String>),
@@ -645,6 +650,10 @@ impl Profile {
         if ui::steam(t) {
             return self.steam_comments(ui, t, ctx, id, mine);
         }
+        let wall = wall(ctx, id);
+        if wall == model::ProfileWall::Closed {
+            return;
+        }
         panel(ui, t, |ui| {
             let total = match ctx.state.comments.get(&id) {
                 Some(Ok(c)) => c.total,
@@ -685,20 +694,22 @@ impl Profile {
                 }
                 Some(Ok(c)) => c.clone(),
             };
-            // Composer.
-            let hint = if mine { t!("Write a comment on your profile…") } else { t!("Add a comment…") };
-            ui.add(egui::TextEdit::multiline(&mut self.comment_draft).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0))).with_edit_menu();
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let text = self.comment_draft.trim().to_string();
-                ui.add_enabled_ui(!text.is_empty() && text.chars().count() <= 1000, |ui| {
-                    if w::button(ui, t, Some(icons::SEND), t!("Post comment"), w::Kind::Primary, w::Size::Sm).clicked() {
-                        ctx.send(Command::PostComment { steam_id: id, text });
-                    }
+            // Composer, where Steam takes a comment from this account.
+            if wall != model::ProfileWall::ReadOnly {
+                let hint = if mine { t!("Write a comment on your profile…") } else { t!("Add a comment…") };
+                ui.add(egui::TextEdit::multiline(&mut self.comment_draft).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0))).with_edit_menu();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let text = self.comment_draft.trim().to_string();
+                    ui.add_enabled_ui(!text.is_empty() && text.chars().count() <= 1000, |ui| {
+                        if w::button(ui, t, Some(icons::SEND), t!("Post comment"), w::Kind::Primary, w::Size::Sm).clicked() {
+                            ctx.send(Command::PostComment { steam_id: id, text });
+                        }
+                    });
+                    ui.label(w::text(format!("{}/1000", self.comment_draft.chars().count()), 11.5, t.text_faint));
                 });
-                ui.label(w::text(format!("{}/1000", self.comment_draft.chars().count()), 11.5, t.text_faint));
-            });
-            ui.add_space(8.0);
+                ui.add_space(8.0);
+            }
             if data.items.is_empty() {
                 ui.label(w::text(t!("No comments yet."), 13.0, t.text_faint));
             }
