@@ -962,6 +962,9 @@ mod tests {
             ("he [spoiler]dies[/spoiler]", "<spoiler>"),
             (r#"[sticker type="Dog"][/sticker]"#, "Wren sent a sticker"),
             (r#"[roomeffect type="snow"][/roomeffect]"#, "Wren made it snow!"),
+            // The end of the tag is not the first bracket in its values.
+            (r#"[og url="https://x.y/z\[1\]" title="\[PC\] Sale" desc="C:\\Games" img=""][/og]"#, "https://x.y/z[1]"),
+            (r#"[publishedfile url="https://x.y/z" title="\[PC\] Map"][/publishedfile]"#, "https://x.y/z"),
         ] {
             assert_eq!(toast_preview(raw, &model::chat::parse(raw).0, &[], "Wren"), seen);
             // The name stands in the notice of a group once.
