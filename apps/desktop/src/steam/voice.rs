@@ -836,7 +836,9 @@ pub(super) fn list_bar(ui: &mut Ui, cx: &mut Cx, rect: Rect) {
 /// The volume of somebody in a call with me, from nothing to twice as loud, and
 /// what turns it off.
 pub(super) fn volume(ui: &mut Ui, state: &Client, client: &impl Sender, who: SteamId) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width().max(200.0), 26.0), Sense::hover());
+    // The menu is as wide as its entries, and this fills it.
+    let wide = if ui.is_sizing_pass() { 200.0 } else { ui.available_width().max(200.0) };
+    let (row, _) = ui.allocate_exact_size(vec2(wide, 26.0), Sense::hover());
     // What was chosen here counts until the client has another volume than then.
     let chosen = Id::unique(("voice-volume-chosen", who));
     let known = state.voice_settings.volume_of(who);
@@ -1385,6 +1387,25 @@ mod tests {
         b.state.voice_settings.set_volume(WREN, 0.0);
         place(&b.texts(bar), "140%");
         assert_eq!(b.click(pos2(14.0, 13.0), bar), [VoiceOp::SetPersonVolume(WREN, 1.4)], "back to what it was");
+    }
+
+    #[test]
+    fn the_volume_does_not_stretch_the_menu() {
+        let mut b = Stage::new();
+        let menu = |ui: &mut Ui, state: &Client, client: &Into| {
+            let resp = ui.interact(Rect::from_min_size(Pos2::ZERO, Vec2::splat(20.0)), Id::unique("somebody"), Sense::click());
+            menu::plain(&resp, |rows| {
+                rows.place(|ui| volume(ui, state, client, WREN));
+                rows.item("View Profile");
+            });
+        };
+        let at = pos2(10.0, 10.0);
+        let press = |pressed| vec![Event::PointerButton { pos: at, button: Secondary, pressed, modifiers: Default::default() }];
+        for events in [vec![Event::PointerMoved(at)], press(true), press(false)] {
+            b.frame(events, menu);
+        }
+        let percent = place(&b.texts(menu), "100%");
+        assert!((180.0..260.0).contains(&percent.right()), "{percent:?}");
     }
 
     #[test]

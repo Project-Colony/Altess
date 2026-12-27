@@ -1261,6 +1261,10 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
     rows.sort_by_key(time);
     let mark = |row: &Row| match row { Row::Said(m) => m.mark(false), Row::Call(time, _) => Mark { from: 0, time: *time, notice: true, alone: false, deed: false } };
     let end = history(ui, id, messages, typing, |ui| {
+        // At the top such a line would run under the button for a group chat.
+        if more.is_some() && matches!(rows.first(), Some(Row::Call(..))) {
+            ui.add_space(24.0);
+        }
         for part in arrange(rows.iter().map(mark), now(), local) {
             match part {
                 Part::Day(day) => day_line(ui, day),
