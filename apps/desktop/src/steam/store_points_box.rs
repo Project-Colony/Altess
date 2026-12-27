@@ -1143,6 +1143,7 @@ mod tests {
                 shop.store.points.front.asked = None;
                 shop.frame(0.1, SCREEN, vec![egui::Event::PointerMoved(price)]);
                 open(&mut shop);
+                (0..3).for_each(|_| _ = shop.frame(0.01, SCREEN, vec![]));
                 shop.click(price, held);
                 assert_eq!(shop.bought(), 0, "{:?}", shop.sent);
                 assert!(shop.store.points.front.asked.is_some());
