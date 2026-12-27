@@ -856,6 +856,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     sink(Event::Message(ChatMessage::new(to, me, &chat::answer(&model::chat::escape(&text), now()), (now(), ordinal))));
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
+                Command::LoadFriendsOfGame { app_id } => sink(game_page::friends(app_id)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, install_dir, args } if app_id == extras::PORTAL_2 && !args.entry_chosen => sink(extras::launch_choice(install_dir, args)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),

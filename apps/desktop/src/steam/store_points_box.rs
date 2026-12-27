@@ -548,8 +548,8 @@ fn preview(ui: &Ui, t: &Theme, ctx: &Ctx, rect: Rect, item: &RewardItem) {
         class::KEYBOARD => _ = w::paint_contain(ui, at(90.0, 0.0, 540.0, 250.0), &item.image, egui::Align2::CENTER_TOP),
         _ => {
             p.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
-            // Startup movies have AV1 pictures, which Aurora doesn't read.
-            if item.image.ends_with(".avif") || !w::paint_contain(ui, rect, &item.image, egui::Align2::CENTER_CENTER) {
+            // Startup movies have AV1 pictures, for which it takes ffmpeg.
+            if !w::paint_contain(ui, rect, &item.image, egui::Align2::CENTER_CENTER) {
                 s::play_glyph(&p, Rect::from_center_size(rect.center(), Vec2::splat(46.0)), hex(0x5f87b0));
             }
         }
@@ -923,10 +923,8 @@ fn contents(ui: &mut Ui, t: &Theme, ctx: &Ctx, asked: &Asked, step: Step) {
         p.rect_filled(row, CornerRadius::ZERO, Color32::from_black_alpha(0x40));
         let picture = Rect::from_min_size(row.min + vec2(4.0, 4.0), Vec2::splat(50.0));
         p.rect_filled(picture, CornerRadius::ZERO, Color32::from_black_alpha(0x80));
-        if part.image.ends_with(".avif") {
+        if !part.image.is_empty() && !w::paint_contain(ui, picture, part.in_use(), egui::Align2::CENTER_CENTER) && part.image.ends_with(".avif") {
             s::play_glyph(&p, picture.shrink(16.0), hex(0x5f87b0));
-        } else if !part.image.is_empty() {
-            w::paint_contain(ui, picture, part.in_use(), egui::Align2::CENTER_CENTER);
         }
         let x = picture.right() + 10.0;
         s::line(&p, pos2(x, row.top() + 14.0), Align::Min, &part.name, w::font_bold(14.0), hex(0x969696));

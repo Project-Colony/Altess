@@ -1,96 +1,15 @@
-//! Lists of games in the store: the results of a search, the page with
-//! filters, a whole list of the front page, and the wishlist.
+//! Lists of games in the store: a whole list of the front page and the wishlist.
 
 use super::*;
 use super::more::{Rest, WishSort};
 use std::cmp::Reverse;
-use store::query::{Filters, QueryItem, Sort};
-use store::search::{Facts, Order, PAGE, Search};
+use store::query::QueryItem;
 
 /// Steam's column of filters, and the space before it.
-const SIDE: f32 = 310.0;
-const GAP: f32 = 12.0;
-/// A row of results, and from one to the next.
-const ROW: f32 = 72.0;
-const STEP: f32 = 77.0;
+pub(super) const SIDE: f32 = 310.0;
+pub(super) const GAP: f32 = 12.0;
 
 const SYSTEMS: [&str; 3] = ["Windows", "macOS", "SteamOS + Linux"];
-
-/// Tags offered as filters on the page with filters, where no answer counts them.
-const TAGS: [u32; 10] = [19, 492, 21, 122, 597, 599, 9, 4182, 3859, 1685];
-
-#[derive(Default)]
-pub(in super::super) struct State {
-    found: Found,
-    /// What the filters beside the results of a search are set to.
-    find: Search,
-    /// Leave out what is on the wishlist, in a search and on the page with filters.
-    no_wished: bool,
-    /// What is written in the field over the results, and for which view.
-    term: (String, String),
-}
-
-/// The results of a search as far as they were scrolled to.
-#[derive(Default)]
-struct Found {
-    /// What was asked for. `items` are the results of the search before until `total` is known.
-    search: Search,
-    items: Vec<QueryItem>,
-    total: Option<u64>,
-    /// Where the next page begins.
-    next: u32,
-    page: Option<Shared<(Vec<QueryItem>, u64)>>,
-    failed: Option<String>,
-    facts: Facts,
-    asked: Option<Shared<Facts>>,
-}
-
-impl Found {
-    /// Another search, from its start. True when its tags have to be asked for too.
-    fn begin(&mut self, search: Search) -> bool {
-        // The order alone changes neither the tags nor their numbers.
-        let new = Search { order: self.search.order, ..search.clone() } != self.search;
-        if (&search.term, &search.maker) != (&self.search.term, &self.search.maker) {
-            self.items.clear();
-            self.facts = Facts::default();
-        }
-        (self.search, self.total, self.next, self.failed) = (search, None, 0, None);
-        new
-    }
-
-    /// A page has arrived.
-    fn take(&mut self, answer: Result<(Vec<QueryItem>, u64), String>) {
-        match answer {
-            Ok((items, total)) => {
-                if self.next == 0 {
-                    self.items.clear();
-                }
-                // The list can move between two pages: no game twice.
-                for item in items {
-                    if self.items.iter().all(|i| i.app_id != item.app_id) {
-                        self.items.push(item);
-                    }
-                }
-                self.next += PAGE;
-                self.total = Some(total);
-            }
-            Err(e) => self.failed = Some(e),
-        }
-    }
-
-    fn whole(&self) -> bool {
-        self.total.is_some_and(|total| u64::from(self.next) >= total)
-    }
-}
-
-const ORDERS: [(Order, &str); 6] = [
-    (Order::Relevance, "Relevance|store"),
-    (Order::Released, "Release date|store"),
-    (Order::Name, "Name|store"),
-    (Order::PriceLow, "Lowest price"),
-    (Order::PriceHigh, "Highest price"),
-    (Order::Reviews, "User reviews|store"),
-];
 
 /// The amounts of Steam's price slider in hundredths, after "free" and before
 /// "any price": twelve steps of an amount that fits the currency.
@@ -131,357 +50,8 @@ pub(super) fn snapshot<T: Clone>(slot: &Shared<T>) -> Option<Result<T, String>> 
 }
 
 impl Store {
-    // ---------- search ----------
-
-    /// The results of a search, or the games of a developer.
-    pub(super) fn steam_results(&mut self, ui: &mut Ui) {
-        self.follow_view();
-        let (term, maker, shown) = match &self.view {
-            View::Creator(kind, name) => (String::new(), Some((kind.clone(), name.clone())), name.clone()),
-            View::Search(term) => (term.clone(), None, format!("\"{term}\"")),
-            _ => return,
-        };
-        if self.chips(ui, &[shown]).is_some() {
-            self.filters = Filters::default();
-            return self.open(View::Browse);
-        }
-        let want = Search { term, maker, adult: self.adult(), ..self.steam.lists.find.clone() };
-        // A knob that is held passes amounts that nobody asks for.
-        if self.steam.lists.found.search != want && !ui.input(|i| i.pointer.any_down()) {
-            if self.steam.lists.found.begin(want.clone()) {
-                let api = self.api.clone();
-                self.steam.lists.found.asked = Some(self.fetch(async move { api.result_facts(&want).await }));
-            }
-            self.next_results();
-        }
-        let found = &mut self.steam.lists.found;
-        if let Some(answer) = found.page.as_ref().and_then(snapshot) {
-            found.page = None;
-            found.take(answer);
-        }
-        if let Some(answer) = found.asked.as_ref().and_then(snapshot) {
-            found.asked = None;
-            // Without them the column has no tags to offer and the rest works.
-            found.facts = answer.unwrap_or_default();
-        }
-
-        // Taken out for as long as the rows are drawn from it.
-        let items = std::mem::take(&mut self.steam.lists.found.items);
-        let (mut rows, mut left_out) = (Vec::new(), 0);
-        for item in &items {
-            let mark = self.steam_mark(item.app_id);
-            match self.safe(item.app_id) {
-                // Shown once its content is known.
-                None => {}
-                Some(true) if !(self.hide_owned && mark == Mark::Owned || self.steam.lists.no_wished && mark == Mark::Wished) => rows.push(item),
-                _ => left_out += 1,
-            }
-        }
-        self.columns(
-            ui,
-            |store, ui| {
-                let order = ORDERS.iter().position(|o| o.0 == store.steam.lists.find.order).unwrap_or(0);
-                if let Some(picked) = store.form(ui, &ORDERS.map(|o| o.1), order) {
-                    store.steam.lists.find.order = ORDERS[picked].0;
-                }
-                let found = &store.steam.lists.found;
-                let line = match found.total {
-                    // What Aurora leaves out is known for the rows that are loaded only.
-                    Some(total) => results_line(total.saturating_sub(left_out), left_out + found.facts.left_out),
-                    None if found.failed.is_some() => t!("Search failed").to_owned(),
-                    None => t!("Searching…").to_owned(),
-                };
-                count_line(ui, &line);
-                store.rows(ui, &rows);
-                store.more_results(ui);
-            },
-            |store, ui| store.narrow_blocks(ui),
-        );
-        self.steam.lists.found.items = items;
-    }
-
-    /// Steam hides descriptors 3 and 4 from everybody without an account. Somebody who
-    /// lets Aurora show one of them gets all, and Aurora's own filter leaves out the rest.
-    pub(in super::super) fn adult(&self) -> bool {
-        !(self.hidden.contains(&3) && self.hidden.contains(&4))
-    }
-
-    fn next_results(&mut self) {
-        let (api, search, start) = (self.api.clone(), self.steam.lists.found.search.clone(), self.steam.lists.found.next);
-        self.steam.lists.found.page = Some(self.fetch(async move { api.results(&search, start).await }));
-    }
-
-    /// The end of the results: Steam loads the next ones when it comes near.
-    fn more_results(&mut self, ui: &mut Ui) {
-        let found = &mut self.steam.lists.found;
-        if let Some(why) = found.failed.clone() {
-            note(ui, t!("Search failed"), &i18n::tr_dyn(&why));
-            let again = w::centered(ui, 120.0, 0.0, |ui| web::button(ui, t!("Try again"), Look::Tint).clicked());
-            if again {
-                found.failed = None;
-                self.next_results();
-            }
-        } else if found.page.is_none() && !found.whole() && ui.cursor().top() < ui.clip_rect().bottom() + 600.0 {
-            self.next_results();
-        }
-        if self.steam.lists.found.page.is_some() && self.steam.lists.found.total.is_some() {
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-            s::line(ui.painter(), row.center(), Align::Center, t!("Loading…"), w::font(13.0), web::GREY);
-        }
-    }
-
-    /// The filters over the results of a search.
-    fn narrow_blocks(&mut self, ui: &mut Ui) {
-        let currency = self.currency();
-        // A tag that is on stays, also when Steam does not count it for these results.
-        let mut tags: Vec<(u32, u64)> = self.steam.lists.found.facts.tags.iter().take(8).copied().collect();
-        for tag in &self.steam.lists.find.tags {
-            if tags.iter().all(|t| t.0 != *tag) {
-                tags.insert(0, (*tag, 0));
-            }
-        }
-        let tags: Vec<(u32, u64, String)> = tags.into_iter().filter_map(|(tag, n)| Some((tag, n, self.tag_name(tag)?))).collect();
-        let n = &mut self.steam.lists.find;
-        web::filter_block(ui, t!("Narrow by price"), true, |ui| {
-            price_slider(ui, &mut n.max_price, &currency);
-            flip(ui, t!("Special offers"), None, &mut n.on_sale);
-            flip(ui, t!("Hide free to play items"), None, &mut n.no_free);
-        });
-        web::filter_block(ui, t!("Narrow by preferences"), true, |ui| {
-            flip(ui, t!("Hide items in my library"), None, &mut self.hide_owned);
-            flip(ui, t!("Hide items on my wishlist"), None, &mut self.steam.lists.no_wished);
-        });
-        if !tags.is_empty() {
-            web::filter_block(ui, t!("Narrow by tag"), true, |ui| tag_rows(ui, &mut n.tags, &tags));
-        }
-        web::filter_block(ui, t!("Narrow by OS"), true, |ui| {
-            for (on, name) in n.systems.iter_mut().zip(SYSTEMS) {
-                flip(ui, name, None, on);
-            }
-        });
-    }
-
-    /// The field over the results starts with what the page was opened for.
-    fn follow_view(&mut self) {
-        let key = view_key(&self.view);
-        if self.steam.lists.term.1 != key {
-            let term = if let View::Search(q) = &self.view { q.clone() } else { String::new() };
-            self.steam.lists.term = (term, key);
-            // The tags of the last search may not stand on any game of this one.
-            self.steam.lists.find.tags.clear();
-        }
-    }
-
-    // ---------- the page with filters ----------
-
-    /// The page with filters, once `browse_page` has asked for what it shows.
-    pub(in super::super) fn steam_browse(&mut self, ui: &mut Ui) {
-        self.follow_view();
-        let tags: Vec<(u32, String)> = self.filters.tags.clone().into_iter().filter_map(|tag| Some((tag, self.tag_name(tag)?))).collect();
-        let names: Vec<String> = tags.iter().map(|t| t.1.clone()).collect();
-        if let Some(i) = self.chips(ui, &names) {
-            self.filters.tags.retain(|tag| *tag != tags[i].0);
-            self.browse_page = 0;
-        }
-        let Some(slot) = self.query.as_ref().map(|q| snapshot(&q.2)) else { return };
-        if let Some(Ok(result)) = &slot
-            && let Rest::Next(Some(next)) = result.1
-        {
-            // With a price limit only Steam's answer tells where the next page starts.
-            self.page_starts.resize(self.browse_page as usize + 1, 0);
-            self.page_starts.push(next);
-        }
-        let no_wished = self.steam.lists.no_wished;
-        let rows: Vec<QueryItem> = match &slot {
-            Some(Ok(result)) => {
-                let kept = |mark| !(self.hide_owned && mark == Mark::Owned || no_wished && mark == Mark::Wished);
-                let rows: Vec<QueryItem> = result.0.iter().filter(|i| kept(self.steam_mark(i.app_id))).cloned().collect();
-                rows.into_iter().filter(|i| !self.ai_filter_on() || self.safe(i.app_id) != Some(false)).collect()
-            }
-            _ => Vec::new(),
-        };
-        let before = self.filters.clone();
-        let mut page = self.browse_page;
-        self.columns(
-            ui,
-            |store, ui| {
-                let order = Sort::ALL.iter().position(|o| *o == store.filters.sort).unwrap_or(0);
-                if let Some(picked) = store.form(ui, &Sort::ALL.map(|o| o.label()), order) {
-                    store.filters.sort = Sort::ALL[picked];
-                }
-                let line = match &slot {
-                    None => t!("Searching…").to_owned(),
-                    Some(Ok(result)) => match result.1 {
-                        Rest::Total(total) => t!("{n} results match your search.", n = web::count(total)),
-                        Rest::Next(_) => t!("{n} results on this page.", n = rows.len()),
-                    },
-                    Some(Err(_)) => t!("Search failed").to_owned(),
-                };
-                count_line(ui, &line);
-                store.rows(ui, &rows.iter().collect::<Vec<_>>());
-                if let Some(Ok(result)) = &slot {
-                    page = pages(ui, page, result.1);
-                }
-            },
-            |store, ui| store.browse_blocks(ui),
-        );
-        self.browse_page = if self.filters == before { page } else { 0 };
-    }
-
-    fn browse_blocks(&mut self, ui: &mut Ui) {
-        let currency = self.currency();
-        let mut shown: Vec<u32> = self.filters.tags.clone();
-        let query = self.tag_query.trim().to_owned();
-        if query.chars().count() >= 2 {
-            shown.extend(self.find_tags(&query).into_iter().map(|t| t.0).take(8));
-        } else {
-            shown.extend(TAGS);
-        }
-        let mut seen = HashSet::new();
-        shown.retain(|tag| seen.insert(*tag));
-        let tags: Vec<(u32, u64, String)> = shown.into_iter().filter_map(|tag| Some((tag, 0, self.tag_name(tag)?))).collect();
-        let f = &mut self.filters;
-        web::filter_block(ui, t!("Narrow by price"), true, |ui| {
-            let mut max = if f.only_free { Some(0) } else { f.max_price };
-            price_slider(ui, &mut max, &currency);
-            (f.only_free, f.max_price) = (max == Some(0), max.filter(|m| *m > 0));
-            flip(ui, t!("Special offers"), None, &mut f.only_discounted);
-        });
-        web::filter_block(ui, t!("Narrow by preferences"), true, |ui| {
-            flip(ui, t!("Hide items in my library"), None, &mut self.hide_owned);
-            flip(ui, t!("Hide items on my wishlist"), None, &mut self.steam.lists.no_wished);
-        });
-        web::filter_block(ui, t!("Narrow by tag"), true, |ui| {
-            tag_rows(ui, &mut f.tags, &tags);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add_space(9.0);
-                web::field(ui, Id::unique("steam-store-tags"), &mut self.tag_query, t!("Search for more tags"), vec2(214.0, 28.0));
-            });
-        });
-        web::filter_block(ui, t!("Narrow by type"), true, |ui| {
-            for (on, name) in [
-                (&mut f.games, t!("Games")),
-                (&mut f.software, t!("Software")),
-                (&mut f.demos, t!("Demos|store")),
-                (&mut f.soundtracks, t!("Soundtracks")),
-                (&mut f.dlc, t!("DLC")),
-                (&mut f.coming_soon, t!("Coming soon only")),
-            ] {
-                flip(ui, name, None, on);
-            }
-        });
-        web::filter_block(ui, t!("Narrow by user reviews"), true, |ui| {
-            for (min, name) in [(6, t!("Mostly positive and up")), (8, t!("Very positive and up"))] {
-                let mut on = f.min_review_score == Some(min);
-                if flip(ui, name, None, &mut on) {
-                    f.min_review_score = on.then_some(min);
-                }
-            }
-        });
-    }
-
-    // ---------- shared parts ----------
-
-    /// The light at the top of a list with what it is narrowed to. Returns the one that was taken away.
-    fn chips(&mut self, ui: &mut Ui, names: &[String]) -> Option<usize> {
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 106.0), Sense::hover());
-        web::glow(ui.painter(), head.with_max_y(head.top() + 86.0), false);
-        let mut gone = None;
-        let mut x = head.left() + ((head.width() - WIDE) / 2.0).max(26.0);
-        for (i, name) in names.iter().enumerate() {
-            let text = web::cut(ui.painter(), name, w::font(12.0), web::LINK, 300.0);
-            let chip = Rect::from_min_size(pos2(x, head.top() + 36.0), vec2((text.size().x + 45.0).round(), 30.0));
-            let resp = web::spot(ui, ("chip", i), chip, &t!("Remove {name}", name = name));
-            ui.painter().rect_filled(chip, web::SQUARE, web::ROW);
-            s::galley(ui.painter(), chip.left_center() + vec2(10.0, 0.0), Align::Min, text, web::LINK);
-            let at = pos2(chip.right() - 16.0, chip.center().y);
-            ui.painter().circle_filled(at, 6.0, w::mix(hex(0x56606b), Color32::WHITE, web::over(ui, &resp)));
-            glyphs::paint(ui, Rect::from_center_size(at, Vec2::splat(8.0)), glyphs::CLOSE, web::ROW);
-            if resp.clicked() {
-                gone = Some(i);
-            }
-            x += chip.width() + 6.0;
-        }
-        gone
-    }
-
-    /// The results at the left and the filters at the right.
-    fn columns(&mut self, ui: &mut Ui, main: impl FnOnce(&mut Self, &mut Ui), side: impl FnOnce(&mut Self, &mut Ui)) {
-        w::centered(ui, WIDE, 26.0, |ui| self.split(ui, main, side));
-    }
-
-    fn split(&mut self, ui: &mut Ui, main: impl FnOnce(&mut Self, &mut Ui), side: impl FnOnce(&mut Self, &mut Ui)) {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let all = ui.available_rect_before_wrap();
-        let build = |rect: Rect| egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
-        let mut right = ui.new_child(build(all.with_min_x(all.right() - SIDE)));
-        side(self, &mut right);
-        let mut left = ui.new_child(build(all.with_max_x(all.right() - SIDE - GAP)));
-        main(self, &mut left);
-        let bottom = right.min_rect().bottom().max(left.min_rect().bottom());
-        ui.allocate_rect(all.with_max_y(bottom), Sense::hover());
-    }
-
-    /// The field and the order over the results. Returns another order.
-    fn form(&mut self, ui: &mut Ui, orders: &[&'static str], current: usize) -> Option<usize> {
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-        let row = row.with_max_y(row.bottom() - 4.0);
-        ui.painter().rect_filled(row, web::SQUARE, hex(0x101822));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(row.min + vec2(6.0, 6.0), vec2(312.0, 27.0))));
-        let resp = web::field(&mut child, Id::unique("steam-store-term"), &mut self.steam.lists.term.0, t!("enter search term or tag"), vec2(312.0, 27.0));
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let label = t!("Search|store");
-        let wide = ui.painter().layout_no_wrap(label.to_owned(), w::font(12.0), web::LINK).size().x + 32.0;
-        let button = Rect::from_min_size(row.min + vec2(326.0, 8.0), vec2(wide.round(), 25.0));
-        let go = web::spot(ui, "go", button, label);
-        let k = web::over(ui, &go);
-        ui.painter().rect_filled(button, web::SQUARE, w::mix(web::TINT, web::LINK, k));
-        s::line(ui.painter(), button.center(), Align::Center, label, w::font(12.0), w::mix(web::LINK, Color32::WHITE, k));
-        let term = self.steam.lists.term.0.trim().to_owned();
-        if (enter || go.clicked()) && !term.is_empty() {
-            self.start_search(term);
-        }
-
-        let shown = i18n::tr_dyn(orders[current]);
-        let text = web::cut(ui.painter(), &shown, w::font(12.0), web::LINK, 180.0);
-        let drop = Rect::from_min_max(pos2((row.right() - 29.0 - text.size().x - 40.0).round(), row.top() + 10.0), pos2(row.right() - 29.0, row.top() + 31.0));
-        let resp = web::spot(ui, "order", drop, &shown);
-        ui.painter().rect_filled(drop, web::SQUARE, w::mix(hex(0x192a38), web::TINT, web::over(ui, &resp)));
-        s::galley(ui.painter(), drop.left_center() + vec2(8.0, 0.0), Align::Min, text, web::LINK);
-        let at = pos2(drop.right() - 14.0, drop.center().y);
-        ui.painter().add(egui::Shape::convex_polygon(vec![at + vec2(-5.0, -2.0), at + vec2(5.0, -2.0), at + vec2(0.0, 3.0)], Color32::WHITE, Stroke::NONE));
-        s::line(ui.painter(), pos2(drop.left() - 7.0, drop.center().y), Align::Max, t!("Sort by"), w::font(12.0), hex(0x4b6b8a));
-        let mut picked = None;
-        let list = s::List { fill: hex(0x2b4a5f), pad: [0, 0], row: 24.0, indent: 8.0, text: 12.0 };
-        s::drop_list(&resp, list, |ui| {
-            for (i, order) in orders.iter().enumerate() {
-                if s::drop_row(ui, list, &i18n::tr_dyn(order), i == current).clicked() {
-                    picked = Some(i);
-                    ui.close();
-                }
-            }
-        });
-        picked
-    }
-
-    /// The rows of results. A click opens the game.
-    fn rows(&mut self, ui: &mut Ui, items: &[&QueryItem]) {
-        for item in items {
-            let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP), Sense::hover());
-            if !ui.is_rect_visible(space) {
-                continue;
-            }
-            let row = space.with_max_y(space.top() + ROW);
-            let mark = self.steam_mark(item.app_id);
-            if result(ui, row, item, mark).clicked() {
-                self.open(View::App(item.app_id));
-            }
-        }
-    }
-
     /// The currency Steam names its prices in for this account, "" before it has said it.
-    fn currency(&self) -> String {
+    pub(super) fn currency(&self) -> String {
         let Some(Ok(front)) = self.front_data() else { return String::new() };
         front.0.iter().chain(front.1.iter().flat_map(|s| &s.items)).map(|i| &i.price.currency).find(|c| !c.is_empty()).cloned().unwrap_or_default()
     }
@@ -728,85 +298,20 @@ impl Store {
     }
 }
 
-/// One game in a list of results.
-fn result(ui: &Ui, row: Rect, item: &QueryItem, mark: Mark) -> Response {
-    let resp = web::spot(ui, ("result", item.app_id), row, &item.name);
-    let k = web::over(ui, &resp);
-    let p = ui.painter();
-    if k > 0.0 {
-        w::gradient(p, row, w::mix(web::ROW, hex(0x2f5d7c), k), w::mix(web::ROW, hex(0x1f3a50), k), true);
-    } else {
-        p.rect_filled(row, web::SQUARE, web::ROW);
-    }
-    let picture = Rect::from_min_size(row.min + vec2(1.0, 1.0), vec2(186.0, 70.0));
-    if !w::paint_cover_first(ui, picture, &[item.small.as_deref().unwrap_or(&item.header), &item.header], web::SQUARE) {
-        p.rect_filled(picture, web::SQUARE, hex(0x0f1a26));
-    }
-    // A game of the account stands back.
-    let owned = mark == Mark::Owned;
-    if owned {
-        p.rect_filled(picture, web::SQUARE, web::ROW.gamma_multiply(0.6));
-    }
-    web::mark_square(ui, picture, mark);
-    let x = row.left() + 197.0;
-    let prices = web::price_stack(p, pos2(row.right() - 9.0, row.center().y), &item.price);
-    let color = w::mix(if owned { hex(0x707b86) } else { hex(0xc7d5e0) }, Color32::WHITE, k);
-    let name = web::cut(p, &item.name, s::font_light(16.0), color, prices.min(row.right() - 120.0) - x - 16.0);
-    s::galley(p, pos2(x, row.top() + 24.0), Align::Min, name, color);
-    web::platforms(ui, pos2(x, row.top() + 54.0), item.platforms, 16.0, hex(0x5c636c));
-    let y = row.top() + 53.5;
-    if item.review_count > 0 {
-        web::verdict(ui, Rect::from_min_size(pos2(row.right() - 201.0, row.top() + 45.0), Vec2::splat(16.0)), item.review_percent);
-    }
-    let date = release_day(item);
-    s::line(p, pos2(row.right() - 209.0, y), Align::Max, &date, w::font(12.0), hex(0x4c6c8c));
-    if item.review_count > 0 {
-        let words = item.review_label.clone().map(|l| i18n::tr_dyn(&l)).unwrap_or_default();
-        return resp.on_hover_text(t!("{words}: {percent}% of the {count} user reviews are positive.", words = words, percent = item.review_percent, count = web::count(item.review_count)));
-    }
-    resp
-}
-
-fn results_line(total: u64, left_out: u64) -> String {
-    let line = t!("{n} results match your search.", n = web::count(total));
-    if left_out == 0 {
-        return line;
-    }
-    format!("{line} {}", t!("{n} titles have been excluded based on your preferences.", n = web::count(left_out)))
-}
-
-/// The line that says how many results there are, 38 high.
-fn count_line(ui: &mut Ui, text: &str) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 39.0), Sense::hover());
-    let row = row.with_max_y(row.bottom() - 5.0);
-    ui.painter().rect_filled(row, web::SQUARE, web::ROW);
-    let text = web::cut(ui.painter(), text, w::font(12.0), hex(0xd1d3b4), row.width() - 20.0);
-    s::galley(ui.painter(), row.left_center() + vec2(10.0, 0.0), Align::Min, text, hex(0xd1d3b4));
-}
-
 /// A box of the filters that turns `on`. True when it changed.
-fn flip(ui: &mut Ui, label: &str, count: Option<u64>, on: &mut bool) -> bool {
+pub(super) fn flip(ui: &mut Ui, label: &str, count: Option<u64>, on: &mut bool) -> bool {
     let clicked = web::filter_row(ui, label, count, *on).clicked();
     *on ^= clicked;
     clicked
 }
 
-fn tag_rows(ui: &mut Ui, on: &mut Vec<u32>, tags: &[(u32, u64, String)]) {
-    for (tag, count, name) in tags {
-        let mut ticked = on.contains(tag);
-        if flip(ui, name, (*count > 0).then_some(*count), &mut ticked) {
-            if ticked { on.push(*tag) } else { on.retain(|t| t != tag) }
-        }
-    }
-}
-
 /// The slider for the highest price: free, some amounts, any price at the right end.
-fn price_slider(ui: &mut Ui, max: &mut Option<u32>, currency: &str) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click_and_drag());
+pub(super) fn price_slider(ui: &mut Ui, max: &mut Option<u32>, currency: &str) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 65.0), Sense::click_and_drag());
     let limits = price_steps(currency);
     let steps = limits.len();
     let mut at = max.map_or(steps, |m| limits.iter().position(|l| *l >= m).unwrap_or(steps));
-    let track = Rect::from_min_max(pos2(rect.left() + 17.0, rect.top() + 9.0), pos2(rect.right() - 20.0, rect.top() + 12.0));
+    let track = Rect::from_min_max(pos2(rect.left() + 17.0, rect.top() + 12.0), pos2(rect.right() - 20.0, rect.top() + 15.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() || resp.clicked()) {
         at = (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * steps as f32).round() as usize;
     }
@@ -829,8 +334,8 @@ fn price_slider(ui: &mut Ui, max: &mut Option<u32>, currency: &str) {
     p.rect_filled(track, CornerRadius::same(1), hex(0x2b3a4a));
     p.rect_filled(track.with_max_x(x), CornerRadius::same(1), web::LINK);
     p.circle_filled(pos2(x, track.center().y), 6.5, Color32::WHITE);
-    s::line(p, pos2(rect.center().x, rect.top() + 31.0), Align::Center, &words, w::font(13.0), web::LABEL);
-    p.hline(rect.shrink(12.0).x_range(), rect.top() + 53.0, Stroke::new(1.0, hex(0x2a3a4a)));
+    s::line(p, pos2(rect.center().x, rect.top() + 34.0), Align::Center, &words, w::font(13.0), web::LABEL);
+    p.hline(rect.shrink(12.0).x_range(), rect.top() + 56.0, Stroke::new(1.0, hex(0x323e4c)));
     s::focus(ui, &resp, Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(14.0)), CornerRadius::same(7));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 }
@@ -858,35 +363,6 @@ fn pages(ui: &mut Ui, page: u32, rest: Rest) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn page(ids: std::ops::Range<u32>) -> Vec<QueryItem> {
-        ids.map(|app_id| QueryItem { app_id, ..Default::default() }).collect()
-    }
-
-    #[test]
-    fn pages_of_results_follow_each_other_and_another_search_starts_again() {
-        let mut found = Found::default();
-        let hades = Search { term: "hades".into(), ..Default::default() };
-        assert!(found.begin(hades.clone()));
-        assert!(!found.whole());
-        found.take(Ok((page(0..50), 70)));
-        assert_eq!((found.items.len(), found.next, found.whole()), (50, 50, false));
-        // Two games have moved to the second page meanwhile.
-        found.take(Ok((page(48..70), 70)));
-        assert_eq!((found.items.len(), found.whole()), (70, true));
-        // Another order: the same tags, and the rows stay until the new ones are there.
-        assert!(!found.begin(Search { order: Order::Name, ..hades.clone() }));
-        assert_eq!((found.items.len(), found.total, found.next), (70, None, 0));
-        found.take(Err("network error".into()));
-        assert_eq!((found.items.len(), found.failed.is_some()), (70, true));
-        found.failed = None;
-        found.take(Ok((page(10..12), 2)));
-        assert_eq!((found.items.len(), found.whole()), (2, true));
-        assert!(found.begin(Search { on_sale: true, ..hades.clone() }));
-        // Another word: nothing of the old search stays.
-        assert!(found.begin(Search { term: "portal".into(), ..hades }));
-        assert!(found.items.is_empty());
-    }
 
     #[test]
     fn the_price_slider_has_amounts_that_fit_the_currency() {

@@ -6,6 +6,7 @@
 use super::*;
 use crate::steam::friends::follow_keyboard;
 use store::sale::{FrontPage, SaleArt};
+use store::search::{Order, Search};
 
 /// The tall pictures: 373 x 447 at a width of 1152, 16 apart.
 const TALL: f32 = 447.0;
@@ -526,9 +527,8 @@ impl Store {
         }
         match (tab, go) {
             (_, None) => {}
-            // Lists that Aurora has no page for.
-            ("new_releases", Some(1)) => _ = crate::links::open_http("https://store.steampowered.com/search/?sort_by=Released_DESC"),
-            (SELLERS, Some(1)) => _ = crate::links::open_http("https://store.steampowered.com/search/?filter=globaltopsellers"),
+            ("new_releases", Some(1)) => self.steam_find(Search { order: Order::Released, ..Default::default() }),
+            (SELLERS, Some(1)) => self.steam_find(Search { list: "globaltopsellers", ..Default::default() }),
             ("free", Some(i)) => {
                 self.filters = store::query::Filters { only_free: i == 0, games: i == 0, demos: i == 1, ..Default::default() };
                 self.browse_page = 0;

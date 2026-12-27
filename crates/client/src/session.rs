@@ -2307,6 +2307,7 @@ async fn online(
                 Some(Command::LoadAchievementProgress { app_ids }) => st.load_achievement_progress(app_ids, sink),
                 Some(Command::LoadAchievements { app_id, language }) => st.load_achievements(app_id, language, None, sink),
                 Some(Command::LoadGamePage { app_id, language }) => st.load_game_page(app_id, language, sink),
+                Some(Command::LoadFriendsOfGame { app_id }) => st.load_friends_of_game(app_id, sink),
                 Some(Command::LoadGameActivity { app_id, language, before }) => {
                     let (conn, sink, me, pages) = (conn.clone(), sink.clone(), st.me, st.pages.clone());
                     tokio::spawn(async move { pages.older_activity(&conn, me, app_id, &language, before, &sink).await });
@@ -4563,8 +4564,7 @@ impl Online {
         if self.pages.due(app_id, Block::Achievements, std::time::Instant::now()) {
             self.load_achievements(app_id, language.clone(), None, sink);
         }
-        let c = conn.clone();
-        self.page_block(app_id, Block::Friends, sink, async move { page::friends(&c, app_id).await });
+        self.load_friends_of_game(app_id, sink);
         // Steam names the country and the wallet shortly after the sign-in.
         // Prices of another country would stay for an hour.
         if let Some(country) = self.store_country() {
@@ -4577,6 +4577,13 @@ impl Online {
             page::badge(&web, app_id, &lang).await
         });
         self.page_block(app_id, Block::Activity, sink, async move { page::activity(&conn, app_id, &language, None).await.map(Part::Activity) });
+    }
+
+    fn load_friends_of_game(&self, app_id: AppId, sink: &Sink) {
+        if self.link == Link::Online {
+            let conn = self.conn.clone();
+            self.page_block(app_id, crate::game_page::Block::Friends, sink, async move { crate::game_page::friends(&conn, app_id).await });
+        }
     }
 
     /// Run `load` if this block of the page is due, and keep the answer.

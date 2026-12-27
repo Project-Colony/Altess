@@ -155,7 +155,7 @@ impl Store {
         let x = from.x + (wide * 0.4825).min(604.0);
         // Steam has drawings of its own at the left. Three items stand there, of
         // kinds that have a picture Aurora can read.
-        let shown = |i: &&RewardItem| !i.image.is_empty() && !i.image.ends_with(".avif");
+        let shown = |i: &&RewardItem| !i.image.is_empty() && (video::avif::supported() || !i.image.ends_with(".avif"));
         let items = self.points.front.rows.iter().filter_map(|r| ready(r)?.ok()).filter_map(|p| p.items.iter().find(shown).cloned()).take(3);
         for (i, item) in items.enumerate() {
             let slot = Rect::from_center_size(pos2(x - 238.0 + 88.0 * i as f32, from.y + 112.0), Vec2::splat(80.0));
@@ -427,11 +427,11 @@ fn bundle_card(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect, 
         let corners = [(-57.0, -57.0), (57.0, -57.0), (57.0, 57.0), (-57.0, 57.0)].map(|(x, y)| at + turn * vec2(x, y));
         p.add(Shape::convex_polygon(corners.into(), hex(0x1a386a), Stroke::new(1.0, Color32::from_black_alpha(40))));
         let picture = egui::Image::new(part.in_use()).show_loading_spinner(false);
-        // Startup movies have pictures that Aurora doesn't read.
-        if part.in_use().ends_with(".avif") {
-            s::play_glyph(p, Rect::from_center_size(at, Vec2::splat(28.0)), hex(0x5f87b0));
-        } else if let Some(size) = picture.load_and_calc_size(ui, Vec2::splat(72.0)) {
+        if let Some(size) = picture.load_and_calc_size(ui, Vec2::splat(72.0)) {
             picture.rotate(0.42 * side, Vec2::splat(0.5)).paint_at(ui, Rect::from_center_size(at, size * (72.0 / size.max_elem())));
+        } else if part.in_use().ends_with(".avif") {
+            // A startup movie, for which it takes ffmpeg.
+            s::play_glyph(p, Rect::from_center_size(at, Vec2::splat(28.0)), hex(0x5f87b0));
         }
         if has(&part) {
             question::owned_sign(p, Rect::from_center_size(at + turn * vec2(-43.0, 43.0), Vec2::splat(16.0)), hex(0x1a386a));
@@ -516,8 +516,8 @@ fn card(ui: &mut Ui, t: &Theme, id: impl std::hash::Hash + std::fmt::Debug, rect
     // Under the pointer it moves.
     let moves = k > 0.0 && item.in_use() != item.image && w::paint_cover_animated(ui, inner, item.in_use(), CornerRadius::ZERO, 20.0);
     let shown = moves || item.image.is_empty() || if full { w::paint_cover(ui, inner, &item.image, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }) } else { w::paint_contain(ui, inner, &item.image, egui::Align2::CENTER_CENTER) };
-    // The pictures of startup movies are AV1 files, which Aurora does not read.
-    if item.image.ends_with(".avif") {
+    // The pictures of startup movies are AV1 files, which Aurora reads with ffmpeg only.
+    if !shown && item.image.ends_with(".avif") {
         s::play_glyph(&p, Rect::from_center_size(picture.center(), Vec2::splat(34.0)), hex(0x5f87b0));
     } else if !shown && !item.image.is_empty() {
         w::skeleton(ui, t, inner, CornerRadius::same(2));
