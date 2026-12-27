@@ -1379,7 +1379,7 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
     }
     let mut below = ui.new_child(UiBuilder::new().id_salt(id.with("attach")).max_rect(block));
     attach(&mut below, t, state, client, to, in_overlay, picked, field_id, input);
-    outgoing::show(ui, t, state, client, to, pos2(block.left() + 16.0, block.bottom() - 88.0));
+    outgoing::show(ui, t, state, client, to, field_id, pos2(block.left() + 16.0, block.bottom() - 88.0));
     if allowed {
         outgoing::drop_hint(ui, t, all);
         over_field(ui, input);

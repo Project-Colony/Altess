@@ -305,7 +305,7 @@ pub(super) fn chat_attachment_menu(ui: &mut Ui, t: &Theme, state: &State, client
         None
     });
     attach(ui, t, state, client, recipient, in_overlay, selection.and_then(|r| r.inner), id, input);
-    outgoing::show(ui, t, state, client, recipient, composer.left_top() - vec2(0.0, 8.0));
+    outgoing::show(ui, t, state, client, recipient, id, composer.left_top() - vec2(0.0, 8.0));
 }
 
 /// The button with the emoticon picker. Returns the command for a sticker or an

@@ -1103,6 +1103,11 @@ impl SteamApp {
                     // shortcut: on other Wayland desktops it may stay behind. That needs a token of `Frame::request_activation_token` for the helper.
                     let _ = (pid, title);
                 }
+                Event::ChatUpload { id, state } if *state != client::ChatUpload::Running => {
+                    if let (Some(name), client::ChatUpload::Failed(why)) = (crate::builtin::chat_outgoing::ended(*id), state) {
+                        self.toast(now, i18n::t!("Couldn't upload {name}", name = name), i18n::tr_dyn(why));
+                    }
+                }
                 Event::TradeOfferUrl(Err(msg)) => {
                     self.toast(now, i18n::t!("Couldn't get the trade offer URL"), i18n::tr_dyn(msg));
                 }

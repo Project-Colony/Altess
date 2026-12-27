@@ -1,6 +1,7 @@
 //! A picture on its way into a chat. Chosen, pasted or dropped, it waits over the
 //! field of the chat it was meant for, and goes to Steam after a click on
-//! "Upload". Sizes and colors come from the files of the Steam client.
+//! "Upload", or with Enter: the button has the keyboard once the picture is seen.
+//! Sizes and colors come from the files of the Steam client.
 
 use super::chat_image_picker::IMAGE_EXTENSIONS;
 use super::community::Sender;
@@ -8,14 +9,18 @@ use crate::steam::glyphs;
 use client::{ChatPicture, ChatRecipient, ChatUpload, Command, State};
 use egui::{Align, Align2, Color32, ColorImage, Context, CornerRadius, CursorIcon, Id, Pos2, Rect, Role, Sense, Shadow, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2};
 use i18n::t;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use ui::steam_style::{self as s, hex};
 use ui::{Theme, widgets as w};
 
 /// The picture is shown at most this large.
 const PREVIEW: Vec2 = vec2(250.0, 200.0);
+
+/// The ground of the panel in Steam's look.
+const GROUND: Color32 = hex(0x2c3036);
 
 /// Where the picture comes from.
 pub enum From {
@@ -40,8 +45,33 @@ struct Outgoing {
     spoiler: bool,
     /// Somebody agreed to send it before it was read.
     agreed: bool,
-    /// The number of the upload, once it was asked for.
-    upload: Option<u64>,
+    /// The number of the upload, and when it was asked for, once it was.
+    upload: Option<(u64, f64)>,
+}
+
+impl Outgoing {
+    fn fate(&self, state: &State, now: f64) -> Option<ChatUpload> {
+        let (id, asked) = self.upload?;
+        // The client says at once that an upload begins. One of which it knows nothing
+        // later belongs to a session that has ended.
+        let unknown = || if now - asked < 5.0 { ChatUpload::Running } else { ChatUpload::Failed("Couldn't confirm the attachment with Steam Chat.".into()) };
+        Some(state.chat_uploads.get(&id).cloned().unwrap_or_else(unknown))
+    }
+
+    /// Gives up the panel. An upload that runs goes on, see [`ended`].
+    fn leave(&self, state: &State, now: f64) {
+        if let (Some((id, _)), Some(ChatUpload::Running), Look::Shown(picture, _)) = (self.upload, self.fate(state, now), &*self.look.lock().unwrap()) {
+            UNSEEN.lock().unwrap().insert(id, picture.name.clone());
+        }
+    }
+}
+
+/// The names of the pictures that are on their way without a panel.
+static UNSEEN: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Default::default);
+
+/// An upload has ended. Returns the name of its picture if no panel tells of it.
+pub fn ended(id: u64) -> Option<String> {
+    UNSEEN.lock().unwrap().remove(&id)
 }
 
 /// Each account has its own, so that nothing chosen in one goes out from another.
@@ -59,15 +89,15 @@ fn read(from: From, me: u64) -> Result<(ChatPicture, ColorImage), String> {
             let pixels = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
             let image = image::RgbaImage::from_raw(wide, high, pixels).ok_or("The clipboard holds no picture.")?;
             let mut png = std::io::Cursor::new(Vec::new());
-            image.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+            image.write_to(&mut png, image::ImageFormat::Png).map_err(ChatPicture::unreadable)?;
             ChatPicture::new(png.into_inner(), "image.png")?
         }
     };
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(&picture.bytes[..])).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&picture.bytes[..])).with_guessed_format().map_err(ChatPicture::unreadable)?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(512 << 20);
     reader.limits(limits);
-    let small = reader.decode().map_err(|e| e.to_string())?.thumbnail(2 * PREVIEW.x as u32, 2 * PREVIEW.y as u32).to_rgba8();
+    let small = reader.decode().map_err(ChatPicture::unreadable)?.thumbnail(2 * PREVIEW.x as u32, 2 * PREVIEW.y as u32).to_rgba8();
     let size = [small.width() as usize, small.height() as usize];
     Ok((picture, ColorImage::from_rgba_unmultiplied(size, small.as_raw())))
 }
@@ -85,6 +115,9 @@ pub fn send(ctx: &Context, state: &State, to: ChatRecipient, file: PathBuf) {
 }
 
 fn put(ctx: &Context, state: &State, to: ChatRecipient, from: From, agreed: bool) {
+    if let Some(before) = ctx.data(|d| d.get_temp::<Outgoing>(key(state, to))) {
+        before.leave(state, ctx.input(|i| i.time));
+    }
     let look = Arc::new(Mutex::new(Look::Reading));
     ctx.data_mut(|d| d.insert_temp(key(state, to), Outgoing { look: look.clone(), spoiler: false, agreed, upload: None }));
     let (ctx, window, me) = (ctx.clone(), ctx.viewport_id(), state.steam_id);
@@ -141,18 +174,19 @@ enum Wish {
     Send,
 }
 
-/// The panel over the field with the picture of this chat, if one waits or is on
+/// The panel over the `field` with the picture of this chat, if one waits or is on
 /// its way. `corner`: its lower left end.
-pub fn show(ui: &Ui, t: &Theme, state: &State, client: &impl Sender, to: ChatRecipient, corner: Pos2) {
+pub fn show(ui: &Ui, t: &Theme, state: &State, client: &impl Sender, to: ChatRecipient, field: Id, corner: Pos2) {
     let key = key(state, to);
     let Some(mut out) = ui.data(|d| d.get_temp::<Outgoing>(key)) else { return };
-    let fate = out.upload.map(|id| state.chat_uploads.get(&id).cloned().unwrap_or(ChatUpload::Running));
+    let now = ui.input(|i| i.time);
+    let fate = out.fate(state, now);
     if fate == Some(ChatUpload::Done) {
         ui.data_mut(|d| d.remove::<Outgoing>(key));
         return;
     }
     let steam = ui::steam(t);
-    let ground = if steam { hex(0x2c3036) } else { t.raised };
+    let ground = if steam { GROUND } else { t.raised };
     let shadow = Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) };
     let mut wish = None;
     let area = egui::Area::new(key.with("panel")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(corner);
@@ -161,12 +195,13 @@ pub fn show(ui: &Ui, t: &Theme, state: &State, client: &impl Sender, to: ChatRec
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.set_width(if fate.is_some() { 250.0 } else { 260.0 });
             let mut look = out.look.lock().unwrap();
+            let fresh = matches!(*look, Look::Ready(..));
             if let Look::Ready(picture, small) = &*look {
                 let texture = ui.ctx().load_texture("chat-outgoing", small.clone(), TextureOptions::LINEAR);
                 *look = Look::Shown(picture.clone(), texture);
             }
             wish = match &fate {
-                None => waiting(ui, t, &look, &mut out.spoiler),
+                None => waiting(ui, t, &look, &mut out.spoiler, fresh),
                 Some(fate) => under_way(ui, t, &look, fate),
             };
             if out.agreed && matches!(*look, Look::Shown(..)) {
@@ -175,13 +210,19 @@ pub fn show(ui: &Ui, t: &Theme, state: &State, client: &impl Sender, to: ChatRec
             }
         });
     });
+    if wish.is_some() {
+        ui.memory_mut(|m| m.request_focus(field));
+    }
     match wish {
-        Some(Wish::Close) => return ui.data_mut(|d| d.remove::<Outgoing>(key)),
+        Some(Wish::Close) => {
+            out.leave(state, now);
+            return ui.data_mut(|d| d.remove::<Outgoing>(key));
+        }
         Some(Wish::Send) => {
             if let Look::Shown(picture, _) = &*out.look.lock().unwrap() {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
-                out.upload = Some(id);
+                out.upload = Some((id, now));
                 client.send(Command::SendChatPicture { id, recipient: to, picture: picture.clone(), spoiler: out.spoiler });
             }
         }
@@ -190,9 +231,9 @@ pub fn show(ui: &Ui, t: &Theme, state: &State, client: &impl Sender, to: ChatRec
     ui.data_mut(|d| d.insert_temp(key, out));
 }
 
-/// One line in the middle of the panel.
-fn line(ui: &mut Ui, text: &str, color: Color32) {
-    let galley = s::cut(ui.painter(), text, w::font(12.0), color, ui.available_width());
+/// One line in the middle of the panel, with `aside` left free at both ends.
+fn line(ui: &mut Ui, text: &str, color: Color32, aside: f32) {
+    let galley = s::cut(ui.painter(), text, w::font(12.0), color, ui.available_width() - 2.0 * aside);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     s::galley(ui.painter(), rect.center(), Align::Center, galley, color);
@@ -203,8 +244,21 @@ fn paragraph(ui: &mut Ui, text: &str, color: Color32) {
     ui.add_space(12.0);
 }
 
-/// The picture with its name, before it is sent.
-fn waiting(ui: &mut Ui, t: &Theme, look: &Look, spoiler: &mut bool) -> Option<Wish> {
+/// The cross in the upper right corner of the panel.
+fn cross(ui: &Ui, top: Pos2, name: &str) -> bool {
+    let place = Rect::from_min_size(pos2(top.x + 4.0 - 24.0, top.y - 4.0), Vec2::splat(24.0));
+    let resp = ui.interact(place, ui.scope_id().with("cancel"), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let ground = if resp.hovered() { hex(0x5c6472) } else { hex(0x434953) };
+    ui.painter().rect_filled(place, 3, ground.gamma_multiply(0.9));
+    glyphs::paint(ui, place.shrink(6.0), glyphs::CLOSE, Color32::WHITE);
+    s::focus(ui, &resp, place, 3);
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// The picture with its name, before it is sent. `fresh`: it is seen for the first
+/// time, and its button takes the keyboard as in Steam.
+fn waiting(ui: &mut Ui, t: &Theme, look: &Look, spoiler: &mut bool, fresh: bool) -> Option<Wish> {
     let color = if ui::steam(t) { hex(0xc1c6cf) } else { t.text };
     let mut wish = None;
     let top = ui.max_rect().right_top();
@@ -222,8 +276,10 @@ fn waiting(ui: &mut Ui, t: &Theme, look: &Look, spoiler: &mut bool) -> Option<Wi
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), shown.y), Sense::hover());
             let rect = Rect::from_center_size(rect.center(), shown);
             ui.painter().add(Shadow { offset: [0, 0], blur: 4, spread: 1, color: Color32::BLACK }.as_shape(rect, 4));
+            // The shadow of css is not under the picture, which may be clear in places.
+            ui.painter().rect_filled(rect, 4, if ui::steam(t) { GROUND } else { t.raised });
             egui::Image::from_texture(egui::load::SizedTexture::new(texture.id(), size)).corner_radius(4).paint_at(ui, rect);
-            line(ui, &format!("'{}'", picture.name), color);
+            line(ui, &format!("'{}'", picture.name), color, 0.0);
         }
         Look::Wrong(why) => {
             ui.add_space(24.0);
@@ -236,7 +292,11 @@ fn waiting(ui: &mut Ui, t: &Theme, look: &Look, spoiler: &mut bool) -> Option<Wi
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let wide = ui.painter().layout_no_wrap(label.to_owned(), w::font(14.0), color).size().x + 32.0;
         let mut place = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(row.center(), vec2(wide, 32.0))));
-        if s::button_sized(&mut place, label, s::Look::Blue, 32.0, 14.0, wide).clicked() {
+        let button = s::button_sized(&mut place, label, s::Look::Blue, 32.0, 14.0, wide);
+        if fresh {
+            button.request_focus();
+        }
+        if button.clicked() {
             wish = Some(Wish::Send);
         }
         ui.add_space(8.0);
@@ -248,28 +308,22 @@ fn waiting(ui: &mut Ui, t: &Theme, look: &Look, spoiler: &mut bool) -> Option<Wi
         });
     }
 
-    // The cross in the corner.
-    let place = Rect::from_min_size(pos2(top.x + 4.0 - 24.0, top.y - 4.0), Vec2::splat(24.0));
-    let resp = ui.interact(place, ui.scope_id().with("cancel"), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Cancel")));
-    let ground = if resp.hovered() { hex(0x5c6472) } else { hex(0x434953) };
-    ui.painter().rect_filled(place, 3, ground.gamma_multiply(0.9));
-    glyphs::paint(ui, place.shrink(6.0), glyphs::CLOSE, Color32::WHITE);
-    s::focus(ui, &resp, place, 3);
-    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+    if cross(ui, top, t!("Cancel")) {
         wish = Some(Wish::Close);
     }
     wish
 }
 
-/// The bar while the picture goes to Steam, or why it did not.
+/// The bar while the picture goes to Steam, or why it did not. The cross hides the
+/// bar and leaves the upload alone.
 /// shortcut: the bar runs to and fro, because the upload does not tell how far it
 /// is. When it sends its bytes in pieces, fill the bar by them.
 fn under_way(ui: &mut Ui, t: &Theme, look: &Look, fate: &ChatUpload) -> Option<Wish> {
     let steam = ui::steam(t);
     let color = if steam { hex(0xc1c6cf) } else { t.text };
     let name = if let Look::Shown(picture, _) = look { &picture.name[..] } else { "" };
-    line(ui, &t!("Uploading: {name}", name = name), color);
+    let top = ui.max_rect().right_top();
+    line(ui, &t!("Uploading: {name}", name = name), color, 22.0);
     let ChatUpload::Failed(why) = fate else {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
         let (hollow, full) = if steam { (hex(0x1b1c20), s::BLUE) } else { (t.surface, t.accent) };
@@ -278,7 +332,7 @@ fn under_way(ui: &mut Ui, t: &Theme, look: &Look, fate: &ChatUpload) -> Option<W
         let part = Rect::from_min_size(pos2(bar.left() + at * bar.width() * 0.7, bar.top()), vec2(bar.width() * 0.3, bar.height()));
         ui.painter().rect_filled(part, CornerRadius::same(2), full);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
-        return None;
+        return cross(ui, top, t!("Close")).then_some(Wish::Close);
     };
     paragraph(ui, &i18n::tr_dyn(why), color);
     let mut wish = None;
@@ -311,6 +365,7 @@ mod tests {
         ctx: Context,
         state: State,
         sent: Sent,
+        time: std::cell::Cell<f64>,
     }
 
     const FIELD: &str = "field";
@@ -319,17 +374,21 @@ mod tests {
 
     impl Bench {
         fn new() -> Self {
-            Self { ctx: Context::default(), state: State { steam_id: 1, ..Default::default() }, sent: Sent::default() }
+            Self { ctx: Context::default(), state: State { steam_id: 1, ..Default::default() }, sent: Sent::default(), time: Default::default() }
         }
 
         /// A frame of the window with the chat with `to` in front. Returns the texts in it, with their places.
         fn frame(&self, to: ChatRecipient, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(740.0, 650.0)));
-            let mut out = self.ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+            self.time.set(self.time.get() + 0.1);
+            let mut out = self.ctx.run_ui(egui::RawInput { screen_rect, time: Some(self.time.get()), events, ..Default::default() }, |ui| {
                 let field = Id::unique((FIELD, to));
                 incoming(ui, &self.state, to, field, ui.max_rect());
-                ui.put(Rect::from_min_size(pos2(10.0, 600.0), vec2(300.0, 30.0)), egui::TextEdit::singleline(&mut String::new()).id(field)).request_focus();
-                show(ui, &Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::default() }, &self.state, &self.sent, to, pos2(16.0, 580.0));
+                let edit = ui.put(Rect::from_min_size(pos2(10.0, 600.0), vec2(300.0, 30.0)), egui::TextEdit::singleline(&mut String::new()).id(field));
+                if ui.memory(|m| m.focused().is_none()) {
+                    edit.request_focus();
+                }
+                show(ui, &Theme { widget_style: ui::WidgetStyle::Steam, ..Theme::default() }, &self.state, &self.sent, to, field, pos2(16.0, 580.0));
             });
             out.textures_delta.clear();
             fn of(shape: &egui::Shape, all: &mut Vec<(String, Rect)>) {
@@ -374,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_picture_stays_with_its_chat_and_waits_for_a_click() {
+    fn a_pasted_picture_stays_with_its_chat_until_it_was_seen() {
         let mut b = Bench::new();
         b.frame(FRIEND, vec![]);
         b.frame(FRIEND, vec![paste()]);
@@ -382,9 +441,6 @@ mod tests {
         b.frame(OTHER, vec![]);
         b.read(FRIEND);
         assert!(!b.frame(OTHER, vec![]).iter().any(|(text, _)| text == "Upload"), "the picture is in the wrong chat");
-        // Enter sends what is written, not the picture.
-        let enter = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
-        b.frame(FRIEND, vec![enter(true), enter(false)]);
         assert!(b.sent.0.borrow().is_empty());
 
         let texts = b.read(FRIEND);
@@ -408,6 +464,72 @@ mod tests {
         assert_ne!(id, next);
         b.state.chat_uploads.insert(*next, ChatUpload::Done);
         assert!(!b.frame(FRIEND, vec![]).iter().any(|(text, _)| text.starts_with("Upload")));
+    }
+
+    fn enter() -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec()
+    }
+
+    #[test]
+    fn enter_presses_the_button_under_the_picture() {
+        let b = Bench::new();
+        b.frame(FRIEND, vec![]);
+        b.frame(FRIEND, vec![paste()]);
+        // Before the picture is there, the field has the keyboard.
+        assert!(b.ctx.memory(|m| m.has_focus(Id::unique((FIELD, FRIEND)))));
+        b.read(FRIEND);
+        b.frame(FRIEND, enter());
+        assert!(matches!(b.sent.0.take()[..], [Command::SendChatPicture { recipient: FRIEND, .. }]));
+        assert!(b.ctx.memory(|m| m.has_focus(Id::unique((FIELD, FRIEND)))), "the field has it back");
+    }
+
+    #[test]
+    fn an_upload_that_the_client_forgot_can_be_left() {
+        let mut b = Bench::new();
+        b.frame(FRIEND, vec![]);
+        b.frame(FRIEND, vec![paste()]);
+        b.read(FRIEND);
+        b.frame(FRIEND, enter());
+        let sent = b.sent.0.take();
+        let [Command::SendChatPicture { id, .. }] = &sent[..] else { panic!("{sent:?}") };
+        b.state.chat_uploads.insert(*id, ChatUpload::Running);
+        b.time.set(b.time.get() + 100.0);
+        assert!(!b.frame(FRIEND, vec![]).iter().any(|(text, _)| text == "Retry"));
+        // The session ends and another one of the same account begins.
+        b.state = State { steam_id: 1, ..Default::default() };
+        b.frame(FRIEND, vec![]);
+        let texts = b.frame(FRIEND, vec![]);
+        place(&texts, "Retry");
+        b.click(FRIEND, place(&texts, "Close"));
+        assert!(!b.frame(FRIEND, vec![]).iter().any(|(text, _)| text.starts_with("Upload")));
+        assert_eq!(ended(*id), None, "the panel has told of it");
+    }
+
+    #[test]
+    fn a_picture_on_its_way_is_not_forgotten_without_its_panel() {
+        for how in ["the cross", "another picture"] {
+            let mut b = Bench::new();
+            b.frame(FRIEND, vec![]);
+            b.frame(FRIEND, vec![paste()]);
+            b.read(FRIEND);
+            b.frame(FRIEND, enter());
+            let sent = b.sent.0.take();
+            let [Command::SendChatPicture { id, .. }] = &sent[..] else { panic!("{sent:?}") };
+            b.state.chat_uploads.insert(*id, ChatUpload::Running);
+            b.frame(FRIEND, vec![]);
+            let texts = b.frame(FRIEND, vec![]);
+            assert_eq!(ended(*id), None);
+            if how == "the cross" {
+                let title = texts.iter().find(|(text, _)| text == "Uploading: image.png").unwrap().1;
+                // The panel is 250 wide, 16 from the left edge and has a margin of 8.
+                b.click(FRIEND, pos2(16.0 + 8.0 + 250.0 - 8.0, title.center().y - 6.0));
+                assert!(!b.frame(FRIEND, vec![]).iter().any(|(text, _)| text.starts_with("Upload")));
+            } else {
+                b.frame(FRIEND, vec![paste()]);
+                b.read(FRIEND);
+            }
+            assert_eq!((ended(*id).as_deref(), ended(*id)), (Some("image.png"), None), "{how}");
+        }
     }
 
     #[test]
