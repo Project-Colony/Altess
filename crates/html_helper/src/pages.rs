@@ -368,6 +368,11 @@ fn word(word: Word) -> CString {
     APP.with(|app| app.words.borrow().get(word as usize).cloned().unwrap_or_default())
 }
 
+/// The hosts whose pages show here, and what holds their cookies.
+pub(super) fn hosts_and_cookies() -> (Vec<String>, Ptr) {
+    APP.with(|app| (app.hosts.borrow().clone(), unsafe { (api().webkit_web_context_get_cookie_manager)(app.context.get()) }))
+}
+
 /// The place of an address that WebKit gave.
 fn place_of(page: &Page, url: &str) -> Place {
     APP.with(|app| place(url, &app.hosts.borrow(), page.payment.get()))
@@ -405,7 +410,7 @@ pub(super) struct Page {
     /// The window whose page opened this one.
     opener: Option<&'static Page>,
     /// The page of the last `LOAD`, until the app knows what became of it.
-    asked: RefCell<Option<CString>>,
+    pub(super) asked: RefCell<Option<CString>>,
     /// The player did something since an address was last given to the app.
     pub(super) acted: Cell<bool>,
     /// The address that loads was given away already.
@@ -791,7 +796,7 @@ unsafe extern "C" fn on_maximize(_: Ptr, page: &Page) {
 }
 
 /// Later: WebKit may still be at work with the page that asks for this.
-unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
+pub(super) unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
     unsafe extern "C" fn close(page: Ptr) -> c_int {
         let page = unsafe { &*page.cast::<Page>() };
         if !page.closed.get() {
@@ -802,14 +807,14 @@ unsafe extern "C" fn on_close(_: Ptr, page: &Page) {
     unsafe { (api().g_idle_add)(close, std::ptr::from_ref(page) as Ptr) };
 }
 
-pub(super) unsafe extern "C" fn on_back(_: Ptr, page: &Page) {
+unsafe extern "C" fn on_back(_: Ptr, page: &Page) {
     page.acted.set(true);
     if can_go_back(page) {
         unsafe { (api().webkit_web_view_go_back)(page.view) };
     }
 }
 
-pub(super) unsafe extern "C" fn on_forward(_: Ptr, page: &Page) {
+unsafe extern "C" fn on_forward(_: Ptr, page: &Page) {
     page.acted.set(true);
     unsafe { (api().webkit_web_view_go_forward)(page.view) };
 }
@@ -951,7 +956,7 @@ unsafe extern "C" fn on_ready(view: Ptr, page: &Page) {
 // ---------- where pages may go ----------
 
 /// Tell the app, once, what became of the page that it asked for.
-fn settle(page: &Page, how: &str) {
+pub(super) fn settle(page: &Page, how: &str) {
     if let Some(url) = page.asked.take() {
         emit(&format!("{how} {}", url.to_string_lossy()));
     }
@@ -1109,9 +1114,11 @@ unsafe extern "C" fn on_load(view: Ptr, event: c_int, page: &Page) {
         settle(page, "SHOWN");
         unsafe { (api().gtk_widget_set_visible)(page.refusal, 0) };
         arrive(page);
-        hidden::arrived(page);
     }
     refresh(page);
+    if event == committed {
+        hidden::arrived(page);
+    }
 }
 
 /// Another page is shown now: whose it is, and what that means for a payment.
@@ -1147,6 +1154,11 @@ fn show_notice(page: &Page, notice: Notice, url: Str) {
     }
 }
 
+/// What shows is a [`notice`] of ours.
+pub(super) fn is_notice(page: &Page) -> bool {
+    page.notice.get().is_some()
+}
+
 /// WebKit has refused the page, and there is no way around it.
 unsafe extern "C" fn on_bad_certificate(_: Ptr, url: Str, _: Ptr, _: c_int, page: &Page) -> c_int {
     show_notice(page, Notice::BadCertificate, url);
@@ -1156,6 +1168,9 @@ unsafe extern "C" fn on_bad_certificate(_: Ptr, url: Str, _: Ptr, _: c_int, page
 /// The process that draws the page has ended. Where it cannot even show that,
 /// or never showed the page the app asked for, the window is of no use.
 unsafe extern "C" fn on_crash(view: Ptr, _why: c_int, page: &Page) {
+    if hidden::crashed(page) {
+        return;
+    }
     let last = shown(page);
     if page.asked.borrow().is_some() || page.notice.get() == Some(Notice::Crashed) || last.is_null() {
         settle(page, "FAILED");

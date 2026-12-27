@@ -1219,9 +1219,7 @@ impl SteamApp {
         if self.own_window(&page, arg.as_deref()) {
             return;
         }
-        // A page of Steam's website has a history of its own.
-        let inside = page == self.prefs.page && page == crate::steam::web_page::PAGE;
-        if page != self.prefs.page || arg != self.current_arg && !inside {
+        if page != self.prefs.page || arg != self.current_arg {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.forward.clear();
         }
@@ -1240,22 +1238,18 @@ impl SteamApp {
     }
 
     pub fn go_back(&mut self) {
-        if crate::steam::web_page::step(self, true) {
-            return;
-        }
         if let Some((p, a)) = self.back.pop() {
             self.forward.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.go(p, a);
+            crate::steam::web_page::turned(self, true);
         }
     }
 
     pub fn go_forward(&mut self) {
-        if crate::steam::web_page::step(self, false) {
-            return;
-        }
         if let Some((p, a)) = self.forward.pop() {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.go(p, a);
+            crate::steam::web_page::turned(self, false);
         }
     }
 
@@ -2405,6 +2399,7 @@ impl eframe::App for SteamApp {
             crate::overlay::show(self, &ctx, &mut actions);
             crate::launch_popup::show(self, &ctx);
             crate::tray::show(self, &ctx);
+            crate::steam::web_page::end(self);
             let env = Env {
                 state: &self.state,
                 local: &self.local,
@@ -2672,6 +2667,7 @@ impl eframe::App for SteamApp {
             crate::tray::show(self, &ctx);
         }
         crate::links::follow(&ctx, &mut actions);
+        crate::steam::web_page::follow(self);
 
         let env = Env {
             state: &self.state,

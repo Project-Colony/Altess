@@ -16,6 +16,9 @@
 //! anything in motion again and again, also what looks the same as before, so
 //! it has to wait when that goes on, see [`on_damage`].
 //!
+//! The app has one history for its own pages and those of the website. It hears
+//! with `STEP` that a page has come after another one, and goes back with `GO`.
+//!
 //! The lines come on top of those in `pages.rs`. Places are pixels of the page.
 //! `held` has the bits of GDK for the keys and buttons that are down. In a text,
 //! `\n`, `\t` and `\\` stand for the end of a line, a tab and a backslash.
@@ -26,14 +29,18 @@
 //!             `KEY <0|1> <keyval> <held>` | `TEXT <typed>`
 //!             `PREEDIT <cursor> <text>` | `COMMIT <text>`: from an input method
 //!             `FOCUS <0|1>` | `COPY` | `CUT` | `PASTE <text>`
-//!             `GO <-1|1>` | `RELOAD`
+//!             `GO <-1|1> <url>`: to that page of the history, or to a new one
+//!             `RELOAD`
 //!             `FIND <text>`, without one it is over | `SEEK <-1|1>`: the next find
 //!             `PICK <entry>`: of `LIST`, -1 for none
 //!             `ANSWER <0|1> <text>`: to `ASK`
-//!             `TAKEN` | `LEAVE`: windows that the page has opened stay
+//!             `TAKEN` | `SHOW <0|1>`: whether the app shows the page. After ten
+//!             minutes without it the page is left, or when memory gets short
+//!             `LEAVE`: windows that the page has opened stay
 //!   stdout -> `FRAME <width> <height> <x> <y> <width> <height>`: the page, and
 //!             the part of it that is in the file
 //!             `AT <loading> <back> <forward> <secure> <url>`
+//!             `STEP <url>`, a tab and the address of the page that came after it
 //!             `TITLE <text>` | `CURSOR <name in CSS>` | `HINT <text>`
 //!             `CARET <x> <y> <width> <height>` | `CARET`: outside a field
 //!             `LIST <x> <y> <width> <height>`, then for each entry a tab, its
@@ -45,7 +52,9 @@
 //!             question, a tab and the text that is there already
 //!             `COPIED <text>` | `FULL <0|1>` | `FOUND <how many>`
 //!             `LOST <url>`: no server answers there
-//!             `UNSEEN <why>` | `GONE`: the page is closed
+//!             `KEPT <host> <name> <value>`: a cookie for the next helper, see [`KEPT`]
+//!             `UNSEEN <why>` | `AGAIN`: another helper has to show the page
+//!             `GONE`: the page is closed
 
 use super::emit;
 use super::linux::{open_webkit, sym, uri_to_string};
@@ -64,6 +73,11 @@ library! { Extra:
     g_strdup(Str) -> *mut c_char;
     g_free(Ptr);
     g_list_append(Ptr, Ptr) -> Ptr;
+    g_list_nth_data(Ptr, c_uint) -> Ptr;
+    g_list_free(Ptr);
+    g_source_remove(c_uint) -> c_int;
+    soup_cookie_get_name(Ptr) -> Str;
+    soup_cookie_get_value(Ptr) -> Str;
     g_get_monotonic_time() -> i64;
 
     gtk_offscreen_window_new() -> Ptr;
@@ -75,6 +89,8 @@ library! { Extra:
     gtk_widget_get_has_tooltip(Ptr) -> c_int;
     gtk_widget_realize(Ptr);
     gtk_widget_event(Ptr, Ptr) -> c_int;
+    gtk_widget_hide(Ptr);
+    gtk_widget_show(Ptr);
     gdk_window_freeze_updates(Ptr);
     gdk_window_thaw_updates(Ptr);
     gtk_clipboard_request_text(Ptr, unsafe extern "C" fn(Ptr, Str, Ptr), Ptr);
@@ -112,6 +128,10 @@ library! { Extra:
     webkit_memory_pressure_settings_new() -> Ptr;
     webkit_memory_pressure_settings_set_memory_limit(Ptr, c_uint);
     webkit_memory_pressure_settings_free(Ptr);
+    webkit_cookie_manager_get_cookies(Ptr, Str, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
+    webkit_cookie_manager_get_cookies_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
+    webkit_back_forward_list_get_nth_item(Ptr, c_int) -> Ptr;
+    webkit_web_view_go_to_back_forward_list_item(Ptr, Ptr);
     webkit_web_view_get_type() -> usize;
     webkit_web_view_evaluate_javascript(Ptr, Str, isize, Str, Str, Ptr, unsafe extern "C" fn(Ptr, Ptr, Ptr), Ptr);
     webkit_web_view_evaluate_javascript_finish(Ptr, Ptr, *mut Ptr) -> Ptr;
@@ -278,13 +298,14 @@ pub(super) enum Line {
     Copy,
     Cut,
     Paste(String),
-    Go(i32),
+    Go(c_int, CString),
     Reload,
     Find(CString),
     Seek(i32),
     Pick(c_int),
     Answer(bool, CString),
     Taken,
+    Show(bool),
     Leave,
 }
 
@@ -312,13 +333,14 @@ pub(super) fn parse(line: &str) -> Option<Line> {
         "COPY" => Line::Copy,
         "CUT" => Line::Cut,
         "PASTE" => Line::Paste(plain(rest)),
-        "GO" => Line::Go(next(words)?),
+        "GO" if !more.is_empty() => Line::Go(first.parse().ok().filter(|way| [-1, 1].contains(way))?, CString::new(more).ok()?),
         "RELOAD" => Line::Reload,
         "FIND" => Line::Find(CString::new(plain(rest)).ok()?),
         "SEEK" => Line::Seek(next(words)?),
         "PICK" => Line::Pick(next(words)?),
         "ANSWER" => Line::Answer(first == "1", CString::new(plain(more)).ok()?),
         "TAKEN" => Line::Taken,
+        "SHOW" => Line::Show(rest == "1"),
         "LEAVE" => Line::Leave,
         _ => return None,
     })
@@ -429,6 +451,16 @@ struct Shown {
     pasted: RefCell<CString>,
     /// The page is being asked for the hint under the pointer.
     asks_hint: Cell<bool>,
+    /// Something fills the page, for the whole screen.
+    full: Cell<bool>,
+    /// The address of the page after which another one was put into the history,
+    /// until that one shows.
+    step: RefCell<Option<String>>,
+    /// The timer that runs while the app does not show the page, and its turns.
+    away: Cell<c_uint>,
+    turns: Cell<u32>,
+    /// The page is left once this many hosts have told their cookies.
+    leaves: Cell<usize>,
     said: RefCell<[String; 3]>,
 }
 
@@ -547,6 +579,11 @@ pub(super) fn take(page: &'static Page) {
             selected: RefCell::default(),
             pasted: RefCell::default(),
             asks_hint: Cell::new(false),
+            full: Cell::new(false),
+            step: RefCell::default(),
+            away: Cell::new(0),
+            turns: Cell::new(0),
+            leaves: Cell::new(0),
             said: RefCell::default(),
         };
         if hidden.shown.set(shown).is_err() {
@@ -554,8 +591,10 @@ pub(super) fn take(page: &'static Page) {
         }
         let content = (api.webkit_web_view_get_user_content_manager)(view);
         let (all_frames, before_the_page) = (0, 0);
-        let script = (api.webkit_user_script_new)(NO_DRAG.as_ptr(), all_frames, before_the_page, std::ptr::null(), std::ptr::null());
-        (api.webkit_user_content_manager_add_script)(content, script);
+        for script in [NO_DRAG, PLAY_ON] {
+            let script = (api.webkit_user_script_new)(script.as_ptr(), all_frames, before_the_page, std::ptr::null(), std::ptr::null());
+            (api.webkit_user_content_manager_add_script)(content, script);
+        }
         let (sizes, early): (Vec<_>, Vec<_>) = EARLY.take().into_iter().partition(|line| matches!(line, Line::Size(..)));
         sizes.into_iter().for_each(on_line);
         let data = std::ptr::from_ref(page) as Ptr;
@@ -570,6 +609,7 @@ pub(super) fn take(page: &'static Page) {
             (view, c"load-failed", on_lost as *const c_void),
             ((gtk.webkit_web_view_get_find_controller)(view), c"found-text", on_found as *const c_void),
             ((gtk.webkit_web_view_get_find_controller)(view), c"failed-to-find-text", on_not_found as *const c_void),
+            ((api.webkit_web_view_get_back_forward_list)(view), c"changed", on_history as *const c_void),
             (view, c"enter-fullscreen", on_full as *const c_void),
             (view, c"leave-fullscreen", on_not_full as *const c_void),
         ] {
@@ -590,6 +630,16 @@ pub(super) fn take(page: &'static Page) {
 /// shortcut: windows that the page opens share the script, so nothing is dragged
 /// there either. They need a content manager of their own to have it back.
 const NO_DRAG: &CStr = c"addEventListener('dragstart', event => { event.preventDefault(); event.stopImmediatePropagation(); }, true)";
+
+/// WebKit stops the videos of a page that is not shown. Steam's player takes that
+/// for a click of the player on pause, and would not go on with a trailer later.
+const PLAY_ON: &CStr = c"(() => {
+    let playing = [];
+    addEventListener('visibilitychange', () => {
+        if (document.hidden) playing = [...document.querySelectorAll('video')].filter(video => !video.paused);
+        else setTimeout(() => playing.forEach(video => video.paused && video.play()), 100);
+    }, true);
+})()";
 
 thread_local! {
     /// What was said before there was a page: its size, and who has the keyboard.
@@ -700,6 +750,10 @@ pub(super) fn tell(page: &Page, loading: bool, forward: bool, secure: bool) {
     let title = uri_to_string(unsafe { (api().webkit_web_view_get_title)(page.view) }).unwrap_or_default();
     let flags = [loading, pages::can_go_back(page), forward, secure].map(|on| if on { "1" } else { "0" }).join(" ");
     say(shown, 0, format!("AT {flags} {}", page.at.borrow()));
+    // A script has changed the address. Any other page comes to `arrived`.
+    if shown.step.borrow().as_ref().is_some_and(|from| *from != *page.at.borrow()) {
+        tell_step(shown);
+    }
     say(shown, 1, format!("TITLE {}", escaped(&title)));
 }
 
@@ -712,9 +766,18 @@ fn say(shown: &Shown, place: usize, line: String) {
     }
 }
 
+/// After `AT`, or the app could take the new address for one without a step.
+fn tell_step(shown: &Shown) {
+    if let Some(from) = shown.step.take() {
+        emit(&format!("STEP {from}\t{}", shown.page.at.borrow()));
+    }
+}
+
 /// A page has arrived. After the first one, look whether it can be seen.
 pub(super) fn arrived(page: &Page) {
-    if let Some((_, shown)) = both().filter(|(_, shown)| std::ptr::eq(shown.page, page) && shown.frames.get().is_none()) {
+    let Some((_, shown)) = both().filter(|(_, shown)| std::ptr::eq(shown.page, page)) else { return };
+    tell_step(shown);
+    if shown.frames.get().is_none() {
         shown.frames.set(Some(0));
         unsafe { (api().g_timeout_add)(1000, on_second, std::ptr::null_mut()) };
     }
@@ -722,15 +785,16 @@ pub(super) fn arrived(page: &Page) {
 
 /// The page tells by itself that it is hidden. A page that waits for its styles
 /// is not drawn either, however long that takes, so the seconds count from the
-/// end of the load.
+/// end of the load. Not while the app does not show the page.
 unsafe extern "C" fn on_second(_: Ptr) -> c_int {
     unsafe extern "C" fn seen(view: Ptr, answer: Ptr, _: Ptr) {
-        if unsafe { answer_of(view, answer) }.is_some_and(|state| state != "visible") {
+        let on_show = both().is_some_and(|(_, shown)| shown.away.get() == 0);
+        if unsafe { answer_of(view, answer) }.is_some_and(|state| state != "visible" && on_show) {
             emit("UNSEEN WebKit counts the page as hidden");
         }
     }
     let Some((_, shown)) = both().filter(|(_, shown)| !shown.page.closed.get()) else { return 0 };
-    if unsafe { (api().webkit_web_view_is_loading)(shown.page.view) } != 0 {
+    if unsafe { (api().webkit_web_view_is_loading)(shown.page.view) } != 0 || shown.away.get() != 0 {
         return 1;
     }
     let second = shown.seconds.get() + 1;
@@ -862,10 +926,24 @@ unsafe extern "C" fn on_lost(_: Ptr, _event: c_int, url: Str, error: *const [c_i
     // A `GError` begins with its domain and its code.
     if ![cancelled, gave_way].contains(&unsafe { (*error)[1] })
         && let Some(url) = uri_to_string(url)
+        && let Some((_, shown)) = both()
     {
         emit(&format!("LOST {url}"));
+        // The app has its own step for an address that it has asked for.
+        if shown.page.asked.borrow().is_none() {
+            emit(&format!("STEP {}\t{url}", shown.page.at.borrow()));
+        }
+        pages::settle(shown.page, "SHOWN");
     }
     1
+}
+
+/// A page was put into the history, after the one that shows. Also when a script
+/// only says so. The app has a step of its own for what it has asked for.
+unsafe extern "C" fn on_history(_: Ptr, added: Ptr, _: Ptr, page: &Page) {
+    if let Some((_, shown)) = both().filter(|_| !added.is_null() && page.asked.borrow().is_none() && !pages::is_notice(page)) {
+        shown.step.replace(Some(page.at.borrow().clone()));
+    }
 }
 
 /// The most places of a text that are found.
@@ -882,13 +960,29 @@ unsafe extern "C" fn on_not_found(_: Ptr, _: Ptr) {
 
 /// What wants the whole screen fills the page. The app shows that on the whole screen.
 unsafe extern "C" fn on_full(_: Ptr, _: Ptr) -> c_int {
-    emit("FULL 1");
-    1
+    fill(true)
 }
 
 unsafe extern "C" fn on_not_full(_: Ptr, _: Ptr) -> c_int {
-    emit("FULL 0");
+    fill(false)
+}
+
+fn fill(on: bool) -> c_int {
+    if let Some((_, shown)) = both() {
+        shown.full.set(on);
+    }
+    emit(if on { "FULL 1" } else { "FULL 0" });
     1
+}
+
+/// The process that draws the page has ended. True when that is all: from the
+/// whole screen WebKit does not find back, and no page of this view fills the
+/// screen again. So the app starts another helper.
+pub(super) fn crashed(page: &Page) -> bool {
+    let Some((gtk, shown)) = both().filter(|(_, shown)| std::ptr::eq(shown.page, page) && shown.full.get()) else { return false };
+    emit("AGAIN");
+    leave(gtk, shown);
+    true
 }
 
 // ---------- the input method of the desktop, which the app talks to ----------
@@ -1049,7 +1143,107 @@ fn paste(shown: &Shown, text: String) {
     shown.pasted.replace(CString::new(text).unwrap_or_default());
 }
 
+// ---------- while the app shows something else ----------
+
+/// The cookies that the next helper gets, because they only say how to show the
+/// pages: the answer to the question about cookies, and the age. Nothing else
+/// of a session outlives it.
+const KEPT: [&str; 4] = ["cookieSettings", "birthtime", "lastagecheckage", "wants_mature_content"];
+
+/// Tell the cookies in [`KEPT`], then close the page.
+fn leave(gtk: &Extra, shown: &Shown) {
+    unsafe extern "C" fn told(manager: Ptr, answer: Ptr, host: Ptr) {
+        let Some((gtk, shown)) = both() else { return };
+        let host = unsafe { Box::from_raw(host.cast::<String>()) };
+        let read = |text: Str| unsafe { CStr::from_ptr(text) }.to_string_lossy();
+        unsafe {
+            let cookies = (gtk.webkit_cookie_manager_get_cookies_finish)(manager, answer, std::ptr::null_mut());
+            for cookie in (0..).map(|n| (gtk.g_list_nth_data)(cookies, n)).take_while(|cookie| !cookie.is_null()) {
+                let name = read((gtk.soup_cookie_get_name)(cookie));
+                if KEPT.contains(&&*name) {
+                    emit(&format!("KEPT {host} {name} {}", read((gtk.soup_cookie_get_value)(cookie))));
+                }
+                (api().soup_cookie_free)(cookie);
+            }
+            (gtk.g_list_free)(cookies);
+        }
+        shown.leaves.set(shown.leaves.get() - 1);
+        if shown.leaves.get() == 0 {
+            unsafe { pages::on_close(shown.page.view, shown.page) };
+        }
+    }
+    let (hosts, cookies) = pages::hosts_and_cookies();
+    if shown.leaves.get() > 0 {
+        return;
+    }
+    shown.leaves.set(hosts.len());
+    for host in hosts {
+        let url = CString::new(format!("https://{host}/")).unwrap_or_default();
+        unsafe { (gtk.webkit_cookie_manager_get_cookies)(cookies, url.as_ptr(), std::ptr::null_mut(), told, Box::into_raw(Box::new(host)).cast()) };
+    }
+}
+
+/// WebKit pauses the scripts and videos of a page whose window is hidden.
+fn show(gtk: &Extra, shown: &Shown, on: bool) {
+    /// Seconds between two looks at the memory.
+    const TURN: u32 = 10;
+    unsafe extern "C" fn away(_: Ptr) -> c_int {
+        let Some((gtk, shown)) = both() else { return 0 };
+        shown.turns.set(shown.turns.get() + 1);
+        if shown.turns.get() * TURN < 10 * 60 && !memory_is_short() {
+            return 1;
+        }
+        shown.away.set(0);
+        // The app may show the page again at this moment.
+        emit("AGAIN");
+        leave(gtk, shown);
+        0
+    }
+    match (on, shown.away.get()) {
+        (true, 0) => {}
+        (true, timer) => unsafe {
+            (gtk.g_source_remove)(timer);
+            shown.away.set(0);
+            (gtk.gtk_widget_show)(shown.window);
+        },
+        (false, 0) => unsafe {
+            (gtk.gtk_widget_hide)(shown.window);
+            shown.turns.set(0);
+            shown.away.set((api().g_timeout_add)(TURN * 1000, away, std::ptr::null_mut()));
+        },
+        (false, _) => {}
+    }
+}
+
+/// Less than 2 GB are left for all programs.
+fn memory_is_short() -> bool {
+    let read = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    available(&read).is_some_and(|kilobytes| kilobytes < 2 << 20)
+}
+
+fn available(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()
+}
+
 // ---------- what the app says ----------
+
+/// To the nearest page that way with this address, as it was left. WebKit may
+/// not have it any more: then it loads again.
+fn go(gtk: &Extra, page: &Page, way: c_int, url: CString) {
+    let api = api();
+    let list = unsafe { (api.webkit_web_view_get_back_forward_list)(page.view) };
+    let there = (1..).map(|n| unsafe { (gtk.webkit_back_forward_list_get_nth_item)(list, way * n) }).take_while(|item| !item.is_null());
+    let there = there.into_iter().find(|item| uri_to_string(unsafe { (api.webkit_back_forward_list_item_get_uri)(*item) }).is_some_and(|at| at.as_bytes() == url.as_bytes()));
+    page.acted.set(true);
+    unsafe {
+        if let Some(item) = there {
+            (gtk.webkit_web_view_go_to_back_forward_list_item)(page.view, item);
+        } else {
+            (api.webkit_web_view_load_uri)(page.view, url.as_ptr());
+            page.asked.replace(Some(url));
+        }
+    }
+}
 
 /// Send `widget` an event of this `kind`, filled in by `fill`. Not through the
 /// main loop of GTK, which would put hints and menus of its own on the desktop.
@@ -1169,7 +1363,7 @@ pub(super) fn on_line(line: Line) {
             page.acted.set(true);
             paste(shown, text);
         }
-        Line::Go(way) => unsafe { if way < 0 { pages::on_back(view, page) } else { pages::on_forward(view, page) } },
+        Line::Go(way, url) => go(gtk, page, way, url),
         Line::Reload => unsafe { pages::on_reload(view, page) },
         Line::Find(text) => unsafe {
             let find = (gtk.webkit_web_view_get_find_controller)(view);
@@ -1216,7 +1410,8 @@ pub(super) fn on_line(line: Line) {
             shown.waits.set(false);
             send_pixels();
         }
-        Line::Leave => unsafe { (api.gtk_widget_destroy)(page.window) },
+        Line::Show(on) => show(gtk, shown, on),
+        Line::Leave => leave(gtk, shown),
     }
 }
 
@@ -1238,7 +1433,7 @@ mod tests {
             ("PREEDIT 0 ", Line::Preedit(0, c"".into())),
             (r"PASTE one\ntwo\\n", Line::Paste("one\ntwo\\n".into())),
             ("FOCUS 0", Line::Focus(false)),
-            ("GO -1", Line::Go(-1)),
+            ("GO -1 https://steamcommunity.com/", Line::Go(-1, c"https://steamcommunity.com/".into())),
             ("FIND two words", Line::Find(c"two words".into())),
             ("FIND ", Line::Find(c"".into())),
             ("SEEK 1", Line::Seek(1)),
@@ -1246,11 +1441,12 @@ mod tests {
             ("ANSWER 1 a b", Line::Answer(true, c"a b".into())),
             ("ANSWER 0 ", Line::Answer(false, c"".into())),
             ("TAKEN", Line::Taken),
+            ("SHOW 0", Line::Show(false)),
             ("LEAVE", Line::Leave),
         ] {
             assert_eq!(parse(line).as_ref(), Some(&meaning), "{line}");
         }
-        for bad in ["", "SIZE 0 10 1", "SIZE 10 9000 1", "SIZE 10 10 0", "SIZE 10 10 NaN", "SIZE 10 10", "MOVE 1", "PRESS 1 2 3", "KEY 1", "PREEDIT x y", "COMMIT a\0b", "PICK", "LOAD x"] {
+        for bad in ["", "SIZE 0 10 1", "SIZE 10 9000 1", "SIZE 10 10 0", "SIZE 10 10 NaN", "SIZE 10 10", "MOVE 1", "PRESS 1 2 3", "KEY 1", "PREEDIT x y", "COMMIT a\0b", "GO -1", "GO 0 x", "PICK", "LOAD x"] {
             assert_eq!(parse(bad), None, "{bad}");
         }
     }
@@ -1263,6 +1459,12 @@ mod tests {
             assert_eq!(plain(&line), text);
         }
         assert_eq!(plain("end\\"), "end");
+    }
+
+    #[test]
+    fn reads_how_much_memory_is_left() {
+        assert_eq!(available("MemTotal:       32698116 kB\nMemFree:  1 kB\nMemAvailable:   23434120 kB\n"), Some(23_434_120));
+        assert_eq!(available(""), None);
     }
 
     #[test]

@@ -4,6 +4,10 @@
 //! the right button, the questions of scripts. The argument of the page is its
 //! address.
 //!
+//! Its pages are steps in Aurora's own history, as in Steam's client, so the
+//! arrows go through the library and the store in the order of the visits. The
+//! page waits for some minutes when another one is shown, as it was left.
+//!
 //! When the page cannot be drawn here, it opens in the window for Steam's pages
 //! or in the browser, as it does without this file.
 
@@ -24,8 +28,6 @@ pub struct Bar {
     pub url: String,
     pub loading: bool,
     pub secure: bool,
-    pub back: bool,
-    pub forward: bool,
 }
 
 #[derive(Default)]
@@ -34,10 +36,19 @@ pub struct WebPage {
     wanted: Option<String>,
     /// The last one it was asked for.
     asked: String,
+    /// An arrow leads to `wanted`: back, or forward.
+    turned: Option<bool>,
+    /// The page is on its way to this address, since so many loads were over.
+    going: Option<(String, u32)>,
+    /// Pages that came after one another, see [`Seen::steps`].
+    steps: Vec<[String; 2]>,
+    /// The keyboard or the menu of the page asks for an arrow: back, or forward.
+    arrow: Option<bool>,
     view: Option<View>,
     picture: Option<TextureHandle>,
-    /// Width, height and zoom that the page was told.
+    /// Width, height and zoom that the page was told, and those of the last frame.
     size: Option<(usize, usize, f32)>,
+    measured: Option<(usize, usize, f32)>,
     hands: Hands,
     /// The drop-down list and the row of the keyboard in it.
     list: Option<(List, Option<usize>)>,
@@ -48,12 +59,12 @@ pub struct WebPage {
     find: Option<Find>,
     /// It was drawn since the last tick.
     drawn: bool,
+    /// Another page of Aurora is shown.
+    away: bool,
     /// The page has the keyboard from the start.
     greeted: bool,
     /// It fills the whole screen.
     full: bool,
-    /// It is over: the shell goes back to the page before it.
-    over: bool,
     /// Pages cannot be seen here, as was found out before.
     unfit: bool,
 }
@@ -89,15 +100,21 @@ impl Extension for WebPage {
     }
 
     fn on_navigate(&mut self, _page: &str, arg: Option<&str>) {
-        self.over = arg.is_none();
-        self.wanted = arg.filter(|url| *url != self.bar().url).map(String::from);
+        (self.wanted, self.turned) = (arg.map(String::from), None);
     }
 
     fn page(&mut self, _page: &str, ui: &mut Ui, ctx: &mut Ctx) {
         self.drawn = true;
         let area = ui.available_rect_before_wrap();
+        let was_away = std::mem::take(&mut self.away);
+        if self.view.as_ref().is_some_and(|view| was_away && view.seen().end.is_some()) {
+            self.start_again();
+        } else if was_away {
+            self.greeted = false;
+            self.say(Input::Show(true));
+        }
         if let Some(url) = self.wanted.take() {
-            self.open(ui.ctx(), &url, ctx);
+            self.show_address(ui.ctx(), url, was_away, ctx);
         }
         self.hear(ui.ctx());
         let Some(view) = &self.view else { return };
@@ -120,34 +137,28 @@ impl Extension for WebPage {
             if ui.input(|i| i.viewport().close_requested()) {
                 self.say(Input::Key { down: true, key: ESCAPE, held: 0 });
                 self.say(Input::Key { down: false, key: ESCAPE, held: 0 });
+                self.leave_full_screen();
             }
         });
     }
 
-    /// The program that draws the page ends when the page is not shown any more.
-    /// It takes several hundred megabytes.
+    /// The page pauses while another one is shown. The program that draws it
+    /// ends by itself after some minutes, see [`Input::Show`].
     fn tick(&mut self, _ctx: &mut Ctx) {
-        if !std::mem::take(&mut self.drawn) && self.view.is_some() {
-            let url = Some(self.bar().url).filter(|url| !url.is_empty());
-            *self = Self { wanted: url, unfit: self.unfit, ..Self::default() };
+        if std::mem::take(&mut self.drawn) || self.view.is_none() {
+            return;
+        }
+        if !std::mem::replace(&mut self.away, true) {
+            self.say(Input::Show(false));
+        }
+        if self.view.as_ref().is_some_and(|view| view.seen().end.is_some()) {
+            self.start_again();
         }
     }
 
     fn as_any(&mut self) -> Option<&mut dyn std::any::Any> {
         Some(self)
     }
-}
-
-/// The page is on screen, and can go a step in its own history that way. It does.
-pub fn step(app: &mut SteamApp, back: bool) -> bool {
-    let done = with(app, |page| {
-        let can = if back { page.bar().back } else { page.bar().forward };
-        if can {
-            page.say(if back { Input::Back } else { Input::Forward });
-        }
-        can
-    });
-    done.unwrap_or(false)
 }
 
 /// The page when it is the one on screen.
@@ -159,11 +170,47 @@ pub fn with<R>(app: &mut SteamApp, f: impl FnOnce(&mut WebPage) -> R) -> Option<
     app.registry.with_ext::<WebPage, _>(PAGE, env, |page, _| f(page))
 }
 
-/// Keep the address in the history of Aurora, so that going back to this page
-/// leads to where it was left. Call it after the page was drawn.
+/// One of the arrows has just led to this page. The click on it leaves the keyboard with the page.
+pub fn turned(app: &mut SteamApp, back: bool) {
+    with(app, |page| (page.turned, page.greeted) = (Some(back), false));
+}
+
+/// End the program that draws the page. It takes several hundred megabytes.
+pub fn end(app: &mut SteamApp) {
+    let env = extensions::Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions: &mut Vec::new() };
+    app.registry.with_ext::<WebPage, _>(PAGE, env, |page, _| {
+        if page.view.is_some() {
+            page.start_again();
+        }
+    });
+}
+
+type Places = Vec<(String, Option<String>)>;
+
+/// Make the pages that were visited steps in the history of Aurora. `place`: where
+/// the page is after them.
+fn visit(back: &mut Places, forward: &mut Places, arg: &mut Option<String>, steps: Vec<[String; 2]>, place: Option<String>) {
+    for [from, to] in steps {
+        *arg = Some(from);
+        super::shell::step(back, forward, PAGE, arg, Some(to), true);
+    }
+    // It may be back where it was: a script did that, or an address was not for this page.
+    if place.is_some() {
+        super::shell::step(back, forward, PAGE, arg, place, false);
+    }
+}
+
+/// Take over where the page went, and do what it asks of Aurora. Call it after
+/// the page was drawn.
 pub fn follow(app: &mut SteamApp) {
-    let Some((url, over)) = with(app, |page| (page.bar().url, std::mem::take(&mut page.over))) else { return };
+    let news = with(app, |page| (std::mem::take(&mut page.steps), page.place(), page.arrow.take(), page.is_over()));
+    let Some((steps, place, arrow, over)) = news else { return };
+    visit(&mut app.back, &mut app.forward, &mut app.current_arg, steps, place);
     if over {
+        // What was visited before it would only open in the window as well.
+        while app.back.last().is_some_and(|(page, _)| page == PAGE) {
+            app.back.pop();
+        }
         if app.back.is_empty() {
             app.navigate("store".into(), None);
             app.back.pop();
@@ -171,8 +218,8 @@ pub fn follow(app: &mut SteamApp) {
             app.go_back();
             app.forward.pop();
         }
-    } else if !url.is_empty() {
-        app.current_arg = Some(url);
+    } else if let Some(back) = arrow {
+        if back { app.go_back() } else { app.go_forward() }
     }
 }
 
@@ -180,7 +227,79 @@ impl WebPage {
     pub fn bar(&self) -> Bar {
         let Some(view) = &self.view else { return Bar::default() };
         let seen = view.seen();
-        Bar { url: seen.url.clone(), loading: seen.loading, secure: seen.secure, back: seen.back, forward: seen.forward }
+        match &seen.lost {
+            Some(url) => Bar { url: url.clone(), loading: seen.loading, secure: false },
+            None => Bar { url: seen.url.clone(), loading: seen.loading, secure: seen.secure },
+        }
+    }
+
+    /// The address for the history of Aurora. None while the page is on its way to another one.
+    fn place(&mut self) -> Option<String> {
+        let url = Some(self.bar().url).filter(|url| !url.is_empty())?;
+        if let Some((to, loads)) = &self.going {
+            let seen = self.view.as_ref()?.seen();
+            if *to != url && (seen.loading || seen.loads == *loads) {
+                return None;
+            }
+        }
+        self.going = None;
+        Some(url)
+    }
+
+    /// There is nothing to show: Aurora was closed on this page, the page has
+    /// closed itself, or it opens in a window.
+    fn is_over(&self) -> bool {
+        self.view.is_none() && self.wanted.is_none()
+    }
+
+    /// The page shows, and not the notice that no server answers.
+    fn is_there(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| view.seen().lost.is_none())
+    }
+
+    /// Load it again, or try a lost one again.
+    pub fn reload(&mut self) {
+        let lost = self.view.as_ref().and_then(|view| view.seen().lost.clone());
+        match lost {
+            Some(url) => self.wanted = Some(url),
+            None => self.say(Input::Reload),
+        }
+    }
+
+    /// Without the program that draws the page. Its address stays, for the next one.
+    fn start_again(&mut self) {
+        let url = self.wanted.take().or(Some(self.bar().url)).filter(|url| !url.is_empty());
+        *self = Self { wanted: url, unfit: self.unfit, ..Self::default() };
+    }
+
+    /// The page does so by itself after Escape, but not one that hangs.
+    fn leave_full_screen(&self) {
+        if let Some(view) = &self.view {
+            view.seen().full = false;
+        }
+    }
+
+    /// Go to `url`: to the page that shows, to one of its history or to a new one.
+    fn show_address(&mut self, ctx: &egui::Context, url: String, was_away: bool, cx: &mut Ctx) {
+        let turned = self.turned.take();
+        let Some(view) = &self.view else { return self.open(ctx, &url, cx) };
+        let mut seen = view.seen();
+        let (shown, lost, loads) = (seen.url == url, seen.lost.clone(), seen.loads);
+        let Some(back) = turned.filter(|_| lost.as_ref() != Some(&url)) else {
+            drop(seen);
+            // The same address again only for a page that did not come.
+            if !shown || lost.is_some() {
+                self.open(ctx, &url, cx);
+            }
+            return;
+        };
+        // Away from the notice that no server answers: the page before it is still there.
+        seen.lost = None;
+        drop(seen);
+        if !(shown && (was_away || lost.is_some())) {
+            view.say(Input::Go { back, url: &url });
+            self.going = Some((url, loads));
+        }
     }
 
     pub fn say(&self, what: Input) {
@@ -191,7 +310,6 @@ impl WebPage {
 
     fn open(&mut self, ctx: &egui::Context, url: &str, cx: &mut Ctx) {
         let Some(url) = crate::links::validate_http_url(url).filter(client::web_window::is_steam_page) else {
-            self.over = true;
             return;
         };
         if self.unfit {
@@ -206,6 +324,7 @@ impl WebPage {
         }
         self.asked = url.to_string();
         if let Some(view) = &self.view {
+            self.going = Some((self.asked.clone(), view.seen().loads));
             cx.send(client::Command::OpenWebView { door: view.door(), page: crate::links::web_page(url) });
         }
     }
@@ -215,7 +334,6 @@ impl WebPage {
         tracing::warn!("a page of Steam cannot be drawn in Aurora's window: {why}");
         crate::links::open_http(url);
         self.view = None;
-        self.over = true;
     }
 
     /// Take what the page wants to be done outside of it.
@@ -223,6 +341,7 @@ impl WebPage {
         let Some(view) = &self.view else { return };
         let mut seen = view.seen();
         let (menu, question, copied) = (seen.menu.take(), seen.question.take(), seen.copied.take());
+        self.steps.append(&mut seen.steps);
         let (end, url) = (seen.end.take(), Some(seen.url.clone()).filter(|url| !url.is_empty()).unwrap_or(self.asked.clone()));
         if self.list.as_ref().map(|(list, _)| list) != seen.list.as_ref() {
             self.list = seen.list.clone().map(|list| (list, None));
@@ -237,11 +356,15 @@ impl WebPage {
             ctx.copy_text(text);
         }
         match end {
-            Some(End::Closed) => (self.view, self.over) = (None, true),
+            Some(End::Closed) => self.view = None,
             Some(End::Failed(why)) => self.give_up(&why, &url),
             Some(End::Unseen(why)) => {
                 self.unfit = true;
                 self.give_up(&why, &url);
+            }
+            Some(End::Again) => {
+                self.start_again();
+                ctx.request_repaint();
             }
             None => {}
         }
@@ -253,8 +376,15 @@ impl WebPage {
         let (min, max) = ((area.min.to_vec2() * scale).round(), (area.max.to_vec2() * scale).round());
         let size = ((max.x - min.x).max(1.0) as usize, (max.y - min.y).max(1.0) as usize, scale);
         let origin = (min / scale).to_pos2();
-        if self.size.replace(size) != Some(size) {
+        // Coming from a page without the row of the address, the first frame has another
+        // height. The website would have to arrange itself twice for that.
+        let lasts = self.size.is_none() || self.measured == Some(size);
+        self.measured = Some(size);
+        if self.size != Some(size) && lasts {
+            self.size = Some(size);
             self.say(Input::Size { width: size.0, height: size.1, zoom: scale });
+        } else if self.size != Some(size) {
+            ui.ctx().request_repaint();
         }
         self.take_pixels(ui.ctx());
 
@@ -267,18 +397,25 @@ impl WebPage {
         } else {
             s::busy_ring(ui, area.center(), 24.0, 4.0);
         }
-        if resp.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
-            self.find.get_or_insert_default().called = true;
+        if resp.has_focus() {
+            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
+                self.find.get_or_insert_default().called = true;
+            }
+            for (key, back) in [(Key::ArrowLeft, true), (Key::ArrowRight, false)] {
+                if ui.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
+                    self.arrow = Some(back);
+                }
+            }
         }
         let to_page = |at: Pos2| ((at - origin) * scale).into();
         self.listen(ui, &resp, to_page);
         let seen = self.view.as_ref().map(|view| Seen::clone(&view.seen())).unwrap_or_default();
         let on_screen = |[x, y, width, height]: [i32; 4]| Rect::from_min_size(origin + vec2(x as f32, y as f32) / scale, vec2(width as f32, height as f32) / scale);
 
-        if resp.contains_pointer() {
+        if resp.contains_pointer() && self.is_there() {
             ui.ctx().set_cursor_icon(cursor(&seen.cursor));
         }
-        if !seen.hint.is_empty() && self.menu.is_none() && self.list.is_none() {
+        if !seen.hint.is_empty() && self.is_there() && self.menu.is_none() && self.list.is_none() {
             egui::Tooltip::for_enabled(&resp).at_pointer().show(|ui| ui.label(&seen.hint));
         }
         if let Some(caret) = seen.caret.filter(|_| resp.has_focus()) {
@@ -289,6 +426,7 @@ impl WebPage {
             && server_is_lost(ui, area)
         {
             self.wanted = Some(url.clone());
+            self.greeted = false;
         }
         self.find_bar(ui, &resp, area, seen.found);
         self.drop_down(ui, on_screen);
@@ -316,7 +454,7 @@ impl WebPage {
 
     /// Pass on what the mouse and the keyboard do.
     fn listen(&mut self, ui: &Ui, resp: &Response, to_page: impl Fn(Pos2) -> [f32; 2]) {
-        let open = self.list.is_some() || self.menu.is_some() || self.question.is_some();
+        let open = self.list.is_some() || self.menu.is_some() || self.question.is_some() || !self.is_there();
         if ui.input(|i| i.pointer.any_pressed()) && resp.contains_pointer() || !std::mem::replace(&mut self.greeted, true) {
             resp.request_focus();
         }
@@ -332,7 +470,14 @@ impl WebPage {
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
             self.hands.at = to_page(at);
         }
-        self.hands.pass(&events, held, over, focus && !open, to_page, &mut |what| view.say(what));
+        let mut escape = false;
+        self.hands.pass(&events, held, over, focus && !open, to_page, &mut |what| {
+            escape |= matches!(what, Input::Key { key: ESCAPE, .. });
+            view.say(what);
+        });
+        if escape {
+            self.leave_full_screen();
+        }
     }
 
     /// Ctrl+F opens it in the corner of the page, as in Steam's client. Escape closes it.
@@ -465,10 +610,10 @@ impl WebPage {
                 }
             } else {
                 if entry(ui, t!("Back|page"), seen.back) {
-                    self.say(Input::Back);
+                    self.arrow = Some(true);
                 }
                 if entry(ui, t!("Forward|page"), seen.forward) {
-                    self.say(Input::Forward);
+                    self.arrow = Some(false);
                 }
                 if entry(ui, t!("Reload|steam"), true) {
                     self.say(Input::Reload);
@@ -718,9 +863,9 @@ mod tests {
     #[test]
     fn a_page_that_is_not_steams_goes_back_at_once() {
         let mut page = WebPage::default();
-        for (arg, wanted, over) in [(None, None, true), (Some("https://store.steampowered.com/"), Some("https://store.steampowered.com/"), false)] {
+        for arg in [None, Some("https://store.steampowered.com/")] {
             page.on_navigate(PAGE, arg);
-            assert_eq!((page.wanted.as_deref(), page.over), (wanted, over));
+            assert_eq!((page.wanted.as_deref(), page.is_over()), (arg, arg.is_none()));
         }
         for refused in ["https://example.com/", "file:///etc/passwd", "https://steamcommunity.com.evil.example/", "javascript:alert(1)", "data:text/html,x"] {
             let url = crate::links::validate_http_url(refused).filter(client::web_window::is_steam_page);
@@ -736,48 +881,241 @@ mod tests {
         let ctx = egui::Context::default();
         let mut page = WebPage { view: Some(View::new(|| ()).unwrap()), asked: "https://steamcommunity.com/market/".into(), ..WebPage::default() };
         page.hear(&ctx);
-        assert!(page.view.is_some() && !page.over, "it waits");
+        assert!(!page.is_over(), "it waits");
         page.view.as_ref().unwrap().door().fail("no WebKitGTK".into());
         page.hear(&ctx);
         crate::links::use_web_window(None);
-        assert!(page.view.is_none() && page.over && !page.unfit);
+        assert!(page.is_over() && !page.unfit);
         assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://steamcommunity.com/market/"));
         assert!(rx.try_recv().is_err());
     }
 
-    #[test]
-    fn a_page_lives_as_long_as_it_is_shown() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let client = client::Client::from_sender(tx);
-        let (state, local, theme) = (client::State::default(), local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
-        let ctx = egui::Context::default();
-        ui::install_fonts(&ctx);
-        theme.apply(&ctx);
-        let mut page = WebPage::default();
-        let mut frame = |page: &mut WebPage, shown: bool| {
-            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
-            let cx = &mut Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0));
-            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| if shown { page.page(PAGE, ui, cx) }).textures_delta.clear();
-            page.tick(cx);
-        };
-        page.on_navigate(PAGE, Some("http://store.steampowered.com/app/620/"));
-        frame(&mut page, true);
-        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebView { page, .. }) if page.url == "http://store.steampowered.com/app/620/"));
-        assert_eq!(page.size, Some((1268, 1384, 1.0)));
-        for full in [true, false] {
-            page.view.as_ref().unwrap().seen().full = full;
-            frame(&mut page, true);
-            assert_eq!(page.full, full);
+    /// A page in Aurora's window, without a helper: it only notes what it hears.
+    struct Stage {
+        ctx: egui::Context,
+        page: WebPage,
+        now: f64,
+    }
+
+    impl Stage {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ui::install_fonts(&ctx);
+            ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() }.apply(&ctx);
+            let mut stage = Self { ctx, page: WebPage { view: Some(View::new(|| ()).unwrap()), ..WebPage::default() }, now: 0.0 };
+            stage.seen(|seen| seen.url = "https://steamcommunity.com/market/".into());
+            stage.click(pos2(600.0, 900.0));
+            stage
         }
-        // Where it was left is where it goes on, with a program of its own.
-        page.view.as_ref().unwrap().seen().url = "https://store.steampowered.com/app/620/Portal_2/".into();
-        page.on_navigate(PAGE, Some("https://store.steampowered.com/app/620/Portal_2/"));
-        frame(&mut page, true);
-        assert!(rx.try_recv().is_err(), "the page is there already");
-        frame(&mut page, false);
-        assert!(page.view.is_none() && page.picture.is_none());
-        frame(&mut page, true);
-        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebView { page, .. }) if page.url == "https://store.steampowered.com/app/620/Portal_2/"));
+
+        fn seen(&self, change: impl FnOnce(&mut Seen)) {
+            change(&mut self.page.view.as_ref().unwrap().seen());
+        }
+
+        /// One frame with these events, a second one, and what the page heard of them.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<String> {
+            let before = self.page.view.as_ref().unwrap().waiting().lines().count();
+            for events in [events, Vec::new()] {
+                self.now += 0.05;
+                let (page, screen) = (&mut self.page, Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)));
+                self.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, time: Some(self.now), focused: true, ..Default::default() }, |ui| {
+                    page.hear(ui.ctx());
+                    page.show(ui, Rect::from_min_max(pos2(1.0, 92.0), pos2(1267.0, 1333.0)));
+                }).textures_delta.clear();
+            }
+            self.page.view.as_ref().unwrap().waiting().lines().skip(before).map(String::from).collect()
+        }
+
+        fn click(&mut self, at: Pos2) -> Vec<String> {
+            let mut said = self.frame(vec![Event::PointerMoved(at)]);
+            said.extend(self.frame(vec![press(at, PointerButton::Primary, true)]));
+            said.extend(self.frame(vec![press(at, PointerButton::Primary, false)]));
+            said
+        }
+
+    }
+
+    #[test]
+    fn nothing_reaches_a_page_behind_the_notice_of_a_lost_server() {
+        let mut stage = Stage::new();
+        let lost = "https://help.steampowered.com/";
+        stage.seen(|seen| (seen.lost, seen.secure) = (Some(lost.into()), true));
+        assert_eq!(stage.page.bar(), Bar { url: lost.into(), loading: false, secure: false });
+        let wheel = Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, -2.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE };
+        let mut said = stage.frame(vec![Event::PointerMoved(pos2(634.0, 500.0)), wheel, Event::Text("a".into())]);
+        for y in (700..=770).step_by(10) {
+            said.extend(stage.click(pos2(634.0, y as f32)));
+        }
+        assert!(said.iter().all(|line| line == "OUT" || line.starts_with("FOCUS ")), "{said:?}");
+        assert_eq!(stage.page.wanted.as_deref(), Some(lost), "the button tries it again");
+    }
+
+    #[test]
+    fn a_page_that_hangs_leaves_the_whole_screen() {
+        let mut stage = Stage::new();
+        stage.seen(|seen| seen.full = true);
+        assert_eq!(stage.frame(vec![key(Key::Escape, Modifiers::NONE)]), ["KEY 1 65307 0"]);
+        assert!(!stage.page.view.as_ref().unwrap().seen().full);
+        // The arrows are Aurora's.
+        assert_eq!(stage.frame(vec![key(Key::ArrowLeft, Modifiers::ALT)]), [""; 0]);
+        assert_eq!(stage.page.arrow, Some(true));
+    }
+
+    /// Aurora's side of a page: what it is shown and asked, frame by frame.
+    struct Aurora {
+        ctx: egui::Context,
+        client: client::Client,
+        asked: tokio::sync::mpsc::UnboundedReceiver<client::Command>,
+        page: WebPage,
+    }
+
+    impl Aurora {
+        fn new() -> Self {
+            let (tx, asked) = tokio::sync::mpsc::unbounded_channel();
+            Self { ctx: Stage::new().ctx, client: client::Client::from_sender(tx), asked, page: WebPage::default() }
+        }
+
+        fn frame(&mut self, shown: bool) {
+            let (state, local, theme) = (client::State::default(), local::LocalState::default(), ui::Theme { widget_style: ui::WidgetStyle::Steam, ..ui::Theme::nevko() });
+            let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
+            let cx = &mut Ctx::new(&state, &local, &theme, 1.0, &self.client, &mut registry, &mut actions);
+            let (screen, page) = (Rect::from_min_size(Pos2::ZERO, vec2(1268.0, 1384.0)), &mut self.page);
+            self.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| if shown { page.page(PAGE, ui, cx) }).textures_delta.clear();
+            page.tick(cx);
+        }
+
+        /// The address that the session was asked for.
+        fn asked(&mut self) -> Option<String> {
+            match self.asked.try_recv() {
+                Ok(client::Command::OpenWebView { page, .. }) => Some(page.url),
+                _ => None,
+            }
+        }
+
+        fn said(&self) -> String {
+            self.page.view.as_ref().unwrap().waiting()
+        }
+    }
+
+    const PORTAL: &str = "https://store.steampowered.com/app/620/Portal_2/";
+    const FRONT: &str = "https://store.steampowered.com/";
+
+    #[test]
+    fn aurora_starts_on_another_page_when_it_was_closed_on_this_one() {
+        // Nobody has said which address it was.
+        let mut aurora = Aurora::new();
+        aurora.frame(true);
+        assert!(aurora.page.is_over() && aurora.asked().is_none());
+        // An address that is not Steam's leads nowhere either.
+        aurora.page.on_navigate(PAGE, Some("https://example.com/"));
+        aurora.frame(true);
+        assert!(aurora.page.is_over() && aurora.asked().is_none());
+    }
+
+    #[test]
+    fn visited_pages_are_steps_of_auroras_history() {
+        let page = |url: &str| (PAGE.to_string(), Some(url.to_string()));
+        let library = ("library".to_string(), None);
+        let (mut back, mut forward, mut arg) = (vec![library.clone()], vec![library.clone()], Some(FRONT.to_string()));
+        let mut visit = |steps: &[[&str; 2]], place: Option<&str>| {
+            visit(&mut back, &mut forward, &mut arg, steps.iter().map(|step| step.map(String::from)).collect(), place.map(String::from));
+            (back.clone(), forward.len(), arg.clone().unwrap())
+        };
+        assert_eq!(visit(&[], Some(FRONT)), (vec![library.clone()], 1, FRONT.into()));
+        // Another address without a step takes the place of the one before.
+        let sale = "https://store.steampowered.com/sale/winter";
+        assert_eq!(visit(&[], Some(sale)), (vec![library.clone()], 1, sale.into()));
+        // Two links between two frames. What lay ahead is gone.
+        let cart = "https://store.steampowered.com/dlc/620/";
+        assert_eq!(visit(&[[FRONT, PORTAL], [PORTAL, cart]], Some(cart)), (vec![library.clone(), page(FRONT), page(PORTAL)], 0, cart.into()));
+        assert_eq!(visit(&[], None), (vec![library.clone(), page(FRONT), page(PORTAL)], 0, cart.into()));
+        // A script of the page goes back.
+        assert_eq!(visit(&[], Some(PORTAL)), (vec![library, page(FRONT)], 0, PORTAL.into()));
+    }
+
+    #[test]
+    fn a_page_stays_as_it_is_while_another_one_is_shown() {
+        let mut aurora = Aurora::new();
+        aurora.page.on_navigate(PAGE, Some("http://store.steampowered.com/app/620/"));
+        aurora.frame(true);
+        assert_eq!(aurora.asked().as_deref(), Some("http://store.steampowered.com/app/620/"));
+        assert_eq!(aurora.page.size, Some((1268, 1384, 1.0)));
+        for full in [true, false] {
+            aurora.page.view.as_ref().unwrap().seen().full = full;
+            aurora.frame(true);
+            assert_eq!(aurora.page.full, full);
+        }
+        aurora.page.view.as_ref().unwrap().seen().url = PORTAL.into();
+        for shown in [false, false, true] {
+            aurora.frame(shown);
+        }
+        aurora.page.on_navigate(PAGE, Some(PORTAL));
+        aurora.frame(true);
+        assert!(!aurora.page.is_over() && aurora.asked().is_none(), "the page is there already");
+        assert_eq!(aurora.said().matches("SHOW ").count(), 2);
+        assert!(aurora.said().find("SHOW 0") < aurora.said().find("SHOW 1"));
+        // Its program has ended meanwhile. It goes on where it was left, with another one.
+        for between in [true, false] {
+            aurora.frame(false);
+            aurora.page.view.as_ref().unwrap().seen().end = Some(End::Closed);
+            if between {
+                aurora.frame(false);
+                assert!(aurora.page.view.is_none());
+            }
+            aurora.frame(true);
+            assert!(!aurora.page.is_over());
+            assert_eq!(aurora.asked().as_deref(), Some(PORTAL));
+            aurora.page.view.as_ref().unwrap().seen().url = PORTAL.into();
+        }
+        // It crashed on the whole screen.
+        aurora.page.view.as_ref().unwrap().seen().end = Some(End::Again);
+        for _ in 0..2 {
+            aurora.frame(true);
+        }
+        assert_eq!((aurora.page.is_over(), aurora.asked().as_deref()), (false, Some(PORTAL)));
+    }
+
+    #[test]
+    fn the_arrows_lead_through_the_pages_that_were_visited() {
+        let mut aurora = Aurora::new();
+        aurora.page.on_navigate(PAGE, Some(FRONT));
+        aurora.frame(true);
+        assert_eq!(aurora.asked().as_deref(), Some(FRONT));
+        let seen = |aurora: &Aurora, change: &dyn Fn(&mut Seen)| change(&mut aurora.page.view.as_ref().unwrap().seen());
+        assert_eq!(aurora.page.place(), None);
+        seen(&aurora, &|seen| seen.url = FRONT.into());
+        assert_eq!(aurora.page.place().as_deref(), Some(FRONT));
+        // An arrow. The address of the page counts again once it is there.
+        let turn = |aurora: &mut Aurora, url: &str, back: bool| {
+            let before = aurora.said().len();
+            aurora.page.on_navigate(PAGE, Some(url));
+            aurora.page.turned = Some(back);
+            aurora.frame(true);
+            assert_eq!(aurora.asked(), None);
+            aurora.said()[before..].lines().filter(|line| line.starts_with("GO")).collect::<String>()
+        };
+        assert_eq!(turn(&mut aurora, PORTAL, false), format!("GO 1 {PORTAL}"));
+        assert_eq!(aurora.page.place(), None);
+        seen(&aurora, &|seen| (seen.url, seen.loads) = ("https://store.steampowered.com/agecheck/app/620/".into(), 1));
+        assert_eq!(aurora.page.place().as_deref(), Some("https://store.steampowered.com/agecheck/app/620/"), "it leads on to another one");
+        // The page is there still when an arrow leads to it from the library.
+        aurora.frame(false);
+        assert_eq!(turn(&mut aurora, "https://store.steampowered.com/agecheck/app/620/", true), "");
+        // Back from the notice of a lost server is the page behind it.
+        seen(&aurora, &|seen| (seen.url, seen.lost) = (FRONT.into(), Some(PORTAL.into())));
+        assert_eq!(aurora.page.place().as_deref(), Some(PORTAL));
+        assert_eq!(turn(&mut aurora, FRONT, true), "");
+        assert!(aurora.page.is_there());
+        // The same address is no news, but it is for one that was lost.
+        seen(&aurora, &|seen| seen.lost = Some(PORTAL.into()));
+        for (url, asked) in [(FRONT, Some(FRONT)), (PORTAL, Some(PORTAL))] {
+            aurora.page.on_navigate(PAGE, Some(url));
+            aurora.frame(true);
+            assert_eq!(aurora.asked().as_deref(), asked);
+        }
+        seen(&aurora, &|seen| seen.lost = None);
+        aurora.page.on_navigate(PAGE, Some(FRONT));
+        aurora.frame(true);
+        assert_eq!(aurora.asked(), None);
     }
 }

@@ -114,7 +114,7 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     if let Some(url) = &address
         && address_bar(&mut app.steam.shell, ui, &at, url)
     {
-        web_page::with(app, |page| page.say(client::web_view::Input::Reload));
+        web_page::with(app, |page| page.reload());
     }
     footer(app, ui, &at, actions);
     if let Some(update) = &update {
@@ -140,7 +140,6 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     if place.0 == "library" {
         follow_library(app, actions);
     }
-    web_page::follow(app);
     let told = crate::links::take_page_url(ui.ctx()).map(|url| (place, url));
     if told.as_ref().is_some_and(|(_, url)| Some(url) != address.as_ref()) {
         ui.ctx().request_repaint();
@@ -161,7 +160,7 @@ fn follow_library(app: &mut SteamApp, actions: &mut Vec<Action>) {
 }
 
 /// `page` went from `arg` to `now`. `kept`: `arg` can still be shown.
-fn step(back: &mut Vec<(String, Option<String>)>, forward: &mut Vec<(String, Option<String>)>, page: &str, arg: &mut Option<String>, now: Option<String>, kept: bool) {
+pub(super) fn step(back: &mut Vec<(String, Option<String>)>, forward: &mut Vec<(String, Option<String>)>, page: &str, arg: &mut Option<String>, now: Option<String>, kept: bool) {
     if *arg == now {
         return;
     }
@@ -448,8 +447,7 @@ fn tab_of(page: &str, address: Option<&str>, me: SteamId) -> Option<&'static str
 
 fn tabs(app: &mut SteamApp, ui: &mut Ui, at: &Places, actions: &mut Vec<Action>) {
     let (left, top) = (at.header.left() + 11.0, at.header.top());
-    let (back, forward) = app.steam.shell.web.as_ref().map_or((false, false), |web| (web.back, web.forward));
-    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, back || !app.back.is_empty()), ("Forward", glyphs::FORWARD, forward || !app.forward.is_empty())].into_iter().enumerate() {
+    for (i, (name, glyph, open)) in [("Back", glyphs::BACK, !app.back.is_empty()), ("Forward", glyphs::FORWARD, !app.forward.is_empty())].into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(left + 32.0 * i as f32, top + 35.0), Vec2::splat(24.0));
         let glyph_at = Rect::from_center_size(rect.center(), Vec2::splat(16.0));
         if !open {
