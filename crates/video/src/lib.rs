@@ -7,12 +7,15 @@
 //! - Plays audio through WASAPI, or PulseAudio/PipeWire on Linux (`pulse`);
 //!   its clock drives A/V sync (a wall clock when there's no audio).
 //! - Hands frames to egui as a texture; [`widget`] draws a Steam-like player.
+//! - Plays WebM files without their sound and turns AVIF pictures into PNG
+//!   ([`avif`]), both with `ffmpeg` only.
 //!
 //! Threads: a tokio task downloads, one thread decodes video into a short
 //! frame queue, one decodes and plays audio. The UI picks the frame for the
 //! current clock in [`Player::poll`] and asks egui to repaint when the next
 //! one is due, so a paused player costs nothing.
 
+pub mod avif;
 pub mod hls;
 pub mod live;
 pub mod mp4;
@@ -55,12 +58,14 @@ pub enum Source {
     Hls(String),
     /// A plain MP4 file.
     Mp4(String),
+    /// A WebM file, silent, and the size to show its pictures in. Not on Windows.
+    WebM(String, (u32, u32)),
 }
 
 impl Source {
     pub fn url(&self) -> &str {
         match self {
-            Source::Hls(u) | Source::Mp4(u) => u,
+            Source::Hls(u) | Source::Mp4(u) | Source::WebM(u, _) => u,
         }
     }
 }
@@ -119,8 +124,10 @@ pub(crate) struct Seg {
 pub(crate) struct Plan {
     pub init: Option<String>,
     pub segs: Vec<Seg>,
-    /// A whole plain MP4 file as the only segment.
+    /// A whole plain file as the only segment.
     pub single: bool,
+    /// That file is WebM; the size to show its pictures in.
+    pub film: Option<(u32, u32)>,
 }
 
 impl Plan {
@@ -135,7 +142,7 @@ impl Plan {
                 s
             })
             .collect();
-        Plan { init: m.init, segs, single: false }
+        Plan { init: m.init, segs, single: false, film: None }
     }
     pub fn index_at(&self, t: f64) -> usize {
         if self.single {
@@ -1158,11 +1165,14 @@ async fn download(sh: Arc<Shared>, source: Source) {
 }
 
 async fn load(http: &HttpClients, sh: &Arc<Shared>, source: &Source) -> Result<(), String> {
+    let file = |url: &str, film| Arc::new(Plan { init: None, segs: vec![Seg { url: url.to_owned(), start: 0.0, dur: 0.0 }], single: true, film });
     let (video, audio, variants, variant) = match source {
         Source::Mp4(url) => {
-            let plan = Arc::new(Plan { init: None, segs: vec![Seg { url: url.clone(), start: 0.0, dur: 0.0 }], single: true });
+            let plan = file(url, None);
             (plan.clone(), Some(plan), Vec::new(), 0)
         }
+        Source::WebM(..) if cfg!(windows) => return Err("WebM can't be played on Windows".into()),
+        Source::WebM(url, size) => (file(url, Some(*size)), None, Vec::new(), 0),
         Source::Hls(url) => {
             let body = text(http, sh, url).await?;
             if hls::is_master(&body) {

@@ -10,6 +10,8 @@
 //! a game without library art) are remembered too, so the fallback art
 //! shows at once on later starts instead of after another failed request.
 //!
+//! AVIF pictures are saved as PNG: nothing else here can read them.
+//!
 //! In memory, a picture is kept only as its GPU texture (no decoded or
 //! downloaded copy), and only while it's on screen: a texture unused for
 //! [`UNUSED_FOR`] is dropped and comes back from the disk cache when needed.
@@ -35,6 +37,8 @@ const UNUSED_FOR: Duration = Duration::from_secs(5);
 /// Failed in-memory entries expire after this TTL so transient errors can retry,
 /// and the failed-entry set is capped to avoid unbounded growth in long sessions.
 const FAILED_TTL: Duration = Duration::from_secs(120);
+/// AVIF pictures that are turned into PNG at once: each one is a process.
+static CONVERTING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const MAX_FAILED_ENTRIES: usize = 2048;
 /// Cap retained in-memory `Entry::Ready` bytes (e.g. animated WebP/GIF) so
 /// long sessions do not grow unboundedly.
@@ -60,8 +64,9 @@ fn maybe_schedule_trim(rt: &tokio::runtime::Handle, dir: &PathBuf) {
 enum Entry {
     Pending,
     Ready(Bytes, Option<String>, std::time::Instant),
-    /// `disk_cached`: true for persistent 403/404/410 `.missing` markers; false
-    /// for transient failures that should auto-retry after `FAILED_TTL`.
+    /// `disk_cached`: true for persistent 403/404/410 `.missing` markers and for
+    /// pictures that can't be read here; false for transient failures that should
+    /// auto-retry after `FAILED_TTL`.
     Failed { err: String, at: std::time::Instant, disk_cached: bool },
 }
 
@@ -257,7 +262,8 @@ impl BytesLoader for ImageCache {
                 Miss,
             }
             let disk = tokio::task::spawn_blocking(move || {
-                if let Ok(bytes) = std::fs::read(&probe_path) {
+                // One that was saved as AVIF is of no use.
+                if let Some(bytes) = std::fs::read(&probe_path).ok().filter(|b| !video::avif::is_avif(b)) {
                     let meta = read_meta(&probe_path);
                     if age(&probe_path).is_some_and(|a| a < FRESH_FOR) {
                         DiskHit::Fresh(bytes, meta.mime)
@@ -325,9 +331,14 @@ impl BytesLoader for ImageCache {
                 }
                 Ok(resp) if resp.status().is_success() => {
                     let header = |name| resp.headers().get(name).and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok()).map(String::from);
-                    let meta = Meta { mime: header(reqwest::header::CONTENT_TYPE), etag: header(reqwest::header::ETAG), last_modified: header(reqwest::header::LAST_MODIFIED) };
-                    match read_image_bytes(resp).await {
+                    let mut meta = Meta { mime: header(reqwest::header::CONTENT_TYPE), etag: header(reqwest::header::ETAG), last_modified: header(reqwest::header::LAST_MODIFIED) };
+                    let read = read_image_bytes(resp).await;
+                    let avif = read.as_ref().is_ok_and(|b| video::avif::is_avif(b));
+                    match if avif { from_avif(read.unwrap_or_default()).await } else { read } {
                         Ok(bytes) => {
+                            if avif {
+                                meta.mime = Some("image/png".into());
+                            }
                             let shared = Bytes::from(bytes);
                             let mime = meta.mime.clone();
                             done(Entry::Ready(shared.clone(), mime, std::time::Instant::now()));
@@ -345,7 +356,7 @@ impl BytesLoader for ImageCache {
                             .await;
                             maybe_schedule_trim(&rt_handle, &cache_dir);
                         }
-                        Err(e) if !has_saved => done(Entry::Failed { err: e, at: std::time::Instant::now(), disk_cached: false }),
+                        Err(e) if !has_saved => done(Entry::Failed { err: e, at: std::time::Instant::now(), disk_cached: avif }),
                         Err(_) => {}
                     }
                 }
@@ -787,6 +798,11 @@ fn validate_image_url(uri: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(uri).map_err(|e| e.to_string())?;
     validate_parsed_image_url(&url)?;
     Ok(url)
+}
+
+async fn from_avif(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let _turn = CONVERTING.acquire().await;
+    tokio::task::spawn_blocking(move || video::avif::to_png(&bytes)).await.map_err(|e| e.to_string())?
 }
 
 async fn read_image_bytes(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
