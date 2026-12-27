@@ -3,8 +3,8 @@
 
 use crate::audio::{Backend, Stream};
 use crate::codec::{FRAME, SAMPLE_RATE};
-use crate::engine::{EngineConfig, open_mic};
-use crate::mic::{Blip, Level, Mic};
+use crate::engine::EngineConfig;
+use crate::mic::{Blip, Input, Level, Mic};
 use model::voice::{MicTest, MicTestOp};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,15 +56,14 @@ impl MicTester {
 struct Recording {
     mic: Mic,
     level: Level,
-    frames: Receiver<Vec<f32>>,
-    _input: Box<dyn Stream>,
+    input: Input,
+    /// The first sound has come.
+    began: bool,
     _sounds: Option<Box<dyn Stream>>,
 }
 
 impl Recording {
-    fn start(config: &EngineConfig, backend: &dyn Backend) -> Result<Self, String> {
-        let (tx, frames) = mpsc::sync_channel(50);
-        let input = open_mic(backend, config.input.as_deref(), tx)?;
+    fn start(config: &EngineConfig, backend: &dyn Backend) -> Self {
         let blip = Blip::default();
         let mic = Mic::new(config, backend, blip.clone());
         let sounds = mic.may_sound().then(|| {
@@ -72,20 +71,21 @@ impl Recording {
                 out.fill(0.0);
                 blip.mix_into(out);
             };
-            backend.open_output(config.output.as_deref(), Box::new(play)).ok()
+            backend.open_output(config.output.as_deref(), Box::new(play), Box::new(|_| {}))
         });
-        Ok(Self { mic, level: Level::default(), frames, _input: input, _sounds: sounds.flatten() })
+        Self { mic, level: Level::default(), input: Input::open(backend, config.input.as_deref(), 50), began: false, _sounds: sounds }
     }
 }
 
 /// What plays: how many samples it has played.
 struct Playing {
     at: Arc<AtomicUsize>,
+    trouble: Receiver<String>,
     _output: Box<dyn Stream>,
 }
 
 impl Playing {
-    fn start(recorded: &Arc<Vec<f32>>, config: &EngineConfig, backend: &dyn Backend) -> Result<Self, String> {
+    fn start(recorded: &Arc<Vec<f32>>, config: &EngineConfig, backend: &dyn Backend) -> Self {
         // Turned up beyond the usual, it plays as it was recorded.
         let gain = config.output_gain.min(1.0);
         let (at, recorded) = (Arc::new(AtomicUsize::new(0)), recorded.clone());
@@ -95,7 +95,8 @@ impl Playing {
             let rest = recorded.get(from..).unwrap_or_default();
             out.iter_mut().zip(rest.iter().chain(std::iter::repeat(&0.0))).for_each(|(o, s)| *o = s * gain);
         };
-        Ok(Self { at, _output: backend.open_output(config.output.as_deref(), Box::new(pull))? })
+        let (say, trouble) = mpsc::channel();
+        Self { at, trouble, _output: backend.open_output(config.output.as_deref(), Box::new(pull), Box::new(move |why| _ = say.send(why))) }
     }
 }
 
@@ -123,25 +124,13 @@ fn run(mut config: EngineConfig, backend: Box<dyn Backend>, controls: &Receiver<
                 playing = None;
                 taken.clear();
                 recorded = Default::default();
-                match Recording::start(&config, backend.as_ref()) {
-                    Ok(r) => {
-                        recording = Some(r);
-                        state(MicTest::Recording);
-                    }
-                    Err(e) => {
-                        on_event(TestEvent::Failed(e));
-                        state(MicTest::Off);
-                    }
-                }
+                recording = Some(Recording::start(&config, backend.as_ref()));
             }
             Ok(Control::Op(MicTestOp::StopRecording)) => stop = true,
-            Ok(Control::Op(MicTestOp::Play)) if recording.is_none() && playing.is_none() && !recorded.is_empty() => match Playing::start(&recorded, &config, backend.as_ref()) {
-                Ok(p) => {
-                    playing = Some(p);
-                    state(MicTest::Playing);
-                }
-                Err(e) => on_event(TestEvent::Failed(e)),
-            },
+            Ok(Control::Op(MicTestOp::Play)) if recording.is_none() && playing.is_none() && !recorded.is_empty() => {
+                playing = Some(Playing::start(&recorded, &config, backend.as_ref()));
+                state(MicTest::Playing);
+            }
             Ok(Control::Op(MicTestOp::StopPlaying)) if playing.take().is_some() => state(MicTest::Recorded),
             Ok(Control::Op(MicTestOp::Cancel)) => {
                 state(MicTest::Off);
@@ -154,11 +143,17 @@ fn run(mut config: EngineConfig, backend: Box<dyn Backend>, controls: &Receiver<
             if r.mic.keys(Instant::now()) {
                 on_event(TestEvent::Muted(r.mic.muted));
             }
-            for frame in r.frames.try_iter() {
+            while let Some(frame) = r.input.next() {
+                if !std::mem::replace(&mut r.began, true) {
+                    state(MicTest::Recording);
+                }
                 let heard = r.mic.frame(&frame, Instant::now());
                 taken.extend_from_slice(&heard);
                 r.level.frame(&heard).into_iter().for_each(|l| on_event(TestEvent::Level(l)));
             }
+            let trouble = r.input.trouble();
+            stop |= trouble.is_some();
+            trouble.into_iter().for_each(|why| on_event(TestEvent::Failed(why)));
             if stop || taken.len() + FRAME > LONGEST {
                 recording = None;
                 taken.truncate(LONGEST);
@@ -166,9 +161,13 @@ fn run(mut config: EngineConfig, backend: Box<dyn Backend>, controls: &Receiver<
                 state(if recorded.is_empty() { MicTest::Off } else { MicTest::Recorded });
             }
         }
-        if playing.as_ref().is_some_and(|p| p.at.load(Ordering::Relaxed) >= recorded.len() + 3 * FRAME) {
-            playing = None;
-            state(MicTest::Recorded);
+        if let Some(p) = &playing {
+            let trouble = p.trouble.try_iter().last();
+            if trouble.is_some() || p.at.load(Ordering::Relaxed) >= recorded.len() + 3 * FRAME {
+                trouble.into_iter().for_each(|why| on_event(TestEvent::Failed(why)));
+                playing = None;
+                state(MicTest::Recorded);
+            }
         }
     }
 }
@@ -247,5 +246,20 @@ mod tests {
         test.op(MicTestOp::Record);
         assert_eq!(next(&events).0, TestEvent::Failed("no microphone".into()));
         assert_eq!(next(&events).0, TestEvent::State(MicTest::Off));
+    }
+
+    #[test]
+    fn it_ends_when_the_devices_go() {
+        let sound = FakeSound::new(440.0);
+        let (test, events) = start(&sound, EngineConfig::default());
+        test.op(MicTestOp::Record);
+        next(&events);
+        std::thread::sleep(Duration::from_millis(300));
+        sound.remove_microphone(None);
+        assert_eq!(next(&events).0, TestEvent::Failed("The microphone stopped.".into()));
+        assert_eq!(next(&events).0, TestEvent::State(MicTest::Recorded), "what came before is kept");
+        sound.plug_speakers(false);
+        test.op(MicTestOp::Play);
+        assert_eq!([next(&events).0, next(&events).0, next(&events).0], [TestEvent::State(MicTest::Playing), TestEvent::Failed("no speakers".into()), TestEvent::State(MicTest::Recorded)]);
     }
 }

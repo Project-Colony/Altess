@@ -1,9 +1,8 @@
 //! The ringing sound while a call waits to be picked up: two soft tones,
 //! two seconds on, three off. Made here, so no sound files are needed.
 
-use crate::audio::Backend;
-use crate::codec::{FRAME, SAMPLE_RATE};
-use std::sync::mpsc;
+use crate::audio::{Backend, Stream};
+use crate::codec::SAMPLE_RATE;
 
 const ON_SECONDS: f32 = 2.0;
 const PERIOD_SECONDS: f32 = 5.0;
@@ -24,39 +23,18 @@ fn sample(n: u64) -> f32 {
 }
 
 /// Rings until dropped. If there's no output device it's simply silent.
-pub struct Ringer {
-    stop: Option<mpsc::Sender<()>>,
-}
+pub struct Ringer(#[allow(dead_code)] Box<dyn Stream>);
 
 impl Ringer {
-    pub fn start(backend: Box<dyn Backend>, device: Option<String>) -> Self {
-        let (stop, stopped) = mpsc::channel::<()>();
-        let _ = std::thread::Builder::new().name("voice-ring".into()).spawn(move || {
-            let mut n = 0u64;
-            let stream = backend.open_output(
-                device.as_deref(),
-                Box::new(move |out| {
-                    debug_assert_eq!(out.len(), FRAME);
-                    for s in out.iter_mut() {
-                        *s = sample(n);
-                        n += 1;
-                    }
-                }),
-            );
-            if let Err(e) = &stream {
-                tracing::debug!("voice: can't play the ringing sound: {e}");
+    pub fn start(backend: &dyn Backend, device: Option<&str>) -> Self {
+        let mut n = 0u64;
+        let ring = move |out: &mut [f32]| {
+            for s in out.iter_mut() {
+                *s = sample(n);
+                n += 1;
             }
-            // Waits until the `Ringer` is dropped.
-            let _ = stopped.recv();
-            drop(stream);
-        });
-        Self { stop: Some(stop) }
-    }
-}
-
-impl Drop for Ringer {
-    fn drop(&mut self) {
-        self.stop.take();
+        };
+        Self(backend.open_output(device, Box::new(ring), Box::new(|why| tracing::debug!("voice: can't play the ringing sound: {why}"))))
     }
 }
 

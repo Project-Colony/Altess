@@ -411,7 +411,7 @@ impl Runner {
                     }
                 }
                 Action::RetryIn(time) => self.later(g, time, Input::Retry),
-                Action::Ring(on) => self.ring = on.then(|| Ringer::start((self.parts.sound)(), m.settings.output.clone())),
+                Action::Ring(on) => self.ring = on.then(|| Ringer::start((self.parts.sound)().as_ref(), m.settings.output.as_deref())),
                 Action::RingTimer => self.later(g, RING_TIMEOUT, Input::RingTimeout),
                 Action::SaveSettings => {
                     (self.sink)(Event::Voice(VoiceEvent::Settings(m.settings.clone())));

@@ -1,7 +1,7 @@
 //! Stand-ins for tests: a voice server in memory, where what one person sends
 //! reaches the others of the call, and sound without devices.
 
-use crate::audio::{Backend, OnFrame, Pull, Stream};
+use crate::audio::{Backend, OnFrame, OnTrouble, Pull, Stream};
 use crate::codec::{FRAME, SAMPLE_RATE};
 use crate::sdp::{Description, LocalOffer};
 use crate::transport::{Transport, TransportEvent};
@@ -169,6 +169,7 @@ struct Sound {
     heard: Vec<f32>,
     /// The output that was opened last.
     output: Option<String>,
+    no_speakers: bool,
 }
 
 /// Microphones that hear a tone, and speakers that keep what they play. A clone
@@ -186,6 +187,14 @@ impl FakeSound {
 
     pub fn add_microphone(&self, device: Option<&str>, hz: f32) {
         self.0.lock().unwrap().mics.insert(device.map(String::from), hz);
+    }
+
+    pub fn remove_microphone(&self, device: Option<&str>) {
+        self.0.lock().unwrap().mics.remove(&device.map(String::from));
+    }
+
+    pub fn plug_speakers(&self, there: bool) {
+        self.0.lock().unwrap().no_speakers = !there;
     }
 
     /// Everything the speakers have played, silence too.
@@ -260,18 +269,33 @@ fn every_20ms(mut f: impl FnMut(usize) + Send + 'static) -> Box<dyn Stream> {
 }
 
 impl Backend for FakeSound {
-    fn open_input(&self, device: Option<&str>, mut on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
-        let hz = *self.0.lock().unwrap().mics.get(&device.map(String::from)).ok_or("no microphone")?;
-        Ok(every_20ms(move |n| on_frame(&tone(n, hz))))
+    fn open_input(&self, device: Option<&str>, mut on_frame: OnFrame, mut on_trouble: OnTrouble) -> Box<dyn Stream> {
+        let (sound, device) = (self.0.clone(), device.map(String::from));
+        let mut gave = false;
+        every_20ms(move |n| {
+            let hz = sound.lock().unwrap().mics.get(&device).copied();
+            match hz {
+                Some(hz) => {
+                    gave = true;
+                    on_frame(&tone(n, hz));
+                }
+                // One that was unplugged only stops, as with PipeWire.
+                None if gave => {}
+                None => on_trouble("no microphone".into()),
+            }
+        })
     }
 
-    fn open_output(&self, device: Option<&str>, mut pull: Pull) -> Result<Box<dyn Stream>, String> {
+    fn open_output(&self, device: Option<&str>, mut pull: Pull, mut on_trouble: OnTrouble) -> Box<dyn Stream> {
         self.0.lock().unwrap().output = device.map(String::from);
         let sound = self.0.clone();
-        Ok(every_20ms(move |_| {
+        every_20ms(move |_| {
+            if sound.lock().unwrap().no_speakers {
+                return on_trouble("no speakers".into());
+            }
             let mut f = [0f32; FRAME];
             pull(&mut f);
             sound.lock().unwrap().heard.extend_from_slice(&f);
-        }))
+        })
     }
 }

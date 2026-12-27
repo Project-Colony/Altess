@@ -411,11 +411,11 @@ impl Machine {
                 a.engine_up = true;
                 self.try_join(out);
             }
-            EngineEvent::NoMic(why) => {
-                a.no_mic = Some(why);
+            EngineEvent::Mic(works) => {
+                a.no_mic = works.err();
                 self.send_status(out);
             }
-            EngineEvent::NoSpeakers(why) => a.no_speakers = Some(why),
+            EngineEvent::Speakers(work) => a.no_speakers = work.err(),
             EngineEvent::Talking(list) => {
                 let talking: Vec<SteamId> = list.iter().filter_map(|s| if *s == ME { Some(me) } else { a.roster.account(*s).map(person) }).collect();
                 for p in a.people.values_mut() {
@@ -1053,12 +1053,21 @@ mod tests {
     fn no_microphone_is_reported_to_others() {
         let mut m = machine();
         op(&mut m, VoiceOp::JoinRoom { group: 10, room: 20 });
-        m.handle(Input::Engine(EngineEvent::NoMic("none".into())));
+        m.handle(Input::Engine(EngineEvent::Mic(Err("none".into()))));
         link_up(&mut m);
         reply(&mut m, Reply::Joined(Ok(77)));
         let a = reply(&mut m, Reply::Reported(Ok(())));
         assert!(a.contains(&Action::SendStatus { voice_chat: 77, muted: false, deaf: false, no_mic: true }));
         assert_eq!(m.state().call.unwrap().mic_problem.as_deref(), Some("none"));
+        m.handle(Input::Engine(EngineEvent::Speakers(Err("none".into()))));
+        assert!(m.state().call.unwrap().speaker_problem.is_some());
+
+        // They were plugged in.
+        let a = m.handle(Input::Engine(EngineEvent::Mic(Ok(()))));
+        assert_eq!(a, [Action::SendStatus { voice_chat: 77, muted: false, deaf: false, no_mic: false }]);
+        m.handle(Input::Engine(EngineEvent::Speakers(Ok(()))));
+        let c = m.state().call.unwrap();
+        assert_eq!((c.mic_problem, c.speaker_problem), (None, None));
     }
 
     #[test]

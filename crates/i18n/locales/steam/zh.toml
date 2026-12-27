@@ -1658,6 +1658,7 @@
 "Voice chat needs the Opus library (libopus), which isn't installed." = "语音聊天需要 Opus 库（libopus），但尚未安装。"
 "Voice chat needs PulseAudio or PipeWire, which isn't installed." = "语音聊天需要 PulseAudio 或 PipeWire，但尚未安装。"
 "The microphone didn't open." = "无法打开麦克风。"
+"The microphone stopped." = "麦克风不再传来声音。"
 "The speakers didn't open." = "无法打开音频输出设备。"
 "Voice chat isn't available in this version." = "此版本尚不支持语音聊天。"
 "The connection to Steam was lost" = "与 Steam 的连接已断开"

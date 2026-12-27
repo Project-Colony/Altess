@@ -29,6 +29,9 @@ pub fn devices() -> Devices {
 pub type OnFrame = Box<dyn FnMut(&[f32]) + Send>;
 /// Fills the next 20 ms for the speakers.
 pub type Pull = Box<dyn FnMut(&mut [f32]) + Send>;
+/// Is told why there is no sound, maybe more than once. The stream goes on
+/// trying, so sound that comes after it means that the trouble is over.
+pub type OnTrouble = Box<dyn FnMut(String) + Send>;
 
 /// Something playing or recording; dropping it stops it.
 pub trait Stream: Send {}
@@ -36,8 +39,10 @@ pub trait Stream: Send {}
 /// Where audio comes from and goes to, and who sees the key to talk (tests use
 /// a stand-in).
 pub trait Backend: Send {
-    fn open_input(&self, device: Option<&str>, on_frame: OnFrame) -> Result<Box<dyn Stream>, String>;
-    fn open_output(&self, device: Option<&str>, pull: Pull) -> Result<Box<dyn Stream>, String>;
+    /// Returns at once, like [`Backend::open_output`]: a device or a sound
+    /// server can take long to answer.
+    fn open_input(&self, device: Option<&str>, on_frame: OnFrame, on_trouble: OnTrouble) -> Box<dyn Stream>;
+    fn open_output(&self, device: Option<&str>, pull: Pull, on_trouble: OnTrouble) -> Box<dyn Stream>;
 
     /// Tell `state` about a key while other programs are in front. Those of
     /// Aurora's own windows come from [`crate::ptt::window_key`].
@@ -50,12 +55,12 @@ pub trait Backend: Send {
 pub struct System;
 
 impl Backend for System {
-    fn open_input(&self, device: Option<&str>, on_frame: OnFrame) -> Result<Box<dyn Stream>, String> {
-        platform::open_input(device, on_frame)
+    fn open_input(&self, device: Option<&str>, on_frame: OnFrame, on_trouble: OnTrouble) -> Box<dyn Stream> {
+        platform::open_input(device, on_frame, on_trouble)
     }
 
-    fn open_output(&self, device: Option<&str>, pull: Pull) -> Result<Box<dyn Stream>, String> {
-        platform::open_output(device, pull)
+    fn open_output(&self, device: Option<&str>, pull: Pull, on_trouble: OnTrouble) -> Box<dyn Stream> {
+        platform::open_output(device, pull, on_trouble)
     }
 
     fn follow_key(&self, name: &str, state: KeyState) -> Option<Box<dyn Stream>> {

@@ -1,13 +1,57 @@
 //! The microphone up to what the others hear of it: its volume, the key that
 //! opens or closes it, and the threshold. A call and the microphone test share it.
 
-use crate::audio::Backend;
+use crate::audio::{Backend, Stream};
 use crate::codec::{FRAME, SAMPLE_RATE};
 use crate::engine::EngineConfig;
 use crate::ptt::{Does, Follow, Talk};
 use model::voice::{MOST_VOLUME, Threshold};
+use std::sync::mpsc::{self, Receiver, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Without a frame for this long the microphone is gone.
+const STOPPED: Duration = Duration::from_secs(1);
+
+/// A microphone that is open, or on its way to it. With another device a new one
+/// takes its place, and nothing comes from the old one any more.
+pub(crate) struct Input {
+    frames: Receiver<Vec<f32>>,
+    trouble: Receiver<String>,
+    /// When the last frame came, if one has come since the last trouble.
+    heard: Option<Instant>,
+    _stream: Box<dyn Stream>,
+}
+
+impl Input {
+    /// `room` is how many frames may wait.
+    pub fn open(backend: &dyn Backend, device: Option<&str>, room: usize) -> Self {
+        let (tx, frames) = mpsc::sync_channel(room);
+        let (say, trouble) = mpsc::channel();
+        let on_frame = move |frame: &[f32]| {
+            // If the network side is stuck, drop audio rather than pile it up.
+            if let Err(TrySendError::Disconnected(_)) = tx.try_send(frame.to_vec()) {
+                tracing::debug!("voice: microphone has nowhere to go");
+            }
+        };
+        Self { _stream: backend.open_input(device, Box::new(on_frame), Box::new(move |why| _ = say.send(why))), frames, trouble, heard: None }
+    }
+
+    pub fn next(&mut self) -> Option<Vec<f32>> {
+        let frame = self.frames.try_recv().ok()?;
+        self.heard = Some(Instant::now());
+        Some(frame)
+    }
+
+    /// Why there is no sound. A microphone that is unplugged can also stop
+    /// without a word.
+    pub fn trouble(&mut self) -> Option<String> {
+        let stopped = self.heard.is_some_and(|t| t.elapsed() > STOPPED).then(|| "The microphone stopped.".to_string());
+        let why = self.trouble.try_iter().last().or(stopped)?;
+        self.heard = None;
+        Some(why)
+    }
+}
 
 /// Shuts out what is quieter than the threshold.
 struct Gate {
@@ -109,7 +153,7 @@ pub(crate) struct Mic {
     talk: Talk,
     key: Option<Follow>,
     sounds: bool,
-    blip: Blip,
+    pub blip: Blip,
 }
 
 impl Mic {

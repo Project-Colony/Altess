@@ -1658,6 +1658,7 @@
 "Voice chat needs the Opus library (libopus), which isn't installed." = "Le chat vocal a besoin de la bibliothèque Opus (libopus), qui n'est pas installée."
 "Voice chat needs PulseAudio or PipeWire, which isn't installed." = "Le chat vocal a besoin de PulseAudio ou de PipeWire, qui n'est pas installé."
 "The microphone didn't open." = "Le microphone ne s'est pas ouvert."
+"The microphone stopped." = "Le microphone ne donne plus de son."
 "The speakers didn't open." = "La sortie audio ne s'est pas ouverte."
 "Voice chat isn't available in this version." = "Le chat vocal n'est pas disponible dans cette version."
 "The connection to Steam was lost" = "La connexion à Steam a été perdue"

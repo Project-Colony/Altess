@@ -1,14 +1,14 @@
 //! Runs a call's audio: microphone to the server, the server to the speakers.
 
 use crate::audio::{Backend, Stream};
-use crate::mic::{Blip, Mic};
 use crate::codec::{Encoder, FRAME};
+use crate::mic::{Blip, Input, Mic};
 use crate::mix::Mixer;
 use crate::transport::{Transport, TransportEvent};
 use model::voice::{TalkMode, Threshold};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -66,10 +66,11 @@ impl Default for EngineConfig {
 pub enum EngineEvent {
     /// The audio connection is up.
     Connected,
-    /// There's no usable microphone: you can listen but not talk.
-    NoMic(String),
-    /// There's no usable output device.
-    NoSpeakers(String),
+    /// There's no usable microphone, so you can listen but not talk, or there is
+    /// one again.
+    Mic(Result<(), String>),
+    /// The same for the output device.
+    Speakers(Result<(), String>),
     /// Who's talking changed (stream numbers, [`ME`] for you).
     Talking(Vec<u32>),
     /// The key muted the microphone or opened it again.
@@ -90,6 +91,8 @@ struct Shared {
     stop: AtomicBool,
     /// Off until the call is really joined, so nothing is sent while ringing.
     transmit: AtomicBool,
+    /// The speakers have asked for sound since they were in trouble.
+    playing: AtomicBool,
     mixer: Mutex<Mixer>,
 }
 
@@ -106,10 +109,12 @@ impl Engine {
     pub fn start(link: Box<dyn Transport>, config: EngineConfig, backend: Box<dyn Backend>, on_event: OnEvent) -> Self {
         let mut mixer = Mixer::new(config.output_gain);
         mixer.set_deaf(config.deaf);
-        let shared = Arc::new(Shared { stop: AtomicBool::new(false), transmit: AtomicBool::new(false), mixer: Mutex::new(mixer) });
+        let shared = Arc::new(Shared { stop: AtomicBool::new(false), transmit: AtomicBool::new(false), playing: AtomicBool::new(false), mixer: Mutex::new(mixer) });
         let (control, controls) = mpsc::channel();
         let state = shared.clone();
-        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(link, config, backend, state, controls, on_event)).expect("starting the voice thread");
+        // Here, so that no press of the key is missed from now on.
+        let mic = Mic::new(&config, backend.as_ref(), Blip::default());
+        let thread = std::thread::Builder::new().name("voice".into()).spawn(move || run(link, config, backend, state, mic, controls, on_event)).expect("starting the voice thread");
         Self { shared, control, thread: Some(thread) }
     }
 
@@ -151,25 +156,19 @@ impl Drop for Engine {
     }
 }
 
-pub(crate) fn open_mic(backend: &dyn Backend, device: Option<&str>, tx: SyncSender<Vec<f32>>) -> Result<Box<dyn Stream>, String> {
-    backend.open_input(
-        device,
-        Box::new(move |frame| {
-            // If the network side is stuck, drop audio rather than pile it up.
-            if let Err(TrySendError::Disconnected(_)) = tx.try_send(frame.to_vec()) {
-                tracing::debug!("voice: microphone has nowhere to go");
-            }
-        }),
-    )
-}
+/// How many frames of the microphone may wait.
+const WAITING: usize = 10;
 
-fn open_speakers(backend: &dyn Backend, device: Option<&str>, shared: &Arc<Shared>, blip: &Blip) -> Result<Box<dyn Stream>, String> {
+/// The speakers, with what they say when there is no sound.
+fn open_speakers(backend: &dyn Backend, device: Option<&str>, shared: &Arc<Shared>, blip: &Blip) -> (Box<dyn Stream>, Receiver<String>) {
     let (shared, blip) = (shared.clone(), blip.clone());
     let pull = move |out: &mut [f32]| {
+        shared.playing.store(true, Ordering::Relaxed);
         shared.mixer.lock().unwrap().pull(out);
         blip.mix_into(out);
     };
-    backend.open_output(device, Box::new(pull))
+    let (say, trouble) = mpsc::channel();
+    (backend.open_output(device, Box::new(pull), Box::new(move |why| _ = say.send(why))), trouble)
 }
 
 /// Turns microphone frames into packets.
@@ -219,7 +218,7 @@ impl Sender {
     }
 }
 
-fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn Backend>, shared: Arc<Shared>, controls: Receiver<Control>, on_event: OnEvent) {
+fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn Backend>, shared: Arc<Shared>, mut mic: Mic, controls: Receiver<Control>, on_event: OnEvent) {
     let mut sender = match Sender::new(link.ssrc()) {
         Ok(s) => s,
         Err(e) => {
@@ -227,23 +226,10 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
             return;
         }
     };
-    let blip = Blip::default();
-    let mut mic = Mic::new(&config, backend.as_ref(), blip.clone());
-    let (mic_tx, mic_rx) = mpsc::sync_channel::<Vec<f32>>(10);
-    let mut recording = match open_mic(backend.as_ref(), config.input.as_deref(), mic_tx.clone()) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            on_event(EngineEvent::NoMic(e));
-            None
-        }
-    };
-    let mut speakers = match open_speakers(backend.as_ref(), config.output.as_deref(), &shared, &blip) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            on_event(EngineEvent::NoSpeakers(e));
-            None
-        }
-    };
+    let blip = mic.blip.clone();
+    let mut input = Input::open(backend.as_ref(), config.input.as_deref(), WAITING);
+    let mut speakers = open_speakers(backend.as_ref(), config.output.as_deref(), &shared, &blip);
+    let (mut no_mic, mut no_speakers) = (false, false);
 
     let started = Instant::now();
     let mut connected = false;
@@ -264,19 +250,10 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
                     mic.tune(&config, backend.as_ref());
                     shared.mixer.lock().unwrap().set_master(config.output_gain);
                     if config.input != old.input {
-                        recording = None; // close the old one first
-                        while mic_rx.try_recv().is_ok() {}
-                        match open_mic(backend.as_ref(), config.input.as_deref(), mic_tx.clone()) {
-                            Ok(s) => recording = Some(s),
-                            Err(e) => on_event(EngineEvent::NoMic(e)),
-                        }
+                        input = Input::open(backend.as_ref(), config.input.as_deref(), WAITING);
                     }
                     if config.output != old.output {
-                        speakers = None;
-                        match open_speakers(backend.as_ref(), config.output.as_deref(), &shared, &blip) {
-                            Ok(s) => speakers = Some(s),
-                            Err(e) => on_event(EngineEvent::NoSpeakers(e)),
-                        }
+                        speakers = open_speakers(backend.as_ref(), config.output.as_deref(), &shared, &blip);
                     }
                 }
             }
@@ -286,13 +263,31 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
             on_event(EngineEvent::Muted(mic.muted));
         }
         let transmit = connected && shared.transmit.load(Ordering::Relaxed);
-        while let Ok(frame) = mic_rx.try_recv() {
+        while let Some(frame) = input.next() {
+            if std::mem::take(&mut no_mic) {
+                on_event(EngineEvent::Mic(Ok(())));
+            }
             if transmit {
                 sender.frame(&mic.frame(&frame, Instant::now()), link.as_mut());
             }
         }
-        if !transmit {
+        let trouble = input.trouble();
+        if !transmit || trouble.is_some() {
             sender.talking = 0;
+        }
+        if let Some(why) = trouble
+            && !std::mem::replace(&mut no_mic, true)
+        {
+            on_event(EngineEvent::Mic(Err(why)));
+        }
+        if let Some(why) = speakers.1.try_iter().last() {
+            shared.playing.store(false, Ordering::Relaxed);
+            if !std::mem::replace(&mut no_speakers, true) {
+                on_event(EngineEvent::Speakers(Err(why)));
+            }
+        } else if no_speakers && shared.playing.load(Ordering::Relaxed) {
+            no_speakers = false;
+            on_event(EngineEvent::Speakers(Ok(())));
         }
 
         if let Err(e) = link.step(Duration::from_millis(4), &mut events) {
@@ -330,8 +325,6 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
             }
         }
     }
-    drop(recording);
-    drop(speakers);
 }
 
 /// Maps people to their stream numbers (Steam tells us who is who).
@@ -365,6 +358,7 @@ mod tests {
     use crate::ptt::window_key;
     use crate::sdp::Description;
     use crate::testing::{Exchange, FakeSound};
+    use std::cell::Cell;
 
     const ECHO_SSRC: u32 = 5001;
 
@@ -481,15 +475,57 @@ mod tests {
         assert!(call.sound.plays(1000.0));
         assert_eq!(call.sound.output().as_deref(), Some("headset"));
         call.engine.tune(EngineConfig { input: Some("gone".into()), ..Default::default() });
-        assert!(call.wait_for(|e| *e == EngineEvent::NoMic("no microphone".into())));
+        assert!(call.wait_for(|e| *e == EngineEvent::Mic(Err("no microphone".into()))));
+        call.finish();
+    }
+
+    #[test]
+    fn a_microphone_and_speakers_that_come_later_are_used() {
+        let sound = FakeSound::default();
+        sound.plug_speakers(false);
+        let call = start(EngineConfig::default(), sound);
+        assert!(call.wait_for(|e| matches!(e, EngineEvent::Speakers(Err(_)))));
+        call.engine.set_transmit(true);
+        call.sound.add_microphone(None, 440.0);
+        assert!(call.wait_for(|e| *e == EngineEvent::Mic(Ok(()))));
+        call.sound.plug_speakers(true);
+        assert!(call.wait_for(|e| *e == EngineEvent::Speakers(Ok(()))));
+        assert!(call.sound.plays(440.0));
+        call.finish();
+    }
+
+    #[test]
+    fn a_microphone_that_is_unplugged_stops_talking_and_is_told() {
+        let call = start(EngineConfig::default(), FakeSound::new(440.0));
+        call.join();
+        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if t.contains(&ME))));
+        call.sound.remove_microphone(None);
+        assert!(call.wait_for(|e| *e == EngineEvent::Mic(Err("The microphone stopped.".into()))));
+        assert!(call.wait_for(|e| matches!(e, EngineEvent::Talking(t) if !t.contains(&ME))));
+        call.finish();
+    }
+
+    #[test]
+    fn a_stream_that_nobody_named_is_not_played() {
+        let call = start(EngineConfig::default(), FakeSound::new(440.0));
+        call.server.echo(call.ssrc, ECHO_SSRC + 1);
+        call.join();
+        assert!(call.sound.stays_silent(Duration::from_millis(600)));
+        call.engine.set_speakers(vec![ECHO_SSRC + 1]);
+        assert!(call.sound.plays(440.0));
         call.finish();
     }
 
     #[test]
     fn no_microphone_still_joins_to_listen() {
         let call = start(EngineConfig::default(), FakeSound::default());
-        assert!(call.wait_for(|e| matches!(e, EngineEvent::NoMic(_))));
-        assert!(call.wait_for(|e| *e == EngineEvent::Connected));
+        // Either can come first.
+        let (missing, connected) = (Cell::new(false), Cell::new(false));
+        assert!(call.wait_for(|e| {
+            missing.set(missing.get() || matches!(e, EngineEvent::Mic(Err(_))));
+            connected.set(connected.get() || *e == EngineEvent::Connected);
+            missing.get() && connected.get()
+        }));
         call.finish();
     }
 
