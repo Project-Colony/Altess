@@ -743,7 +743,9 @@ impl Extension for Store {
             if self.free_pending == Some(*app_id) {
                 self.free_pending = None;
             }
+            let installs = self.steam_demo_license(*app_id, result.is_ok());
             match result {
+                Ok(()) if installs => {}
                 Ok(()) => ctx.toast(t!("Added to your library. You can install it from there.")),
                 Err(e) => ctx.toast(i18n::tr_dyn(e).to_string()),
             }
@@ -791,7 +793,8 @@ impl Extension for Store {
         self.in_nav = false;
     }
 
-    fn tick(&mut self, _ctx: &mut Ctx) {
+    fn tick(&mut self, ctx: &mut Ctx) {
+        self.steam_demo(ctx);
         self.frames += 1;
         if self.frames.saturating_sub(self.drawn_frame) > 2 {
             self.trailer = None;

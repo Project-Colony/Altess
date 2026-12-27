@@ -1548,6 +1548,7 @@
 "Accessibility|footer" = "无障碍"
 "Minimum:|store" = "最低配置："
 "Recommended:|store" = "推荐配置："
+"Download {name}|store" = "下载 {name}"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton 与运行时"

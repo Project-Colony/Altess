@@ -159,6 +159,9 @@ struct Bench {
     egui: egui::Context,
     theme: Theme,
     time: f64,
+    /// What the pointer does in the next frame, and what the store has asked Steam for.
+    events: Vec<egui::Event>,
+    sent: Vec<client::Command>,
     // Nothing drives it: what the store asks for is never sent.
     _rt: tokio::runtime::Runtime,
 }
@@ -172,7 +175,7 @@ impl Bench {
         theme.apply(&egui);
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let store = Store::new(rt.handle().clone(), egui.clone());
-        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, _rt: rt }
+        Self { store, state: client::State { steam_id: 1, ..Default::default() }, egui, theme, time: 0.0, events: Vec::new(), sent: Vec::new(), _rt: rt }
     }
 
     /// One picture of what `add` draws: its rectangles with their colors, and its texts.
@@ -186,8 +189,9 @@ impl Bench {
             }
         }
         self.time += 1.0;
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1252.0, 1240.0))), time: Some(self.time), ..Default::default() };
-        let client = client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1252.0, 1240.0))), time: Some(self.time), events: std::mem::take(&mut self.events), ..Default::default() };
+        let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let client = client::Client::from_sender(sender);
         let (local, mut registry, mut actions) = (local::LocalState::default(), extensions::Registry::default(), Vec::new());
         let mut ctx = Ctx::new(&self.state, &local, &self.theme, 1.0, &client, &mut registry, &mut actions);
         let (store, theme) = (&mut self.store, &self.theme);
@@ -195,9 +199,23 @@ impl Bench {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| add(store, ui, theme, &mut ctx));
         });
         out.textures_delta.clear();
+        self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
         let (mut rects, mut texts) = (Vec::new(), Vec::new());
         out.shapes.iter().for_each(|s| walk(&s.shape, &mut rects, &mut texts));
         (rects, texts)
+    }
+
+    /// The same after a click at `at`.
+    fn click(&mut self, at: Pos2, mut add: impl FnMut(&mut Store, &mut Ui, &Theme, &mut Ctx)) -> (Vec<(Rect, Color32)>, Vec<(Rect, String)>) {
+        self.events = vec![egui::Event::PointerMoved(at)];
+        self.frame(&mut add);
+        for pressed in [true, false] {
+            self.events = vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+            // Less than a second apart: longer is not a click.
+            self.time -= 0.9;
+            self.frame(&mut add);
+        }
+        self.frame(add)
     }
 }
 

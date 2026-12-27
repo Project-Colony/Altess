@@ -133,6 +133,8 @@ pub struct Details {
     pub dlc: Vec<AppId>,
     /// The game that an add-on, a soundtrack or a demo belongs to.
     pub base_game: Option<(AppId, String)>,
+    /// Its demo, the first one if it has several.
+    pub demo: Option<AppId>,
 }
 
 /// A system with builds of its own, in the order of Steam's tabs.
@@ -410,6 +412,7 @@ impl RawDetails {
                 .or(d.packages.first().copied()),
             dlc: d.dlc,
             base_game: whole(&d.fullgame["appid"]).map(|id| (id, d.fullgame["name"].as_str().unwrap_or_default().to_owned())),
+            demo: whole(&d.demos[0]["appid"]),
         }
     }
 }
@@ -603,6 +606,8 @@ struct RawDetails {
     dlc: Vec<AppId>,
     #[serde(default)]
     fullgame: serde_json::Value,
+    #[serde(default)]
+    demos: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -710,6 +715,9 @@ mod tests {
         assert_eq!(dlc.base_game, Some((1245620, "ELDEN RING".to_owned())));
         assert_eq!(dlc.categories, [(2, "Solo".to_owned()), (62, "Partage familial".to_owned())]);
         assert_eq!(read(r#"{"name":"Game","fullgame":[]}"#).base_game, None);
+        // The demo of a game, cut down from the answer for Factorio.
+        assert_eq!(read(r#"{"name":"Factorio","demos":[{"appid":452280,"description":"Factorio Demo"}]}"#).demo, Some(452280));
+        assert_eq!((dlc.demo, read(r#"{"name":"Game","demos":[]}"#).demo), (None, None));
     }
 
     #[test]

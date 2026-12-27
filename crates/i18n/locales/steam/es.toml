@@ -1548,6 +1548,7 @@
 "Accessibility|footer" = "Accesibilidad"
 "Minimum:|store" = "Mínimo:"
 "Recommended:|store" = "Recomendado:"
+"Download {name}|store" = "Descargar {name}"
 
 # --- Proton, runtimes and redistributables ---
 "Proton and runtimes" = "Proton y entornos de ejecución"
