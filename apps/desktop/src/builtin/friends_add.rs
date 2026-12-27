@@ -12,6 +12,7 @@ use model::{FoundUser, FriendInvite, PeopleSearch, Relationship, SteamId, art};
 use ui::steam_style::{self as s, hex};
 use ui::widgets::{self as w, EditMenu};
 use ui::Theme;
+use std::collections::HashMap;
 
 /// How long typing pauses before Steam is asked who that is.
 const PAUSE: f64 = 0.5;
@@ -40,6 +41,9 @@ pub struct AddFriend {
     /// The search whose answer is awaited.
     searching: Option<(String, u32)>,
     people: Option<Result<PeopleSearch, String>>,
+    /// Who was invited from the list, and how they stood to this account then: until
+    /// Steam says that this changed, they are not invited again.
+    pending: HashMap<SteamId, Relationship>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,7 +77,10 @@ impl AddFriend {
                 }
             }
             // The button can be pressed again. The app says why.
-            Event::FriendRequestRefused => self.invited = None,
+            Event::FriendRequestRefused => {
+                self.invited = None;
+                self.pending.clear();
+            }
             Event::FriendInviteRedeemed { steam_id, result } if self.invited == Some(*steam_id) => self.used = Some(result.clone()),
             _ => {}
         }
@@ -138,7 +145,8 @@ impl AddFriend {
                 ui.add(egui::Spinner::new().size(18.0));
             }
             Some((_, Err(why))) => note(ui, t, &i18n::tr_dyn(&why), Note::Wrong),
-            Some((_, Ok(None))) => note(ui, t, t!("No Steam profile at that address"), Note::Wrong),
+            Some((Who::Named(_), Ok(None))) => note(ui, t, t!("No Steam profile at that address"), Note::Wrong),
+            Some((_, Ok(None))) => note(ui, t, t!("No profile was found for this code. It may be mistyped."), Note::Wrong),
             Some((who, Ok(Some(user)))) => self.person(ui, t, ctx, &who, &user),
         }
     }
@@ -147,9 +155,10 @@ impl AddFriend {
     fn person(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, who: &Who, user: &FoundUser) {
         ui.add_space(10.0);
         let steam = ui::steam(t);
-        let relation = ctx.state.friends.get(&user.steam_id).copied().unwrap_or(Relationship::None);
+        let relation = relation(ctx.state, user.steam_id);
         let me = user.steam_id == ctx.state.steam_id;
         let friend = relation == Relationship::Friend;
+        let stands = standing(ctx.state, user.steam_id);
         let frame = if steam {
             egui::Frame::new().fill(hex(0x2c3842)).corner_radius(4).inner_margin(15).shadow(Shadow { offset: [0, 4], blur: 20, spread: 0, color: Color32::from_black_alpha(64) })
         } else {
@@ -160,8 +169,12 @@ impl AddFriend {
             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0), Sense::hover());
             let face = Rect::from_min_size(row.min, Vec2::splat(80.0));
             picture(ui, t, face, &user.avatar);
-            let label = if matches!(who, Who::Invite(..)) { t!("Add Friend") } else { t!("Send Invite") };
-            let open = !me && !friend && self.invited != Some(user.steam_id) && ctx.state.online();
+            let label = match who {
+                Who::Invite(..) => t!("Add Friend"),
+                _ if relation == Relationship::RequestRecipient => t!("Accept"),
+                _ => t!("Send Invite"),
+            };
+            let open = stands.is_none() && self.invited != Some(user.steam_id) && ctx.state.online();
             let wide = button_width(ui, t, label);
             let place = Rect::from_center_size(pos2(row.right() - wide / 2.0, row.center().y), vec2(wide, 32.0));
             let room = place.left() - face.right() - 32.0;
@@ -198,6 +211,8 @@ impl AddFriend {
                 note(ui, t, t!("You're already friends with this user"), Note::Plain);
             } else if self.invited == Some(user.steam_id) && !invites && relation == Relationship::RequestInitiator {
                 note(ui, t, &t!("Invite successfully sent to {name}!", name = user.name), Note::Right);
+            } else if let Some(stands) = stands {
+                note(ui, t, stands, Note::Plain);
             }
         });
     }
@@ -274,7 +289,7 @@ impl AddFriend {
         }
         if !text.is_empty() && ctx.state.online() {
             self.searching = Some((text.clone(), page));
-            ctx.send(Command::SearchPeople { text, page });
+            ctx.send(Command::SearchPeople { text, page, language: i18n::language().steam_name().into() });
         }
     }
 
@@ -331,6 +346,7 @@ impl AddFriend {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| ui.label(egui::RichText::new(t!("No one found with that name.")).font(s::font_light(22.0)).color(dim)));
         }
+        self.pending.retain(|id, was| relation(ctx.state, *id) == *was);
         ui.add_enabled_ui(!waits, |ui| people.people.iter().for_each(|user| self.row(ui, t, ctx, user)));
     }
 
@@ -345,20 +361,15 @@ impl AddFriend {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
                 let face = Rect::from_min_size(row.min, Vec2::splat(64.0));
                 picture(ui, t, face, &user.avatar);
-                let relation = ctx.state.friends.get(&user.steam_id).copied().unwrap_or(Relationship::None);
-                let state = match relation {
-                    _ if user.steam_id == ctx.state.steam_id => Some(t!("That's you")),
-                    Relationship::Friend => Some(t!("Friends|search")),
-                    Relationship::RequestInitiator => Some(t!("Invite sent")),
-                    Relationship::Blocked | Relationship::Ignored => Some(t!("Blocked")),
-                    _ => None,
-                };
+                let relation = relation(ctx.state, user.steam_id);
+                let state = standing(ctx.state, user.steam_id);
                 let label = if relation == Relationship::RequestRecipient { t!("Accept") } else { t!("Add as friend") };
                 let wide = state.map_or_else(|| button_width(ui, t, label), |state| ui.painter().layout_no_wrap(state.to_owned(), w::font(13.0), dim).size().x);
                 let place = Rect::from_center_size(pos2(row.right() - wide / 2.0, row.center().y), vec2(wide, 30.0));
                 if let Some(state) = state {
                     s::line(ui.painter(), place.center(), Align::Center, state, w::font(13.0), dim);
-                } else if button_at(ui, t, "add", place, label, ctx.state.online(), true) {
+                } else if button_at(ui, t, "add", place, label, ctx.state.online() && !self.pending.contains_key(&user.steam_id), true) {
+                    self.pending.insert(user.steam_id, relation);
                     ctx.send(Command::AddFriend { steam_id: user.steam_id });
                 }
                 let left = face.right() + 12.0;
@@ -383,6 +394,21 @@ impl AddFriend {
             });
         });
         ui.add_space(10.0);
+    }
+}
+
+fn relation(state: &client::State, id: SteamId) -> Relationship {
+    state.friends.get(&id).copied().unwrap_or(Relationship::None)
+}
+
+/// Why somebody cannot be invited, `None` for those who can.
+fn standing(state: &client::State, id: SteamId) -> Option<&'static str> {
+    match relation(state, id) {
+        _ if id == state.steam_id => Some(t!("That's you")),
+        Relationship::Friend => Some(t!("Friends|search")),
+        Relationship::RequestInitiator => Some(t!("Invite sent")),
+        Relationship::Blocked | Relationship::Ignored => Some(t!("Blocked|search")),
+        _ => None,
     }
 }
 
@@ -614,7 +640,7 @@ mod tests {
 
     #[test]
     fn oneself_and_friends_cannot_be_invited() {
-        for (id, relation, said) in [(ME, None, "This is your own profile."), (ADA, Some(Relationship::Friend), "You're already friends with this user")] {
+        for (id, relation, said) in [(ME, None, "This is your own profile."), (ADA, Some(Relationship::Friend), "You're already friends with this user"), (ADA, Some(Relationship::Blocked), "Blocked"), (ADA, Some(Relationship::RequestInitiator), "Invite sent")] {
             let mut b = Bench::new(Theme::default());
             b.state.friends.extend(relation.map(|r| (id, r)));
             b.page.look_at(&id.to_string());
@@ -624,6 +650,17 @@ mod tests {
             b.sent();
             b.click("Send Invite");
             assert!(b.sent().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_code_without_a_profile_may_be_mistyped() {
+        for (text, said) in [("836957442", "No profile was found for this code. It may be mistyped."), ("steamcommunity.com/id/ada", "No Steam profile at that address")] {
+            let mut b = Bench::new(Theme::default());
+            b.page.look_at(text);
+            (0..8).for_each(|_| _ = b.frame(vec![]));
+            b.page.on_event(&Event::ProfileFound { who: who(text).unwrap(), result: Ok(None) });
+            assert!(b.sees(said), "{text}");
         }
     }
 
@@ -666,12 +703,22 @@ mod tests {
             b.write("Enter your friend's profile name", "ada");
             b.sent();
             b.frame(vec![Input::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-            assert!(matches!(&b.sent()[..], [Command::SearchPeople { text, page: 1 }] if text == "ada"));
+            assert!(matches!(&b.sent()[..], [Command::SearchPeople { text, page: 1, .. }] if text == "ada"));
             let answer = |page, total| Event::PeopleFound { text: "ada".into(), page, result: Ok(PeopleSearch { text: "ada".into(), page, total, people: vec![ada()] }) };
             b.page.on_event(&answer(1, 21));
             assert!(b.sees("Showing 1 - 20 of 21"));
             b.click("Add as friend");
             assert!(matches!(b.sent()[..], [Command::AddFriend { steam_id: ADA }]));
+            b.click("Add as friend");
+            assert!(b.sent().is_empty(), "not twice before Steam's answer");
+            b.state.friends.insert(ADA, Relationship::RequestInitiator);
+            assert!(b.sees("Invite sent"));
+            // She said no, and can be asked again.
+            b.state.friends.remove(&ADA);
+            b.click("Add as friend");
+            b.page.on_event(&Event::FriendRequestRefused);
+            b.click("Add as friend");
+            assert_eq!(b.sent().len(), 2);
             b.click(">");
             assert!(matches!(b.sent()[..], [Command::SearchPeople { page: 2, .. }]));
             b.page.on_event(&answer(2, 21));

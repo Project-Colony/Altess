@@ -1441,8 +1441,8 @@ async fn online(
                     let result = crate::friends_add::find(web.as_deref().ok(), &who).await;
                     sink(Event::ProfileFound { who, result });
                 }),
-                Some(Command::SearchPeople { text, page }) => st.with_web(sink, move |web, sink| async move {
-                    let result = async { crate::friends_add::search(&*web?, &text, page).await }.await;
+                Some(Command::SearchPeople { text, page, language }) => st.with_web(sink, move |web, sink| async move {
+                    let result = async { crate::friends_add::search(&*web?, &text, page, &language).await }.await;
                     sink(Event::PeopleFound { text, page, result });
                 }),
                 Some(Command::LoadFriendInvite { create }) => {

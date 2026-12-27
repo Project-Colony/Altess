@@ -191,7 +191,7 @@ pub enum Command {
     /// Looks for the profile of somebody to add.
     FindProfile { who: friends_add::Who },
     /// People by their name, 20 on each page. The first page is 1.
-    SearchPeople { text: String, page: u32 },
+    SearchPeople { text: String, page: u32, language: String },
     /// The link that invites a friend. `create`: makes a new one, otherwise only
     /// one that is there already is shown.
     LoadFriendInvite { create: bool },

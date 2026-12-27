@@ -111,7 +111,7 @@ impl People {
                 let user = id.map(|id| FoundUser { steam_id: id, name: Some(name(&id)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Isolde".into()), details: "Lisbon, Portugal".into(), ..Default::default() });
                 vec![Event::ProfileFound { who: who.clone(), result: Ok(user) }]
             }
-            Command::SearchPeople { text, page } => {
+            Command::SearchPeople { text, page, .. } => {
                 let person = |n: u64| FoundUser {
                     steam_id: FIRST + 200 + 20 * u64::from(*page) + n,
                     name: format!("{text} {}", ["the Bold", "of Ithaca", "Junior", "77", "again"][n as usize % 5]),

@@ -127,12 +127,20 @@ pub async fn find(web: Option<&Web>, who: &Who) -> Result<Option<FoundUser>, Str
     };
     let answer = http.get(&page).query(&[("xml", "1"), ("l", "english")]).timeout(Duration::from_secs(8)).send().await.map_err(error)?;
     let xml = answer.error_for_status().map_err(error)?.text().await.map_err(error)?;
-    let found = read_profile(&xml)?;
+    let found = if matches!(who, Who::Player(_) | Who::Invite(..)) && belongs_to_nobody(&xml) { None } else { read_profile(&xml)? };
     match (&found, who) {
         // Another person than the one who was asked for must not get the invitation.
         (Some(user), Who::Player(id) | Who::Invite(id, _)) if user.steam_id != *id => Err(NO_LOOKUP.into()),
         _ => Ok(found),
     }
+}
+
+/// Whether this is what Steam answers for a number without an account. Unlike a
+/// name that nobody has, it gets a page that speaks of a failure.
+/// shortcut: a real failure of Steam may look the same, so no text may say for
+/// certain that the account does not exist.
+fn belongs_to_nobody(page: &str) -> bool {
+    page.contains("Failed loading profile data")
 }
 
 fn read_profile(xml: &str) -> Result<Option<FoundUser>, String> {
@@ -150,14 +158,14 @@ fn read_profile(xml: &str) -> Result<Option<FoundUser>, String> {
 }
 
 /// People whose name fits `text`, as Steam's page for that finds them: 20 on each
-/// `page`, the first is 1.
-pub async fn search(web: &Web, text: &str, page: u32) -> Result<PeopleSearch, String> {
+/// `page`, the first is 1. What is said about them is in `language`.
+pub async fn search(web: &Web, text: &str, page: u32, language: &str) -> Result<PeopleSearch, String> {
     let page_text = page.to_string();
     let error = |e: reqwest::Error| {
         tracing::debug!("search for people: {e}");
         BUSY.to_owned()
     };
-    let query = [("text", text), ("filter", "users"), ("sessionid", &web.session_id), ("steamid_user", "false"), ("page", &page_text)];
+    let query = [("text", text), ("filter", "users"), ("sessionid", &web.session_id), ("steamid_user", "false"), ("page", &page_text), ("l", language)];
     let answer = web.http.get(format!("{COMMUNITY}/search/SearchCommunityAjax")).query(&query).timeout(Duration::from_secs(8)).send().await.map_err(error)?;
     let answer: Value = answer.json().await.map_err(error)?;
     read_search(&answer, text, page)
@@ -269,6 +277,7 @@ mod tests {
         let missing = "<response><error><![CDATA[The specified profile could not be found.]]></error></response>";
         assert_eq!(read_profile(missing).unwrap(), None);
         assert!(read_profile("<html>Steam is down</html>").is_err());
+        assert!(belongs_to_nobody("<h1>Sorry!</h1><h3>Failed loading profile data, please try again later.</h3>") && !belongs_to_nobody(xml) && !belongs_to_nobody(missing));
     }
 
     #[test]
