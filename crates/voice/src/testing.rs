@@ -206,7 +206,7 @@ impl FakeSound {
         while Instant::now() < deadline {
             let heard = self.0.lock().unwrap().heard[start..].to_vec();
             let loud = |p: &&[f32]| p.iter().map(|s| s * s).sum::<f32>() / p.len() as f32 > 0.003;
-            let right: Vec<bool> = heard.chunks_exact(FRAME * 5).filter(loud).map(|p| (pitch(p) - hz).abs() < 20.0).collect();
+            let right: Vec<bool> = heard.chunks(FRAME * 5).filter(loud).map(|p| (pitch(p) - hz).abs() < 20.0).collect();
             if right.len() >= 5 && right[right.len() - 5..].iter().filter(|r| **r).count() >= 3 {
                 return true;
             }

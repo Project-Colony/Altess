@@ -228,12 +228,8 @@ struct Sound {
 impl Sound {
     /// The chosen device, or the system's default one if it's gone.
     fn open(direction: c_int, device: Option<&str>) -> Result<Self, String> {
-        match device.map(|d| Self::open_one(direction, Some(d))) {
-            Some(Ok(s)) => return Ok(s),
-            Some(Err(e)) => tracing::info!("voice: the chosen audio device doesn't open ({e}), using the default one"),
-            None => {}
-        }
-        Self::open_one(direction, None)
+        let chosen = device.map(|d| Self::open_one(direction, Some(d)));
+        chosen.and_then(Result::ok).map_or_else(|| Self::open_one(direction, None), Ok)
     }
 
     fn open_one(direction: c_int, device: Option<&str>) -> Result<Self, String> {
@@ -244,7 +240,11 @@ impl Sound {
         let attr = BufferAttr { maxlength: u32::MAX, tlength: 3 * FRAME_BYTES, prebuf: 2 * FRAME_BYTES, minreq: FRAME_BYTES, fragsize: FRAME_BYTES };
         let mut err = 0;
         let stream = unsafe { (api.new)(null(), c"Aurora".as_ptr(), direction, device.as_ref().map_or(null(), |d| d.as_ptr()), c"Voice chat".as_ptr(), &spec, null(), &attr, &mut err) };
-        if stream.is_null() { Err(format!("PulseAudio error {err}")) } else { Ok(Self { api, stream }) }
+        if !stream.is_null() {
+            return Ok(Self { api, stream });
+        }
+        tracing::info!("voice: PulseAudio error {err} for {device:?}");
+        Err(if direction == RECORD { "The microphone didn't open." } else { "The speakers didn't open." }.into())
     }
 
     fn read(&self, frame: &mut [f32]) -> bool {

@@ -6859,10 +6859,17 @@ version = "1.0.0-rc8"
 name = "voice"
 version = "1.0.0-rc8"
 dependencies = [
+ "futures-util",
+ "i18n",
+ "libc",
  "libloading 0.8.9",
  "model",
+ "serde",
  "serde_json",
+ "tokio",
  "tracing",
+ "x11rb",
+ "zbus 5.13.2",
 ]
 
 [[package]]

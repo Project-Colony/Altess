@@ -10,6 +10,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+mod portal;
+#[cfg(target_os = "linux")]
+mod x11;
+
 /// How long the microphone stays as it is after the key was let go.
 const RELEASE: Duration = Duration::from_millis(100);
 /// A second press within this time doesn't mute or unmute again.
@@ -52,6 +57,39 @@ fn find(name: &str) -> Option<&'static Key> {
 /// Is this a key or mouse button that can be chosen?
 pub fn known(name: &str) -> bool {
     find(name).is_some() || BUTTONS.iter().any(|b| b.0 == name)
+}
+
+/// The line that the person has to add to the configuration of the desktop, so
+/// that the key also counts in windows of Wayland: only Hyprland wants one. A
+/// mouse button has none.
+pub fn desktop_line(name: &str) -> Option<String> {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(Into::into).or_else(|| Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".config")))?;
+    let has = |file: &str| config.join("hypr").join(file).is_file();
+    hyprland_line(name, has("hyprland.lua") || !has("hyprland.conf"))
+}
+
+/// `lua` for the form that the configuration of Hyprland has now, otherwise the
+/// older one.
+fn hyprland_line(name: &str, lua: bool) -> Option<String> {
+    let (_, codes, symbol) = find(name)?;
+    // What a letter or a sign is called depends on the layout, its place doesn't.
+    let key = if symbol.len() == 1 || matches!(codes[0], 12 | 13 | 26 | 27 | 39..=41 | 43 | 51..=53 | 86) { format!("code:{}", codes[0] + 8) } else { symbol.to_string() };
+    let target = format!("{}:{SHORTCUT}", app_id());
+    Some(if lua { format!(r#"hl.bind("{key}", hl.dsp.global("{target}"), {{ non_consuming = true, ignore_mods = true }})"#) } else { format!("bindin = , {key}, global, {target}") })
+}
+
+/// The name of the shortcut at the desktop.
+const SHORTCUT: &str = "voice-key";
+
+/// The name of Aurora's desktop entry, which differs between its packages. The
+/// desktop knows a program that has a window by it.
+fn app_id() -> &'static str {
+    const IDS: [&str; 2] = ["io.github.mollie2999.Aurora", "aurora"];
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("XDG_DATA_HOME").map(Into::into).or_else(|| Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".local/share"))).into_iter().collect();
+    let shared = std::env::var_os("XDG_DATA_DIRS").filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    dirs.extend(std::env::split_paths(&shared));
+    IDS.into_iter().find(|id| dirs.iter().any(|d| d.join("applications").join(format!("{id}.desktop")).is_file())).unwrap_or(IDS[0])
 }
 
 // ---------- whether it is held ----------
@@ -129,6 +167,23 @@ impl Follow {
     pub fn next(&self) -> Option<bool> {
         self.rx.try_recv().ok()
     }
+}
+
+/// Follows a key in the windows of other programs.
+#[cfg(target_os = "linux")]
+pub(crate) fn follow_elsewhere(name: &str, state: KeyState) -> Option<Box<dyn Stream>> {
+    struct Both(#[allow(dead_code)] Option<x11::Watch>, #[allow(dead_code)] Option<portal::Watch>);
+    impl Stream for Both {}
+    let codes = find(name).map(|k| k.1).unwrap_or_default();
+    let button = BUTTONS.iter().find(|b| b.0 == name).map(|b| b.1);
+    // Without Wayland X11 sees every window.
+    let desktop = find(name).filter(|_| std::env::var_os("WAYLAND_DISPLAY").is_some());
+    Some(Box::new(Both(x11::Watch::start(codes, button, state.clone()), desktop.and_then(|k| portal::Watch::start(k.2, state)))))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn follow_elsewhere(_name: &str, _state: KeyState) -> Option<Box<dyn Stream>> {
+    None
 }
 
 // ---------- what it does ----------
@@ -253,5 +308,14 @@ mod tests {
         codes.dedup();
         assert_eq!(codes.len(), count);
         assert!(known("Q") && known("Mouse4") && !known("Escape") && !known("Nope"));
+    }
+
+    #[test]
+    fn the_line_for_hyprland_names_the_place_of_a_letter() {
+        let line = |name, lua| hyprland_line(name, lua).unwrap();
+        assert!(line("F9", false).starts_with("bindin = , F9, global, ") && line("F9", false).ends_with(":voice-key"));
+        assert!(line("Q", false).contains("code:24,"), "it is A on a French keyboard");
+        assert!(line("ControlLeft", true).starts_with(r#"hl.bind("Control_L", hl.dsp.global(""#));
+        assert_eq!(hyprland_line("Mouse4", true), None);
     }
 }

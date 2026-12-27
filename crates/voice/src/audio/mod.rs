@@ -57,4 +57,8 @@ impl Backend for System {
     fn open_output(&self, device: Option<&str>, pull: Pull) -> Result<Box<dyn Stream>, String> {
         platform::open_output(device, pull)
     }
+
+    fn follow_key(&self, name: &str, state: KeyState) -> Option<Box<dyn Stream>> {
+        crate::ptt::follow_elsewhere(name, state)
+    }
 }

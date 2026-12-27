@@ -11,3 +11,14 @@ serde_json.workspace = true
 tracing.workspace = true
 # libopus is loaded at run time, and libpulse on Linux.
 libloading = "0.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The key to talk while another program is in front: X11, and the desktop's
+# portal for Wayland.
+x11rb = { version = "0.13", features = ["xinput"] }
+libc = "0.2"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+i18n.workspace = true
