@@ -18,6 +18,8 @@ mod game;
 mod game_menu;
 #[path = "library_home.rs"]
 mod home;
+#[path = "library_recent.rs"]
+mod recent;
 #[path = "library_side.rs"]
 mod side;
 #[path = "settings_library.rs"]
@@ -46,6 +48,7 @@ pub(super) struct State {
     game_menu: game_menu::State,
     dialogs: dialogs::State,
     small_mode: small_mode::State,
+    recent: recent::State,
     /// The game whose properties are on screen.
     pub(super) properties: Option<AppId>,
     /// A window of its own opened something in the main window, which has to come to the front.
@@ -60,6 +63,7 @@ impl State {
 
     pub(super) fn on_event(&mut self, event: &client::Event) {
         use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
+        self.recent.on_event(event);
         match event {
             LoggedIn { steam_id, .. } => self.filter.signed_in(*steam_id),
             Apps(_) | PlayerGames { .. } | FriendApps { .. } | Family { .. } | PreferredCopyChanged { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),

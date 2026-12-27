@@ -531,6 +531,12 @@ fn cloud_pending(me: SteamId) -> Event {
     Event::CloudPending(offline::cloud_pending(me).into_iter().map(|p| p.0).collect())
 }
 
+/// The games that Steam calls private. They are kept for a time without Steam.
+fn private_apps(me: SteamId, list: Vec<AppId>) -> Event {
+    offline::save_private_apps(me, &list);
+    Event::PrivateApps(Some(list))
+}
+
 /// The saves of a game aren't ready for its start: the player is asked, or has
 /// called the start off with `stop`.
 fn hold_start(me: SteamId, report: model::CloudReport, args: crate::LaunchArgs, stop: &std::sync::atomic::AtomicBool, sink: &Sink) {
@@ -1026,7 +1032,7 @@ async fn online(
                         tokio::spawn(async move {
                             // The saves of the last run may still be on their way up.
                             let _guard = lock.lock_owned().await;
-                            sink(Event::CloudSyncing { app_id });
+                            sink(Event::CloudSyncing { app_id, sends: false });
                             let (report, start) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, None, args.cloud_anyway, &stop).await;
                             if start {
                                 sink(Event::CloudReport { report, held_launch: None });
@@ -1320,8 +1326,8 @@ async fn online(
                         tokio::spawn(async move {
                             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
                             // A manual sync works even when automatic sync is off.
-                            sink(Event::CloudSyncing { app_id });
                             let sends = matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync);
+                            sink(Event::CloudSyncing { app_id, sends });
                             let (report, start) = match &then_launch {
                                 Some(args) => crate::cloud_game::before(&conn, &target, mode, keep, args.cloud_anyway, &stop).await,
                                 None if sends => (crate::cloud_game::after(&conn, &target, mode, keep).await, false),
@@ -1353,7 +1359,7 @@ async fn online(
                             sink(Event::Error("Steam Cloud is already syncing this game.".into()));
                             continue;
                         };
-                        sink(Event::CloudSyncing { app_id });
+                        sink(Event::CloudSyncing { app_id, sends: false });
                         let (conn, sink) = (conn.clone(), sink.clone());
                         tokio::spawn(async move {
                             let _guard = guard;
@@ -2687,7 +2693,7 @@ impl Online {
                     sink(Event::NotifyPrefs(Some(crate::notify_prefs::read(&n.preferences))));
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
-                    sink(Event::PrivateApps(Some(crate::private_apps::ids(n.private_apps))));
+                    sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));
                 } else if name.starts_with("FriendMessagesClient.IncomingMessage") {
                     let n: CFriendMessagesIncomingMessageNotification = p.body()?;
                     if !self.personas.contains_key(&n.steamid_friend()) {
@@ -3405,7 +3411,7 @@ impl Online {
     /// Change which games are private, if asked, then read the list. After a
     /// refusal that puts the old marks back.
     fn load_private_apps(&self, change: Option<(Vec<AppId>, bool)>, sink: &Sink) {
-        let (conn, sink) = (self.conn.clone(), sink.clone());
+        let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         if let Some((app_ids, private)) = change.clone() {
             sink(Event::PrivateAppsChanging { app_ids, private });
         }
@@ -3417,7 +3423,7 @@ impl Online {
                 sink(Event::StoreError("Steam didn't change the game's privacy. Try again in a moment.".into()));
             }
             let list = crate::private_apps::list(&conn).await.inspect_err(|e| tracing::warn!("private games: {e}"));
-            sink(Event::PrivateApps(list.ok()));
+            sink(list.map_or(Event::PrivateApps(None), |list| private_apps(me, list)));
         });
     }
 
@@ -5176,10 +5182,15 @@ impl Online {
         if retry && guard.is_none() {
             return;
         }
-        sink(Event::CloudSyncing { app_id });
+        sink(Event::CloudSyncing { app_id, sends: true });
         let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         tokio::spawn(async move {
+            let waited = guard.is_none();
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
+            if waited {
+                // The report of the task before this one said that the sync is over.
+                sink(Event::CloudSyncing { app_id, sends: true });
+            }
             let dir = target.install_dir.clone();
             let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
             if crate::cloud_game::settled(&report) {
@@ -5867,6 +5878,40 @@ mod reorder_tests {
         drop(moving);
         st.settle_leftover(rx.recv().await.unwrap(), &sink, &tx);
         assert!(st.leftover.is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_games_are_known_without_steam_too() {
+        let (me, (tx, mut rx)) = (76561198000000126, tokio::sync::mpsc::unbounded_channel());
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        assert_eq!(crate::offline::private_apps(me), None, "Steam never told");
+        assert!(matches!(super::private_apps(me, vec![620]), crate::Event::PrivateApps(Some(list)) if list == [620]));
+        // Nobody answers this one.
+        let (conn, _) = net::Connection::loopback();
+        session(&conn, me, 76561198000000999).load_private_apps(None, &sink);
+        assert!(matches!(rx.recv().await.unwrap(), crate::Event::PrivateApps(None)));
+        assert_eq!(crate::offline::private_apps(me), Some(vec![620]));
+        super::private_apps(me, Vec::new());
+        assert_eq!(crate::offline::private_apps(me), Some(Vec::new()), "none is private any more");
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_waited_for_another_sync_is_seen() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        let (me, app_id) = (76561198000000125, 4_100_000_002);
+        let st = session(&net::Connection::loopback().0, me, 76561198000000999);
+        let mut state = crate::State::default();
+        // The page of the game looks at the cloud while the game closes.
+        let look = super::cloud_lock(app_id).try_lock_owned().unwrap();
+        let target = crate::cloud::Target { app_id, steam_id: me, install_dir: "/nowhere".into(), steam_root: None, config: None, cell_id: 0, prefix_user: None };
+        st.upload_saves(app_id, target, &sink, false);
+        state.apply(&rx.recv().await.unwrap());
+        state.apply(&crate::Event::CloudReport { report: model::CloudReport { app_id, ..Default::default() }, held_launch: None });
+        assert!(state.cloud_syncing.is_empty() && state.cloud_sending.is_empty());
+        drop(look);
+        state.apply(&rx.recv().await.unwrap());
+        assert!(state.cloud_syncing.contains(&app_id) && state.cloud_sending.contains(&app_id));
     }
 
     /// `me` with one friend, in a game while another session is playing.

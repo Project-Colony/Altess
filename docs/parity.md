@@ -146,6 +146,7 @@ All native, no web view.
 | Per-game toggle, sync before launch and after quit, usage | Done |
 | Conflicts, with a backup of the saves that are replaced here or in the cloud | Done |
 | Saves changed offline upload by themselves once online | Done |
+| Exiting waits up to a minute for saves that are on their way, and asks while a game runs whose saves Aurora sends | Done |
 | Question before a game starts while another computer still has saves to upload | Done |
 | Deleting cloud files | Not yet |
 
@@ -191,7 +192,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | --- | --- |
 | All Steam notification types with game art or avatars, toasts | Done |
 | Where each kind shows: email, pop-up, mobile app, bell | Done in the Steam Desktop theme, not tried with a real account. The choice of wishlist categories is missing |
-| Tray icon with Steam's menu, close to tray | Done |
+| Tray icon with Steam's menu, close to tray, and on Linux the five games played last | Done |
 
 ## Settings, languages, updates
 

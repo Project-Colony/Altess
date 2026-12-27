@@ -213,14 +213,26 @@ fn key_dialog(ui: &mut Ui, dialog: &mut Activate, send: &mut Option<String>) -> 
 
 // ---------- before exiting ----------
 
-/// The question before exiting while something downloads. Steam stops the
-/// download and exits; Aurora can go on without its window.
+/// The question before exiting while something downloads or a game runs whose
+/// saves Aurora sends, then what the exit waits for. Steam stops the download
+/// and exits; Aurora can go on without its window.
 pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
+    if let Some(wait) = &app.exit_wait {
+        let text = app.exit_waits_for(wait);
+        let modal = w::modal(ctx, egui::Id::unique("steam-exit-wait")).show(ctx, |ui| exit_wait(ui, &text));
+        match modal.inner {
+            Some(0) => app.quit(ctx),
+            Some(_) => app.exit_wait = None,
+            None if modal.should_close() => app.exit_wait = None,
+            None => {}
+        }
+        return true;
+    }
     if !app.confirm_exit {
         return true;
     }
-    let (name, tray) = (app.downloading_name(), app.tray.available());
-    let modal = w::modal(ctx, egui::Id::unique("steam-confirm-exit")).show(ctx, |ui| exit_question(ui, &name, tray));
+    let (reasons, tray) = (app.exit_reasons(), app.tray.available());
+    let modal = w::modal(ctx, egui::Id::unique("steam-confirm-exit")).show(ctx, |ui| exit_question(ui, &reasons, tray));
     let answer = match modal.inner {
         Some(0) => Some(ExitAnswer::Exit),
         Some(1) => Some(ExitAnswer::Tray),
@@ -233,11 +245,33 @@ pub fn exit_dialog(app: &mut SteamApp, ctx: &Context) -> bool {
     true
 }
 
-fn exit_question(ui: &mut Ui, name: &str, tray: bool) -> Option<usize> {
+/// Steam's window "Shutdown". Its text names only what goes on; which saves
+/// these are, and what happens to them otherwise, is Aurora's.
+fn exit_wait(ui: &mut Ui, text: &str) -> Option<usize> {
+    ui.set_width(s::dialog_width(ui.ctx(), 552.0));
+    s::dialog_body(ui, |ui| {
+        s::dialog_title(ui, t!("Shutdown"), false);
+        ui.horizontal(|ui| {
+            let (ring, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+            s::busy_ring(ui, ring.center(), 8.0, 2.0);
+            s::dialog_text(ui, t!("Finishing Steam Cloud sync…"));
+        });
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(w::text(text, 14.0, s::TEXT_DIM)).wrap());
+    });
+    s::dialog_buttons(ui, &[(t!("Exit Now"), s::Look::Blue, true), (t!("Cancel"), s::Look::Grey, true)])
+}
+
+fn exit_question(ui: &mut Ui, reasons: &[String], tray: bool) -> Option<usize> {
     ui.set_width(s::dialog_width(ui.ctx(), 600.0));
     s::dialog_body(ui, |ui| {
         s::dialog_title(ui, t!("Exit Aurora"), false);
-        s::dialog_text(ui, &t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = name));
+        for (i, text) in reasons.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(12.0);
+            }
+            s::dialog_text(ui, text);
+        }
     });
     // Without a tray icon the window is minimized instead.
     let on = if tray { t!("Continue in the tray") } else { t!("Minimize and continue") };
@@ -344,10 +378,20 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_that_waits_can_be_ended_or_called_off() {
+        let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_wait(ui, "The saves of Portal 2"), None));
+        assert_eq!(texts[..3], ["Shutdown", "Finishing Steam Cloud sync…", "The saves of Portal 2"]);
+        assert!(["Exit Now", "Cancel"].iter().all(|label| texts[3..].iter().any(|t| t == label)), "{texts:?}");
+        let reasons = ["Hades is still downloading.".to_owned(), "Portal 2 is still running.".to_owned()];
+        let (texts, _) = painted([800.0, 600.0], |ui| assert_eq!(exit_question(ui, &reasons, true), None));
+        assert!(texts[1..3] == reasons, "{texts:?}");
+    }
+
+    #[test]
     fn the_buttons_stand_under_each_other_in_a_narrow_window() {
         // The grey ones: the blue one is a gradient, not a rectangle.
         let buttons = |width: f32| {
-            let (_, rects) = painted([width, 600.0], |ui| _ = exit_question(ui, "Portal 2", true));
+            let (_, rects) = painted([width, 600.0], |ui| _ = exit_question(ui, &["Portal 2 is still downloading.".into()], true));
             rects.into_iter().filter(|r| r.height() == 32.0).collect::<Vec<_>>()
         };
         let wide = buttons(700.0);

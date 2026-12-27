@@ -18,6 +18,7 @@ mod launch_popup;
 mod links;
 mod local_art;
 mod login;
+mod no_answer;
 mod notes;
 mod notify;
 mod offline_ui;
@@ -58,9 +59,17 @@ fn main() -> eframe::Result {
     let activation_token: Option<String> = None;
     let in_tray = std::env::args().any(|a| a == tray::START_ARG).then_some(links::STAY_HIDDEN);
     let request = link.as_deref().or_else(|| links::big_picture_request(std::env::args().skip(1))).or(in_tray).unwrap_or("show");
-    if !separate && links::forward_to_running(request, activation_token.as_deref()) {
-        return Ok(());
-    }
+    // Only one copy runs: a later one hands its link over and exits, also
+    // while the first is still opening. The lock is held until the app quits.
+    let _instance = if separate {
+        None
+    } else {
+        match links::claim_instance(request, activation_token.as_deref()) {
+            links::Instance::Primary(lock) => lock,
+            links::Instance::Exit => return Ok(()),
+            links::Instance::NoAnswer => return no_answer::show(),
+        }
+    };
     // An update downloaded last time installs now, before the app opens.
     if !separate && updater::apply_pending_on_start() {
         return Ok(());
