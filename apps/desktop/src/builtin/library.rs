@@ -3720,7 +3720,7 @@ impl Library {
                     dlg.library = p;
                 }
             }
-            if dlg.has_files() {
+            if dlg.found.as_ref().is_some_and(|f| f.library == dlg.library) {
                 ui.label(w::text(t!("The folder of this game already has files here."), 12.5, t.text_dim));
             }
             if dlg.choose_platform {
@@ -3736,7 +3736,7 @@ impl Library {
             let size = dlg.size(ctx);
             if size > 0 {
                 ui.label(w::text(t!("Space required: {size}", size = ui::bytes(size)), 13.5, t.text));
-                if !dlg.has_files() && fs4_free(&dlg.library).is_some_and(|f| f < size) {
+                if fs4_free(&dlg.library).is_some_and(|f| f + dlg.there(ui.ctx(), &dlg.library) < size) {
                     ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Not enough free space on this drive.")), 13.0, t.danger));
                 }
             }
@@ -4621,12 +4621,41 @@ fn fs4_free(path: &std::path::Path) -> Option<u64> {
     fs4::available_space(path).ok()
 }
 
+/// A library in which the folder of a game has files already.
+#[derive(Clone)]
+pub(crate) struct FoundFiles {
+    pub library: PathBuf,
+    /// How large they are, once they are counted.
+    size: Arc<std::sync::OnceLock<u64>>,
+}
+
+impl FoundFiles {
+    /// Counts them on a thread of its own.
+    fn new(app: &model::OwnedApp, library: &std::path::Path) -> Self {
+        let found = Self { library: library.to_path_buf(), size: Default::default() };
+        let (app, there) = (app.clone(), found.clone());
+        std::thread::spawn(move || there.size.set(client::download::size_there(&app, &there.library)));
+        found
+    }
+
+    /// What `library` holds of the game. It is part of the room that an install
+    /// needs, and the download counts it too before it begins. 0 until it is known.
+    pub(crate) fn there(&self, egui: &egui::Context, library: &std::path::Path) -> u64 {
+        if library != self.library {
+            return 0;
+        }
+        self.size.get().copied().unwrap_or_else(|| {
+            egui.request_repaint_after(std::time::Duration::from_millis(100));
+            0
+        })
+    }
+}
+
 pub(crate) struct InstallDialog {
     app: AppId,
     libraries: Vec<std::path::PathBuf>,
     library: std::path::PathBuf,
-    /// The library in which the folder of the game has files already.
-    found: Option<std::path::PathBuf>,
+    found: Option<FoundFiles>,
     desktop: bool,
     /// The build to download, "windows" or "linux".
     platform: String,
@@ -4643,9 +4672,9 @@ impl InstallDialog {
     pub(crate) fn new(app: AppId, ctx: &Ctx) -> Self {
         let mut dlg = Self::unsearched(app, ctx);
         let owned = ctx.state.apps.as_ref().and_then(|a| a.get(&app));
-        dlg.found = owned.and_then(|o| client::download::library_with_files(o, std::iter::once(&dlg.library).chain(&dlg.libraries))).cloned();
+        dlg.found = owned.and_then(|o| Some(FoundFiles::new(o, client::download::library_with_files(o, std::iter::once(&dlg.library).chain(&dlg.libraries))?)));
         if let Some(found) = &dlg.found {
-            dlg.library = found.clone();
+            dlg.library = found.library.clone();
         }
         dlg
     }
@@ -4664,10 +4693,9 @@ impl InstallDialog {
         Self { app, libraries, library, found: None, desktop: true, platform: "windows".into(), choose_platform, now: false, also: Vec::new() }
     }
 
-    /// The files that are there take part of the room that the game needs. The
-    /// download counts them before it begins.
-    fn has_files(&self) -> bool {
-        self.found.as_ref() == Some(&self.library)
+    /// See [`FoundFiles::there`].
+    fn there(&self, egui: &egui::Context, library: &std::path::Path) -> u64 {
+        self.found.as_ref().map_or(0, |f| f.there(egui, library))
     }
 
     /// Download size of the chosen build (base game, no DLC).
@@ -6865,7 +6893,7 @@ pub(crate) struct InstallPlan {
     /// The one with files of the game, else the usual one.
     pub default: std::path::PathBuf,
     /// The one with files of the game.
-    pub found: Option<std::path::PathBuf>,
+    pub found: Option<FoundFiles>,
     /// Size on disk.
     pub size: u64,
     pub choose_platform: bool,

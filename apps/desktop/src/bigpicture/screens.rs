@@ -1786,9 +1786,9 @@ fn install_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: A
     let tw = f.view.right() - f.pad - tx;
     paint::wrapped(&p, pos2(tx, y), &t!("Install {game}", game = name), w::font_bold(40.0 * s), f.t.text, tw, 2);
     let free = plan.libraries.iter().find(|(l, _)| *l == chosen).map(|(_, f)| *f).unwrap_or(0);
-    // The files that are there take part of the room that the game needs.
-    let found = plan.found.as_ref() == Some(&chosen);
-    let enough = plan.size == 0 || free == 0 || free >= plan.size || found;
+    let found = plan.found.as_ref().filter(|f| f.library == chosen);
+    let there = found.map_or(0, |f| f.there(ui.ctx(), &chosen));
+    let enough = plan.size == 0 || free == 0 || free + there >= plan.size;
     let facts = [
         (t!("SIZE ON DISK"), if plan.size > 0 { ui::bytes(plan.size) } else { t!("Unknown").to_string() }),
         (t!("FREE SPACE THERE"), if free > 0 { ui::bytes(free) } else { "—".to_string() }),
@@ -1801,7 +1801,7 @@ fn install_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: A
     }
     if !enough {
         p.text(pos2(tx, y + 200.0 * s), Align2::LEFT_TOP, t!("There isn't enough free space on this drive."), w::font_semibold(19.0 * s), f.t.danger);
-    } else if found {
+    } else if found.is_some() {
         p.text(pos2(tx, y + 200.0 * s), Align2::LEFT_TOP, t!("The folder of this game already has files here."), w::font_semibold(19.0 * s), f.t.text_dim);
     }
     y = header.bottom() + 50.0 * s;
@@ -1843,7 +1843,7 @@ fn install_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: A
     if go.activated && enough {
         // Revalidate free space on the chosen library right before starting the install.
         let fresh_free = local::manage::available_space(&chosen).unwrap_or(free);
-        if plan.size == 0 || fresh_free == 0 || fresh_free >= plan.size || found {
+        if plan.size == 0 || fresh_free == 0 || fresh_free + there >= plan.size {
             with_library(f.app, f.actions, |lib, cx| lib.install_to(cx, id, chosen.clone(), shortcut, platform));
             bp.install = None;
             bp.install_plan_cache = None;

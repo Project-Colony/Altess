@@ -624,6 +624,12 @@ fn remove_unfinished(req: &InstallRequest, dir: &Path, fresh: bool) {
     tracing::info!("cancelled: removed {} MB of unfinished files in {}", freed / 1_048_576, dir.display());
 }
 
+/// What the folder of a game holds in this library. An install there takes that
+/// much less room, see [`check_size`].
+pub fn size_there(app: &OwnedApp, library: &Path) -> u64 {
+    install_folder_name(app).map_or(0, |folder| dir_size(&library.join("steamapps").join("common").join(folder)))
+}
+
 fn dir_size(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];

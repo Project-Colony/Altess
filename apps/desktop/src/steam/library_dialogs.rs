@@ -360,8 +360,8 @@ impl Library {
             folders.push(Folder { path: path.clone(), name: path.display().to_string(), free: fs4_free(path).unwrap_or(0), total: 0, usual: false });
         }
         let size = dlg.size(ctx) + dlg.also.iter().map(|id| InstallDialog { platform: dlg.platform.clone(), ..InstallDialog::unsearched(*id, ctx) }.size(ctx)).sum::<u64>();
-        let found = dlg.found.clone();
-        let fits = |folder: &Folder| size < folder.free || found.as_ref() == Some(&folder.path);
+        let (found, egui) = (dlg.found.clone(), ui.ctx().clone());
+        let fits = |folder: &Folder| size < folder.free + found.as_ref().map_or(0, |f| f.there(&egui, &folder.path));
         let room = folders.iter().find(|f| f.path == dlg.library).is_some_and(fits);
         let (mut manage, mut go, mut close) = (false, false, false);
         let modal = w::modal(ui.ctx(), egui::Id::unique(("steam-install", id))).show(ui.ctx(), |ui| {
@@ -405,7 +405,7 @@ impl Library {
                 let at = pos2(line.right() - 4.0, line.bottom() - 8.5);
                 let text = s::galley(ui.painter(), at, Align::Max, text, YELLOW);
                 g::paint(ui, Rect::from_center_size(pos2(text.left() - 14.0, at.y - 1.0), Vec2::splat(16.0)), g::ALERT, YELLOW);
-            } else if dlg.has_files() {
+            } else if found.as_ref().is_some_and(|f| f.library == dlg.library) {
                 let text = s::cut(ui.painter(), t!("The folder of this game already has files here."), w::font(12.0), s::TEXT_DIM, line.width());
                 s::galley(ui.painter(), pos2(line.left(), line.bottom() - 8.5), Align::Min, text, s::TEXT_DIM);
             }
@@ -978,18 +978,32 @@ mod tests {
         let other = folders.iter().find(|f| **f != usual).unwrap().clone();
         std::fs::create_dir_all(other.join("steamapps/common/Game 1")).unwrap();
         std::fs::write(other.join("steamapps/common/Game 1/game.pak"), "x").unwrap();
-        // It needs more than any disk has free.
-        let depot = model::DepotInfo { id: 5, manifests: vec![("public".into(), 1, u64::MAX / 2)], ..Default::default() };
+        // It needs more than the disk has free.
+        let depot = model::DepotInfo { id: 5, manifests: vec![("public".into(), 1, fs4_free(&top).unwrap() + (1 << 40))], ..Default::default() };
         bench.state.apps.as_mut().unwrap().get_mut(&1).unwrap().depots = vec![depot];
-        let dialog = bench.with(|_, ctx| InstallDialog::new(1, ctx));
-        assert_eq!((&dialog.library, &dialog.found), (&other, &Some(other.clone())));
-        assert_eq!(bench.with(|_, ctx| InstallDialog::new(2, ctx)).found, None);
-
+        assert!(bench.with(|_, ctx| InstallDialog::new(2, ctx)).found.is_none());
         let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
-        bench.library.install_dialog = Some(dialog);
-        let painted = draw(&mut bench, vec![], install);
+        let open = |bench: &mut Bench| {
+            let dialog = bench.with(|_, ctx| InstallDialog::new(1, ctx));
+            let found = dialog.found.clone().unwrap();
+            assert_eq!((&dialog.library, &found.library), (&other, &other));
+            while found.size.get().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            bench.library.install_dialog = Some(dialog);
+            draw(bench, vec![], install)
+        };
+        // One small file takes no part of that.
         let line = "The folder of this game already has files here.";
+        let painted = open(&mut bench);
+        assert!(!painted.has(line) && painted.has("NOT ENOUGH SPACE"), "{:?}", painted.texts);
+        // Most of the game does (a file without content takes no room).
+        std::fs::File::create(other.join("steamapps/common/Game 1/big.pak")).unwrap().set_len(2 << 40).unwrap();
+        let painted = open(&mut bench);
         assert!(painted.has(line) && !painted.has("NOT ENOUGH SPACE"), "{:?}", painted.texts);
+        // Until they are counted, and in another library, the room has to be free.
+        bench.library.install_dialog.as_mut().unwrap().found.as_mut().unwrap().size = Default::default();
+        assert!(draw(&mut bench, vec![], install).has("NOT ENOUGH SPACE"));
         bench.library.install_dialog.as_mut().unwrap().library = usual;
         let painted = draw(&mut bench, vec![], install);
         assert!(!painted.has(line) && painted.has("NOT ENOUGH SPACE"));
