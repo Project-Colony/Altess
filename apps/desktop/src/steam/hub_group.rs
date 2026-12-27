@@ -864,7 +864,7 @@ pub(super) fn announcements(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut I
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let (list, next) = hv.group_posts(io, g);
         for (i, post) in list.iter().enumerate() {
-            card(hv, ui, t, io, i, post);
+            own::in_view(ui, &post.url, |ui| card(hv, ui, t, io, i, post));
             ui.add_space(58.0);
         }
         match next {

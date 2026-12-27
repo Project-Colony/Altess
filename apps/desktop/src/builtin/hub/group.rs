@@ -154,6 +154,24 @@ pub(super) fn day_in(event: &hub::EventLine, (year, month): (i64, u32)) -> Optio
     ((y, m) == (year, month)).then_some(day)
 }
 
+/// Draw something of a long list, or leave the room it took when it is far out
+/// of view: the texts of a hundred announcements take longer than a frame has.
+/// What is next to the view is drawn, so that the keyboard finds it.
+pub(super) fn in_view(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    ui.push_id(name, |ui| {
+        let (id, wide, from) = (ui.scope_id().with("room"), ui.available_width(), ui.cursor().min);
+        let near = ui.clip_rect().expand(ui.clip_rect().height());
+        let room = ui.data(|d| d.get_temp::<egui::Vec2>(id)).filter(|room| room.x == wide && !near.intersects(Rect::from_min_size(from, *room)));
+        if let Some(room) = room {
+            ui.allocate_space(room);
+            return;
+        }
+        add(ui);
+        let high = ui.min_rect().height();
+        ui.data_mut(|d| d.insert_temp(id, vec2(wide, high)));
+    });
+}
+
 /// What comes after the announcements that are here.
 pub(super) enum Next {
     More,
@@ -504,7 +522,7 @@ fn side(ui: &mut Ui, t: &Theme, io: &mut Io, g: &Group) {
 fn posts(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &Group) {
     let (list, next) = hv.group_posts(io, g);
     for post in &list {
-        w::card(t).show(ui, |ui| {
+        in_view(ui, &post.url, |ui| _ = w::card(t).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(w::text_bold(&post.title, 18.0, t.text)).wrap());
             ui.label(w::text(ui::date(post.time), 12.0, t.text_faint));
@@ -520,7 +538,7 @@ fn posts(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, g: &Group) {
                     talk_about(io, post);
                 }
             });
-        });
+        }));
         ui.add_space(10.0);
     }
     match next {
@@ -743,6 +761,36 @@ mod tests {
             hub::EventLine { time: 2 * clock - local_time(clock), ..Default::default() }
         };
         assert_eq!([noon(2026, 12, 31), noon(2027, 1, 1), noon(2025, 12, 31)].map(|e| day_in(&e, (2026, 12))), [Some(31), None, None]);
+    }
+
+    #[test]
+    fn what_is_far_out_of_view_keeps_its_room_and_is_not_drawn() {
+        let ctx = egui::Context::default();
+        let frame = |offset: f32| {
+            let (mut drawn, mut end) = (Vec::new(), 0.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().vertical_scroll_offset(offset).show(ui, |ui| {
+                    for i in 0..50 {
+                        in_view(ui, &i.to_string(), |ui| {
+                            drawn.push(i);
+                            ui.allocate_space(vec2(100.0, 90.0 + i as f32));
+                        });
+                    }
+                    end = ui.cursor().top() + offset;
+                });
+            });
+            out.textures_delta.clear();
+            (drawn, end)
+        };
+        let (all, end) = frame(0.0);
+        assert_eq!(all, (0..50).collect::<Vec<_>>(), "each one is measured once");
+        let (top, same) = frame(0.0);
+        assert!(top.len() < 9 && top[0] == 0, "{top:?}");
+        assert_eq!(end, same);
+        let (middle, same) = frame(2500.0);
+        assert!(middle.len() < 12 && middle[0] > 15, "{middle:?}");
+        assert_eq!(end, same);
     }
 
     #[test]
