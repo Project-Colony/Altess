@@ -1366,7 +1366,7 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
     if allowed {
         outgoing::drop_hint(ui, t, all);
         over_field(ui, input);
-        names.show(ui, t, field_id, input, field);
+        command = names.show(ui, t, field_id, input, field).or(command);
     }
 
     let mut out = Entered { top: block.top(), began: before == 0 && !input.is_empty(), send: command };

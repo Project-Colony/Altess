@@ -67,6 +67,44 @@ fn details(ctx: &Context, state: &State, app: u32) -> Found {
     None
 }
 
+/// The games whose name fits a word, by that word and the language.
+type Games = HashMap<(String, &'static str), Vec<(u32, String)>>;
+static GAMES: LazyLock<Mutex<Games>> = LazyLock::new(Default::default);
+
+/// The games of the store that fit `name`. None while the store is asked: once for
+/// each word, after 0.3 seconds without a new letter.
+pub fn games(ctx: &Context, state: &State, name: &str) -> Vec<(u32, String)> {
+    const PAUSE: f64 = 0.3;
+    let key = (name.trim().to_lowercase(), i18n::language().steam_name());
+    if key.0.is_empty() {
+        return Vec::new();
+    }
+    if let Some(found) = GAMES.lock().unwrap().get(&key) {
+        return found.clone();
+    }
+    let (since, now) = (Id::unique("chat-store-search"), ctx.input(|i| i.time));
+    let waited = ctx.data(|d| d.get_temp::<(String, f64)>(since)).filter(|(word, _)| *word == key.0).map(|(_, at)| now - at);
+    if waited.is_none_or(|waited| waited < PAUSE) {
+        if waited.is_none() {
+            ctx.data_mut(|d| d.insert_temp(since, (key.0, now)));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE - waited.unwrap_or(0.0) + 0.02));
+        return Vec::new();
+    }
+    let Some(runtime) = RUNTIME.get() else { return Vec::new() };
+    GAMES.lock().unwrap().insert(key.clone(), Vec::new());
+    let country = state.store_country().unwrap_or_else(|| "us".into()).to_lowercase();
+    let (ctx, window) = (ctx.clone(), ctx.viewport_id());
+    runtime.spawn(async move {
+        match StoreClient::new(&country, key.1).search(&key.0).await {
+            Ok(found) => _ = GAMES.lock().unwrap().insert(key, found.into_iter().take(10).map(|game| (game.app_id, game.name)).collect()),
+            Err(e) => tracing::debug!("store search for {}: {e}", key.0),
+        }
+        ctx.request_repaint_of(window);
+    });
+    Vec::new()
+}
+
 struct Look {
     steam: bool,
     words: Color32,
@@ -546,6 +584,11 @@ pub(crate) mod tests {
     /// What the store would have said about `app`, for a test that draws its card.
     pub fn know(app: u32, details: Result<Details, ()>) {
         STORE.lock().unwrap().insert((app, i18n::language().steam_name()), Some(details.map(Arc::new)));
+    }
+
+    /// What the store would have found for `name`.
+    pub fn know_games(name: &str, games: &[(u32, &str)]) {
+        GAMES.lock().unwrap().insert((name.into(), i18n::language().steam_name()), games.iter().map(|(app, name)| (*app, (*name).into())).collect());
     }
 
     /// Draws `add` twice, with the pointer at `at`, pressed in the second frame.

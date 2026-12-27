@@ -3171,6 +3171,7 @@ pub mod chat {
         let mut media = Vec::new();
         let mut open_url: Option<(Option<String>, usize)> = None;
         let mut open_img: Option<(Option<String>, String)> = None;
+        let mut giphy = None;
         let mut rest = raw;
         while let Some(c) = rest.chars().next() {
             // Steam escapes a literal "[" as "\[".
@@ -3204,12 +3205,19 @@ pub mod chat {
                                     .map(|v| v.trim().trim_matches('"').to_string())
                                     .filter(|v| !v.is_empty())
                                     .or_else(|| attr(tag, "src"));
-                                open_img = Some((src, String::new()));
+                                // For a page with a picture Steam names the picture apart. Its own
+                                // copy is as good, and tells no other server who looks at it.
+                                let small = attr(tag, "thumbnail_src").filter(|small| {
+                                    let own = url_host(small).is_some_and(is_trusted_media_host);
+                                    own || is_safe_http_url(small) && !src.as_deref().is_some_and(has_image_extension)
+                                });
+                                giphy = attr(tag, "giphy_search").map(|search| format!("/giphy {search}"));
+                                open_img = Some((small.or(src), String::new()));
                             }
                             "img" if closing => {
                                 if let Some((src, inner)) = open_img.take() {
                                     let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
-                                    push_media_classified(&mut media, &url, None, true);
+                                    push_media_classified(&mut media, &url, giphy.take(), true);
                                 }
                             }
                             "url" if !closing => {
@@ -3448,6 +3456,12 @@ pub mod chat {
             assert_eq!(p_img.media.len(), 1);
             assert_eq!(p_img.media[0].kind, ChatMediaKind::Image);
             assert!(p_img.media[0].trusted);
+
+            let seen = |raw: &str| parse_message(raw).media.into_iter().map(|m| (m.url, m.label, m.trusted)).collect::<Vec<_>>();
+            assert_eq!(seen(r#"[img src="https://giphy.com/gifs/x1" thumbnail_src="https://media.giphy.com/media/x1/giphy.gif" giphy_search="two cats"][/img]"#), [("https://media.giphy.com/media/x1/giphy.gif".into(), Some("/giphy two cats".into()), false)]);
+            // Steam's own copy of a picture comes first, and no other address.
+            assert_eq!(seen(r#"[img src="https://i.example/a.png" thumbnail_src="https://images.steamusercontent.com/p/a"][/img]"#), [("https://images.steamusercontent.com/p/a".into(), None, true)]);
+            assert_eq!(seen(r#"[img src="https://i.example/a.png" thumbnail_src="https://other.example/a.png"][/img]"#), [("https://i.example/a.png".into(), None, false)]);
 
             let p_ext = parse_message("look https://example.com/pic.jpg.");
             assert_eq!(p_ext.media.len(), 1);

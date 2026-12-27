@@ -566,10 +566,11 @@ fn message_feed(
                         )
                         .with_edit_menu();
                     let send = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if let Some(command) = emoticon_menu(ui, t, state, client, field, input) {
-                        client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text: command });
+                    let picked = emoticon_menu(ui, t, state, client, field, input);
+                    let command = names.show(ui, t, field, input, edit.rect.expand2(vec2(0.0, 8.0)));
+                    for text in picked.into_iter().chain(command) {
+                        client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text });
                     }
-                    names.show(ui, t, field, input, edit.rect.expand2(vec2(0.0, 8.0)));
                     chat_attachment_menu(ui, t, state, client, recipient, in_overlay, field, input, edit.rect);
                     let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !input.trim().is_empty() {

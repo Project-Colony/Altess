@@ -696,6 +696,10 @@ pub fn render_media(ui: &mut Ui, t: &Theme, media: &[ChatMedia]) {
         match m.kind {
             ChatMediaKind::Image => {
                 ui.add_space(4.0);
+                // What was asked of Giphy stands over what it found.
+                if let Some(asked) = m.label.as_deref().filter(|label| label.starts_with("/giphy ")) {
+                    ui.add(egui::Label::new(w::text(asked, 14.0, t.text)).wrap());
+                }
                 if m.trusted || revealed.contains(&m.url) {
                     let width = ui.available_width().clamp(1.0, 320.0);
                     let sized = sized_images::inline_url(&m.url, width, 240.0, ppp);

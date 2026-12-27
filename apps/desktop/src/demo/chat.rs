@@ -85,6 +85,8 @@ pub fn answer(sent: &str, now: u64) -> String {
         "/sticker" => format!(r#"[sticker type="{rest}" limit="0"][/sticker]"#),
         "/roomeffect" => format!(r#"[roomeffect type="{rest}"][/roomeffect]"#),
         "/spoiler" | "/quote" | "/code" | "/pre" => format!("[{0}]{rest}[/{0}]", &command[1..]),
+        // The page and the picture are invented; Steam's servers ask Giphy.
+        "/giphy" => format!(r#"[img src="https://giphy.com/gifs/demo" thumbnail_src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/620/header.jpg" giphy_search="{rest}"][/img]"#),
         "/flip" => format!(r#"[flip result="{}"][/flip]"#, if now % 2 == 0 { "heads" } else { "tails" }),
         "/random" => {
             let (min, max) = rest.split_once('-').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))).unwrap_or((1, rest.trim().parse().unwrap_or(100)));

@@ -430,10 +430,11 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                     client.send(Command::Typing { to: friend });
                 }
                 let send = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if let Some(command) = emoticon_menu(ui, t, state, client, field, input) {
-                    client.send(Command::SendMessage { to: friend, text: command });
+                let picked = emoticon_menu(ui, t, state, client, field, input);
+                let command = names.show(ui, t, field, input, r.rect.expand2(vec2(0.0, 8.0)));
+                for text in picked.into_iter().chain(command) {
+                    client.send(Command::SendMessage { to: friend, text });
                 }
-                names.show(ui, t, field, input, r.rect.expand2(vec2(0.0, 8.0)));
                 chat_attachment_menu(ui, t, state, client, ChatRecipient::Friend(friend), in_overlay, field, input, r.rect);
                 let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                 if (send || clicked) && !input.trim().is_empty() {
