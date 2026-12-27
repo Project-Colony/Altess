@@ -6861,6 +6861,46 @@ mod reorder_tests {
     }
 
     #[tokio::test]
+    async fn a_new_connection_leaves_its_own_number_out_of_the_computers() {
+        use proto::webui::{CClientCommGetAllClientLogonInfoResponse as Computers, CClientCommGetAllClientLogonInfoResponseSession as Session};
+        let me = 76561198000000129;
+        let (old, mut old_sent) = net::Connection::loopback();
+        let mut st = session(&old, me, 76561198000000999);
+        let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = events_tx.send(e));
+        let mut computers = async |st: &super::Online, sent: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>| {
+            st.remote_pcs.look(&st.conn, &sink);
+            loop {
+                let mut p = net::Packet::decode(&sent.recv().await.unwrap()).unwrap().unwrap();
+                if p.header.target_job_name() == "ClientComm.GetAllClientLogonInfo#1" {
+                    let sessions = [7, 9].map(|id| Session { client_instanceid: Some(id), machine_name: Some(format!("pc {id}")), device_type: Some(1), ..Default::default() }).into();
+                    p.header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(1), ..Default::default() };
+                    st.conn.receive(net::Packet { body: proto::Message::encode_to_vec(&Computers { sessions, refetch_interval_sec: None }), ..p });
+                    break;
+                }
+            }
+            loop {
+                if let crate::Event::RemotePcs(pcs) = events.recv().await.unwrap() {
+                    return pcs;
+                }
+            }
+        };
+        let ids = |pcs: &[crate::client_comm::Pc]| pcs.iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(&computers(&st, &mut old_sent).await), [7, 9], "Steam gave this session no number");
+        let (conn, mut sent) = net::Connection::loopback();
+        st.reconnected(conn, super::Logon { steam_id: me, heartbeat: 60, cell_id: 0, public_ip: 0, instance: 9 }, &(std::sync::Arc::new(|_| {}) as crate::Sink));
+        let pcs = computers(&st, &mut sent).await;
+        assert_eq!(ids(&pcs), [7]);
+
+        // Another account has other computers.
+        let mut state = crate::State::default();
+        for (event, left) in [(crate::Event::LoggedIn { steam_id: me, account: "a".into() }, 0), (crate::Event::RemotePcs(pcs), 1), (crate::Event::LoggedIn { steam_id: me, account: "a".into() }, 1), (crate::Event::LoggedIn { steam_id: 5, account: "b".into() }, 0)] {
+            state.apply(&event);
+            assert_eq!(state.remote_pcs.len(), left);
+        }
+    }
+
+    #[tokio::test]
     async fn presence_resync_and_playing_session_state_unblock() {
         let me: model::SteamId = 76561198000000123;
         let friend: model::SteamId = 76561198000000999;
