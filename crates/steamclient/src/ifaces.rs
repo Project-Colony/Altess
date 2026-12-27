@@ -11,8 +11,11 @@
 use crate::protocol::{Friend, Reply, Request, Session};
 use crate::state::{self, Bytes, Global, cb, lock};
 use crate::vt::Fp;
+use std::collections::BTreeSet;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 pub(crate) type This = *mut c_void;
 
@@ -239,21 +242,44 @@ extern "C" fn has_session(_t: This) -> bool {
 
 // ----------------------------------------------------------- ISteamClient
 
-extern "C" fn c_create_pipe(_t: This) -> i32 {
-    1
+/// Every pipe has a number of its own: a game server in the game opens and closes one while the game goes on.
+static LAST_PIPE: AtomicI32 = AtomicI32::new(0);
+/// The pipes that the player is connected on. With the last of them the game leaves Steam.
+static PLAYER_PIPES: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+pub(crate) fn new_pipe() -> i32 {
+    LAST_PIPE.fetch_add(1, Ordering::Relaxed) + 1
 }
-extern "C" fn c_release_pipe(_t: This, _pipe: i32) -> bool {
-    crate::layout::leave();
+
+pub(crate) fn connect_player(pipe: i32) {
+    PLAYER_PIPES.lock().unwrap_or_else(|e| e.into_inner()).insert(pipe);
+    crate::layout::come_back();
+}
+
+pub(crate) fn release_pipe(pipe: i32) {
+    let mut pipes = PLAYER_PIPES.lock().unwrap_or_else(|e| e.into_inner());
+    let last = pipes.remove(&pipe) && pipes.is_empty();
+    drop(pipes);
+    if last {
+        crate::layout::leave();
+    }
+}
+
+extern "C" fn c_create_pipe(_t: This) -> i32 {
+    new_pipe()
+}
+extern "C" fn c_release_pipe(_t: This, pipe: i32) -> bool {
+    release_pipe(pipe);
     true
 }
-extern "C" fn c_connect_global(_t: This, _pipe: i32) -> i32 {
-    crate::layout::come_back();
+extern "C" fn c_connect_global(_t: This, pipe: i32) -> i32 {
+    connect_player(pipe);
     if state::ensure_session() { 1 } else { 0 }
 }
 /// Used by game servers (SteamGameServer_Init); they get a user that can't
 /// do much, like an anonymous server.
 extern "C" fn c_create_local(_t: This, pipe: *mut i32, _account_type: i32) -> i32 {
-    put(pipe, 1);
+    put(pipe, new_pipe());
     1
 }
 extern "C" fn c_release_user(_t: This, _pipe: i32, _user: i32) {}

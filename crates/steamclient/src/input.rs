@@ -72,9 +72,10 @@ extern "C" fn yes() -> bool {
     true
 }
 
-/// The game is done with the controller: nothing that its layout holds may stay down.
+/// The game is done with its own controller calls: nothing that the layout holds may stay down. The layout itself goes
+/// on, because a game that found no controller here plays with the keys and the pad that the layout makes.
 extern "C" fn shutdown() -> bool {
-    crate::layout::leave();
+    crate::layout::release();
     true
 }
 

@@ -2,7 +2,7 @@
 //! the keyboard. What was pressed is remembered so that it can be released.
 use crate::{layout, overlay, pads};
 use std::{collections::BTreeSet, mem::size_of, thread, time::Duration};
-use vdf::controller::engine::{Key, Menu, Outbox};
+use vdf::controller::engine::{Key, Menu};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::{
@@ -111,11 +111,7 @@ fn run() {
     let mut menus = Vec::new();
     loop {
         let active = layout::runs() && game_has_focus();
-        if had_focus && !active {
-            layout::release();
-        }
-        had_focus = active;
-        let out = if active { layout::outbox(&pads::steam_input_pads()) } else { Outbox::default() };
+        let out = layout::outbox(active, &mut had_focus, pads::steam_input_pads);
         held.retain(|key| out.held.contains(key) || !event(*key, false).is_some_and(send));
         for key in out.held {
             if !held.contains(&key) && game_has_focus() && event(key, true).is_some_and(send) {

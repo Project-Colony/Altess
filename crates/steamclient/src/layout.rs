@@ -48,7 +48,12 @@ pub(crate) fn set(layout: Option<Arc<Layout>>) {
 
 /// Forget what the layout holds: the game ends or another window has the keyboard.
 pub(crate) fn release() {
-    runner().seats.release();
+    let mut runner = runner();
+    runner.seats.release();
+    // The layers go with it. Those that the game asked for come back with its next question.
+    for (_, layers) in runner.callers.iter_mut().filter_map(|caller| caller.asked.as_mut()) {
+        layers.clear();
+    }
 }
 
 /// The controller that the game gets, without its number of changes.
@@ -98,9 +103,18 @@ pub(crate) fn pad(slot: usize, entry: &SteamInputPad, motion: Option<([f32; 3], 
     Some(Pad { packet: caller.packet, ..pad })
 }
 
-/// Step every controller and take what the keyboard and the mouse have to do.
+/// Step every controller and take what the keyboard and the mouse have to do: nothing while the game does not have the
+/// keyboard (`active`). The game goes on reading its controllers then, so the layout goes on too, and what it wanted to
+/// move or to press meanwhile is dropped on both ways.
 #[cfg_attr(not(windows), allow(dead_code))] // the sender runs on Windows and under Proton only
-pub(crate) fn outbox(pads: &[Option<SteamInputPad>; 4]) -> Outbox {
+pub(crate) fn outbox(active: bool, was_active: &mut bool, pads: impl FnOnce() -> [Option<SteamInputPad>; 4]) -> Outbox {
+    if active != std::mem::replace(was_active, active) {
+        release();
+    }
+    if !active {
+        return Outbox::default();
+    }
+    let pads = pads();
     let motions: [_; 4] = std::array::from_fn(|i| pads[i].and_then(|_| crate::pads::motion(i)));
     let mut runner = runner();
     for (slot, entry) in pads.iter().enumerate() {
@@ -168,6 +182,45 @@ fn want(engine: &mut Engine, before: Option<&(String, Vec<String>)>, (set, layer
 mod tests {
     use super::*;
     use vdf::controller::LayoutDocument;
+
+    /// The one test that uses the controllers of this process.
+    #[test]
+    fn the_layout_waits_for_the_keyboard_and_goes_on_after_a_game_server() {
+        let doc = LayoutDocument::parse(r#""controller_mappings" { "action_layers" { "Aim" { } } "group" { "id" "0" "mode" "joystick_mouse" }
+            "group" { "id" "1" "mode" "four_buttons" "inputs" { "button_a" { "activators" { "Full_Press" { "bindings" { "binding" "mouse_wheel SCROLL_UP" "binding" "controller_action SCREENSHOT" } } } } } }
+            "preset" { "id" "0" "name" "Play" "group_source_bindings" { "0" "right_joystick active" "1" "button_diamond active" } } "preset" { "id" "1" "name" "Aim" } }"#);
+        set(Some(Arc::new(Layout::read(&doc.unwrap()))));
+        let entry = |rx: i16, buttons: u16| SteamInputPad::from(pads_shm::State { rx, buttons, device_id: 3, ..Default::default() });
+        let wanted = ("Play".to_string(), vec!["Aim".to_string()]);
+        let layers = || actions(0, &entry(0, 0), &wanted, |engine| engine.sets().1.len()).unwrap();
+        assert_eq!(layers(), 1);
+
+        // The game has the keyboard, loses it to the overlay and goes on reading its pad.
+        let mut was = false;
+        let mut take = |active, entry: SteamInputPad| outbox(active, &mut was, || [Some(entry), None, None, None]);
+        take(true, entry(20_000, 0));
+        for n in 0..6 {
+            std::thread::sleep(Duration::from_millis(5));
+            assert_eq!(take(false, entry(20_000, 0)), Outbox::default());
+            pad(0, &entry(20_000, if n == 3 { 0x1000 } else { 0 }), None);
+        }
+        let back = take(true, entry(0, 0));
+        assert_eq!((back.mouse, back.wheel, back.screenshot), ([0.0; 2], 0, false));
+        assert_eq!(layers(), 1, "the layer of the game is there again");
+
+        // A game server in the game has a pipe of its own. Only the end of the player's one is the end of the game.
+        use crate::ifaces::{connect_player, new_pipe, release_pipe};
+        let (player, server) = (new_pipe(), new_pipe());
+        connect_player(player);
+        assert!(runs());
+        release_pipe(server);
+        assert!(runs());
+        release_pipe(player);
+        assert!(!runs());
+        connect_player(new_pipe());
+        assert!(runs());
+        set(None);
+    }
 
     #[test]
     fn the_game_changes_only_what_it_asks_anew() {
