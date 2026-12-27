@@ -84,7 +84,7 @@ impl Store {
             View::Section(id) => self.steam_section(ui, t, &id),
             View::Search(_) | View::Creator(..) => self.steam_results(ui),
             View::Browse => self.browse_page(ui, t, ctx),
-            View::Wishlist => self.steam_wishlist(ui, t, ctx),
+            View::Wishlist | View::WishlistOf(_) => self.steam_wishlist(ui, t, ctx),
             View::Cart => self.steam_cart(ui, t, ctx),
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;

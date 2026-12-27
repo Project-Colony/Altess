@@ -2217,6 +2217,7 @@ async fn online(
                     });
                 }
                 Some(Command::LoadWishlist) => st.load_wishlist(sink),
+                Some(Command::LoadUserWishlist { steam_id }) => st.load_user_wishlist(steam_id, sink),
                 Some(Command::WishlistAdd { app_id }) => st.wishlist_change(app_id, true, sink),
                 Some(Command::WishlistRemove { app_id }) => st.wishlist_change(app_id, false, sink),
                 Some(Command::WishlistMove { app_id, to }) => st.wishlist_move(app_id, to, sink),
@@ -3725,6 +3726,16 @@ impl Online {
                 Ok(r) => sink(Event::Wishlist(wishlist_in_order(&r.items))),
                 Err(e) => sink(Event::StoreError(e.to_string())),
             }
+        });
+    }
+
+    /// The same service as for the account's own, with another SteamID.
+    fn load_user_wishlist(&self, steam_id: SteamId, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        tokio::spawn(async move {
+            use proto::webui::*;
+            let answer = conn.call::<_, CWishlistGetWishlistResponse>("Wishlist.GetWishlist#1", &CWishlistGetWishlistRequest { steamid: Some(steam_id) }).await;
+            sink(Event::UserWishlist { steam_id, result: wishlist_shown(answer) });
         });
     }
 
@@ -7680,6 +7691,28 @@ fn wishlist_in_order(items: &[proto::webui::CWishlistGetWishlistResponseWishlist
         items.iter().map(|i| crate::wishlist::Ranked { app_id: i.appid(), priority: i.priority(), added: i.date_added() as u64 }).collect();
     crate::wishlist::sort(&mut ranked);
     ranked.into_iter().map(|r| (r.app_id, r.added)).collect()
+}
+
+/// Somebody's wishlist as Steam shows it. A hidden one comes empty, so a refusal counts as that too.
+fn wishlist_shown(answer: net::Result<proto::webui::CWishlistGetWishlistResponse>) -> Result<Vec<(AppId, u64)>, String> {
+    match answer {
+        Ok(r) => Ok(wishlist_in_order(&r.items)),
+        Err(net::Error::EResult(eresult::ACCESS_DENIED, _)) => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_wishlist_that_is_hidden_is_an_empty_one() {
+    use proto::webui::*;
+    let item = |appid, priority, date_added| CWishlistGetWishlistResponseWishlistItem { appid: Some(appid), priority: Some(priority), date_added: Some(date_added) };
+    // By rank. Games without one stand at the end.
+    let answer = CWishlistGetWishlistResponse { items: vec![item(10, 0, 5), item(20, 2, 6), item(30, 1, 7)] };
+    assert_eq!(wishlist_shown(Ok(answer)), Ok(vec![(30, 7), (20, 6), (10, 5)]));
+    assert_eq!(wishlist_shown(Ok(Default::default())), Ok(vec![]));
+    assert_eq!(wishlist_shown(Err(net::Error::EResult(eresult::ACCESS_DENIED, String::new()))), Ok(vec![]));
+    assert!(wishlist_shown(Err(net::Error::Timeout)).is_err());
 }
 
 /// The games of an account, or why Steam does not tell them ("private").

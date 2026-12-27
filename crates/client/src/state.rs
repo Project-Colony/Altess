@@ -163,6 +163,8 @@ pub struct State {
     /// Proton versions and runtimes that Steam lists for Linux.
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
+    /// Wishlists of other people, in their order. One that is hidden is empty.
+    pub user_wishlists: crate::read_cache::ReadCache<SteamId, Result<Vec<(AppId, u64)>, String>, 64>,
     pub cart: Option<Vec<model::CartLine>>,
     /// The packages the account has a license of. A game can come in several.
     pub packages: std::collections::HashSet<u32>,
@@ -1042,6 +1044,7 @@ impl State {
                 }
             }
             Event::Wishlist(w) => self.wishlist = Some(w.clone()),
+            Event::UserWishlist { steam_id, result } => self.user_wishlists.insert(*steam_id, result.clone()),
             Event::Cart(c) => self.cart = Some(c.clone()),
             Event::Unhandled { .. } => {}
             Event::Voice(e) => match e {

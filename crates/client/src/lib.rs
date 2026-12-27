@@ -507,6 +507,8 @@ pub enum Command {
     /// The game's own Workshop tag groups (for filters).
     LoadWorkshopTags { app_id: AppId, language: String },
     LoadWishlist,
+    /// The wishlist of somebody else.
+    LoadUserWishlist { steam_id: SteamId },
     WishlistAdd { app_id: AppId },
     WishlistRemove { app_id: AppId },
     /// Put wishlisted `app_id` at `to` (0-based in "Your rank" order).
@@ -739,6 +741,7 @@ impl std::fmt::Debug for Command {
             Command::DownloadControllerLayout { key, id } => f.debug_tuple("DownloadControllerLayout").field(key).field(id).finish(),
             Command::LoadWorkshopTags { app_id, language } => f.debug_struct("LoadWorkshopTags").field("app_id", app_id).field("language", language).finish(),
             Command::LoadWishlist => f.write_str("LoadWishlist"),
+            Command::LoadUserWishlist { steam_id } => f.debug_struct("LoadUserWishlist").field("steam_id", steam_id).finish(),
             Command::WishlistAdd { app_id } => f.debug_struct("WishlistAdd").field("app_id", app_id).finish(),
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
@@ -1060,6 +1063,8 @@ pub enum Event {
     WorkshopTags { app_id: AppId, result: Result<Vec<model::WorkshopTagCategory>, String> },
     /// (app id, date added)
     Wishlist(Vec<(AppId, u64)>),
+    /// Empty also when Steam does not show it to this account.
+    UserWishlist { steam_id: SteamId, result: Result<Vec<(AppId, u64)>, String> },
     /// The games marked as private; `None` when Steam didn't give the list.
     PrivateApps(Option<Vec<AppId>>),
     /// A change of that list is in flight ([`Event::PrivateApps`] follows).
