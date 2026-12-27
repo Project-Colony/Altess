@@ -768,8 +768,8 @@ impl Extension for Library {
                 } else if self.full_told.insert(report.app_id) {
                     ctx.toast(t!("{name}: Steam Cloud is full for this game. Saves that are only on this PC: {n}", name = name, n = report.left_out.len()));
                 }
-                if let Some((_, e)) = report.errors.first() {
-                    ctx.toast(cloud::error_text(e));
+                if let Some((name, e)) = report.errors.first() {
+                    ctx.toast(cloud::error_text(name, e));
                 }
             }
             _ => {}

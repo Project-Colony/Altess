@@ -170,7 +170,7 @@ pub fn tr_dyn(english: &str) -> String {
 
 /// Errors that have a value in them, mostly of a download, a move or an upload. They come
 /// as whole sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 19] = [
+const WITH_VALUES: [&str; 20] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -187,6 +187,7 @@ const WITH_VALUES: [&str; 19] = [
     "Steam Chat couldn't start the upload ({why}).",
     "Steam Chat rejected the upload session ({why}).",
     "Steam Chat couldn't deliver the attachment ({why}).",
+    "completing cloud batch: {why}",
     "Couldn't start Steam: {why}",
     "Couldn't start Steam Link: {why}",
     "The official Steam client uses the account {name}, and Aurora uses another one. Sign in to Steam with Aurora's account, then try again.",

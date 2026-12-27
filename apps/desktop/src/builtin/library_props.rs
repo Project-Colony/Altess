@@ -451,7 +451,7 @@ impl Library {
                 local::open_folder(&backups);
             }
             if let Some(r) = &report {
-                ui.label(w::text(cloud_words(r), 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() { t.text_faint } else { t.away }));
+                ui.label(w::text(cloud_words(r), 12.5, if r.conflicts.is_empty() && r.elsewhere.is_empty() && r.left_out.is_empty() { t.text_faint } else { t.away }));
             }
         });
         if let (Some(r), Some(g)) = (&report, installed) {
@@ -1336,9 +1336,8 @@ fn cloud_words(r: &model::CloudReport) -> String {
         t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
     } else if let Some(waits) = super::cloud::waits_for(r) {
         waits.into()
-    } else if !r.left_out.is_empty() {
-        let files: Vec<&str> = r.left_out.iter().map(|name| name.rsplit('/').next().unwrap_or(name)).collect();
-        t!("Steam Cloud is full for this game. Only on this PC: {files}", files = files.join(", "))
+    } else if let Some(full) = super::cloud::full(r) {
+        full
     } else if r.uploaded + r.downloaded > 0 {
         t!("Synced {when}: {up} up, {down} down", when = ui::ago(r.finished), up = r.uploaded, down = r.downloaded)
     } else {

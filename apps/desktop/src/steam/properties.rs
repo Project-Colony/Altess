@@ -565,7 +565,7 @@ impl Library {
     }
 
     /// What the saves take, at the right under their switch, and the question
-    /// about saves that differ.
+    /// about saves that differ or a word about those that found no room.
     fn steam_usage(&mut self, ui: &mut Ui, ctx: &mut Ctx, game: &Game, quota: u64) {
         let report = ctx.state.cloud.get(&game.id);
         let used = report.map(|r| r.cloud_bytes);
@@ -579,6 +579,10 @@ impl Library {
         let stored = t!("{size} stored", size = used.map_or("…".into(), size));
         s::line(ui.painter(), pos2(end, y), Align::Max, &format!("{stored} / "), w::font(14.0), s::TEXT_DIM);
         ui.add_space(5.0);
+        if let Some(full) = report.filter(|r| r.conflicts.is_empty()).and_then(super::super::cloud::full) {
+            ui.add_space(6.0);
+            s::card(ui, |ui| s::text(ui, &full, 14.0, 18.0, hex(0xffc82c)));
+        }
         let (Some(r), Some(g)) = (report.filter(|r| !r.conflicts.is_empty()), &game.installed) else { return };
         ui.add_space(6.0);
         let mut keep = None;
@@ -664,7 +668,9 @@ impl Library {
         let syncing = ctx.state.cloud_syncing.contains(&app);
         if let Some(g) = &game.installed {
             let label = if syncing { t!("Syncing…") } else { t!("Sync now") };
-            let clicked = s::setting(ui, t!("Cloud saves"), &report.map(cloud_words).unwrap_or_default(), |ui| ui.add_enabled_ui(!syncing, |ui| s::card_button(ui, label)).inner.clicked());
+            // A full cloud has a card under the switch.
+            let words = report.map(cloud_words).filter(|words| report.and_then(super::super::cloud::full).as_ref() != Some(words)).unwrap_or_default();
+            let clicked = s::setting(ui, t!("Cloud saves"), &words, |ui| ui.add_enabled_ui(!syncing, |ui| s::card_button(ui, label)).inner.clicked());
             if clicked {
                 ctx.send(Command::CloudSync { app_id: app, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Sync, keep: None, then_launch: None });
             }
@@ -1996,6 +2002,19 @@ mod tests {
         bench.state.private_apps = None;
         bench.frame(vec![]);
         assert!(!bench.has("Pack"));
+    }
+
+    #[test]
+    fn a_full_cloud_is_told_under_its_switch() {
+        let mut bench = Bench::new(PropTab::General);
+        let report = model::CloudReport { app_id: APP, cloud_files: 20, max_files: 20, left_out: vec!["%Saves%dir/one.sav".into()], ..Default::default() };
+        bench.state.cloud.insert(APP, report);
+        bench.size.y = 1200.0;
+        bench.frame(vec![]);
+        bench.frame(vec![]);
+        let words = "Steam Cloud is full for this game: 20 of 20 files. Only on this PC (1): one.sav";
+        let below = bench.text(words).top() - bench.text("100 MB available").bottom();
+        assert!((0.0..40.0).contains(&below), "{below}");
     }
 
     #[test]

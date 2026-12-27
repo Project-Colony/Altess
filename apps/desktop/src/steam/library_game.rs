@@ -1050,12 +1050,13 @@ impl Library {
                     (glyphs::CLOUD_WRONG, t!("File conflict"), tip, Some(FieldClick::Properties(props::PropTab::General)))
                 }
                 Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
+                _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
+                Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
                 Some(r) if !r.left_out.is_empty() => {
                     full = t!("Steam Cloud is full for this game. Saves that are only on this PC: {n}. Click to see what is in the cloud.", n = r.left_out.len());
                     (glyphs::CLOUD_WRONG, t!("Cloud full"), full.as_str(), Some(FieldClick::Properties(props::PropTab::General)))
                 }
-                _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
-                Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
+                Some(r) if r.waiting > 0 => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Some saves on this PC are not in Steam Cloud yet. Click to upload them."), Some(FieldClick::SyncCloud)),
                 None => return None,
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
@@ -1857,6 +1858,25 @@ pub(super) mod tests {
             bench.frame(vec![event]);
         }
         assert!(bench.library.props.is_some(), "the choice is there");
+    }
+
+    #[test]
+    fn saves_that_are_only_here_are_not_up_to_date() {
+        let mut bench = Bench::new(true);
+        let (left_out, elsewhere) = (vec!["%GameInstall%saves/a.sav".to_owned()], vec![model::CloudElsewhere::default()]);
+        let here = || model::CloudReport { app_id: 620, finished: now(), ..Default::default() };
+        for (report, says) in [
+            (here(), "Up to date"),
+            (model::CloudReport { waiting: 1, ..here() }, "Out of sync"),
+            (model::CloudReport { waiting: 1, left_out: left_out.clone(), ..here() }, "Cloud full"),
+            // The other computer has something newer, which comes first.
+            (model::CloudReport { left_out, elsewhere, asked: true, ..here() }, "Out of sync"),
+        ] {
+            bench.apply(client::Event::CloudReport { report, held_launch: None });
+            bench.frame(vec![]);
+            let words = texts(&bench.frame(vec![]).1);
+            assert_eq!(words[words.iter().position(|w| w.0 == "CLOUD STATUS").unwrap() + 1].0, says);
+        }
     }
 
     #[test]
