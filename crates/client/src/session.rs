@@ -43,6 +43,80 @@ fn storage_busy(jobs: &SharedStorageJobs, app_id: AppId) -> bool {
         || g.restoring.as_ref().is_some_and(|(id, _)| *id == app_id)
 }
 
+/// The library folders of Steam, as they are now.
+fn libraries(root: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let root = root.map(Into::into).or_else(local::find_steam_root);
+    root.and_then(|root| local::library_folders(&root).ok()).unwrap_or_default()
+}
+
+/// What the official client was asked to install, until it has.
+#[derive(Default)]
+struct WithSteam {
+    /// Requests that are still on their way to it.
+    asking: u32,
+    /// Somebody waits for the end already.
+    watched: bool,
+    /// Aurora's own download of the same game, which began since then.
+    ours: Option<std::sync::Arc<depot::Progress>>,
+}
+
+type SharedWithSteam = std::sync::Arc<std::sync::Mutex<HashMap<AppId, WithSteam>>>;
+
+/// Whether the official client has this game: `None` without a record of it,
+/// `Some(false)` while it works on it.
+fn has_installed(libraries: &[std::path::PathBuf], app_id: AppId) -> Option<bool> {
+    libraries.iter().filter_map(|lib| local::installed_in(lib, app_id)).map(|g| g.state == model::InstallState::Installed).max()
+}
+
+impl WithSteam {
+    /// Aurora installs the game itself, or has.
+    fn ours(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.ours.as_ref().is_some_and(|p| p.phase() == depot::Phase::Done || !p.ended.load(Relaxed) && !p.cancel.load(Relaxed))
+    }
+}
+
+/// A request to install the game has reached the official client, or has not.
+/// True for the one that waits for the end: there is one for each game.
+fn asked_steam(with_steam: &SharedWithSteam, app_id: AppId, handed: bool) -> bool {
+    let mut all = with_steam.lock().unwrap();
+    let it = all.entry(app_id).or_default();
+    it.asking = it.asking.saturating_sub(1);
+    let first = handed && !it.watched;
+    it.watched |= handed;
+    if !it.watched && it.asking == 0 {
+        all.remove(&app_id);
+    }
+    first
+}
+
+/// The official client works on a game that Aurora downloads too: both would
+/// write into the same folder, so Aurora stops.
+fn pause_for_steam(with_steam: &SharedWithSteam, app_id: AppId, sink: &Sink) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let ours = with_steam.lock().unwrap().get(&app_id).filter(|w| w.ours()).and_then(|w| w.ours.clone());
+    if ours.is_some_and(|p| !p.ended.load(Relaxed) && !p.paused.swap(true, Relaxed)) {
+        sink(Event::Error("The official Steam client is installing this game too, so Aurora has paused its own download.".into()));
+    }
+}
+
+/// Waits until the official client has installed the game. False when it has been
+/// closed for twelve looks, a minute: it restarts itself for its own updates.
+/// `works` is called for each look that finds it at work.
+async fn steam_installs(app_id: AppId, libraries: impl Fn() -> Vec<std::path::PathBuf>, runs: impl Fn() -> bool, works: impl Fn(), every: Duration) -> bool {
+    let mut gone = 0;
+    while gone < 12 {
+        tokio::time::sleep(every).await;
+        match has_installed(&libraries(), app_id) {
+            Some(true) => return true,
+            Some(false) => works(),
+            None => {}
+        }
+        gone = if runs() { 0 } else { gone + 1 };
+    }
+    false
+}
+
 /// A choice that Steam refused; the one from before comes back.
 const NOT_SAVED: &str = "Steam didn't save your choice. Try again in a moment.";
 
@@ -606,6 +680,7 @@ struct Online {
     starts: HashMap<AppId, std::sync::Weak<std::sync::atomic::AtomicBool>>,
     queue: std::collections::VecDeque<crate::download::InstallRequest>,
     active: Option<(AppId, std::sync::Arc<depot::Progress>)>,
+    with_steam: SharedWithSteam,
     /// The running download's request, kept so it can be saved and resumed.
     active_req: Option<crate::download::InstallRequest>,
     /// Unfinished downloads from the last run were put back in the queue.
@@ -829,6 +904,7 @@ async fn online(
         library_load: Default::default(),
         verifying: HashMap::new(),
         active: None,
+        with_steam: Default::default(),
         limit_kbps: 0,
         concurrency: 16,
         refresh_token: account.refresh_token.clone(),
@@ -1127,6 +1203,8 @@ async fn online(
                         st.join_running(app_id, friend, &connect);
                     }
                 }
+                Some(Command::HandOver(errand)) => st.hand_over(errand, |app_id| storage_busy(storage, app_id), sink),
+                Some(Command::NameApps(apps)) => st.name_apps(apps, sink),
                 Some(Command::AttachGame { app_id, install_dir }) => {
                     st.launched_dirs.insert(app_id, install_dir);
                     let token = st.ipc.register(app_id);
@@ -2024,6 +2102,11 @@ async fn online(
                 Some(Command::Install(req)) => {
                     if storage_busy(storage, req.app_id) || crate::tools::changing(req.app_id) == Some(crate::tools::UNINSTALLING) {
                         sink(Event::DownloadFinished { app_id: req.app_id, result: Err("Wait for the file operation to finish before updating this game.".into()) });
+                    } else if st.left_to_steam(req.app_id) {
+                        // An update by itself needs no answer.
+                        if !req.auto {
+                            sink(Event::DownloadFinished { app_id: req.app_id, result: Err("The official Steam client was asked to install this game. Let it finish there first.".into()) });
+                        }
                     } else {
                         st.add_download(req);
                         st.pump(sink, &dl_tx);
@@ -2639,7 +2722,7 @@ impl Online {
             emsg::CLIENT_PERSONA_STATE => {
                 let msg: CMsgClientPersonaState = p.body()?;
                 let mut changed = Vec::new();
-                let mut unknown_games = Vec::new();
+                let mut games = Vec::new();
                 for f in msg.friends {
                     let id = f.friendid();
                     let entry = self
@@ -2679,11 +2762,7 @@ impl Online {
                     if let Some(nick) = self.nicknames.get(&id) {
                         entry.nickname = Some(nick.clone());
                     }
-                    if let Some(app) = entry.game_app_id {
-                        if !self.apps.contains_key(&app) && self.names_asked.insert(app) {
-                            unknown_games.push(app);
-                        }
-                    }
+                    games.extend(entry.game_app_id);
                     if let Some(n) = f.game_name {
                         entry.game_name = (!n.is_empty()).then_some(n);
                     }
@@ -2716,15 +2795,7 @@ impl Online {
                 }
                 sink(Event::Personas(changed));
                 self.cache_dirty = true;
-                // Names for games friends play that aren't in our library.
-                if !unknown_games.is_empty() {
-                    let (conn, sink) = (self.conn.clone(), sink.clone());
-                    tokio::spawn(async move {
-                        if let Ok(names) = pics::names(&conn, &unknown_games).await {
-                            sink(Event::AppNames(names));
-                        }
-                    });
-                }
+                self.name_apps(games, sink);
             }
             crate::ipc::EMSG_MMS_LOBBY_DATA
             | crate::ipc::EMSG_MMS_LOBBY_CHAT
@@ -3197,6 +3268,9 @@ impl Online {
         progress.limit_kbps.store(self.limit_kbps, std::sync::atomic::Ordering::Relaxed);
         progress.concurrency.store(self.concurrency, std::sync::atomic::Ordering::Relaxed);
         self.active = Some((app_id, progress.clone()));
+        if let Some(asked) = self.with_steam.lock().unwrap().get_mut(&app_id) {
+            asked.ours = Some(progress.clone());
+        }
         let owned: std::collections::HashSet<AppId> = self.apps.keys().copied().collect();
         let (conn, cell, me, done, sink2) = (self.conn.clone(), self.download_cell.unwrap_or(self.cell_id), self.me, done.clone(), sink.clone());
         let host = self.download_host.clone();
@@ -3269,6 +3343,19 @@ impl Online {
             let _ = sink2;
             let _ = done.send((app_id, msg));
         });
+    }
+
+    /// Ask once for the names of those that aren't in our library.
+    fn name_apps(&mut self, mut apps: Vec<AppId>, sink: &Sink) {
+        apps.retain(|app| !self.apps.contains_key(app) && self.names_asked.insert(*app));
+        if !apps.is_empty() {
+            let (conn, sink) = (self.conn.clone(), sink.clone());
+            tokio::spawn(async move {
+                if let Ok(names) = pics::names(&conn, &apps).await {
+                    sink(Event::AppNames(names));
+                }
+            });
+        }
     }
 
     fn is_downloading(&self, app_id: AppId) -> bool {
@@ -4251,6 +4338,56 @@ impl Online {
             // The headless host must sign in to Steam before it can serve a game.
             launch::mode_with_host(app, dir, controller, false)
         }
+    }
+
+    /// Give `errand` to Valve's programs. `busy`: a copy or a move works on the
+    /// files of this game.
+    fn hand_over(&self, errand: crate::Errand, busy: impl Fn(AppId) -> bool, sink: &Sink) {
+        let install = if let crate::Errand::Install(app_id) = errand { Some(app_id) } else { None };
+        if let Some(id) = install {
+            // Steam and Aurora would write into the same folder.
+            let why = if busy(id) || crate::tools::changing(id) == Some(crate::tools::UNINSTALLING) {
+                Some("Wait for the file operation to finish first.")
+            } else if self.is_downloading(id) {
+                Some("Aurora is downloading this game. Let it finish, or remove it from the downloads first.")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                sink(Event::HandOverFailed { errand, error: why.into() });
+                return;
+            }
+            self.with_steam.lock().unwrap().entry(id).or_default().asking += 1;
+        }
+        let (sink, me, root, with_steam) = (sink.clone(), self.me, self.steam_root.clone(), self.with_steam.clone());
+        tokio::spawn(async move {
+            let run = errand.clone();
+            let done = tokio::task::spawn_blocking(move || launch::run_errand(&run, me)).await.unwrap_or_else(|e| Err(e.to_string()));
+            let handed = matches!(done, Ok(None));
+            match done {
+                Ok(None) => {}
+                Ok(Some(url)) => sink(Event::WebLink(url)),
+                Err(error) => sink(Event::HandOverFailed { errand, error }),
+            }
+            if let Some(app_id) = install
+                && asked_steam(&with_steam, app_id, handed)
+            {
+                let works = || pause_for_steam(&with_steam, app_id, &sink);
+                let done = steam_installs(app_id, || libraries(root.as_deref()), launch::steam_running, works, Duration::from_secs(5)).await;
+                let ours = with_steam.lock().unwrap().remove(&app_id).is_some_and(|w| w.ours());
+                // The end of Aurora's own download is told by itself.
+                if done && !ours {
+                    sink(Event::DownloadFinished { app_id, result: Ok(String::new()) });
+                }
+            }
+        });
+    }
+
+    /// The official client was asked to install this game, and has not answered
+    /// or works on it. When it was told not to, there is no record of the game.
+    fn left_to_steam(&self, app_id: AppId) -> bool {
+        let asking = self.with_steam.lock().unwrap().get(&app_id).map(|w| w.asking > 0);
+        asking.is_some_and(|yes| yes || has_installed(&libraries(self.steam_root.as_deref()), app_id) == Some(false))
     }
 
     fn launch_or_give_up(&mut self, app_id: AppId, dir: &std::path::Path, args: &crate::LaunchArgs, sink: &Sink, exit_tx: &mpsc::UnboundedSender<(AppId, Option<std::path::PathBuf>)>) {
@@ -6200,6 +6337,7 @@ mod reorder_tests {
             without_tools: Default::default(),
             verifying: HashMap::new(),
             active: None,
+            with_steam: Default::default(),
             limit_kbps: 0,
             concurrency: 16,
             refresh_token: String::new(),
@@ -6243,6 +6381,74 @@ mod reorder_tests {
             prefix_setups: Default::default(),
             preparing: Default::default(),
         }
+    }
+
+    /// Nothing starts here: outside of a runtime, a thread for it would panic.
+    #[test]
+    fn steam_installs_no_game_that_aurora_downloads() {
+        use crate::{Errand, Event};
+        let told: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let seen = told.clone();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| match e {
+            Event::HandOverFailed { errand: Errand::Install(_), error } => told.lock().unwrap().push(error),
+            Event::Error(e) => told.lock().unwrap().push(e),
+            _ => {}
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut st = rt.block_on(async { session(&net::Connection::loopback().0, 76561198000000123, 76561198000000999) });
+        st.active = Some((1, Default::default()));
+        st.queue = q(&[2]);
+        // What a cancelled download has left is being deleted.
+        let _discarding = crate::tools::Changing::start(4, crate::tools::UNINSTALLING);
+        for app_id in 1..=4 {
+            st.hand_over(Errand::Install(app_id), |id| id == 3, &sink);
+        }
+        let said: Vec<String> = seen.lock().unwrap().drain(..).collect();
+        assert!(said.len() == 4 && said[..2].iter().all(|e| e.starts_with("Aurora is downloading this game.")), "{said:?}");
+        assert!(said[2..].iter().all(|e| e == "Wait for the file operation to finish first."), "{said:?}");
+        assert!(st.with_steam.lock().unwrap().is_empty());
+
+        // The other way round: Steam works on it, has done it, or was told not to.
+        let root = std::env::temp_dir().join(format!("aurora-with-steam-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("steamapps")).unwrap();
+        let file = root.join("steamapps/appmanifest_9.acf");
+        let record = |flags| std::fs::write(&file, format!(r#""AppState" {{ "appid" "9" "name" "Game 9" "installdir" "Game 9" "StateFlags" "{flags}" }}"#)).unwrap();
+        st.steam_root = Some(root.clone());
+        let folders = || super::libraries(Some(&root));
+        let looks = std::cell::Cell::new(0);
+        let works = || looks.set(looks.get() + 1);
+        let wait = |runs: bool| rt.block_on(super::steam_installs(9, folders, move || runs, works, std::time::Duration::from_millis(1)));
+        record(1026);
+        assert!(!st.left_to_steam(9), "nobody asked Steam");
+        // Asked twice. Until it has the request there is nothing on record.
+        std::fs::remove_file(&file).unwrap();
+        let asked = |handed| super::asked_steam(&st.with_steam, 9, handed);
+        let ask = || st.with_steam.lock().unwrap().entry(9).or_default().asking += 1;
+        ask();
+        assert!(st.left_to_steam(9), "it is on its way");
+        assert!(!asked(false) && st.with_steam.lock().unwrap().is_empty(), "Steam could not be reached");
+        (ask(), ask());
+        assert!(asked(true) && st.left_to_steam(9));
+        assert!(!asked(true), "one waits for the end already");
+        assert!(!st.left_to_steam(9), "its window may have been closed");
+        record(1026);
+        assert!(st.left_to_steam(9) && !wait(false), "Steam was closed before the end");
+        assert_eq!(looks.get(), 12);
+
+        // Aurora began with it before Steam was given its answer.
+        let ours = std::sync::Arc::new(depot::Progress::default());
+        st.with_steam.lock().unwrap().get_mut(&9).unwrap().ours = Some(ours.clone());
+        let paused = || ours.paused.load(std::sync::atomic::Ordering::Relaxed);
+        super::pause_for_steam(&st.with_steam, 9, &sink);
+        super::pause_for_steam(&st.with_steam, 9, &sink);
+        assert!(paused() && seen.lock().unwrap().len() == 1, "told once");
+        assert!(st.with_steam.lock().unwrap()[&9].ours());
+        ours.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!st.with_steam.lock().unwrap()[&9].ours(), "Steam's end counts again");
+        record(4);
+        assert!(!st.left_to_steam(9) && wait(true) && wait(false));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!st.left_to_steam(9));
     }
 
     #[tokio::test]

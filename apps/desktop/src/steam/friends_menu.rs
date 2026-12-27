@@ -4,6 +4,7 @@
 use super::friends::{Ask, Cx, game_icon};
 use super::friends_dialogs::Dialog;
 use super::{glyphs, voice};
+use crate::builtin::community::accept_invite;
 use crate::builtin::group_chat::ChatTarget;
 use client::Command;
 use egui::containers::menu::{MenuConfig, SubMenu, menu_style};
@@ -249,7 +250,7 @@ impl Rows<'_> {
     }
 
     /// The title of the dark block about a game.
-    fn game(&mut self, cx: &Cx, app: Option<AppId>, name: &str) {
+    fn game(&mut self, state: &client::State, app: Option<AppId>, name: &str) {
         let ui = &mut *self.ui;
         let most = ui.ctx().content_rect().width() - 2.0 * PAD;
         let words = super::friends::cut(ui, name, w::font(14.0), (most - 40.0).min(170.0));
@@ -259,7 +260,7 @@ impl Rows<'_> {
         ui.painter().rect_filled(rect.with_min_y(rect.top() + 1.0), CornerRadius::ZERO, Color32::from_black_alpha(102));
         let y = rect.top() + 15.5;
         if let Some(app) = app {
-            game_icon(ui, cx.state, app, Rect::from_center_size(pos2(rect.left() + 16.0, y), Vec2::splat(20.0)), 2);
+            game_icon(ui, state, app, Rect::from_center_size(pos2(rect.left() + 16.0, y), Vec2::splat(20.0)), 2);
         }
         s::galley(ui.painter(), pos2(rect.left() + 32.0, y), Align::Min, words, hex(0xcbdde4));
         self.line = None;
@@ -497,12 +498,12 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
     };
     if let Some(app) = mine.filter(|app| friend && theirs != Some(*app)) {
         let name = cx.state.app_name(app).unwrap_or_default().to_owned();
-        rows.game(cx, Some(app), &name);
+        rows.game(cx.state, Some(app), &name);
         offer(rows, cx);
     }
     let Some(app) = theirs else { return };
     let name = super::friends::game_name(cx.state, p);
-    rows.game(cx, Some(app), &name);
+    rows.game(cx.state, Some(app), &name);
     let owned = cx.state.apps.as_ref().is_some_and(|a| a.contains_key(&app));
     if owned && let Some((friend, connect)) = p.join().filter(|_| friend) && rows.play(t!("Join Game|steam"), true) {
         cx.actions.push(Action::JoinGame { app_id: app, friend, connect });
@@ -526,6 +527,26 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
     }
     if mine == Some(app) {
         offer(rows, cx);
+    }
+}
+
+/// The menu of a game that a message is about. `again` connects once more to the
+/// friend who runs it.
+pub(super) fn game(rows: &mut Rows, state: &client::State, app: AppId, name: &str, again: Option<Action>, asked: &mut Option<Action>) {
+    rows.game(state, Some(app), name);
+    if again.is_some() && rows.play(t!("Connect"), true) {
+        *asked = again;
+    }
+    let owned = state.apps.as_ref().is_some_and(|a| a.contains_key(&app));
+    if owned && state.playing != Some(app) && rows.play(t!("Launch Game"), true) {
+        *asked = Some(accept_invite(&model::GameInvite { app_id: app, ..Default::default() }, 0));
+    }
+    let page = |page: &str, arg: String| Some(Action::Navigate { page: page.into(), arg: Some(arg) });
+    if rows.play(t!("Store Page"), false) {
+        *asked = page("store", format!("app:{app}"));
+    }
+    if rows.play(t!("Community Hub"), false) {
+        *asked = page("hub", app.to_string());
     }
 }
 

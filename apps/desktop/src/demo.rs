@@ -141,6 +141,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     });
     events.push(Event::History { friend: ferris, messages: history });
     events.push(self::chat::history(now));
+    events.extend(self::chat::invitations(now));
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
         steam_id: me,
@@ -865,6 +866,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args, me + 99).into_iter().for_each(|e| sink(e)),
+                Command::HandOver(errand) => sink(Event::HandOverFailed { errand, error: "The demo starts no other programs.".into() }),
                 Command::Voice(op) => {
                     let refuses = matches!(op, model::voice::VoiceOp::CallFriend(f) if people.is_away(f));
                     voice.answer(op, start.elapsed(), refuses).into_iter().for_each(|e| sink(e));
