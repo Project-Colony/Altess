@@ -168,9 +168,9 @@ pub fn tr_dyn(english: &str) -> String {
     }
 }
 
-/// Errors of a download or a move that have a value in them. They come as whole
-/// sentences, so [`tr_dyn`] has to find the values in them again.
-const WITH_VALUES: [&str; 12] = [
+/// Errors that have a value in them. They come as whole sentences, so [`tr_dyn`]
+/// has to find the values in them again.
+const WITH_VALUES: [&str; 13] = [
     "Not enough disk space: needs {n} MB more",
     "{name} has no downloadable content for {system}",
     "download failed: {why}",
@@ -183,6 +183,7 @@ const WITH_VALUES: [&str; 12] = [
     "{path} changed after it was copied and was kept. It may hold a newer save.",
     "Can't write to {path} ({why}). Nothing was moved.",
     "Could not make the link {path} ({why}). Drives with exFAT or FAT can't hold links.",
+    "Steam refused it (error {code})",
 ];
 
 /// What stands in `text` where `template` has its placeholders.
