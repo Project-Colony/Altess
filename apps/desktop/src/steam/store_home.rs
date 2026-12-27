@@ -623,7 +623,10 @@ fn tab_row(ui: &Ui, row: Rect, item: &QueryItem, tags: &str, lit: bool, mark: Ma
         p.rect_filled(picture, web::SQUARE, hex(0x0f1a26));
     }
     web::mark_strip(ui, picture, mark);
-    let end = web::price_bar(p, pos2(row.right() - 7.0, row.bottom() - 35.0), &item.price);
+    let mut end = web::price_bar(p, pos2(row.right() - 7.0, row.bottom() - 35.0), &item.price);
+    if item.coming_soon && item.price.final_.is_some_and(|p| p > 0) {
+        end = end.min(prepurchase(ui, pos2(row.right() - 7.0, row.bottom() - 37.0)));
+    }
     let left = picture.right() + 13.0;
     let line = |y: f32, text: &str, size: f32, alpha: f32| {
         let color = Color32::WHITE.gamma_multiply(alpha);
@@ -637,6 +640,18 @@ fn tab_row(ui: &Ui, row: Rect, item: &QueryItem, tags: &str, lit: bool, mark: Ma
         line(71.5, &words, 12.0, 0.5);
     }
     resp
+}
+
+/// The tag over the price of a game that can be bought before it is out, 18
+/// high with its lower right corner at `corner`. Returns its left edge.
+fn prepurchase(ui: &Ui, corner: Pos2) -> f32 {
+    let green = hex(0xb5df20);
+    let text = ui.painter().layout_no_wrap(t!("Pre-Purchase").to_uppercase(), w::font(10.0), green);
+    let tag = Rect::from_min_max(pos2((corner.x - text.size().x - 22.0).round(), corner.y - 18.0), corner);
+    ui.painter().rect_filled(tag, web::SQUARE, hex(0x2c3c49));
+    glyphs::paint(ui, Rect::from_min_size(tag.min + vec2(4.0, 4.0), Vec2::splat(10.0)), glyphs::CLOCK, green);
+    s::galley(ui.painter(), pos2(tag.left() + 17.0, tag.center().y), Align::Min, text, green);
+    tag.left()
 }
 
 /// The arrows beside `row` and the dots at the height `y`. Returns the page to show.
@@ -900,6 +915,20 @@ mod tests {
         point(&mut bench, 100.0, 0.01);
         assert_eq!(point(&mut bench, 100.0, 0.01), Some(101));
         assert_eq!(bench.store.details.len(), 2);
+    }
+
+    #[test]
+    fn a_game_that_can_be_bought_before_it_is_out_has_the_tag() {
+        let mut bench = tabbed(None);
+        let price = |cents| store::Price { final_: Some(cents), ..Default::default() };
+        let game = |id: u32, coming_soon, cents| QueryItem { app_id: id, name: format!("Game {id}"), coming_soon, price: price(cents), ..Default::default() };
+        // Coming with a price, coming for free, out.
+        bench.store.steam.home.lists.insert(SELLERS, loaded(Arc::from([game(101, true, 6999), game(102, true, 0), game(103, false, 6999)])));
+        let (rects, texts) = bench.frame(tabs);
+        assert_eq!(texts.iter().filter(|t| t.1 == "PRE-PURCHASE").count(), 1);
+        // 2 over the price, whose lower right corner is 7 from that of the row.
+        let tag = rects.iter().find(|r| r.1 == hex(0x2c3c49)).expect("the tag").0;
+        assert_eq!((tag.max, tag.height()), (pos2(839.0, 142.0), 18.0));
     }
 
     #[test]
