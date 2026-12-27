@@ -161,6 +161,7 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
         app.client.send(Command::LoadHistory { friend });
     }
     state.asked = true;
+    ctx.data_mut(|d| d.remove::<bool>(untouched()));
     app.friends_window.chat = Some(target);
     ctx.request_repaint_of(ViewportId::ROOT);
     ctx.request_repaint_of(window_id());
@@ -168,10 +169,15 @@ pub fn open(app: &mut SteamApp, ctx: &egui::Context, target: ChatTarget) -> bool
 }
 
 /// A friend calls: as in Steam their chat opens, behind the one that is in front.
-/// Not over a game, where the overlay tells of it.
+/// Not over a game, where a pop-up or the overlay tells of it. A window that opens
+/// for it leaves the keyboard alone: what somebody types in another program must
+/// not get into the chat.
 pub fn ring(app: &mut SteamApp, ctx: &egui::Context, friend: SteamId) {
-    if !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() {
+    if !ui::steam(&app.prefs.theme) || app.bigpicture.active || app.overlay.ingame.is_some() || app.state.playing.is_some() {
         return;
+    }
+    if app.friends_window.chat.is_none() {
+        ctx.data_mut(|d| d.insert_temp(untouched(), true));
     }
     let target = ChatTarget::Friend(friend);
     if !app.steam.chat.tabs.contains(&target) {
@@ -223,6 +229,7 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
         state.read = false;
         if std::mem::take(&mut state.seen) {
             settings_window::closed(ctx, window_id());
+            ctx.data_mut(|d| d.remove::<bool>(untouched()));
         }
         return;
     };
@@ -231,7 +238,12 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
         return;
     }
     state.seen = true;
-    let builder = settings_window::builder(ctx, window_id(), &title, app.prefs.steam_friends.chat, LEAST_SIZE);
+    let mut builder = settings_window::builder(ctx, window_id(), &title, app.prefs.steam_friends.chat, LEAST_SIZE);
+    if is_untouched(ctx) {
+        // shortcut: only Windows and macOS take that into account. On Linux the
+        // desktop may give the window the keyboard, and what is typed is lost.
+        builder = builder.with_active(false);
+    }
     crate::friends_window::window(app, ctx, window_id(), builder, actions, draw);
 }
 
@@ -251,7 +263,10 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let mut picked = Some(front);
     let before = view.tabs.clone();
     let focused = ui.input(|i| i.viewport().focused != Some(false));
-    if ctx.memory(|m| m.top_modal_layer().is_none()) {
+    if ui.input(|i| i.pointer.any_pressed()) {
+        ctx.data_mut(|d| d.remove::<bool>(untouched()));
+    }
+    if ctx.memory(|m| m.top_modal_layer().is_none()) && !is_untouched(&ctx) {
         keys(ui, &mut view.tabs, &mut picked);
     }
     let open = settings_window::framed(ui, window_id(), LEAST_SIZE, 0.58, |ui| {
@@ -519,6 +534,15 @@ enum Wish {
 
 fn wants_field() -> Id {
     Id::unique("steam-chat-wants-field")
+}
+
+/// The window came by itself, and nobody has clicked in it yet.
+fn untouched() -> Id {
+    Id::unique("steam-chat-untouched")
+}
+
+fn is_untouched(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(untouched()) == Some(true))
 }
 
 /// The button with all the tabs, where they do not fit side by side.
@@ -1366,7 +1390,7 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
         });
     });
     let resp = resp.expect("the field is always added");
-    if allowed && free && (ui.data_mut(|d| d.remove_temp::<bool>(wants_field())).is_some() || !in_overlay && ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx())) {
+    if allowed && free && (ui.data_mut(|d| d.remove_temp::<bool>(wants_field())).is_some() || !in_overlay && !is_untouched(ui.ctx()) && ui.memory(|m| m.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx())) {
         resp.request_focus();
     }
     // The field is all of the hollow, not only the line in it.
@@ -2083,6 +2107,19 @@ mod tests {
             wait(&mut b, 1);
             assert!(!egui::Popup::is_any_open(&b.egui));
         }
+    }
+
+    #[test]
+    fn a_window_that_came_for_a_call_waits_for_a_click() {
+        let mut b = Bench::new();
+        let size = vec2(740.0, 600.0);
+        b.egui.data_mut(|d| d.insert_temp(untouched(), true));
+        b.chat(size, vec![]);
+        b.chat(size, vec![egui::Event::Text("for another program".into())]);
+        assert_eq!(b.input, "");
+        b.click(size, pos2(100.0, 570.0), PointerButton::Primary);
+        b.chat(size, vec![egui::Event::Text("hi".into())]);
+        assert_eq!(b.input, "hi");
     }
 
     #[test]
