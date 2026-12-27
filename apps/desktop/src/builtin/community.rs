@@ -324,7 +324,10 @@ pub(super) fn emoticon_menu(ui: &mut Ui, t: &Theme, state: &State, client: &impl
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attach(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, recipient: ChatRecipient, in_overlay: bool, picked: Option<Attach>, id: egui::Id, input: &mut String) {
     let picker_id = ui.scope_id().with(("chat-attachment", recipient, "image-picker"));
-    let wants_url = id.with("wants-trade-url");
+    // One wish for all chats, for a while: the address holds a secret, and must not
+    // go into a chat where nobody waits for it any more.
+    let wants_url = egui::Id::unique("chat-wants-trade-url");
+    let now = ui.input(|i| i.time);
     let from = match picked {
         Some(Attach::Image) if in_overlay => {
             ui.data_mut(|d| d.insert_temp(picker_id, ImagePicker::new()));
@@ -336,7 +339,7 @@ pub(crate) fn attach(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender
             if state.trade_offer_url.is_none() {
                 client.send(Command::LoadTradeOfferUrl);
             }
-            ui.data_mut(|d| d.insert_temp(wants_url, true));
+            ui.data_mut(|d| d.insert_temp(wants_url, (id, now)));
             None
         }
         None => None,
@@ -345,8 +348,9 @@ pub(crate) fn attach(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender
         outgoing::offer(ui.ctx(), state, recipient, from);
     }
     if let Some(url) = &state.trade_offer_url
-        && ui.data_mut(|d| d.remove_temp::<bool>(wants_url)).is_some()
+        && ui.data(|d| d.get_temp::<(egui::Id, f64)>(wants_url)).is_some_and(|(field, asked)| field == id && now - asked < 20.0)
     {
+        ui.data_mut(|d| d.remove::<(egui::Id, f64)>(wants_url));
         picker::insert(ui.ctx(), id, input, url, None);
     }
     if let Some(picker) = ui.data_mut(|d| d.remove_temp::<ImagePicker>(picker_id))
@@ -1135,6 +1139,31 @@ mod tests {
             let texts = self.frame(vec![]);
             texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1
         }
+    }
+
+    #[test]
+    fn the_address_for_trades_goes_only_where_somebody_waits_for_it() {
+        let ctx = egui::Context::default();
+        let sent = Default::default();
+        let mut state = State { steam_id: 1, ..Default::default() };
+        let mut drafts = [String::from("half a word"), String::new()];
+        let mut look = |state: &State, time: f64, chat: usize, mut picked: Option<Attach>| {
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| attach(ui, &Theme::default(), state, &Into(&sent), ChatRecipient::Friend(chat as SteamId + 2), false, picked.take(), egui::Id::unique(("draft", chat)), &mut drafts[chat]));
+            out.textures_delta.clear();
+            drafts[chat].clone()
+        };
+        // Steam answers with an error the first time, and later in another chat.
+        look(&state, 1.0, 0, Some(Attach::TradeOfferUrl));
+        look(&state, 3.0, 1, Some(Attach::TradeOfferUrl));
+        state.trade_offer_url = Some("https://steam.example/secret".into());
+        assert_eq!(look(&state, 3.1, 0, None), "half a word");
+        assert_eq!(look(&state, 3.2, 1, None).trim(), "https://steam.example/secret");
+        // An answer that comes much later is for nobody.
+        state.trade_offer_url = None;
+        look(&state, 4.0, 0, Some(Attach::TradeOfferUrl));
+        state.trade_offer_url = Some("https://steam.example/secret".into());
+        assert_eq!(look(&state, 60.0, 0, None), "half a word");
     }
 
     #[test]
