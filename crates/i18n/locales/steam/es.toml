@@ -746,6 +746,7 @@
 "Steam is running for a game. Change these after it closes." = "Steam está en uso por un juego. Cambia esto cuando el juego se cierre."
 "Steam returned no HTTPS content servers" = "Steam no ha indicado ningún servidor de contenido HTTPS"
 "This account can't download any of this game's content" = "Esta cuenta no puede descargar ningún contenido de este juego"
+"Steam has no files of this version of the game for your account. If the game has a version for the other system (Windows or Linux), install that one." = "Steam no tiene archivos de esta versión del juego para tu cuenta. Si el juego tiene una versión para el otro sistema (Windows o Linux), instala esa."
 "Not enough disk space: needs {n} MB more" = "Espacio en disco insuficiente: faltan {n} MB"
 "{name} has no downloadable content for {system}" = "{name} no tiene contenido descargable para {system}"
 "download failed: {why}" = "la descarga ha fallado: {why}"

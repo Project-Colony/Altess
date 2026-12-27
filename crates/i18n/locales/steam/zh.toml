@@ -746,6 +746,7 @@
 "Steam is running for a game. Change these after it closes." = "Steam 正在为游戏运行。请在游戏关闭后再更改。"
 "Steam returned no HTTPS content servers" = "Steam 未返回任何 HTTPS 内容服务器"
 "This account can't download any of this game's content" = "此帐户无法下载此游戏的任何内容"
+"Steam has no files of this version of the game for your account. If the game has a version for the other system (Windows or Linux), install that one." = "Steam 没有为您的帐户提供该游戏此版本的文件。如果游戏有适用于另一系统（Windows 或 Linux）的版本，请安装该版本。"
 "Not enough disk space: needs {n} MB more" = "磁盘空间不足：还需要 {n} MB"
 "{name} has no downloadable content for {system}" = "{name} 没有适用于 {system} 的可下载内容"
 "download failed: {why}" = "下载失败：{why}"

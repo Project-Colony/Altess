@@ -310,13 +310,11 @@ pub async fn run(
         let system = if platform_for(&app, &req, &on_disk) == "linux" { "Linux" } else { "Windows" };
         return Err(format!("{} has no downloadable content for {system}", app.name));
     }
-    let mut servers = content_servers(&conn, cell_id).await?;
-    // A host the player picked goes first (the others stay as fallbacks).
-    if let Some(host) = preferred_host.filter(|h| depot::cdn::valid_host(h)) {
-        servers.retain(|s| s.host != host);
-        servers.insert(0, depot::Server { host, https: true, load: 0.0 });
+    let mut cdn = depot::Cdn::new(content_servers(&conn, cell_id).await?);
+    if let Some(host) = preferred_host {
+        cdn = cdn.prefer(&host);
     }
-    let cdn = Arc::new(depot::Cdn::new(servers));
+    let cdn = Arc::new(cdn);
     if cdn.server_count() == 0 {
         return Err("Steam returned no HTTPS content servers".into());
     }
@@ -369,12 +367,7 @@ pub async fn run(
 
     // Make sure it fits (a rough upper bound: the full new size).
     let need: u64 = jobs.iter().map(|j| j.manifest.original_size).sum();
-    if let Ok(free) = fs4::available_space(&req.library) {
-        let have: u64 = dir_size(&dir);
-        if need > free + have {
-            return Err(format!("Not enough disk space: needs {} MB more", (need - free - have) / 1_048_576));
-        }
-    }
+    check_size(need, old.is_empty(), fs4::available_space(&req.library).ok().map(|free| free + dir_size(&dir)))?;
 
     let manifests: Vec<depot::Manifest> = jobs.iter().map(|j| j.manifest.clone()).collect();
     let dropped = dropped_depots(&app, &owned, &req, &old, &picked);
@@ -428,11 +421,33 @@ pub async fn run(
     let cache = req.steam_root.join("depotcache");
     let _ = std::fs::create_dir_all(&cache);
     for m in &manifests {
-        let _ = std::fs::write(cache.join(format!("{}_{}.manifest", m.depot, m.gid)), m.to_bytes());
+        cache_manifest(&cache, m);
     }
     let scripts = install_scripts(&req, &manifests, &kept);
     write_app_manifest(&req, &app, &folder, &installed, &scripts, need, owner).map_err(|e| e.to_string())?;
     Ok(report)
+}
+
+/// Keep a manifest in Steam's `depotcache`. One that is there already is
+/// Steam's own or as good, unless an older version of Aurora wrote it: those
+/// lack the time the manifest was made, among other things.
+fn cache_manifest(cache: &Path, m: &depot::Manifest) {
+    let path = cache.join(format!("{}_{}.manifest", m.depot, m.gid));
+    if !std::fs::read(&path).is_ok_and(|b| depot::Manifest::parse(&b).is_ok_and(|there| there.created != 0)) {
+        let _ = std::fs::write(path, m.to_bytes());
+    }
+}
+
+/// Whether `need` bytes are something to install, and fit into `room`. A new
+/// install of nothing would show the game as installed, and it wouldn't start.
+fn check_size(need: u64, new: bool, room: Option<u64>) -> Result<(), String> {
+    if need == 0 && new {
+        return Err("Steam has no files of this version of the game for your account. If the game has a version for the other system (Windows or Linux), install that one.".into());
+    }
+    match room {
+        Some(room) if need > room => Err(format!("Not enough disk space: needs {} MB more", (need - room) / 1_048_576)),
+        _ => Ok(()),
+    }
 }
 
 /// Delete the files of depots that are no longer installed (a DLC turned
@@ -626,24 +641,44 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
     if req.branch != "public" {
         user = user.with("BetaKey", &req.branch);
     }
-    let mut state = vdf::Obj::default()
-        .with("appid", app.app_id.to_string())
-        .with("universe", "1")
+    let path = req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id));
+    // The player's choices and the last start, as Steam or we wrote them before.
+    let old = std::fs::read_to_string(&path).ok().and_then(|t| vdf::parse(&t).ok());
+    let old = |key: &str| old.as_ref().and_then(|d| d.obj("AppState")?.str(key));
+    let mut state = vdf::Obj::default().with("appid", app.app_id.to_string()).with("universe", "1");
+    if let Some(launcher) = old("LauncherPath") {
+        state = state.with("LauncherPath", launcher);
+    }
+    state = state
         .with("name", &app.name)
         .with("StateFlags", "4")
         .with("installdir", install_dir)
         .with("LastUpdated", now.to_string())
+        .with("LastPlayed", old("LastPlayed").unwrap_or("0"))
         .with("SizeOnDisk", size.to_string())
+        .with("StagingSize", "0")
         .with("buildid", build.to_string())
         .with("LastOwner", owner.to_string())
-        .with("AutoUpdateBehavior", "0")
+        .with("UpdateResult", "0")
+        .with("BytesToDownload", "0")
+        .with("BytesDownloaded", "0")
+        .with("BytesToStage", "0")
+        .with("BytesStaged", "0")
+        .with("TargetBuildID", build.to_string())
+        .with("AutoUpdateBehavior", old("AutoUpdateBehavior").unwrap_or("0"))
+        .with("AllowOtherDownloadsWhileRunning", old("AllowOtherDownloadsWhileRunning").unwrap_or("0"))
+        .with("ScheduledAutoUpdate", "0")
         .with_obj("InstalledDepots", installed);
     if !scripts.0.is_empty() {
         state = state.with_obj("InstallScripts", scripts.clone());
     }
     let state = state.with_obj("UserConfig", user.clone()).with_obj("MountedConfig", user);
     let doc = vdf::Obj::default().with_obj("AppState", state);
-    std::fs::write(req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id)), vdf::write(&doc))
+    // Never half a file under the name that both clients read.
+    let tmp = path.with_extension("acf.tmp");
+    std::fs::write(&tmp, vdf::write(&doc)).and_then(|()| std::fs::rename(&tmp, &path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -774,7 +809,7 @@ mod tests {
         let manifest = |depot, file: &str| depot::Manifest {
             depot,
             gid: 9,
-            files: vec![depot::manifest::FileEntry { name: file.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: true, link: None }],
+            files: vec![depot::manifest::FileEntry { name: file.into(), install_script: true, ..Default::default() }],
             ..Default::default()
         };
         let write = |depots: &[(u32, u64, u64, Option<AppId>)], manifests: &[depot::Manifest], kept: &[(u32, u64, u64, Option<AppId>)]| {
@@ -794,6 +829,100 @@ mod tests {
         assert!(state.obj("UserConfig").unwrap().0.is_empty(), "a tool has no language");
         assert_eq!(crate::tools::redistributables(&root).unwrap().size_on_disk, 131);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_version_is_no_install() {
+        assert!(check_size(0, true, Some(9)).unwrap_err().starts_with("Steam has no files of this version"));
+        // An update may leave a game without files.
+        assert_eq!(check_size(0, false, Some(9)), Ok(()));
+        assert_eq!(check_size(9, true, Some(9)), Ok(()));
+        assert_eq!(check_size(9, true, None), Ok(()));
+        assert_eq!(check_size(5 << 20, true, Some(2 << 20)).unwrap_err(), "Not enough disk space: needs 3 MB more");
+    }
+
+    #[test]
+    fn a_manifest_that_steam_wrote_stays() {
+        let cache = tempfile::tempdir().unwrap();
+        let path = cache.path().join("11_42.manifest");
+        let of = |file: &str, created| depot::Manifest { depot: 11, gid: 42, created, files: vec![depot::manifest::FileEntry { name: file.into(), ..Default::default() }], ..Default::default() };
+        let there = |before: &[u8]| {
+            std::fs::write(&path, before).unwrap();
+            cache_manifest(cache.path(), &of("ours", 9));
+            depot::Manifest::parse(&std::fs::read(&path).unwrap()).unwrap().files[0].name.clone()
+        };
+        assert_eq!(there(&of("steam's", 9).to_bytes()), "steam's");
+        // Incomplete, as older versions wrote them, or cut short.
+        assert_eq!(there(&of("old", 0).to_bytes()), "ours");
+        assert_eq!(there(&of("steam's", 9).to_bytes()[..20]), "ours");
+        std::fs::remove_file(&path).unwrap();
+        cache_manifest(cache.path(), &of("ours", 9));
+        assert!(path.is_file());
+    }
+
+    /// The names that only Windows refuses are files like any other here, for
+    /// the download, the check of the installed game, and for moving it or
+    /// backing it up.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_game_with_names_that_windows_refuses_is_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let app = OwnedApp { app_id: 10, name: "Game".into(), ..Default::default() };
+        let req = crate::tools::request(10, root.path(), vec![]);
+        for folder in ["steamapps/common", "depotcache"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        // The SHA-1 of nothing: the files are empty.
+        let sha = vec![0xda, 0x39, 0xa3, 0xee, 0x5e, 0x6b, 0x4b, 0x0d, 0x32, 0x55, 0xbf, 0xef, 0x95, 0x60, 0x18, 0x90, 0xaf, 0xd8, 0x07, 0x09];
+        let files = ["lua/aux.lua", "shot 12:30.png", "plain.txt"].map(|n| depot::manifest::FileEntry { name: n.into(), sha: sha.clone(), ..Default::default() });
+        let manifest = depot::Manifest { depot: 11, gid: 42, created: 9, files: files.to_vec(), ..Default::default() };
+        let job = depot::DepotJob { depot: 11, manifest: manifest.clone(), key: vec![0; 32], old: None };
+        depot::install(Arc::new(depot::Cdn::new(vec![])), &game_folder(&req, &app).unwrap(), vec![job], Default::default()).await.unwrap();
+        cache_manifest(&root.path().join("depotcache"), &manifest);
+        write_app_manifest(&req, &app, "Game", &[(11, 42, 0, None)], &vdf::Obj::default(), 0, 7).unwrap();
+        let game = local::scan_library(root.path()).pop().unwrap();
+        let report = local::manage::verify(root.path(), &game, &Default::default());
+        assert_eq!((report.files, report.ok, report.corrupt, report.missing), (3, 3, vec![], vec![]));
+        // It can also be backed up, moved and restored.
+        let [moved, restored] = ["moved", "restored"].map(|name| root.path().join(name));
+        std::fs::create_dir_all(&moved).unwrap();
+        std::fs::create_dir_all(&restored).unwrap();
+        local::manage::backup_game(&game, &root.path().join("backup"), &Default::default()).unwrap();
+        local::manage::move_game(&game, &moved, &Default::default()).unwrap();
+        local::manage::restore_game(&root.path().join("backup"), &restored, &Default::default()).unwrap();
+        for library in [moved, restored] {
+            assert!(["lua/aux.lua", "shot 12:30.png", "plain.txt"].iter().all(|f| library.join("steamapps/common/Game").join(f).is_file()), "{library:?}");
+        }
+    }
+
+    /// An update keeps what the player chose in Steam, and leaves nothing that
+    /// says that one is under way.
+    #[test]
+    fn an_update_keeps_the_choices_in_the_app_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let acf = root.path().join("steamapps/appmanifest_10.acf");
+        std::fs::create_dir_all(acf.parent().unwrap()).unwrap();
+        let app = OwnedApp { app_id: 10, name: "Game".into(), branches: vec![model::Branch { name: "public".into(), build_id: 222, ..Default::default() }], ..Default::default() };
+        let req = crate::tools::request(10, root.path(), vec![]);
+        let keys = [
+            "LauncherPath", "LastPlayed", "AutoUpdateBehavior", "AllowOtherDownloadsWhileRunning", "StateFlags", "buildid", "TargetBuildID", "ScheduledAutoUpdate",
+            "UpdateResult", "StagingSize", "BytesToDownload", "BytesDownloaded", "BytesToStage", "BytesStaged",
+        ];
+        let write = || {
+            write_app_manifest(&req, &app, "Game", &[(11, 42, 100, None)], &vdf::Obj::default(), 100, 7).unwrap();
+            let doc = vdf::parse(&std::fs::read_to_string(&acf).unwrap()).unwrap();
+            assert_eq!(std::fs::read_dir(acf.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
+            keys.map(|k| doc.obj("AppState").unwrap().str(k).unwrap_or("-").to_string())
+        };
+        assert_eq!(write(), ["-", "0", "0", "0", "4", "222", "222", "0", "0", "0", "0", "0", "0", "0"]);
+        std::fs::write(
+            &acf,
+            r#""AppState" { "LauncherPath" "C:\\Steam\\steam.exe" "StateFlags" "1030" "LastPlayed" "1700000000" "StagingSize" "5" "buildid" "111" "UpdateResult" "4"
+                "BytesToDownload" "9" "BytesDownloaded" "3" "BytesToStage" "8" "BytesStaged" "2" "TargetBuildID" "222" "AutoUpdateBehavior" "2"
+                "AllowOtherDownloadsWhileRunning" "1" "ScheduledAutoUpdate" "1700000999" }"#,
+        )
+        .unwrap();
+        assert_eq!(write(), [r"C:\Steam\steam.exe", "1700000000", "2", "1", "4", "222", "222", "0", "0", "0", "0", "0", "0", "0"]);
     }
 
     #[test]
@@ -956,21 +1085,13 @@ mod cancel_tests {
                     name: "../victim.txt".into(),
                     size: 8,
                     sha: vec![0; 20],
-                    chunks: vec![],
-                    directory: false,
-                    executable: false,
-                    install_script: false,
-                    link: None,
+                    ..Default::default()
                 },
                 depot::manifest::FileEntry {
                     name: "dlc.pak".into(),
                     size: 3,
                     sha: vec![0; 20],
-                    chunks: vec![],
-                    directory: false,
-                    executable: false,
-                    install_script: false,
-                    link: None,
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -1007,7 +1128,7 @@ mod cancel_tests {
         std::fs::create_dir_all(&game).unwrap();
         let depot_of = |depot, name: &str| {
             std::fs::write(game.join(name), b"x").unwrap();
-            let file = depot::manifest::FileEntry { name: name.into(), size: 1, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: None };
+            let file = depot::manifest::FileEntry { name: name.into(), size: 1, ..Default::default() };
             depot::Manifest { depot, gid: 1, files: vec![file], ..Default::default() }
         };
         let all = [depot_of(11, "game.exe"), depot_of(71, "first.pak"), depot_of(72, "second.pak")];
@@ -1026,7 +1147,7 @@ mod cancel_tests {
         std::fs::create_dir_all(&game).unwrap();
         std::fs::create_dir_all(root.join("depotcache")).unwrap();
         let file = |name: &str, link: Option<&str>| depot::manifest::FileEntry {
-            name: name.into(), size: 0, sha: vec![], chunks: vec![], directory: false, executable: false, install_script: false, link: link.map(Into::into),
+            name: name.into(), link: link.map(Into::into), ..Default::default()
         };
         let dlc = depot::Manifest { depot: 77, gid: 1, files: vec![file("libdlc.so.1.2", None), file("libdlc.so", Some("libdlc.so.1.2"))], ..Default::default() };
         std::fs::write(root.join("depotcache/77_1.manifest"), dlc.to_bytes()).unwrap();
@@ -1045,12 +1166,14 @@ mod cancel_tests {
             name: name.into(),
             ..Default::default()
         };
-        for bad in ["..", ".", "../outside", "a/b", r"a\b", "/etc", r"C:\Windows", "CON", "game.sirpart"] {
+        for bad in ["..", ".", "../outside", "a/b", r"a\b", "/etc", r"C:\Windows", "game.sirpart"] {
             assert!(install_folder_name(&mk(bad, "Good")).is_err(), "accepted {bad:?}");
         }
+        // Only Windows can't have a folder of this name.
+        assert_eq!(install_folder_name(&mk("CON", "Good")).is_err(), cfg!(windows));
         assert!(install_folder_name(&mk("", "..")).is_err());
         assert!(install_folder_name(&mk("", "../outside")).is_err());
-        assert!(install_folder_name(&mk("", "NUL")).is_err());
+        assert_eq!(install_folder_name(&mk("", "NUL")).is_err(), cfg!(windows));
         assert_eq!(install_folder_name(&mk("Half-Life 2", "HL2")).unwrap(), "Half-Life 2");
         assert_eq!(install_folder_name(&mk("", "Half-Life: Source")).unwrap(), "Half-Life_ Source");
     }

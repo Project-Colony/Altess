@@ -746,6 +746,7 @@
 "Steam is running for a game. Change these after it closes." = "Steam сейчас нужен запущенной игре. Измените это, когда она закроется."
 "Steam returned no HTTPS content servers" = "Steam не сообщил ни одного сервера загрузки с HTTPS"
 "This account can't download any of this game's content" = "Этот аккаунт не может загрузить содержимое этой игры"
+"Steam has no files of this version of the game for your account. If the game has a version for the other system (Windows or Linux), install that one." = "В Steam нет файлов этой версии игры для вашего аккаунта. Если есть версия для другой системы (Windows или Linux), установите её."
 "Not enough disk space: needs {n} MB more" = "Недостаточно места на диске: не хватает {n} МБ"
 "{name} has no downloadable content for {system}" = "У {name} нет содержимого для загрузки под {system}"
 "download failed: {why}" = "ошибка загрузки: {why}"
