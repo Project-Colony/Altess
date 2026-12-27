@@ -595,11 +595,17 @@ fn people_in(state: &Client, g: &ChatGroup, room: &ChatRoomChannel) -> Vec<Steam
     there
 }
 
+/// The space over a channel and under it.
+fn around(on: bool, in_list: bool) -> (f32, f32) {
+    if on && !in_list { (10.0, 12.0) } else { (2.0, 4.0) }
+}
+
 /// The height of a channel with the space around it.
-pub(super) fn channel_high(state: &Client, g: &ChatGroup, room: &ChatRoomChannel) -> f32 {
-    let there = people_in(state, g, room).len();
+pub(super) fn channel_high(state: &Client, g: &ChatGroup, room: &ChatRoomChannel, in_list: bool) -> f32 {
+    let (there, on) = (people_in(state, g, room).len(), joined(state, g.id, room.id));
     let rows = 32.0 * there as f32 + if there == 0 { 0.0 } else { 6.0 };
-    26.0 + rows + if !joined(state, g.id, room.id) { 9.0 } else if there == 1 { 24.0 + 54.0 } else { 54.0 }
+    let (before, after) = around(on, in_list);
+    before + 26.0 + rows + if !on { 3.0 } else if there == 1 { 24.0 + 32.0 } else { 32.0 } + after
 }
 
 /// A voice channel with the people in it. A click joins it. What is asked for in
@@ -612,19 +618,23 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
     let there = people_in(state, g, room);
     let alone = on && there.len() == 1;
     let rows = 32.0 * there.len() as f32 + if there.is_empty() { 0.0 } else { 6.0 };
-    let (before, after) = if on { (10.0, 12.0) } else { (2.0, 4.0) };
-    let high = channel_high(state, g, room) - before - after;
+    let (before, after) = around(on, in_list);
+    let high = channel_high(state, g, room, in_list) - before - after;
     ui.add_space(before);
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
     ui.add_space(after);
-    let left = if in_list { 46.0 } else { 0.0 };
-    let (left, wide) = if on { (left, chat::CHANNELS_WIDE) } else { (left + 2.0, chat::CHANNELS_WIDE - 6.0) };
+    let left = if in_list { 48.0 } else if on { 0.0 } else { 2.0 };
+    let wide = if on { chat::CHANNELS_WIDE } else { chat::CHANNELS_WIDE - 6.0 };
     let rect = Rect::from_min_size(all.min + vec2(left, 0.0), vec2(wide.min(all.width() - left), high));
     let mut people = Vec::new();
     let id = ui.scope_id().with(("voice-channel", room.id));
     let resp = ui.interact(rect, id, Sense::click());
     let title = room_name(room);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, title));
+    friends::follow_keyboard(ui, &resp);
+    if on && in_list {
+        ui.painter().add(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: Color32::from_black_alpha(0xaa) }.as_shape(rect, 3));
+    }
     let mut inner = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
     inner.set_clip_rect(rect.intersect(ui.clip_rect()));
     let ui = &mut inner;
@@ -636,6 +646,10 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
             let d = ((at - rect.min - vec2(24.0, 10.0)) / vec2(99.0, 76.0)).length();
             hex(0x7af55b).gamma_multiply(0.5 * (1.0 - d / 0.7).max(0.0).powf(1.5))
         }));
+    } else if in_list {
+        if lit {
+            ui.painter().rect_filled(rect, 2, hex(0x17191d).gamma_multiply(0.5));
+        }
     } else {
         ui.painter().rect(rect, 2, if lit { hex(0x17191d) } else { Color32::TRANSPARENT }, Stroke::new(0.5, hex(0x374752).gamma_multiply(0.5)), StrokeKind::Inside);
         if lit {
@@ -675,6 +689,7 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
         }
         let out = Rect::from_min_size(pos2(bar.right() - 29.0, bar.top() + 2.0), vec2(28.0, 24.0));
         let leave = spot(ui, "voice-leave", out, t!("Leave Voice Chat"));
+        friends::follow_keyboard(ui, &leave);
         ground(ui, &leave, out);
         door(ui, &leave, Rect::from_center_size(out.center(), Vec2::splat(18.0)), hex(0x9198a1));
         s::focus(ui, &leave, out, SQUARE);
@@ -719,6 +734,7 @@ pub(super) fn channel(ui: &mut Ui, state: &Client, client: &impl Sender, g: &Cha
 fn member(ui: &Ui, row: Rect, p: &Persona, one: Option<&Participant>, call: Option<&Call>, me: bool, in_list: bool) -> Response {
     let resp = ui.interact(row, ui.scope_id().with(("in-voice", p.steam_id)), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, p.display_name()));
+    friends::follow_keyboard(ui, &resp);
     // In a channel where I am not, everybody is darker.
     let dim = if call.is_some() { 0.0 } else { 0.3 };
     let y = row.center().y;
@@ -1355,7 +1371,7 @@ mod tests {
             for room in &g.rooms {
                 let before = ui.cursor().top();
                 let people = channel(ui, state, client, g, room, &mut modal.borrow_mut(), false);
-                assert_eq!(ui.cursor().top() - before, channel_high(state, g, room));
+                assert_eq!(ui.cursor().top() - before, channel_high(state, g, room, false));
                 assert_eq!(people.len(), people_in(state, g, room).len());
             }
         }
@@ -1412,6 +1428,54 @@ mod tests {
         }
         assert!(b.sent.borrow().is_empty());
         assert_eq!(b.click(door, &mut settled), [VoiceOp::JoinRoom { group: 7, room: 8 }], "another channel is there");
+    }
+
+    /// The window with the friends, with all channels of a group under it.
+    fn unfolded(rooms: &[(u64, &str, &[SteamId])]) -> Bench {
+        let mut b = Bench::new(&[friend(WREN, "Wren", PersonaState::Online, None)]);
+        b.state.chat_groups.insert(7, group(rooms));
+        b.saved.chats_high = 400.0;
+        b.view.unfolded.insert(7);
+        (0..14).for_each(|_| _ = b.frame(vec![]));
+        b
+    }
+
+    #[test]
+    fn in_the_friends_list_the_channels_lie_on_a_band() {
+        let mut b = unfolded(&[(3, "Lobby", &[]), (4, "Raid", &[])]);
+        let (texts, rects) = b.frame(vec![]);
+        let bands: Vec<Rect> = rects.iter().filter(|r| r.1 == Color32::from_black_alpha(0x22)).map(|r| r.0).collect();
+        let [band] = bands[..] else { panic!("{bands:?}") };
+        let (lobby, raid) = (place(&texts, "Lobby"), place(&texts, "Raid"));
+        // As wide as the rows of the list.
+        assert_eq!((band.left(), band.width(), band.height()), (0.0, 286.0, 4.0 + 2.0 * 35.0 + 5.0));
+        assert!((lobby.center().y - (band.top() + 4.0 + 2.0 + 13.0)).abs() <= 1.0 && (raid.top() - lobby.top() - 35.0).abs() <= 1.0);
+        // No box around a channel, and half of the light under the pointer.
+        let channel = |rects: &[(Rect, Color32)]| rects.iter().filter(|r| (r.0.left(), r.0.width()) == (48.0, 194.0)).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(channel(&rects), []);
+        b.frame(vec![Event::PointerMoved(raid.center())]);
+        assert_eq!(channel(&b.frame(vec![]).1), [hex(0x17191d).gamma_multiply(0.5)]);
+    }
+
+    #[test]
+    fn the_friends_list_follows_the_keyboard_to_a_channel() {
+        let names: Vec<String> = (0..12).map(|n| format!("Channel {n}")).collect();
+        let rooms: Vec<(u64, &str, &[SteamId])> = names.iter().enumerate().map(|(n, name)| (n as u64 + 3, name.as_str(), &[][..])).collect();
+        let mut b = unfolded(&rooms);
+        let mut seen = 0;
+        for _ in 0..40 {
+            for pressed in [true, false] {
+                b.frame(vec![Event::Key { key: Key::Tab, physical_key: None, pressed, repeat: false, modifiers: Default::default() }]);
+            }
+            (0..20).for_each(|_| _ = b.frame(vec![]));
+            let Some(resp) = b.egui.memory(|m| m.focused()).and_then(|id| b.egui.read_response(id)) else { continue };
+            // A channel, by its size.
+            if resp.rect.size() == vec2(194.0, 29.0) {
+                seen += 1;
+                assert_eq!(resp.interact_rect.size(), resp.rect.size(), "all of it is in sight: {:?}", resp.rect);
+            }
+        }
+        assert!(seen >= 12, "{seen}");
     }
 
     #[test]

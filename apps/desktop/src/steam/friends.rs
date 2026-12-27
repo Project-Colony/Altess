@@ -47,6 +47,8 @@ const ROW: f32 = 44.0;
 const CHAT_ROW: f32 = 50.0;
 /// The row with the faces of friends in its voice channels.
 const FACES: f32 = 18.0;
+/// The space over the unfolded voice channels of a group, and under them with the line there.
+const BAND: [f32; 2] = [4.0, 5.0];
 
 /// What the window keeps across restarts.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -103,7 +105,7 @@ pub struct State {
     answers: Answers,
     card: card::State,
     /// The group chats that show all their voice channels.
-    unfolded: BTreeSet<GroupChatId>,
+    pub(super) unfolded: BTreeSet<GroupChatId>,
     /// The friend whose menu is open.
     pub(super) menu: Option<menu::OfFriend>,
     pub(super) dialog: Option<(ViewportId, Dialog)>,
@@ -1003,7 +1005,7 @@ fn person(ui: &mut Ui, view: &mut State, cx: &mut Cx, p: &Persona, group: &str, 
 }
 
 /// Scrolls to a row that the keyboard has come to.
-fn follow_keyboard(ui: &Ui, resp: &Response) {
+pub(super) fn follow_keyboard(ui: &Ui, resp: &Response) {
     if resp.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         resp.scroll_to_me(None);
     }
@@ -1445,7 +1447,8 @@ pub(super) fn chat_picture(ui: &Ui, state: &Steam, g: &ChatGroup, rect: Rect) {
 /// channels, and the channels that are shown.
 fn voices_high(state: &Steam, g: &ChatGroup, open: bool) -> f32 {
     let faces = if open || voice::faces(state, g).is_empty() { 0.0 } else { FACES };
-    faces + voice::under_group(state, g, open).map(|r| voice::channel_high(state, g, r)).sum::<f32>()
+    let band = if open && g.voice_channels().next().is_some() { BAND[0] + BAND[1] } else { 0.0 };
+    faces + band + voice::under_group(state, g, open).map(|r| voice::channel_high(state, g, r, true)).sum::<f32>()
 }
 
 fn chat_row(ui: &mut Ui, view: &mut State, cx: &mut Cx, g: &ChatGroup) {
@@ -1502,17 +1505,29 @@ fn chat_row(ui: &mut Ui, view: &mut State, cx: &mut Cx, g: &ChatGroup) {
         let rest = if ui.rect_contains_pointer(whole) { hex(0x95a1b8) } else { hex(0x434953) };
         glyphs::paint(ui, at.shrink(6.0), if open_voices { glyphs::FOLD } else { glyphs::UNFOLD }, w::mix(rest, Color32::WHITE, k));
         s::focus(ui, &resp, at, 12);
+        follow_keyboard(ui, &resp);
         if s::tip_under(hand(resp), tip).clicked() && !view.unfolded.remove(&g.id) {
             view.unfolded.insert(g.id);
         }
     }
     let state = cx.state;
+    // The channels lie on a darker band when all of them show.
+    let unfolded = open_voices && has_voice;
+    if unfolded {
+        let band = Rect::from_min_size(whole.left_bottom(), vec2(whole.width(), voices_high(state, g, true)));
+        ui.painter().rect_filled(band, SQUARE, Color32::from_black_alpha(0x22));
+        ui.painter().rect_filled(band.with_min_y(band.bottom() - 1.0), SQUARE, hex(0x374752).gamma_multiply(0.5));
+        ui.add_space(BAND[0]);
+    }
     for room in voice::under_group(state, g, open_voices) {
         for (p, resp) in voice::channel(ui, state, cx.client, g, room, cx.groups, true) {
             let open = egui::Popup::is_id_open(ui.ctx(), menu::popup_id(resp.id));
             view.card.hover(ui, p.steam_id, resp.rect, resp.hovered() && !open, false);
             menu::person_in_chat(&resp, cx, &p, false, |_, _| {});
         }
+    }
+    if unfolded {
+        ui.add_space(BAND[1]);
     }
 }
 
