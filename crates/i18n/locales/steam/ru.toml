@@ -1755,6 +1755,13 @@
 "No Proton is installed. The settings list the versions you can install." = "Proton не установлен. В настройках есть список версий, которые можно установить."
 
 # --- Screenshots ---
+"Uploaded: {date} @ {time}" = "Загружен: {date} в {time}"
+"This game does not support sharing screenshots" = "В этой игре нельзя делиться скриншотами"
+"Limited accounts do not support sharing screenshots" = "Аккаунты с ограниченными правами не могут делиться скриншотами"
+"Sharing multiple items to chat at once is not supported" = "Одновременная отправка нескольких файлов в чат не поддерживается"
+"This screenshot is already on your profile. Its caption and visibility can be changed on its page." = "Этот скриншот уже есть в вашем профиле. Описание и видимость можно изменить на его странице."
+"Screenshot deleted" = "Скриншот удалён"
+"Its copy on your Steam profile is still there." = "Копия в вашем профиле Steam осталась."
 "View|picture" = "Просмотреть"
 "What is on your Steam profile is deleted there too. This can't be undone." = "То, что есть в вашем профиле Steam, удалится и оттуда. Отменить это нельзя."
 "Couldn't delete the screenshot: {error}" = "Не удалось удалить скриншот: {error}"

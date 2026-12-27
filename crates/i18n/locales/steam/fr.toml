@@ -1755,6 +1755,13 @@
 "No Proton is installed. The settings list the versions you can install." = "Aucun Proton n'est installé. Les paramètres listent les versions que vous pouvez installer."
 
 # --- Screenshots ---
+"Uploaded: {date} @ {time}" = "Mise en ligne le {date} à {time}"
+"This game does not support sharing screenshots" = "Ce jeu ne prend pas en charge le partage de captures d'écran."
+"Limited accounts do not support sharing screenshots" = "Les comptes limités ne peuvent pas partager de captures d'écran"
+"Sharing multiple items to chat at once is not supported" = "Le partage simultané de plusieurs contenus dans le chat n'est pas pris en charge"
+"This screenshot is already on your profile. Its caption and visibility can be changed on its page." = "Cette capture d'écran est déjà sur votre profil. Sa description et sa visibilité se changent sur sa page."
+"Screenshot deleted" = "Capture d'écran supprimée"
+"Its copy on your Steam profile is still there." = "La copie sur votre profil Steam est toujours là."
 "View|picture" = "Afficher"
 "What is on your Steam profile is deleted there too. This can't be undone." = "Ce qui se trouve sur votre profil Steam y est aussi supprimé. Cette action est irréversible."
 "Couldn't delete the screenshot: {error}" = "Impossible de supprimer la capture d'écran : {error}"

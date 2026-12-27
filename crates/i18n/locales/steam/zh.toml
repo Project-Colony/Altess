@@ -1755,6 +1755,13 @@
 "No Proton is installed. The settings list the versions you can install." = "未安装 Proton。设置中列出了可以安装的版本。"
 
 # --- Screenshots ---
+"Uploaded: {date} @ {time}" = "上传于：{date} @ {time}"
+"This game does not support sharing screenshots" = "此游戏不支持分享截图"
+"Limited accounts do not support sharing screenshots" = "受限帐户不支持分享截图"
+"Sharing multiple items to chat at once is not supported" = "不支持一次分享多个项目至聊天"
+"This screenshot is already on your profile. Its caption and visibility can be changed on its page." = "此截图已在您的个人资料中。可以在它的页面上更改说明和可见性。"
+"Screenshot deleted" = "截图已删除"
+"Its copy on your Steam profile is still there." = "您 Steam 个人资料中的副本仍然保留。"
 "View|picture" = "查看"
 "What is on your Steam profile is deleted there too. This can't be undone." = "您的 Steam 个人资料中的截图也会一并删除。此操作无法撤销。"
 "Couldn't delete the screenshot: {error}" = "无法删除截图：{error}"
