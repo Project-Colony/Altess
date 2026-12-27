@@ -894,7 +894,7 @@ impl Store {
             self.cart_act(ctx, a, app, pkg, &name);
         }
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let r = w::button(ui, t, Some(icons::CART), t!("Continue to checkout"), w::Kind::Primary, w::Size::Lg).on_hover_text(crate::links::where_it_opens());
             if r.clicked() {
                 crate::links::open_http(CART);

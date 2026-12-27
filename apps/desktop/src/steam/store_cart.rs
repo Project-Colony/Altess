@@ -140,6 +140,20 @@ mod tests {
     }
 
     #[test]
+    fn the_way_to_the_payment_fits_a_narrow_window_in_auroras_own_look() {
+        let _one = crate::links::WINDOW_IN_TESTS.lock().unwrap();
+        crate::links::use_web_window(Some(&client::Client::from_sender(tokio::sync::mpsc::unbounded_channel().0)));
+        let mut bench = Bench::new();
+        bench.theme = Theme::nevko();
+        bench.state.cart = Some(vec![model::CartLine { line_item_id: 1, package_id: 2, ..Default::default() }]);
+        let width = 620.0;
+        let texts = bench.frame(|store, ui, t, ctx| _ = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))), |ui| store.cart_page(ui, t, ctx))).1;
+        crate::links::use_web_window(None);
+        let row: Vec<_> = texts.iter().filter(|t| t.1.starts_with("Pay in the browser") || t.1.starts_with("Payment happens")).collect();
+        assert!(row.len() == 2 && row.iter().all(|t| t.0.right() <= width), "{row:?}");
+    }
+
+    #[test]
     fn a_line_of_the_cart_is_a_dark_row_with_its_picture() {
         let line = model::CartLine { line_item_id: 1, package_id: 2, price: "€1.99".into(), ..Default::default() };
         let found = web::painted(|ui| {
