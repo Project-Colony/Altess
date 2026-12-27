@@ -535,7 +535,7 @@ impl SteamApp {
             steam_profile_ui: prefs.steam_profile_ui,
         }));
         cc.egui_ctx.add_plugin(crate::steam::settings_window::Wheel::new(flags.clone()));
-        cc.egui_ctx.add_plugin(crate::voice_keys::VoiceKeys);
+        cc.egui_ctx.add_plugin(crate::voice_keys::VoiceKeys::default());
         client::set_proton_override(prefs.proton_override.clone());
         client::set_app_protons(prefs.proton_per_app.clone());
         client::set_anti_cheat_acknowledged(prefs.anti_cheat_acknowledged.clone());
@@ -1802,6 +1802,7 @@ impl eframe::App for SteamApp {
     /// (minimized or behind a fullscreen game on Wayland). This drives the
     /// in-game overlay and handles the window overlay's shortcut.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::voice_keys::look_at_focus(ctx);
         let mut actions = Vec::new();
         self.drain_events(ctx, &mut actions);
         self.handle_tray(ctx, frame, &mut actions);

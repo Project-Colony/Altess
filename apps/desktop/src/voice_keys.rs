@@ -2,7 +2,7 @@
 //! sees it there. Other programs are the business of `voice::ptt`.
 
 use client::voice::ptt;
-use egui::{Context, Event, PointerButton, RawInput};
+use egui::{Context, Event, PointerButton, RawInput, ViewportId};
 
 /// The name that voice chat has for a mouse button. The left one is none that
 /// can be chosen.
@@ -17,7 +17,26 @@ pub fn button_name(button: PointerButton) -> Option<&'static str> {
 }
 
 /// eframe tells `App::raw_input_hook` only about the main window.
-pub struct VoiceKeys;
+#[derive(Default)]
+pub struct VoiceKeys {
+    focused: Option<ViewportId>,
+}
+
+/// Nobody hears that a key is let go once another window has the keyboard. The
+/// plugin is told of that only in the next frame of the window that lost it, and
+/// one that is covered draws none on Wayland. `App::logic` calls this meanwhile.
+pub fn look_at_focus(ctx: &Context) {
+    if focus_went(ctx) {
+        ptt::window_left();
+    }
+}
+
+/// Whether the keyboard is with another window than the last time, or with none.
+fn focus_went(ctx: &Context) -> bool {
+    let now = ctx.input(|i| i.raw.viewports.iter().find(|v| v.1.focused == Some(true)).map(|v| *v.0));
+    let before = ctx.with_plugin(|keys: &mut VoiceKeys| std::mem::replace(&mut keys.focused, now)).flatten();
+    now.is_none() || now != before
+}
 
 impl egui::Plugin for VoiceKeys {
     fn debug_name(&self) -> &'static str {
@@ -43,6 +62,23 @@ impl egui::Plugin for VoiceKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_that_loses_the_keyboard_is_noticed_without_a_frame() {
+        let ctx = Context::default();
+        ctx.add_plugin(VoiceKeys::default());
+        let chat = ViewportId::from_hash_of("chat");
+        let went = |focused: Option<ViewportId>| {
+            let window = |id| (id, egui::ViewportInfo { focused: Some(focused == Some(id)), ..Default::default() });
+            let _ = ctx.run_logic(&RawInput { viewports: [ViewportId::ROOT, chat].map(window).into_iter().collect(), ..Default::default() }, |_| {});
+            focus_went(&ctx)
+        };
+        went(Some(ViewportId::ROOT));
+        assert!(!went(Some(ViewportId::ROOT)));
+        assert!(went(Some(chat)) && !went(Some(chat)), "another window of Aurora");
+        assert!(went(None) && went(None), "another program");
+        assert!(went(Some(chat)) && !went(Some(chat)));
+    }
 
     /// Voice chat has its own list of keys, without egui. Whatever it knows has
     /// to be a key of egui, or it could never be chosen.
