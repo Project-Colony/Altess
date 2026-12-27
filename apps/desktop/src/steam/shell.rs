@@ -655,17 +655,18 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
 }
 
 /// The address of the page. A click copies it. True when the button before it
-/// was clicked, which loads the page again. Only a page of Steam's website has
-/// it: Aurora's own keep what they have loaded and cannot be told to.
+/// was clicked, which loads the page again and goes while that lasts. Only a page
+/// of Steam's website has it: Aurora's own keep what they have loaded and cannot
+/// be told to.
 fn address_bar(state: &mut State, ui: &mut Ui, at: &Places, url: &str) -> bool {
     let row = Rect::from_min_size(at.header.min + vec2(9.0, 66.0), vec2(at.header.width() - 13.0, 22.0));
     let mut again = false;
-    if state.web.is_some() {
+    if state.web.as_ref().is_some_and(|web| !web.loading) {
         let rect = Rect::from_min_size(row.min, vec2(24.0, 22.0));
         let resp = spot(ui, "reload", rect, t!("Reload|steam"));
         let k = over(ui, &resp, 0.15);
         ui.painter().rect_filled(rect, CornerRadius::same(11), s::CARD.gamma_multiply(k));
-        glyphs::paint(ui, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), glyphs::RELOAD, w::mix(IDLE, SOFT, k));
+        glyphs::paint(ui, Rect::from_center_size(rect.center() + vec2(3.0, 0.0), Vec2::splat(18.0)), glyphs::RELOAD_PAGE, w::mix(IDLE, SOFT, k));
         s::focus(ui, &resp, rect, CornerRadius::same(11));
         again = hand(resp).clicked();
     }
