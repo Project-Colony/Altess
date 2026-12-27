@@ -294,7 +294,7 @@ async fn a_call_rings_is_picked_up_and_carries_both_voices() {
     b.voice.op(VoiceOp::Accept(a.me));
     wait(|| a.in_call() && b.in_call(), "both in the call");
     assert!(a.hears(1000.0) && b.hears(440.0));
-    wait(|| a.sees(&b).is_some_and(|p| p.talking) && b.sees(&a).is_some_and(|p| p.talking), "who talks");
+    wait(|| a.sees(&b).is_some_and(|p| p.loud > 20) && b.sees(&a).is_some_and(|p| p.loud > 20), "who talks");
     assert_eq!(a.state().call.unwrap().target, CallTarget::Friend(b.me));
     assert!(steam.rooms.lock().unwrap().confirmed >= 2);
 

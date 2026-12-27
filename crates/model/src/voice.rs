@@ -26,7 +26,8 @@ pub enum CallPhase {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Participant {
     pub steam_id: SteamId,
-    pub talking: bool,
+    /// How loud they talk at this moment, up to 100. 0: they do not.
+    pub loud: u8,
     /// They muted their microphone.
     pub muted: bool,
     /// They turned their sound off.

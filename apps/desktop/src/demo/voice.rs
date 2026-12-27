@@ -229,7 +229,8 @@ impl Voice {
                 let n = call.people.len().max(1);
                 let muted = call.muted;
                 for (i, p) in call.people.iter_mut().enumerate() {
-                    p.talking = i == (turn + 1) % n && !p.muted && !(p.steam_id == me && muted);
+                    let talks = i == (turn + 1) % n && !p.muted && !(p.steam_id == me && muted);
+                    p.loud = if talks { 70 } else { 0 };
                 }
                 self.later(at + seconds(2.0), Step::Talks(turn + 1));
             }
@@ -284,7 +285,7 @@ mod tests {
         assert_eq!(d.wait(2.0), Some((CallPhase::Ringing, 0)));
         assert_eq!(d.wait(4.0), Some((CallPhase::InCall, 1)));
         assert_eq!(d.wait(2.0), Some((CallPhase::InCall, 2)));
-        assert!(d.voice.state.call.as_ref().unwrap().people[1].talking);
+        assert!(d.voice.state.call.as_ref().unwrap().people[1].loud > 0);
         d.say(VoiceOp::SetMuted(true), false);
         d.say(VoiceOp::Leave, false);
         assert_eq!((d.wait(0.0), d.lines.as_slice()), (None, &[CallLine::EndedBy(ME)][..]));

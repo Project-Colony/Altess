@@ -343,7 +343,7 @@ impl Runner {
     fn watch(&mut self, m: &Machine, state: &VoiceState) {
         let call = state.call.as_ref().filter(|c| c.phase == CallPhase::InCall);
         self.since = call.and(self.since.or_else(|| Some(Instant::now())));
-        let alone = call.is_some_and(|c| c.people.iter().all(|p| p.steam_id == m.me() && !p.talking));
+        let alone = call.is_some_and(|c| c.people.iter().all(|p| p.steam_id == m.me() && p.loud == 0));
         if alone != std::mem::replace(&mut self.alone, alone) && alone {
             self.times_alone += 1;
             let (tx, n, time) = (self.tx.clone(), self.times_alone, self.parts.alone);

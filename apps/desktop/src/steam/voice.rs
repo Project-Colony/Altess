@@ -251,7 +251,7 @@ pub(super) fn toggle(ui: &mut Ui, id: Id, rect: Rect, state: &Client, client: &i
         return;
     }
 
-    // Whom somebody can't call has nothing to do with how a call is made.
+    // First why this friend can't be called, then why nobody can.
     let way = web::way(state);
     let refused = match to {
         ChatRecipient::Friend(friend) => unreachable(state, &state.persona(*friend)),
@@ -336,10 +336,8 @@ fn wide_button(ui: &Ui, id: &str, label: &str, at: egui::Pos2, colors: [u32; 2],
 const GREEN: [[u32; 2]; 2] = [[0x12a123, 0x10ce4f], [0x0b6416, 0x0ead1e]];
 const RED: [[u32; 2]; 2] = [[0xda3d23, 0xd92b00], [0xc5170b, 0xc5170b]];
 
-/// The picture of somebody in a call, with the line that tells who talks.
-/// `None`: the place of somebody who is not there yet.
-/// shortcut: Steam's line is as long as the voice is loud. Ours is whole or gone,
-/// because voice chat only tells who talks; when it tells how loud, use that.
+/// The picture of somebody in a call. The line beside it is as long as their
+/// voice is loud. `None`: the place of somebody who is not there yet.
 fn face(ui: &Ui, rect: Rect, p: Option<&Persona>, in_call: Option<&Participant>, dim: f32) {
     let paint = ui.painter();
     match p {
@@ -351,10 +349,10 @@ fn face(ui: &Ui, rect: Rect, p: Option<&Persona>, in_call: Option<&Participant>,
         paint.rect_filled(rect, SQUARE, Color32::from_black_alpha((dim * 255.0) as u8));
     }
     let (Some(p), Some(one)) = (p, in_call) else { return };
-    let k = ui.ctx().animate_bool_with_time(Id::unique(("steam-voice-level", ui.layer_id(), p.steam_id, rect.width() as i32)), one.talking, 0.08);
-    if k > 0.0 {
+    let k = ui.ctx().animate_value_with_time(Id::unique(("steam-voice-loud", ui.layer_id(), p.steam_id, rect.width() as i32)), one.loud as f32 / 100.0, 0.1);
+    if k > 0.01 {
         // Whoever talks is brighter too.
-        paint.rect_filled(rect, SQUARE, Color32::from_white_alpha((36.0 * k) as u8));
+        paint.rect_filled(rect, SQUARE, Color32::from_white_alpha(36));
         let line = Rect::from_min_max(pos2(rect.right(), rect.bottom() - rect.height() * k), rect.right_bottom() + vec2(2.0, 0.0));
         paint.rect_filled(line, SQUARE, tone(p).bar.unwrap_or(hex(0x6dcff6)));
     }
@@ -1265,7 +1263,7 @@ mod tests {
             assert_eq!(b.click(place(&texts, text).center(), column(&modal)), join(room), "{text}");
         }
         // In it another click does nothing. The door is at the lower right.
-        b.call(CallTarget::Room { group: 7, room: 3 }, CallPhase::InCall, &[WREN, NOVA, ME]).people[1].talking = true;
+        b.call(CallTarget::Room { group: 7, room: 3 }, CallPhase::InCall, &[WREN, NOVA, ME]).people[1].loud = 60;
         let texts = b.texts(column(&modal));
         assert_eq!(b.click(place(&texts, "Lobby").center(), column(&modal)), []);
         let bottom = 10.0 + 26.0 + 3.0 * 32.0 + 6.0 + 32.0;

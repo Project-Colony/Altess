@@ -441,7 +441,7 @@ impl Machine {
         out.push(Action::StopEngine);
         out.push(Action::RetryIn(wait(old.failures)));
         let mut people = old.people;
-        people.values_mut().for_each(|p| p.talking = false);
+        people.values_mut().for_each(|p| p.loud = 0);
         self.active = Some(Active {
             phase: CallPhase::Connecting,
             voice_chat: old.voice_chat.filter(|_| old.agreed),
@@ -472,9 +472,9 @@ impl Machine {
             }
             EngineEvent::Speakers(work) => a.no_speakers = work.err(),
             EngineEvent::Talking(list) => {
-                let talking: Vec<SteamId> = list.iter().filter_map(|s| if *s == ME { Some(me) } else { a.roster.account(*s).map(person) }).collect();
+                let talking: Vec<(SteamId, u8)> = list.iter().filter_map(|(s, loud)| Some((if *s == ME { me } else { a.roster.account(*s).map(person)? }, *loud))).collect();
                 for p in a.people.values_mut() {
-                    p.talking = talking.contains(&p.steam_id);
+                    p.loud = talking.iter().find(|t| t.0 == p.steam_id).map_or(0, |t| t.1);
                 }
             }
             EngineEvent::Muted(muted) => {
@@ -921,12 +921,12 @@ mod tests {
         notice(&mut m, Notice::UserJoined { voice_chat: 77, user: FRIEND });
         let a = notice(&mut m, Notice::Remote { kind: "offer".into(), version: 3, streams: vec![(500, 2)] });
         assert_eq!(a, [Action::Speakers(vec![500]), Action::PersonGain(500, 1.0), Action::Acknowledge { version: 3, session: SESSION }]);
-        m.handle(Input::Engine(EngineEvent::Talking(vec![ME, 500])));
+        m.handle(Input::Engine(EngineEvent::Talking(vec![(ME, 30), (500, 80)])));
         let c = m.state().call.unwrap();
-        assert!(c.people.iter().all(|p| p.talking), "{:?}", c.people);
-        m.handle(Input::Engine(EngineEvent::Talking(vec![500])));
+        assert_eq!(c.people.iter().map(|p| p.loud).collect::<Vec<_>>(), [30, 80]);
+        m.handle(Input::Engine(EngineEvent::Talking(vec![(500, 80)])));
         let c = m.state().call.unwrap();
-        assert!(!c.people.iter().find(|p| p.steam_id == ME_ID).unwrap().talking);
+        assert_eq!(c.people.iter().find(|p| p.steam_id == ME_ID).unwrap().loud, 0);
     }
 
     #[test]
