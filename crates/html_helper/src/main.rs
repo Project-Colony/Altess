@@ -12,6 +12,8 @@
 //! `aurora-html-helper --pages` is for Aurora itself instead: see `pages.rs`.
 
 #[cfg(target_os = "linux")]
+mod hidden;
+#[cfg(target_os = "linux")]
 mod pages;
 
 use std::io::{self, Write};
@@ -92,7 +94,7 @@ fn parse_args() -> Args {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--pages") {
         #[cfg(target_os = "linux")]
-        pages::run();
+        pages::run(picture_file());
         // The app reads this as "no window" and opens its browser.
         return emit("CLOSED");
     }
@@ -106,6 +108,17 @@ fn main() {
         let _ = args;
         emit("CLOSED");
     }
+}
+
+/// The file of `--hidden <number>`, which this process got from the app.
+#[cfg(target_os = "linux")]
+fn picture_file() -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let mut args = std::env::args().skip(2);
+    let number = args.find(|arg| arg == "--hidden").and_then(|_| args.next())?.parse().ok()?;
+    // Nothing else in this process knows the number. The programs that WebKit starts
+    // inherit that one, but not a copy.
+    unsafe { std::fs::File::from_raw_fd(number) }.try_clone().ok()
 }
 
 #[cfg(target_os = "linux")]
