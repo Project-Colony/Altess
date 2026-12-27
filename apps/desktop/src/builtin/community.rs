@@ -390,6 +390,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                 if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                     continue;
                 }
+                let id = ui.scope_id().with(("message", m.time, m.ordinal));
                 let new_group = last.is_none_or(|(from, time)| from != m.from || m.time.saturating_sub(time) > 300);
                 if new_group {
                     ui.add_space(10.0);
@@ -397,11 +398,11 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
                     let name = if p.name.is_empty() { t!("You").to_string() } else { p.name };
                     let color = if m.from == state.steam_id { t.accent } else { t.text };
                     chat_message_group(ui, t, p.avatar_hash.as_deref(), (name, color, m.time), |ui| {
-                        message(ui, t, state, client, m, &parts, &mut join);
+                        super::chat_render::with_ids(ui, id, |ui| message(ui, t, state, client, m, &parts, &mut join));
                     });
                 } else {
                     chat_message_continuation(ui, |ui| {
-                        message(ui, t, state, client, m, &parts, &mut join);
+                        super::chat_render::with_ids(ui, id, |ui| message(ui, t, state, client, m, &parts, &mut join));
                     });
                 }
                 last = Some((m.from, m.time));
@@ -1158,6 +1159,18 @@ mod tests {
             out.textures_delta.clear();
             crate::steam::settings_window::texts(&out.shapes)
         }
+
+        fn click(&mut self, pos: egui::Pos2, button: egui::PointerButton) {
+            let press = |pressed| vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }];
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![], press(true), press(false), vec![], vec![]] {
+                self.frame(events);
+            }
+        }
+
+        fn place(&mut self, text: &str) -> egui::Rect {
+            let texts = self.frame(vec![]);
+            texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("no {text} in {texts:?}")).1
+        }
     }
 
     #[test]
@@ -1167,6 +1180,34 @@ mod tests {
             chat.frame(vec![]);
             let texts = chat.frame(vec![]);
             assert_eq!(texts.iter().any(|t| t.0 == "Wren"), named, "{raw}: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_keeps_its_message_when_older_ones_come() {
+        // The first message of a block comes to stand under another one.
+        for word in ["word4", "word6"] {
+            let said = |n: u64| model::ChatMessage::new(2, 2, &format!("word{n}"), (1_700_000_000 + n, 0));
+            let mut chat = Chat::new((4..8).map(said).collect());
+            let owned = model::chat::Owned { name: "steamhappy".into(), ..Default::default() };
+            chat.state.emoticons = Some(model::chat::Emoticons { emoticons: vec![owned], ..Default::default() });
+            for _ in 0..3 {
+                chat.frame(vec![]);
+            }
+            let at = chat.place(word).center();
+            chat.click(at, egui::PointerButton::Secondary);
+            let react = chat.place("React").center();
+            chat.click(react, egui::PointerButton::Primary);
+            chat.place("EMOTICONS");
+            chat.state.apply(&client::Event::History { friend: 2, messages: (3..8).map(said).collect() });
+            for _ in 0..3 {
+                chat.frame(vec![]);
+            }
+            chat.sent.take();
+            let title = chat.place("EMOTICONS");
+            chat.click(egui::pos2(title.left() + 14.0, title.center().y + 17.0 + 18.0), egui::PointerButton::Primary);
+            let time = 1_700_000_000 + word[4..].parse::<u64>().unwrap();
+            assert_eq!(chat.sent.take(), [format!("UpdateFriendReaction {{ friend: 2, timestamp: {time}, ordinal: 0, reaction_type: 1, reaction: \":steamhappy:\", add: true }}")]);
         }
     }
 

@@ -161,6 +161,13 @@ fn media_context_menu(resp: egui::Response, url: &str) {
     });
 }
 
+/// Draws a message with ids that are its own. egui counts the others, so a
+/// message that comes in above would hand an open menu over to the one below.
+/// `id` is made of the chat, the time and the ordinal.
+pub fn with_ids<R>(ui: &mut Ui, id: egui::Id, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id), add).inner
+}
+
 /// The parts of a message for drawing. A message that Steam gave without markup
 /// has its plain text.
 pub fn parts(raw: &str, text: &str) -> Vec<Part> {

@@ -36,6 +36,8 @@ pub enum GroupModal {
     ConfirmLeave { group_id: GroupChatId, name: String },
     ConfirmKick { group_id: GroupChatId, steam_id: SteamId, name: String },
     ConfirmBan { group_id: GroupChatId, steam_id: SteamId, name: String },
+    /// `message`: its time and ordinal. `name`: who wrote it.
+    ConfirmDelete { group_id: GroupChatId, chat_id: ChatRoomId, message: (u32, u32), name: String },
 }
 
 impl GroupModal {
@@ -488,6 +490,7 @@ fn message_feed(
                     if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                         continue;
                     }
+                    let id = ui.scope_id().with(("message", m.time, m.ordinal));
                     let new_group = last.is_none_or(|(from, time)| from != m.from || m.time.saturating_sub(time) > 300);
                     if new_group {
                         ui.add_space(10.0);
@@ -506,11 +509,11 @@ fn message_feed(
                             t.text
                         };
                         chat_message_group(ui, t, p.avatar_hash.as_deref(), (name, color, m.time), |ui| {
-                            group_message_body(ui, t, state, client, g, chat_id, perms, m, &parts, ui_state, actions);
+                            super::chat_render::with_ids(ui, id, |ui| group_message_body(ui, t, state, client, g, chat_id, perms, m, &parts, ui_state, actions));
                         });
                     } else {
                         chat_message_continuation(ui, |ui| {
-                            group_message_body(ui, t, state, client, g, chat_id, perms, m, &parts, ui_state, actions);
+                            super::chat_render::with_ids(ui, id, |ui| group_message_body(ui, t, state, client, g, chat_id, perms, m, &parts, ui_state, actions));
                         });
                     }
                     last = Some((m.from, m.time));
@@ -1229,6 +1232,8 @@ pub fn modals(ctx: &egui::Context, t: &Theme, state: &State, client: &impl Sende
                     }
                 });
             }
+            // Only the Steam interface asks this. It can still be open when the theme changes.
+            GroupModal::ConfirmDelete { .. } => close = true,
         }
     });
     if close {

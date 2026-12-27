@@ -16,6 +16,7 @@ use extensions::Action;
 use i18n::t;
 use model::chat::Part as Piece;
 use model::{ChatGroup, ChatMessage, ChatRoomId, GroupChatId, GroupMessage, Persona, PersonaState, Relationship, SteamId, art, steam_id_to_account};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use ui::Theme;
 use ui::steam_style::{self as s, hex};
@@ -260,14 +261,15 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
                 }
                 let draft = view.drafts.entry(id).or_default();
                 let high = left(&inner);
-                let seen = with_friend(&mut inner, &theme, &app.state, &app.client, id, draft, high, false);
+                let mut more = false;
+                let seen = with_friend(&mut inner, &theme, &app.state, &app.client, id, draft, high, false, (!warn).then_some(&mut more));
                 if warn {
                     // Nothing in the messages can be clicked before the choice.
                     inner.interact(seen.messages, inner.scope_id().with("stranger"), Sense::click());
                     if seen.sent {
                         view.allowed.insert(id);
                     }
-                } else if add_another(&inner, seen.messages) {
+                } else if more {
                     view.start.modal = Some(GroupModal::with_friend(id));
                 }
                 if view.read_now(focused && seen.end) && app.state.unread.contains_key(&id) {
@@ -341,8 +343,7 @@ fn keys(ui: &Ui, tabs: &mut Vec<ChatTarget>, front: &mut Option<ChatTarget>) {
 }
 
 /// The button over the messages that makes a group chat of the chat with a friend.
-fn add_another(ui: &Ui, messages: Rect) -> bool {
-    let at = Rect::from_min_size(pos2(messages.right() - 48.0, messages.top() + 8.0), Vec2::splat(32.0));
+fn add_another(ui: &Ui, at: Rect) -> bool {
     let button = spot(ui, "add-another", at, t!("Add a friend to make a group chat"));
     ui.painter().circle_filled(at.center(), 16.0, hex(0x1f2126));
     glyphs::paint(ui, Rect::from_center_size(at.center(), Vec2::splat(20.0)), glyphs::ADD_PERSON, w::mix(hex(0x5c6575), Color32::WHITE, over(ui, &button)));
@@ -943,97 +944,159 @@ impl Room<'_> {
 /// The message under the pointer, and the place of the buttons over it.
 type Hot = ((u64, u32), Rect);
 
-/// One message with its reactions, and the buttons that come up over it.
-#[allow(clippy::too_many_arguments)]
-fn message(ui: &mut Ui, t: &Theme, links: &Theme, state: &Client, client: &impl Sender, room: &Room, m: &Said, join: &mut Option<Action>, people: &mut Vec<(Persona, egui::Response)>) {
-    let mine = m.from == state.steam_id;
-    let id = ui.scope_id().with(("message", m.name));
-    let ground = ui.painter().add(egui::Shape::Noop);
-    let top = ui.cursor().top();
-    let words = if m.is_deed() { DEED } else if mine && matches!(room, Room::Group { .. }) { OWN_TEXT } else { TEXT };
-    let entries = |rows: &mut menu::Rows| {
-        message_entries(rows, chat_render::copied(&m.parts, m.text, m.media, &state.persona(m.from).display_name()), m.text, m.media);
+/// What the messages of a chat share while they are drawn.
+struct Shown<'a, C> {
+    id: Id,
+    t: &'a Theme,
+    /// The theme with the color of links.
+    links: Theme,
+    state: &'a Client,
+    client: &'a C,
+    room: Room<'a>,
+    /// The place of the round button over the messages.
+    round: Option<Rect>,
+    /// The buttons that this frame shows over a message.
+    bar: Cell<Option<Hot>>,
+    /// The message to delete after a question.
+    delete: Cell<Option<((u64, u32), SteamId)>>,
+}
+
+impl<'a, C: Sender> Shown<'a, C> {
+    fn new(id: Id, t: &'a Theme, state: &'a Client, client: &'a C, room: Room<'a>, round: Option<Rect>) -> Self {
+        Self { id, t, links: with_links(t), state, client, room, round, bar: Cell::new(None), delete: Cell::new(None) }
+    }
+
+    fn message_id(&self, name: (u64, u32)) -> Id {
+        self.id.with(("message", name))
+    }
+
+    fn hot_id(&self) -> Id {
+        self.id.with("hot-message")
+    }
+
+    /// The menu of a message.
+    fn entries(&self, rows: &mut menu::Rows, m: &Said) {
+        message_entries(rows, chat_render::copied(&m.parts, m.text, m.media, &self.state.persona(m.from).display_name()), m.text, m.media);
         rows.submenu(t!("React"), |rows| {
-            let picked = rows.place(|ui| picker::contents(ui, t, state, client, false).inspect(|_| ui.close()));
+            let picked = rows.place(|ui| picker::contents(ui, self.t, self.state, self.client, false).inspect(|_| ui.close()));
             if let Some(reaction) = picked.and_then(|p| picker::toggled(m.reactions, &p)) {
-                room.react(client, m, reaction);
+                self.room.react(self.client, m, reaction);
             }
         });
-        if room.may_delete(state, m) && rows.item(t!("Delete|steam")) && let Room::Group { group, channel, .. } = *room {
-            client.send(Command::DeleteGroupMessages { group_id: group.id, chat_id: channel, messages: vec![(m.name.0 as u32, m.name.1)] });
+        if self.room.may_delete(self.state, m) && rows.item(t!("Delete|steam")) {
+            self.delete.set(Some((m.name, m.from)));
         }
-    };
-    let said = |ui: &mut Ui, join: &mut Option<Action>| {
+    }
+
+    /// What a message says, with its cards and its reactions.
+    fn said(&self, ui: &mut Ui, m: &Said, words: Color32, join: &mut Option<Action>) {
+        let mine = m.from == self.state.steam_id;
         // The link of an invitation is in its card.
         let linked = m.invite.is_some() && m.text.contains("steam://run/");
         let resp = match &m.parts[..] {
             _ if linked => None,
-            [Piece::Effect(name)] => effect(ui, state, m, name),
-            parts => chat_render::render_message(ui, links, state, parts, words),
+            [Piece::Effect(name)] => effect(ui, self.state, m, name),
+            parts => chat_render::render_message(ui, &self.links, self.state, parts, words),
         };
         if let Some(resp) = resp {
-            menu::plain(&resp, entries);
+            menu::plain(&resp, |rows| self.entries(rows, m));
         }
-        chat_render::render_media(ui, links, m.media);
+        chat_render::render_media(ui, &self.links, m.media);
         ui.spacing_mut().item_spacing = CARD_SPACING;
         if let Some(invite) = m.invite {
-            game_invite_card(ui, t, state, invite, mine, join);
+            game_invite_card(ui, self.t, self.state, invite, mine, join);
         }
         if let Some(invite) = m.group_invite {
-            group_chat::invite_card(ui, t, state, client, invite, mine, join);
+            group_chat::invite_card(ui, self.t, self.state, self.client, invite, mine, join);
         }
-        let friend = if let Room::Friend(friend) = *room { Some(friend) } else { None };
-        if let Some(reaction) = picker::reactions(ui, t, state, client, m.reactions, friend) {
-            room.react(client, m, reaction);
+        let friend = if let Room::Friend(friend) = self.room { Some(friend) } else { None };
+        if let Some(reaction) = picker::reactions(ui, self.t, self.state, self.client, m.reactions, friend) {
+            self.room.react(self.client, m, reaction);
         }
-    };
-    if m.deleted {
-        under_author(ui, |ui| _ = ui.label(w::text(t!("Message Deleted"), 14.0, hex(0x2a687a)).italics()));
-        return;
-    } else if m.is_deed() {
-        let p = state.persona(m.from);
-        let resp = deed(ui, &p, m.name.0, |ui| said(ui, join));
-        people.push((p, resp));
-    } else {
-        under_author(ui, |ui| said(ui, join));
     }
 
-    let row = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-    if m.calls_me {
-        // A message that names me stands on a light ground.
-        let rect = row.with_min_x(row.left() + 26.0);
-        let light = |at: egui::Pos2| hex(0xda9500).gamma_multiply(0.22 * (1.0 - (at.x - rect.left()) / rect.width().max(1.0)));
-        ui.painter().set(ground, egui::Shape::mesh(s::shaded(rect, 4, 1, 0.0, light)));
+    /// One message, on a lighter ground while the pointer is over it.
+    fn message(&self, ui: &mut Ui, m: &Said, join: &mut Option<Action>, people: &mut Vec<(Persona, egui::Response)>) {
+        let id = self.message_id(m.name);
+        let ground = ui.painter().add(egui::Shape::Noop);
+        let top = ui.cursor().top();
+        let mine = m.from == self.state.steam_id;
+        let words = if m.is_deed() { DEED } else if mine && matches!(self.room, Room::Group { .. }) { OWN_TEXT } else { TEXT };
+        if m.deleted {
+            under_author(ui, |ui| _ = ui.label(w::text(t!("Message Deleted"), 14.0, hex(0x2a687a)).italics()));
+            return;
+        }
+        chat_render::with_ids(ui, id, |ui| {
+            if m.is_deed() {
+                let p = self.state.persona(m.from);
+                let resp = deed(ui, &p, m.name.0, |ui| self.said(ui, m, words, join));
+                people.push((p, resp));
+            } else {
+                under_author(ui, |ui| self.said(ui, m, words, join));
+            }
+        });
+
+        let row = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+        if m.calls_me {
+            // A message that names me stands on a light ground.
+            let rect = row.with_min_x(row.left() + 26.0);
+            let light = |at: egui::Pos2| hex(0xda9500).gamma_multiply(0.22 * (1.0 - (at.x - rect.left()) / rect.width().max(1.0)));
+            ui.painter().set(ground, egui::Shape::mesh(s::shaded(rect, 4, 1, 0.0, light)));
+        }
+        // The buttons lie over the message before too, which must not take the pointer from them.
+        let hot = ui.data(|d| d.get_temp::<Hot>(self.hot_id()));
+        let on_buttons = hot.is_some_and(|(_, buttons)| ui.rect_contains_pointer(buttons));
+        let open = ["react", "more"].iter().any(|button| egui::Popup::is_id_open(ui.ctx(), menu::popup_id(id.with(button))));
+        let on_round = self.round.is_some_and(|round| ui.rect_contains_pointer(round));
+        let under_pointer = if on_buttons { hot.is_some_and(|(name, _)| name == m.name) } else { ui.rect_contains_pointer(row) && !on_round && !egui::Popup::is_any_open(ui.ctx()) };
+        if !open && !under_pointer {
+            return;
+        }
+        if !m.calls_me {
+            ui.painter().set(ground, egui::Shape::rect_filled(row, SQUARE, hex(0x292c34)));
+        }
+        let wide = if self.room.may_delete(self.state, m) { 76.0 } else { 52.0 };
+        let hot = (m.name, Rect::from_min_size(pos2(row.right() - 4.0 - wide, row.top() - 15.0), vec2(wide, 28.0)));
+        self.bar.set(Some(hot));
+        if under_pointer {
+            ui.data_mut(|d| d.insert_temp::<Hot>(self.hot_id(), hot));
+        }
     }
-    // The buttons lie over the message before too, which must not take the pointer from them.
-    let hot_id = ui.scope_id().with("hot-message");
-    let hot = ui.data(|d| d.get_temp::<Hot>(hot_id));
-    let on_buttons = hot.is_some_and(|(_, buttons)| ui.rect_contains_pointer(buttons));
-    let (react, more) = (id.with("react"), id.with("more"));
-    let open = [react, more].iter().any(|id| egui::Popup::is_id_open(ui.ctx(), menu::popup_id(*id)));
-    let under_pointer = if on_buttons { hot.is_some_and(|(name, _)| name == m.name) } else { ui.rect_contains_pointer(row) && !egui::Popup::is_any_open(ui.ctx()) };
-    if !open && !under_pointer {
-        return;
-    }
-    if !m.calls_me {
-        ui.painter().set(ground, egui::Shape::rect_filled(row, SQUARE, hex(0x292c34)));
-    }
-    let buttons = Rect::from_min_size(pos2(row.right() - 56.0, row.top() - 15.0), vec2(52.0, 28.0));
-    let shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) };
-    ui.painter().add(shadow.as_shape(buttons, SQUARE));
-    w::gradient(ui.painter(), buttons, hex(0x3c4047), hex(0x33363d), false);
-    let place = |n: f32| Rect::from_min_size(buttons.min + vec2(4.0 + 24.0 * n, 4.0), Vec2::splat(20.0));
-    let resp = ui.interact(place(0.0), react, Sense::click());
-    if let Some(reaction) = picker::add_button(ui, t, state, client, place(0.0).expand(2.0), resp).and_then(|p| picker::toggled(m.reactions, &p)) {
-        room.react(client, m, reaction);
-    }
-    let resp = ui.interact(place(1.0), more, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("Options")));
-    glyphs::paint(ui, place(1.0), glyphs::DOTS, w::mix(hex(0x8492a4), Color32::WHITE, over(ui, &resp)));
-    s::focus(ui, &resp, place(1.0), 2);
-    menu::under(&hand(resp), egui::RectAlign::BOTTOM_END, entries);
-    if under_pointer {
-        ui.data_mut(|d| d.insert_temp::<Hot>(hot_id, (m.name, buttons)));
+
+    /// The buttons over the message under the pointer: a reaction, deleting it
+    /// where one may, and its menu. They lie over all else in `place`.
+    fn buttons(&self, ui: &mut Ui, place: Rect, msgs: &[Said]) {
+        let Some((name, bar)) = self.bar.take() else {
+            // Where they were last must not bring them back.
+            ui.data_mut(|d| d.remove::<Hot>(self.hot_id()));
+            return;
+        };
+        let Some(m) = msgs.iter().find(|m| m.name == name) else { return };
+        let id = self.message_id(name);
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("message-buttons").max_rect(place));
+        ui.set_clip_rect(place.intersect(ui.clip_rect()));
+        // What lies under them gets no click between them.
+        ui.interact(bar, id.with("buttons"), Sense::click());
+        let shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(0xab) };
+        ui.painter().add(shadow.as_shape(bar, SQUARE));
+        w::gradient(ui.painter(), bar, hex(0x3c4047), hex(0x33363d), false);
+        let place = |n: f32| Rect::from_min_size(bar.min + vec2(4.0 + 24.0 * n, 4.0), Vec2::splat(20.0));
+        let resp = ui.interact(place(0.0), id.with("react"), Sense::click());
+        if let Some(reaction) = picker::add_button(&ui, self.t, self.state, self.client, place(0.0).expand(2.0), resp).and_then(|p| picker::toggled(m.reactions, &p)) {
+            self.room.react(self.client, m, reaction);
+        }
+        let button = |n: f32, button: &str, glyph: glyphs::Glyph, name: &str| {
+            let resp = ui.interact(place(n), id.with(button), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+            glyphs::paint(&ui, place(n), glyph, w::mix(hex(0x8492a4), Color32::WHITE, over(&ui, &resp)));
+            s::focus(&ui, &resp, place(n), 2);
+            hand(resp)
+        };
+        let may_delete = self.room.may_delete(self.state, m);
+        if may_delete && button(1.0, "delete", glyphs::TRASH, t!("Delete|steam")).clicked() {
+            self.delete.set(Some((name, m.from)));
+        }
+        menu::under(&button(if may_delete { 2.0 } else { 1.0 }, "more", glyphs::DOTS, t!("Options")), egui::RectAlign::BOTTOM_END, |rows| self.entries(rows, m));
     }
 }
 
@@ -1113,11 +1176,13 @@ fn effect(ui: &mut Ui, state: &Client, m: &Said, name: &str) -> Option<egui::Res
 /// `Some` holds what `community::chat_body` returns, a game to join.
 #[allow(clippy::too_many_arguments)]
 pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Option<Option<Action>> {
-    Some(with_friend(ui, t, state, client, friend, input, height, in_overlay).join)
+    Some(with_friend(ui, t, state, client, friend, input, height, in_overlay, None).join)
 }
 
+/// `more`: there is a button over the messages for a group chat with this friend.
+/// It is set to true by a click.
 #[allow(clippy::too_many_arguments)]
-fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Seen {
+fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool, more: Option<&mut bool>) -> Seen {
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let id = ui.scope_id().with(("steam-body", friend));
     let mut join = None;
@@ -1132,8 +1197,9 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
         client.send(Command::SendMessage { to: friend, text });
     }
     let typing = state.is_typing(friend).then(|| t!("{name} is typing a message...", name = state.persona(friend).display_name()));
-    let theme = with_links(t);
     let messages = all.with_max_y(field.top);
+    let round = Rect::from_min_size(pos2(messages.right() - 48.0, messages.top() + 8.0), Vec2::splat(32.0));
+    let shown = Shown::new(id, t, state, client, Room::Friend(friend), more.is_some().then_some(round));
     let mut people = Vec::new();
     let end = history(ui, id, messages, typing, |ui| {
         for part in arrange(msgs.iter().map(|m| m.mark(false)), now(), local) {
@@ -1145,11 +1211,15 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
                     people.push((p, resp));
                 }
                 Part::Notice(_) => {}
-                Part::Message(n) => message(ui, t, &theme, state, client, &Room::Friend(friend), &msgs[n], &mut join, &mut people),
+                Part::Message(n) => shown.message(ui, &msgs[n], &mut join, &mut people),
             }
         }
     });
     effects::follow(ui, id, messages, loaded.is_some(), msgs.iter().map(|m| (m.name, m.raw)));
+    if let Some(more) = more {
+        *more = add_another(ui, round);
+    }
+    shown.buttons(ui, messages, &msgs);
     Seen { messages, end, people, sent, join }
 }
 
@@ -1414,8 +1484,8 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     }
     let loaded = state.group_messages.get(&(g.id, channel));
     let (told, msgs): (Vec<_>, Vec<_>) = loaded.into_iter().flatten().map(|m| (m.server_msg.as_ref(), Said::in_group(m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
-    let theme = with_links(t);
     let messages = middle.with_max_y(field.top);
+    let shown = Shown::new(id, t, state, client, Room::Group { group: g, channel, perms: &perms }, None);
     let mut people = Vec::new();
     let end = history(ui, id, messages, None, |ui| {
         if state.group_more_history.get(&(g.id, channel)) == Some(&true) && let Some(oldest) = msgs.first() {
@@ -1443,13 +1513,17 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
                 }
                 Part::Message(n) => {
                     let mut join = None;
-                    message(ui, t, &theme, state, client, &Room::Group { group: g, channel, perms: &perms }, &msgs[n], &mut join, &mut people);
+                    shown.message(ui, &msgs[n], &mut join, &mut people);
                     actions.extend(join);
                 }
             }
         }
     });
     effects::follow(ui, id, messages, loaded.is_some(), msgs.iter().map(|m| (m.name, m.raw)));
+    shown.buttons(ui, messages, &msgs);
+    if let Some(((time, ordinal), from)) = shown.delete.take() {
+        ui_state.modal = Some(GroupModal::ConfirmDelete { group_id: g.id, chat_id: channel, message: (time as u32, ordinal), name: state.persona(from).display_name() });
+    }
     Seen { messages, end, people, sent, join: None }
 }
 
@@ -1837,6 +1911,16 @@ mod tests {
         vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
     }
 
+    /// The bar with the buttons over a message, and its place among all that is painted.
+    fn buttons_in(shapes: &[egui::epaint::ClippedShape]) -> Option<(usize, Rect)> {
+        let of = |s: &egui::epaint::ClippedShape| if let egui::Shape::Mesh(m) = &s.shape { Some(m.calc_bounds()).filter(|r| r.height() == 28.0 && [52.0, 76.0].contains(&r.width())) } else { None };
+        shapes.iter().enumerate().find_map(|(n, s)| of(s).map(|rect| (n, rect)))
+    }
+
+    fn button(bar: Rect, n: usize) -> egui::Pos2 {
+        bar.min + vec2(14.0 + 24.0 * n as f32, 14.0)
+    }
+
     fn message(from: SteamId, text: &str, time: u64) -> ChatMessage {
         ChatMessage::new(2, from, text, (time, 0))
     }
@@ -1908,6 +1992,50 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_goes_to_its_message_when_older_ones_come() {
+        for how in ["button after the reactions", "menu of the message", "button over the message"] {
+            let mut b = Bench::new();
+            b.owns(&["steamhappy"]);
+            let at = now();
+            let luv = model::MessageReaction { reaction_type: 1, reaction: ":luv:".into(), count: 1, reacted: false };
+            let said = |n: u64| ChatMessage { reactions: vec![luv.clone()], ..message(2, &format!("word{n}"), at - 100 + n) };
+            b.state.chats.insert(2, (4..8).map(said).collect());
+            let size = vec2(740.0, 900.0);
+            for _ in 0..3 {
+                b.chat(size, vec![]);
+            }
+            let texts = b.chat(size, vec![]);
+            let word = place(&texts, "word6");
+            match how {
+                "button after the reactions" => {
+                    let count = texts.iter().filter(|t| t.0 == "1" && t.1.top() > word.bottom()).min_by(|a, b| a.1.top().total_cmp(&b.1.top())).unwrap().1;
+                    b.click(size, pos2(count.right() + 3.0 + 5.0 + 11.0, count.center().y), PointerButton::Primary);
+                }
+                "menu of the message" => {
+                    b.click(size, word.center(), PointerButton::Secondary);
+                    let react = place(&b.chat(size, vec![]), "React").center();
+                    b.click(size, react, PointerButton::Primary);
+                }
+                _ => {
+                    b.chat(size, vec![egui::Event::PointerMoved(word.center())]);
+                    let shapes = b.shapes(size, vec![], |ui, t, state, client, input| _ = body(ui, t, state, client, 2, input, size.y, false));
+                    b.click(size, button(buttons_in(&shapes).unwrap().1, 0), PointerButton::Primary);
+                }
+            }
+            let open = b.chat(size, vec![]);
+            assert!(open.iter().any(|t| t.0 == "EMOTICONS"), "{how}: {open:?}");
+            b.state.apply(&client::Event::History { friend: 2, messages: (3..8).map(said).collect() });
+            b.sent.take();
+            for _ in 0..3 {
+                b.chat(size, vec![]);
+            }
+            let title = place(&b.chat(size, vec![]), "EMOTICONS");
+            b.click(size, pos2(title.left() + 14.0, title.center().y + 17.0 + 18.0), PointerButton::Primary);
+            assert_eq!(b.sent.take(), [format!("UpdateFriendReaction {{ friend: 2, timestamp: {}, ordinal: 0, reaction_type: 1, reaction: \":steamhappy:\", add: true }}", at - 94)], "{how}");
+        }
+    }
+
+    #[test]
     fn what_is_typed_under_the_picker_is_a_search() {
         let mut b = Bench::new();
         b.owns(&["steamhappy", "steamsad"]);
@@ -1958,6 +2086,74 @@ mod tests {
         assert!(flies(true));
         // Before Steam has told what was said, nobody knows that it is new.
         assert!(!flies(false));
+    }
+
+    #[test]
+    fn the_buttons_of_a_message_lie_over_the_round_one() {
+        let mut b = Bench::new();
+        let at = now();
+        b.state.chats.insert(2, (0..30).map(|n| message(2, &format!("line {n}"), at - 30 + n)).collect());
+        let size = vec2(740.0, 300.0);
+        let more = Cell::new(false);
+        let mut frame = |b: &mut Bench, events| {
+            let shapes = b.shapes(size, events, |ui, t, state, client, input| {
+                let mut clicked = false;
+                with_friend(ui, t, state, client, 2, input, size.y, false, Some(&mut clicked));
+                more.set(more.get() || clicked);
+            });
+            let circle = shapes.iter().enumerate().find_map(|(n, s)| if let egui::Shape::Circle(c) = &s.shape { (c.radius == 16.0).then_some((n, c.center)) } else { None }).unwrap();
+            (settings_window::texts(&shapes), buttons_in(&shapes), circle)
+        };
+        let mut click = |b: &mut Bench, pos| {
+            for events in [vec![egui::Event::PointerMoved(pos)], vec![], pressed(pos, PointerButton::Primary, true), pressed(pos, PointerButton::Primary, false), vec![], vec![]] {
+                frame(b, events);
+            }
+            frame(b, vec![])
+        };
+        click(&mut b, pos2(300.0, 290.0));
+        let (texts, _, (_, round)) = click(&mut b, pos2(300.0, 290.0));
+        let word = texts.iter().find(|t| t.0.starts_with("line") && t.1.top() > 28.0).unwrap().1;
+        let (_, bar, (circle, _)) = click(&mut b, pos2(300.0, word.center().y));
+        let (at, bar) = bar.unwrap();
+        assert!(at > circle, "painted after it");
+        let dots = button(bar, 1);
+        assert!(dots.distance(round) < 14.0, "{dots:?} in the circle around {round:?}");
+        place(&click(&mut b, dots).0, "Copy");
+        assert!(!more.get());
+        // Without the bar the round button has its place, although a message is under it.
+        click(&mut b, pos2(300.0, 290.0));
+        click(&mut b, pos2(300.0, 290.0));
+        let (_, bar, _) = click(&mut b, round);
+        assert!(more.get() && bar.is_none());
+    }
+
+    #[test]
+    fn a_message_is_deleted_after_a_question() {
+        let mut b = Bench::new();
+        let member = |id| model::ChatGroupMember { steam_id: id, account_id: steam_id_to_account(id), rank: 20, state: 2, ..Default::default() };
+        b.state.chat_groups.insert(7, ChatGroup { id: 7, rooms: vec![model::ChatRoomChannel { id: 1, ..Default::default() }], default_chat_id: 1, members: vec![member(1), member(2)], full_loaded: true, ..Default::default() });
+        let at = now();
+        let said = |from, text: &str, ordinal| GroupMessage { group_id: 7, chat_id: 1, from, text: text.into(), time: at, ordinal, ..Default::default() };
+        b.state.group_messages.insert((7, 1), vec![said(2, "theirs", 1), said(1, "mine", 2)]);
+        let size = vec2(400.0, 400.0);
+        let mut ui_state = GroupUiState::default();
+        let mut frame = |b: &mut Bench, events| b.shapes(size, events, |ui, t, state, client, _| assert!(group(ui, t, state, client, 7, &mut ui_state, &mut Vec::new(), false, size.y)));
+        frame(&mut b, vec![]);
+        frame(&mut b, vec![]);
+        for (text, wide) in [("theirs", 52.0), ("mine", 76.0)] {
+            let word = place(&settings_window::texts(&frame(&mut b, vec![])), text);
+            frame(&mut b, vec![egui::Event::PointerMoved(word.center())]);
+            let bar = buttons_in(&frame(&mut b, vec![])).unwrap().1;
+            assert_eq!(bar.width(), wide, "only one's own message can be deleted");
+            if text == "mine" {
+                let pos = button(bar, 1);
+                for events in [vec![egui::Event::PointerMoved(pos)], vec![], pressed(pos, PointerButton::Primary, true), pressed(pos, PointerButton::Primary, false), vec![]] {
+                    frame(&mut b, events);
+                }
+            }
+        }
+        assert!(!b.sent.take().iter().any(|c| c.starts_with("Delete")), "nothing goes before the answer");
+        assert!(matches!(&ui_state.modal, Some(GroupModal::ConfirmDelete { group_id: 7, chat_id: 1, message, name }) if *message == (at as u32, 2) && name == "Me"));
     }
 
     #[test]
@@ -2126,7 +2322,7 @@ mod tests {
         let at = now();
         b.state.chats.insert(2, (0..60).map(|i| message(2, &format!("line {i}"), at - 60 + i)).collect());
         let end = std::cell::Cell::new(false);
-        let mut frame = |b: &mut Bench, events| b.run(vec2(740.0, 400.0), events, |ui, t, state, client, input| end.set(with_friend(ui, t, state, client, 2, input, 400.0, false).end));
+        let mut frame = |b: &mut Bench, events| b.run(vec2(740.0, 400.0), events, |ui, t, state, client, input| end.set(with_friend(ui, t, state, client, 2, input, 400.0, false, None).end));
         frame(&mut b, vec![]);
         frame(&mut b, vec![]);
         assert!(end.get());
