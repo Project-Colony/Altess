@@ -21,6 +21,8 @@
 "Copy link address" = "Copier l'adresse du lien"
 "Copy page URL|steam" = "Copier l'adresse de la page"
 "{site} says" = "{site} dit"
+"We are unable to reach the server. Please check your internet connection." = "Impossible de joindre le serveur. Veuillez vérifier votre connexion Internet."
+"Close find bar" = "Fermer la barre de recherche"
 
 # --- Menus: top menus, tab lists, account, Add a Game ---
 "View|steam" = "Afficher"
