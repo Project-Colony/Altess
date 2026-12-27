@@ -11,7 +11,7 @@ use i18n::t;
 use model::{FoundUser, FriendInvite, PeopleSearch, Relationship, SteamId, art};
 use ui::steam_style::{self as s, hex};
 use ui::widgets::{self as w, EditMenu};
-use ui::{Theme, icons};
+use ui::Theme;
 
 /// How long typing pauses before Steam is asked who that is.
 const PAUSE: f64 = 0.5;

@@ -415,7 +415,7 @@ fn line(ui: &mut Ui, t: &Theme, state: &State, parts: &[Part], words: Words) -> 
         job.append(text, 0.0, format.clone());
         spans.extend(what.map(|what| (start..job.text.len(), what)));
     };
-    let mut put_words = |job: &mut LayoutJob, put: &mut dyn FnMut(&mut LayoutJob, &str, &TextFormat, Option<Inline>), text: &str| {
+    let put_words = |job: &mut LayoutJob, put: &mut dyn FnMut(&mut LayoutJob, &str, &TextFormat, Option<Inline>), text: &str| {
         for (text, emoji) in cut_at_emoji(text) {
             match emoji.and_then(|file| ui::emoji::address(ui.ctx(), &file)).filter(|url| w::image_state(ui, url) != w::ImageState::Missing) {
                 Some(url) => put(job, &wide, &emoji_slot, Some(Inline::Emoji(url))),
