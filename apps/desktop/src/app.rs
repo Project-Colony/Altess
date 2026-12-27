@@ -1086,6 +1086,7 @@ impl SteamApp {
                         crate::links::open_in_browser(url);
                     }
                 }
+                Event::WebPay(url) => _ = crate::links::open_http(url),
                 Event::WebPageFailed(url) => {
                     crate::links::open_in_browser(url);
                     self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
@@ -1170,6 +1171,9 @@ impl SteamApp {
     }
 
     pub fn go_back(&mut self) {
+        if crate::steam::web_page::step(self, true) {
+            return;
+        }
         if let Some((p, a)) = self.back.pop() {
             self.forward.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.go(p, a);
@@ -1177,6 +1181,9 @@ impl SteamApp {
     }
 
     pub fn go_forward(&mut self) {
+        if crate::steam::web_page::step(self, false) {
+            return;
+        }
         if let Some((p, a)) = self.forward.pop() {
             self.back.push((self.prefs.page.clone(), self.current_arg.clone()));
             self.go(p, a);

@@ -51,6 +51,7 @@ pub fn registry(
     r.register(hub::Hub::default());
     r.register(inventory::Inventory::default());
     r.register(crate::steam::market::Market::default());
+    r.register(crate::steam::web_page::WebPage::default());
     r.register(screenshots::Screenshots::default());
     r.register(servers::Servers::default());
     r.register(support::Support::default());

@@ -78,17 +78,17 @@ pub fn open_http(url: &str) -> bool {
         && let Some(client) = &*WEB_WINDOW.lock().unwrap()
     {
         let _ = parsed.set_scheme("https");
-        let language = i18n::language();
-        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
-        client.send(client::Command::OpenWebPage(client::web_window::WebPage {
-            url: parsed.into(),
-            language: language.steam_name(),
-            code: language.code(),
-            words: words.join("\t"),
-        }));
+        client.send(client::Command::OpenWebPage(web_page(parsed)));
         return true;
     }
     open_in_browser(url)
+}
+
+/// What a page of Steam's website needs to be shown by Aurora.
+pub fn web_page(url: reqwest::Url) -> client::web_window::WebPage {
+    let language = i18n::language();
+    let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
+    client::web_window::WebPage { url: url.into(), language: language.steam_name(), code: language.code(), words: words.join("\t") }
 }
 
 /// Open an external `https://` or `http://` URL in the user's browser.
