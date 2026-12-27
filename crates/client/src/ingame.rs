@@ -381,7 +381,9 @@ fn reserve_screenshot_file(dir: &std::path::Path) -> Result<(std::path::PathBuf,
 
 /// Encode an RGB frame as JPEG + 200px wide thumbnail into Steam's screenshot library.
 pub fn save_screenshot_rgb(steam_root: &std::path::Path, account_id: u32, app_id: AppId, width: u32, height: u32, rgb: Vec<u8>) -> Result<std::path::PathBuf, String> {
-    save_screenshot_rgb_in(&screenshots_dir(steam_root, account_id, app_id), width, height, rgb)
+    let path = save_screenshot_rgb_in(&screenshots_dir(steam_root, account_id, app_id), width, height, rgb)?;
+    crate::screenshots::added(steam_root, account_id, &path, (width, height));
+    Ok(path)
 }
 
 fn save_screenshot_rgb_in(dir: &std::path::Path, width: u32, height: u32, rgb: Vec<u8>) -> Result<std::path::PathBuf, String> {
@@ -461,7 +463,7 @@ fn collect_screenshots_in(dir: &std::path::Path, seen: &mut std::collections::BT
 }
 
 /// List all local screenshots recorded across every game on this machine (newest first).
-pub fn list_all_screenshots() -> Vec<(AppId, LocalScreenshot)> {
+fn list_all_screenshots() -> Vec<(AppId, LocalScreenshot)> {
     let mut out = Vec::new();
     collect_screenshot_library(&crate::store::config_dir().join("screenshots"), false, &mut out);
     out.sort_by(|a, b| b.1.modified.cmp(&a.1.modified).then_with(|| b.1.name.cmp(&a.1.name)));
@@ -499,8 +501,9 @@ fn collect_screenshot_library(base: &std::path::Path, steam_layout: bool, out: &
     }
 }
 
-/// Delete a screenshot and its thumbnail from disk.
-pub fn delete_screenshot(path: &std::path::Path) -> Result<(), String> {
+/// Delete a screenshot and its thumbnail from disk. For one that Steam's list
+/// may know take [`crate::screenshots::delete_picture`].
+pub(crate) fn delete_screenshot(path: &std::path::Path) -> Result<(), String> {
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
         let thumb = parent.join("thumbnails").join(name);
         if thumb.is_file() {

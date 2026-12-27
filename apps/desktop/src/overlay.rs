@@ -2159,7 +2159,7 @@ fn screenshots_window(app: &mut SteamApp, ctx: &egui::Context, t: &Theme) {
         });
     });
     if let Some(path) = delete_path {
-        if client::ingame::delete_screenshot(&path).is_ok() {
+        if client::screenshots::delete_picture(&app.local.steam_root, app.state.steam_id, &path).is_ok() {
             app.overlay.screenshots_dirty = true;
         }
     }

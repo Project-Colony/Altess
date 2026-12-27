@@ -210,6 +210,29 @@ fn is_ours(root: &Path, account: u32, shot: &Shot) -> bool {
     (own || disk::place(root, account, &shot.path) == Some((shot.game, shot.name.clone()))) && std::fs::symlink_metadata(&shot.path).is_ok_and(|m| m.is_file())
 }
 
+/// A picture that was just taken gets its entry in Steam's list, so that Steam
+/// shows it too. Without a Steam folder there is no list.
+pub(crate) fn added(root: &Path, account: u32, path: &Path, size: (u32, u32)) {
+    enter(root, account, path, size, steam_closed());
+}
+
+fn enter(root: &Path, account: u32, path: &Path, (width, height): (u32, u32), closed: bool) {
+    if disk::place(root, account, path).is_none() {
+        return;
+    }
+    let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Err(e) = keep(root, account, path, Change::Note { note: Note::default(), created, width, height }, closed) {
+        tracing::warn!("a new screenshot has no entry in Steam's list: {e}");
+    }
+}
+
+/// Delete a picture from this computer, and its entry in Steam's list. What is
+/// on the profile stays there.
+pub fn delete_picture(steam_root: &Path, me: SteamId, path: &Path) -> Result<(), String> {
+    crate::ingame::delete_screenshot(path)?;
+    keep(steam_root, model::account_id(me), path, Change::Deleted, steam_closed())
+}
+
 /// Whether Steam's own client is closed, asked at the moment of writing.
 type Closed = fn() -> bool;
 
@@ -281,7 +304,7 @@ fn prepare(shot: &Shot) -> Result<Ready, String> {
 
 fn add_message(shot: &Shot, note: &Note, ready: &Ready) -> Result<AddScreenshot, String> {
     // shortcut: Steam names other games by a number and a name of their own, which wasn't seen on the wire.
-    let appid = u32::try_from(shot.game).map_err(|_| "Screenshots of games that aren't from Steam can't be uploaded.")?;
+    let appid = shot.app().ok_or("Screenshots of games that aren't from Steam can't be uploaded.")?;
     Ok(AddScreenshot {
         appid: Some(appid),
         filename: Some(ready.files[0].0.clone()),
@@ -402,7 +425,6 @@ mod tests {
         async fn new() -> Self {
             static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let one = ONE.lock().await;
-            let _ = std::fs::remove_file(kept_file());
             let _ = std::fs::remove_dir_all(own_folder());
             let root = crate::store::config_dir().join("steam-of-the-screenshots");
             let _ = std::fs::remove_dir_all(&root);
@@ -412,7 +434,19 @@ mod tests {
                 image::RgbImage::from_pixel(640, 360, image::Rgb([90, 120, 30])).save(dir.join(name)).unwrap();
             }
             std::fs::write(disk::list_file(&root, ACCOUNT), LIST).unwrap();
-            Self(root, one)
+            let fake = Self(root, one);
+            save_kept(&load_kept().into_iter().filter(|(path, _)| !fake.is_own(path)).collect()).unwrap();
+            fake
+        }
+
+        /// Other tests of the program take screenshots too.
+        fn is_own(&self, path: &str) -> bool {
+            [&self.0, &own_folder()].iter().any(|dir| Path::new(path).starts_with(dir))
+        }
+
+        /// How much waits for Steam's list.
+        fn waiting(&self) -> usize {
+            load_kept().keys().filter(|path| self.is_own(path)).count()
         }
 
         fn shot(&self, name: &str) -> Shot {
@@ -493,7 +527,7 @@ mod tests {
         let shot = fake.shot("new.jpg");
         assert_eq!(shot.note, Note { caption: "Hi there".into(), spoiler: true, visibility: Visibility::Friends, published: Some(55), handle: Some(66) });
         assert_eq!(image::image_dimensions(shot.thumbnail.unwrap()).unwrap(), (200, 112), "made for the upload");
-        assert!(fake.list().contains("\"publishedfileid\"\t\t\"55\"") && load_kept().is_empty());
+        assert!(fake.list().contains("\"publishedfileid\"\t\t\"55\"") && fake.waiting() == 0);
     }
 
     #[tokio::test]
@@ -507,6 +541,8 @@ mod tests {
         assert!(upload(&conn, 0, fake.0.clone(), ACCOUNT, fake.shot("new.jpg"), note(Visibility::Private), CLOSED).await.is_err());
         assert!(!names(&calls).contains(&"ClientUCMAddScreenshot".to_string()), "nothing is published without its files");
         assert!(!fake.shot("new.jpg").uploaded() && fake.list() == LIST);
+        let own = Shot { game: 0x8000_0007, ..fake.shot("new.jpg") };
+        assert!(add_message(&own, &note(Visibility::Private), &Ready { files: vec![Default::default(), Default::default()], size: (1, 1) }).is_err(), "a game that isn't from Steam");
         // A picture from elsewhere never leaves the computer.
         let mut other = fake.shot("new.jpg");
         other.path = fake.0.join("secret.jpg");
@@ -528,11 +564,25 @@ mod tests {
         // Steam is closed the next time the list is read.
         assert_eq!(shots(&fake.0, ACCOUNT, true)[0].note.handle, Some(66));
         assert!(fake.list().contains("new.jpg") && !fake.list().contains("old.jpg"));
-        assert!(load_kept().is_empty());
+        assert_eq!(fake.waiting(), 0);
         // A list that can't be read stays as it is, and the change goes on waiting.
         std::fs::write(disk::list_file(&fake.0, ACCOUNT), "\"screenshots\" { \"").unwrap();
         delete_file(&fake.0, ACCOUNT, &fake.shot("new.jpg"), CLOSED).unwrap();
-        assert_eq!((fake.list().as_str(), load_kept().len()), ("\"screenshots\" { \"", 1));
+        assert_eq!((fake.list().as_str(), fake.waiting()), ("\"screenshots\" { \"", 1));
+    }
+
+    #[tokio::test]
+    async fn a_new_picture_is_in_steams_list_too() {
+        let fake = Fake::new().await;
+        let new = fake.shot("new.jpg").path;
+        enter(&fake.0, ACCOUNT, &new, (640, 360), false);
+        assert_eq!((fake.list().as_str(), fake.waiting()), (LIST, 1), "later: Steam runs");
+        shots(&fake.0, ACCOUNT, true);
+        assert!(fake.list().contains("440/screenshots/new.jpg") && fake.list().contains("\"width\"\t\t\"640\"") && fake.waiting() == 0);
+        assert!(!fake.shot("new.jpg").uploaded());
+        // In Aurora's folder there is no list to be in.
+        enter(&fake.0, ACCOUNT, &own_folder().join("440/a.jpg"), (1, 1), true);
+        assert_eq!(fake.waiting(), 0);
     }
 
     #[tokio::test]
@@ -562,7 +612,7 @@ mod tests {
 
     #[tokio::test]
     async fn aurora_has_a_folder_of_its_own_without_steam() {
-        let _fake = Fake::new().await;
+        let fake = Fake::new().await;
         let saved = crate::ingame::save_screenshot_rgb(Path::new(""), 0, 620, 64, 36, vec![9; 64 * 36 * 3]).unwrap();
         let all = shots(Path::new(""), 0, true);
         assert_eq!((all.len(), all[0].game, &all[0].path), (1, 620, &saved));
@@ -570,7 +620,7 @@ mod tests {
         upload(&steam(willing).0, 0, PathBuf::new(), ACCOUNT, all[0].clone(), note(Visibility::Unlisted), CLOSED).await.unwrap();
         assert_eq!(shots(Path::new(""), 0, true)[0].note.published, Some(55), "written down in Aurora's file");
         delete_file(Path::new(""), 0, &all[0], CLOSED).unwrap();
-        assert!(!saved.exists() && load_kept().is_empty());
+        assert!(!saved.exists() && fake.waiting() == 0);
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@
 //! for the time when the client is closed. It replaces the file in one step and
 //! keeps every game, entry and field it doesn't know.
 
+use model::AppId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -88,6 +89,12 @@ pub struct Shot {
 }
 
 impl Shot {
+    /// Its game when that is one of Steam's. The numbers that Steam and Aurora
+    /// make up for other games have the highest bit set, or are longer.
+    pub fn app(&self) -> Option<AppId> {
+        AppId::try_from(self.game).ok().filter(|id| id >> 31 == 0)
+    }
+
     pub fn uploaded(&self) -> bool {
         self.note.published.is_some() || self.note.handle.is_some()
     }
@@ -358,6 +365,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("a.png"), b"x").unwrap();
         assert_eq!(shot(&f, "a.png").shortcut.as_deref(), Some("My \"Game\""));
+        assert_eq!((shot(&f, "a.png").app(), k.app(), Shot { game: 0x8000_0007, ..k }.app()), (None, Some(440), None));
     }
 
     #[cfg(unix)]
