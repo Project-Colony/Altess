@@ -3,8 +3,9 @@
 //! - Aurora can register itself as the handler for `steam://` links
 //!   (Settings → Interface). The previous handler is saved so it can be
 //!   restored with one click.
-//! - Only one copy runs: a second launch (e.g. from a link or shortcut)
-//!   forwards its link to the running window over localhost and exits.
+//! - Only one copy runs, the one that holds the lock: a second launch (e.g.
+//!   from a link or shortcut) forwards its link to the running window over
+//!   localhost and exits.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -474,7 +475,8 @@ fn parse_request(payload: &str) -> Option<LinkRequest> {
     (!arg.contains(['\r', '\n']) && is_allowed_payload(arg)).then(|| LinkRequest { arg: arg.to_owned(), activation_token })
 }
 
-fn accept_one(mut stream: TcpStream, expected_token: &str) -> Option<LinkRequest> {
+/// Take one request and pass it on. Returns whether it got through.
+fn accept_one(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<LinkRequest>) -> Option<()> {
     if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
         return None;
     }
@@ -490,9 +492,11 @@ fn accept_one(mut stream: TcpStream, expected_token: &str) -> Option<LinkRequest
     if expected_token.is_empty() || !ct_eq(got_token.as_bytes(), expected_token.as_bytes()) {
         return None;
     }
-    let request = parse_request(payload.trim())?;
+    // Nobody receives: this copy is closing. Without an answer the later one
+    // waits for the lock and takes its place.
+    tx.send(parse_request(payload.trim())?).ok()?;
     let _ = stream.write_all(b"ok\n").and_then(|_| stream.flush());
-    Some(request)
+    Some(())
 }
 
 fn forward_line(addr: SocketAddr, line: &str) -> std::io::Result<bool> {
@@ -531,8 +535,73 @@ fn forward_with(addr: SocketAddr, token_file: &Path, arg: &str, activation_token
 }
 
 /// Try to hand `arg` to an already-running copy. Returns true if it did.
-pub fn forward_to_running(arg: &str, activation_token: Option<&str>) -> bool {
+fn forward_to_running(arg: &str, activation_token: Option<&str>) -> bool {
     forward_with(SocketAddr::from(([127, 0, 0, 1], PORT)), &token_path(), arg, activation_token)
+}
+
+/// What this launch should do: run as the app (holding the lock that says
+/// so), or exit because another copy is running.
+pub enum Instance {
+    /// No other copy runs. The lock (if it could be made) must be kept
+    /// until the app quits.
+    Primary(Option<std::fs::File>),
+    /// Another copy runs: it got the link, or keeps running without it.
+    Exit,
+}
+
+/// How long a later launch keeps trying to reach a copy that is still
+/// starting (its link listener opens a moment after its process starts) or
+/// that is closing.
+const CLAIM_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Hand `arg` to a running copy, or become the one running copy.
+pub fn claim_instance(arg: &str, activation_token: Option<&str>) -> Instance {
+    claim(&client::store::config_dir().join("instance.lock"), CLAIM_PATIENCE, || forward_to_running(arg, activation_token))
+}
+
+/// A copy that is still starting holds the lock before it can take links, so
+/// a later launch waits for it instead of starting a second app.
+fn claim(lock: &Path, patience: Duration, mut forward: impl FnMut() -> bool) -> Instance {
+    let started = std::time::Instant::now();
+    loop {
+        if forward() {
+            return Instance::Exit;
+        }
+        match lock_instance(lock) {
+            Ok(file) => return Instance::Primary(Some(file)),
+            // Can't make the lock at all: run as before rather than not at all.
+            Err(LockError::Unavailable) => return Instance::Primary(None),
+            Err(LockError::Held) if started.elapsed() >= patience => {
+                eprintln!("Aurora is already running, but it did not answer for {} seconds. End that copy to start a new one.", patience.as_secs());
+                return Instance::Exit;
+            }
+            Err(LockError::Held) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum LockError {
+    /// Another copy holds it.
+    Held,
+    /// The lock file couldn't be opened.
+    Unavailable,
+}
+
+/// Take the one-running-copy lock: an exclusive lock on a file in the settings
+/// folder, released by the system when the process ends (even a crash).
+fn lock_instance(path: &Path) -> Result<std::fs::File, LockError> {
+    // A folder that the listener refuses gets no lock either: a later launch
+    // would wait for an answer that can't come.
+    if let Some(dir) = path.parent() {
+        ensure_private_dir(dir).map_err(|_| LockError::Unavailable)?;
+    }
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|_| LockError::Unavailable)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(LockError::Held),
+        Err(std::fs::TryLockError::Error(_)) => Err(LockError::Unavailable),
+    }
 }
 
 const BIND_RETRY_ATTEMPTS: usize = 20;
@@ -555,8 +624,7 @@ fn bind_listener_with_retry(addr: SocketAddr, attempts: usize, delay: Duration) 
 
 fn serve_listener(listener: TcpListener, token: String, tx: mpsc::Sender<LinkRequest>, ctx: egui::Context) {
     for stream in listener.incoming().flatten() {
-        if let Some(payload) = accept_one(stream, &token) {
-            let _ = tx.send(payload);
+        if accept_one(stream, &token, &tx).is_some() {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
@@ -770,7 +838,9 @@ mod ipc_auth_tests {
             assert!(attempt.starts_with(&format!("{token} activate ")));
 
             let (stream, _) = listener.accept().unwrap();
-            let request = accept_one(stream, &token).unwrap();
+            let (tx, rx) = mpsc::channel();
+            accept_one(stream, &token, &tx).unwrap();
+            let request = rx.recv().unwrap();
             assert_eq!(request.arg, "show");
             assert!(request.activation_token.is_none());
         });
@@ -801,13 +871,7 @@ mod ipc_auth_tests {
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
         let tok_srv = token.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if let Some(p) = accept_one(stream, &tok_srv) {
-                    let _ = tx.send(p);
-                }
-            }
-        });
+        std::thread::spawn(move || serve_listener(listener, tok_srv, tx, egui::Context::default()));
 
         {
             let mut s = TcpStream::connect(addr).unwrap();
@@ -879,6 +943,46 @@ mod ipc_auth_tests {
         let longest = MAX_LINE_BYTES as usize - 64 - 2 - link(0).len();
         assert_eq!(gets(&link(longest)), link(longest));
         assert_eq!(gets(&link(longest + 1)), "show");
+
+        // A copy that is closing takes nothing more: the later one goes on.
+        drop(rx);
+        assert!(!forward_with(addr, &path, "steam://run/440", None));
+        assert!(!forward_with(addr, &path, "show", Some("desktop-123")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_copy_holds_the_instance_lock() {
+        let dir = std::env::temp_dir().join(format!("sir-instance-test-{}", std::process::id()));
+        let path = dir.join("instance.lock");
+        let first = lock_instance(&path).expect("the first copy gets the lock");
+        assert_eq!(lock_instance(&path).err(), Some(LockError::Held));
+
+        // The first copy still starts: the later one waits until it answers.
+        let mut tries = 0;
+        let mut answers = |after: u32| {
+            tries += 1;
+            tries > after
+        };
+        assert!(matches!(claim(&path, Duration::from_secs(20), || answers(1)), Instance::Exit));
+        assert_eq!(tries, 2);
+        // It never answers: the later one gives up, and starts nothing.
+        assert!(matches!(claim(&path, Duration::ZERO, || false), Instance::Exit));
+
+        // It closes while the later one waits.
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(first);
+        });
+        let later = claim(&path, Duration::from_secs(20), || false);
+        closing.join().unwrap();
+        assert!(matches!(later, Instance::Primary(Some(_))));
+        assert_eq!(lock_instance(&path).err(), Some(LockError::Held));
+        drop(later);
+        assert!(lock_instance(&path).is_ok(), "free again once the copy is gone");
+
+        // No lock can be made here: Aurora starts all the same.
+        assert!(matches!(claim(&path.join("instance.lock"), Duration::ZERO, || false), Instance::Primary(None)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
