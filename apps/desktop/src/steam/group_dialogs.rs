@@ -135,6 +135,13 @@ fn contents(ui: &mut Ui, state: &Steam, client: &impl Sender, modal: &mut GroupM
         GroupModal::ConfirmBan { group_id, steam_id, name } => question(ui, t!("Ban|steam"), &t!("Are you sure you want to ban {name}?", name = name), || {
             client.send(Command::BanGroupMember { group_id: *group_id, steam_id: *steam_id, ban: true });
         }),
+        GroupModal::ConfirmDelete { group_id, chat_id, message, name } => {
+            s::dialog_title(ui, t!("Delete Message"), true);
+            s::dialog_text(ui, &t!("Are you sure you want to delete this message from {name}?", name = name));
+            answer(ui, (t!("Delete|steam"), Look::Red, true), false, || {
+                client.send(Command::DeleteGroupMessages { group_id: *group_id, chat_id: *chat_id, messages: vec![*message] });
+            })
+        }
     }
 }
 
@@ -322,6 +329,9 @@ mod tests {
         assert_eq!(click(leave, 226.0, &["Leave Group Chat"]), (vec!["LeaveChatGroup { group_id: 7 }".to_owned()], true));
         let ban = GroupModal::ConfirmBan { group_id: 7, steam_id: 2, name: "Wren".into() };
         assert_eq!(click(ban, 226.0, &["Ban"]).0, ["BanGroupMember { group_id: 7, steam_id: 2, ban: true }"]);
+        let delete = GroupModal::ConfirmDelete { group_id: 7, chat_id: 4, message: (90, 1), name: "Wren".into() };
+        assert_eq!(click(delete.clone(), 226.0, &["Cancel"]), (vec![], true));
+        assert_eq!(click(delete, 226.0, &["Delete"]).0, ["DeleteGroupMessages { group_id: 7, chat_id: 4, messages: [(90, 1)] }"]);
     }
 
     #[test]

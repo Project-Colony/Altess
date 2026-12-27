@@ -40,6 +40,9 @@ fn storage_busy(jobs: &SharedStorageJobs, app_id: AppId) -> bool {
         || g.restoring.as_ref().is_some_and(|(id, _)| *id == app_id)
 }
 
+/// A choice that Steam refused; the one from before comes back.
+const NOT_SAVED: &str = "Steam didn't save your choice. Try again in a moment.";
+
 fn spawn_storage_ticker(
     progress: std::sync::Arc<local::manage::Progress>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -528,6 +531,12 @@ fn cloud_pending(me: SteamId) -> Event {
     Event::CloudPending(offline::cloud_pending(me).into_iter().map(|p| p.0).collect())
 }
 
+/// The games that Steam calls private. They are kept for a time without Steam.
+fn private_apps(me: SteamId, list: Vec<AppId>) -> Event {
+    offline::save_private_apps(me, &list);
+    Event::PrivateApps(Some(list))
+}
+
 /// The saves of a game aren't ready for its start: the player is asked, or has
 /// called the start off with `stop`.
 fn hold_start(me: SteamId, report: model::CloudReport, args: crate::LaunchArgs, stop: &std::sync::atomic::AtomicBool, sink: &Sink) {
@@ -610,8 +619,11 @@ struct Online {
     refresh_token: String,
     /// Short-lived web token for steamcommunity.com (memory only).
     web: crate::market::WebCache,
-    /// Aurora's window for Steam's web pages. It closes with the session.
+    /// Aurora's window for Steam's web pages. It closes with the session, unless
+    /// a payment runs in it.
     web_window: crate::web_window::Window,
+    /// When to ask for what a payment changes, see [`Command::MaybePaid`].
+    maybe_paid: Option<tokio::time::Instant>,
     inventory_reads: InventoryReads,
     /// Pipe that games with our steamclient DLL talk to.
     ipc: crate::ipc::Server,
@@ -658,10 +670,17 @@ struct Online {
     /// Automatic downloads are allowed (the "Automatic updates" setting). When
     /// off, downloads aren't resumed by themselves on startup.
     auto_downloads: bool,
+    /// What updates that run by themselves keep to, and whether it is one of
+    /// their hours now.
+    update_rules: crate::download::UpdateRules,
+    updates_open: bool,
+    /// The games that are being moved, backed up or restored.
+    storage: SharedStorageJobs,
     /// The offline cache needs writing; when it was last written.
     cache_dirty: bool,
     cache_saved: std::time::Instant,
     active_groups: crate::chat_groups::ActiveGroups,
+    voice: crate::voice::Voice,
     /// Games compiling their shaders before launch; set to skip the rest.
     shader_jobs: HashMap<AppId, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What was asked for the pages of games, and in which language.
@@ -685,6 +704,32 @@ fn backoff(attempt: u32) -> u32 {
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The hour on the clock of this computer, 0 to 23.
+fn local_hour() -> u8 {
+    #[cfg(unix)]
+    {
+        let now = unix_now() as libc::time_t;
+        // SAFETY: `tm` is plain data that the call fills in; both pointers are valid.
+        let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
+        if !unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+            return tm.tm_hour.clamp(0, 23) as u8;
+        }
+    }
+    #[cfg(windows)]
+    {
+        // SYSTEMTIME: eight numbers of 16 bits, the hour is the fifth.
+        unsafe extern "system" {
+            fn GetLocalTime(out: *mut [u16; 8]);
+        }
+        let mut now = [0; 8];
+        // SAFETY: the call fills in the eight numbers.
+        unsafe { GetLocalTime(&mut now) };
+        return now[4].min(23) as u8;
+    }
+    #[allow(unreachable_code)]
+    { (unix_now() / 3600 % 24) as u8 }
 }
 
 /// A packet stream that never delivers anything (while not connected).
@@ -773,6 +818,7 @@ async fn online(
         refresh_token: account.refresh_token.clone(),
         web: Default::default(),
         web_window: Default::default(),
+        maybe_paid: None,
         inventory_reads: Default::default(),
         ipc: ipc_server,
         launch_tokens: HashMap::new(),
@@ -796,9 +842,13 @@ async fn online(
         auto_paused: false,
         held: false,
         auto_downloads: true,
+        update_rules: Default::default(),
+        updates_open: true,
+        storage: storage.clone(),
         cache_dirty: false,
         cache_saved: std::time::Instant::now(),
         active_groups: Default::default(),
+        voice: crate::voice::Voice::spawn(sink.clone()),
         shader_jobs: Default::default(),
         pages: Default::default(),
         pages_language: String::new(),
@@ -988,7 +1038,7 @@ async fn online(
                         tokio::spawn(async move {
                             // The saves of the last run may still be on their way up.
                             let _guard = lock.lock_owned().await;
-                            sink(Event::CloudSyncing { app_id });
+                            sink(Event::CloudSyncing { app_id, sends: false });
                             let (report, start) = crate::cloud_game::before(&conn, &target, crate::cloud::Mode::Download, None, args.cloud_anyway, &stop).await;
                             if start {
                                 sink(Event::CloudReport { report, held_launch: None });
@@ -1066,6 +1116,7 @@ async fn online(
                 Some(Command::Launch { app_id, .. } | Command::LaunchWithoutCloud { app_id, .. })
                     if st.verifying.contains_key(&app_id)
                         || st.active.as_ref().is_some_and(|(a, _)| *a == app_id)
+                        || st.half_updated(app_id)
                         || storage_busy(storage, app_id) =>
                 {
                     sink(Event::StoreError("This game is being updated, verified, or moved. You can play when that finishes.".into()));
@@ -1281,8 +1332,8 @@ async fn online(
                         tokio::spawn(async move {
                             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
                             // A manual sync works even when automatic sync is off.
-                            sink(Event::CloudSyncing { app_id });
                             let sends = matches!(mode, crate::cloud::Mode::Upload | crate::cloud::Mode::Sync);
+                            sink(Event::CloudSyncing { app_id, sends });
                             let (report, start) = match &then_launch {
                                 Some(args) => crate::cloud_game::before(&conn, &target, mode, keep, args.cloud_anyway, &stop).await,
                                 None if sends => (crate::cloud_game::after(&conn, &target, mode, keep).await, false),
@@ -1314,7 +1365,7 @@ async fn online(
                             sink(Event::Error("Steam Cloud is already syncing this game.".into()));
                             continue;
                         };
-                        sink(Event::CloudSyncing { app_id });
+                        sink(Event::CloudSyncing { app_id, sends: false });
                         let (conn, sink) = (conn.clone(), sink.clone());
                         tokio::spawn(async move {
                             let _guard = guard;
@@ -1345,6 +1396,12 @@ async fn online(
                 }
                 Some(Command::ForgetAccount { account }) => store::remove(&account),
                 Some(Command::SendMessage { to, text }) => st.send_message(to, text, sink),
+                Some(Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add }) => {
+                    crate::chat::update_reaction(st.conn.clone(), st.me, friend, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
+                }
+                Some(Command::LoadEmoticons) => {
+                    let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
+                }
                 Some(Command::SendChatAttachment { recipient, attachment }) => st.send_chat_attachment(recipient, attachment, sink),
                 Some(Command::LoadChatGroups) => crate::chat_groups::load_my_groups(st.conn.clone(), st.me, st.active_groups.clone(), sink.clone()),
                 Some(Command::OpenChatGroup { group_id }) => crate::chat_groups::load_group_state(st.conn.clone(), st.me, group_id, st.active_groups.clone(), sink.clone()),
@@ -1661,6 +1718,7 @@ async fn online(
                     }
                     });
                 }
+                Some(Command::Voice(op)) => st.voice.op(op),
                 Some(Command::OpenWebPage(page)) => {
                     let (window, waits) = (st.web_window.clone(), sink.clone());
                     // A new sign-in can take a while, and nothing shows it until then.
@@ -1745,10 +1803,21 @@ async fn online(
                 }),
                 Some(Command::LoadNotifications) => st.load_notifications(sink),
                 Some(Command::MarkNotificationsRead { ids }) => st.mark_read(ids, sink),
+                Some(Command::SetNotifyPrefs(prefs)) => st.load_notify_prefs(Some(prefs), sink),
+                Some(Command::LoadEmailOptOut) => st.load_email_opt_out(None, sink),
+                Some(Command::SetEmailOptOut(out)) => st.load_email_opt_out(Some(out), sink),
                 Some(Command::LoadSupportTickets) => st.support_tickets(sink),
                 Some(Command::LoadAccountSecurity) => {
                     let (conn, sink) = (st.conn.clone(), sink.clone());
                     tokio::spawn(async move { sink(Event::AccountSecurity(crate::account::security(&conn).await)) });
+                }
+                Some(Command::LoadDevices) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::Devices(crate::devices::list(&conn).await)) });
+                }
+                Some(Command::SignOutDevice { id }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::DeviceSignedOut { id, result: crate::devices::sign_out(&conn, id).await }) });
                 }
                 Some(Command::LoadFamily { language }) => {
                     let (conn, sink, me, family_gate) = (st.conn.clone(), sink.clone(), st.me, family_gate.clone());
@@ -1946,13 +2015,19 @@ async fn online(
                     if on {
                         st.restore_downloads(sink, &dl_tx);
                     }
+                    st.pump(sink, &dl_tx);
+                }
+                Some(Command::UpdateRules(rules)) => {
+                    st.update_rules = rules;
+                    st.keep_update_hours(local_hour(), sink, &dl_tx);
+                    st.tell_queue(sink);
                 }
                 Some(Command::CancelDownload { app_id }) => st.cancel_download(app_id, sink),
                 Some(Command::RemoveTool { tool }) => st.remove_tool(tool, sink),
-                Some(Command::ReorderDownloads(order)) => {
-                    st.queue = reorder(std::mem::take(&mut st.queue), &order);
+                Some(Command::ReorderDownloads { order, moved }) => {
+                    st.reorder_downloads(&order, moved);
+                    st.pump(sink, &dl_tx);
                     st.save_downloads();
-                    st.tell_queue(sink);
                 }
                 Some(Command::DownloadLimits { limit_kbps, concurrency }) => {
                     st.limit_kbps = limit_kbps;
@@ -2019,6 +2094,7 @@ async fn online(
                     }
                     sink(Event::AppFollowed { app_id, result });
                 }),
+                Some(Command::MaybePaid) => st.maybe_paid = Some(tokio::time::Instant::now() + Duration::from_secs(3)),
                 Some(Command::LoadCart) => st.load_cart(sink),
                 Some(Command::CartAdd { package_id, gift, gift_to }) => st.cart_add(package_id, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
@@ -2058,12 +2134,14 @@ async fn online(
                     });
                 }
                 Some(other) => {
+                    // A copy of a half updated game would be of no use.
+                    let backup = matches!(other, Command::BackupGame { .. });
                     if let Some(unhandled) = handle_storage_command(
                         other,
                         storage,
                         // A start that has done its work may still wait in the channel.
                         |id| st.busy(id) || !launch_rx.is_empty() || st.left_running(id),
-                        |id| st.active.as_ref().is_some_and(|(a, _)| *a == id) || st.queue.iter().any(|q| q.app_id == id),
+                        |id| st.holds_files(id) || backup && st.half_updated(id),
                         |id| st.verifying.contains_key(&id),
                         sink,
                     ) {
@@ -2175,7 +2253,14 @@ async fn online(
                 sink(Event::GameStopped { app_id });
                 if st.drm_relaunch.remove(&app_id) {
                     sink(Event::RelaunchForSteamDrm { app_id });
+                } else {
+                    // The updates that kept away from it.
+                    st.pump(sink, &dl_tx);
                 }
+            }
+            _ = sleep_until(st.maybe_paid), if st.maybe_paid.is_some() && st.link == Link::Online => {
+                st.maybe_paid = None;
+                st.load_paid(sink);
             }
             _ = sleep_until(retry_at), if retry_at.is_some() && !connecting => {
                 retry_at = None;
@@ -2269,6 +2354,7 @@ async fn online(
                         });
                     }
                 }
+                st.keep_update_hours(local_hour(), sink, &dl_tx);
                 if st.cache_dirty && st.cache_saved.elapsed() > Duration::from_secs(60) {
                     st.save_cache();
                 }
@@ -2624,9 +2710,12 @@ impl Online {
                         sink(Event::NotificationsArrived(items));
                     }
                     self.load_notifications(sink);
+                } else if name.starts_with("SteamNotificationClient.PreferencesUpdated") {
+                    let n: proto::webui::CSteamNotificationPreferencesUpdatedNotification = p.body()?;
+                    sink(Event::NotifyPrefs(Some(crate::notify_prefs::read(&n.preferences))));
                 } else if name.starts_with("AccountPrivateAppsClient.NotifyPrivateAppListChanged") {
                     let n: proto::webui::CAccountPrivateAppsClientNotifyPrivateAppListChangedNotification = p.body()?;
-                    sink(Event::PrivateApps(Some(crate::private_apps::ids(n.private_apps))));
+                    sink(private_apps(self.me, crate::private_apps::ids(n.private_apps)));
                 } else if name.starts_with("FriendMessagesClient.IncomingMessage") {
                     let n: CFriendMessagesIncomingMessageNotification = p.body()?;
                     if !self.personas.contains_key(&n.steamid_friend()) {
@@ -2637,33 +2726,21 @@ impl Online {
                         )?;
                     }
                     match n.chat_entry_type() {
-                        1 => {
-                            // The markup keeps invites (game, lobby, group); the plain text loses them.
-                            let parsed = model::chat::parse_message(n.message());
-                            let text = if parsed.text.is_empty() && parsed.invite.is_none() && parsed.group_invite.is_none() && parsed.media.is_empty() {
-                                n.message_no_bbcode().to_string()
-                            } else {
-                                parsed.text
-                            };
-                            sink(Event::Message(model::ChatMessage {
-                                friend: n.steamid_friend(),
-                                from: if n.local_echo() { self.me } else { n.steamid_friend() },
-                                text,
-                                time: n.rtime32_server_timestamp() as u64,
-                                invite: parsed.invite,
-                                group_invite: parsed.group_invite,
-                                media: parsed.media,
-                            }))
-                        }
+                        1 => sink(Event::Message(crate::chat::message_from_notification(self.me, &n))),
                         2 => sink(Event::Typing { from: n.steamid_friend() }),
                         _ => {}
                     }
+                } else if name.starts_with("FriendMessagesClient.MessageReaction") {
+                    sink(crate::chat::reaction_from_notification(p.body()?));
+                } else if self.voice.route(&name, &p, |from| self.may_ring(from)) {
+                    // It is about voice chat, and has gone there.
                 } else if name.starts_with("ChatRoomClient.") {
                     crate::chat_groups::handle_notification(&self.conn, self.me, &self.active_groups, &name, &p, sink)?;
                 } else {
                     sink(Event::Unhandled { emsg: p.emsg, name });
                 }
             }
+            emsg::CLIENT_EMOTICON_LIST => sink(Event::Emoticons(crate::chat::emoticons(&p.body()?))),
             emsg::CLIENT_EMAIL_ADDR_INFO => {
                 let e: CMsgClientEmailAddrInfo = p.body()?;
                 sink(Event::Email { address: e.email_address().to_string(), validated: e.email_is_validated() });
@@ -2724,7 +2801,7 @@ impl Online {
                 match crate::chat_attachments::trade_offer_url(&conn, me).await {
                     Ok(text) => match recipient {
                         ChatRecipient::Friend(to) => Self::send_direct_message(conn, sink, me, to, text).await,
-                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, text, sink),
+                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, model::chat::escape(&text), sink),
                     },
                     Err(e) => sink(Event::ChatAttachmentFailed(format!("Couldn't get the trade offer URL: {e}"))),
                 }
@@ -2746,7 +2823,10 @@ impl Online {
         });
     }
 
+    /// Sends `text` as it was typed.
     async fn send_direct_message(conn: Connection, sink: Sink, me: SteamId, to: SteamId, text: String) {
+        // Steam's client sends markup too. Without that, commands and emoticons may stay text.
+        let text = model::chat::escape(&text);
         let r: Result<CFriendMessagesSendMessageResponse, _> = conn
             .call(
                 "FriendMessages.SendMessage#1",
@@ -2754,23 +2834,15 @@ impl Online {
                     steamid: Some(to),
                     chat_entry_type: Some(1),
                     message: Some(text.clone()),
-                    contains_bbcode: Some(false),
+                    contains_bbcode: Some(true),
                     ..Default::default()
                 },
             )
             .await;
         match r {
             Ok(r) => {
-                let parsed = model::chat::parse_message(if r.modified_message().is_empty() { &text } else { r.modified_message() });
-                sink(Event::Message(model::ChatMessage {
-                    friend: to,
-                    from: me,
-                    text: parsed.text,
-                    time: r.server_timestamp() as u64,
-                    invite: parsed.invite,
-                    group_invite: parsed.group_invite,
-                    media: parsed.media,
-                }))
+                let raw = if r.modified_message().is_empty() { &text } else { r.modified_message() };
+                sink(Event::Message(model::ChatMessage::new(to, me, raw, (r.server_timestamp() as u64, r.ordinal()))))
             }
             Err(e) => sink(Event::Error(format!("Message not sent: {e}"))),
         }
@@ -2797,7 +2869,7 @@ impl Online {
     }
 
     fn tell_queue(&self, sink: &Sink) {
-        sink(Event::DownloadQueue(self.queue.iter().cloned().collect()));
+        sink(Event::DownloadQueue(self.queue.iter().map(|r| crate::download::InstallRequest { waits: self.waits(r), ..r.clone() }).collect()));
     }
 
     /// Put a game into the queue. If it waits there or downloads already,
@@ -2806,6 +2878,9 @@ impl Online {
     fn add_download(&mut self, mut req: crate::download::InstallRequest) {
         use std::sync::atomic::Ordering::Relaxed;
         let app_id = req.app_id;
+        if !req.auto {
+            self.asked_for(app_id);
+        }
         let waits = self.queue.iter().position(|q| q.app_id == app_id);
         let Some(before) = waits.map(|i| &self.queue[i]).or(self.active_req.as_ref().filter(|r| r.app_id == app_id)) else {
             self.queue.push_back(req);
@@ -2820,7 +2895,7 @@ impl Online {
         req.recheck = before.recheck || !req.covers(before);
         // It goes on where it began.
         (req.library, req.steam_root) = (before.library.clone(), before.steam_root.clone());
-        (req.fresh, req.fetched) = (before.fresh, before.fetched);
+        (req.fresh, req.fetched, req.auto) = (before.fresh, before.fetched, before.auto);
         if let Some((_, p)) = self.active.as_ref().filter(|(id, p)| *id == app_id && (!p.cancel.load(Relaxed) || p.set_aside.load(Relaxed))) {
             let owned = self.apps.keys().copied().collect();
             *p.next.lock().unwrap() = Some(crate::download::depots_of(app, &owned, &req));
@@ -2834,6 +2909,106 @@ impl Online {
                 self.queue.push_front(req);
             }
         }
+    }
+
+    /// The player wants this one: no longer an update that waits for its hours.
+    fn asked_for(&mut self, app_id: AppId) {
+        self.follow_games();
+        self.active_req.iter_mut().chain(&mut self.queue).filter(|r| r.app_id == app_id).for_each(|r| r.auto = false);
+    }
+
+    /// The order that the player has put the queue in by moving one game. If
+    /// that one is first now it is asked for, see [`Self::asked_for`].
+    fn reorder_downloads(&mut self, order: &[AppId], moved: AppId) {
+        let first = |st: &Self| st.queue.front().is_some_and(|r| r.app_id == moved);
+        let before = first(self);
+        self.queue = reorder(std::mem::take(&mut self.queue), order);
+        if first(self) && !before {
+            self.asked_for(moved);
+        }
+    }
+
+    /// An update that runs by itself, but doesn't come next: its hours are over,
+    /// or the player has said since that updates wait for them.
+    fn waits(&self, r: &crate::download::InstallRequest) -> bool {
+        r.auto && !(self.updates_open && self.update_rules.by_itself.get(&r.app_id).copied().unwrap_or(self.auto_downloads))
+    }
+
+    /// Whether this download may start now. One that nobody asked for keeps away
+    /// from games that run, too: from its own always, from the others unless
+    /// they allow it.
+    fn may_go(&self, r: &crate::download::InstallRequest) -> bool {
+        if storage_busy(&self.storage, r.app_id) {
+            return false;
+        }
+        let rules = &self.update_rules;
+        let alone = |game: &AppId| !rules.beside_game.get(game).copied().unwrap_or(rules.beside);
+        // Any game may use a tool, and the official client updates it while it is open.
+        let tool_held = || self.apps.get(&r.app_id).is_some_and(crate::tools::is_tool) && (self.playing() || launch::steam_running());
+        let free = || !self.busy(r.app_id) && !self.running.keys().any(alone) && !self.left_running(r.app_id) && !tool_held();
+        !r.auto || !self.waits(r) && free() && crate::download::recorded(r)
+    }
+
+    /// Whether a download of this game works on its files or comes next. One
+    /// that only waits leaves them alone.
+    fn holds_files(&self, app_id: AppId) -> bool {
+        self.active.as_ref().is_some_and(|a| a.0 == app_id) || self.queue.iter().any(|q| q.app_id == app_id && !self.waits(q))
+    }
+
+    /// The files are of two builds: an update has made room before its end.
+    fn half_updated(&self, app_id: AppId) -> bool {
+        self.queue.iter().any(|q| q.app_id == app_id && q.fetched.0 > 0)
+    }
+
+    /// Automatic updates go with their games to another library, and are
+    /// dropped when the game has gone or the official client has updated it.
+    /// True if anything has changed.
+    fn follow_games(&mut self) -> bool {
+        let mut changed = false;
+        let apps = &self.apps;
+        self.queue.retain_mut(|r| {
+            let due = |r: &crate::download::InstallRequest| apps.get(&r.app_id).is_none_or(|app| crate::download::still_due(r, app));
+            let there = if r.auto { crate::download::follow(r).filter(|_| due(r)) } else { Some(false) };
+            changed |= there.unwrap_or(true);
+            there.is_some()
+        });
+        changed
+    }
+
+    /// Outside their hours an update that runs by itself goes back into the
+    /// queue with what it has fetched. Once the hours begin, or whatever else was
+    /// in the way is over, those that wait go on. One that is paused stays: it
+    /// fetches nothing, and the queue behind it waits with it.
+    fn keep_update_hours(&mut self, hour: u8, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
+        let open = crate::download::in_hours(self.update_rules.hours, hour);
+        let changed = std::mem::replace(&mut self.updates_open, open) != open;
+        let moved = self.follow_games();
+        if moved {
+            self.save_downloads();
+        }
+        let runs = self.active.as_ref().is_some_and(|(_, p)| !p.paused.load(std::sync::atomic::Ordering::Relaxed));
+        if !open && runs && self.active_req.as_ref().is_some_and(|r| r.auto) {
+            self.make_room(0);
+            self.tell_queue(sink);
+            self.save_downloads();
+        } else if changed || moved || self.can_start() && self.queue.iter().any(|r| self.may_go(r)) {
+            self.pump(sink, done);
+        }
+    }
+
+    /// The running download goes into the queue at `place`, with what it has
+    /// fetched, and stops: see [`Self::download_ended`].
+    fn make_room(&mut self, place: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((id, p)) = &self.active else { return };
+        let Some(mut req) = self.active_req.take() else { return };
+        let now = crate::download::status(*id, p, 0);
+        if now.download_total > 0 {
+            req.fetched = now.shown();
+        }
+        self.queue.insert(place, req);
+        p.set_aside.store(true, Relaxed);
+        p.cancel.store(true, Relaxed);
     }
 
     /// Stop a download, or take it out of the queue with what it has fetched.
@@ -2872,19 +3047,12 @@ impl Online {
         if self.held && self.is_downloading(app_id) {
             self.hold_downloads(false, sink);
         }
+        self.asked_for(app_id);
         self.queue = reorder(std::mem::take(&mut self.queue), &[app_id]);
         let first = self.queue.front().is_some_and(|q| q.app_id == app_id);
         let free = match &self.active {
-            Some((id, p)) if first => {
-                if let Some(mut req) = self.active_req.take() {
-                    let now = crate::download::status(*id, p, 0);
-                    if now.download_total > 0 {
-                        req.fetched = now.shown();
-                    }
-                    self.queue.insert(1, req);
-                    p.set_aside.store(true, Relaxed);
-                    p.cancel.store(true, Relaxed);
-                }
+            Some(_) if first => {
+                self.make_room(1);
                 false
             }
             // It is the one that runs.
@@ -2914,16 +3082,22 @@ impl Online {
         Event::DownloadFinished { app_id, result }
     }
 
+    /// Whether there is room for the next download.
+    fn can_start(&self) -> bool {
+        self.active.is_none() && !self.held && self.link == Link::Online && self.apps_fresh
+    }
+
     /// Start the next queued download if nothing is running.
     fn pump(&mut self, sink: &Sink, done: &mpsc::UnboundedSender<(AppId, Result<String, String>)>) {
         // The queue is reported after the next game leaves it, so the one
         // that's downloading isn't also listed as "queued".
-        if self.active.is_some() || self.held || self.link != Link::Online || !self.apps_fresh {
+        if !self.can_start() {
             self.tell_queue(sink);
             return;
         }
+        self.follow_games();
         let (mut req, app) = loop {
-            let next = self.queue.pop_front();
+            let next = self.queue.iter().position(|r| self.may_go(r)).and_then(|at| self.queue.remove(at));
             self.tell_queue(sink);
             let Some(req) = next else { return };
             if let Some(app) = self.apps.get(&req.app_id).cloned() {
@@ -3035,7 +3209,7 @@ impl Online {
 
     fn remove_tool(&self, tool: model::InstalledGame, sink: &Sink) {
         let app_id = tool.app_id;
-        if self.is_downloading(app_id) {
+        if self.holds_files(app_id) {
             sink(Event::ToolRemoved { app_id, result: Err("This tool is being downloaded.".into()) });
         } else if crate::tools::changing(app_id).is_none() {
             let changing = crate::tools::Changing::start(app_id, crate::tools::UNINSTALLING);
@@ -3242,7 +3416,7 @@ impl Online {
     /// Change which games are private, if asked, then read the list. After a
     /// refusal that puts the old marks back.
     fn load_private_apps(&self, change: Option<(Vec<AppId>, bool)>, sink: &Sink) {
-        let (conn, sink) = (self.conn.clone(), sink.clone());
+        let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         if let Some((app_ids, private)) = change.clone() {
             sink(Event::PrivateAppsChanging { app_ids, private });
         }
@@ -3254,7 +3428,41 @@ impl Online {
                 sink(Event::StoreError("Steam didn't change the game's privacy. Try again in a moment.".into()));
             }
             let list = crate::private_apps::list(&conn).await.inspect_err(|e| tracing::warn!("private games: {e}"));
-            sink(Event::PrivateApps(list.ok()));
+            sink(list.map_or(Event::PrivateApps(None), |list| private_apps(me, list)));
+        });
+    }
+
+    /// Change where notifications show, if asked, or read it. After a refusal
+    /// the choices are read again, which puts the old ones back.
+    fn load_notify_prefs(&self, change: Option<model::NotifyPrefs>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if change.is_some() {
+            sink(Event::NotifyPrefs(change.clone()));
+        }
+        tokio::spawn(async move {
+            if let Some(prefs) = change {
+                let Err(e) = crate::notify_prefs::set(&conn, &prefs).await else { return };
+                tracing::warn!("notification choices: {e}");
+                sink(Event::StoreError(NOT_SAVED.into()));
+            }
+            let prefs = crate::notify_prefs::list(&conn).await.inspect_err(|e| tracing::warn!("notification choices: {e}"));
+            sink(Event::NotifyPrefs(prefs.ok()));
+        });
+    }
+
+    /// The same for the emails that the account refuses.
+    fn load_email_opt_out(&self, change: Option<model::EmailOptOut>, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        if let Some(out) = change.clone() {
+            sink(Event::EmailOptOut(Ok(out)));
+        }
+        tokio::spawn(async move {
+            if let Some(out) = change {
+                let Err(e) = crate::notify_prefs::set_emails(&conn, &out).await else { return };
+                tracing::warn!("email choices: {e}");
+                sink(Event::StoreError(NOT_SAVED.into()));
+            }
+            sink(Event::EmailOptOut(crate::notify_prefs::emails(&conn).await));
         });
     }
 
@@ -3367,6 +3575,30 @@ impl Online {
                 }
                 Ok(None) => tracing::info!("Steam names no country for the wallet"),
                 Err(e) => tracing::warn!("country of the wallet: {e}"),
+            }
+        });
+    }
+
+    /// What a payment changes. The library follows the licenses, which Steam sends by itself.
+    fn load_paid(&self, sink: &Sink) {
+        // The player did not ask for this, so an error is only for the log.
+        let sink = sink.clone();
+        let quiet: Sink = std::sync::Arc::new(move |event| match event {
+            Event::StoreError(e) => tracing::warn!("after a payment: {e}"),
+            event => sink(event),
+        });
+        self.load_cart(&quiet);
+        self.load_wallet(&quiet);
+        self.load_wishlist(&quiet);
+    }
+
+    fn load_wallet(&self, sink: &Sink) {
+        let (conn, sink) = (self.conn.clone(), sink.clone());
+        tokio::spawn(async move {
+            match crate::account::wallet(&conn).await {
+                Ok(Some((balance, currency, pending))) => sink(Event::Wallet { balance, currency, pending }),
+                Ok(None) => {}
+                Err(e) => tracing::warn!("wallet: {e}"),
             }
         });
     }
@@ -3886,26 +4118,10 @@ impl Online {
                     },
                 )
                 .await;
-            let base = me & 0xFFFF_FFFF_0000_0000;
             match r {
                 Ok(r) => {
-                    let mut messages: Vec<model::ChatMessage> = r
-                        .messages
-                        .iter()
-                        .map(|m| {
-                            let parsed = model::chat::parse_message(m.message());
-                            model::ChatMessage {
-                                friend,
-                                from: base | m.accountid() as u64,
-                                text: parsed.text,
-                                time: m.timestamp() as u64,
-                                invite: parsed.invite,
-                                group_invite: parsed.group_invite,
-                                media: parsed.media,
-                            }
-                        })
-                        .collect();
-                    messages.sort_by_key(|m| m.time);
+                    let mut messages: Vec<model::ChatMessage> = r.messages.iter().map(|m| crate::chat::message_from_history(me, friend, m)).collect();
+                    messages.sort_by_key(|m| (m.time, m.ordinal));
                     sink(Event::History { friend, messages });
                 }
                 Err(e) => tracing::warn!("chat history: {e}"),
@@ -4813,6 +5029,7 @@ impl Online {
             self.save_cache();
         }
         self.conn = Connection::closed();
+        self.voice.disconnected();
         // The next connection brings the licenses again.
         self.library_load.abort_all();
         self.generation += 1;
@@ -4892,9 +5109,16 @@ impl Online {
         }
     }
 
+    /// Whether somebody's voice call reaches you: a friend's does, unless you
+    /// are invisible or busy.
+    fn may_ring(&self, from: SteamId) -> bool {
+        self.friends.get(&from) == Some(&Relationship::Friend) && !matches!(self.persona_state, PersonaState::Invisible | PersonaState::Busy)
+    }
+
     /// What a fresh connection needs: our status, the game we're in, level,
-    /// notifications and private games. Steam sends licenses, friends and personas itself.
+    /// notifications and their places, private games. Steam sends licenses, friends and personas itself.
     fn connected(&self, sink: &Sink) {
+        self.voice.set_connection(self.conn.clone(), self.me);
         let _ = set_persona(&self.conn, self.persona_state);
         self.sync_playing_presence();
         let (conn, sink2) = (self.conn.clone(), sink.clone());
@@ -4905,6 +5129,7 @@ impl Online {
             }
         });
         self.load_notifications(sink);
+        self.load_notify_prefs(None, sink);
         self.load_private_apps(None, sink);
         crate::chat_groups::load_my_groups(self.conn.clone(), self.me, self.active_groups.clone(), sink.clone());
     }
@@ -4978,10 +5203,15 @@ impl Online {
         if retry && guard.is_none() {
             return;
         }
-        sink(Event::CloudSyncing { app_id });
+        sink(Event::CloudSyncing { app_id, sends: true });
         let (conn, sink, me) = (self.conn.clone(), sink.clone(), self.me);
         tokio::spawn(async move {
+            let waited = guard.is_none();
             let _guard = match guard { Some(guard) => guard, None => lock.lock_owned().await };
+            if waited {
+                // The report of the task before this one said that the sync is over.
+                sink(Event::CloudSyncing { app_id, sends: true });
+            }
             let dir = target.install_dir.clone();
             let report = crate::cloud_game::after(&conn, &target, crate::cloud::Mode::Upload, None).await;
             if crate::cloud_game::settled(&report) {
@@ -5671,6 +5901,40 @@ mod reorder_tests {
         assert!(st.leftover.is_empty());
     }
 
+    #[tokio::test]
+    async fn private_games_are_known_without_steam_too() {
+        let (me, (tx, mut rx)) = (76561198000000126, tokio::sync::mpsc::unbounded_channel());
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        assert_eq!(crate::offline::private_apps(me), None, "Steam never told");
+        assert!(matches!(super::private_apps(me, vec![620]), crate::Event::PrivateApps(Some(list)) if list == [620]));
+        // Nobody answers this one.
+        let (conn, _) = net::Connection::loopback();
+        session(&conn, me, 76561198000000999).load_private_apps(None, &sink);
+        assert!(matches!(rx.recv().await.unwrap(), crate::Event::PrivateApps(None)));
+        assert_eq!(crate::offline::private_apps(me), Some(vec![620]));
+        super::private_apps(me, Vec::new());
+        assert_eq!(crate::offline::private_apps(me), Some(Vec::new()), "none is private any more");
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_waited_for_another_sync_is_seen() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |event| _ = tx.send(event));
+        let (me, app_id) = (76561198000000125, 4_100_000_002);
+        let st = session(&net::Connection::loopback().0, me, 76561198000000999);
+        let mut state = crate::State::default();
+        // The page of the game looks at the cloud while the game closes.
+        let look = super::cloud_lock(app_id).try_lock_owned().unwrap();
+        let target = crate::cloud::Target { app_id, steam_id: me, install_dir: "/nowhere".into(), steam_root: None, config: None, cell_id: 0, prefix_user: None };
+        st.upload_saves(app_id, target, &sink, false);
+        state.apply(&rx.recv().await.unwrap());
+        state.apply(&crate::Event::CloudReport { report: model::CloudReport { app_id, ..Default::default() }, held_launch: None });
+        assert!(state.cloud_syncing.is_empty() && state.cloud_sending.is_empty());
+        drop(look);
+        state.apply(&rx.recv().await.unwrap());
+        assert!(state.cloud_syncing.contains(&app_id) && state.cloud_sending.contains(&app_id));
+    }
+
     /// `me` with one friend, in a game while another session is playing.
     fn session(conn: &net::Connection, me: model::SteamId, friend: model::SteamId) -> super::Online {
         use std::collections::HashMap;
@@ -5713,6 +5977,7 @@ mod reorder_tests {
             refresh_token: String::new(),
             web: Default::default(),
             web_window: Default::default(),
+            maybe_paid: None,
             inventory_reads: Default::default(),
             ipc,
             launch_tokens: HashMap::new(),
@@ -5736,9 +6001,13 @@ mod reorder_tests {
             auto_paused: false,
             held: false,
             auto_downloads: true,
+            update_rules: Default::default(),
+            updates_open: true,
+            storage: Default::default(),
             cache_dirty: false,
             cache_saved: std::time::Instant::now(),
             active_groups: Default::default(),
+            voice: crate::voice::Voice::idle(),
             shader_jobs: Default::default(),
             pages: Default::default(),
             pages_language: String::new(),
@@ -5806,6 +6075,222 @@ mod reorder_tests {
         assert!(st.held, "one that isn't there ends no pause");
         assert!(st.start_download(5, &sink), "nothing is in its way");
         assert!(!st.held);
+    }
+
+    /// An invented library that has a record of these games.
+    fn library(name: &str, ids: &[u32]) -> std::path::PathBuf {
+        let top = std::env::temp_dir().join(format!("sir-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(top.join("steamapps/common")).unwrap();
+        for id in ids {
+            std::fs::write(top.join(format!("steamapps/appmanifest_{id}.acf")), "").unwrap();
+        }
+        top
+    }
+
+    /// A session without a game that runs, for updates of the games 1 to 4 there.
+    fn waiting(library: &std::path::Path) -> (super::Online, impl Fn(u32) -> crate::download::InstallRequest) {
+        let mut st = session(&net::Connection::loopback().0, 76561198000000127, 76561198000000999);
+        st.running.clear();
+        st.apps_fresh = true;
+        st.apps = (1..5).map(|id| (id, app(id, &format!("Game {id}")))).collect();
+        let library = library.to_path_buf();
+        (st, move |app_id| crate::download::InstallRequest { app_id, auto: true, library: library.clone(), steam_root: library.clone(), ..Default::default() })
+    }
+
+    #[tokio::test]
+    async fn automatic_updates_keep_to_their_hours() {
+        use crate::download::InstallRequest;
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::sync::{Arc, Mutex};
+        let last: Arc<Mutex<Vec<(u32, bool)>>> = Default::default();
+        let told = last.clone();
+        let sink: crate::Sink = Arc::new(move |e| {
+            if let crate::Event::DownloadQueue(q) = e {
+                *last.lock().unwrap() = q.iter().map(|r| (r.app_id, r.waits)).collect();
+            }
+        });
+        let told = || told.lock().unwrap().clone();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let top = library("hours", &[1, 3, 4]);
+        let (mut st, auto) = waiting(&top);
+        let run = |st: &mut super::Online, req: InstallRequest| {
+            let progress = Arc::new(depot::Progress::default());
+            progress.download_total.store(100, Relaxed);
+            progress.downloaded.store(40, Relaxed);
+            (st.active, st.active_req) = (Some((req.app_id, progress.clone())), Some(req));
+            progress
+        };
+
+        // It runs from 22 on. At 6 it makes room and keeps what it has.
+        st.update_rules.hours = Some((22, 6));
+        let p = run(&mut st, auto(1));
+        st.queue = q(&[2]);
+        st.keep_update_hours(5, &sink, &tx);
+        assert!(!p.cancel.load(Relaxed));
+        p.paused.store(true, Relaxed);
+        st.keep_update_hours(6, &sink, &tx);
+        assert!(!p.cancel.load(Relaxed), "a game that runs has paused it, and the queue with it");
+        p.paused.store(false, Relaxed);
+        st.keep_update_hours(6, &sink, &tx);
+        assert!(p.cancel.load(Relaxed) && p.set_aside.load(Relaxed) && st.active_req.is_none());
+        assert_eq!((told(), st.queue[0].fetched), (vec![(1, true), (2, false)], (40, 100)));
+        st.download_ended(1, Err(crate::download::SET_ASIDE.into()));
+
+        // One that the player asked for goes on at any hour.
+        let two = st.queue.remove(1).unwrap();
+        let p = run(&mut st, two);
+        st.keep_update_hours(12, &sink, &tx);
+        assert!(!p.cancel.load(Relaxed));
+        // So does an update after it is asked for: by hand, at once, or first in the list.
+        st.add_download(InstallRequest { auto: false, ..auto(1) });
+        assert!(!st.queue[0].auto && st.queue[0].fetched == (40, 100));
+        st.queue = [auto(1), auto(3)].into();
+        st.reorder_downloads(&[1, 3], 1);
+        assert!(st.queue.iter().all(|r| r.auto), "nothing has moved");
+        st.reorder_downloads(&[3, 1], 1);
+        assert!(st.queue.iter().all(|r| r.auto), "the one that comes first now wasn't touched");
+        st.reorder_downloads(&[1, 3], 1);
+        assert_eq!(st.queue.iter().map(|r| (r.app_id, r.auto)).collect::<Vec<_>>(), [(1, false), (3, true)]);
+        st.reorder_downloads(&[3, 1], 3);
+        st.queue[1].auto = true;
+        run(&mut st, auto(4));
+        st.start_download(4, &sink);
+        assert!(!st.active_req.as_ref().unwrap().auto, "gone on with after a pause");
+        // Another one that Aurora asks for by itself changes nothing.
+        st.add_download(auto(3));
+        assert!(!st.queue[0].auto);
+
+        // The hours begin: they are next again. A game that has gone meanwhile isn't installed.
+        st.queue = [auto(1)].into();
+        st.tell_queue(&sink);
+        assert_eq!(told(), [(1, true)]);
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!(told(), [(1, false)]);
+        (st.active, st.active_req) = (None, None);
+        std::fs::remove_file(top.join("steamapps/appmanifest_1.acf")).unwrap();
+        st.pump(&sink, &tx);
+        assert!(st.queue.is_empty() && st.active.is_none());
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[tokio::test]
+    async fn automatic_updates_keep_away_from_games_that_run() {
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let top = library("beside", &[1, 2]);
+        let (mut st, auto) = waiting(&top);
+        let active = |st: &super::Online| st.active.as_ref().map(|a| a.0);
+        // The hours begin while game 1 runs.
+        st.update_rules.hours = Some((22, 6));
+        st.queue = [auto(1), auto(2)].into();
+        st.keep_update_hours(12, &sink, &tx);
+        st.running.insert(1, 4242);
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!(active(&st), None);
+        assert!(!st.waits(&st.queue[0]) && st.holds_files(1), "it comes next");
+        // It allows the others beside it, never its own.
+        st.update_rules.beside_game.insert(1, true);
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!((active(&st), st.queue.len()), (Some(2), 1));
+        (st.active, st.active_req) = (None, None);
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!(active(&st), None);
+        // What is asked for goes on.
+        st.update_rules = Default::default();
+        st.queue.push_back(crate::download::InstallRequest { auto: false, ..auto(3) });
+        st.pump(&sink, &tx);
+        assert_eq!(active(&st), Some(3));
+        (st.active, st.active_req) = (None, None);
+        st.running.clear();
+        // Its shaders are compiled before a start.
+        st.shader_jobs.insert(1, Default::default());
+        st.pump(&sink, &tx);
+        assert_eq!(active(&st), None);
+        st.shader_jobs.clear();
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!(active(&st), Some(1), "without a change of the hours");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[tokio::test]
+    async fn an_update_waits_for_the_player_once_updates_are_off() {
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let top = library("off", &[1, 2]);
+        let (mut st, auto) = waiting(&top);
+        let active = |st: &super::Online| st.active.as_ref().map(|a| a.0);
+        st.update_rules.hours = Some((22, 6));
+        st.queue = [auto(1), auto(2)].into();
+        st.keep_update_hours(12, &sink, &tx);
+        // Turned off for all games, or for this one.
+        for (all, own) in [(false, None), (true, Some(false))] {
+            st.auto_downloads = all;
+            st.update_rules.by_itself = own.map(|own| [(1, own), (2, own)].into()).unwrap_or_default();
+            st.keep_update_hours(22, &sink, &tx);
+            assert!(st.active.is_none() && st.queue.iter().all(|r| st.waits(r)));
+        }
+        // One of them is still updated by itself.
+        st.auto_downloads = false;
+        st.update_rules.by_itself = [(2, true)].into();
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!(active(&st), Some(2));
+        (st.active, st.active_req) = (None, None);
+        assert!(st.start_download(1, &sink));
+        st.pump(&sink, &tx);
+        assert_eq!(active(&st), Some(1), "asked for by the player");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The game goes to another library, or gets another job, while its update waits.
+    #[tokio::test]
+    async fn an_update_that_waits_follows_its_game() {
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (old, new) = (library("follow-old", &[1, 2]), library("follow-new", &[]));
+        std::fs::write(old.join("steamapps/libraryfolders.vdf"), format!(r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} }}"#, old.display(), new.display())).unwrap();
+        let move_record = |id: u32| std::fs::rename(old.join(format!("steamapps/appmanifest_{id}.acf")), new.join(format!("steamapps/appmanifest_{id}.acf"))).unwrap();
+        let (mut st, auto) = waiting(&old);
+        st.update_rules.hours = Some((22, 6));
+        st.queue = [crate::download::InstallRequest { fetched: (40, 100), ..auto(1) }, auto(2)].into();
+        st.keep_update_hours(12, &sink, &tx);
+        // Nothing works on the files, so they can go. A start or a copy would have those of two builds.
+        assert!(!st.holds_files(1) && st.half_updated(1) && !st.half_updated(2));
+        st.storage.lock().unwrap().moving.insert(1, Default::default());
+        st.storage.lock().unwrap().backing_up.insert(2, Default::default());
+        st.keep_update_hours(22, &sink, &tx);
+        assert!(st.active.is_none(), "not while they are copied");
+        move_record(1);
+        *st.storage.lock().unwrap() = Default::default();
+        st.keep_update_hours(12, &sink, &tx);
+        assert_eq!((&st.queue[0].library, st.queue[0].fetched), (&new, (40, 100)));
+        // The official client is at work on the update, and then it has done it.
+        let record = |flags| std::fs::write(new.join("steamapps/appmanifest_1.acf"), format!(r#""AppState" {{ "appid" "1" "name" "Game 1" "installdir" "Game 1" "StateFlags" "{flags}" }}"#)).unwrap();
+        record(1026);
+        assert!(!st.follow_games());
+        record(4);
+        let one = st.queue[0].clone();
+        assert!(st.follow_games() && st.queue.iter().all(|r| r.app_id == 2));
+        record(6);
+        st.queue.push_front(one);
+        // Moved, and then asked for by hand.
+        move_record(2);
+        st.add_download(crate::download::InstallRequest { auto: false, library: new.clone(), ..auto(2) });
+        st.pump(&sink, &tx);
+        let req = st.active_req.clone().unwrap();
+        assert_eq!((req.app_id, &req.library), (2, &new));
+        // Its drive isn't there.
+        st.update_rules.hours = None;
+        (st.active, st.active_req) = (None, None);
+        std::fs::rename(&new, new.with_extension("away")).unwrap();
+        st.keep_update_hours(22, &sink, &tx);
+        assert_eq!((st.active.is_none(), st.queue.len(), st.queue[0].fetched), (true, 1, (40, 100)));
+        std::fs::rename(new.with_extension("away"), &new).unwrap();
+        // Uninstalled, and then installed again elsewhere.
+        std::fs::remove_file(new.join("steamapps/appmanifest_1.acf")).unwrap();
+        st.add_download(crate::download::InstallRequest { auto: false, ..auto(1) });
+        assert_eq!((st.queue.len(), &st.queue[0].library, st.queue[0].fetched), (1, &old, (0, 0)));
+        let _ = (std::fs::remove_dir_all(&old), std::fs::remove_dir_all(&new));
     }
 
     /// The player chooses another version, or one more DLC, while the game
@@ -6120,6 +6605,31 @@ mod reorder_tests {
         }
 
         #[tokio::test]
+        async fn the_update_of_a_tool_waits_until_no_game_can_use_it() {
+            let mut s = steam(4_100_000_040);
+            let (sink, _) = events();
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (root, proton) = (s.root.clone(), s.proton);
+            let update = || crate::download::InstallRequest { auto: true, ..request(proton, &root, vec![]) };
+            let build = |s: &mut Steam, id| s.st.apps.get_mut(&proton).unwrap().branches = vec![model::Branch { name: "public".into(), build_id: id, ..Default::default() }];
+            build(&mut s, 2);
+            s.st.update_rules.beside = true;
+            s.st.running.insert(570, 1);
+            s.st.queue = [update()].into();
+            s.st.pump(&sink, &tx);
+            assert_eq!((s.st.active.is_none(), s.st.queue.len()), (true, 1));
+            s.st.running.clear();
+            s.st.pump(&sink, &tx);
+            assert_eq!(s.st.active.as_ref().map(|a| a.0), Some(proton));
+            // The official client has done it since, also while a game runs.
+            (s.st.active, s.st.active_req, s.st.queue) = (None, None, [update()].into());
+            s.st.running.insert(570, 1);
+            build(&mut s, 1);
+            s.st.keep_update_hours(12, &sink, &tx);
+            assert!(s.st.active.is_none() && s.st.queue.is_empty());
+        }
+
+        #[tokio::test]
         async fn a_tool_is_only_removed_when_nothing_uses_it() {
             let mut s = steam(4_100_000_030);
             let (sink, seen) = events();
@@ -6202,7 +6712,7 @@ mod reorder_tests {
         assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("US"), false));
 
         // Steam names the wallet's country.
-        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()) };
+        let answer = |country: &str| proto::webui::CUserAccountGetWalletDetailsResponse { has_wallet: Some(true), user_country_code: Some("TR".into()), wallet_country_code: Some(country.into()), ..Default::default() };
         let mut reply = |code: i32, country: &str| {
             let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
             let p = asked.find(|p| p.header.target_job_name() == "UserAccount.GetClientWalletDetails#1").expect("not asked");
@@ -6227,6 +6737,88 @@ mod reorder_tests {
             assert_eq!((st.cart_country().as_deref(), asks_again(&st)), (Some("AR"), false), "{code} {country}");
         }
         assert!(countries.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn what_a_payment_changes_is_asked_for_without_an_error_to_show() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
+        st.load_paid(&sink);
+        for _ in 0..3 {
+            let p = net::Packet::decode(&sent.recv().await.expect("not asked")).unwrap().unwrap();
+            let asked = p.header.target_job_name().to_owned();
+            // Steam refuses the cart, and has a wishlist.
+            let refused = asked == "AccountCart.GetCart#1";
+            assert!(refused || ["UserAccount.GetClientWalletDetails#1", "Wishlist.GetWishlist#1"].contains(&asked.as_str()), "{asked}");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(if refused { 2 } else { 1 }), ..Default::default() };
+            conn.receive(net::Packet { header, body: Vec::new(), ..p });
+        }
+        drop((st, sink));
+        let only = events.recv().await;
+        assert!(matches!(only, Some(crate::Event::Wishlist(_))), "{only:?}");
+        assert!(events.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_wallet_can_be_asked_for() {
+        use proto::webui::CUserAccountGetWalletDetailsResponse as Details;
+        let (conn, mut sent) = net::Connection::loopback();
+        let st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut wallets) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| {
+            if let crate::Event::Wallet { balance, currency, pending } = e {
+                let _ = tx.send((balance, currency, pending));
+            }
+        });
+        let full = Details { has_wallet: Some(true), balance: Some(1500), delayed_balance: Some(20), currency_code: Some(3), ..Default::default() };
+        // No wallet, or an answer without its balance, leaves the one that is known.
+        for (answer, news) in [(full.clone(), Some((1500, 3, 20))), (Details { has_wallet: Some(false), ..full.clone() }, None), (Details { balance: None, ..full }, None)] {
+            st.load_wallet(&sink);
+            tokio::task::yield_now().await;
+            let p = net::Packet::decode(&sent.try_recv().expect("not asked")).unwrap().unwrap();
+            assert_eq!(p.header.target_job_name(), "UserAccount.GetClientWalletDetails#1");
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(1), ..Default::default() };
+            conn.receive(net::Packet { header, body: proto::Message::encode_to_vec(&answer), ..p });
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert_eq!(wallets.try_recv().ok(), news);
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_notification_choices_come_back() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: crate::Sink = std::sync::Arc::new(move |e| _ = tx.send(e));
+        let prefs = |targets| model::NotifyPrefs(vec![(2, targets)]);
+        let entry = |targets| vec![proto::webui::SteamNotificationPreference { notification_type: Some(2), notification_targets: Some(targets) }];
+        let mut reply = |method: &str, code: i32, body: Vec<u8>| {
+            let mut asked = std::iter::from_fn(|| net::Packet::decode(&sent.try_recv().ok()?).unwrap());
+            let p = asked.find(|p| p.header.target_job_name() == method).unwrap_or_else(|| panic!("{method} not asked"));
+            let header = proto::CMsgProtoBufHeader { jobid_target: p.header.jobid_source, eresult: Some(code), ..Default::default() };
+            let asked = p.body.clone();
+            conn.receive(net::Packet { header, body, ..p });
+            asked
+        };
+
+        st.load_notify_prefs(Some(prefs(9)), &sink);
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(9)), "shown at once");
+        tokio::task::yield_now().await;
+        let asked = reply("SteamNotification.SetPreferences#1", 2, vec![]);
+        assert_eq!(asked, proto::Message::encode_to_vec(&proto::webui::CSteamNotificationSetPreferencesRequest { preferences: entry(9) }));
+        assert!(matches!(events.recv().await, Some(crate::Event::StoreError(_))));
+        tokio::task::yield_now().await;
+        reply("SteamNotification.GetPreferences#1", 1, proto::Message::encode_to_vec(&proto::webui::CSteamNotificationGetPreferencesResponse { preferences: entry(1) }));
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(1)));
+
+        // The official client changed them.
+        let header = proto::CMsgProtoBufHeader { target_job_name: Some("SteamNotificationClient.PreferencesUpdated#1".into()), ..Default::default() };
+        let raw = net::Packet::encode(net::emsg::SERVICE_METHOD, &header, &proto::webui::CSteamNotificationPreferencesUpdatedNotification { preferences: entry(3) });
+        st.handle(net::Packet::decode(&raw).unwrap().unwrap(), &sink, &tokio::sync::mpsc::unbounded_channel().0).unwrap();
+        assert!(matches!(events.recv().await, Some(crate::Event::NotifyPrefs(Some(p))) if p == prefs(3)));
     }
 
     #[tokio::test]

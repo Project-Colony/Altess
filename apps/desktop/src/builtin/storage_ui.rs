@@ -251,10 +251,12 @@ impl BackupDialog {
                 ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Close the game first.")), 13.0, t.away));
             } else if downloading {
                 ui.label(w::text(format!("{}  {}", icons::WARNING, t!("Wait for the download to finish first.")), 13.0, t.away));
+            } else if let Some(why) = no_copy(ctx, app) {
+                ui.label(w::text(format!("{}  {why}", icons::WARNING), 13.0, t.away));
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let can = self.target.is_some() && enough_space && !running && !downloading && !busy;
+                let can = self.target.is_some() && enough_space && !running && !downloading && !busy && no_copy(ctx, app).is_none();
                 if ui.add_enabled_ui(can, |ui| w::button(ui, t, Some(icons::PACKAGE), t!("Back up"), w::Kind::Primary, w::Size::Md)).inner.clicked() {
                     go = true;
                 }
@@ -480,6 +482,11 @@ fn is_downloading(ctx: &Ctx, app_id: AppId) -> bool {
         .get(&app_id)
         .is_some_and(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
         || ctx.state.download_queue.contains(&app_id)
+}
+
+/// Why the files of a game make no good backup while nothing else is in the way.
+fn no_copy(ctx: &Ctx, app_id: AppId) -> Option<&'static str> {
+    ctx.state.half_updated(app_id).then(|| t!("Its update is partly installed. Let it finish first."))
 }
 
 fn same_lib(a: &Path, b: &Path) -> bool {

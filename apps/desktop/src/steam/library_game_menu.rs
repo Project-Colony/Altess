@@ -215,7 +215,7 @@ impl Library {
                     self.run_main_action(ctx, *id);
                 }
                 if let Some((first, more)) = all.install.split_first() {
-                    self.install_dialog = Some(InstallDialog { also: more.to_vec(), ..InstallDialog::new(*first, ctx) });
+                    self.install_dialog = Some(InstallDialog { also: more.to_vec(), ..if more.is_empty() { InstallDialog::new(*first, ctx) } else { InstallDialog::unsearched(*first, ctx) } });
                 }
             }
             ForAll::Favorite(true) => self.favorites.extend(all.steam),

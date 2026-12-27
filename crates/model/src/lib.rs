@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Voice chat: calls, who's in them, and audio settings.
+pub mod voice;
+
 pub type AppId = u32;
 pub type SteamId = u64;
 pub type GroupChatId = u64;
@@ -139,6 +142,10 @@ pub struct OwnedApp {
     /// Unix seconds. Package-level because Steam exposes license times per package.
     #[serde(default)]
     pub acquired_at: Option<u64>,
+    /// It comes only with the package that every account has: tools, demos and
+    /// free games that nobody added. See [`OwnedApp::listed`].
+    #[serde(default)]
+    pub everyone: bool,
     /// Steam's feature categories (1 multi-player, 2 single-player, 9 co-op,
     /// 22 achievements, 23 cloud, 28 full controller support, 30 workshop…).
     #[serde(default)]
@@ -483,6 +490,12 @@ pub enum DownloadPhase {
 impl OwnedApp {
     pub fn is_dlc(&self) -> bool {
         self.kind == "dlc"
+    }
+
+    /// Whether Steam lists it in the library before it is installed: no DLC, and
+    /// of what every account has only the tools.
+    pub fn listed(&self) -> bool {
+        !self.is_dlc() && (!self.everyone || self.kind == "tool")
     }
 }
 
@@ -861,6 +874,8 @@ pub struct Notification {
     /// Unix seconds.
     pub time: u64,
     pub read: bool,
+    /// Where Steam wants it to show, see [`NotifyPrefs`].
+    pub targets: u32,
     /// Details Steam attached, when present.
     pub app_id: Option<AppId>,
     pub from: Option<SteamId>,
@@ -883,6 +898,61 @@ pub struct Notifications {
     pub pending_friends: u32,
     /// Things waiting for confirmation in the Steam Mobile app.
     pub confirmations: u32,
+}
+
+/// Where the account wants each kind of notification: the kind of
+/// [`Notification`] and the sum of its places.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifyPrefs(pub Vec<(i32, u32)>);
+
+impl NotifyPrefs {
+    /// The list behind the bell.
+    pub const FEED: u32 = 1;
+    /// The Steam Mobile app.
+    pub const MOBILE: u32 = 2;
+    /// A pop-up of the client.
+    pub const TOAST: u32 = 8;
+
+    pub fn targets(&self, kind: i32) -> Option<u32> {
+        self.0.iter().find(|p| p.0 == kind).map(|p| p.1)
+    }
+
+    /// Turns one place on or off for a kind. As in Steam, what shows anywhere
+    /// is in the feed too. False when Steam has not named this kind.
+    pub fn toggle(&mut self, kind: i32, target: u32) -> bool {
+        let Some((_, targets)) = self.0.iter_mut().find(|p| p.0 == kind) else { return false };
+        *targets ^= target;
+        if *targets != 0 {
+            *targets |= Self::FEED;
+        }
+        true
+    }
+}
+
+/// The emails of Steam's store and community that the account refuses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailOptOut {
+    /// All of them.
+    pub all: bool,
+    pub kinds: std::collections::BTreeSet<EmailKind>,
+}
+
+/// What an email of Steam is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EmailKind {
+    WishlistSale,
+    SeasonalPromo,
+    WishlistRelease,
+    CuratorConnect,
+    CreatorRelease,
+    LibraryEvent,
+    Award,
+    PartnerMessage,
+    YearInReview,
+    WishlistDemo,
+    CreatorDemo,
+    SeasonPass,
+    Roadmap,
 }
 
 /// Who can see a part of your profile: 1 only you, 2 friends, 3 everyone.
@@ -1580,6 +1650,38 @@ pub struct GuardDevice {
     /// Unix time it was authorized.
     pub since: Option<u64>,
     pub ip: String,
+}
+
+/// A computer, phone or browser that is signed in to your account: one of the
+/// sign-ins that Steam remembers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedInDevice {
+    /// Steam's number for this sign-in.
+    pub id: u64,
+    pub name: String,
+    pub kind: DeviceKind,
+    /// The sign-in that Aurora uses now.
+    pub this: bool,
+    pub first_seen: Option<DeviceUse>,
+    pub last_seen: Option<DeviceUse>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeviceKind {
+    #[default]
+    Unknown,
+    /// The official client, or Aurora.
+    Client,
+    Browser,
+    Mobile,
+}
+
+/// When and where a [`SignedInDevice`] was used.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceUse {
+    pub time: u64,
+    /// City, region and country, as far as Steam knows them.
+    pub place: String,
 }
 
 /// One row of your purchase history (store purchases, gifts, wallet and
@@ -2318,15 +2420,22 @@ pub struct ChatMedia {
 }
 
 /// One chat message in a 1:1 conversation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// The other person in the conversation.
     pub friend: SteamId,
     /// Who wrote it (the friend, or you).
     pub from: SteamId,
+    /// The message in plain text.
     pub text: String,
+    /// The message with Steam's markup, see [`chat::rich`].
+    #[serde(default)]
+    pub raw: String,
     /// Unix seconds.
     pub time: u64,
+    /// Tells messages of the same second apart. It is 0 for the first one.
+    #[serde(default)]
+    pub ordinal: u32,
     /// A game invite (Steam's `[gameinvite]`, or an older Aurora
     /// "steam://run" link), shown as a card with a Join button.
     #[serde(default)]
@@ -2338,6 +2447,16 @@ pub struct ChatMessage {
     /// Embedded media/link previews parsed from BBCode and URLs.
     #[serde(default)]
     pub media: Vec<ChatMedia>,
+    #[serde(default)]
+    pub reactions: Vec<MessageReaction>,
+}
+
+impl ChatMessage {
+    /// A message out of its markup.
+    pub fn new(friend: SteamId, from: SteamId, raw: &str, (time, ordinal): (u64, u32)) -> Self {
+        let chat::ParsedChat { text, invite, group_invite, media } = chat::parse_message(raw);
+        Self { friend, from, text, raw: raw.to_owned(), time, ordinal, invite, group_invite, media, reactions: Vec::new() }
+    }
 }
 
 /// Reference to a group chat invitation embedded in a message.
@@ -2624,22 +2743,47 @@ pub struct GroupServerMessage {
     pub account_id_param: u32,
 }
 
-/// One emoji/sticker reaction summary on a group chat message.
+/// One emoticon/sticker reaction summary on a chat message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageReaction {
+    /// 1 for an emoticon, 2 for a sticker.
     pub reaction_type: i32,
+    /// ":name:" for an emoticon, the bare name for a sticker.
     pub reaction: String,
     pub count: u32,
     pub reacted: bool,
 }
 
+impl MessageReaction {
+    /// Somebody adds a reaction to `list` or takes it back. One's own comes
+    /// twice, as the answer and as a notice, and counts once.
+    pub fn count(list: &mut Vec<Self>, reaction_type: i32, reaction: &str, mine: bool, add: bool) {
+        match list.iter_mut().find(|r| r.reaction_type == reaction_type && r.reaction == reaction) {
+            Some(r) => {
+                if !mine || r.reacted != add {
+                    r.count = if add { r.count.saturating_add(1) } else { r.count.saturating_sub(1) };
+                }
+                if mine {
+                    r.reacted = add;
+                }
+                list.retain(|r| r.count > 0);
+            }
+            None if add => list.push(Self { reaction_type, reaction: reaction.to_owned(), count: 1, reacted: mine }),
+            None => {}
+        }
+    }
+}
+
 /// One message in a group chat channel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GroupMessage {
     pub group_id: GroupChatId,
     pub chat_id: ChatRoomId,
     pub from: SteamId,
     pub text: String,
+    /// The message with Steam's markup, see [`chat::rich`].
+    #[serde(default)]
+    pub raw: String,
     pub time: u64,
     pub ordinal: u32,
     #[serde(default)]
@@ -2710,6 +2854,11 @@ impl GameInvite {
 /// group-chat invite.
 pub mod chat {
     use super::{ChatMedia, ChatMediaKind, GameInvite, GroupInviteRef};
+
+    mod emoticons;
+    mod markup;
+    pub use emoticons::{Emoticons, Owned, recent};
+    pub use markup::{Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
 
     const MAX_CHAT_MEDIA: usize = 8;
 
@@ -3013,8 +3162,9 @@ pub mod chat {
                     let tag = &rest[1..end];
                     let closing = tag.starts_with('/');
                     let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
-                    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                        let lower_name = name.to_ascii_lowercase();
+                    let lower_name = name.to_ascii_lowercase();
+                    // Another word in brackets was typed by somebody.
+                    if markup::TAGS.contains(&lower_name.as_str()) {
                         match lower_name.as_str() {
                             "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
                             "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
@@ -3093,6 +3243,8 @@ pub mod chat {
             }
             push_media_classified(&mut media, &url, None, false);
         }
+        let hidden = markup::hidden_links(&rich(raw), false);
+        media.retain(|m| !hidden.contains(&m.url));
         ParsedChat { text, invite, group_invite, media }
     }
 
@@ -3102,14 +3254,15 @@ pub mod chat {
         (parsed.text, parsed.invite)
     }
 
-    /// Convert `@all`, `@here`, and `@name` tokens into Steam `[mention=...]` BBCode.
+    /// Convert typed text to markup: `@all`, `@here`, and `@name` tokens become Steam
+    /// `[mention=...]` BBCode, and what looks like a tag is escaped.
     pub fn encode_mentions(raw: &str, members: &[(u32, &str)]) -> String {
         let mut sorted: Vec<(u32, &str)> = members.iter().copied().filter(|(_, n)| !n.trim().is_empty()).collect();
         sorted.sort_by_key(|(_, n)| std::cmp::Reverse(n.len()));
         let mut out = String::with_capacity(raw.len());
         let mut rest = raw;
         while let Some(at) = rest.find('@') {
-            out.push_str(&rest[..at]);
+            out.push_str(&escape(&rest[..at]));
             let after = &rest[at + 1..];
             let preceded_ok = rest[..at].chars().last().is_none_or(|c| c.is_whitespace());
             if !preceded_ok {
@@ -3118,8 +3271,7 @@ pub mod chat {
                 continue;
             }
             let kw = ["all", "here"].into_iter().find(|k| {
-                after.len() >= k.len()
-                    && after[..k.len()].eq_ignore_ascii_case(k)
+                after.get(..k.len()).is_some_and(|word| word.eq_ignore_ascii_case(k))
                     && after[k.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_')
             });
             if let Some(k) = kw {
@@ -3128,20 +3280,19 @@ pub mod chat {
                 continue;
             }
             let matched = sorted.iter().find(|(_, name)| {
-                after.len() >= name.len()
-                    && after[..name.len()].eq_ignore_ascii_case(name)
+                after.get(..name.len()).is_some_and(|word| word.eq_ignore_ascii_case(name))
                     && after[name.len()..].chars().next().is_none_or(|c| c.is_whitespace() || ",.!?;:)]}".contains(c))
             });
             if let Some((acct, name)) = matched {
                 let exact = &after[..name.len()];
-                out.push_str(&format!("[mention={acct}]@{exact}[/mention]"));
+                out.push_str(&format!("[mention={acct}]@{}[/mention]", escape(exact)));
                 rest = &after[name.len()..];
             } else {
                 out.push('@');
                 rest = after;
             }
         }
-        out.push_str(rest);
+        out.push_str(&escape(rest));
         out
     }
 
@@ -3202,6 +3353,13 @@ pub mod chat {
 
             let encoded = encode_mentions("hi @Ferris and @all! email@test.com", &[(42, "Ferris")]);
             assert_eq!(encoded, "hi [mention=42]@Ferris[/mention] and [mention=all]@all[/mention]! email@test.com");
+
+            assert_eq!(encode_mentions("@a日本 @é", &[(42, "Ferris")]), "@a日本 @é");
+
+            // Brackets that somebody typed stay text, also in a name.
+            let encoded = encode_mentions(r"[b] @[Clan] Ferris [spoiler]\o/", &[(42, "[Clan] Ferris")]);
+            assert_eq!(encoded, r"\[b] [mention=42]@\[Clan] Ferris[/mention] \[spoiler]\\o/");
+            assert_eq!(parse_message(&encoded).text, r"[b] @[Clan] Ferris [spoiler]\o/");
         }
 
         #[test]
@@ -3220,6 +3378,7 @@ pub mod chat {
             assert_eq!(parse(r"a \[b] c").0, "a [b] c");
             assert_eq!(parse("[url=https://x.y]link[/url]").0, "link");
             assert_eq!(parse("1 [ 2").0, "1 [ 2");
+            assert_eq!(parse("a [word] in [b]brackets[/b]").0, "a [word] in [b]brackets[/b]");
             assert_eq!(parse("no tags").1, None);
             let (text, inv) = parse("Сыграем в Human Fall Flat? steam://run/477160");
             assert_eq!(text, "Сыграем в Human Fall Flat? steam://run/477160");

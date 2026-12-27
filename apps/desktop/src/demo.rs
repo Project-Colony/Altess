@@ -7,11 +7,13 @@ use model::{
     GroupServerMessage, MessageReaction, OwnedApp, Persona, PersonaState, Relationship, steam_id_to_account,
 };
 
+mod chat;
 mod cloud;
 mod friends;
 mod game_page;
 mod profile_page;
 mod tools;
+mod voice;
 
 const BASE: u64 = 76561197960265728;
 const ME: u64 = BASE + 1;
@@ -120,6 +122,8 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
+        // Invented choices for the kinds of notifications that Steam names.
+        Event::NotifyPrefs(Some(model::NotifyPrefs(vec![(6, 11), (5, 11), (3, 1), (4, 1), (2, 11), (9, 11), (11, 3), (12, 11), (28, 1), (8, 3), (16, 11), (17, 11), (15, 11), (18, 11)]))),
         // For "Play Next": those that are in the library show.
         Event::PlayNext(Ok(vec![1091500, 1203220, 413150, 367520, 730, 646570, 588650, 440])),
         Event::Friends((0..friends.len()).map(|i| (BASE + 100 + i as u64, Relationship::Friend)).chain(others.iter().map(|(p, r)| (p.steam_id, *r))).collect()),
@@ -128,29 +132,14 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     ];
     let mut history: Vec<ChatMessage> = chat
         .iter()
-        .map(|(from, text, ago)| {
-            let parsed = model::chat::parse_message(text);
-            ChatMessage {
-                friend: ferris,
-                from: *from,
-                text: parsed.text,
-                time: now - ago,
-                invite: parsed.invite,
-                group_invite: parsed.group_invite,
-                media: parsed.media,
-            }
-        })
+        .map(|(from, text, ago)| ChatMessage::new(ferris, *from, text, (now - ago, 0)))
         .collect();
     history.push(ChatMessage {
-        friend: ferris,
-        from: ferris,
-        text: "hop into our weekend squad group:".into(),
-        time: now - 420,
-        invite: None,
         group_invite: Some(GroupInviteRef::Link { code: "DEMO99".into() }),
-        media: Vec::new(),
+        ..ChatMessage::new(ferris, ferris, "hop into our weekend squad group:", (now - 420, 0))
     });
     events.push(Event::History { friend: ferris, messages: history });
+    events.push(self::chat::history(now));
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
         steam_id: me,
@@ -165,15 +154,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ..Default::default()
     }));
     events.push(Event::Wallet { balance: 1234, currency: 1, pending: 250 });
-    events.push(Event::Message(ChatMessage {
-        friend: BASE + 101,
-        from: BASE + 101,
-        text: "gg! one more?".into(),
-        time: now - 30,
-        invite: None,
-        group_invite: None,
-        media: Vec::new(),
-    }));
+    events.push(Event::Message(ChatMessage::new(BASE + 101, BASE + 101, "gg! one more?", (now - 30, 0))));
     events.push(Event::CloudReport { report: model::CloudReport { app_id: 620, up_to_date: 4, cloud_files: 4, finished: now - 3600, ..Default::default() }, held_launch: None });
     events.extend(group_chats(me, now));
     events.extend(inventory(me, now));
@@ -299,6 +280,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     reactions: vec![],
                     mentioned_me: false,
                     media: vec![],
+                    ..Default::default()
                 },
                 GroupMessage {
                     group_id: gid1,
@@ -312,11 +294,12 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     deleted: false,
                     server_msg: None,
                     reactions: vec![
-                        MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 3, reacted: true },
-                        MessageReaction { reaction_type: 1, reaction: "❤️".into(), count: 2, reacted: false },
+                        MessageReaction { reaction_type: 1, reaction: ":steamthumbsup:".into(), count: 3, reacted: true },
+                        MessageReaction { reaction_type: 1, reaction: ":steamhappy:".into(), count: 2, reacted: false },
                     ],
                     mentioned_me: true,
                     media: vec![],
+                    ..Default::default()
                 },
                 GroupMessage {
                     group_id: gid1,
@@ -329,9 +312,10 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                     group_invite: None,
                     deleted: false,
                     server_msg: None,
-                    reactions: vec![MessageReaction { reaction_type: 1, reaction: "👍".into(), count: 1, reacted: false }],
+                    reactions: vec![MessageReaction { reaction_type: 1, reaction: ":steamthumbsup:".into(), count: 1, reacted: false }],
                     mentioned_me: false,
                     media: vec![],
+                    ..Default::default()
                 },
             ],
         },
@@ -354,6 +338,7 @@ fn group_chats(me: u64, now: u64) -> Vec<Event> {
                 reactions: vec![],
                 mentioned_me: false,
                 media: vec![],
+                ..Default::default()
             }],
         },
         Event::GroupInviteLinks {
@@ -756,6 +741,17 @@ fn demo_family_invites(me: model::SteamId) -> model::FamilyStatus {
     model::FamilyStatus { invites, ..Default::default() }
 }
 
+/// Devices that are signed in to the demo account.
+fn demo_devices(now: u64) -> Vec<model::SignedInDevice> {
+    let used = |days: u64, place: &str| Some(model::DeviceUse { time: now - days * 86_400, place: place.into() });
+    let device = |id, name: &str, kind, last, first| model::SignedInDevice { id, name: name.into(), kind, this: id == 1, last_seen: last, first_seen: first };
+    vec![
+        device(1, "Demo PC", model::DeviceKind::Client, used(0, "Lyon, FR"), used(212, "Lyon, FR")),
+        device(2, "Demo phone", model::DeviceKind::Mobile, used(1, "Lyon, FR"), used(400, "Paris, FR")),
+        device(3, "Firefox", model::DeviceKind::Browser, used(38, "Geneva, CH"), used(38, "Geneva, CH")),
+    ]
+}
+
 fn demo_purchases() -> model::PurchasePage {
     let row = |date: &str, item: &str, kind: &str, total: &str| model::Purchase {
         date: date.into(),
@@ -831,27 +827,21 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
         let me = demo_profile.steam_id;
         let mut ordinal = 0;
         let mut opened = std::collections::HashSet::new();
+        let mut voice = voice::Voice::new(me, vec![BASE + 100, BASE + 101]);
         let web_window = client::web_window::Window::default();
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         while let Some(cmd) = rx.recv().await {
-            people.answer(&cmd).into_iter().for_each(|e| sink(e));
+            people.answer(&cmd).into_iter().chain(chat::events(&cmd, now())).for_each(|e| sink(e));
             match cmd {
                 Command::SendMessage { to, text } => {
-                    let parsed = model::chat::parse_message(&text);
-                    sink(Event::Message(ChatMessage {
-                        friend: to,
-                        from: me,
-                        text: parsed.text,
-                        time: now(),
-                        invite: parsed.invite,
-                        group_invite: parsed.group_invite,
-                        media: parsed.media,
-                    }));
+                    ordinal += 1;
+                    sink(Event::Message(ChatMessage::new(to, me, &chat::answer(&model::chat::escape(&text), now()), (now(), ordinal))));
                 }
                 Command::LoadGamePage { app_id, .. } if opened.insert(app_id) => game_page::events(app_id, now()).into_iter().for_each(|e| sink(e)),
                 Command::LoadGameActivity { app_id, before, .. } => sink(game_page::older_activity(app_id, before)),
                 Command::Launch { app_id, args, .. } if cloud::asks(app_id) => cloud::play(app_id, args, now()).into_iter().for_each(|e| sink(e)),
                 Command::Launch { app_id, install_dir, args } => tools::play(app_id, install_dir, args).into_iter().for_each(|e| sink(e)),
+                Command::Voice(op) => voice.answer(op).into_iter().for_each(|e| sink(e)),
                 // The real page, signed out.
                 // Public pages show what they hold today, read without an account.
                 Command::WebPage(req) => {
@@ -877,12 +867,14 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::SendGroupMessage { group_id, chat_id, text } => {
                     ordinal += 1;
+                    let text = chat::answer(&text, now());
                     let parsed = model::chat::parse_message(&text);
                     sink(Event::GroupMessage(GroupMessage {
                         group_id,
                         chat_id,
                         from: me,
                         text: parsed.text,
+                        raw: text,
                         time: now(),
                         ordinal,
                         invite: parsed.invite,
@@ -912,6 +904,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                     password_changed: Some(1_720_000_000),
                     ..Default::default()
                 }))),
+                Command::SetNotifyPrefs(prefs) => sink(Event::NotifyPrefs(Some(prefs))),
+                Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
+                Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
+                Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),
                 Command::LoadPurchases { .. } => sink(Event::Purchases { more: false, result: Ok(demo_purchases()) }),
                 Command::LoadLicenses { .. } => {

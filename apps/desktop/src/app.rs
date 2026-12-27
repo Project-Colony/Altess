@@ -23,9 +23,21 @@ pub struct ThemeState {
 pub type SharedThemeManager = Arc<Mutex<ThemeState>>;
 pub type SharedLibraryLayout = Arc<Mutex<Vec<themes::Node>>>;
 
-fn lcd_subpixel_enabled(theme: &Theme) -> bool {
+pub(crate) fn lcd_subpixel_enabled(theme: &Theme) -> bool {
     // The text of the Steam client is plain grey, also on Linux.
     cfg!(target_os = "linux") && !ui::steam(theme) && std::env::var("STEAMRS_LCD").as_deref() != Ok("0")
+}
+
+/// Speak the language of the player. Returns false when none was chosen
+/// anywhere yet: then it is the one of the system.
+pub(crate) fn use_language(prefs: &Prefs) -> bool {
+    // `--lang=en` / `--lang=ru` overrides the saved choice (screenshots, testing).
+    let flag = std::env::args().find_map(|a| a.strip_prefix("--lang=").map(String::from));
+    // The language picked in setup counts until one is chosen in the app.
+    let from_setup = || std::fs::read_to_string(client::store::config_dir().join("language")).ok().map(|s| s.trim().to_string());
+    let chosen = flag.or_else(|| prefs.language.clone()).or_else(from_setup);
+    i18n::set_language(chosen.as_deref().and_then(i18n::Lang::from_code).unwrap_or_else(i18n::Lang::detect));
+    chosen.is_some()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +50,9 @@ pub struct Prefs {
     pub page: String,
     pub friends_open: bool,
     pub overlay_enabled: bool,
+    /// What opens the overlay in a game and what takes a screenshot there.
+    #[serde(default)]
+    pub overlay_keys: crate::overlay_keys::OverlayKeys,
     #[serde(default)]
     pub fps_counter: crate::builtin::settings::FpsCorner,
     #[serde(default)]
@@ -99,6 +114,9 @@ pub struct Prefs {
     /// monitors (Settings > Accessibility).
     #[serde(default)]
     pub cap_fps: bool,
+    /// Room effects of the chats are told, but do not fly.
+    #[serde(default)]
+    pub still_room_effects: bool,
     /// The player has seen the one-time notice for Steam-DRM games (how they
     /// start through a background Steam instance).
     #[serde(default)]
@@ -176,6 +194,7 @@ impl Default for Prefs {
             page: "library".into(),
             friends_open: true,
             overlay_enabled: true,
+            overlay_keys: Default::default(),
             fps_counter: crate::builtin::settings::FpsCorner::Off,
             fps_high_contrast: false,
             show_whats_new: true,
@@ -202,6 +221,7 @@ impl Default for Prefs {
             scroll_speed: 2.0,
             smooth_scroll: true,
             cap_fps: false,
+            still_room_effects: false,
             drm_host_ack: false,
             proton_override: None,
             proton_per_app: Default::default(),
@@ -273,12 +293,46 @@ impl Toast {
     }
 }
 
-/// What to do about a download when the app is to exit.
+/// What to do about a download or a running game when the app is to exit.
 pub(crate) enum ExitAnswer {
     Exit,
     /// Go on without the window.
     Tray,
     Stay,
+}
+
+/// An exit that waits for saves on their way to Steam Cloud.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExitWait {
+    since: std::time::Instant,
+    /// A game that has closed, although the session doesn't say so yet. That
+    /// takes it up to 3 s, and only then it sends the saves.
+    closed: Option<model::AppId>,
+}
+
+impl ExitWait {
+    /// What isn't sent by then goes up after the next sign-in.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn over(&self, state: &client::State, now: std::time::Instant) -> bool {
+        let to_come = self.closed.is_some() && state.playing == self.closed;
+        (state.cloud_sending.is_empty() && !to_come) || now.saturating_duration_since(self.since) >= Self::LIMIT
+    }
+}
+
+/// The game that the question before exiting is about, as long as it runs.
+fn still_runs(game: Option<model::AppId>, state: &client::State) -> Option<model::AppId> {
+    game.filter(|id| state.playing == Some(*id))
+}
+
+/// Whether a later start of Aurora brings up the window. An exit that waits is
+/// called off then.
+fn wants_window(request: &crate::links::LinkRequest, exit: &mut Option<ExitWait>) -> bool {
+    let wants = request.arg != crate::links::STAY_HIDDEN;
+    if wants {
+        *exit = None;
+    }
+    wants
 }
 
 /// What a pop-up is about. The Steam interface has a picture for it, and a
@@ -330,6 +384,8 @@ pub struct SteamApp {
     pub registry: Registry,
     pub prefs: Prefs,
     pub saved: Vec<SavedAccount>,
+    /// Aurora crashed the last time, and nobody was told yet.
+    crashed: bool,
     /// First launch: the language picker is showing, with this one picked.
     pub ask_language: Option<i18n::Lang>,
     pub login: crate::login::LoginForm,
@@ -352,6 +408,10 @@ pub struct SteamApp {
     cart_count: Option<usize>,
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
+    /// The running game that this question is about too: Aurora wouldn't be
+    /// there to send its saves.
+    exit_game: Option<model::AppId>,
+    pub(crate) exit_wait: Option<ExitWait>,
     /// "Start this game?" is showing, for a link of the web window.
     web_game: Option<(model::AppId, String)>,
     window_mode: Option<WindowMode>,
@@ -374,6 +434,9 @@ pub struct SteamApp {
     /// Last `ViewportCommand::IMEAllowed` state sent to suppress OS virtual keyboards while Aurora's OSK is active.
     last_ime_allowed: Option<bool>,
     pub tray: crate::tray::Tray,
+    /// A game was started from the tray's menu: a question about it brings up
+    /// the window, which may be open behind others.
+    tray_game: bool,
     notifier: crate::notify::Notifier,
     /// Friends' states that arrive before this belong to the sign-in, not to
     /// something they just did.
@@ -420,6 +483,8 @@ impl SteamApp {
         // per-channel blending (see vendor/egui_glow).
         ui::install_fonts_with(&cc.egui_ctx, lcd_subpixel_enabled(&Theme::default()));
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        prefs.overlay_keys = prefs.overlay_keys.checked();
+        crate::overlay_keys::set(prefs.overlay_keys);
         let cfg_dir = client::store::config_dir();
         let mut theme_manager = themes::ThemeManager::new(cfg_dir.join("themes"), cfg_dir.join("theme-data"));
         match theme_manager.sync_bundled_themes() {
@@ -461,13 +526,8 @@ impl SteamApp {
             revision: 1,
         }));
         let library_layout = Arc::new(Mutex::new(initial_lib_nodes));
-        // `--lang=en` / `--lang=ru` overrides the saved choice (screenshots, testing).
-        let lang_flag = std::env::args().find_map(|a| a.strip_prefix("--lang=").map(String::from));
-        // The language picked in setup counts until one is chosen in the app.
-        let from_setup = || std::fs::read_to_string(client::store::config_dir().join("language")).ok().map(|s| s.trim().to_string());
         // First launch (nothing chosen anywhere yet): ask before sign-in.
-        let first_launch = lang_flag.is_none() && prefs.language.is_none() && !prefs.language_asked && from_setup().is_none();
-        i18n::set_language(lang_flag.or_else(|| prefs.language.clone()).or_else(from_setup).as_deref().and_then(i18n::Lang::from_code).unwrap_or_else(i18n::Lang::detect));
+        let first_launch = !use_language(&prefs) && !prefs.language_asked;
         let ask_language = first_launch.then(i18n::language);
 
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -526,15 +586,18 @@ impl SteamApp {
             scroll_speed: prefs.scroll_speed,
             smooth_scroll: prefs.smooth_scroll,
             cap_fps: prefs.cap_fps,
+            still_room_effects: prefs.still_room_effects,
             startup_status: prefs.startup_status,
             drm_host_ack: prefs.drm_host_ack,
             overlay_enabled: prefs.overlay_enabled,
+            overlay_keys: prefs.overlay_keys,
             fps_counter: prefs.fps_counter,
             fps_high_contrast: prefs.fps_high_contrast,
             show_whats_new: prefs.show_whats_new,
             steam_profile_ui: prefs.steam_profile_ui,
         }));
         cc.egui_ctx.add_plugin(crate::steam::settings_window::Wheel::new(flags.clone()));
+        cc.egui_ctx.add_plugin(crate::voice_keys::VoiceKeys::default());
         client::set_proton_override(prefs.proton_override.clone());
         client::set_app_protons(prefs.proton_per_app.clone());
         client::set_anti_cheat_acknowledged(prefs.anti_cheat_acknowledged.clone());
@@ -554,6 +617,10 @@ impl SteamApp {
         }
 
         let saved = client::store::load();
+        crate::diagnostics::hide(saved.iter().flat_map(|a| [a.account_name.clone(), a.persona_name.clone(), model::account_id(a.steam_id).to_string()]));
+        if let Some(gl) = &cc.gl {
+            crate::diagnostics::note_graphics(gl);
+        }
         // Someone who already signed in here has used the app before.
         let ask_language = ask_language.filter(|_| saved.is_empty());
         let mut auto_account = None;
@@ -612,6 +679,9 @@ impl SteamApp {
             exiting: false,
             cart_count: None,
             confirm_exit: false,
+            tray_game: false,
+            exit_game: None,
+            exit_wait: None,
             web_game: None,
             window_mode: None,
             window_title: i18n::BRAND,
@@ -630,13 +700,15 @@ impl SteamApp {
             flags,
             friends_window: Default::default(),
             steam: Default::default(),
-            links: crate::links::listen(cc.egui_ctx.clone()),
+            // `--separate` leaves the links to the copy that holds the lock.
+            links: if std::env::args().any(|a| a == "--separate") { mpsc::channel().1 } else { crate::links::listen(cc.egui_ctx.clone()) },
             launch_popup: None,
             anti_cheat_notices: VecDeque::new(),
             tools_notices: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
+            crashed: !demo && crate::diagnostics::crashed_before(),
             tray_start: start_in_tray.then(|| std::time::Instant::now() + TRAY_HOST_WAIT),
             pending_memory_trim: 0,
             applied_theme: None,
@@ -790,7 +862,7 @@ impl SteamApp {
                     || self.chat_window_shows(ctx, ChatTarget::Friend(m.friend));
                 if m.from != self.state.steam_id && !open && self.prefs.toast_messages && !self.do_not_disturb() {
                     let name = self.state.persona(m.from).name;
-                    let body = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
+                    let body = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &name);
                     let to = ChatTarget::Friend(m.friend);
                     let news = News::Message { from: m.from, to, text: body.clone() };
                     self.alert(now, hidden, name, body, TrayCmd::Chat(to), news);
@@ -811,16 +883,18 @@ impl SteamApp {
                         if should {
                             let group_name = self.state.group_display_name(g);
                             let sender = self.state.persona(m.from).display_name();
-                            let preview = crate::builtin::chat_render::toast_preview(&m.text, &m.media);
+                            let preview = crate::builtin::chat_render::toast_preview(&m.raw, &m.text, &m.media, &sender);
+                            let text = crate::builtin::chat_render::group_preview(&m.raw, &m.text, &m.media, &sender);
                             let to = ChatTarget::Group(m.group_id);
-                            let news = News::Message { from: m.from, to, text: preview.clone() };
-                            self.alert(now, hidden, group_name, format!("{sender}: {preview}"), TrayCmd::Chat(to), news);
+                            let news = News::Message { from: m.from, to, text: preview };
+                            self.alert(now, hidden, group_name, text, TrayCmd::Chat(to), news);
                         }
                     }
                 }
             }
             if let (Event::NotificationsArrived(list), true) = (&e, self.prefs.toast_notifications) {
-                for n in list.iter().filter(|n| !n.read).take(3) {
+                let wanted: Vec<_> = list.iter().filter(|n| !n.read && self.state.wants_toast(n)).take(3).collect();
+                for n in wanted {
                     let (_, text) = crate::shell::notification_text(&self.state, n);
                     self.alert(now, hidden, i18n::tr_dyn("Notification"), text, TrayCmd::Show, News::Steam(Box::new(n.clone())));
                 }
@@ -841,7 +915,12 @@ impl SteamApp {
                 self.state.unread.remove(&m.friend);
             }
             match &e {
-                Event::LoggedIn { account, .. } => {
+                Event::LoggedIn { account, steam_id } => {
+                    crate::diagnostics::hide([account.clone(), model::account_id(*steam_id).to_string()]);
+                    if std::mem::take(&mut self.crashed) {
+                        let body = if ui::steam(&self.prefs.theme) { i18n::t!("Help > System Report shows what is known about it.") } else { i18n::t!("Settings > About has a report about it.") };
+                        self.toast(now, i18n::t!("Aurora crashed the last time"), body);
+                    }
                     // Also after a lost connection, when some messages were missed.
                     self.steam.chat.load_again(&self.client);
                     self.friends_settle = Some(std::time::Instant::now() + FRIENDS_SETTLE);
@@ -886,7 +965,10 @@ impl SteamApp {
                         crate::steam::login::saved_failed(self, account, msg);
                     }
                 }
-                Event::AccountInfo { .. } => self.saved = client::store::load(),
+                Event::AccountInfo { persona_name, .. } => {
+                    crate::diagnostics::hide([persona_name.clone()]);
+                    self.saved = client::store::load();
+                }
                 Event::GroupJoined(gid) => {
                     if !crate::steam::chat::open(self, ctx, ChatTarget::Group(*gid)) && self.friends_window.open {
                         self.friends_window.chat = Some(crate::builtin::group_chat::ChatTarget::Group(*gid));
@@ -930,6 +1012,7 @@ impl SteamApp {
                     }
                 }
                 Event::GameStarted { app_id } => {
+                    self.tray_game = false;
                     self.overlay.game_started(*app_id, client::app_overlay_enabled(*app_id));
                     if let Some(p) = self.launch_popup.as_mut().filter(|p| p.app_id == *app_id) {
                         p.stage = crate::launch_popup::Stage::Running(now);
@@ -968,6 +1051,7 @@ impl SteamApp {
                         None => self.toast(now, i18n::t!("Something went wrong"), i18n::tr_dyn(msg)),
                     }
                 }
+                Event::Voice(model::voice::VoiceEvent::Problem(why)) => self.toast(now, i18n::t!("Voice"), i18n::tr_dyn(why)),
                 Event::WebLink(url) => {
                     if url.starts_with("steam://") {
                         let run = |g: &&model::InstalledGame| crate::links::parse(url) == Some(crate::links::Link::Run(g.app_id));
@@ -985,6 +1069,7 @@ impl SteamApp {
                     crate::links::open_in_browser(url);
                     self.toast(now, i18n::t!("Opened in your browser"), i18n::t!("Aurora could not show this page in its own window."));
                 }
+                Event::MaybePaid => self.client.send(Command::MaybePaid),
                 Event::WebPageWaits => self.toast(now, i18n::t!("Opening Steam's website…"), i18n::t!("Aurora is waiting for Steam to sign the page in.")),
                 Event::WebWindowToFront { pid, title } => {
                     #[cfg(target_os = "linux")]
@@ -1484,7 +1569,7 @@ impl SteamApp {
 
     fn handle_links(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, actions: &mut Vec<Action>) {
         while let Ok(request) = self.links.try_recv() {
-            if request.arg == crate::links::STAY_HIDDEN {
+            if !wants_window(&request, &mut self.exit_wait) {
                 continue;
             }
             let in_game = self.state.phase == Phase::LoggedIn
@@ -1646,11 +1731,36 @@ impl SteamApp {
                     self.friends_window.group_ui.chat_id = None;
                 }
                 TrayCmd::Status(s) => self.client.send(Command::SetPersonaState(s)),
+                TrayCmd::Play(id) => {
+                    use crate::builtin::library::{Library, MainAction};
+                    self.exit_wait = None;
+                    let env = Env {
+                        state: &self.state, local: &self.local, theme: &self.prefs.theme,
+                        zoom: self.prefs.zoom, client: &self.client, actions,
+                    };
+                    let ready = self.registry.with_ext::<Library, _>("library", env, |lib, cx| {
+                        let ready = lib.main_action(cx, id) == MainAction::Play;
+                        if ready {
+                            lib.run_main_action(cx, id);
+                        }
+                        ready
+                    });
+                    if ready == Some(true) {
+                        self.tray_game = true;
+                        let name = self.local.games.iter().find(|g| g.app_id == id).map(|g| g.name.clone()).unwrap_or_default();
+                        self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(id, name, ctx.input(|i| i.time)));
+                    } else {
+                        // Running, updating…: its page says so, and what to do.
+                        self.show_window(ctx, frame, event.activation_token);
+                        actions.push(Action::Navigate { page: "library".into(), arg: Some(id.to_string()) });
+                    }
+                }
                 TrayCmd::Exit => {
-                    if self.downloading() {
+                    self.request_exit(ctx);
+                    // There is a question, or something to wait for.
+                    if !self.exiting {
                         self.show_window(ctx, frame, event.activation_token);
                     }
-                    self.request_exit(ctx);
                 }
             }
         }
@@ -1671,35 +1781,136 @@ impl SteamApp {
         !self.state.download_queue.is_empty() || self.state.downloads.values().any(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
     }
 
-    /// Exit the app, asking first if a download is in progress (like Steam).
+    /// Exit the app, asking first if a download is in progress (like Steam) or
+    /// a game runs whose saves Aurora sends.
     pub fn request_exit(&mut self, ctx: &egui::Context) {
-        if self.downloading() {
+        if self.exit_wait.is_some() {
+            return;
+        }
+        if self.exit_asks() {
             self.confirm_exit = true;
         } else {
-            self.exiting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.answer_exit(ctx, ExitAnswer::Exit);
         }
     }
 
+    /// Whether there is something to ask before exiting.
+    pub(crate) fn exit_asks(&mut self) -> bool {
+        self.exit_game = self.saves_to_come().and_then(|(id, closed)| (!closed).then_some(id));
+        self.downloading() || self.exit_game.is_some()
+    }
+
+    /// The game whose saves Aurora sends once it has closed, and whether it has.
+    /// This reads `/proc` for about a tenth of a second while there is one.
+    fn saves_to_come(&self) -> Option<(model::AppId, bool)> {
+        let id = self.state.playing?;
+        let (_, dir) = client::offline::cloud_open(self.state.steam_id).into_iter().find(|(open, _)| *open == id)?;
+        Some((id, !client::in_use(&dir)))
+    }
+
+    /// Whether the question before exiting still has a reason. The download can
+    /// end and the game can close while it is open.
+    pub(crate) fn exit_still_asks(&self) -> bool {
+        self.downloading() || still_runs(self.exit_game, &self.state).is_some()
+    }
+
+    /// What the question before exiting says, one text for each reason to ask.
+    pub(crate) fn exit_reasons(&self) -> Vec<String> {
+        let download = self.downloading().then(|| i18n::t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = self.downloading_name()));
+        let game = still_runs(self.exit_game, &self.state).and_then(|id| self.state.app_name(id));
+        let game = game.map(|name| i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora.", game = name));
+        download.into_iter().chain(game).collect()
+    }
+
+    /// What the exit waits for.
+    pub(crate) fn exit_waits_for(&self, wait: &ExitWait) -> String {
+        let games: std::collections::BTreeSet<_> = self.state.cloud_sending.iter().chain(&wait.closed).filter_map(|id| self.state.app_name(*id)).collect();
+        let games = games.into_iter().collect::<Vec<_>>().join(", ");
+        i18n::t!("Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora.", game = games)
+    }
+
+    /// Exit once the saves that are on their way have arrived.
+    fn finish_exit(&mut self, ctx: &egui::Context) {
+        let Some(wait) = self.exit_wait else { return };
+        if !wait.over(&self.state, std::time::Instant::now()) {
+            ctx.request_repaint_after_for(std::time::Duration::from_millis(250), egui::ViewportId::ROOT);
+            return;
+        }
+        if !self.state.cloud_sending.is_empty() {
+            tracing::warn!("saves are still on their way to Steam Cloud after {} s; they go up after the next sign-in", ExitWait::LIMIT.as_secs());
+        }
+        // A start since the last frame got its answer and ended, so it counts on this copy.
+        let late: Vec<_> = self.links.try_iter().filter(|request| wants_window(request, &mut self.exit_wait)).map(|request| request.arg).collect();
+        if self.exit_wait.is_none() {
+            self.pending_links.extend(late.into_iter().filter(|arg| arg != "show"));
+            self.steam.settings.to_main = true;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
+        self.quit(ctx);
+    }
+
+    /// Exit without a question and without a wait.
+    pub(crate) fn quit(&mut self, ctx: &egui::Context) {
+        self.exit_wait = None;
+        self.exiting = true;
+        // An Aurora that starts from here on waits for this one to end.
+        self.links = mpsc::channel().1;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn exit_dialog(&mut self, ctx: &egui::Context) {
+        if self.confirm_exit && !self.exit_still_asks() {
+            self.answer_exit(ctx, ExitAnswer::Exit);
+        }
         if ui::steam(&self.prefs.theme) && crate::steam::launch::exit_dialog(self, ctx) {
+            return;
+        }
+        let t = self.prefs.theme.clone();
+        if let Some(wait) = self.exit_wait {
+            let (mut exit, mut cancel) = (false, false);
+            let modal = ui::widgets::modal(ctx, egui::Id::unique("exit-wait")).show(ctx, |ui| {
+                ui.set_width(500.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(t.accent));
+                    ui.label(ui::widgets::text_bold(i18n::t!("Finishing Steam Cloud sync…"), 19.0, t.text));
+                });
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(ui::widgets::text(self.exit_waits_for(&wait), 14.0, t.text_dim)).wrap());
+                ui.add_space(26.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), i18n::t!("Exit Now"), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
+                    cancel = ui::widgets::button(ui, &t, None, i18n::t!("Cancel"), ui::widgets::Kind::Ghost, ui::widgets::Size::Md).clicked();
+                });
+            });
+            if exit {
+                self.quit(ctx);
+            } else if cancel || modal.should_close() {
+                self.exit_wait = None;
+            }
             return;
         }
         if !self.confirm_exit {
             return;
         }
-        let t = self.prefs.theme.clone();
-        let name = self.downloading_name();
+        let reasons = self.exit_reasons();
         let (mut exit, mut tray, mut cancel) = (false, false, false);
         ui::widgets::modal(ctx, egui::Id::unique("confirm-exit")).show(ctx, |ui| {
             ui.set_width(500.0);
-            ui.label(ui::widgets::text_bold(i18n::tr("A download is in progress"), 19.0, t.text));
-            ui.add_space(10.0);
-            let body = i18n::trf("{game} is still downloading. If you exit, it continues the next time you open Aurora.", &[("game", name.clone())]);
-            ui.add(egui::Label::new(ui::widgets::text(body, 14.0, t.text_dim)).wrap());
+            ui.label(ui::widgets::text_bold(self.exit_title(), 19.0, t.text));
+            for text in &reasons {
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(ui::widgets::text(text, 14.0, t.text_dim)).wrap());
+            }
             ui.add_space(26.0);
             // No tray icon: the window minimizes instead.
-            let keep = if self.tray.available() { i18n::tr("Keep downloading in the tray") } else { i18n::tr("Minimize and keep downloading") };
+            let keep = match (self.downloading(), self.tray.available()) {
+                (true, true) => i18n::t!("Keep downloading in the tray"),
+                (true, false) => i18n::t!("Minimize and keep downloading"),
+                (false, true) => i18n::t!("Continue in the tray"),
+                (false, false) => i18n::t!("Minimize and continue"),
+            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), i18n::tr("Exit anyway"), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
@@ -1716,8 +1927,13 @@ impl SteamApp {
         }
     }
 
-    /// The game that the question before exiting is about.
-    pub(crate) fn downloading_name(&self) -> String {
+    /// The title of the question before exiting.
+    pub(crate) fn exit_title(&self) -> &'static str {
+        if self.downloading() { i18n::t!("A download is in progress") } else { i18n::t!("Exit Aurora") }
+    }
+
+    /// The game that downloads, for the question before exiting.
+    fn downloading_name(&self) -> String {
         self.state
             .downloads
             .values()
@@ -1733,8 +1949,13 @@ impl SteamApp {
         self.confirm_exit = false;
         match answer {
             ExitAnswer::Exit => {
-                self.exiting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // A start that still waits for Steam Cloud would leave a game behind.
+                if let Some(app_id) = self.state.launching.filter(|id| self.state.cloud_syncing.contains(id)) {
+                    self.client.send(Command::StopGame { app_id });
+                }
+                let closed = self.saves_to_come().and_then(|(id, closed)| closed.then_some(id));
+                self.exit_wait = Some(ExitWait { since: std::time::Instant::now(), closed });
+                self.finish_exit(ctx);
             }
             ExitAnswer::Tray => self.hide_to_tray(ctx),
             ExitAnswer::Stay => {}
@@ -1800,6 +2021,7 @@ impl eframe::App for SteamApp {
     /// (minimized or behind a fullscreen game on Wayland). This drives the
     /// in-game overlay and handles the window overlay's shortcut.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::voice_keys::look_at_focus(ctx);
         let mut actions = Vec::new();
         self.drain_events(ctx, &mut actions);
         self.handle_tray(ctx, frame, &mut actions);
@@ -1807,8 +2029,13 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
-        if (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.launch_question(&mut actions) {
+        self.finish_exit(ctx);
+        if self.exiting {
+            return;
+        }
+        if (self.hidden || self.tray_game || ctx.input(|i| i.viewport().minimized == Some(true))) && self.launch_question(&mut actions) {
             self.show_window(ctx, frame, None);
+            self.steam.settings.to_main |= std::mem::take(&mut self.tray_game);
         }
         self.settle_in_tray(ctx, frame);
         if std::mem::take(&mut self.steam.settings.to_main) {
@@ -1930,12 +2157,18 @@ impl eframe::App for SteamApp {
             self.prefs.scroll_speed = f.scroll_speed;
             self.prefs.smooth_scroll = f.smooth_scroll;
             self.prefs.cap_fps = f.cap_fps;
+            self.prefs.still_room_effects = f.still_room_effects;
+            crate::steam::effects::hold(&ctx, f.still_room_effects);
             if self.prefs.startup_status != f.startup_status {
                 self.prefs.startup_status = f.startup_status;
                 client::set_startup_status(f.startup_status);
             }
             self.prefs.drm_host_ack = f.drm_host_ack;
             self.prefs.overlay_enabled = f.overlay_enabled;
+            if self.prefs.overlay_keys != f.overlay_keys {
+                self.prefs.overlay_keys = f.overlay_keys;
+                self.overlay.set_keys(f.overlay_keys);
+            }
             self.prefs.fps_counter = f.fps_counter;
             self.prefs.fps_high_contrast = f.fps_high_contrast;
             self.prefs.show_whats_new = f.show_whats_new;
@@ -1964,10 +2197,12 @@ impl eframe::App for SteamApp {
         if self.tray.available() && ctx.input(|i| i.viewport().close_requested()) && self.prefs.close_to_tray && signed_in_now && !self.exiting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_tray(&ctx);
-        } else if ctx.input(|i| i.viewport().close_requested()) && !self.exiting && self.downloading() {
-            // Closing for real while something downloads: ask first.
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_exit = true;
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
+            // Closing for real, unless there is a question or something to wait for.
+            self.request_exit(&ctx);
+            if !self.exiting {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
         self.exit_dialog(&ctx);
         // The sign-out was in the settings, which close: the sign-in takes their place.
@@ -1999,7 +2234,7 @@ impl eframe::App for SteamApp {
         }
 
         let launch_dialog = self.launch_question(&mut actions);
-        self.bigpicture.launch_dialog = launch_dialog;
+        self.bigpicture.launch_dialog = launch_dialog || self.confirm_exit || self.exit_wait.is_some();
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
 
@@ -2496,7 +2731,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, Event, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, way};
+    use super::{ChatTarget, Event, ExitWait, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_runs, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2529,6 +2764,55 @@ mod tests {
             assert_eq!(way(&friend, true, hidden, true), None);
             assert_eq!(way(&friend, false, hidden, true), Some(if hidden { Way::Desktop } else { Way::Window }));
         }
+    }
+
+    #[test]
+    fn an_exit_waits_for_saves_but_not_for_ever() {
+        let (t0, s) = (std::time::Instant::now(), std::time::Duration::from_secs);
+        let mut state = State::default();
+        let sent = Event::CloudReport { report: model::CloudReport { app_id: 620, ..Default::default() }, held_launch: None };
+        let wait = ExitWait { since: t0, closed: None };
+        assert!(wait.over(&state, t0), "nothing is on its way");
+        // The page of a game looks at the cloud: nothing would be lost.
+        state.apply(&Event::CloudSyncing { app_id: 440, sends: false });
+        assert!(wait.over(&state, t0));
+        state.apply(&Event::CloudSyncing { app_id: 620, sends: true });
+        assert!(!wait.over(&state, t0 + ExitWait::LIMIT - s(1)));
+        assert!(wait.over(&state, t0 + ExitWait::LIMIT));
+        state.apply(&sent);
+        assert!(wait.over(&state, t0));
+
+        // The game has closed, and the session hasn't noticed yet.
+        state.apply(&Event::GameStarted { app_id: 620 });
+        assert!(wait.over(&state, t0), "nobody waits for a game that runs");
+        let wait = ExitWait { closed: Some(620), ..wait };
+        assert!(!wait.over(&state, t0 + s(1)) && wait.over(&state, t0 + ExitWait::LIMIT));
+        for event in [Event::CloudSyncing { app_id: 620, sends: true }, Event::GameStopped { app_id: 620 }] {
+            state.apply(&event);
+            assert!(!wait.over(&state, t0 + s(2)));
+        }
+        state.apply(&sent);
+        assert!(wait.over(&state, t0 + s(3)));
+    }
+
+    #[test]
+    fn the_question_before_exiting_ends_with_its_game() {
+        let mut state = State::default();
+        state.apply(&Event::GameStarted { app_id: 620 });
+        assert_eq!(still_runs(Some(620), &state), Some(620));
+        assert_eq!(still_runs(None, &state), None, "a game whose saves the official client sends");
+        state.apply(&Event::GameStopped { app_id: 620 });
+        assert_eq!(still_runs(Some(620), &state), None);
+        state.apply(&Event::GameStarted { app_id: 440 });
+        assert_eq!(still_runs(Some(620), &state), None, "another one");
+    }
+
+    #[test]
+    fn a_later_start_calls_the_exit_off() {
+        let start = |arg: &str| crate::links::LinkRequest { arg: arg.into(), activation_token: None };
+        let mut exit = Some(ExitWait { since: std::time::Instant::now(), closed: None });
+        assert!(!wants_window(&start("tray"), &mut exit) && exit.is_some(), "the desktop starts it without a window");
+        assert!(wants_window(&start("show"), &mut exit) && exit.is_none());
     }
 
     #[test]
@@ -2594,6 +2878,16 @@ mod tests {
         let prefs = Prefs { steam_profile_ui: true, ..Prefs::default() };
         let json = serde_json::to_string(&prefs).unwrap();
         assert!(serde_json::from_str::<Prefs>(&json).unwrap().steam_profile_ui);
+    }
+
+    #[test]
+    fn prefs_keep_the_keys_of_the_overlay() {
+        use crate::overlay_keys::{Chord, OverlayKeys};
+        let legacy: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.overlay_keys, OverlayKeys::default());
+        let own = OverlayKeys { overlay: Chord { mods: client::ingame::wire::MOD_CTRL, vk: 0x4F }, ..Default::default() };
+        let json = serde_json::to_string(&Prefs { overlay_keys: own, ..Prefs::default() }).unwrap();
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap().overlay_keys, own);
     }
 
     #[test]

@@ -625,7 +625,7 @@ fn page_bar(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, current: BarTab, search: &mut
                 let width = ui.available_width().clamp(160.0, 320.0);
                 let r = w::search_sized(ui, t, search, t!("Search for a game's community…"), width, 30.0);
                 if !search.trim().is_empty() {
-                    let matches = game_matches(ctx.state, search, 8);
+                    let matches = game_matches(ctx.state, ctx.local, search, 8);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         if let Some((app, _)) = matches.first() {
                             ctx.navigate("hub", Some(app.to_string()));
@@ -670,19 +670,19 @@ fn search_menu(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, search: &mut String, width
 
 /// Games whose name has `query`: yours first (most played), then the rest
 /// of your library.
-fn game_matches<'a>(state: &'a State, query: &str, max: usize) -> Vec<(AppId, &'a str)> {
+fn game_matches<'a>(state: &'a State, local: &'a local::LocalState, query: &str, max: usize) -> Vec<(AppId, &'a str)> {
     let q = query.trim().to_lowercase();
     if q.is_empty() || max == 0 {
         return Vec::new();
     }
     let mut seen = std::collections::HashSet::new();
-    let mut out: Vec<_> = my_games(state).into_iter()
+    let mut out: Vec<_> = my_games(state, local).into_iter()
         .filter(|(app, name)| model::contains_ignore_case(name, &q) && seen.insert(*app))
         .take(max)
         .collect();
-    if out.len() < max && let Some(apps) = &state.apps {
-        let mut rest: Vec<_> = apps.values()
-            .filter(|a| !a.is_dlc() && model::contains_ignore_case(&a.name, &q))
+    if out.len() < max {
+        let mut rest: Vec<_> = super::listed(state, local)
+            .filter(|a| model::contains_ignore_case(&a.name, &q))
             .map(|a| (a.app_id, a.name.as_str()))
             .collect();
         rest.sort_by_key(|(_, name)| *name);
@@ -694,14 +694,13 @@ fn game_matches<'a>(state: &'a State, query: &str, max: usize) -> Vec<(AppId, &'
 
 /// Your games, most played recently first: Steam's list when it came,
 /// else your library.
-fn my_games(state: &State) -> Vec<(AppId, &str)> {
+fn my_games<'a>(state: &'a State, local: &'a local::LocalState) -> Vec<(AppId, &'a str)> {
     if let Some(Ok(list)) = state.player_games.get(&state.steam_id) && !list.is_empty() {
         let mut list: Vec<_> = list.iter().collect();
         list.sort_by_key(|g| (std::cmp::Reverse(g.playtime_2weeks), std::cmp::Reverse(g.last_played.unwrap_or(0)), std::cmp::Reverse(g.playtime_minutes)));
         return list.into_iter().map(|g| (g.app_id, g.name.as_str())).collect();
     }
-    let mut apps: Vec<_> = state.apps.as_ref().map(|a| a.values().filter(|a| !a.is_dlc() && a.kind == "game")
-        .map(|a| (a.app_id, a.name.as_str())).collect()).unwrap_or_default();
+    let mut apps: Vec<_> = super::listed(state, local).filter(|a| a.kind == "game").map(|a| (a.app_id, a.name.as_str())).collect();
     apps.sort_by_key(|(_, name)| *name);
     apps
 }
@@ -735,7 +734,7 @@ impl CommunityHome {
     fn paint_hero_bg(&self, ui: &mut Ui, t: &Theme, ctx: &Ctx) {
         let full = ui.available_width();
         let rect = Rect::from_min_size(ui.cursor().min, vec2(full, 296.0));
-        let games: Vec<AppId> = my_games(ctx.state).into_iter().map(|g| g.0).take(4).collect();
+        let games: Vec<AppId> = my_games(ctx.state, ctx.local).into_iter().map(|g| g.0).take(4).collect();
         let pieces = [(0.0, 0.0, 0.37, 0.9), (0.34, 0.0, 0.36, 0.8), (0.57, 0.0, 0.28, 0.96), (0.83, 0.0, 0.2, 0.87)];
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         for (i, app) in games.iter().enumerate() {
@@ -759,7 +758,7 @@ impl CommunityHome {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sr).layout(Layout::left_to_right(Align::Center)));
         let r = w::search_sized(&mut child, t, &mut self.search, t!("Search…"), sw, 44.0);
         if !self.search.trim().is_empty() {
-            let matches = game_matches(ctx.state, &self.search, 6);
+            let matches = game_matches(ctx.state, ctx.local, &self.search, 6);
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 if let Some((app, _)) = matches.first() {
                     ctx.navigate("hub", Some(app.to_string()));
@@ -925,7 +924,7 @@ impl CommunityHome {
                             });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            self.game_menu(ui, t, ctx.state);
+                            self.game_menu(ui, t, ctx.state, ctx.local);
                             ui.label(w::text(t!("Your friends see what you post here."), 12.0, t.text_faint));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let ready = !self.status.text.trim().is_empty() && !sending;
@@ -946,7 +945,7 @@ impl CommunityHome {
     }
 
     /// "Tag with game": your games, with a search.
-    fn game_menu(&mut self, ui: &mut Ui, t: &Theme, state: &State) {
+    fn game_menu(&mut self, ui: &mut Ui, t: &Theme, state: &State, local: &local::LocalState) {
         let label = match &self.status.game {
             Some((_, name)) => name.clone(),
             None => t!("Tag with game").to_string(),
@@ -963,7 +962,7 @@ impl CommunityHome {
             }
             let q = self.status.game_search.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                for (app, name) in my_games(state).into_iter().filter(|(_, n)| q.is_empty() || n.to_lowercase().contains(&q)).take(40) {
+                for (app, name) in my_games(state, local).into_iter().filter(|(_, n)| q.is_empty() || n.to_lowercase().contains(&q)).take(40) {
                     if w::menu_item(ui, t, icons::CONTROLLER, &name).clicked() {
                         self.status.game = Some((app, name.to_owned()));
                         ui.close();
@@ -1136,7 +1135,7 @@ impl CommunityHome {
         let mut news: Vec<Post> = Vec::new();
         let mut loading = false;
         if self.dev_filter != DevFilter::Followed {
-            for (app, name) in my_games(state).into_iter().take(NEWS_GAMES) {
+            for (app, name) in my_games(state, ctx.local).into_iter().take(NEWS_GAMES) {
                 match state.hub.news.get(&app) {
                     None => {
                         self.send(ctx, format!("news:{app}"), || Command::Hub(Request::News { app_id: app, count: 3 }));
@@ -1201,7 +1200,7 @@ impl CommunityHome {
             let (me, lang) = (state.steam_id, i18n::language().steam_name().to_string());
             self.send(ctx, "player-games".into(), || Command::LoadPlayerGames { steam_id: me, language: lang });
         }
-        let games = my_games(state);
+        let games = my_games(state, ctx.local);
         w::centered(ui, 1564.0, 20.0, |ui| {
             ui.label(w::text_bold(t!("Your game forums"), 16.0, t.text));
             ui.add_space(8.0);
@@ -1377,6 +1376,20 @@ mod tests {
         assert!(FriendFilter::Workshop.keeps(&p(PostKind::Guide)));
         assert!(FriendFilter::Games.keeps(&p(PostKind::Purchase)));
         assert!(FriendFilter::Posts.keeps(&p(PostKind::Status)));
+    }
+
+    #[test]
+    fn a_free_game_is_found_once_it_is_installed() {
+        let app = |id, name: &str, everyone| (id, model::OwnedApp { app_id: id, name: name.into(), kind: "game".into(), everyone, ..Default::default() });
+        let state = State { apps: Some([app(480, "Spacewar", true), app(7, "Space Game", false)].into()), ..Default::default() };
+        let mut local = local::LocalState::default();
+        let found = |local: &local::LocalState| game_matches(&state, local, "space", 10).into_iter().map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(found(&local), [7]);
+        local.games.push(model::InstalledGame {
+            app_id: 480, name: "Spacewar".into(), install_dir: Default::default(), library: Default::default(), size_on_disk: 0, last_updated: None,
+            last_update_bytes: None, last_played: None, playtime_minutes: None, state: model::InstallState::Installed,
+        });
+        assert_eq!(found(&local), [7, 480]);
     }
 
     #[test]

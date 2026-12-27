@@ -548,8 +548,8 @@ fn library_fingerprint(bp: &BigPicture, f: &mut Frame) -> u64 {
     if let Some(apps) = &f.app.state.apps {
         apps.len().hash(&mut h);
         let mut id_sum = 0u64;
-        for id in apps.keys() {
-            id_sum = id_sum.wrapping_add(u64::from(*id));
+        for app in apps.values().filter(|a| a.listed() || crate::builtin::coming(&f.app.state, a.app_id)) {
+            id_sum = id_sum.wrapping_add(u64::from(app.app_id));
         }
         id_sum.hash(&mut h);
     } else {
@@ -625,11 +625,12 @@ fn ensure_library_cache(bp: &mut BigPicture, f: &mut Frame) {
     if bp.library_cache.as_ref().is_some_and(|c| c.fingerprint == fingerprint) {
         return;
     }
-    let (favorites, hidden, collections, non_steam, sort_names) = with_library(f.app, f.actions, |lib, _| {
+    let (favorites, hidden, mut collections, non_steam, sort_names) = with_library(f.app, f.actions, |lib, _| {
         let sort_names: std::collections::HashMap<AppId, String> = lib.sort_names().into_iter().map(|(id, name)| (id, name.to_owned())).collect();
         (lib.favorites_set(), lib.hidden_set(), lib.collections_summary(), lib.custom_names().enumerate().map(non_steam_entry).collect::<Vec<_>>(), sort_names)
     })
     .unwrap_or_default();
+    collections.iter_mut().for_each(|(_, games)| games.retain(|id| !crate::builtin::unlisted(&f.app.state, &f.app.local, *id)));
     let entries = crate::builtin::entries(&f.app.state, &f.app.local);
     let playtime_map: std::collections::HashMap<AppId, (u64, u64)> = match f.app.state.player_games.get(&f.app.state.steam_id) {
         Some(Ok(list)) => list.iter().map(|g| (g.app_id, (g.playtime_minutes, g.last_played.unwrap_or(0)))).collect(),
@@ -1785,7 +1786,9 @@ fn install_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: A
     let tw = f.view.right() - f.pad - tx;
     paint::wrapped(&p, pos2(tx, y), &t!("Install {game}", game = name), w::font_bold(40.0 * s), f.t.text, tw, 2);
     let free = plan.libraries.iter().find(|(l, _)| *l == chosen).map(|(_, f)| *f).unwrap_or(0);
-    let enough = plan.size == 0 || free == 0 || free >= plan.size;
+    let found = plan.found.as_ref().filter(|f| f.library == chosen);
+    let there = found.map_or(0, |f| f.there(ui.ctx(), &chosen));
+    let enough = plan.size == 0 || free == 0 || free + there >= plan.size;
     let facts = [
         (t!("SIZE ON DISK"), if plan.size > 0 { ui::bytes(plan.size) } else { t!("Unknown").to_string() }),
         (t!("FREE SPACE THERE"), if free > 0 { ui::bytes(free) } else { "—".to_string() }),
@@ -1798,6 +1801,8 @@ fn install_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: A
     }
     if !enough {
         p.text(pos2(tx, y + 200.0 * s), Align2::LEFT_TOP, t!("There isn't enough free space on this drive."), w::font_semibold(19.0 * s), f.t.danger);
+    } else if found.is_some() {
+        p.text(pos2(tx, y + 200.0 * s), Align2::LEFT_TOP, t!("The folder of this game already has files here."), w::font_semibold(19.0 * s), f.t.text_dim);
     }
     y = header.bottom() + 50.0 * s;
 
@@ -1838,7 +1843,7 @@ fn install_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: A
     if go.activated && enough {
         // Revalidate free space on the chosen library right before starting the install.
         let fresh_free = local::manage::available_space(&chosen).unwrap_or(free);
-        if plan.size == 0 || fresh_free == 0 || fresh_free >= plan.size {
+        if plan.size == 0 || fresh_free == 0 || fresh_free + there >= plan.size {
             with_library(f.app, f.actions, |lib, cx| lib.install_to(cx, id, chosen.clone(), shortcut, platform));
             bp.install = None;
             bp.install_plan_cache = None;
@@ -2089,7 +2094,7 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
                 bp.preferred = Some(Id::unique(("bp-dl-pause", id)));
             }
             if hit.activated {
-                f.app.client.send(if d.paused { Command::ResumeDownload { app_id: id } } else { Command::PauseDownload { app_id: id } });
+                f.app.client.send(if d.paused { Command::StartDownload { app_id: id } } else { Command::PauseDownload { app_id: id } });
             }
         }
         if cancel.activated {
@@ -2129,7 +2134,7 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
                 if dn_hit.activated {
                     let mut next = queue.clone();
                     next.swap(n, n + 1);
-                    f.app.client.send(Command::ReorderDownloads(next));
+                    f.app.client.send(Command::ReorderDownloads { order: next, moved: *id });
                 }
             }
             if n > 0 {
@@ -2139,7 +2144,7 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
                 if up_hit.activated {
                     let mut next = queue.clone();
                     next.swap(n - 1, n);
-                    f.app.client.send(Command::ReorderDownloads(next));
+                    f.app.client.send(Command::ReorderDownloads { order: next, moved: *id });
                 }
             }
             y += 116.0 * s + 14.0 * s;
@@ -2496,7 +2501,7 @@ fn chat_page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, _top: f32, target:
     if send && !text.is_empty() {
         let command = match target {
             ChatTarget::Friend(to) => Command::SendMessage { to, text },
-            ChatTarget::Group(group_id, chat_id) => Command::SendGroupMessage { group_id, chat_id, text },
+            ChatTarget::Group(group_id, chat_id) => Command::SendGroupMessage { group_id, chat_id, text: model::chat::escape(&text) },
         };
         f.app.client.send(command);
         bp.message.clear();

@@ -313,7 +313,7 @@ mod tests {
     fn app_strings() -> Vec<String> {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut keys: Vec<String> = Vec::new();
-        let mut stack = vec![base.join("../../apps/desktop/src"), base.join("../../apps/installer/src"), base.join("../ui/src"), base.join("../video/src")];
+        let mut stack = vec![base.join("../../apps/desktop/src"), base.join("../../apps/installer/src"), base.join("../ui/src"), base.join("../video/src"), base.join("../voice/src")];
         while let Some(dir) = stack.pop() {
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();

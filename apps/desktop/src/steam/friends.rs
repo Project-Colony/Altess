@@ -1734,7 +1734,7 @@ mod tests {
         b.state.friends.insert(8, Relationship::Blocked);
         b.state.personas.insert(9, friend(9, "Stranger", Online, None));
         for (id, time) in [(2, 30), (9, 20), (8, 10), (7, 25)] {
-            b.state.apply(&client::Event::Message(model::ChatMessage { friend: id, from: id, text: "hi".into(), time, invite: None, group_invite: None, media: vec![] }));
+            b.state.apply(&client::Event::Message(model::ChatMessage::new(id, id, "hi", (time, 0))));
         }
         let unread = |b: &Bench| sort_groups(&b.state, &b.saved)[0].people.iter().map(|p| p.steam_id).collect::<Vec<_>>();
         // The oldest message first. Who 7 is has not come from Steam yet; 8 is blocked.

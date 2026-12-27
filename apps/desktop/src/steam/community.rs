@@ -144,7 +144,7 @@ impl CommunityHome {
             let (me, language) = (state.steam_id, i18n::language().steam_name().to_owned());
             self.send(ctx, "player-games".into(), || Command::LoadPlayerGames { steam_id: me, language });
         }
-        let played: Vec<(AppId, String, String)> = my_games(state)
+        let played: Vec<(AppId, String, String)> = my_games(state, ctx.local)
             .into_iter()
             .take(4)
             .map(|(id, name)| {
@@ -186,7 +186,7 @@ impl CommunityHome {
         let resp = field(ui, "steam-community-hubs", pos2(x, row.top() + 36.0), right.width() - 20.0, &mut self.search, t!("Search for products"));
         if !self.search.trim().is_empty() {
             let state = ctx.state;
-            let mut matches = game_matches(state, &self.search, 8);
+            let mut matches = game_matches(state, ctx.local, &self.search, 8);
             // Then games that are not in the library, from the store.
             let now = ui.input(|i| i.time);
             let (found, loading) = ctx
@@ -302,7 +302,7 @@ impl CommunityHome {
             }
             let mut go = None;
             if self.steam.forums == Forums::Steam {
-                if recent_forums(ui, t, state, &mut go) {
+                if recent_forums(ui, t, state, ctx.local, &mut go) {
                     self.steam.forums = Forums::Games;
                 }
             }
@@ -421,8 +421,8 @@ fn forum_box(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, rect: Rect
 
 /// The forums of the games played last, three to a row. True when the link to
 /// more of them was clicked.
-fn recent_forums(ui: &mut Ui, t: &Theme, state: &ClientState, go: &mut Option<String>) -> bool {
-    let games = my_games(state);
+fn recent_forums(ui: &mut Ui, t: &Theme, state: &ClientState, local: &local::LocalState, go: &mut Option<String>) -> bool {
+    let games = my_games(state, local);
     if games.is_empty() {
         return false;
     }

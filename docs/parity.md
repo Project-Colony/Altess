@@ -6,8 +6,8 @@ area. Last checked against the code on 8 November 2026 (v0.3.0).
 Scores: **0** not started · **0.25** started · **0.5** usable, big parts
 missing · **0.75** mostly there · **1** complete. Anything marked "opens
 Steam's website" still works; it just isn't native yet. On Linux with
-WebKitGTK those pages open in a signed-in window of Aurora, except the cart
-and adding funds, which open in the browser.
+WebKitGTK those pages open in a signed-in window of Aurora, the cart and
+adding funds included.
 
 | Area | Score | Main gaps |
 | --- | ---: | --- |
@@ -101,7 +101,7 @@ All native, no web view.
 | Cart (the same cart as the website), product keys, wallet balance | Done |
 | Gifts, including games you already own, with a check that Steam will deliver to the friend's region | Done |
 | Price history | Through IsThereAnyDeal, with your own free key |
-| Checkout | Opens Steam's website. Steam only takes payment there |
+| Checkout | Opens Steam's website, on Linux in Aurora's own window. That window also shows the page of PayPal or a bank, with the name of their host, until Steam has it back |
 | Discovery queue, writing reviews, microtrailers on hover | Not yet |
 
 ## Friends and chat
@@ -114,7 +114,8 @@ All native, no web view.
 | Right-click menu: join game, view server info (live A2S query), watch game, view game info, invite to play, nickname, favorites, remove, block | Done |
 | Add friends, friend code, accept or ignore requests | Done |
 | Categories of friends, kept by Steam: create, rename, choose the members, remove | Written from the message definitions, not tried with Steam's servers yet |
-| Group chats, voice chat | Not yet |
+| Group chats | Not yet |
+| Voice chat | Settings and microphone test, in the Steam interface. No calls yet |
 
 ## Community
 
@@ -146,6 +147,7 @@ All native, no web view.
 | Per-game toggle, sync before launch and after quit, usage | Done |
 | Conflicts, with a backup of the saves that are replaced here or in the cloud | Done |
 | Saves changed offline upload by themselves once online | Done |
+| Exiting waits up to a minute for saves that are on their way, and asks while a game runs whose saves Aurora sends | Done |
 | Question before a game starts while another computer still has saves to upload | Done |
 | Deleting cloud files | Not yet |
 
@@ -176,7 +178,7 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 
 | | |
 | --- | --- |
-| Opens over the running game with Shift+Tab, only while the game's window is in front | Done |
+| Opens over the running game with Shift+Tab, or other keys chosen in Settings > In game, only while the game's window is in front | Done |
 | Drawn inside the game, like Steam's, so it works in exclusive full screen and the game keeps focus | Done for D3D11, D3D12, D3D9/D3D9Ex, OpenGL, and IAT-linked Vulkan games Aurora starts with its steamclient (32- and 64-bit, Windows and Proton). Vulkan games that load `vulkan-1.dll` strictly via `GetProcAddress` (without a registered implicit Vulkan layer JSON) and any other unhooked games automatically fall back to the window overlay |
 | Mouse and keyboard go to the overlay while it's open; the cursor shows and the game gets `GameOverlayActivated_t` | Done |
 | Game overview, achievements, friends, chat, notes, guides, discussions, hub, store page | Done, in floating windows |
@@ -190,13 +192,16 @@ Details: [steam-compatibility.md](steam-compatibility.md).
 | | |
 | --- | --- |
 | All Steam notification types with game art or avatars, toasts | Done |
-| Tray icon with Steam's menu, close to tray | Done |
+| Where each kind shows: email, pop-up, mobile app, bell | Done in the Steam Desktop theme, not tried with a real account. The choice of wishlist categories is missing |
+| Tray icon with Steam's menu, close to tray, and on Linux the five games played last | Done |
 
 ## Settings, languages, updates
 
 | | |
 | --- | --- |
 | Settings: account, friends, security, notifications, interface, appearance, store, library, downloads, storage, cloud, in game, accessibility, plugins | Done |
+| Devices signed in to the account, and signing one out | Done in the Steam Desktop theme, not tried with a real account. Steam may ask for the website instead |
+| System information, and a report with the last crash and the end of the log, to read and to copy | Done. Nothing is sent |
 | Themes, accent color, UI scale | Done |
 | English and Russian, picked from the system language | Done. Other languages aren't translated yet |
 | Installer, uninstaller, background updates checked with SHA-256 | Done |

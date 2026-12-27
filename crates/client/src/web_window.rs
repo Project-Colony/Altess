@@ -14,9 +14,12 @@ use std::sync::{Arc, Mutex};
 
 /// Shown in the window without the session: it only passes sign-ins on.
 const SIGN_IN: &str = "login.steampowered.com";
-/// Paying stays in the browser: some ways to pay go through another site, and
-/// that one returns to the browser. So does the host of the checkout itself.
-const PAYING: [&str; 3] = ["store.steampowered.com/cart", "store.steampowered.com/checkout", "store.steampowered.com/steamaccount/addfunds"];
+const CHECKOUT: &str = "checkout.steampowered.com";
+/// The hosts whose pages open in the window and are signed in there.
+const HOSTS: [&str; 4] = [STEAM_WEB_HOSTS[0], STEAM_WEB_HOSTS[1], STEAM_WEB_HOSTS[2], CHECKOUT];
+/// Where a payment begins. From these pages the window follows to PayPal, a
+/// bank or whatever else a payment needs. The rule is `Payment` in the helper.
+const PAYING: [&str; 4] = ["store.steampowered.com/cart", "store.steampowered.com/checkout", "store.steampowered.com/steamaccount/addfunds", CHECKOUT];
 
 /// A page of Steam's website to show in Aurora's own window.
 #[derive(Clone, Debug)]
@@ -27,16 +30,15 @@ pub struct WebPage {
     pub code: &'static str,
     /// What the window says, with a tab between the words: back, forward,
     /// reload, copied, not secure, minimize, maximize, close, why a page with a
-    /// wrong certificate is not shown, that a page crashed, and what to do then.
+    /// wrong certificate is not shown, that a page crashed, what to do then,
+    /// what stands before the host of a site that isn't Steam's, and that a
+    /// payment does not go to `{site}`.
     pub words: String,
 }
 
 /// Whether this is a page for the window, once its scheme is `https`.
 pub fn is_steam_page(url: &reqwest::Url) -> bool {
-    let host = url.host_str().unwrap_or_default();
-    let page = format!("{host}{}", url.path());
-    let paying = PAYING.iter().any(|p| page.strip_prefix(p).is_some_and(|more| more.is_empty() || more.starts_with('/')));
-    STEAM_WEB_HOSTS.contains(&host) && !paying && matches!(url.scheme(), "https" | "http") && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+    HOSTS.contains(&url.host_str().unwrap_or_default()) && matches!(url.scheme(), "https" | "http") && url.port().is_none() && url.username().is_empty() && url.password().is_none()
 }
 
 struct Helper {
@@ -47,7 +49,8 @@ struct Helper {
 }
 
 /// The window while it is open. It closes when the last copy of this is
-/// dropped: at a sign-out and when Aurora ends.
+/// dropped: at a sign-out and when Aurora ends. Only a payment that is under way
+/// goes on, with the session it has, until its window closes or is back in the shop.
 #[derive(Clone, Default)]
 pub struct Window(Arc<Mutex<Option<Helper>>>);
 
@@ -63,7 +66,7 @@ impl Window {
 
     fn open_with(&self, helper: &Path, web: &Web, page: &WebPage, sink: &Sink) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
-        let language: String = STEAM_WEB_HOSTS.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
+        let language: String = HOSTS.iter().map(|host| format!("COOKIE {host} Steam_Language {}\n", page.language)).collect();
         let load = format!("{language}LANGUAGES {} en\nWORDS {}\nLOAD {}\n", page.code, page.words, page.url);
         if let Some(open) = slot.as_mut() {
             // A fresh token, but the first `sessionid`: pages that are still
@@ -74,9 +77,9 @@ impl Window {
                 return Ok(());
             }
         }
-        let hosts: String = STEAM_WEB_HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
-        let browser: String = PAYING.iter().map(|page| format!("BROWSER {page}\n")).collect();
-        let first = hosts + &browser + &cookies(web, true) + &load;
+        let hosts: String = HOSTS.iter().chain([&SIGN_IN]).map(|host| format!("HOST {host}\n")).collect();
+        let paying: String = PAYING.iter().map(|page| format!("PAYING {page}\n")).collect();
+        let first = hosts + &paying + &cookies(web, true) + &load;
 
         let mut child = Command::new(helper)
             .arg("--pages")
@@ -91,7 +94,7 @@ impl Window {
         let (window, sink) = (Arc::downgrade(&self.0), sink.clone());
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(output).lines().map_while(Result::ok) {
-                let Some((verb, about)) = line.split_once(' ') else { continue };
+                let (verb, about) = line.split_once(' ').unwrap_or((&line, ""));
                 match verb {
                     "SHOWN" | "FAILED" => {
                         // A page takes the place of those asked for before it.
@@ -105,6 +108,7 @@ impl Window {
                     }
                     "FRONT" => sink(Event::WebWindowToFront { pid, title: about.into() }),
                     "LINK" => sink(Event::WebLink(about.into())),
+                    "PAYMENT" => sink(Event::MaybePaid),
                     _ => {}
                 }
             }
@@ -127,7 +131,7 @@ impl Window {
 /// The lines that hand over the session. None for a signed-out one.
 fn cookies(web: &Web, first: bool) -> String {
     let mut lines = String::new();
-    for host in STEAM_WEB_HOSTS.iter().filter(|_| !web.login.is_empty()) {
+    for host in HOSTS.iter().filter(|_| !web.login.is_empty()) {
         lines += &format!("COOKIE {host} steamLoginSecure {}\n", web.login);
         if first {
             lines += &format!("COOKIE {host} sessionid {}\n", web.session_id);
@@ -150,7 +154,7 @@ mod tests {
     #[test]
     fn only_the_pages_of_steam_open_in_the_window() {
         let shown = |url: &str| is_steam_page(&url.parse().unwrap());
-        for page in ["https://steamcommunity.com/market/", "http://steamcommunity.com/app/440", "https://help.steampowered.com/", "https://store.steampowered.com:443/account", "https://store.steampowered.com/cartoons"] {
+        for page in ["https://steamcommunity.com/market/", "http://steamcommunity.com/app/440", "https://help.steampowered.com/", "https://store.steampowered.com:443/account", "http://store.steampowered.com/cart/?snr=1", "https://store.steampowered.com/steamaccount/addfunds", "https://checkout.steampowered.com/checkout/"] {
             assert!(shown(page), "{page}");
         }
         for other in [
@@ -161,10 +165,8 @@ mod tests {
             "https://me@steamcommunity.com/",
             "https://example.com/?https://steamcommunity.com/",
             "ftp://steamcommunity.com/",
-            "https://store.steampowered.com/cart",
-            "http://store.steampowered.com/cart/?snr=1",
-            "https://store.steampowered.com/steamaccount/addfunds",
-            "https://checkout.steampowered.com/checkout/",
+            "https://checkout.steampowered.com.example/checkout/",
+            "https://login.steampowered.com/",
         ] {
             assert!(!shown(other), "{other}");
         }
@@ -198,13 +200,14 @@ mod tests {
     #[test]
     fn the_session_goes_through_the_pipe_and_nowhere_else() {
         let dir = tempfile::tempdir().unwrap();
-        let helper = stand_in(dir.path(), "echo 'LINK https://example.com/a b'\ncat > input\necho CLOSED\ntouch ended");
+        let helper = stand_in(dir.path(), "echo 'LINK https://example.com/a b'\necho PAYMENT\ncat > input\necho CLOSED\ntouch ended");
         let (sink, rx) = sink();
         let web = Web { login: "765%7C%7Csecret-token".into(), session_id: "secret-session".into(), ..Web::anonymous() };
 
         let window = Window::default();
         window.open_with(&helper, &web, &page("https://steamcommunity.com/market/"), &sink).unwrap();
         assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::WebLink(url)) if url == "https://example.com/a b"));
+        assert!(matches!(rx.recv_timeout(WAIT), Ok(Event::MaybePaid)));
         // The second page goes to the same helper.
         let second = WebPage { language: "german", code: "de", words: "Zurück\tVor".into(), ..page("https://help.steampowered.com/") };
         window.open_with(Path::new("/nonexistent"), &web, &second, &sink).unwrap();
@@ -219,12 +222,12 @@ mod tests {
         assert_eq!(read("args"), "--pages\n");
         assert!(!read("env").contains("secret"));
         let input = read("input");
-        for host in STEAM_WEB_HOSTS {
+        for host in HOSTS {
             assert_eq!(input.matches(&format!("COOKIE {host} steamLoginSecure 765%7C%7Csecret-token\n")).count(), 2, "{host}");
             assert_eq!(input.matches(&format!("COOKIE {host} sessionid secret-session\n")).count(), 1, "{host}");
         }
         assert!(input.contains("HOST login.steampowered.com\n") && !input.contains("COOKIE login"));
-        assert!(input.contains("BROWSER store.steampowered.com/cart\n"));
+        assert!(input.contains("PAYING store.steampowered.com/cart\n") && input.contains("PAYING checkout.steampowered.com\n"));
         assert!(input.contains("LANGUAGES fr en\nWORDS Précédent\tSuivant\nLOAD https://steamcommunity.com/market/\n"));
         assert!(input.contains("COOKIE steamcommunity.com Steam_Language german\n"));
         assert!(input.ends_with("LANGUAGES de en\nWORDS Zurück\tVor\nLOAD https://help.steampowered.com/\n"));
