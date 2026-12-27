@@ -9,12 +9,15 @@
 //! - Hands frames to egui as a texture; [`widget`] draws a Steam-like player.
 //! - Plays Steam's recordings of games from the disk the same way. [`still`]
 //!   takes single pictures out of them and [`export`] makes video files.
+//! - Plays WebM files without their sound and turns AVIF pictures into PNG
+//!   ([`avif`]), both with `ffmpeg` only.
 //!
 //! Threads: a tokio task downloads, one thread decodes video into a short
 //! frame queue, one decodes and plays audio. The UI picks the frame for the
 //! current clock in [`Player::poll`] and asks egui to repaint when the next
 //! one is due, so a paused player costs nothing.
 
+pub mod avif;
 pub mod export;
 pub mod hls;
 pub mod live;
@@ -61,6 +64,8 @@ pub enum Source {
     Hls(String),
     /// A plain MP4 file.
     Mp4(String),
+    /// A WebM file, silent, and the size to show its pictures in. Not on Windows.
+    WebM(String, (u32, u32)),
     /// A recording on this computer. Its times are those of its pieces.
     Recording(Box<local::recordings::Video>),
 }
@@ -69,7 +74,7 @@ impl Source {
     /// The address, or the folder of a recording.
     pub fn url(&self) -> &str {
         match self {
-            Source::Hls(u) | Source::Mp4(u) => u,
+            Source::Hls(u) | Source::Mp4(u) | Source::WebM(u, _) => u,
             Source::Recording(v) => v.dir.to_str().unwrap_or_default(),
         }
     }
@@ -131,8 +136,10 @@ pub(crate) struct Seg {
 pub(crate) struct Plan {
     pub init: Option<String>,
     pub segs: Vec<Seg>,
-    /// A whole plain MP4 file as the only segment.
+    /// A whole plain file as the only segment.
     pub single: bool,
+    /// That file is WebM; the size to show its pictures in.
+    pub film: Option<(u32, u32)>,
 }
 
 impl Plan {
@@ -147,7 +154,7 @@ impl Plan {
                 s
             })
             .collect();
-        Plan { init: m.init, segs, single: false }
+        Plan { init: m.init, segs, single: false, film: None }
     }
     pub fn index_at(&self, t: f64) -> usize {
         if self.single {
@@ -312,17 +319,25 @@ impl Player {
     /// A player for the main window.
     pub fn new(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options) -> Self {
         // The main window's pass also paints the full-screen window.
-        Self::start(rt, ctx, source, opts, false, egui::ViewportId::ROOT)
+        Self::start(rt, ctx, source, opts, false, egui::ViewportId::ROOT, None)
+    }
+
+    /// A player for a short film in a text, over and over without its sound. `file`: the
+    /// whole of it, where another player had it already ([`Self::file`]).
+    pub fn film(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, width: u32, file: Option<Arc<Vec<u8>>>) -> Self {
+        let opts = Options { autoplay: true, muted: true, volume: 0.0, looping: true, width };
+        Self::start(rt, ctx, source, opts, true, egui::ViewportId::ROOT, file)
     }
 
     /// A picture that moves, in the window that is being drawn: an MP4 file over
     /// and over, without its sound.
     pub fn backdrop(rt: &tokio::runtime::Handle, ctx: &egui::Context, url: String) -> Self {
         let opts = Options { autoplay: true, muted: true, volume: 0.0, looping: true, width: 0 };
-        Self::start(rt, ctx, Source::Mp4(url), opts, true, ctx.viewport_id())
+        Self::start(rt, ctx, Source::Mp4(url), opts, true, ctx.viewport_id(), None)
     }
 
-    fn start(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options, silent: bool, window: egui::ViewportId) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn start(rt: &tokio::runtime::Handle, ctx: &egui::Context, source: Source, opts: Options, silent: bool, window: egui::ViewportId, file: Option<Arc<Vec<u8>>>) -> Self {
         let now = Instant::now();
         let st = St {
             epoch: 0,
@@ -335,7 +350,7 @@ impl Player {
             variant: 0,
             manual: None,
             width: opts.width,
-            cache: HashMap::new(),
+            cache: file.map(|file| (source.url().to_owned(), file)).into_iter().collect(),
             frames: VecDeque::new(),
             free_px: Vec::new(),
             has_frame: false,
@@ -482,6 +497,13 @@ impl Player {
             let d = Duration::from_secs_f64(s);
             ctx.request_repaint_after_for(d, self.window);
         }
+    }
+
+    /// The whole plain file, once it is there.
+    pub fn file(&self) -> Option<Arc<Vec<u8>>> {
+        let st = self.sh.lock();
+        let plan = st.video.as_ref().filter(|p| p.single)?;
+        st.cache.get(plan.init_url()).cloned()
     }
 
     /// The current picture and its size in pixels.
@@ -1071,7 +1093,7 @@ async fn read_piece(path: String) -> Result<Vec<u8>, String> {
 fn local_plan(p: local::recordings::Pieces) -> Result<Plan, String> {
     let name = |path: &std::path::Path| path.to_str().map(String::from).ok_or_else(|| format!("{}: the name isn't text", path.display()));
     let segs = p.list.iter().map(|p| Ok(Seg { url: name(&p.path)?, start: p.start, dur: p.end - p.start })).collect::<Result<_, String>>()?;
-    Ok(Plan { init: Some(name(&p.init)?), segs, single: false })
+    Ok(Plan { init: Some(name(&p.init)?), segs, single: false, film: None })
 }
 
 async fn text(http: &HttpClients, sh: &Arc<Shared>, url: &str) -> Result<String, String> {
@@ -1205,11 +1227,14 @@ async fn download(sh: Arc<Shared>, source: Source) {
 }
 
 async fn load(http: &HttpClients, sh: &Arc<Shared>, source: Source) -> Result<(), String> {
+    let file = |url, film| Arc::new(Plan { init: None, segs: vec![Seg { url, start: 0.0, dur: 0.0 }], single: true, film });
     let (video, audio, variants, variant) = match source {
         Source::Mp4(url) => {
-            let plan = Arc::new(Plan { init: None, segs: vec![Seg { url, start: 0.0, dur: 0.0 }], single: true });
+            let plan = file(url, None);
             (plan.clone(), Some(plan), Vec::new(), 0)
         }
+        Source::WebM(..) if cfg!(windows) => return Err("WebM can't be played on Windows".into()),
+        Source::WebM(url, size) => (file(url, Some(size)), None, Vec::new(), 0),
         Source::Recording(video) => {
             let (picture, sound) = tokio::task::spawn_blocking(move || video.pieces()).await.map_err(|e| e.to_string())??;
             (Arc::new(local_plan(picture)?), sound.map(local_plan).transpose()?.map(Arc::new), Vec::new(), 0)

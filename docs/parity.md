@@ -99,6 +99,9 @@ All native, no web view.
 | --- | --- |
 | Front page, search, tags and genres with filters, wishlist | Done |
 | Game pages: screenshots, trailers, description, requirements, languages, review score, tags, DLC | Done |
+| Pictures and films in descriptions | AVIF pictures and WebM films need `ffmpeg`; not on Windows yet, where a film that also exists as MP4 plays |
+| Game pages in the Steam interface: features by group, Steam Deck test, age rating, awards, curators, similar games, early access, time until a release | Done, from Steam's public pages. Friends who want the game and the languages of your account: written from the message definitions, not tried with Steam's servers yet |
+| Search in the Steam interface: languages, features, controllers, accessibility, Steam Deck, VR | Done; the filters are part of the address, so Back returns to them |
 | Trailers | Native player (`crates/video`): HLS streaming, Media Foundation H.264 and AAC, full screen, quality and volume |
 | Prices in your wallet's currency, "In library" marks | Done |
 | Cart (the same cart as the website), product keys, wallet balance | Done |
