@@ -9,7 +9,7 @@ use super::*;
 use crate::app::SteamApp;
 use crate::steam::glyphs::{self, Glyph};
 use crate::steam::settings_window;
-use client::{ChatAttachment, ChatRecipient};
+use client::ChatRecipient;
 use egui::{Context, Id, Key, Pos2, Response as Resp, Role, UiBuilder, ViewportId, WidgetInfo, pos2};
 use extensions::{Action, Env};
 use i18n::Lang;
@@ -1222,7 +1222,7 @@ impl Screenshots {
             match answer {
                 Some(0) => {
                     match item.shot {
-                        Some(shot) => ctx.send(Command::SendChatAttachment { recipient: to.clone(), attachment: ChatAttachment::Image(shot.path) }),
+                        Some(shot) => crate::builtin::chat_outgoing::send(ui.ctx(), ctx.state, to, shot.path),
                         // A picture on the profile goes as its address, as in Steam.
                         None => match (&to, item.online.and_then(|o| o.file.image)) {
                             (ChatRecipient::Friend(id), Some(url)) => ctx.send(Command::SendMessage { to: *id, text: url }),
@@ -1965,8 +1965,9 @@ pub(crate) mod tests {
             let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), ..Default::default() };
             let egui = self.egui.clone();
             egui.enable_accesskit();
-            let out = self.with(|page, ctx| egui.run_ui(input, |ui| page.steam_page(ui, ctx)));
+            let mut out = self.with(|page, ctx| egui.run_ui(input, |ui| page.steam_page(ui, ctx)));
             egui.disable_accesskit();
+            out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
             let button = |node: &egui::accesskit::Node| {
                 let b = node.bounds()?;

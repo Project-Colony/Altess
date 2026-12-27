@@ -22,7 +22,7 @@ pub fn init_thread() -> Result<()> {
 
 /// The `ffmpeg` to run, and whether it knows `-fps_mode` (5.1+; `-vsync`
 /// before, gone in 9). `None` when it isn't installed.
-pub(crate) fn ffmpeg() -> Option<&'static (String, bool)> {
+pub fn ffmpeg() -> Option<&'static (String, bool)> {
     static FOUND: OnceLock<Option<(String, bool)>> = OnceLock::new();
     FOUND
         .get_or_init(|| {

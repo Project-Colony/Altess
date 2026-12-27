@@ -30,6 +30,10 @@ enum Section {
     Controller,
     /// In the Steam interface only.
     Voice,
+    /// In the Steam interface only.
+    RemotePlay,
+    /// In the Steam interface only, as the player is.
+    Music,
     Accessibility,
     Plugins,
     About,
@@ -192,6 +196,8 @@ impl Extension for Settings {
             Some("security") => self.section = Section::Security,
             Some("about") => self.section = Section::About,
             Some("voice") => self.section = Section::Voice,
+            Some("remoteplay") => self.section = Section::RemotePlay,
+            Some("music") => self.section = Section::Music,
             Some(a) if a == "controller" || a.starts_with("controller:") => {
                 self.section = Section::Controller;
                 self.controller.open_arg(a);
@@ -258,11 +264,11 @@ impl Extension for Settings {
                 w::centered(ui, 820.0, 32.0, |ui| match self.section {
                     Section::Account if self.acct.view != Default::default() => self.acct.show(ui, &t, ctx),
                     Section::Account => account(ui, &t, ctx, &mut self.acct),
-                    Section::Friends | Section::Voice => friends_chat(ui, &t, ctx, &self.flags),
+                    Section::Friends | Section::Voice | Section::RemotePlay => friends_chat(ui, &t, ctx, &self.flags),
                     Section::Family => self.acct.family(ui, &t, ctx),
                     Section::Security => security(ui, &t, ctx, &mut self.acct),
                     Section::Notifications => notifications(ui, &t, &self.flags),
-                    Section::Library | Section::Compatibility => library(ui, &t, ctx, &self.flags),
+                    Section::Library | Section::Compatibility | Section::Music => library(ui, &t, ctx, &self.flags),
                     Section::Downloads => downloads(ui, &t, ctx, &self.flags),
                     Section::Cloud => cloud(ui, &t, &self.flags),
                     Section::Accessibility => accessibility(ui, &t, ctx, &self.flags),

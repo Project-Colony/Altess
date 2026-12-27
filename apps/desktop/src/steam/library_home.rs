@@ -784,6 +784,12 @@ impl Library {
     fn steam_picture(&self, ctx: &Ctx, game: &Game) -> String {
         match self.custom_index(game.id) {
             Some(i) => self.custom_capsule(i).unwrap_or_default(),
+            // A soundtrack has the picture on the front of the album.
+            None if let Some(cover) = ctx.state.apps.as_ref().and_then(|a| a.get(&game.id)?.album.as_ref()?.cover.as_deref())
+                && props::custom_art(game.id, "capsule").is_none() =>
+            {
+                art::icon(game.id, cover)
+            }
             None => props::capsule_for(game.id, &ctx.local.steam_root, ctx.state.steam_id, &ctx.local.accounts),
         }
     }
@@ -2124,7 +2130,7 @@ mod tests {
 
         let mut download = model::DownloadStatus {
             app_id: 2, phase: model::DownloadPhase::Downloading, downloaded: 40, download_total: 100, disk_done: 40, disk_total: 100, speed: 9, paused: false, error: None, reused: 0,
-            notes: vec![], install_dir: None, disk_speed: 0, ended: None,
+            notes: vec![], install_dir: None, disk_speed: 0, ended: None, from_cache: false,
         };
         bench.state.downloads.insert(2, download.clone());
         bench.sent.clear();

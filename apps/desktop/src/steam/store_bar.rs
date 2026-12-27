@@ -48,7 +48,10 @@ const GENRES: [(f32, &[u32]); 7] = [
 impl Store {
     pub(super) fn steam_bar(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) {
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-        w::gradient(ui.painter(), bar, hex(0x192330), hex(0x192636), false);
+        match self.sale() {
+            Some(art) => home::sale_bar(ui, bar, &art),
+            None => w::gradient(ui.painter(), bar, hex(0x192330), hex(0x192636), false),
+        }
         let wide = (bar.width() - 52.0).min(WIDE);
         let left = (bar.center().x - wide / 2.0).round();
         let y = bar.top() + 23.0;
@@ -193,7 +196,7 @@ impl Store {
                     0 => Go::To(View::Home),
                     1 => section("new_releases"),
                     2 => section("coming_soon"),
-                    _ => Go::Web("charts/"),
+                    _ => Go::To(View::Charts(Default::default())),
                 });
             }
         }

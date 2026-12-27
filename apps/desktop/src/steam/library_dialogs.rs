@@ -363,7 +363,7 @@ impl Library {
         let (found, egui) = (dlg.found.clone(), ui.ctx().clone());
         let fits = |folder: &Folder| size < folder.free + found.as_ref().map_or(0, |f| f.there(&egui, &folder.path));
         let room = folders.iter().find(|f| f.path == dlg.library).is_some_and(fits);
-        let (mut manage, mut go, mut close) = (false, false, false);
+        let (mut manage, mut go, mut close, mut other_pc) = (false, false, false, false);
         let modal = w::modal(ui.ctx(), egui::Id::unique(("steam-install", id))).show(ui.ctx(), |ui| {
             // The size of the window that Steam opens for it.
             ui.set_width(492.0);
@@ -398,7 +398,11 @@ impl Library {
                     }
                 }
             };
-            egui::ScrollArea::vertical().max_height(4.0 * 54.0).show(ui, rows);
+            // In a low window the list gets what the rest leaves: the line and the
+            // block below it, the buttons, and 24 around the dialog.
+            let below = 25.0 + if all.len() == 1 { 28.0 + 4.0 + 34.0 + 12.0 } else { 0.0 } + 48.0;
+            let left = ui.ctx().content_rect().height() - 48.0 - (ui.cursor().top() - area.top()) - below;
+            egui::ScrollArea::vertical().max_height(left.clamp(54.0, 4.0 * 54.0)).show(ui, rows);
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
             if !room {
                 let text = caps(ui.painter(), t!("Not enough space|steam"), YELLOW, line.width());
@@ -408,6 +412,13 @@ impl Library {
             } else if found.as_ref().is_some_and(|f| f.library == dlg.library) {
                 let text = s::cut(ui.painter(), t!("The folder of this game already has files here."), w::font(12.0), s::TEXT_DIM, line.width());
                 s::galley(ui.painter(), pos2(line.left(), line.bottom() - 8.5), Align::Min, text, s::TEXT_DIM);
+            }
+            // Not in Steam's window, where a game comes from another PC by itself.
+            if all.len() == 1 {
+                other_pc = s::button_sized(ui, t!("Install from another PC (Steam)"), Look::Grey, 28.0, 13.0, 0.0).clicked();
+                ui.add_space(4.0);
+                ui.label(w::text(t!("Opens the official client, where the folder and version chosen here don't count. The other PC must run Steam on the same network."), 12.0, s::TEXT_DIM));
+                ui.add_space(12.0);
             }
             // The buttons stand at the foot of the dialog.
             ui.add_space((area.top() + 432.0 - 48.0 - ui.cursor().top()).max(0.0));
@@ -423,12 +434,22 @@ impl Library {
         if manage {
             ctx.navigate("settings", Some("storage".into()));
         }
+        if other_pc {
+            ctx.act(extensions::Action::HandOver(client::Errand::Install(id)));
+            close = true;
+        }
+        if let Some(d) = self.install_dialog.as_ref().filter(|_| other_pc || go) {
+            for id in &all {
+                // One that was ticked for an install that never ended goes.
+                self.shortcut_after_install.remove(id);
+                if d.desktop {
+                    self.shortcut_after_install.insert(*id, d.library.clone());
+                }
+            }
+        }
         if go {
             let d = self.install_dialog.take().expect("open");
             for (id, (usual, choice)) in all.into_iter().zip(platforms) {
-                if d.desktop {
-                    self.shortcut_after_install.insert(id, d.library.clone());
-                }
                 self.queue_install_as(ctx, id, Some(d.library.clone()), if choice { d.platform.clone() } else { usual });
             }
             if d.now {
@@ -636,7 +657,7 @@ fn heading(ui: &mut Ui, text: &str) -> Rect {
 }
 
 /// The game that is installed, between two lines.
-fn product(ui: &mut Ui, id: AppId, name: &str, size: u64) {
+pub(super) fn product(ui: &mut Ui, id: AppId, name: &str, size: u64) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
     let p = ui.painter();
     for y in [rect.top(), rect.bottom() - 1.0] {
@@ -963,6 +984,22 @@ mod tests {
         assert!(bench.library.install_dialog.is_none());
         // Only now that it is in the queue can it go before the others.
         assert!(matches!(&bench.sent[..], [Command::Install(r), Command::StartDownload { app_id: 1 }] if r.app_id == 1 && r.library == folders[1]));
+        // Steam's own client gets it instead, and nothing goes into the queue.
+        open(&mut bench);
+        bench.sent.clear();
+        bench.actions.clear();
+        let other = draw(&mut bench, vec![], install).text("Install from another PC (Steam)").center();
+        click(&mut bench, other, install);
+        assert!(bench.library.install_dialog.is_none() && bench.sent.is_empty());
+        assert!(matches!(bench.actions[..], [extensions::Action::HandOver(client::Errand::Install(1))]), "{:?}", bench.actions);
+        assert!(bench.library.shortcut_after_install.is_empty());
+        // The tick counts for that way too, and one from an earlier try doesn't.
+        for desktop in [true, false] {
+            open(&mut bench);
+            bench.library.install_dialog.as_mut().unwrap().desktop = desktop;
+            click(&mut bench, other, install);
+            assert_eq!(bench.library.shortcut_after_install.contains_key(&1), desktop);
+        }
         let _ = std::fs::remove_dir_all(&top);
     }
 
@@ -1007,6 +1044,26 @@ mod tests {
         bench.library.install_dialog.as_mut().unwrap().library = usual;
         let painted = draw(&mut bench, vec![], install);
         assert!(!painted.has(line) && painted.has("NOT ENOUGH SPACE"));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The least window of the interface, four folders and the choice of a version.
+    #[test]
+    fn a_low_window_has_the_whole_install_dialog() {
+        let mut bench = Bench::new(&[(1, 0, 0)], 0);
+        bench.size = vec2(1010.0, 600.0);
+        let top = std::env::temp_dir().join(format!("sir-install-low-{}", std::process::id()));
+        bench.local.libraries = (0..4).map(|n| top.join(n.to_string())).collect();
+        bench.local.libraries.iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+        let install: fn(&mut Library, &mut Ui, &Theme, &mut Ctx) -> bool = Library::steam_install_dialog;
+        let depot = |id: u32, os: &str| model::DepotInfo { id, os: os.into(), manifests: vec![("public".into(), 1, 1 << 20)], ..Default::default() };
+        bench.state.apps.as_mut().unwrap().get_mut(&1).unwrap().depots = vec![depot(1, "windows"), depot(2, "linux")];
+        bench.library.install_dialog = Some(bench.with(|_, ctx| InstallDialog::new(1, ctx)));
+        (0..3).for_each(|_| _ = draw(&mut bench, vec![], install));
+        let painted = draw(&mut bench, vec![], install);
+        assert!(painted.has("Linux (native)"));
+        let title = painted.texts.iter().filter(|t| t.1 == "Install").map(|t| t.0.top()).fold(f32::MAX, f32::min);
+        assert!(title > 24.0 && painted.text("Cancel").bottom() < 600.0 - 24.0, "{title} {:?}", painted.text("Cancel"));
         let _ = std::fs::remove_dir_all(&top);
     }
 

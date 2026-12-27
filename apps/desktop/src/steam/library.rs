@@ -4,6 +4,10 @@
 
 use super::*;
 
+#[path = "library_album.rs"]
+mod album;
+#[path = "library_cd_keys.rs"]
+mod cd_keys;
 #[path = "library_collections.rs"]
 mod collections;
 #[path = "library_dialogs.rs"]
@@ -28,7 +32,7 @@ mod settings;
 mod small_mode;
 
 pub(crate) use downloads::WaitingUpdate;
-pub(super) use filter::languages;
+pub(crate) use filter::languages;
 pub(super) use game_menu::custom_menu;
 pub(super) use home::Saved as Home;
 pub(super) use side::Kept;
@@ -49,6 +53,8 @@ pub(super) struct State {
     dialogs: dialogs::State,
     small_mode: small_mode::State,
     recent: recent::State,
+    cd_keys: Option<cd_keys::Keys>,
+    album: album::State,
     /// The game whose properties are on screen.
     pub(super) properties: Option<AppId>,
     /// A window of its own opened something in the main window, which has to come to the front.
@@ -61,11 +67,28 @@ impl State {
         self.filter.filled = None;
     }
 
+    /// Whether a game waits for the player to have read its product key.
+    pub(super) fn key_before_start(&self) -> bool {
+        self.cd_keys.as_ref().is_some_and(|k| k.start.is_some())
+    }
+
     pub(super) fn on_event(&mut self, event: &client::Event) {
         use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
         self.recent.on_event(event);
+        if let client::Event::DownloadFinished { app_id, .. } | client::Event::MoveFinished { app_id, .. } | client::Event::VerifyFinished { app_id, .. } = event {
+            crate::music::player().forget(*app_id);
+        }
         match event {
-            LoggedIn { steam_id, .. } => self.filter.signed_in(*steam_id),
+            client::Event::CdKey { app_id, result } => {
+                if let Some(open) = &mut self.cd_keys {
+                    open.answered(*app_id, result);
+                }
+            }
+            client::Event::LoggedOut { .. } => self.cd_keys = None,
+            LoggedIn { steam_id, .. } => {
+                self.cd_keys = self.cd_keys.take().filter(|k| k.account == *steam_id);
+                self.filter.signed_in(*steam_id);
+            }
             Apps(_) | PlayerGames { .. } | FriendApps { .. } | Family { .. } | PreferredCopyChanged { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),
             PlayNext(answer) => self.home.suggest(answer),
             _ => {}
@@ -110,6 +133,8 @@ mod bench {
         pub column: bool,
         /// What the client was asked for.
         pub sent: Vec<Command>,
+        /// What the views asked the app for.
+        pub actions: Vec<extensions::Action>,
         time: f64,
     }
 
@@ -177,7 +202,7 @@ mod bench {
                 state: model::InstallState::Installed,
             };
             let local = local::LocalState { games: games[..installed].iter().map(here).collect(), ..Default::default() };
-            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), column: false, sent: Vec::new(), time: 0.0 }
+            Self { egui, theme, state, local, library: Library::default(), size: egui::vec2(1008.0, 1254.0), column: false, sent: Vec::new(), actions: Vec::new(), time: 0.0 }
         }
 
         pub fn with<R>(&mut self, f: impl FnOnce(&mut Library, &mut Ctx) -> R) -> R {
@@ -186,6 +211,7 @@ mod bench {
             let (mut registry, mut actions) = (extensions::Registry::default(), Vec::new());
             let done = f(&mut self.library, &mut Ctx::new(&self.state, &self.local, &self.theme, 1.0, &client, &mut registry, &mut actions));
             self.sent.extend(std::iter::from_fn(|| sent.try_recv().ok()));
+            self.actions.extend(actions);
             done
         }
 
@@ -210,6 +236,19 @@ mod bench {
             let mut painted = Painted::default();
             out.shapes.iter().for_each(|s| painted.walk(&s.shape));
             painted
+        }
+
+        /// One frame of what stands over the page, with the texts that it copied.
+        pub fn over(&mut self, events: Vec<Event>, mut add: impl FnMut(&mut Library, &mut Ui, &mut Ctx)) -> (Painted, Vec<String>) {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+            let egui = self.egui.clone();
+            let mut out = self.with(|library, ctx| egui.run_ui(input, |ui| add(library, ui, ctx)));
+            out.textures_delta.clear();
+            let mut painted = Painted::default();
+            out.shapes.iter().for_each(|s| painted.walk(&s.shape));
+            let copied = out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::CopyText(text) = c { Some(text) } else { None }).collect();
+            (painted, copied)
         }
 
         /// The frames of a click, and the first one after it.

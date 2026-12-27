@@ -338,7 +338,7 @@ impl Market {
         let (row, _) = ui.allocate_exact_size(vec2(wide, 36.0), Sense::hover());
         let left = left_of(ui, WIDE);
         let right = ui.max_rect().right() - (left - ui.max_rect().left());
-        feedback(ui, pos2(right, row.top()));
+        feedback(ui, ctx, pos2(right, row.top()));
         ui.add_space(12.0);
         let front = match data {
             None => {
@@ -637,7 +637,7 @@ impl Market {
         let left = left_of(ui, WIDE);
         let right = ui.max_rect().right() - (left - ui.max_rect().left());
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        feedback(ui, pos2(right, row.top()));
+        feedback(ui, ctx, pos2(right, row.top()));
         ui.add_space(40.0);
         let (left, right) = (left + 14.0, right - 14.0);
         // Pages of thirty, as many as were scrolled to.
@@ -923,7 +923,7 @@ impl Market {
         let left = left_of(ui, WIDE);
         let right = ui.max_rect().right() - (left - ui.max_rect().left());
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        feedback(ui, pos2(right, row.top()));
+        feedback(ui, ctx, pos2(right, row.top()));
         let language = i18n::language().steam_name().to_owned();
         let request = Request::MarketItem { app_id: app, name: name.to_owned(), language: language.clone() };
         let item = match ask(ctx, request.clone()) {
@@ -1182,7 +1182,7 @@ fn cents(text: &str) -> u64 {
 }
 
 /// "Give feedback" at the right under the band.
-fn feedback(ui: &Ui, corner: Pos2) {
+fn feedback(ui: &Ui, ctx: &mut Ctx, corner: Pos2) {
     let label = t!("Give Feedback|market");
     let wide = ui.painter().layout_no_wrap(label.to_owned(), w::font(13.0), GREY).size().x + 32.0;
     let rect = Rect::from_min_size(pos2(corner.x - wide, corner.y), vec2(wide, 36.0));
@@ -1190,7 +1190,7 @@ fn feedback(ui: &Ui, corner: Pos2) {
     ui.painter().rect_filled(rect, CornerRadius::same(2), Color32::from_black_alpha(56));
     s::line(ui.painter(), rect.center(), Align::Center, label, w::font(13.0), w::mix(hex(0x8b929a), Color32::WHITE, web::over(ui, &resp)));
     if resp.clicked() {
-        crate::links::open_http("https://steamcommunity.com/groups/community_market/discussions/");
+        ctx.navigate("discussions", Some("0/groups/community_market/discussions/".into()));
     }
 }
 

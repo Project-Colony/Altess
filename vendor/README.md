@@ -45,6 +45,10 @@ the in-game overlay responsive on Wayland.
   again. Upstream applies the glyphs of the discarded pass last, over newer
   ones that the other window has uploaded: a window that opened together with
   the main one (`--arg=props:620`) lost most of its letters.
+- `native/file_storage.rs` `save_to_disk`: the settings are written to
+  `app.ron.new`, which then takes the place of `app.ron`. Upstream empties the
+  file first, so a program killed while it writes (the computer turns off)
+  loses all of them.
 
 ## epaint
 

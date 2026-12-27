@@ -14,6 +14,9 @@ mod activity;
 mod feed;
 #[path = "library_game_logo.rs"]
 mod logo;
+#[path = "library_game_remote.rs"]
+mod remote;
+pub(super) use remote::{There, status as pc_status};
 #[path = "library_game_side.rs"]
 mod side;
 
@@ -60,6 +63,7 @@ pub(super) struct State {
     logo: Option<logo::Edit>,
     feed: feed::State,
     side: side::State,
+    remote: remote::State,
 }
 
 /// Filled in the background: the answer, or when it failed.
@@ -93,8 +97,10 @@ pub(super) struct Primary {
     pub look: s::Action,
     /// Nothing can be done: the button is dead.
     pub dead: bool,
-    press: Press,
+    pub press: Press,
     status: Option<Status>,
+    /// It is for another computer.
+    far: Option<remote::Far>,
 }
 
 /// What is going on with the game, beside the main button.
@@ -107,7 +113,7 @@ struct Status {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Press {
+pub(super) enum Press {
     /// [`Library::run_main_action`].
     Main,
     Install,
@@ -119,6 +125,8 @@ enum Press {
     /// Out of the queue, at once.
     First,
     Buy,
+    /// Ask this computer for something.
+    Far(u64, client::client_comm::Ask),
 }
 
 /// A title and a value beside the main button.
@@ -391,6 +399,14 @@ fn edge(t: f32) -> f32 {
 impl Library {
     /// A game of the account, installed or not.
     pub(crate) fn steam_game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        if self.steam_album_page(id, ui, ctx) {
+            let name = ctx.state.app_name(id).unwrap_or_default().to_owned();
+            if !self.in_background(ui, t) {
+                let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
+                self.dialogs(ui, t, ctx, id, &name, installed.as_ref());
+            }
+            return true;
+        }
         let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).filter(|app| !app.is_dlc());
         let mut installs = ctx.local.games.iter().filter(|game| game.app_id == id);
         // The same copy as `entries()` takes: see `Library::game_page`.
@@ -401,6 +417,7 @@ impl Library {
         };
         let icon = owned.and_then(|o| o.icon.as_deref()).map(|hash| art::icon(id, hash));
         let game = Shown { id, name: name.clone(), icon, installed: installed.cloned(), owned: owned.cloned(), custom: None };
+        self.steam_look_at_pcs(ui, ctx);
         self.steam_page_of(&game, ui, t, ctx);
         if !self.in_background(ui, t) {
             self.dialogs(ui, t, ctx, id, &game.name, game.installed.as_ref());
@@ -670,10 +687,10 @@ impl Library {
 
     // ---------- play bar ----------
 
-    /// What the main button of a game does now.
+    /// What the main button of a game does now, on this computer.
     pub(super) fn steam_primary(&mut self, ctx: &Ctx, id: AppId) -> Primary {
         use s::Action as Look;
-        let make = |label, look, press| Primary { label, look, dead: false, press, status: None };
+        let make = |label, look, press| Primary { label, look, dead: false, press, status: None, far: None };
         let dead = |label, look| Primary { dead: true, ..make(label, look, Press::Main) };
         let with = |p: Primary, text: String, part: Option<f32>| Primary { status: Some(Status { text, about: String::new(), part }), ..p };
         if self.custom_index(id).is_some() {
@@ -682,6 +699,7 @@ impl Library {
         let installed = ctx.local.games.iter().any(|g| g.app_id == id);
         let of = |update: &'static str, download: &'static str| if installed { update } else { download }.to_owned();
         match self.main_action(ctx, id) {
+            MainAction::Play if is_album(ctx, id) => make(t!("Play Album"), Look::Play, Press::Main),
             MainAction::Play => make(t!("Play"), Look::Play, Press::Main),
             MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::AskStop),
             MainAction::Update => with(make(t!("Update|steam"), Look::Install, Press::Main), t!("Update Required").into(), None),
@@ -715,13 +733,17 @@ impl Library {
         }
     }
 
-    /// Do what the main button says.
+    /// Do what the main button says that is for this computer.
     pub(crate) fn steam_press(&mut self, ctx: &mut Ctx, id: AppId) {
+        let primary = self.steam_primary(ctx, id);
+        self.steam_do(ctx, id, &primary);
+    }
+
+    fn steam_do(&mut self, ctx: &mut Ctx, id: AppId, primary: &Primary) {
         if let Some(i) = self.custom_index(id) {
             self.launch_custom(ctx, i);
             return;
         }
-        let primary = self.steam_primary(ctx, id);
         if primary.dead {
             return;
         }
@@ -733,13 +755,15 @@ impl Library {
             Press::CancelCheck => ctx.send(Command::CancelVerify { app_id: id }),
             Press::First => ctx.send(Command::StartDownload { app_id: id }),
             Press::Buy => ctx.navigate("store", Some(format!("app:{id}"))),
+            Press::Far(pc, ask) => self.steam_ask_pc(ctx, pc, ask, id),
         }
     }
 
     /// What is asked before something ends or is lost. Drawn whatever page is open.
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
+        self.steam_pc_question(ui, ctx);
         let (title, text, yes) = match self.dialog {
-            Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
+            Some(Dialog::Stop(id)) if ctx.state.running.contains(&id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
             Some(Dialog::RemoveCustom(id)) if let Some(i) = self.custom_index(id) => (
                 t!("Remove non-Steam game from your library"),
                 t!("The pictures and the Proton version that you chose for {name} are lost.", name = self.custom[i].name),
@@ -803,10 +827,16 @@ impl Library {
         }
         let high = if small { 32.0 } else { 46.0 };
         let row = Rect::from_min_size(rect.min + vec2(SIDE, 10.0), vec2(rect.width() - 2.0 * SIDE, high));
-        let primary = self.steam_primary(ctx, game.id);
-        let main = main_button(ui, row, &primary);
+        let primary = self.steam_page_primary(ctx, game.id);
+        let arrow = self.steam_has_arrow(ctx, game, &primary);
+        let main = main_button(ui, row, &primary, arrow);
         if main.clicked() {
-            self.steam_press(ctx, game.id);
+            self.steam_do(ctx, game.id, &primary);
+        }
+        let mut end = main.rect.right();
+        if arrow {
+            self.steam_pc_arrow(ui, ctx, game.id, main.rect, &primary);
+            end += remote::arrow_width();
         }
 
         // Buttons at the right.
@@ -851,14 +881,14 @@ impl Library {
         }
         let mut right = place.left() - 10.0;
         // What plugins add to a game.
-        let extras = Rect::from_min_max(pos2(main.rect.right() + 26.0, row.top()), pos2(right, row.bottom()));
+        let extras = Rect::from_min_max(pos2(end + 26.0, row.top()), pos2(right, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("extras").max_rect(extras).layout(Layout::right_to_left(Align::Center)));
         ctx.game_actions(game.id, &mut child);
         right = right.min(child.min_rect().left());
 
         // The fields fade into the name of the game when the bar sticks.
         let k = ui.ctx().animate_bool_with_time(ui.scope_id().with("stuck"), stuck, 0.16);
-        let room = Rect::from_min_max(pos2(main.rect.right() + 10.0, row.top()), pos2(right - 10.0, row.bottom()));
+        let room = Rect::from_min_max(pos2(end + 10.0, row.top()), pos2(right - 10.0, row.bottom()));
         let mut child = ui.new_child(UiBuilder::new().id_salt("fields").max_rect(room));
         child.set_clip_rect(room.expand2(vec2(0.0, 10.0)).intersect(rect).intersect(ui.clip_rect()));
         if k > 0.0 {
@@ -912,7 +942,8 @@ impl Library {
                     ctx.send(Command::SkipShaderCompile { app_id: game.id });
                 }
             } else if resp.clicked() && part.is_some() {
-                ctx.navigate("downloads", None);
+                // The downloads of the computer that the button is for.
+                ctx.navigate("downloads", primary.far.as_ref().map(|far| format!("pc:{}", far.pc)));
             }
             x = rect.right();
             if skip {
@@ -1027,6 +1058,7 @@ impl Library {
             // Only a look, as the Properties do.
             ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
+        let full;
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
         } else {
@@ -1039,6 +1071,11 @@ impl Library {
                 Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
                 _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
                 Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
+                Some(r) if !r.left_out.is_empty() => {
+                    full = t!("Steam Cloud is full for this game. Saves that are only on this PC: {n}. Click to see what is in the cloud.", n = r.left_out.len());
+                    (glyphs::CLOUD_WRONG, t!("Cloud full"), full.as_str(), Some(FieldClick::Properties(props::PropTab::General)))
+                }
+                Some(r) if r.waiting > 0 => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Some saves on this PC are not in Steam Cloud yet. Click to upload them."), Some(FieldClick::SyncCloud)),
                 None => return None,
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
@@ -1484,16 +1521,23 @@ fn flow(widths: &[f32], room: f32, gap: f32, most: usize, dots: f32) -> (Vec<Opt
     (out, rows)
 }
 
-/// The large button at the left of the bar.
-pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response {
-    let text = s::capitals(ui.painter(), primary.label, s::font_light(20.0), 1.0, Color32::PLACEHOLDER);
-    let wide = (text.size().x + 28.0 + 24.0).ceil().max(164.0);
+/// The large button at the left of the bar. `arrow`: the one for the other
+/// computers follows it.
+pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary, arrow: bool) -> Response {
+    // For another computer it names that in a second line.
+    let two = primary.far.as_ref().and_then(|far| far.lines.as_ref());
+    let small = row.height() < 46.0;
+    let size = if two.is_some() && small { 18.0 } else { 20.0 };
+    let text = s::capitals(ui.painter(), two.map_or(primary.label, |l| &l.label), s::font_light(size), 1.0, Color32::PLACEHOLDER);
+    let under = two.map(|l| s::capitals(ui.painter(), &l.small, s::font_light(if small { 10.0 } else { 12.0 }), 0.5, Color32::PLACEHOLDER));
+    let text_width = text.size().x.max(under.as_ref().map_or(0.0, |u| u.size().x));
+    let wide = (text_width + 28.0 + if two.is_some() { 18.0 } else { 24.0 }).ceil().max(if arrow || two.is_some() { 190.0 } else { 164.0 });
     let rect = Rect::from_min_size(row.min, vec2(wide, row.height()));
     // A dead one keeps the keyboard: it is dead for a moment only.
     let resp = ui.interact(rect, ui.scope_id().with("main"), if primary.dead { Sense::focusable_noninteractive() } else { Sense::click() });
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, !primary.dead, primary.far.as_ref().map_or(primary.label, |far| &far.name)));
     let k = over(ui, &resp, 0.2);
-    let round = CornerRadius::same(2);
+    let round = if arrow { CornerRadius { nw: 2, sw: 2, ..SQUARE } } else { CornerRadius::same(2) };
     let p = ui.painter();
     let (color, glyph) = if primary.dead {
         p.rect_filled(rect, round, hex(0x2e3136));
@@ -1504,7 +1548,7 @@ pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response
         s::sliding(p, rect, hex(a), hex(b), at, round);
         (Color32::WHITE, w::mix(hex(glyph), Color32::WHITE, k))
     };
-    let left = rect.center().x - (28.0 + text.size().x) / 2.0;
+    let left = rect.center().x - (28.0 + text_width) / 2.0;
     let place = Rect::from_center_size(pos2(left + 10.0, rect.center().y), Vec2::splat(20.0));
     match primary.look {
         s::Action::Play => s::play_glyph(p, Rect::from_center_size(place.center(), Vec2::splat(15.0)), glyph),
@@ -1516,7 +1560,14 @@ pub(super) fn main_button(ui: &mut Ui, row: Rect, primary: &Primary) -> Response
         }
         s::Action::Stop => glyphs::paint(ui, place, glyphs::CLOSE, glyph),
     }
-    s::galley(ui.painter(), pos2(left + 28.0, rect.center().y), Align::Min, text, color);
+    // Two lines of 24 and 16 points, of 18 and 10 in the small bar.
+    let (up, down) = if small { (-5.0, 9.0) } else { (-8.0, 12.0) };
+    let turn = if two.is_some_and(|l| l.small_first) { -1.0 } else { 1.0 };
+    let at = |y: f32| pos2(left + 28.0, rect.center().y + turn * y);
+    s::galley(ui.painter(), at(if two.is_some() { up } else { 0.0 }), Align::Min, text, color);
+    if let Some(under) = under {
+        s::galley(ui.painter(), at(down), Align::Min, under, color);
+    }
     s::focus(ui, &resp, rect, round);
     if primary.dead { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) }
 }
@@ -1827,6 +1878,25 @@ pub(super) mod tests {
             bench.frame(vec![event]);
         }
         assert!(bench.library.props.is_some(), "the choice is there");
+    }
+
+    #[test]
+    fn saves_that_are_only_here_are_not_up_to_date() {
+        let mut bench = Bench::new(true);
+        let (left_out, elsewhere) = (vec!["%GameInstall%saves/a.sav".to_owned()], vec![model::CloudElsewhere::default()]);
+        let here = || model::CloudReport { app_id: 620, finished: now(), ..Default::default() };
+        for (report, says) in [
+            (here(), "Up to date"),
+            (model::CloudReport { waiting: 1, ..here() }, "Out of sync"),
+            (model::CloudReport { waiting: 1, left_out: left_out.clone(), ..here() }, "Cloud full"),
+            // The other computer has something newer, which comes first.
+            (model::CloudReport { left_out, elsewhere, asked: true, ..here() }, "Out of sync"),
+        ] {
+            bench.apply(client::Event::CloudReport { report, held_launch: None });
+            bench.frame(vec![]);
+            let words = texts(&bench.frame(vec![]).1);
+            assert_eq!(words[words.iter().position(|w| w.0 == "CLOUD STATUS").unwrap() + 1].0, says);
+        }
     }
 
     #[test]

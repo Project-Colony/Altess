@@ -24,6 +24,7 @@ pub mod web_pages;
 pub mod web_window;
 pub mod profile_edit;
 pub mod social;
+pub mod community_actions;
 pub mod showcases;
 pub mod profile_page;
 pub mod cloud;
@@ -43,7 +44,11 @@ pub mod account;
 mod chat;
 pub mod chat_groups;
 mod chat_attachments;
+pub use chat_attachments::ChatPicture;
 mod devices;
+pub mod agreements;
+pub mod broadcast;
+pub mod client_comm;
 mod notify;
 mod notify_prefs;
 pub mod pads;
@@ -61,6 +66,7 @@ mod private_apps;
 pub mod recordings;
 pub mod screenshots;
 mod friend_categories;
+pub mod friends_add;
 pub mod support;
 pub mod voice;
 mod pics;
@@ -88,7 +94,7 @@ pub use pads::{
     set_settings as set_controller_settings, settings as controller_settings, subscribe_launcher_pads,
     trigger_touchpad_haptic, trigger_test_rumble, virtual_pad_available, virtual_pad_backend, virtual_pad_hint,
 };
-pub use launch::{LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
+pub use launch::{Errand, choose_launch_entry, LaunchArgs, LaunchMode, STEAM_DRM, acknowledge_anti_cheat, app_overlay_enabled, mode as launch_mode, mode_cached as launch_mode_cached, mode_peek as launch_mode_peek, overlay_enabled, proton_builds, proton_override, app_proton, app_protons, default_proton, native_build, NATIVE, DEFAULT_PROTON, non_steam_compat_data, non_steam_uses_proton, safe_connect_args, set_app_overlay, set_app_proton, set_app_protons, set_anti_cheat_acknowledged, set_overlay_disabled_apps, set_overlay_enabled, set_overlay_hotkeys, set_prefer_official as launch_through_steam, set_proton_override, set_steam_setting, steam_build_unknown, steam_setting, steam_settings_locked, SteamSetting, apply_steam_prefs, gameplay_downloads, set_gameplay_downloads, in_use, spawn_non_steam, launch_entries, launch_entry_key, set_app_launch_entries, set_app_launch_entry, LaunchRoute, app_launch_route, set_app_launch_route, set_app_launch_routes};
 pub use state::State;
 pub use store::SavedAccount;
 pub use session::set_startup_status;
@@ -107,11 +113,21 @@ pub enum ChatRecipient {
     Group { group_id: GroupChatId, chat_id: ChatRoomId },
 }
 
-#[derive(Clone, Debug)]
-pub enum ChatAttachment {
-    Image(PathBuf),
-    LastScreenshot,
-    TradeOfferUrl,
+/// One of the reactions to a message in a group.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GroupReaction {
+    pub chat_id: ChatRoomId,
+    /// Time and ordinal of the message.
+    pub message: (u32, u32),
+    pub reaction: String,
+}
+
+/// How a picture for a chat fares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatUpload {
+    Running,
+    Done,
+    Failed(String),
 }
 
 #[derive(Clone)]
@@ -152,6 +168,12 @@ pub enum Command {
     CloudDelete { app_id: AppId, install_dir: PathBuf, names: Vec<String> },
     /// Close a running game (and the processes it started).
     StopGame { app_id: AppId },
+    /// Hand something to Valve's own programs. [`Event::WebLink`] or
+    /// [`Event::HandOverFailed`] tells when that isn't possible.
+    HandOver(Errand),
+    /// Ask for the names of apps, [`Event::AppNames`]. Those of the library and
+    /// those that were asked for before are left out.
+    NameApps(Vec<AppId>),
     /// For developers: let a game started by hand (a debugger, a test probe)
     /// use this session's Steam features. Answered with
     /// [`Event::GameAttached`]; nothing is reported to Steam as played.
@@ -171,7 +193,23 @@ pub enum Command {
     UpdateFriendReaction { friend: SteamId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
     /// Ask Steam for the emoticons, stickers and chat effects you own.
     LoadEmoticons,
-    SendChatAttachment { recipient: ChatRecipient, attachment: ChatAttachment },
+    /// Uploads a picture, which Steam then puts in the chat. `id` tells it from
+    /// other pictures in [`Event::ChatUpload`].
+    SendChatPicture { id: u64, recipient: ChatRecipient, picture: ChatPicture, spoiler: bool },
+    /// Tells Steam's moderators of a message that `from` wrote. `id` tells it from
+    /// other reports in [`Event::MessageReported`].
+    ReportMessage { id: u64, to: ChatRecipient, from: SteamId, timestamp: u32, ordinal: u32, reason: i32, text: String, language: String },
+    /// Looks for the profile of somebody to add.
+    FindProfile { who: friends_add::Who },
+    /// People by their name, 20 on each page. The first page is 1.
+    SearchPeople { text: String, page: u32, language: String },
+    /// The link that invites a friend. `create`: makes a new one, otherwise only
+    /// one that is there already is shown.
+    LoadFriendInvite { create: bool },
+    /// Uses such a link of somebody else.
+    RedeemFriendInvite { steam_id: SteamId, token: String },
+    /// Asks for the address where others can offer this account a trade.
+    LoadTradeOfferUrl,
     /// Invite a friend into the running game's lobby: lets them in (private
     /// lobbies) and sends a game invite that joins it.
     InviteToLobby { app_id: AppId, lobby: u64, friend: SteamId },
@@ -216,6 +254,8 @@ pub enum Command {
     CreateChatGroup { name: Option<String>, invitees: Vec<SteamId> },
     InviteToChatGroup { group_id: GroupChatId, chat_id: Option<ChatRoomId>, friend: SteamId },
     JoinChatGroup { group_id: Option<GroupChatId>, chat_id: Option<ChatRoomId>, invite_code: Option<String> },
+    /// Go into the chat of a Steam group.
+    JoinClanChat { clan: SteamId },
     LeaveChatGroup { group_id: GroupChatId },
     SaveChatGroup { group_id: GroupChatId, name: String },
     RenameChatGroup { group_id: GroupChatId, name: String },
@@ -231,6 +271,8 @@ pub enum Command {
     BanGroupMember { group_id: GroupChatId, steam_id: SteamId, ban: bool },
     LoadGroupBanList { group_id: GroupChatId },
     UpdateGroupReaction { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, add: bool },
+    /// Asks who gave a reaction in a group, for the first few of them.
+    LoadReactors { group_id: GroupChatId, reaction: GroupReaction, reaction_type: i32 },
     DeleteGroupMessages { group_id: GroupChatId, chat_id: ChatRoomId, messages: Vec<(u32, u32)> },
     SetGroupNotificationPrefs { group_id: GroupChatId, unread_muted: bool, desktop_level: Option<i32> },
     SearchGroupMembers { group_id: GroupChatId, query: String },
@@ -313,6 +355,10 @@ pub enum Command {
     /// Write or replace your review of a game.
     PostReview { app_id: AppId, text: String, recommended: bool, public: bool, allow_comments: bool, language: String },
     DeleteReview { app_id: AppId },
+    /// What your friends wrote about a game.
+    LoadFriendReviews { app_id: AppId },
+    /// Vote on somebody's review: only for a click of the user.
+    VoteReview { review: u64, vote: model::ReviewVote },
     /// The store's personal picks (discovery queues, friends, tags).
     LoadStoreRecommendations { language: String },
     /// The groups a profile belongs to.
@@ -337,6 +383,15 @@ pub enum Command {
     LoadDevices,
     /// Sign one of them out, by its [`model::SignedInDevice::id`].
     SignOutDevice { id: u64 },
+    /// Watch the Steam broadcast of somebody, who is asked first if need be.
+    /// Answered with [`Event::Broadcast`], also more than once. `None` stops.
+    WatchBroadcast(Option<SteamId>),
+    /// A page that shows the other computers of the account is open. Send it
+    /// again now and then while it stays open: only what is due goes to Steam.
+    LoadRemotePcs,
+    /// Ask one of them ([`client_comm::Pc::id`]) for something, once. Answered
+    /// with [`Event::RemotePcAsked`].
+    AskRemotePc { pc: u64, ask: client_comm::Ask },
     /// Purchase history: the first page, or the next after `cursor`.
     LoadPurchases { language: String, cursor: Option<String> },
     /// Licenses and product key activations.
@@ -385,6 +440,12 @@ pub enum Command {
     /// list is visible has to stop at `Failed`, or it asks on every frame.
     LoadGameActivity { app_id: AppId, language: String, before: u64 },
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
+    /// Ask for the product key of an owned game. Answered with [`Event::CdKey`].
+    LoadCdKey { app_id: AppId, key: model::CdKey },
+    /// Ask for the text of an agreement. Answered with [`Event::AgreementText`].
+    LoadAgreement { url: String, language: String },
+    /// The player accepted an agreement of a game.
+    AcceptAgreement { id: String, version: u32 },
     /// Redeem a product key (CD key).
     ActivateKey { key: String },
     /// Install or update a game (queued; one download runs at a time).
@@ -508,13 +569,23 @@ impl std::fmt::Debug for Command {
             Command::CloudSettings { steam_root, disabled } => f.debug_struct("CloudSettings").field("steam_root", steam_root).field("disabled", disabled).finish(),
             Command::CloudSync { app_id, install_dir, mode, keep, then_launch } => f.debug_struct("CloudSync").field("app_id", app_id).field("install_dir", install_dir).field("mode", mode).field("keep", keep).field("then_launch", then_launch).finish(),
             Command::CloudDelete { app_id, install_dir, names } => f.debug_struct("CloudDelete").field("app_id", app_id).field("install_dir", install_dir).field("names", names).finish(),
+            Command::HandOver(errand) => f.debug_tuple("HandOver").field(errand).finish(),
+            Command::NameApps(apps) => f.debug_tuple("NameApps").field(apps).finish(),
             Command::StopGame { app_id } => f.debug_struct("StopGame").field("app_id", app_id).finish(),
             Command::AttachGame { app_id, install_dir } => f.debug_struct("AttachGame").field("app_id", app_id).field("install_dir", install_dir).finish(),
             Command::JoinRunningGame { app_id, friend, connect } => f.debug_struct("JoinRunningGame").field("app_id", app_id).field("friend", friend).field("connect", connect).finish(),
             Command::SendMessage { to, text } => f.debug_struct("SendMessage").field("to", to).field("text", text).finish(),
             Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateFriendReaction").field("friend", friend).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
             Command::LoadEmoticons => f.write_str("LoadEmoticons"),
-            Command::SendChatAttachment { recipient, .. } => f.debug_struct("SendChatAttachment").field("recipient", recipient).finish_non_exhaustive(),
+            Command::SendChatPicture { id, recipient, picture, spoiler } => f.debug_struct("SendChatPicture").field("id", id).field("recipient", recipient).field("picture", picture).field("spoiler", spoiler).finish(),
+            Command::ReportMessage { id, to, from, timestamp, ordinal, reason, .. } => {
+                f.debug_struct("ReportMessage").field("id", id).field("to", to).field("from", from).field("timestamp", timestamp).field("ordinal", ordinal).field("reason", reason).finish_non_exhaustive()
+            }
+            Command::FindProfile { .. } => f.write_str("FindProfile"),
+            Command::SearchPeople { page, .. } => f.debug_struct("SearchPeople").field("page", page).finish_non_exhaustive(),
+            Command::LoadFriendInvite { create } => f.debug_struct("LoadFriendInvite").field("create", create).finish(),
+            Command::RedeemFriendInvite { steam_id, .. } => f.debug_struct("RedeemFriendInvite").field("steam_id", steam_id).finish_non_exhaustive(),
+            Command::LoadTradeOfferUrl => f.write_str("LoadTradeOfferUrl"),
             Command::InviteToLobby { app_id, lobby, friend } => f.debug_struct("InviteToLobby").field("app_id", app_id).field("lobby", lobby).field("friend", friend).finish(),
             Command::AddFriend { steam_id } => f.debug_struct("AddFriend").field("steam_id", steam_id).finish(),
             Command::RemoveFriend { steam_id } => f.debug_struct("RemoveFriend").field("steam_id", steam_id).finish(),
@@ -539,6 +610,7 @@ impl std::fmt::Debug for Command {
             Command::AckGroupMessage { group_id, chat_id, timestamp } => f.debug_struct("AckGroupMessage").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).finish(),
             Command::CreateChatGroup { name, invitees } => f.debug_struct("CreateChatGroup").field("name", name).field("invitees", invitees).finish(),
             Command::InviteToChatGroup { group_id, chat_id, friend } => f.debug_struct("InviteToChatGroup").field("group_id", group_id).field("chat_id", chat_id).field("friend", friend).finish(),
+            Command::JoinClanChat { clan } => f.debug_struct("JoinClanChat").field("clan", clan).finish(),
             Command::JoinChatGroup { group_id, chat_id, invite_code } => f.debug_struct("JoinChatGroup").field("group_id", group_id).field("chat_id", chat_id).field("invite_code", invite_code).finish(),
             Command::LeaveChatGroup { group_id } => f.debug_struct("LeaveChatGroup").field("group_id", group_id).finish(),
             Command::SaveChatGroup { group_id, name } => f.debug_struct("SaveChatGroup").field("group_id", group_id).field("name", name).finish(),
@@ -555,6 +627,7 @@ impl std::fmt::Debug for Command {
             Command::BanGroupMember { group_id, steam_id, ban } => f.debug_struct("BanGroupMember").field("group_id", group_id).field("steam_id", steam_id).field("ban", ban).finish(),
             Command::LoadGroupBanList { group_id } => f.debug_struct("LoadGroupBanList").field("group_id", group_id).finish(),
             Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add } => f.debug_struct("UpdateGroupReaction").field("group_id", group_id).field("chat_id", chat_id).field("timestamp", timestamp).field("ordinal", ordinal).field("reaction_type", reaction_type).field("reaction", reaction).field("add", add).finish(),
+            Command::LoadReactors { group_id, reaction, reaction_type } => f.debug_struct("LoadReactors").field("group_id", group_id).field("reaction", reaction).field("reaction_type", reaction_type).finish(),
             Command::DeleteGroupMessages { group_id, chat_id, messages } => f.debug_struct("DeleteGroupMessages").field("group_id", group_id).field("chat_id", chat_id).field("messages", messages).finish(),
             Command::SetGroupNotificationPrefs { group_id, unread_muted, desktop_level } => f.debug_struct("SetGroupNotificationPrefs").field("group_id", group_id).field("unread_muted", unread_muted).field("desktop_level", desktop_level).finish(),
             Command::SearchGroupMembers { group_id, query } => f.debug_struct("SearchGroupMembers").field("group_id", group_id).field("query", query).finish(),
@@ -599,6 +672,8 @@ impl std::fmt::Debug for Command {
             Command::LoadMyReview { app_id } => f.debug_struct("LoadMyReview").field("app_id", app_id).finish(),
             Command::PostReview { app_id, text, recommended, public, allow_comments, language } => f.debug_struct("PostReview").field("app_id", app_id).field("text", text).field("recommended", recommended).field("public", public).field("allow_comments", allow_comments).field("language", language).finish(),
             Command::DeleteReview { app_id } => f.debug_struct("DeleteReview").field("app_id", app_id).finish(),
+            Command::LoadFriendReviews { app_id } => f.debug_struct("LoadFriendReviews").field("app_id", app_id).finish(),
+            Command::VoteReview { review, vote } => f.debug_struct("VoteReview").field("review", review).field("vote", vote).finish(),
             Command::LoadStoreRecommendations { language } => f.debug_struct("LoadStoreRecommendations").field("language", language).finish(),
             Command::LoadGroups { steam_id } => f.debug_struct("LoadGroups").field("steam_id", steam_id).finish(),
             Command::LoadCardSet { steam_id, app_id, foil } => f.debug_struct("LoadCardSet").field("steam_id", steam_id).field("app_id", app_id).field("foil", foil).finish(),
@@ -611,7 +686,13 @@ impl std::fmt::Debug for Command {
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::LoadAgreement { url, language } => f.debug_struct("LoadAgreement").field("url", url).field("language", language).finish(),
+            Command::AcceptAgreement { id, version } => f.debug_struct("AcceptAgreement").field("id", id).field("version", version).finish(),
+            Command::LoadCdKey { app_id, .. } => f.debug_struct("LoadCdKey").field("app_id", app_id).finish_non_exhaustive(),
+            Command::WatchBroadcast(who) => f.debug_tuple("WatchBroadcast").field(who).finish(),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
+            Command::LoadRemotePcs => f.write_str("LoadRemotePcs"),
+            Command::AskRemotePc { pc, ask } => f.debug_struct("AskRemotePc").field("pc", pc).field("ask", ask).finish(),
             Command::LoadPurchases { language, cursor } => f.debug_struct("LoadPurchases").field("language", language).field("cursor", cursor).finish(),
             Command::LoadLicenses { language } => f.debug_struct("LoadLicenses").field("language", language).finish(),
             Command::LoadFamily { language } => f.debug_struct("LoadFamily").field("language", language).finish(),
@@ -685,6 +766,9 @@ impl std::fmt::Debug for Command {
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartRemove { line_item_id } => f.debug_struct("CartRemove").field("line_item_id", line_item_id).finish(),
             Command::Hub(hub::Request::PostStatus { app_id, .. }) => f.debug_struct("HubPostStatus").field("app_id", app_id).finish_non_exhaustive(),
+            Command::Hub(hub::Request::Reply { thread_url, .. }) => f.debug_struct("HubReply").field("thread_url", thread_url).finish_non_exhaustive(),
+            Command::Hub(hub::Request::NewTopic { key, .. }) => f.debug_struct("HubNewTopic").field("key", key).finish_non_exhaustive(),
+            Command::Hub(hub::Request::GroupComment { group, .. }) => f.debug_struct("HubGroupComment").field("group", group).finish_non_exhaustive(),
             Command::Hub(req) => f.debug_tuple("Hub").field(req).finish(),
             Command::Screenshots(_) => f.write_str("Screenshots"),
             Command::Recordings(_) => f.write_str("Recordings"),
@@ -698,8 +782,11 @@ impl std::fmt::Debug for Command {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// An address in the web window that isn't Steam's, a file or `steam://`.
+    /// An address in the web window that isn't Steam's, a file or `steam://`; or
+    /// the page that does what [`Command::HandOver`] can't.
     WebLink(String),
+    /// Valve's programs did not get this, and why.
+    HandOverFailed { errand: Errand, error: String },
     /// The web window can't show this page, so it is for the browser.
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.
@@ -708,7 +795,16 @@ pub enum Event {
     MaybePaid,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
-    ChatAttachmentFailed(String),
+    ChatUpload { id: u64, state: ChatUpload },
+    /// With Steam's number for the error if it did not take the report, 0 without one.
+    MessageReported { id: u64, result: Result<(), i32> },
+    ProfileFound { who: friends_add::Who, result: Result<Option<model::FoundUser>, String> },
+    PeopleFound { text: String, page: u32, result: Result<model::PeopleSearch, String> },
+    FriendInvite(Result<Option<model::FriendInvite>, String>),
+    /// [`Command::AddFriend`] was not carried out.
+    FriendRequestRefused,
+    FriendInviteRedeemed { steam_id: SteamId, result: Result<(), String> },
+    TradeOfferUrl(Result<String, String>),
     Connecting,
     /// Show this URL as a QR code (it may be replaced by a newer one).
     QrChallenge { url: String },
@@ -735,6 +831,10 @@ pub enum Event {
     Apps(Vec<OwnedApp>),
     /// Full friends list (replaces any earlier one).
     Friends(Vec<(SteamId, Relationship)>),
+    /// Every group the account has to do with, and how (replaces any earlier list).
+    Clans(Vec<(SteamId, community_actions::ClanRelationship)>),
+    /// How many are in a group that invites the account.
+    ClanCounts { clan: SteamId, members: u32, online: u32, in_game: u32 },
     /// Personas whose details changed (friends and yourself).
     Personas(Vec<Persona>),
     /// All your categories of friends.
@@ -764,6 +864,17 @@ pub enum Event {
     /// of a game that isn't yours. Steam tells late, so this is a question: send
     /// the launch again with [`LaunchArgs::copies_anyway`] to start anyway.
     SharedCopyInUse { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, playing: Vec<SteamId> },
+    /// A start or a first install paused because the game has license agreements
+    /// that the player hasn't accepted. Send `then` again once they are.
+    AgreementsWait { app_id: AppId, agreements: Vec<model::Agreement>, then: Box<Command> },
+    /// A start paused because the game has several launch entries. Choose one with
+    /// [`choose_launch_entry`] or [`set_app_launch_entry`], then send the launch
+    /// again with [`LaunchArgs::entry_chosen`].
+    LaunchChoice { app_id: AppId, install_dir: PathBuf, args: LaunchArgs, entries: Vec<model::LaunchOption> },
+    /// A start paused because the game may ask for its product key. Show that, then
+    /// send the launch again with [`LaunchArgs::key_shown`].
+    CdKeyFirst { app_id: AppId, install_dir: PathBuf, args: LaunchArgs },
+    AgreementText { url: String, language: String, result: Result<agreements::Text, String> },
     /// The tools that Steam lists for Linux.
     SteamTools(Vec<tools::Tool>),
     ToolRemoved { app_id: AppId, result: Result<(), String> },
@@ -812,6 +923,7 @@ pub enum Event {
     GroupMessage(GroupMessage),
     GroupMessageDeleted { group_id: GroupChatId, chat_id: ChatRoomId, messages: Vec<(u32, u32)> },
     GroupMessageReaction { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32, ordinal: u32, reaction_type: i32, reaction: String, reactor: SteamId, is_add: bool },
+    Reactors { reaction: GroupReaction, people: Vec<SteamId> },
     GroupAck { group_id: GroupChatId, chat_id: ChatRoomId, timestamp: u32 },
     GroupMemberChanged { group_id: GroupChatId, member: ChatGroupMember, change: i32 },
     GroupRoomsChanged { group_id: GroupChatId, default_chat_id: ChatRoomId, rooms: Vec<ChatRoomChannel> },
@@ -882,6 +994,10 @@ pub enum Event {
     MyReview { app_id: AppId, result: Result<Option<model::UserReview>, String> },
     /// A review was posted (`deleted`: removed) or failed.
     ReviewSaved { app_id: AppId, deleted: bool, result: Result<(), String> },
+    /// The reviews of a game by the friends of `steam_id`.
+    FriendReviews { steam_id: SteamId, app_id: AppId, result: Result<Vec<model::AppReview>, String> },
+    /// Steam took a vote on a review, or refused it.
+    ReviewVoted { review: u64, vote: model::ReviewVote, result: Result<(), String> },
     StoreRecommendations(model::StoreRecommendations),
     TradeOfferSent { partner: SteamId, result: Result<model::TradeOfferSent, String> },
     Groups { steam_id: SteamId, result: Result<Vec<model::UserGroup>, String> },
@@ -897,8 +1013,17 @@ pub enum Event {
     SupportTicket { id: String, result: Result<Vec<model::SupportMessage>, String> },
     AccountSecurity(Result<model::AccountSecurity, String>),
     Devices(Result<Vec<model::SignedInDevice>, String>),
+    Broadcast { steam_id: SteamId, answer: broadcast::Answer },
+    /// The product key of a game, or why there is none. [`State`] doesn't keep
+    /// it: it belongs to the dialog that asked.
+    CdKey { app_id: AppId, result: Result<model::Secret, String> },
     /// Answer to [`Command::SignOutDevice`].
     DeviceSignedOut { id: u64, result: Result<(), String> },
+    /// The other computers that are signed in to the account (full list).
+    RemotePcs(Vec<client_comm::Pc>),
+    /// Whether Steam has passed on what one of them was asked for. Without an
+    /// answer it may have done it all the same.
+    RemotePcAsked { pc: u64, ask: client_comm::Ask, result: Result<(), String> },
     /// A page of purchase history; `more` is true when it continues the list.
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),

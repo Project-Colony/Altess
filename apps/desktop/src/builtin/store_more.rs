@@ -10,6 +10,7 @@ use extensions::Ctx;
 use i18n::t;
 use model::{AppId, Article, SteamId};
 use store::query::{Filters, QueryItem, Sort};
+use store::search::{Order, Search};
 use ui::{Theme, icons, widgets as w};
 
 /// Popular tags offered as quick filters (Steam tag ids).
@@ -197,14 +198,27 @@ impl Store {
             return;
         };
         f.hidden_descriptors = self.hidden.iter().copied().collect();
+        // Steam's button under the tab goes to a search. No order of `Filters` gives its games.
+        let new = ui::steam(t) && id == "new_releases";
         let page = self.section_page.get(id).copied().unwrap_or(0);
         if self.query.as_ref().is_none_or(|(key, p, _)| *key != f || *p != page) {
             let (api, ff) = (self.api.clone(), f.clone());
-            let slot = self.fetch(async move { api.query(&ff, page * 48, 48).await.map(|(items, total)| std::sync::Arc::new((items, Rest::Total(total)))) });
+            let new = new.then(|| Search { popular_new: true, order: Order::Released, adult: self.adult(), ..Default::default() });
+            let slot = self.fetch(async move {
+                let (items, total) = match new {
+                    Some(search) => {
+                        let (mut items, total) = api.results(&search, page * 48).await?;
+                        items.truncate(48);
+                        (items, total)
+                    }
+                    None => api.query(&ff, page * 48, 48).await?,
+                };
+                Ok(std::sync::Arc::new((items, Rest::Total(total))))
+            });
             self.query = Some((f, page, slot));
         }
         let Some((_, _, slot)) = &self.query else { return };
-        let title = i18n::tr_dyn(title);
+        let title = if new { t!("Popular New Releases").to_owned() } else { i18n::tr_dyn(title) };
         match snapshot(slot) {
             None => {
                 w::page_title(ui, t, &title, None);

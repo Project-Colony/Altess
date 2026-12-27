@@ -11,11 +11,12 @@
 //! When the audio connection fails it starts over at 1 after a while, again and
 //! again, as Steam does. What Steam refuses ends the call.
 
-use model::voice::{Call, CallEnd, CallPhase, CallTarget, Participant, VoiceOp, VoiceSettings, VoiceState};
+use model::voice::{Call, CallEnd, CallLine, CallPhase, CallTarget, Participant, VoiceOp, VoiceSettings, VoiceState};
 use model::{SteamId, account_to_steam_id as person, steam_id_to_account as account};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use voice::engine::{EngineEvent, ME, Roster};
+use voice::ring::Chime;
 
 /// Where the audio connection runs (Steam wants this back).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,6 +77,8 @@ pub enum Input {
     ConnectTimeout,
     /// Nobody picked up in time.
     RingTimeout,
+    /// Nobody else was in the call for a long time, and nothing was said.
+    Idle,
     /// The Steam connection dropped.
     Disconnected,
 }
@@ -111,6 +114,15 @@ pub enum Action {
     Ended(CallEnd),
 }
 
+/// What a person hears or reads of a call beside its state. Steam's client has
+/// the same lines and sounds at the same points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    /// For the chat with this friend.
+    Line(SteamId, CallLine),
+    Sound(Chime),
+}
+
 struct Active {
     target: CallTarget,
     phase: CallPhase,
@@ -133,6 +145,8 @@ struct Active {
     roster: Roster,
     no_mic: Option<String>,
     no_speakers: Option<String>,
+    /// The friend was in the call and has left it, but not ended it.
+    left: bool,
 }
 
 /// How long Steam waits before the next attempt, by how many have failed.
@@ -156,12 +170,15 @@ pub struct Machine {
     muted: bool,
     deaf: bool,
     ringing: bool,
+    /// Calls of friends don't get through.
+    dnd: bool,
+    news: Vec<News>,
     pub settings: VoiceSettings,
 }
 
 impl Machine {
     pub fn new(me: SteamId, settings: VoiceSettings) -> Self {
-        Self { me, generation: 0, active: None, incoming: Vec::new(), muted: false, deaf: false, ringing: false, settings }
+        Self { me, generation: 0, active: None, incoming: Vec::new(), muted: false, deaf: false, ringing: false, dnd: false, news: Vec::new(), settings }
     }
 
     pub fn set_me(&mut self, me: SteamId) {
@@ -189,6 +206,16 @@ impl Machine {
         self.active.is_some()
     }
 
+    /// The call is in a channel of a group.
+    pub fn in_room(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| matches!(a.target, CallTarget::Room { .. }))
+    }
+
+    /// What there is to hear and to read since the last time.
+    pub fn take_news(&mut self) -> Vec<News> {
+        std::mem::take(&mut self.news)
+    }
+
     /// What the app shows.
     pub fn state(&self) -> VoiceState {
         let call = self.active.as_ref().map(|a| Call {
@@ -199,6 +226,10 @@ impl Machine {
             deaf: self.deaf,
             mic_problem: a.no_mic.clone(),
             speaker_problem: a.no_speakers.clone(),
+            mine: !a.answered,
+            agreed: a.agreed,
+            again: a.failures > 0 && a.phase == CallPhase::Connecting,
+            left: a.left,
         });
         VoiceState { call, incoming: self.incoming.iter().map(|(f, _)| *f).collect() }
     }
@@ -227,6 +258,7 @@ impl Machine {
                     self.fail("The voice server did not answer".into(), &mut out);
                 }
             }
+            Input::Idle => self.finish(CallEnd::Idle, true, &mut out),
             Input::Disconnected => {
                 self.incoming.clear();
                 if self.active.is_some() {
@@ -272,6 +304,7 @@ impl Machine {
             VoiceOp::Decline(friend) => {
                 if let Some(i) = self.incoming.iter().position(|(f, _)| *f == friend) {
                     let (friend, voice_chat) = self.incoming.remove(i);
+                    self.news.push(News::Line(friend, CallLine::EndedBy(self.me)));
                     out.push(Action::AnswerCall { friend, voice_chat, accept: false });
                 }
             }
@@ -304,8 +337,9 @@ impl Machine {
                 }
                 out.push(Action::SaveSettings);
             }
-            // Neither has to do with a call.
-            VoiceOp::ListDevices | VoiceOp::MicTest(_) => {}
+            VoiceOp::DoNotDisturb(on) => self.dnd = on,
+            // None of them has to do with a call.
+            VoiceOp::NewRoom { .. } | VoiceOp::ListDevices | VoiceOp::MicTest(_) => {}
         }
     }
 
@@ -349,6 +383,7 @@ impl Machine {
             roster: Roster::default(),
             no_mic: None,
             no_speakers: None,
+            left: false,
         });
     }
 
@@ -380,6 +415,18 @@ impl Machine {
                 CallTarget::Room { group, room } => Action::LeaveRoom { group, room },
             });
         }
+        if let CallTarget::Friend(friend) = a.target {
+            let line = match why {
+                CallEnd::Declined => Some(CallLine::EndedBy(friend)),
+                _ if tell_steam => Some(CallLine::EndedBy(self.me)),
+                CallEnd::Finished => Some(CallLine::Ended),
+                _ => None,
+            };
+            self.news.extend(line.map(|line| News::Line(friend, line)));
+        }
+        if why == CallEnd::Declined || why == CallEnd::Finished && !tell_steam && a.agreed {
+            self.news.push(News::Sound(Chime::Leave));
+        }
         out.push(Action::Transmit(false));
         out.push(Action::StopEngine);
         out.push(Action::Ended(why));
@@ -399,7 +446,7 @@ impl Machine {
         out.push(Action::StopEngine);
         out.push(Action::RetryIn(wait(old.failures)));
         let mut people = old.people;
-        people.values_mut().for_each(|p| p.talking = false);
+        people.values_mut().for_each(|p| p.loud = 0);
         self.active = Some(Active {
             phase: CallPhase::Connecting,
             voice_chat: old.voice_chat.filter(|_| old.agreed),
@@ -430,9 +477,9 @@ impl Machine {
             }
             EngineEvent::Speakers(work) => a.no_speakers = work.err(),
             EngineEvent::Talking(list) => {
-                let talking: Vec<SteamId> = list.iter().filter_map(|s| if *s == ME { Some(me) } else { a.roster.account(*s).map(person) }).collect();
+                let talking: Vec<(SteamId, u8)> = list.iter().filter_map(|(s, loud)| Some((if *s == ME { me } else { a.roster.account(*s).map(person)? }, *loud))).collect();
                 for p in a.people.values_mut() {
-                    p.talking = talking.contains(&p.steam_id);
+                    p.loud = talking.iter().find(|t| t.0 == p.steam_id).map_or(0, |t| t.1);
                 }
             }
             EngineEvent::Muted(muted) => {
@@ -484,6 +531,9 @@ impl Machine {
             Reply::Requested(Ok(voice_chat)) => {
                 if let Some(a) = &mut self.active {
                     a.voice_chat = a.voice_chat.or(Some(voice_chat));
+                    if let CallTarget::Friend(friend) = a.target {
+                        self.news.push(News::Line(friend, CallLine::Called));
+                    }
                 }
             }
             Reply::Reported(Ok(())) => {
@@ -544,7 +594,13 @@ impl Machine {
                 // You're both calling each other: that's a call.
                 if self.active.as_ref().is_some_and(|a| a.target == CallTarget::Friend(from)) {
                     self.accept(from, voice_chat, out);
-                } else if let Some(ringing) = self.incoming.iter_mut().find(|(f, _)| *f == from) {
+                    return;
+                }
+                if self.dnd {
+                    return;
+                }
+                self.news.push(News::Line(from, CallLine::Calls));
+                if let Some(ringing) = self.incoming.iter_mut().find(|(f, _)| *f == from) {
                     // They began again, and wait in the new call.
                     ringing.1 = voice_chat;
                 } else {
@@ -558,6 +614,7 @@ impl Machine {
                     return;
                 }
                 if accepted {
+                    self.news.push(News::Sound(Chime::Join));
                     a.voice_chat = Some(voice_chat);
                     a.agreed = true;
                     if a.phase == CallPhase::Ringing
@@ -574,6 +631,10 @@ impl Machine {
                 if self.is_ours(voice_chat)
                     && let Some(a) = &mut self.active
                 {
+                    a.left &= a.target != CallTarget::Friend(user);
+                    if matches!(a.target, CallTarget::Room { .. }) && user != self.me && !a.people.contains_key(&user) {
+                        self.news.push(News::Sound(Chime::Join));
+                    }
                     a.people.entry(user).or_insert(Participant { steam_id: user, ..Default::default() });
                 }
             }
@@ -582,7 +643,10 @@ impl Machine {
                     && user != self.me
                     && let Some(a) = &mut self.active
                 {
-                    a.people.remove(&user);
+                    a.left |= a.target == CallTarget::Friend(user);
+                    if a.people.remove(&user).is_some() && matches!(a.target, CallTarget::Room { .. }) {
+                        self.news.push(News::Sound(Chime::Leave));
+                    }
                 }
             }
             Notice::Status { voice_chat, user, muted, deaf, no_mic } => {
@@ -594,7 +658,10 @@ impl Machine {
                 }
             }
             Notice::Ended { voice_chat } => {
-                self.incoming.retain(|(_, v)| *v != voice_chat);
+                for (friend, _) in self.incoming.extract_if(.., |(_, v)| *v == voice_chat) {
+                    self.news.push(News::Line(friend, CallLine::EndedBy(friend)));
+                    self.news.push(News::Sound(Chime::Leave));
+                }
                 if self.is_ours(voice_chat) {
                     self.finish(CallEnd::Finished, false, out);
                 }
@@ -862,12 +929,12 @@ mod tests {
         notice(&mut m, Notice::UserJoined { voice_chat: 77, user: FRIEND });
         let a = notice(&mut m, Notice::Remote { kind: "offer".into(), version: 3, streams: vec![(500, 2)] });
         assert_eq!(a, [Action::Speakers(vec![500]), Action::PersonGain(500, 1.0), Action::Acknowledge { version: 3, session: SESSION }]);
-        m.handle(Input::Engine(EngineEvent::Talking(vec![ME, 500])));
+        m.handle(Input::Engine(EngineEvent::Talking(vec![(ME, 30), (500, 80)])));
         let c = m.state().call.unwrap();
-        assert!(c.people.iter().all(|p| p.talking), "{:?}", c.people);
-        m.handle(Input::Engine(EngineEvent::Talking(vec![500])));
+        assert_eq!(c.people.iter().map(|p| p.loud).collect::<Vec<_>>(), [30, 80]);
+        m.handle(Input::Engine(EngineEvent::Talking(vec![(500, 80)])));
         let c = m.state().call.unwrap();
-        assert!(!c.people.iter().find(|p| p.steam_id == ME_ID).unwrap().talking);
+        assert_eq!(c.people.iter().find(|p| p.steam_id == ME_ID).unwrap().loud, 0);
     }
 
     #[test]
@@ -1199,5 +1266,81 @@ mod tests {
         assert_eq!(set(0.0, 1.0), (true, false));
         assert_eq!(set(0.0, 0.0), (true, true));
         assert_eq!(set(0.4, 0.4), (false, false));
+    }
+
+    #[test]
+    fn a_call_leaves_lines_and_sounds_as_in_steam() {
+        use CallLine::{Called, Calls, Ended, EndedBy};
+        let line = |l| News::Line(FRIEND, l);
+        let (join, leave) = (News::Sound(Chime::Join), News::Sound(Chime::Leave));
+        // They call, and give up, or I do not want to.
+        let mut m = machine();
+        notice(&mut m, Notice::CallRequested { voice_chat: 5, from: FRIEND });
+        assert_eq!(m.take_news(), [line(Calls)]);
+        notice(&mut m, Notice::Ended { voice_chat: 5 });
+        assert_eq!(m.take_news(), [line(EndedBy(FRIEND)), leave.clone()]);
+        notice(&mut m, Notice::CallRequested { voice_chat: 6, from: FRIEND });
+        op(&mut m, VoiceOp::Decline(FRIEND));
+        assert_eq!(m.take_news(), [line(Calls), line(EndedBy(ME_ID))]);
+        // I call: they do not want to, or pick up and hang up later.
+        for accepted in [false, true] {
+            op(&mut m, VoiceOp::CallFriend(FRIEND));
+            link_up(&mut m);
+            assert_eq!(m.take_news(), [], "Steam has not rung them yet");
+            reply(&mut m, Reply::Requested(Ok(7)));
+            assert_eq!(m.take_news(), [line(Called)]);
+            notice(&mut m, Notice::CallResponse { voice_chat: 7, from: FRIEND, accepted });
+            assert_eq!(m.take_news(), if accepted { vec![join.clone()] } else { vec![line(EndedBy(FRIEND)), leave.clone()] });
+        }
+        reply(&mut m, Reply::Reported(Ok(())));
+        notice(&mut m, Notice::Ended { voice_chat: 7 });
+        assert_eq!(m.take_news(), [line(Ended), leave.clone()]);
+        // I hang up before they answer.
+        op(&mut m, VoiceOp::CallFriend(FRIEND));
+        op(&mut m, VoiceOp::Leave);
+        assert_eq!(m.take_news(), [line(EndedBy(ME_ID))]);
+        // In a channel there are only sounds, and none for myself.
+        in_room(&mut m);
+        notice(&mut m, Notice::UserJoined { voice_chat: 77, user: ME_ID });
+        notice(&mut m, Notice::UserJoined { voice_chat: 77, user: OTHER });
+        notice(&mut m, Notice::UserLeft { voice_chat: 77, user: OTHER });
+        assert_eq!(m.take_news(), [join, leave]);
+        op(&mut m, VoiceOp::Leave);
+        assert_eq!(m.take_news(), []);
+    }
+
+    #[test]
+    fn the_state_tells_who_began_and_who_has_left() {
+        let mut m = machine();
+        let told = |m: &Machine| m.state().call.map(|c| (c.mine, c.agreed, c.again, c.left)).unwrap();
+        op(&mut m, VoiceOp::CallFriend(FRIEND));
+        assert_eq!(told(&m), (true, false, false, false));
+        m.handle(Input::Engine(EngineEvent::Failed("cut".into())));
+        assert_eq!(told(&m), (true, false, true, false));
+        op(&mut m, VoiceOp::Leave);
+
+        notice(&mut m, Notice::CallRequested { voice_chat: 5, from: FRIEND });
+        op(&mut m, VoiceOp::Accept(FRIEND));
+        notice(&mut m, Notice::UserJoined { voice_chat: 5, user: FRIEND });
+        assert_eq!(told(&m), (false, true, false, false));
+        notice(&mut m, Notice::UserLeft { voice_chat: 5, user: FRIEND });
+        assert_eq!(told(&m), (false, true, false, true));
+        notice(&mut m, Notice::UserJoined { voice_chat: 5, user: FRIEND });
+        assert_eq!(told(&m), (false, true, false, false));
+    }
+
+    #[test]
+    fn nobody_gets_through_to_somebody_who_wants_no_calls() {
+        let mut m = machine();
+        op(&mut m, VoiceOp::DoNotDisturb(true));
+        assert!(notice(&mut m, Notice::CallRequested { voice_chat: 5, from: FRIEND }).is_empty());
+        assert_eq!((m.state(), m.take_news()), (VoiceState::default(), vec![]));
+        // Whom I call myself does.
+        op(&mut m, VoiceOp::CallFriend(FRIEND));
+        assert!(notice(&mut m, Notice::CallRequested { voice_chat: 5, from: FRIEND }).contains(&Action::AnswerCall { friend: FRIEND, voice_chat: 5, accept: true }));
+        op(&mut m, VoiceOp::Leave);
+        op(&mut m, VoiceOp::DoNotDisturb(false));
+        notice(&mut m, Notice::CallRequested { voice_chat: 6, from: FRIEND });
+        assert_eq!(m.state().incoming, [FRIEND]);
     }
 }

@@ -58,6 +58,8 @@ enum View {
     Points,
     Wishlist,
     Cart,
+    /// In the Steam interface only.
+    Charts(store::charts::Chart),
 }
 
 pub struct Store {
@@ -79,6 +81,8 @@ pub struct Store {
     egui: egui::Context,
     api: StoreClient,
     front: Option<Shared<Arc<StoreFront>>>,
+    /// When it was asked for (unix seconds).
+    front_asked: u64,
     details: HashMap<AppId, Shared<Arc<Details>>>,
     browse: HashMap<AppId, Shared<Arc<BrowseInfo>>>,
     /// Games whose details, info, players and price history are kept.
@@ -199,6 +203,7 @@ impl Store {
             egui,
             api: StoreClient::default(),
             front: None,
+            front_asked: unix_now(),
             details: HashMap::new(),
             browse: HashMap::new(),
             recent: super::RecentApps::new(24),
@@ -527,6 +532,9 @@ impl Store {
         self.micro = Default::default();
         self.suggest.open = false;
         self.steam.close_menu();
+        if let View::Charts(_) = view {
+            self.steam_charts_opened();
+        }
         if let View::App(_) | View::Discovery(_) = view {
             self.shot = 0;
             self.shot_centered = None;
@@ -569,6 +577,9 @@ impl Store {
             View::Points => format!("{STORE}/points/shop"),
             View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
             View::Cart => format!("{STORE}/cart/"),
+            // The website has no address of its own for the daily players.
+            View::Charts(store::charts::Chart::Played { .. }) => format!("{STORE}/charts/mostplayed"),
+            View::Charts(chart) => format!("{STORE}/charts/{}", chart.path()),
         }
     }
 
@@ -638,10 +649,7 @@ impl Store {
         if !self.sync_locale(ctx) {
             return None;
         }
-        if self.front.is_none() {
-            let api = self.api.clone();
-            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
-        }
+        self.ask_front();
         self.flush_ratings();
         self.front_data()
     }
@@ -717,6 +725,10 @@ impl Extension for Store {
         if let Some(r) = &mut self.reviews {
             r.on_event(event, ctx);
         }
+        self.steam_voted(event);
+        if let client::Event::ReviewVoted { result: Err(e), .. } = event {
+            ctx.toast(i18n::tr_dyn(e));
+        }
         if let client::Event::Wishlist(_) = event {
             self.wish.pending = None;
         }
@@ -784,6 +796,7 @@ impl Extension for Store {
             }
             Some("wishlist") => self.open(View::Wishlist),
             Some("cart") => self.open(View::Cart),
+            Some(a) if a.starts_with("charts:") => self.open(View::Charts(store::charts::Chart::from_path(&a[7..]).unwrap_or_default())),
             Some(a) => {
                 if let Ok(id) = a.trim_start_matches("app:").parse() {
                     self.open(View::App(id));
@@ -827,10 +840,7 @@ impl Extension for Store {
             ctx.send(client::Command::LoadWishlist);
             ctx.send(client::Command::LoadCart);
         }
-        if self.front.is_none() {
-            let api = self.api.clone();
-            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
-        }
+        self.ask_front();
         let url = self.page_url(ctx.state.steam_id);
         crate::links::page_url_menu(ui, &url);
         w::page_scroll(ui, egui::ScrollArea::vertical().id_salt(("store", view_key(&self.view))).auto_shrink([false, false])).show(ui, |ui| {
@@ -872,6 +882,8 @@ impl Extension for Store {
                 },
                 View::App(id) => self.app_page(ui, &t, ctx, id),
                 View::Discovery(pos) => self.discovery_page(ui, &t, ctx, pos),
+                // After a change of the theme: the others have no such page.
+                View::Charts(_) => self.open(View::Home),
                 view => {
                     ui.add_space(8.0);
                     w::centered(ui, 1200.0, 28.0, |ui| {
@@ -887,7 +899,7 @@ impl Extension for Store {
                             View::Points => self.points_page(ui, &t, ctx),
                             View::Wishlist => self.wishlist_page(ui, &t, ctx),
                             View::Cart => self.cart_page(ui, &t, ctx),
-                            View::App(_) | View::Discovery(_) => {}
+                            View::App(_) | View::Discovery(_) | View::Charts(_) => {}
                         }
                         ui.add_space(40.0);
                     });
@@ -983,6 +995,7 @@ impl Extension for Store {
     }
 
     fn save(&self) -> Option<String> {
+        super::chat_cards::hide(self.hidden.iter().copied());
         let f = self.ai_flagged.lock().unwrap();
         serde_json::to_string(&Saved {
             hidden: self.hidden.iter().copied().collect(),
@@ -1006,6 +1019,7 @@ impl Extension for Store {
             // Older format: just the hidden descriptors.
             self.hidden = h;
         }
+        super::chat_cards::hide(self.hidden.iter().copied());
     }
 }
 
@@ -1021,6 +1035,7 @@ fn view_key(v: &View) -> String {
         View::Points => "points".into(),
         View::Wishlist => "wishlist".into(),
         View::Cart => "cart".into(),
+        View::Charts(chart) => format!("charts:{}", chart.path()),
     }
 }
 
@@ -1079,6 +1094,14 @@ fn plan_subnav_middle(available_width: f32, right_tabs_width: f32, saved_tab_wid
 }
 
 impl Store {
+    fn ask_front(&mut self) {
+        if self.front.is_none() {
+            let api = self.api.clone();
+            self.front = Some(self.fetch(async move { api.front().await.map(Arc::new) }));
+            self.front_asked = unix_now();
+        }
+    }
+
     fn front_data(&self) -> Option<Result<Arc<StoreFront>, String>> {
         match &*self.front.as_ref()?.lock().unwrap() {
             Load::Loading => None,
@@ -2334,6 +2357,7 @@ fn view_arg(view: &View) -> Option<String> {
         View::Points => Some("points".into()),
         View::Wishlist => Some("wishlist".into()),
         View::Cart => Some("cart".into()),
+        View::Charts(chart) => Some(format!("charts:{}", chart.path())),
     }
 }
 
