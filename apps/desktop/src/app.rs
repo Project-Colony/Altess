@@ -343,9 +343,9 @@ impl ExitWait {
     }
 }
 
-/// The game that the question before exiting is about, as long as it runs.
-fn still_runs(game: Option<model::AppId>, state: &client::State) -> Option<model::AppId> {
-    game.filter(|id| state.playing == Some(*id))
+/// Those of `games` that still run. The saves of one that has closed are sent.
+fn still_run<'a>(games: &'a [model::AppId], state: &'a client::State) -> impl Iterator<Item = model::AppId> + 'a {
+    games.iter().copied().filter(|id| !state.cloud_sending.contains(id))
 }
 
 /// Whether a later start of Aurora brings up the window. An exit that waits is
@@ -441,7 +441,8 @@ pub struct SteamApp {
     pub(crate) confirm_exit: bool,
     /// The running game that this question is about too: Aurora wouldn't be
     /// there to send its saves.
-    exit_game: Option<model::AppId>,
+    exit_games: Vec<model::AppId>,
+    exit_looked: std::time::Instant,
     pub(crate) exit_wait: Option<ExitWait>,
     /// What the computer is to do, until the system answers. `None`: it wasn't
     /// asked yet.
@@ -715,7 +716,8 @@ impl SteamApp {
             cart_count: None,
             confirm_exit: false,
             tray_game: false,
-            exit_game: None,
+            exit_games: Vec::new(),
+            exit_looked: std::time::Instant::now(),
             exit_wait: None,
             power: None,
             web_game: None,
@@ -1874,8 +1876,9 @@ impl SteamApp {
 
     /// Whether there is something to ask before exiting.
     pub(crate) fn exit_asks(&mut self) -> bool {
-        self.exit_game = self.saves_to_come().and_then(|(id, closed)| (!closed).then_some(id));
-        self.downloading() || self.exit_game.is_some()
+        self.exit_games = client::offline::still_open(self.state.steam_id);
+        self.exit_looked = std::time::Instant::now();
+        self.downloading() || !self.exit_games.is_empty()
     }
 
     /// The game whose saves Aurora sends once it has closed, and whether it has.
@@ -1887,17 +1890,29 @@ impl SteamApp {
     }
 
     /// Whether the question before exiting still has a reason. The download can
-    /// end and the game can close while it is open.
-    pub(crate) fn exit_still_asks(&self) -> bool {
-        self.downloading() || still_runs(self.exit_game, &self.state).is_some()
+    /// end and the games can close while it is open.
+    pub(crate) fn exit_still_asks(&mut self, ctx: &egui::Context) -> bool {
+        const LOOK: std::time::Duration = std::time::Duration::from_secs(3);
+        if !self.exit_games.is_empty() {
+            // Nothing tells of a game that an earlier Aurora has started.
+            ctx.request_repaint_after(LOOK);
+            if self.exit_looked.elapsed() >= LOOK {
+                return self.exit_asks();
+            }
+        }
+        self.downloading() || still_run(&self.exit_games, &self.state).next().is_some()
     }
 
     /// What the question before exiting says, one text for each reason to ask.
     pub(crate) fn exit_reasons(&self) -> Vec<String> {
         let download = self.downloading().then(|| i18n::t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = self.downloading_name()));
-        let game = still_runs(self.exit_game, &self.state).and_then(|id| self.state.app_name(id));
-        let game = game.map(|name| i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora.", game = name));
-        download.into_iter().chain(game).collect()
+        let games: Vec<_> = still_run(&self.exit_games, &self.state).map(|id| self.state.app_name(id).map_or_else(|| id.to_string(), String::from)).collect();
+        let games = match &games[..] {
+            [] => None,
+            [name] => Some(i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora.", game = name)),
+            _ => Some(i18n::t!("These games are still running: {games}. If you exit now, their saves won't be sent to Steam Cloud when they close. They are sent the next time you open Aurora.", games = games.join(", "))),
+        };
+        download.into_iter().chain(games).collect()
     }
 
     /// What the exit waits for.
@@ -1974,7 +1989,7 @@ impl SteamApp {
     }
 
     fn exit_dialog(&mut self, ctx: &egui::Context) {
-        if self.confirm_exit && !self.exit_still_asks() {
+        if self.confirm_exit && !self.exit_still_asks(ctx) {
             self.answer_exit(ctx, ExitAnswer::Exit);
         }
         if ui::steam(&self.prefs.theme) && crate::steam::launch::exit_dialog(self, ctx) {
@@ -2864,7 +2879,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_runs, wants_window, way};
+    use super::{ChatTarget, Event, ExitWait, News, Power, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, still_run, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2950,13 +2965,13 @@ mod tests {
     #[test]
     fn the_question_before_exiting_ends_with_its_game() {
         let mut state = State::default();
+        let run = |state: &State| still_run(&[620, 440], state).collect::<Vec<_>>();
         state.apply(&Event::GameStarted { app_id: 620 });
-        assert_eq!(still_runs(Some(620), &state), Some(620));
-        assert_eq!(still_runs(None, &state), None, "a game whose saves the official client sends");
-        state.apply(&Event::GameStopped { app_id: 620 });
-        assert_eq!(still_runs(Some(620), &state), None);
-        state.apply(&Event::GameStarted { app_id: 440 });
-        assert_eq!(still_runs(Some(620), &state), None, "another one");
+        assert_eq!(run(&state), [620, 440], "also the one that isn't the last that was started");
+        state.apply(&Event::CloudSyncing { app_id: 440, sends: true });
+        assert_eq!(run(&state), [620]);
+        state.apply(&Event::CloudSyncing { app_id: 620, sends: true });
+        assert!(run(&state).is_empty());
     }
 
     #[test]

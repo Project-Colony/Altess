@@ -180,6 +180,12 @@ pub fn cloud_open(steam_id: SteamId) -> Vec<(AppId, PathBuf)> {
     read(&cloud_open_path(steam_id)).unwrap_or_default()
 }
 
+/// The games of that list that still run, also those that an earlier Aurora has
+/// left running. This reads `/proc` for about a tenth of a second for each game.
+pub fn still_open(steam_id: SteamId) -> Vec<AppId> {
+    cloud_open(steam_id).into_iter().filter(|(_, dir)| crate::launch::in_use(dir)).map(|(app, _)| app).collect()
+}
+
 pub fn add_cloud_open(steam_id: SteamId, app_id: AppId, install_dir: &Path) {
     note_game(&cloud_open_path(steam_id), app_id, Some(install_dir));
 }
@@ -351,6 +357,29 @@ mod tests {
         assert_eq!(playtime_totals(&after), vec![(440, 180, 0), (730, 90, 90)]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn every_game_that_runs_is_known_before_an_exit() {
+        const ME: SteamId = 76561197960265728 + 4_100_000_077;
+        let root = tempfile::tempdir().unwrap();
+        let dirs = [1, 2, 3].map(|app| root.path().join(app.to_string()));
+        let mut runs = Vec::new();
+        for (app, dir) in (1..).zip(&dirs) {
+            std::fs::create_dir(dir).unwrap();
+            add_cloud_open(ME, app, dir);
+            if app != 2 {
+                runs.push(std::process::Command::new("sleep").arg("60").current_dir(dir).spawn().unwrap());
+            }
+        }
+        assert_eq!(still_open(ME), [1, 3], "two at a time, and not the one that has closed");
+        for mut run in runs {
+            let _ = run.kill();
+            let _ = run.wait();
+        }
+        assert!(still_open(ME).is_empty());
+        (1..=3).for_each(|app| _ = remove_cloud_open(ME, app));
     }
 
     #[test]
