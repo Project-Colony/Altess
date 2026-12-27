@@ -15,6 +15,8 @@ const MAX_CONCEAL: u32 = 5;
 const TALKING_LEVEL: f32 = 0.012;
 /// Frames someone still counts as talking after they go quiet (300 ms).
 const TALKING_HOLD: u32 = 15;
+/// Nobody beyond this many is heard: each one needs a decoder, about 130 KB.
+const MOST_SPEAKERS: usize = 100;
 
 struct Speaker {
     decoder: Decoder,
@@ -129,6 +131,8 @@ impl Speaker {
 /// Everyone we're hearing, by their stream number (SSRC).
 #[derive(Default)]
 pub struct Mixer {
+    /// The streams that Steam has named.
+    expected: Vec<u32>,
     speakers: HashMap<u32, Speaker>,
     gains: HashMap<u32, f32>,
     master: f32,
@@ -140,7 +144,11 @@ impl Mixer {
         Self { master, ..Default::default() }
     }
 
+    /// A packet of a stream that nobody has named is dropped.
     pub fn push(&mut self, ssrc: u32, seq: u64, payload: &[u8]) {
+        if !self.expected.contains(&ssrc) {
+            return;
+        }
         if !self.speakers.contains_key(&ssrc) {
             let gain = self.gains.get(&ssrc).copied().unwrap_or(1.0);
             match Speaker::new(gain) {
@@ -175,9 +183,13 @@ impl Mixer {
         self.deaf = deaf;
     }
 
-    /// Forget streams that are gone.
-    pub fn retain(&mut self, ssrcs: &[u32]) {
-        self.speakers.retain(|id, _| ssrcs.contains(id));
+    /// The streams to play, replacing the last list. The others are forgotten.
+    pub fn expect(&mut self, ssrcs: &[u32]) {
+        if ssrcs.len() > MOST_SPEAKERS {
+            tracing::warn!("voice: {} people, and only {MOST_SPEAKERS} are heard", ssrcs.len());
+        }
+        self.expected = ssrcs.iter().take(MOST_SPEAKERS).copied().collect();
+        self.speakers.retain(|id, _| self.expected.contains(id));
     }
 
     /// The next 20 ms of everyone together.
@@ -213,6 +225,13 @@ mod tests {
     use super::*;
     use crate::codec::Encoder;
     use crate::testing::{pitch, tone};
+
+    /// One that plays the streams 1 and 2.
+    fn mixer() -> Mixer {
+        let mut m = Mixer::new(1.0);
+        m.expect(&[1, 2]);
+        m
+    }
 
     fn packets(hz: f32, n: usize) -> Vec<Vec<u8>> {
         let mut e = Encoder::new().unwrap();
@@ -256,7 +275,7 @@ mod tests {
 
     #[test]
     fn waits_for_a_cushion_then_plays() {
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         let ps = packets(440.0, 40);
         m.push(1, 100, &ps[0]);
         assert_eq!(loudness(&pull_all(&mut m, 1)), 0.0, "one packet isn't enough to start");
@@ -271,7 +290,7 @@ mod tests {
     #[test]
     fn out_of_order_packets_play_in_order() {
         let ps = packets(440.0, 60);
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         let mut heard = Vec::new();
         for chunk in (0..60u64).collect::<Vec<_>>().chunks(2) {
             for &i in chunk.iter().rev() {
@@ -286,7 +305,7 @@ mod tests {
     #[test]
     fn a_lost_packet_doesnt_stop_the_sound() {
         let ps = packets(440.0, 60);
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         let mut heard = Vec::new();
         for i in 0..60u64 {
             if i != 30 {
@@ -301,13 +320,13 @@ mod tests {
     #[test]
     fn volume_per_person_and_deafen() {
         let ps = packets(440.0, 50);
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         m.set_gain(1, 0.0);
         let heard = play(&mut m, &[(1, &ps)]);
         assert_eq!(loudness(&heard), 0.0, "person 1 is at zero");
         assert_eq!(m.talking(), [1], "still shown as talking when turned down");
 
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         let heard = play(&mut m, &[(2, &ps[..40])]);
         assert!(loudness(&heard[FRAME * 8..]) > 0.1);
         m.set_deaf(true);
@@ -322,7 +341,7 @@ mod tests {
     fn nothing_is_lost_when_somebody_talks_again_after_a_short_pause() {
         for pause in 1..=MAX_CONCEAL as usize + 2 {
             let (before, after) = (packets(440.0, 20), packets(1000.0, 20));
-            let mut m = Mixer::new(1.0);
+            let mut m = mixer();
             play(&mut m, &[(1, &before)]);
             // The sender is silent, and its packet numbers stand still.
             pull_all(&mut m, PREBUFFER + pause);
@@ -341,7 +360,7 @@ mod tests {
     #[test]
     fn a_gap_is_hidden_once() {
         let ps = packets(440.0, 60);
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         play(&mut m, &[(1, &ps[..30])]);
         // Three packets are lost, and nothing else comes until the next one.
         pull_all(&mut m, PREBUFFER + 3);
@@ -353,7 +372,7 @@ mod tests {
     #[test]
     fn two_people_are_mixed() {
         let (a, b) = (packets(300.0, 50), packets(1000.0, 50));
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         let all = play(&mut m, &[(1, &a), (2, &b)]);
         assert_eq!(m.talking(), [1, 2]);
         let hz = pitch(&all[FRAME * 10..]);
@@ -361,9 +380,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_streams_that_were_named_are_played() {
+        let ps = packets(440.0, 3);
+        let mut m = Mixer::new(1.0);
+        let fill = |m: &mut Mixer| (0..1000).for_each(|s| m.push(s, 0, &ps[0]));
+        fill(&mut m);
+        assert!(m.speakers.is_empty());
+        m.expect(&[7, 8]);
+        fill(&mut m);
+        assert_eq!(m.speakers.len(), 2);
+        m.expect(&[8]);
+        m.push(7, 1, &ps[1]);
+        assert_eq!(m.speakers.keys().collect::<Vec<_>>(), [&8], "a late packet does not bring somebody back");
+        m.expect(&(0..1000).collect::<Vec<_>>());
+        fill(&mut m);
+        assert_eq!(m.speakers.len(), MOST_SPEAKERS);
+    }
+
+    #[test]
     fn falling_far_behind_skips_ahead() {
         let ps = packets(440.0, 60);
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         for (i, p) in ps.iter().enumerate() {
             m.push(1, i as u64, p);
         }
@@ -374,7 +411,7 @@ mod tests {
     #[test]
     fn a_person_who_stops_goes_quiet() {
         let ps = packets(440.0, 12);
-        let mut m = Mixer::new(1.0);
+        let mut m = mixer();
         for (i, p) in ps.iter().enumerate() {
             m.push(1, i as u64, p);
         }

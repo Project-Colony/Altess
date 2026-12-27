@@ -27,7 +27,9 @@ pub trait Transport: Send {
     /// Take the server's answer and begin to connect.
     fn apply_answer(&mut self, answer: &Description) -> Result<(), String>;
 
-    /// The people we should expect audio from, replacing the last list.
+    /// The people we should expect audio from, replacing the last list. Before
+    /// that it is the one of the answer. Packets of any other stream are to be
+    /// dropped here, before they cost anything; the mixer ignores them too.
     fn expect_speakers(&mut self, ssrcs: &[u32]);
 
     /// Queue one Opus packet to send.

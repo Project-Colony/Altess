@@ -101,7 +101,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `link` already has the server's answer.
+    /// `link` already has the server's answer. Nobody is heard before
+    /// [`Engine::set_speakers`] has named them.
     pub fn start(link: Box<dyn Transport>, config: EngineConfig, backend: Box<dyn Backend>, on_event: OnEvent) -> Self {
         let mut mixer = Mixer::new(config.output_gain);
         mixer.set_deaf(config.deaf);
@@ -255,7 +256,7 @@ fn run(mut link: Box<dyn Transport>, mut config: EngineConfig, backend: Box<dyn 
             match c {
                 Control::Speakers(list) => {
                     link.expect_speakers(&list);
-                    shared.mixer.lock().unwrap().retain(&list);
+                    shared.mixer.lock().unwrap().expect(&list);
                 }
                 Control::Mute(muted) => mic.muted = muted,
                 Control::Tune(new) => {
@@ -384,6 +385,7 @@ mod tests {
         link.apply_answer(&Description::from_json(&answer).unwrap()).unwrap();
         let (tx, events) = mpsc::channel();
         let engine = Engine::start(link, config, Box::new(sound.clone()), Box::new(move |e| _ = tx.send(e)));
+        engine.set_speakers(vec![ECHO_SSRC]);
         Call { engine, events, sound, server, ssrc }
     }
 

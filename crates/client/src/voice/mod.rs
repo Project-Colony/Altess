@@ -244,14 +244,16 @@ impl Runner {
         let answer = Description::from_json(answer).map_err(|e| format!("Couldn't read Steam's answer: {e}"))?;
         link.apply_answer(&answer)?;
         let tx = self.tx.clone();
-        self.engine = Some(Engine::start(
+        let engine = Engine::start(
             link,
             config(m),
             (self.parts.sound)(),
             Box::new(move |e| {
                 let _ = tx.send(Msg::ForCall(generation, Input::Engine(e)));
             }),
-        ));
+        );
+        engine.set_speakers(answer.ssrcs);
+        self.engine = Some(engine);
         Ok(())
     }
 
