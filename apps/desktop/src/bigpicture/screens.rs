@@ -1180,6 +1180,12 @@ fn friend_groups(state: &client::State, id: AppId) -> Vec<(&'static str, &'stati
     groups
 }
 
+/// The same in every group: the focus stays with a friend who starts or stops
+/// playing. Only the wishlist can have somebody who is in another group too.
+fn friend_card_id(group: &str, friend: model::SteamId) -> Id {
+    Id::unique(("bp-game-friend", group == "wishlist", friend))
+}
+
 /// How long a friend has played: the past two weeks, then in all.
 fn friend_times(f: &PlayTime) -> Vec<String> {
     let mut out = Vec::new();
@@ -1199,8 +1205,7 @@ fn game_friends(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, mut y: f32, id:
     for (key, title, friends) in friend_groups(&f.app.state, id) {
         y += 10.0 * s;
         heading(ui, f, &mut y, title);
-        // Somebody who plays the game can have it on their wishlist too.
-        let card = |i: usize| Id::unique(("bp-game-friend", key, friends[i].steam_id));
+        let card = |i: usize| friend_card_id(key, friends[i].steam_id);
         let tiles = shelf(bp, ui, f, &mut y, &format!("friends-{key}"), friends.len(), vec2(480.0 * s, 132.0 * s), card);
         for (i, r, hit) in tiles {
             let fr = f.app.state.persona(friends[i].steam_id);
@@ -2768,6 +2773,15 @@ mod friends_tests {
         state.apply(&client::Event::GamePage { steam_id: state.steam_id, app_id: 620, part: client::game_page::Part::Friends(known) });
         assert_eq!(keys(&state), ["playing", "own", "wishlist"]);
         assert_eq!(friend_groups(&state, 620)[0].2, [ferris], "with the hours that Steam knows");
+        // Ferris closes the game: another group, the same card.
+        let cards = |state: &client::State| friend_groups(state, 620).into_iter().map(|(key, _, f)| (key, friend_card_id(key, f[0].steam_id))).collect::<Vec<_>>();
+        let before = cards(&state);
+        assert_eq!(before.iter().map(|c| c.1).collect::<std::collections::HashSet<_>>().len(), 3, "no two cards share an id");
+        let left = model::Persona { game_app_id: None, ..state.persona(ferris.steam_id) };
+        state.apply(&client::Event::Personas(vec![left]));
+        let after = cards(&state);
+        assert_eq!((before[0].0, after[0].0), ("playing", "recent"));
+        assert_eq!(before[0].1, after[0].1);
     }
 
     #[test]
