@@ -427,7 +427,7 @@ impl Downloads {
         }
         let n = queue.len();
         let mut rects = Vec::with_capacity(n);
-        let mut moved: Option<Vec<model::AppId>> = None;
+        let mut moved: Option<(Vec<model::AppId>, model::AppId)> = None;
         for (i, &id) in queue.iter().enumerate() {
             let name = ctx.state.app_name(id).unwrap_or_default().to_string();
             let dragged = self.dragging == Some(id);
@@ -450,16 +450,16 @@ impl Downloads {
                     let mut order = queue.clone();
                     if ui.add_enabled_ui(i + 1 < n, |ui| w::icon_button(ui, t, icons::CARET_DOWN, t!("Move down"), false, 0)).inner.clicked() {
                         order.swap(i, i + 1);
-                        moved = Some(order.clone());
+                        moved = Some((order.clone(), id));
                     }
                     if ui.add_enabled_ui(i > 0, |ui| w::icon_button(ui, t, icons::CARET_UP, t!("Move up"), false, 0)).inner.clicked() {
                         order.swap(i, i - 1);
-                        moved = Some(order.clone());
+                        moved = Some((order.clone(), id));
                     }
                     if i > 1 && w::icon_button(ui, t, icons::LIGHTNING, t!("Download next"), false, 0).clicked() {
                         order.remove(i);
                         order.insert(0, id);
-                        moved = Some(order);
+                        moved = Some((order, id));
                     }
                 });
             });
@@ -487,7 +487,7 @@ impl Downloads {
                     let mut order: Vec<model::AppId> = others.iter().map(|(id, _)| *id).collect();
                     order.insert(at.min(order.len()), d);
                     if order != queue {
-                        moved = Some(order);
+                        moved = Some((order, d));
                     }
                     self.dragging = None;
                 }
@@ -496,8 +496,8 @@ impl Downloads {
                 self.dragging = None;
             }
         }
-        if let Some(order) = moved {
-            ctx.send(client::Command::ReorderDownloads(order.clone()));
+        if let Some((order, moved)) = moved {
+            ctx.send(client::Command::ReorderDownloads { order: order.clone(), moved });
             self.pending_order = Some(order);
         }
     }

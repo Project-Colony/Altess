@@ -130,7 +130,8 @@ enum Act {
     CancelCheck(AppId),
     /// Don't update it by itself.
     LeaveOut(AppId),
-    Order(Vec<AppId>),
+    /// The new order of the queue, and the game that was moved.
+    Order(Vec<AppId>, AppId),
     Clear(Vec<AppId>),
     Notes(AppId, usize),
     StartAfter(AppId),
@@ -477,7 +478,7 @@ impl Downloads {
                     ctx.send(Command::StartDownload { app_id: id });
                 } else if there {
                     order.insert((place - 1).min(order.len()), id);
-                    ctx.send(Command::ReorderDownloads(order));
+                    ctx.send(Command::ReorderDownloads { order, moved: id });
                 }
             }
             Act::FetchAll(ids) => _ = ctx.with_ext("library", |lib: &mut Library, cx| ids.iter().for_each(|id| _ = lib.steam_fetch(cx, *id, false))),
@@ -499,8 +500,8 @@ impl Downloads {
                 }
                 ctx.with_ext("library", |lib: &mut Library, _| lib.steam_leave_out(id));
             }
-            Act::Order(order) => {
-                ctx.send(Command::ReorderDownloads(order.clone()));
+            Act::Order(order, moved) => {
+                ctx.send(Command::ReorderDownloads { order: order.clone(), moved });
                 self.pending_order = Some(order);
             }
             Act::Clear(ids) => ctx.send(Command::ClearDownloads(ids)),
@@ -1109,9 +1110,9 @@ impl Downloads {
         let at = index - (items.len() - ids.len());
         let to = if up { at.checked_sub(1) } else if down { Some(at + 1).filter(|to| *to < ids.len()) } else { None };
         if let Some(to) = to {
-            let mut order = ids;
+            let (mut order, moved) = (ids.clone(), ids[at]);
             order.swap(at, to);
-            acts.push(Act::Order(order));
+            acts.push(Act::Order(order, moved));
         }
     }
 
@@ -1278,7 +1279,7 @@ fn dropped(held: Held, section: usize, place: usize, shown: &Shown) -> Vec<Act> 
         (NEXT, NEXT) => {
             let mut order: Vec<AppId> = queue.iter().copied().filter(|i| *i != id).collect();
             order.insert(place.min(order.len()), id);
-            if order == queue { Vec::new() } else { vec![Act::Order(order)] }
+            if order == queue { Vec::new() } else { vec![Act::Order(order, id)] }
         }
         (_, NEXT) => vec![Act::Fetch(id, place + 1)],
         (NEXT, WAITING) => vec![Act::Remove { id, top: false }],
@@ -1371,12 +1372,13 @@ mod tests {
         shown.lists[WAITING] = vec![Item { installed: true, ..game(4) }];
         let from = |app, from| Held { app, from, at: Vec2::ZERO };
         let order = |acts: Vec<Act>| match &acts[..] {
-            [Act::Order(order)] => order.clone(),
+            [Act::Order(order, _)] => order.clone(),
             [] => Vec::new(),
             _ => panic!("no order"),
         };
         assert_eq!(order(dropped(from(1, NEXT), NEXT, 2, &shown)), [2, 3, 1]);
         assert_eq!(order(dropped(from(3, NEXT), NEXT, 0, &shown)), [3, 1, 2]);
+        assert!(matches!(dropped(from(1, NEXT), NEXT, 2, &shown)[..], [Act::Order(_, 1)]), "game 2 is first now, but this one was moved");
         assert!(order(dropped(from(2, NEXT), NEXT, 1, &shown)).is_empty(), "it is there already");
         assert!(matches!(dropped(from(2, NEXT), 0, 0, &shown)[..], [Act::Start(2)]));
         assert!(matches!(dropped(from(4, WAITING), 0, 0, &shown)[..], [Act::Fetch(4, 0)]));

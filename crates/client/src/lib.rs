@@ -371,7 +371,8 @@ pub enum Command {
     RemoveTool { tool: model::InstalledGame },
     /// Put the queued downloads in this order (games left out keep their
     /// place after the ones listed). The running download isn't touched.
-    ReorderDownloads(Vec<AppId>),
+    /// `moved`: the one that the player has given another place.
+    ReorderDownloads { order: Vec<AppId>, moved: AppId },
     /// Start this queued game at once, or go on with the one that is paused. Another
     /// one that is downloading comes next, and goes on from what it has. Ends
     /// a pause of all downloads.
@@ -599,7 +600,7 @@ impl std::fmt::Debug for Command {
             Command::ResumeDownload { app_id } => f.debug_struct("ResumeDownload").field("app_id", app_id).finish(),
             Command::CancelDownload { app_id } => f.debug_struct("CancelDownload").field("app_id", app_id).finish(),
             Command::RemoveTool { tool } => f.debug_struct("RemoveTool").field("app_id", &tool.app_id).finish(),
-            Command::ReorderDownloads(ids) => f.debug_tuple("ReorderDownloads").field(ids).finish(),
+            Command::ReorderDownloads { order, moved } => f.debug_struct("ReorderDownloads").field("order", order).field("moved", moved).finish(),
             Command::StartDownload { app_id } => f.debug_struct("StartDownload").field("app_id", app_id).finish(),
             Command::HoldDownloads(on) => f.debug_tuple("HoldDownloads").field(on).finish(),
             Command::ClearDownloads(ids) => f.debug_tuple("ClearDownloads").field(ids).finish(),

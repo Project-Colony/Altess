@@ -1985,8 +1985,8 @@ async fn online(
                 }
                 Some(Command::CancelDownload { app_id }) => st.cancel_download(app_id, sink),
                 Some(Command::RemoveTool { tool }) => st.remove_tool(tool, sink),
-                Some(Command::ReorderDownloads(order)) => {
-                    st.reorder_downloads(&order);
+                Some(Command::ReorderDownloads { order, moved }) => {
+                    st.reorder_downloads(&order, moved);
                     st.pump(sink, &dl_tx);
                     st.save_downloads();
                 }
@@ -2878,14 +2878,14 @@ impl Online {
         self.active_req.iter_mut().chain(&mut self.queue).filter(|r| r.app_id == app_id).for_each(|r| r.auto = false);
     }
 
-    /// The order that the player has put the queue in. The one that is first
-    /// now is asked for, see [`Self::asked_for`].
-    fn reorder_downloads(&mut self, order: &[AppId]) {
-        let first = |st: &Self| st.queue.front().map(|r| r.app_id);
+    /// The order that the player has put the queue in by moving one game. If
+    /// that one is first now it is asked for, see [`Self::asked_for`].
+    fn reorder_downloads(&mut self, order: &[AppId], moved: AppId) {
+        let first = |st: &Self| st.queue.front().is_some_and(|r| r.app_id == moved);
         let before = first(self);
         self.queue = reorder(std::mem::take(&mut self.queue), order);
-        if let Some(id) = first(self).filter(|id| before != Some(*id)) {
-            self.asked_for(id);
+        if first(self) && !before {
+            self.asked_for(moved);
         }
     }
 
@@ -5939,10 +5939,14 @@ mod reorder_tests {
         st.add_download(InstallRequest { auto: false, ..auto(1) });
         assert!(!st.queue[0].auto && st.queue[0].fetched == (40, 100));
         st.queue = [auto(1), auto(3)].into();
-        st.reorder_downloads(&[1, 3]);
+        st.reorder_downloads(&[1, 3], 1);
         assert!(st.queue.iter().all(|r| r.auto), "nothing has moved");
-        st.reorder_downloads(&[3, 1]);
-        assert_eq!(st.queue.iter().map(|r| (r.app_id, r.auto)).collect::<Vec<_>>(), [(3, false), (1, true)]);
+        st.reorder_downloads(&[3, 1], 1);
+        assert!(st.queue.iter().all(|r| r.auto), "the one that comes first now wasn't touched");
+        st.reorder_downloads(&[1, 3], 1);
+        assert_eq!(st.queue.iter().map(|r| (r.app_id, r.auto)).collect::<Vec<_>>(), [(1, false), (3, true)]);
+        st.reorder_downloads(&[3, 1], 3);
+        st.queue[1].auto = true;
         run(&mut st, auto(4));
         st.start_download(4, &sink);
         assert!(!st.active_req.as_ref().unwrap().auto, "gone on with after a pause");

@@ -2134,7 +2134,7 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
                 if dn_hit.activated {
                     let mut next = queue.clone();
                     next.swap(n, n + 1);
-                    f.app.client.send(Command::ReorderDownloads(next));
+                    f.app.client.send(Command::ReorderDownloads { order: next, moved: *id });
                 }
             }
             if n > 0 {
@@ -2144,7 +2144,7 @@ fn downloads(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32) -> f32 {
                 if up_hit.activated {
                     let mut next = queue.clone();
                     next.swap(n - 1, n);
-                    f.app.client.send(Command::ReorderDownloads(next));
+                    f.app.client.send(Command::ReorderDownloads { order: next, moved: *id });
                 }
             }
             y += 116.0 * s + 14.0 * s;
