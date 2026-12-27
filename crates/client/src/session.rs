@@ -5810,8 +5810,6 @@ fn relationship_code(r: Relationship) -> u32 {
     }
 }
 
-
-/// Steam's purchase result details for key activation (EPurchaseResultDetail).
 /// The answer with a product key: the app, a result, and the length of the
 /// text that follows, which ends in a zero byte.
 fn cd_key(body: &[u8]) -> Option<(AppId, Result<model::Secret, String>)> {
@@ -5825,6 +5823,7 @@ fn cd_key(body: &[u8]) -> Option<(AppId, Result<model::Secret, String>)> {
     Some((app_id, if text.is_empty() { Err("Steam has no product key for this game".into()) } else { Ok(model::Secret(text)) }))
 }
 
+/// Steam's purchase result details for key activation (EPurchaseResultDetail).
 fn key_error(detail: i32, result: i32) -> String {
     match detail {
         9 => "You already own this product",

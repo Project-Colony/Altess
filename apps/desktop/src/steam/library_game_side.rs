@@ -497,7 +497,6 @@ fn tiles(ui: &mut Ui, count: usize, size: Vec2) -> Vec<Rect> {
     out
 }
 
-/// The trading cards of the game and the badge they make.
 /// The soundtracks of the game that are in the library, with their length.
 fn steam_albums(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
     use crate::steam::music;
@@ -545,6 +544,7 @@ fn steam_albums(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
     }
 }
 
+/// The trading cards of the game and the badge they make.
 fn steam_cards(ui: &mut Ui, game: &Shown, ctx: &mut Ctx) {
     let Some(badge) = ctx.state.game_pages.get(&game.id).and_then(|p| p.badge.as_ref()).filter(|b| !b.cards.is_empty()) else { return };
     let name = t!("Trading Cards|steam");
