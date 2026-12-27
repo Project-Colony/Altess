@@ -1372,7 +1372,7 @@ pub fn steam_exe() -> Option<PathBuf> {
 }
 
 /// Does a running process use files in `dir`?
-pub(crate) fn in_use(dir: &Path) -> bool {
+pub fn in_use(dir: &Path) -> bool {
     win::in_use(dir)
 }
 

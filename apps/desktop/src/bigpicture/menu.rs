@@ -241,14 +241,11 @@ pub fn show(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, screen: Rect) {
             return;
         }
         Some(MenuAction::Quit) => {
-            if menu.view == View::ConfirmQuit {
-                f.app.exiting = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if f.app.downloading() {
+            if menu.view != View::ConfirmQuit && f.app.exit_asks() {
                 menu.set_view(View::ConfirmQuit);
                 ui.ctx().request_repaint();
             } else {
-                f.app.request_exit(ui.ctx());
+                f.app.answer_exit(ui.ctx(), crate::app::ExitAnswer::Exit);
                 menu.closing = Some(now);
             }
         }
@@ -360,25 +357,14 @@ fn power_rows(rows: &mut DrawerRows<'_>, windowed: bool) -> Option<MenuAction> {
 
 fn confirm_rows(rows: &mut DrawerRows<'_>, f: &Frame<'_>, view: View) -> Option<MenuAction> {
     let (title, label, icon, action) = match view {
-        View::ConfirmQuit => (t!("A download is in progress"), t!("Exit anyway"), icons::POWER, MenuAction::Quit),
+        View::ConfirmQuit => (f.app.exit_title(), t!("Exit anyway"), icons::POWER, MenuAction::Quit),
         View::ConfirmStop(id) => (t!("Stop game"), t!("Stop game"), icons::STOP, MenuAction::Stop(id)),
         View::ConfirmSignOut => (t!("Sign out of account"), t!("Sign out"), icons::SIGN_OUT, MenuAction::SignOut),
         _ => unreachable!(),
     };
     rows.heading(title);
     match view {
-        View::ConfirmQuit => {
-            let game = active_downloads(&f.app.state)
-                .min_by_key(|d| d.app_id)
-                .map(|d| d.app_id)
-                .or_else(|| f.app.state.download_queue.first().copied())
-                .map(|id| game_name(&f.app.state, id))
-                .unwrap_or_default();
-            rows.note(&t!(
-                "{game} is still downloading. If you exit, it continues the next time you open Aurora.",
-                game = game
-            ));
-        }
+        View::ConfirmQuit => f.app.exit_reasons().iter().for_each(|reason| rows.note(reason)),
         View::ConfirmStop(id) => rows.note(&game_name(&f.app.state, id)),
         _ => {}
     }

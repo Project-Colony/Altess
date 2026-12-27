@@ -273,12 +273,41 @@ impl Toast {
     }
 }
 
-/// What to do about a download when the app is to exit.
+/// What to do about a download or a running game when the app is to exit.
 pub(crate) enum ExitAnswer {
     Exit,
     /// Go on without the window.
     Tray,
     Stay,
+}
+
+/// An exit that waits for saves on their way to Steam Cloud.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExitWait {
+    since: std::time::Instant,
+    /// A game that has closed, although the session doesn't say so yet. That
+    /// takes it up to 3 s, and only then it sends the saves.
+    closed: Option<model::AppId>,
+}
+
+impl ExitWait {
+    /// What isn't sent by then goes up after the next sign-in.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn over(&self, state: &client::State, now: std::time::Instant) -> bool {
+        let to_come = self.closed.is_some() && state.playing == self.closed;
+        (state.cloud_syncing.is_empty() && !to_come) || now.saturating_duration_since(self.since) >= Self::LIMIT
+    }
+}
+
+/// Whether a later start of Aurora brings up the window. An exit that waits is
+/// called off then.
+fn wants_window(request: &crate::links::LinkRequest, exit: &mut Option<ExitWait>) -> bool {
+    let wants = request.arg != crate::links::STAY_HIDDEN;
+    if wants {
+        *exit = None;
+    }
+    wants
 }
 
 /// What a pop-up is about. The Steam interface has a picture for it, and a
@@ -352,6 +381,10 @@ pub struct SteamApp {
     cart_count: Option<usize>,
     /// "A download is in progress, exit anyway?" is showing.
     pub(crate) confirm_exit: bool,
+    /// The running game that this question is about too: Aurora wouldn't be
+    /// there to send its saves.
+    exit_game: Option<model::AppId>,
+    pub(crate) exit_wait: Option<ExitWait>,
     /// "Start this game?" is showing, for a link of the web window.
     web_game: Option<(model::AppId, String)>,
     window_mode: Option<WindowMode>,
@@ -612,6 +645,8 @@ impl SteamApp {
             exiting: false,
             cart_count: None,
             confirm_exit: false,
+            exit_game: None,
+            exit_wait: None,
             web_game: None,
             window_mode: None,
             window_title: i18n::BRAND,
@@ -1484,7 +1519,7 @@ impl SteamApp {
 
     fn handle_links(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame, actions: &mut Vec<Action>) {
         while let Ok(request) = self.links.try_recv() {
-            if request.arg == crate::links::STAY_HIDDEN {
+            if !wants_window(&request, &mut self.exit_wait) {
                 continue;
             }
             let in_game = self.state.phase == Phase::LoggedIn
@@ -1647,10 +1682,11 @@ impl SteamApp {
                 }
                 TrayCmd::Status(s) => self.client.send(Command::SetPersonaState(s)),
                 TrayCmd::Exit => {
-                    if self.downloading() {
+                    self.request_exit(ctx);
+                    // There is a question, or something to wait for.
+                    if !self.exiting {
                         self.show_window(ctx, frame, event.activation_token);
                     }
-                    self.request_exit(ctx);
                 }
             }
         }
@@ -1671,35 +1707,117 @@ impl SteamApp {
         !self.state.download_queue.is_empty() || self.state.downloads.values().any(|d| !matches!(d.phase, model::DownloadPhase::Done | model::DownloadPhase::Failed))
     }
 
-    /// Exit the app, asking first if a download is in progress (like Steam).
+    /// Exit the app, asking first if a download is in progress (like Steam) or
+    /// a game runs whose saves Aurora sends.
     pub fn request_exit(&mut self, ctx: &egui::Context) {
-        if self.downloading() {
+        if self.exit_wait.is_some() {
+            return;
+        }
+        if self.exit_asks() {
             self.confirm_exit = true;
         } else {
-            self.exiting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.answer_exit(ctx, ExitAnswer::Exit);
         }
+    }
+
+    /// Whether there is something to ask before exiting.
+    pub(crate) fn exit_asks(&mut self) -> bool {
+        self.exit_game = self.saves_to_come().and_then(|(id, closed)| (!closed).then_some(id));
+        self.downloading() || self.exit_game.is_some()
+    }
+
+    /// The game whose saves Aurora sends once it has closed, and whether it has.
+    /// This reads `/proc` for about a tenth of a second while there is one.
+    fn saves_to_come(&self) -> Option<(model::AppId, bool)> {
+        let id = self.state.playing?;
+        let (_, dir) = client::offline::cloud_open(self.state.steam_id).into_iter().find(|(open, _)| *open == id)?;
+        Some((id, !client::in_use(&dir)))
+    }
+
+    /// What the question before exiting says, one text for each reason to ask.
+    pub(crate) fn exit_reasons(&self) -> Vec<String> {
+        let download = self.downloading().then(|| i18n::t!("{game} is still downloading. If you exit, it continues the next time you open Aurora.", game = self.downloading_name()));
+        let game = self.exit_game.filter(|_| self.state.playing == self.exit_game).and_then(|id| self.state.app_name(id));
+        let game = game.map(|name| i18n::t!("{game} is still running. If you exit now, its saves won't be sent to Steam Cloud when it closes. They are sent the next time you open Aurora.", game = name));
+        download.into_iter().chain(game).collect()
+    }
+
+    /// What the exit waits for.
+    pub(crate) fn exit_waits_for(&self, wait: &ExitWait) -> String {
+        let games: std::collections::BTreeSet<_> = self.state.cloud_syncing.iter().chain(&wait.closed).filter_map(|id| self.state.app_name(*id)).collect();
+        let games = games.into_iter().collect::<Vec<_>>().join(", ");
+        i18n::t!("Aurora exits once the saves of {game} are in Steam Cloud. If you exit now, they are sent the next time you open Aurora.", game = games)
+    }
+
+    /// Exit once the saves that are on their way have arrived.
+    fn finish_exit(&mut self, ctx: &egui::Context) {
+        let Some(wait) = self.exit_wait else { return };
+        if !wait.over(&self.state, std::time::Instant::now()) {
+            ctx.request_repaint_after_for(std::time::Duration::from_millis(250), egui::ViewportId::ROOT);
+            return;
+        }
+        if !self.state.cloud_syncing.is_empty() {
+            tracing::warn!("saves are still on their way to Steam Cloud after {} s; they go up after the next sign-in", ExitWait::LIMIT.as_secs());
+        }
+        self.quit(ctx);
+    }
+
+    /// Exit without a question and without a wait.
+    pub(crate) fn quit(&mut self, ctx: &egui::Context) {
+        self.exit_wait = None;
+        self.exiting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn exit_dialog(&mut self, ctx: &egui::Context) {
         if ui::steam(&self.prefs.theme) && crate::steam::launch::exit_dialog(self, ctx) {
             return;
         }
+        let t = self.prefs.theme.clone();
+        if let Some(wait) = self.exit_wait {
+            let (mut exit, mut cancel) = (false, false);
+            let modal = ui::widgets::modal(ctx, egui::Id::unique("exit-wait")).show(ctx, |ui| {
+                ui.set_width(500.0);
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(t.accent));
+                    ui.label(ui::widgets::text_bold(i18n::t!("Finishing Steam Cloud sync…"), 19.0, t.text));
+                });
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(ui::widgets::text(self.exit_waits_for(&wait), 14.0, t.text_dim)).wrap());
+                ui.add_space(26.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), i18n::t!("Exit Now"), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
+                    cancel = ui::widgets::button(ui, &t, None, i18n::t!("Cancel"), ui::widgets::Kind::Ghost, ui::widgets::Size::Md).clicked();
+                });
+            });
+            if exit {
+                self.quit(ctx);
+            } else if cancel || modal.should_close() {
+                self.exit_wait = None;
+            }
+            return;
+        }
         if !self.confirm_exit {
             return;
         }
-        let t = self.prefs.theme.clone();
-        let name = self.downloading_name();
+        let reasons = self.exit_reasons();
         let (mut exit, mut tray, mut cancel) = (false, false, false);
         ui::widgets::modal(ctx, egui::Id::unique("confirm-exit")).show(ctx, |ui| {
             ui.set_width(500.0);
-            ui.label(ui::widgets::text_bold(i18n::tr("A download is in progress"), 19.0, t.text));
-            ui.add_space(10.0);
-            let body = i18n::trf("{game} is still downloading. If you exit, it continues the next time you open Aurora.", &[("game", name.clone())]);
-            ui.add(egui::Label::new(ui::widgets::text(body, 14.0, t.text_dim)).wrap());
+            ui.label(ui::widgets::text_bold(self.exit_title(), 19.0, t.text));
+            for text in &reasons {
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(ui::widgets::text(text, 14.0, t.text_dim)).wrap());
+            }
             ui.add_space(26.0);
             // No tray icon: the window minimizes instead.
-            let keep = if self.tray.available() { i18n::tr("Keep downloading in the tray") } else { i18n::tr("Minimize and keep downloading") };
+            let keep = match (self.downloading(), self.tray.available()) {
+                (true, true) => i18n::t!("Keep downloading in the tray"),
+                (true, false) => i18n::t!("Minimize and keep downloading"),
+                (false, true) => i18n::t!("Continue in the tray"),
+                (false, false) => i18n::t!("Minimize and continue"),
+            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 exit = ui::widgets::button(ui, &t, Some(ui::icons::POWER), i18n::tr("Exit anyway"), ui::widgets::Kind::Danger, ui::widgets::Size::Md).clicked();
@@ -1716,8 +1834,13 @@ impl SteamApp {
         }
     }
 
-    /// The game that the question before exiting is about.
-    pub(crate) fn downloading_name(&self) -> String {
+    /// The title of the question before exiting.
+    pub(crate) fn exit_title(&self) -> &'static str {
+        if self.downloading() { i18n::t!("A download is in progress") } else { i18n::t!("Exit Aurora") }
+    }
+
+    /// The game that downloads, for the question before exiting.
+    fn downloading_name(&self) -> String {
         self.state
             .downloads
             .values()
@@ -1733,8 +1856,13 @@ impl SteamApp {
         self.confirm_exit = false;
         match answer {
             ExitAnswer::Exit => {
-                self.exiting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                // A start that still waits for Steam Cloud would leave a game behind.
+                if let Some(app_id) = self.state.launching.filter(|id| self.state.cloud_syncing.contains(id)) {
+                    self.client.send(Command::StopGame { app_id });
+                }
+                let closed = self.saves_to_come().and_then(|(id, closed)| closed.then_some(id));
+                self.exit_wait = Some(ExitWait { since: std::time::Instant::now(), closed });
+                self.finish_exit(ctx);
             }
             ExitAnswer::Tray => self.hide_to_tray(ctx),
             ExitAnswer::Stay => {}
@@ -1807,6 +1935,10 @@ impl eframe::App for SteamApp {
             return;
         }
         self.handle_links(ctx, frame, &mut actions);
+        self.finish_exit(ctx);
+        if self.exiting {
+            return;
+        }
         if (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.launch_question(&mut actions) {
             self.show_window(ctx, frame, None);
         }
@@ -1964,10 +2096,12 @@ impl eframe::App for SteamApp {
         if self.tray.available() && ctx.input(|i| i.viewport().close_requested()) && self.prefs.close_to_tray && signed_in_now && !self.exiting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.hide_to_tray(&ctx);
-        } else if ctx.input(|i| i.viewport().close_requested()) && !self.exiting && self.downloading() {
-            // Closing for real while something downloads: ask first.
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_exit = true;
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
+            // Closing for real, unless there is a question or something to wait for.
+            self.request_exit(&ctx);
+            if !self.exiting {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
         self.exit_dialog(&ctx);
         // The sign-out was in the settings, which close: the sign-in takes their place.
@@ -1999,7 +2133,7 @@ impl eframe::App for SteamApp {
         }
 
         let launch_dialog = self.launch_question(&mut actions);
-        self.bigpicture.launch_dialog = launch_dialog;
+        self.bigpicture.launch_dialog = launch_dialog || self.confirm_exit || self.exit_wait.is_some();
         let big_picture = self.bigpicture.active;
         let fullscreen = big_picture && !self.bigpicture.is_windowed();
 
@@ -2498,7 +2632,7 @@ fn sync_texture(
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTarget, Event, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, way};
+    use super::{ChatTarget, Event, ExitWait, News, Prefs, State, Toast, Way, clamp_position_to_monitor, clamp_window_to_monitor, other_account, safe_work_area, wants_window, way};
 
     #[test]
     fn a_message_takes_the_place_of_the_last_one_in_its_chat() {
@@ -2531,6 +2665,40 @@ mod tests {
             assert_eq!(way(&friend, true, hidden, true), None);
             assert_eq!(way(&friend, false, hidden, true), Some(if hidden { Way::Desktop } else { Way::Window }));
         }
+    }
+
+    #[test]
+    fn an_exit_waits_for_saves_but_not_for_ever() {
+        let (t0, s) = (std::time::Instant::now(), std::time::Duration::from_secs);
+        let mut state = State::default();
+        let sent = Event::CloudReport { report: model::CloudReport { app_id: 620, ..Default::default() }, held_launch: None };
+        let wait = ExitWait { since: t0, closed: None };
+        assert!(wait.over(&state, t0), "nothing is on its way");
+        state.apply(&Event::CloudSyncing { app_id: 620 });
+        assert!(!wait.over(&state, t0 + ExitWait::LIMIT - s(1)));
+        assert!(wait.over(&state, t0 + ExitWait::LIMIT));
+        state.apply(&sent);
+        assert!(wait.over(&state, t0));
+
+        // The game has closed, and the session hasn't noticed yet.
+        state.apply(&Event::GameStarted { app_id: 620 });
+        assert!(wait.over(&state, t0), "nobody waits for a game that runs");
+        let wait = ExitWait { closed: Some(620), ..wait };
+        assert!(!wait.over(&state, t0 + s(1)) && wait.over(&state, t0 + ExitWait::LIMIT));
+        for event in [Event::CloudSyncing { app_id: 620 }, Event::GameStopped { app_id: 620 }] {
+            state.apply(&event);
+            assert!(!wait.over(&state, t0 + s(2)));
+        }
+        state.apply(&sent);
+        assert!(wait.over(&state, t0 + s(3)));
+    }
+
+    #[test]
+    fn a_later_start_calls_the_exit_off() {
+        let start = |arg: &str| crate::links::LinkRequest { arg: arg.into(), activation_token: None };
+        let mut exit = Some(ExitWait { since: std::time::Instant::now(), closed: None });
+        assert!(!wants_window(&start("tray"), &mut exit) && exit.is_some(), "the desktop starts it without a window");
+        assert!(wants_window(&start("show"), &mut exit) && exit.is_none());
     }
 
     #[test]

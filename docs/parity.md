@@ -146,6 +146,7 @@ All native, no web view.
 | Per-game toggle, sync before launch and after quit, usage | Done |
 | Conflicts, with a backup of the saves that are replaced here or in the cloud | Done |
 | Saves changed offline upload by themselves once online | Done |
+| Exiting waits up to a minute for saves that are on their way, and asks while a game runs whose saves Aurora sends | Done |
 | Question before a game starts while another computer still has saves to upload | Done |
 | Deleting cloud files | Not yet |
 
