@@ -127,10 +127,10 @@ impl Parser {
         }
     }
 
-    /// Room before the next paragraph, once however many empty ones follow.
+    /// Room after a paragraph. An empty one leaves it too.
     fn gap(&mut self) {
         self.line();
-        if let Some(last) = self.para.last_mut().filter(|p| !p.text.ends_with(GAP)) {
+        if let Some(last) = self.para.last_mut() {
             last.text.push_str(GAP);
         }
     }
@@ -639,14 +639,12 @@ fn strip(html: &str) -> String {
 
 // ---------- layout ----------
 
-fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<Option<usize>>) {
+fn job(t: &Theme, spans: &[Span], (size, line, gap): Type, color: Color32, width: f32, reveal: bool) -> (LayoutJob, Vec<Option<usize>>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     let mut links = Vec::new();
     // Steam's pages: titles are blue and thin, links have a line under them.
     let web = ui::steam(t);
-    // Lines of the text itself: 20 apart at 14 points, 18 at 13.
-    let line = (size * 1.4).round();
     for s in spans {
         let st = s.style;
         let fs = match st.heading {
@@ -684,7 +682,7 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
         for (i, text) in s.text.split(GAP).enumerate() {
             if i > 0 {
                 // Steam leaves half a line free, not a whole one.
-                let room = if web { TextFormat { font_id: w::font(1.0), line_height: Some((size * 0.75).round()), ..Default::default() } } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
+                let room = if web { TextFormat { font_id: w::font(1.0), line_height: Some(gap), ..Default::default() } } else { TextFormat { underline: Stroke::NONE, strikethrough: Stroke::NONE, ..f.clone() } };
                 job.append("\n", 0.0, room);
                 // Text in the same format joins the section before it.
                 links.resize(job.sections.len(), None);
@@ -701,12 +699,27 @@ fn job(t: &Theme, spans: &[Span], size: f32, color: Color32, width: f32, reveal:
 /// Draw a document. Returns a link the user clicked (to open natively when
 /// it's a Steam page, in the browser otherwise) or a picture to enlarge.
 pub fn show(ui: &mut Ui, t: &Theme, doc: &Doc, size: f32) -> Option<Click> {
+    show_as(ui, t, doc, of(size))
+}
+
+/// [`show`] where Steam has lines of another height.
+pub fn show_as(ui: &mut Ui, t: &Theme, doc: &Doc, how: Type) -> Option<Click> {
     let mut clicked = None;
-    show_blocks(ui, t, &doc.blocks, &doc.links, size, &mut clicked, 0);
+    show_blocks(ui, t, &doc.blocks, &doc.links, how, &mut clicked, 0);
     clicked
 }
 
-fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size: f32, clicked: &mut Option<Click>, depth: usize) {
+/// The size of the text, the height of its lines and the room after a
+/// paragraph. The last two count for the Steam theme only.
+pub type Type = (f32, f32, f32);
+
+/// Lines 20 apart at 14 points and 18 at 13, with half a line after a paragraph.
+fn of(size: f32) -> Type {
+    (size, (size * 1.4).round(), (size * 0.714).round())
+}
+
+fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], how: Type, clicked: &mut Option<Click>, depth: usize) {
+    let size = how.0;
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
             ui.add_space(size * 0.55);
@@ -716,7 +729,7 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                 let width = ui.available_width();
                 let id = ui.next_auto_id();
                 let reveal = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                let (job, link_of) = job(t, spans, size, t.text, width, reveal);
+                let (job, link_of) = job(t, spans, how, t.text, width, reveal);
                 let sections: Vec<std::ops::Range<usize>> = job.sections.iter().map(|s| s.byte_range.start.0..s.byte_range.end.0).collect();
                 let text = job.text.clone();
                 let galley = ui.painter().layout_job(job);
@@ -772,7 +785,7 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                 frame.inner_margin(egui::Margin::same(12)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if depth < 6 {
-                        show_blocks(ui, t, inner, links, size * 0.92, clicked, depth + 1);
+                        show_blocks(ui, t, inner, links, of(size * 0.92), clicked, depth + 1);
                     }
                 });
             }
@@ -781,7 +794,7 @@ fn show_blocks(ui: &mut Ui, t: &Theme, blocks: &[Block], links: &[String], size:
                     ui.set_width(ui.available_width());
                     let top = ui.min_rect().top();
                     if depth < 6 {
-                        show_blocks(ui, t, inner, links, size * 0.95, clicked, depth + 1);
+                        show_blocks(ui, t, inner, links, of(size * 0.95), clicked, depth + 1);
                     }
                     let left = ui.min_rect().left() - 10.0;
                     ui.painter().vline(left, top..=ui.min_rect().bottom(), Stroke::new(3.0, t.border));
@@ -847,12 +860,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_paragraphs_leave_one_gap() {
+    fn every_paragraph_leaves_a_gap() {
         let d = parse(r#"<p class="bb_paragraph">One</p><p class="bb_paragraph"></p><p class="bb_paragraph"></p><p class="bb_paragraph">Two</p><p></p>"#);
-        assert_eq!(text(&d), format!("One\n{GAP}Two"));
+        assert_eq!(text(&d), format!("One\n{GAP}{GAP}{GAP}Two"));
         let Block::Para(spans) = &d.blocks[0] else { panic!() };
-        let (job, links) = job(&Theme::nevko(), spans, 14.0, Color32::WHITE, 300.0, false);
-        assert_eq!((job.text.as_str(), links.len()), ("One\n\nTwo", job.sections.len()));
+        let (job, links) = job(&Theme::nevko(), spans, of(14.0), Color32::WHITE, 300.0, false);
+        assert_eq!((job.text.as_str(), links.len()), ("One\n\n\n\nTwo", job.sections.len()));
     }
 
     #[test]

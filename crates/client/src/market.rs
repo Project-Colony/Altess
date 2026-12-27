@@ -32,7 +32,7 @@ pub type WebCache = Arc<tokio::sync::Mutex<Option<(Arc<Web>, Instant)>>>;
 
 const COMMUNITY: &str = "https://steamcommunity.com";
 pub(crate) const STEAM_WEB_HOSTS: [&str; 3] = ["steamcommunity.com", "store.steampowered.com", "help.steampowered.com"];
-const MARKET_BUSY: &str = "The Market is busy. Try again in a minute.";
+pub(crate) const MARKET_BUSY: &str = "The Market is busy. Try again in a minute.";
 /// Two reasons that hold for every game of an inventory, as "private" does.
 pub const INVENTORY_BUSY: &str = "Steam is limiting inventory requests. Try again in a minute.";
 pub const INVENTORY_SIGN_IN: &str = "Couldn't sign in to Steam Community to read this inventory";

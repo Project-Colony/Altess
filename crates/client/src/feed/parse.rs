@@ -270,6 +270,7 @@ fn explore_card(card: &str) -> Option<Post> {
     let kind = label.rsplit(": ").next().unwrap_or_default().to_lowercase();
     let classes = attr(head, "class").unwrap_or_default();
     let has_class = |c: &str| classes.split_whitespace().any(|x| x == c);
+    p.pinned = has_class("pinned");
     p.kind = if has_class("Announcement_Card") || card.contains("apphub_CardContentNewsTitle") {
         PostKind::Announcement
     } else if card.contains("apphub_CardContentDiscussionTitle") {

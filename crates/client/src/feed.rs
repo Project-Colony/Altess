@@ -78,6 +78,8 @@ pub struct Post {
     pub hours: String,
     pub votes_up: u32,
     pub awards: u32,
+    /// Kept at the top by the developers.
+    pub pinned: bool,
     /// Stars of a guide, 1 to 5 (0: too few have voted).
     pub stars: u8,
     pub funny: u32,
@@ -105,6 +107,7 @@ pub enum Section {
     Reviews,
     /// The announcements of a game, and its reviews of one kind: on a game's hub only.
     News,
+    Announcements,
     Praise,
     Blame,
 }
@@ -125,6 +128,7 @@ impl Section {
             Section::Guides => 9,
             Section::Reviews => 10,
             Section::News => 14,
+            Section::Announcements => 8,
             Section::Praise => 16,
             Section::Blame => 17,
         }

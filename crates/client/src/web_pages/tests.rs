@@ -144,6 +144,7 @@ fn a_search_asks_only_for_what_was_chosen() {
     assert_eq!(market::args_of(&Query::default()), json!({ "filters": {}, "price": { "eCurrency": 1 }, "accessoryFilters": {}, "sort": 5, "direction": 2, "start": 0 }));
     let q = Query { app_id: 730, text: " case ".into(), sort: 3, up: true, tags: [("Type".to_owned(), vec!["Case".to_owned()])].into(), price: (0, 500), currency: 3, start: 30, ..Default::default() };
     assert_eq!(market::args_of(&q), json!({ "appid": 730, "strQuery": "case", "bSearchDescriptions": false, "filters": { "Type": ["Case"] }, "price": { "eCurrency": 3, "unMax": 500 }, "accessoryFilters": {}, "sort": 3, "direction": 1, "start": 30 }));
+    assert!(market::args_of(&Query { app_id: 730, ..Default::default() }).get("sort").is_none(), "Steam's own order");
 }
 
 #[test]
@@ -153,6 +154,7 @@ fn reads_the_page_of_an_item_of_the_market() {
     let queries = json!([
         asked(json!(["market_item_search", { "appid": 730, "strItemName": "G18" }]), json!({ "pages": [{ "total_count": 1448, "listings": [offer, { "listingid": "0" }] }] })),
         asked(json!(["AssetPropertySchema", 730, "french"]), json!({ "property_schemas": [{ "id": 1, "localized_label": "Pattern" }] })),
+        asked(json!(["market", "app_facets", 730]), json!({ "Exterior": { "name": "Exterior", "localized_name": "Apparence", "tags": { "WearCategory0": { "localized_name": "Neuve", "matches": "4" }, "WearCategory4": { "localized_name": "Usée", "matches": "9" }, "WearCategoryNA": { "localized_name": "Aucune", "matches": "9" } } } })),
         asked(json!(["market", "description", 730, "Red (Worn)"]), d("Red (usée)", false)),
         asked(json!(["market", "description", 730, "Red (New)"]), d("Red (neuve)", false)),
         asked(json!(["market", "pricehistory", 730, "Red (New)"]), json!({ "ecurrency": 3, "prices": [{ "time": 100, "price_median": 1.5, "purchases": 4 }] })),
@@ -162,13 +164,15 @@ fn reads_the_page_of_an_item_of_the_market() {
     let all = answers(&body).unwrap();
     // The address of a group shows its first item.
     let group = market::read_item(&body, &all, 730, "G18").unwrap();
-    assert_eq!((group.good.hash_name.as_str(), group.book.is_none(), group.variants.len()), ("Red (Worn)", true, 1));
+    assert_eq!((group.good.hash_name.as_str(), group.book.is_none(), group.variants.len()), ("Red (Worn)", true, 2));
     let item = market::read_item(&body, &all, 730, "Red (New)").unwrap();
     assert_eq!((item.good.name.as_str(), item.currency, item.history.as_slice()), ("Red (neuve)", 3, [(100, 1.5, 4)].as_slice()));
     assert_eq!(item.book.unwrap().sell, [(196, 1), (197, 2)]);
     assert_eq!((item.listing.total, item.listing.offers.len()), (1448, 1));
     assert_eq!(item.listing.offers[0].notes, [("Pattern".to_owned(), "141".to_owned())]);
     assert_eq!(item.variants[0], Variant { hash_name: "Red (New)".into(), label: "Neuve".into(), price: "€2,00".into(), quality: "normal".into(), wear: "WearCategory0".into(), filters: vec![("Quality".into(), "normal".into()), ("Exterior".into(), "WearCategory0".into())] });
+    // A state that nobody sells has its tab, but leads nowhere.
+    assert_eq!((item.variants[1].label.as_str(), item.variants[1].wear.as_str(), item.variants[1].hash_name.as_str()), ("Usée", "WearCategory4", ""));
     // Its offers are asked for under the group, for this state only.
     assert_eq!((item.stall.name.as_str(), item.stall.filters.len(), item.stall.notes.as_slice()), ("G18", 2, [(1, "Pattern".to_owned())].as_slice()));
     assert!(market::read_item("", &Answers::new(), 730, "x").is_err());

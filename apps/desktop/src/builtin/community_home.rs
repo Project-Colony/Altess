@@ -121,7 +121,7 @@ fn section_label(s: Section) -> String {
         Section::Workshop => t!("Workshop"),
         Section::Guides => t!("Guides"),
         Section::Reviews | Section::Praise | Section::Blame => t!("Reviews"),
-        Section::News => t!("News"),
+        Section::News | Section::Announcements => t!("News"),
     }
     .to_string()
 }

@@ -158,6 +158,7 @@ pub struct ItemPage {
     pub currency: i32,
     /// Median price by hour or day: time, price, how many were sold.
     pub history: Vec<(u64, f64, u32)>,
+    /// The offers in the page itself: those of all states together, or none.
     pub listing: Listing,
 }
 
@@ -234,6 +235,9 @@ fn read_facets(v: &Value) -> Vec<Facet> {
     groups.iter().map(|(name, g)| Facet { name: name.clone(), label: text(g, "localized_name"), tags: tags(g) }).filter(|f| !f.tags.is_empty()).collect()
 }
 
+/// Steam's number for the order that the search begins with.
+const FEATURED: u8 = 5;
+
 fn search_args(q: &Query) -> Value {
     let mut price = json!({ "eCurrency": q.currency });
     if q.price.0 > 0 {
@@ -242,9 +246,14 @@ fn search_args(q: &Query) -> Value {
     if q.price.1 > 0 {
         price["unMax"] = q.price.1.into();
     }
-    let mut args = json!({ "filters": q.tags, "price": price, "accessoryFilters": {}, "sort": q.sort, "direction": if q.up { 1 } else { 2 }, "start": q.start });
+    let mut args = json!({ "filters": q.tags, "price": price, "accessoryFilters": {}, "start": q.start });
     if q.app_id != 0 {
         args["appid"] = q.app_id.into();
+    }
+    // Without an order Steam puts what sells best first. It wants one for all games together.
+    if q.sort != FEATURED || q.app_id == 0 {
+        args["sort"] = q.sort.into();
+        args["direction"] = (if q.up { 1 } else { 2 }).into();
     }
     if !q.text.trim().is_empty() {
         args["strQuery"] = q.text.trim().into();
@@ -309,7 +318,15 @@ fn read_offers(v: &Value, names: &[(u64, String)]) -> Listing {
 pub(super) async fn offers(web: &Web, of: &Stall, start: u32, language: &str) -> Result<Listing, String> {
     let filters: serde_json::Map<String, Value> = of.filters.iter().map(|(group, tag)| (group.clone(), json!([tag]))).collect();
     let args = json!({ "appid": of.app_id, "strItemName": of.name, "filters": filters, "accessoryFilters": {}, "propertyFilters": {}, "start": start });
-    let v = query_action(&web.http, "QueryListingsForItem", &[args], language).await?;
+    let mut v = query_action(&web.http, "QueryListingsForItem", std::slice::from_ref(&args), language).await?;
+    if number(&v, "eResult") != 1 {
+        // Steam is often busy for a moment only.
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        v = query_action(&web.http, "QueryListingsForItem", &[args], language).await?;
+    }
+    if number(&v, "eResult") != 1 {
+        return Err(crate::market::MARKET_BUSY.into());
+    }
     Ok(read_offers(&v, &of.notes))
 }
 
@@ -335,7 +352,16 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         sellers: number(b, "cSellOrders"),
         buyers: number(b, "cBuyOrders"),
     });
-    let variants: Vec<Variant> = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(read_variant).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
+    let mut variants: Vec<Variant> = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(read_variant).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
+    // The tabs have every state, also one that nobody sells.
+    if variants.iter().any(|v| !v.wear.is_empty()) {
+        let facets = all.iter().find(|(key, _)| key[1] == "app_facets").map(|a| read_facets(&a.1)).unwrap_or_default();
+        for (wear, label, _) in facets.iter().find(|f| f.name == "Exterior").map_or(&[][..], |f| &f.tags) {
+            if wear.starts_with("WearCategory") && wear != "WearCategoryNA" && variants.iter().all(|v| &v.wear != wear) {
+                variants.push(Variant { label: label.clone(), wear: wear.clone(), ..Default::default() });
+            }
+        }
+    }
     // The page asked for its offers under this name.
     let asked = all.iter().find(|(key, _)| key[0] == "market_item_search").map(|a| text(&a.0[1], "strItemName")).filter(|n| !n.is_empty());
     let stall = Stall { app_id: app, name: asked.unwrap_or_else(|| item.clone()), filters: variants.iter().find(|v| v.hash_name == item).map(|v| v.filters.clone()).unwrap_or_default(), notes };
