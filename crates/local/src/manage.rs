@@ -228,7 +228,7 @@ pub fn verify(steam_root: &Path, game: &InstalledGame, progress: &Progress) -> V
 }
 
 /// Delete a game's files and its app manifest. Refuses anything that isn't
-/// a folder inside `<library>/steamapps/common`.
+/// a folder inside `<library>/steamapps/common`, or `music` for a soundtrack.
 pub fn uninstall(game: &InstalledGame) -> Result<(), String> {
     uninstall_with(game, &Progress::default())
 }
@@ -236,7 +236,7 @@ pub fn uninstall(game: &InstalledGame) -> Result<(), String> {
 /// Uninstall file by file, counting deleted bytes in `progress` (run it
 /// off the UI thread: a big game takes a while).
 pub fn uninstall_with(game: &InstalledGame, progress: &Progress) -> Result<(), String> {
-    let common = game.library.join("steamapps").join("common");
+    let common = game.library.join("steamapps").join(crate::content_folder(&game.install_dir));
     let dir = &game.install_dir;
     crate::validate_common_child(&common, dir)?;
 
@@ -1024,7 +1024,7 @@ fn validate_game_source(game: &InstalledGame) -> Result<ValidatedSource, String>
     ensure_safe_input_path(&game.install_dir, "install folder")?;
 
     let src_steamapps = game.library.join("steamapps");
-    let src_common = src_steamapps.join("common");
+    let src_common = src_steamapps.join(crate::content_folder(&game.install_dir));
     crate::validate_common_child(&src_common, &game.install_dir)?;
     let folder_name = game
         .install_dir
@@ -1493,7 +1493,7 @@ fn move_with(game: &InstalledGame, dst_library: &Path, progress: &Progress, in_u
     let [old_prefix, prefix] = [&src_steamapps, &dst_steamapps].map(|apps| apps.join("compatdata").join(game.app_id.to_string()));
     let other_prefix = has_content(&prefix) && !same_folder(&old_prefix, &prefix);
     let (has_ws_acf, has_ws_content) = (src.ws_acf.is_some(), src.ws_content.is_some());
-    parts.push(Part::new(game.install_dir.clone(), dst_steamapps.join("common").join(&src.folder_name), src.game_tree));
+    parts.push(Part::new(game.install_dir.clone(), dst_steamapps.join(crate::content_folder(&game.install_dir)).join(&src.folder_name), src.game_tree));
     if let Some((dir, tree)) = src.ws_content {
         parts.push(Part::new(dir, dst_steamapps.join("workshop/content").join(game.app_id.to_string()), tree));
     }

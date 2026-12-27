@@ -551,12 +551,47 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         no_media_upload: common.u64("disable_user_media_upload") == Some(1),
         cd_key: cd_key(info),
         agreements: agreements(common),
+        album: album(info),
     })
 }
 
 /// A numbered list of ids: `"store_tags" { "0" "19" "1" "492" }`.
 fn ids(o: &vdf::Obj, key: &str) -> Vec<u32> {
     o.obj(key).map(|l| l.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default()
+}
+
+/// The tracks and pictures of a soundtrack.
+fn album(info: &vdf::Obj) -> Option<model::Album> {
+    let all = info.obj("albummetadata")?;
+    let hash = |s: &str| (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| s.to_owned());
+    // English first; an album from elsewhere may have the name in its own language only.
+    let artist = all.path(&["metadata", "artist"]).map(|a| {
+        let named = |o: &vdf::Obj| o.iter().filter_map(|(_, v)| v.as_str()).find(|s| !s.trim().is_empty()).map(String::from);
+        a.str("english").filter(|s| !s.trim().is_empty()).map(String::from).or_else(|| named(a)).unwrap_or_default()
+    });
+    let assets = all.obj("cdn_assets");
+    let mut tracks: Vec<model::Track> = all
+        .obj("tracks")
+        .map(|t| t.iter().filter_map(|(_, v)| v.as_obj()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| {
+            let number = |key| t.u64(key).unwrap_or(0).min(u32::MAX.into()) as u32;
+            model::Track {
+                disc: number("discnumber").max(1),
+                number: number("tracknumber"),
+                name: crate::social::unescape(t.str("originalname").unwrap_or_default()),
+                seconds: number("m").saturating_mul(60).saturating_add(number("s")),
+            }
+        })
+        .collect();
+    tracks.sort_by_key(|t| (t.disc, t.number));
+    Some(model::Album {
+        artist: artist.unwrap_or_default(),
+        cover: assets.and_then(|a| hash(a.str("album_cover")?)),
+        pictures: assets.and_then(|a| a.obj("album_additional_images")).map(|l| l.iter().filter_map(|(_, v)| hash(v.get("image")?.as_str()?)).collect()).unwrap_or_default(),
+        tracks,
+    })
 }
 
 /// The license agreements for playing. The Workshop has some of its own.
@@ -746,6 +781,7 @@ fn parse_depots(info: &vdf::Obj) -> Vec<model::DepotInfo> {
                 dlc_app: o.u64("dlcappid").map(|d| d as AppId),
                 shared_install: o.str("sharedinstall") == Some("1") || (!tool && o.u64("depotfromapp").is_some()),
                 from_app: o.u64("depotfromapp").map(|a| a as AppId),
+                high_quality: c("highqualityaudio") == "1",
                 manifests,
             })
         })
@@ -1057,6 +1093,26 @@ mod cache_tests {
         assert_eq!(apps[1].acquired_at, Some(100));
         assert_eq!(apps[2].acquired_at, None);
         assert_eq!(apps[3].acquired_at, None);
+    }
+
+    #[test]
+    fn the_tracks_of_a_soundtrack_come_in_the_order_of_the_discs() {
+        let app = parse_app(1606200, r#""appinfo" { "common" { "name" "Songs" "type" "Music" } "depots" {
+            "1606201" { "manifests" { "public" "11" } }
+            "1606202" { "config" { "highqualityaudio" "1" } "manifests" { "public" "12" } }
+        } "albummetadata" {
+            "cdn_assets" { "album_cover" "b8cc3cb49c5979e86781e2d9449a7d5d74db397d" "album_additional_images" { "0" { "image" "013e5d64722d448370887dd710af9c257f9bcebe" } "1" { "image" "../x" } } }
+            "metadata" { "artist" { "english" "" "schinese" "Eamon" } }
+            "tracks" {
+                "0" { "discnumber" "2" "tracknumber" "1" "originalname" "Coda" "m" "0" "s" "46" }
+                "1" { "discnumber" "1" "tracknumber" "2" "originalname" "Salt &amp; Snow" "m" "3" "s" "5" }
+                "2" { "tracknumber" "1" "originalname" "Overture" "m" "1" "s" "55" }
+            }
+        } }"#).unwrap();
+        assert_eq!(app.depots.iter().map(|d| (d.id, d.high_quality)).collect::<Vec<_>>(), [(1606201, false), (1606202, true)]);
+        let album = app.album.unwrap();
+        assert_eq!((album.artist.as_str(), album.pictures.len(), album.cover.is_some()), ("Eamon", 1, true));
+        assert_eq!(album.tracks.iter().map(|t| (t.disc, t.number, t.name.as_str(), t.seconds)).collect::<Vec<_>>(), [(1, 1, "Overture", 115), (1, 2, "Salt & Snow", 185), (2, 1, "Coda", 46)]);
     }
 
     #[test]

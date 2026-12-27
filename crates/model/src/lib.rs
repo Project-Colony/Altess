@@ -93,6 +93,26 @@ pub fn account_id(steam_id: SteamId) -> u32 {
     (steam_id & 0xFFFF_FFFF) as u32
 }
 
+/// What Steam knows of a soundtrack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Album {
+    pub artist: String,
+    /// Hash of the picture on the front, for [`art::icon`].
+    pub cover: Option<String>,
+    /// Hashes of the other pictures.
+    pub pictures: Vec<String>,
+    /// In the order of the discs.
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub disc: u32,
+    pub number: u32,
+    pub name: String,
+    pub seconds: u32,
+}
+
 /// The product key that Steam keeps for an app.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CdKey {
@@ -202,6 +222,8 @@ pub struct OwnedApp {
     pub languages: Vec<String>,
     #[serde(default)]
     pub agreements: Vec<Agreement>,
+    #[serde(default)]
+    pub album: Option<Album>,
     /// Steam has a product key for it, which the player may need.
     #[serde(default)]
     pub cd_key: Option<CdKey>,
@@ -377,6 +399,9 @@ pub struct DepotInfo {
     /// manifests under that app.
     #[serde(default)]
     pub from_app: Option<AppId>,
+    /// The lossless files of a soundtrack.
+    #[serde(default)]
+    pub high_quality: bool,
     /// (branch, manifest gid, size in bytes)
     pub manifests: Vec<(String, u64, u64)>,
 }

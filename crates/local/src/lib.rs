@@ -216,10 +216,10 @@ pub fn add_library(picked: &Path) -> std::io::Result<()> {
 }
 
 /// Derive the Steam library root (`<lib>`) from a game's install directory
-/// (`<lib>/steamapps/common/<game>`).
+/// (`<lib>/steamapps/common/<game>`, or `music` for a soundtrack).
 pub fn library_of_install_dir(install_dir: &Path) -> Option<PathBuf> {
     let common = install_dir.parent()?;
-    if !common.file_name()?.to_string_lossy().eq_ignore_ascii_case("common") {
+    if !["common", MUSIC].iter().any(|name| common.file_name().is_some_and(|f| f.eq_ignore_ascii_case(name))) {
         return None;
     }
     let steamapps = common.parent()?;
@@ -459,6 +459,14 @@ fn scan_apps(lib: &Path) -> Vec<InstalledGame> {
 /// "Steamworks Common Redistributables": Visual C++, DirectX, .NET.
 pub const REDISTRIBUTABLES: AppId = 228980;
 
+/// The folder of `steamapps` that Steam keeps soundtracks in, beside `common` with the games.
+pub const MUSIC: &str = "music";
+
+/// Which of the two folders `install_dir` is in, by its name.
+pub fn content_folder(install_dir: &Path) -> &'static str {
+    if install_dir.parent().and_then(Path::file_name).is_some_and(|name| name == MUSIC) { MUSIC } else { "common" }
+}
+
 /// Tools and runtimes that show up as "apps" but aren't games.
 pub fn is_tool(app_id: AppId, name: &str) -> bool {
     const TOOLS: &[AppId] = &[REDISTRIBUTABLES, 1070560, 1391110, 1628350, 1493710, 1826330, 2180100, compat::LEGACY_RUNTIME];
@@ -603,10 +611,10 @@ fn parse_manifest(path: &Path, lib: &Path) -> Result<Option<InstalledGame>> {
         tracing::warn!("ignoring {}: unsafe installdir {:?}", path.display(), app.str("installdir"));
         return Ok(None);
     };
-    let install_dir = lib
-        .join("steamapps")
-        .join("common")
-        .join(raw_install_dir);
+    let steamapps = lib.join("steamapps");
+    let games = steamapps.join("common").join(raw_install_dir);
+    let music = steamapps.join(MUSIC).join(raw_install_dir);
+    let install_dir = if !games.is_dir() && music.is_dir() { music } else { games };
     Ok(Some(InstalledGame {
         app_id,
         name,
@@ -740,6 +748,22 @@ mod tests {
         assert_eq!(tools.iter().map(|t| t.app_id).collect::<Vec<_>>(), [4183110], "a tool isn't a game");
         assert_eq!(games[0].app_id, 2000);
         assert_eq!(games[0].install_dir, apps.join("common").join("Good Game"));
+        let _ = fs::remove_dir_all(&lib);
+    }
+
+    #[test]
+    fn a_soundtrack_is_found_and_removed_where_steam_keeps_it() {
+        let lib = std::env::temp_dir().join(format!("sir-local-music-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&lib);
+        let album = lib.join("steamapps").join(MUSIC).join("Songs");
+        fs::create_dir_all(&album).unwrap();
+        fs::create_dir_all(lib.join("steamapps").join("common")).unwrap();
+        fs::write(album.join("1.mp3"), b"").unwrap();
+        fs::write(lib.join("steamapps").join("appmanifest_7.acf"), r#""AppState" { "appid" "7" "name" "Songs" "installdir" "Songs" "StateFlags" "4" }"#).unwrap();
+        let game = scan_apps(&lib).pop().unwrap();
+        assert_eq!((&game.install_dir, library_of_install_dir(&game.install_dir)), (&album, Some(lib.clone())));
+        manage::uninstall(&game).unwrap();
+        assert!(!album.exists() && lib.join("steamapps").join(MUSIC).is_dir());
         let _ = fs::remove_dir_all(&lib);
     }
 
