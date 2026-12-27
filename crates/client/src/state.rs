@@ -148,7 +148,8 @@ pub struct State {
     pub tools: Vec<crate::tools::Tool>,
     pub wishlist: Option<Vec<(AppId, u64)>>,
     pub cart: Option<Vec<model::CartLine>>,
-    pub license_count: usize,
+    /// The packages the account has a license of. A game can come in several.
+    pub packages: std::collections::HashSet<u32>,
     /// `None` until PICS has answered.
     pub apps: Option<BTreeMap<AppId, OwnedApp>>,
     pub friends: HashMap<SteamId, Relationship>,
@@ -275,6 +276,7 @@ impl State {
                     self.family = None;
                     self.family_action = None;
                     self.private_apps = None;
+                    self.packages.clear();
                     self.notify_prefs = None;
                     self.email_opt_out = None;
                     self.devices = None;
@@ -560,7 +562,7 @@ impl State {
                     self.achievements.insert(*app, (*unlocked, *total));
                 }
             }
-            Event::Licenses { count } => self.license_count = *count,
+            Event::Licenses(packages) => self.packages = packages.iter().copied().collect(),
             Event::Apps(apps) => {
                 for a in apps.iter() {
                     for path in &a.art {
@@ -1328,6 +1330,19 @@ mod family_tests {
         assert!(state.friends_loaded);
         state.apply(&login(30));
         assert!(!state.friends_loaded);
+    }
+
+    #[test]
+    fn packages_belong_to_the_account() {
+        let mut state = State::default();
+        let login = |steam_id| Event::LoggedIn { steam_id, account: "a".into() };
+        state.apply(&login(20));
+        state.apply(&Event::Licenses(vec![7, 8]));
+        // The connection came back, then somebody else signs in.
+        state.apply(&login(20));
+        assert!(state.packages.contains(&7));
+        state.apply(&login(30));
+        assert!(state.packages.is_empty());
     }
 
     #[test]

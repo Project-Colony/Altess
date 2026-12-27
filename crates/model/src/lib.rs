@@ -388,11 +388,23 @@ pub struct WorkshopTagCategory {
     pub tags: Vec<(String, String)>,
 }
 
+/// What the store sells. Packages and bundles are numbered apart, so the
+/// number alone does not tell two of them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Article {
+    Package(u32),
+    /// Several packages with a discount.
+    Bundle(u32),
+}
+
 /// One line in the shopping cart.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CartLine {
     pub line_item_id: u64,
     pub package_id: u32,
+    /// Not 0 when the line is a bundle: it has no package then.
+    #[serde(default)]
+    pub bundle_id: u32,
     /// Formatted price as Steam shows it.
     pub price: String,
     /// Friend's account id when bought as a gift.
@@ -400,6 +412,12 @@ pub struct CartLine {
     /// A gift (Steam's "This is a gift"), with or without a recipient yet.
     #[serde(default)]
     pub is_gift: bool,
+}
+
+impl CartLine {
+    pub fn article(&self) -> Article {
+        if self.bundle_id != 0 { Article::Bundle(self.bundle_id) } else { Article::Package(self.package_id) }
+    }
 }
 
 /// Live state of one download, as shown on the Downloads page.

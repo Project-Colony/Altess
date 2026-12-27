@@ -118,7 +118,6 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         Event::LoggedIn { steam_id: me, account: "demo".into() },
         Event::AccountInfo { persona_name: "You".into(), country: "US".into() },
         Event::Level(27),
-        Event::Licenses { count: apps.len() },
         Event::Apps(apps),
         tools::list(),
         Event::PrivateApps(Some(vec![570])),
