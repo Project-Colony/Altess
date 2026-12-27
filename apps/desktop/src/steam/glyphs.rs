@@ -157,6 +157,14 @@ glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
 glyph!(MICROPHONE, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
+// Voice chat. The bubble stands for a voice chat to begin, the door with the arrow for one to leave.
+glyph!(VOICE, r##"<path d="M3 1.7h10c1 0 1.6.6 1.6 1.6v6c0 1-.6 1.6-1.6 1.6H8.3L4.6 14.4v-3.5H3c-1 0-1.6-.6-1.6-1.6v-6c0-1 .6-1.6 1.6-1.6z" fill="none" stroke="#fff" stroke-width="1.2"/><path d="M4.3 5.3h1.2v2H4.3zM6.3 3.7h1.2v5.2H6.3zM8.3 4.8h1.2v3H8.3zM10.4 5.5h1.2v1.6h-1.2z"/>"##);
+glyph!(DOOR, r##"<path d="M9.2 1.7h5v12.6h-5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(ARROW_OUT, r##"<path d="M10.4 8H2M5.4 4.5 1.9 8l3.5 3.5" fill="none" stroke="#fff" stroke-width="1.4"/>"##);
+glyph!(MICROPHONE_OFF, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z" opacity=".55"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".55"/><path d="M1.8 14.6 14.2 1.4" stroke="#fff" stroke-width="1.7"/>"##);
+glyph!(HEADPHONES, r##"<path d="M2.2 9.6V8a5.8 5.8 0 0 1 11.6 0v1.6" fill="none" stroke="#fff" stroke-width="1.7"/><path d="M1.4 8.8h3.2v5.6H3c-1 0-1.6-.6-1.6-1.6zM11.4 8.8h3.2v4c0 1-.6 1.6-1.6 1.6h-1.6z"/>"##);
+glyph!(HEADPHONES_OFF, r##"<path d="M2.2 9.6V8a5.8 5.8 0 0 1 11.6 0v1.6" fill="none" stroke="#fff" stroke-width="1.7" opacity=".55"/><path d="M1.4 8.8h3.2v5.6H3c-1 0-1.6-.6-1.6-1.6zM11.4 8.8h3.2v4c0 1-.6 1.6-1.6 1.6h-1.6z" opacity=".55"/><path d="M1.8 14.6 14.2 1.4" stroke="#fff" stroke-width="1.7"/>"##);
+
 /// Paint `glyph` over `rect`.
 pub fn paint(ui: &Ui, rect: Rect, glyph: Glyph, color: Color32) {
     egui::Image::from_bytes(glyph.0, glyph.1.as_bytes()).tint(color).paint_at(ui, rect);
@@ -186,6 +194,7 @@ mod tests {
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
+            VOICE, DOOR, ARROW_OUT, MICROPHONE_OFF, HEADPHONES, HEADPHONES_OFF,
             SMILE, FACE, RECENT, STICKER, COPY_LINK, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());
