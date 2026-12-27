@@ -85,6 +85,7 @@ adding funds included.
 | Ask before quitting during a download | Done |
 | Start a queued download at once, pause all, clear finished ones, start a game when its download is done | Done under the Steam theme |
 | Install from another PC | Under the Steam theme, a button in the install window hands the game to the official client. Not tried with a second PC |
+| Install, update, pause and uninstall games on another computer of the account | Done under the Steam theme; not tried with a second computer yet |
 | Library folders: name, default, repair, removal, and space by kind of content | Done under the Steam theme. The default folder counts for Aurora only; names and the list are shared with Steam |
 | Reorder the queue by dragging, taskbar progress | Done |
 | Workshop items | Downloaded when you subscribe (installed games) and before each launch, like Steam; legacy single-file items too |

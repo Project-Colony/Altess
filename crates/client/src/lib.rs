@@ -44,6 +44,7 @@ mod chat;
 pub mod chat_groups;
 mod chat_attachments;
 mod devices;
+pub mod client_comm;
 mod notify;
 mod notify_prefs;
 pub mod pads;
@@ -346,6 +347,12 @@ pub enum Command {
     LoadDevices,
     /// Sign one of them out, by its [`model::SignedInDevice::id`].
     SignOutDevice { id: u64 },
+    /// A page that shows the other computers of the account is open. Send it
+    /// again now and then while it stays open: only what is due goes to Steam.
+    LoadRemotePcs,
+    /// Ask one of them ([`client_comm::Pc::id`]) for something, once. Answered
+    /// with [`Event::RemotePcAsked`].
+    AskRemotePc { pc: u64, ask: client_comm::Ask },
     /// Purchase history: the first page, or the next after `cursor`.
     LoadPurchases { language: String, cursor: Option<String> },
     /// Licenses and product key activations.
@@ -623,6 +630,8 @@ impl std::fmt::Debug for Command {
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
+            Command::LoadRemotePcs => f.write_str("LoadRemotePcs"),
+            Command::AskRemotePc { pc, ask } => f.debug_struct("AskRemotePc").field("pc", pc).field("ask", ask).finish(),
             Command::LoadPurchases { language, cursor } => f.debug_struct("LoadPurchases").field("language", language).field("cursor", cursor).finish(),
             Command::LoadLicenses { language } => f.debug_struct("LoadLicenses").field("language", language).finish(),
             Command::LoadFamily { language } => f.debug_struct("LoadFamily").field("language", language).finish(),
@@ -916,6 +925,11 @@ pub enum Event {
     Devices(Result<Vec<model::SignedInDevice>, String>),
     /// Answer to [`Command::SignOutDevice`].
     DeviceSignedOut { id: u64, result: Result<(), String> },
+    /// The other computers that are signed in to the account (full list).
+    RemotePcs(Vec<client_comm::Pc>),
+    /// Whether Steam has passed on what one of them was asked for. Without an
+    /// answer it may have done it all the same.
+    RemotePcAsked { pc: u64, ask: client_comm::Ask, result: Result<(), String> },
     /// A page of purchase history; `more` is true when it continues the list.
     Purchases { more: bool, result: Result<model::PurchasePage, String> },
     LicenseList(Result<Vec<model::License>, String>),
