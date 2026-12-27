@@ -725,6 +725,7 @@
 "This page stopped working" = "Страница перестала работать"
 "Reload it to try again." = "Обновите её, чтобы попробовать снова."
 "Another site:" = "Другой сайт:"
+"{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead." = "Адрес {site} не открыт. Во время оплаты Aurora открывает только страницы https, но не файлы и не другие программы. Если оплату нельзя продолжить, в корзине есть ссылка для оплаты в браузере."
 "Opened in your browser" = "Открыто в браузере"
 "Aurora could not show this page in its own window." = "Aurora не удалось показать эту страницу в своём окне."
 "Opening Steam's website…" = "Открывается сайт Steam…"

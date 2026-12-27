@@ -667,6 +667,7 @@
 "This page stopped working" = "Cette page ne fonctionne plus"
 "Reload it to try again." = "Rechargez-la pour réessayer."
 "Another site:" = "Autre site :"
+"{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead." = "{site} n'a pas été ouvert. Pendant un paiement, Aurora n'ouvre que des pages https, pas de fichiers ni d'autres programmes. Si le paiement ne peut pas continuer, votre panier a un lien pour payer dans le navigateur."
 "Opened in your browser" = "Ouvert dans votre navigateur"
 "Aurora could not show this page in its own window." = "Aurora n'a pas pu afficher cette page dans sa propre fenêtre."
 "Opening Steam's website…" = "Ouverture du site de Steam…"
