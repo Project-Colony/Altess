@@ -56,6 +56,8 @@ pub(super) struct Rows<'u> {
 #[derive(Default, Clone, Copy)]
 struct Row<'a> {
     help: &'a str,
+    /// The note goes on under itself: it is long, and must not stretch the menu.
+    folded: bool,
     /// Where the words begin.
     left: f32,
     /// 26 high instead of 27, without a line over it.
@@ -117,14 +119,15 @@ impl Rows<'_> {
         let right = if look.sub || look.folds.is_some() { 26.0 } else { 4.5 };
         // Steam opens a menu as a window. Here it has to fit in this one.
         let most = ui.ctx().content_rect().width() - 2.0 * PAD;
-        let words = |text: &str, size: f32| {
-            let mut job = egui::text::LayoutJob::simple(text.to_owned(), w::font(size), Color32::PLACEHOLDER, (most - left - right).max(60.0));
-            job.wrap.max_rows = 2;
+        let words = |text: &str, size: f32, wide: f32, rows: usize| {
+            let mut job = egui::text::LayoutJob::simple(text.to_owned(), w::font(size), Color32::PLACEHOLDER, (most - left - right).min(wide).max(60.0));
+            job.wrap.max_rows = rows;
             job.wrap.overflow_character = Some('…');
             ui.painter().layout_job(job)
         };
-        let text = words(label, 14.0);
-        let help = (!look.help.is_empty()).then(|| words(look.help, 11.0));
+        let text = words(label, 14.0, f32::INFINITY, 2);
+        let (note, rows) = if look.folded { (340.0, 4) } else { (f32::INFINITY, 2) };
+        let help = (!look.help.is_empty()).then(|| words(look.help, 11.0, note, rows));
         let more = (text.rows.len() - 1) as f32 * 17.0 + help.as_ref().map_or(0.0, |h| h.rows.len() as f32 * 14.0) + if look.tick.is_some() { 3.0 } else { 0.0 };
         let top = if look.flat { 0.0 } else { 1.0 };
         let wide = text.size().x.max(help.as_ref().map_or(0.0, |h| h.size().x)).ceil() + left + right;
@@ -188,9 +191,9 @@ impl Rows<'_> {
     /// An entry with a note under it. One that is not `on` only shows the note.
     pub fn explained(&mut self, label: &str, help: &str, on: bool) -> bool {
         if on {
-            return self.pick(label, Row { help, ..Row::default() });
+            return self.pick(label, Row { help, folded: true, ..Row::default() });
         }
-        self.off(label, Row { help, ..Row::default() });
+        self.off(label, Row { help, folded: true, ..Row::default() });
         false
     }
 

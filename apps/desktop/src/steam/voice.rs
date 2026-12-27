@@ -1563,6 +1563,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_note_does_not_stretch_the_menu() {
+        let mut b = Bench::new(&[friend(WREN, "Wren", PersonaState::Online, None)]);
+        b.size = vec2(700.0, 900.0);
+        // No voice servers and no browser: the note says what is needed.
+        b.state.voice_ready = false;
+        (0..3).for_each(|_| _ = b.frame(vec![]));
+        let wren = place(&b.frame(vec![]).0, "Wren").center();
+        let texts = b.click(wren, Secondary);
+        let note = texts.iter().find(|t| t.0.starts_with("Needs Chrome")).unwrap();
+        assert!(note.1.width() <= 340.0 && note.1.height() > 20.0, "{note:?}");
+    }
+
+    #[test]
     fn everybody_has_a_volume_of_their_own() {
         let mut b = Stage::new();
         let bar = |ui: &mut Ui, state: &Client, client: &Into| {
