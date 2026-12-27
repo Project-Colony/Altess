@@ -373,6 +373,14 @@ struct AntiCheatNotice {
     skip_cloud: bool,
 }
 
+/// A shared game that waits for an answer, with who in the family plays it.
+struct SharedCopyNotice {
+    app_id: model::AppId,
+    install_dir: PathBuf,
+    args: client::LaunchArgs,
+    playing: Vec<model::SteamId>,
+}
+
 pub struct SteamApp {
     pub(crate) _rt: tokio::runtime::Runtime,
     pub client: Client,
@@ -451,6 +459,7 @@ pub struct SteamApp {
     anti_cheat_notices: VecDeque<AntiCheatNotice>,
     /// Games that wait for Proton, a runtime or redistributables.
     pub(crate) tools_notices: VecDeque<crate::builtin::tools::Notice>,
+    shared_copy_notices: VecDeque<SharedCopyNotice>,
     /// Links waiting for sign-in to finish.
     pending_links: Vec<String>,
     /// Main window is hidden in the tray.
@@ -705,6 +714,7 @@ impl SteamApp {
             launch_popup: None,
             anti_cheat_notices: VecDeque::new(),
             tools_notices: VecDeque::new(),
+            shared_copy_notices: VecDeque::new(),
             pending_links: link.into_iter().collect(),
             hidden: start_in_tray,
             tray_restore_retry_at: None,
@@ -936,6 +946,7 @@ impl SteamApp {
                 Event::LoggedOut { reason } => {
                     self.anti_cheat_notices.clear();
                     self.tools_notices.clear();
+                    self.shared_copy_notices.clear();
                     // Questions of the session that is over.
                     crate::steam::menus::stay(ctx);
                     self.activate = None;
@@ -1004,6 +1015,16 @@ impl SteamApp {
                         });
                     }
                 }
+                Event::SharedCopyInUse { app_id, install_dir, args, playing } => {
+                    if !self.shared_copy_notices.iter().any(|notice| notice.app_id == *app_id) {
+                        self.shared_copy_notices.push_back(SharedCopyNotice {
+                            app_id: *app_id,
+                            install_dir: install_dir.clone(),
+                            args: args.clone(),
+                            playing: playing.clone(),
+                        });
+                    }
+                }
                 Event::ToolRemoved { app_id, result } => {
                     let name = self.state.app_name(*app_id).unwrap_or_default().to_string();
                     match result {
@@ -1018,7 +1039,7 @@ impl SteamApp {
                         p.stage = crate::launch_popup::Stage::Running(now);
                     }
                 }
-                Event::LaunchCancelled { app_id } => crate::launch_popup::answered(self, now, *app_id, false),
+                Event::LaunchCancelled { app_id } => crate::launch_popup::answered(&mut self.launch_popup, now, *app_id, false),
                 Event::GameStopped { .. } => {
                     self.overlay.game_stopped(ctx);
                     self.reload_local_async(ctx);
@@ -1227,16 +1248,18 @@ impl SteamApp {
                 Action::ToggleOverlay => self.overlay.toggle(),
                 Action::ToggleSmallMode => self.prefs.small_mode = !self.prefs.small_mode,
                 Action::EnterBigPicture => self.bigpicture.enter(ctx),
-                Action::JoinGame { app_id, connect } => {
+                Action::JoinGame { app_id, friend, connect } => {
                     let now = ctx.input(|i| i.time);
                     if let Err(msg) = client::safe_connect_args(&connect) {
                         self.toast(now, i18n::t!("Something went wrong"), msg);
+                    } else if self.overlay.game.is_some_and(|(id, _)| id == app_id) && !connect.trim().is_empty() && self.state.hears_joins(app_id) {
+                        self.client.send(Command::JoinRunningGame { app_id, friend, connect });
                     } else if self.overlay.game.is_some_and(|(id, _)| id == app_id) {
                         // A second copy would just fight the first one.
                         self.toast(now, i18n::tr("The game is already running"), i18n::tr("Join from the game's own menu."));
                     } else if let Some(g) = self.local.games.iter().find(|g| g.app_id == app_id) {
                         self.launch_popup = Some(crate::launch_popup::LaunchPopup::new(app_id, g.name.clone(), now));
-                        self.client.send(Command::Launch { app_id, install_dir: g.install_dir.clone(), args: client::LaunchArgs::connect(connect) });
+                        self.client.send(Command::Launch { app_id, install_dir: g.install_dir.clone(), args: client::LaunchArgs::join(friend, connect) });
                     } else {
                         self.navigate("library".into(), Some(format!("install:{app_id}")));
                     }
@@ -1442,7 +1465,7 @@ impl SteamApp {
         };
         let library = self.state.phase == Phase::LoggedIn
             && self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.launch_dialog_pending()).unwrap_or(false);
-        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty()
+        library || self.web_game.is_some() || !self.anti_cheat_notices.is_empty() || !self.tools_notices.is_empty() || !self.shared_copy_notices.is_empty()
     }
 
     /// Ask before a link of the web window starts a game.
@@ -1456,6 +1479,27 @@ impl SteamApp {
             self.pending_links.push(format!("steam://run/{id}"));
         }
         self.web_game = None;
+    }
+
+    /// Ask before a game starts whose copies the family plays already. Steam
+    /// tells late who plays what, so the answer can be to start.
+    fn shared_copy_question(&mut self, ctx: &egui::Context) {
+        use crate::builtin::tools::{Look, question};
+        use i18n::t;
+        let Some(notice) = self.shared_copy_notices.front() else { return };
+        let title = t!("All copies of {name} are in use", name = self.state.app_name(notice.app_id).unwrap_or_default());
+        let names: Vec<String> = notice.playing.iter().map(|id| self.state.persona(*id).display_name()).collect();
+        let text = [
+            t!("In use by your Steam Family: {names}", names = names.join(", ")),
+            t!("If no copy is free, Steam can close the game after a few minutes. A copy may be free again without Aurora knowing it yet.").to_string(),
+        ];
+        let buttons = [(t!("Start anyway"), Look::Main), (t!("Cancel"), Look::Other)];
+        let Some(answer) = question(ctx, &self.prefs.theme, "shared-copy", &title, &text, &buttons) else { return };
+        let SharedCopyNotice { app_id, install_dir, args, .. } = self.shared_copy_notices.pop_front().unwrap();
+        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, answer == 0);
+        if answer == 0 {
+            self.client.send(Command::Launch { app_id, install_dir, args: client::LaunchArgs { copies_anyway: true, ..args } });
+        }
     }
 
     fn anti_cheat_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<extensions::Action>) {
@@ -1496,7 +1540,7 @@ impl SteamApp {
         }
         let notice = self.anti_cheat_notices.pop_front().unwrap();
         let launching = play || use_official;
-        crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, launching);
+        crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, launching);
         if use_official {
             let env = extensions::Env {
                 state: &self.state,
@@ -2147,6 +2191,7 @@ impl eframe::App for SteamApp {
             self.prefs.web_window = f.web_window;
             let online = self.state.phase == Phase::LoggedIn && self.state.link == client::Link::Online;
             crate::links::use_web_window(Some(&self.client).filter(|_| cfg!(target_os = "linux") && f.web_window && online));
+            crate::links::use_steam_pages(ui::steam(&self.prefs.theme));
             self.prefs.ask_account = f.ask_account;
             if self.prefs.bigpicture_start != f.bigpicture_start {
                 self.prefs.bigpicture_start = f.bigpicture_start;
@@ -2512,11 +2557,12 @@ impl eframe::App for SteamApp {
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
             if let Some((app_id, starts)) = answer {
-                crate::launch_popup::answered(self, ctx.input(|i| i.time), app_id, starts);
+                crate::launch_popup::answered(&mut self.launch_popup, ctx.input(|i| i.time), app_id, starts);
             }
             self.web_game_question(&ctx);
             self.anti_cheat_notice(&ctx, &mut actions);
             crate::builtin::tools::notice(self, &ctx);
+            self.shared_copy_question(&ctx);
         }
         let env = Env {
             state: &self.state, local: &self.local, theme: &self.prefs.theme,

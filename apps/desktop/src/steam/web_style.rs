@@ -30,8 +30,8 @@ pub const TITLE: Color32 = hex(0x2f89bc);
 pub const LABEL: Color32 = hex(0x9fbbcb);
 /// The fill behind a control that is blue: fields and quiet buttons.
 pub const TINT: Color32 = hex(0x223a4c);
-const OFFER: Color32 = hex(0x4c6b22);
-const OFFER_TEXT: Color32 = hex(0xbeee11);
+pub const OFFER: Color32 = hex(0x4c6b22);
+pub const OFFER_TEXT: Color32 = hex(0xbeee11);
 const OLD_PRICE: Color32 = hex(0x738895);
 
 pub const SQUARE: CornerRadius = CornerRadius::ZERO;
@@ -134,7 +134,7 @@ pub fn count(n: u64) -> String {
     grouped(n, gap)
 }
 
-fn grouped(n: u64, gap: char) -> String {
+pub fn grouped(n: u64, gap: char) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 2);
     for (i, digit) in digits.chars().enumerate() {
@@ -163,13 +163,15 @@ pub enum Look {
     Line,
     /// Blue from left to right: the one thing to do.
     Main,
+    /// Blue in the black frame of a purchase: what is in a bundle.
+    Info,
 }
 
 impl Look {
     fn size(self) -> (f32, FontId, f32) {
         match self {
             Look::Light => (22.0, bold(13.0), 16.0),
-            Look::Tint | Look::On | Look::Buy => (32.0, w::font(15.0), 16.0),
+            Look::Tint | Look::On | Look::Buy | Look::Info => (32.0, w::font(15.0), 16.0),
             Look::Line => (22.0, w::font(12.0), 15.0),
             Look::Main => (32.0, w::font(15.0), 16.0),
         }
@@ -222,6 +224,11 @@ fn dress(ui: &Ui, resp: Response, label: &str, look: Look) -> Response {
             w::gradient_rounded(p, rect, a, b, true, ROUND);
             Color32::WHITE
         }
+        Look::Info => {
+            let (a, b) = (w::mix(hex(0x3da3f1), hex(0x47bfff), k), w::mix(hex(0x2460cf), hex(0x3286e3), k));
+            w::gradient_rounded(p, rect, a, b, true, ROUND);
+            w::mix(hex(0xc3e1f8), Color32::WHITE, k)
+        }
     };
     let color = if ui.is_enabled() { color } else { color.gamma_multiply(0.45) };
     let text = cut(p, label, look.size().1, color, rect.width() - 8.0);
@@ -231,9 +238,52 @@ fn dress(ui: &Ui, resp: Response, label: &str, look: Look) -> Response {
 
 // ---------- prices ----------
 
+/// The last day of a sale as Steam writes it: "4 January" in full. The year
+/// stands there only when the day is further away than a year.
+pub fn last_day(unix: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    day_after(unix, now)
+}
+
+fn day_after(unix: u64, now: u64) -> String {
+    if unix > now + 364 * 86_400 {
+        return ui::date(unix);
+    }
+    let (_, month, day) = ui::calendar_date(unix);
+    // As they stand after a day: Russian has another ending there.
+    let months = [
+        t!("January|day"), t!("February|day"), t!("March|day"), t!("April|day"), t!("May|day"), t!("June|day"),
+        t!("July|day"), t!("August|day"), t!("September|day"), t!("October|day"), t!("November|day"), t!("December|day"),
+    ];
+    let month = months[month as usize - 1];
+    match i18n::language() {
+        i18n::Lang::English => format!("{month} {day}"),
+        i18n::Lang::Spanish => format!("{day} de {month}"),
+        i18n::Lang::Chinese => format!("{month}{day}日"),
+        _ => format!("{day} {month}"),
+    }
+}
+
 /// The price as a card writes it, "" when there is none.
 pub fn price_text(price: &Price) -> String {
     if price.final_ == Some(0) { t!("Free").to_owned() } else { price.label() }
+}
+
+/// The price before a sale, where Steam shows it beside the new one.
+pub fn before(price: &Price) -> Option<String> {
+    price.original_label().filter(|_| price.discount > 0 && price.lowest.is_none())
+}
+
+/// What stands for the percentage where Steam shows none (see [`Price::lowest`]):
+/// a price tag of `size` points on `ground`.
+pub fn sale_tag(p: &Painter, block: Rect, size: f32, ground: Color32, ink: Color32) {
+    p.rect_filled(block, SQUARE, ground);
+    let at = |x: f32, y: f32| block.center() + size * vec2(x, y);
+    p.add(egui::Shape::convex_polygon(vec![at(-0.5, 0.04), at(0.04, -0.5), at(0.46, -0.46), at(0.5, -0.04), at(-0.04, 0.5)], ink, Stroke::NONE));
+    for (x, y) in [(0.28, -0.28), (-0.2, 0.0), (0.04, 0.16)] {
+        p.circle_filled(at(x, y), 0.075 * size, ground);
+    }
+    p.line_segment([at(0.02, -0.1), at(-0.18, 0.26)], Stroke::new(0.07 * size, ground));
 }
 
 /// Paint a price that is struck out, its right edge and middle at `at`. Returns its left edge.
@@ -251,17 +301,19 @@ pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) {
         return;
     }
     let new = laid(p, &label, w::font(14.0), Color32::WHITE);
-    let old = price.original_label().map(|o| laid(p, &o, w::font(12.0), GREY).size().x);
+    let old = before(price).map(|o| laid(p, &o, w::font(12.0), GREY).size().x);
     let width = 16.0 + new.size().x + old.map_or(0.0, |o| o + 4.0);
     let bar = Rect::from_min_max(pos2((corner.x - width).round(), corner.y), pos2(corner.x, corner.y + 28.0));
     p.rect_filled(bar, SQUARE, Color32::BLACK);
     let y = bar.center().y;
     let left = bar.right() - 8.0 - new.size().x;
     s::galley(p, pos2(bar.right() - 8.0, y), Align::Max, new, Color32::WHITE);
-    if let Some(text) = price.original_label() {
+    if let Some(text) = before(price) {
         old_price(p, pos2(left - 4.0, y), &text, 12.0, hex(0x777d84));
     }
-    if price.discount > 0 {
+    if price.lowest.is_some() {
+        sale_tag(p, Rect::from_min_size(bar.min - vec2(28.0, 0.0), Vec2::splat(28.0)), 20.0, hex(0xa1cd44), Color32::BLACK);
+    } else if price.discount > 0 {
         let text = laid(p, &format!("-{}%", price.discount), bold(14.0), Color32::BLACK);
         let block = Rect::from_min_max(pos2((bar.left() - text.size().x - 6.0).round(), bar.top()), bar.left_bottom());
         p.rect_filled(block, SQUARE, hex(0xa1cd44));
@@ -273,8 +325,14 @@ pub fn price_bar(p: &Painter, corner: Pos2, price: &Price) {
 /// block 32 high, then the old price over the new one. Returns its left edge.
 pub fn price_stack(p: &Painter, at: Pos2, price: &Price) -> f32 {
     let label = price_text(price);
-    let Some(old) = price.original_label().filter(|_| price.discount > 0) else {
-        return s::line(p, at, Align::Max, &label, w::font(14.0), TEXT).left();
+    let Some(old) = before(price) else {
+        let left = s::line(p, at, Align::Max, &label, w::font(14.0), TEXT).left();
+        if price.lowest.is_none() {
+            return left;
+        }
+        let block = Rect::from_min_size(pos2(left.round() - 42.0, at.y - 16.0), vec2(36.0, 32.0));
+        sale_tag(p, block, 22.0, OFFER, OFFER_TEXT);
+        return block.left();
     };
     let right = at.x - 7.0;
     let old = old_price(p, pos2(right, at.y - 7.5), &old, 11.0, OLD_PRICE);
@@ -292,7 +350,11 @@ pub fn price_stack(p: &Painter, at: Pos2, price: &Price) -> f32 {
 pub fn price_line(p: &Painter, at: Pos2, price: &Price) -> f32 {
     let label = price_text(price);
     let mut x = at.x;
-    if price.discount > 0 {
+    if price.lowest.is_some() {
+        let block = Rect::from_min_size(pos2(x, at.y - 9.0), Vec2::splat(18.0));
+        sale_tag(p, block, 14.0, OFFER, OFFER_TEXT);
+        x = block.right() + 4.0;
+    } else if price.discount > 0 {
         let text = laid(p, &format!("-{}%", price.discount), w::font(12.0), OFFER_TEXT);
         let block = Rect::from_min_size(pos2(x, at.y - 9.0), vec2((text.size().x + 10.0).round(), 18.0));
         p.rect_filled(block, SQUARE, OFFER);
@@ -310,24 +372,46 @@ pub fn price_line(p: &Painter, at: Pos2, price: &Price) -> f32 {
 /// The price and the button of a purchase box: a black frame 36 high that ends
 /// at `corner`, its right bottom. `label` is the button. Returns the button.
 pub fn purchase(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos2, price: Option<&Price>, label: &str, look: Look) -> Response {
+    purchase_beside(ui, id, corner, price, 0, label, look, |_| ()).0
+}
+
+/// The same for a bundle, whose own discount of `bundle` percent stands over the
+/// one of a sale, or alone in grey. `beside` puts something at the left of the
+/// frame and gets the corner for it: that comes first for the keyboard too.
+#[allow(clippy::too_many_arguments)]
+pub fn purchase_beside<R>(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos2, price: Option<&Price>, bundle: u32, label: &str, look: Look, beside: impl FnOnce(Pos2) -> R) -> (Response, R) {
     let p = ui.painter();
     let button = button_width(ui, label, look);
     let price = price.map(|price| (price, price_text(price))).filter(|(_, label)| !label.is_empty());
     let new = price.as_ref().map(|(_, label)| laid(p, label, w::font(14.0), Color32::WHITE));
-    let old = price.as_ref().and_then(|(price, _)| price.original_label()).filter(|_| price.as_ref().is_some_and(|x| x.0.discount > 0));
-    let text = price.as_ref().filter(|x| x.0.discount > 0).map(|x| laid(p, &format!("-{}%", x.0.discount), w::font_medium(18.0), OFFER_TEXT));
+    let old = price.as_ref().and_then(|(price, _)| before(price));
+    let tag = price.as_ref().is_some_and(|x| x.0.lowest.is_some());
+    let alone = price.as_ref().is_some_and(|x| u32::from(x.0.discount) == bundle);
+    let ink = if alone { hex(0xb8bcbf) } else { OFFER_TEXT };
+    let text = price.as_ref().filter(|x| x.0.discount > 0 && !tag).map(|x| laid(p, &format!("-{}%", x.0.discount), w::font_medium(18.0), ink));
     let mid = new.as_ref().map_or(0.0, |g| {
         let old = old.as_ref().map_or(0.0, |o| laid(p, o, w::font(11.0), GREY).size().x);
         (g.size().x.max(old) + if old > 0.0 { 20.0 } else { 26.0 }).ceil()
     });
-    let left = text.as_ref().map_or(0.0, |g| (g.size().x + 14.0).ceil());
+    let left = text.as_ref().map_or(if tag { 32.0 } else { 0.0 }, |g| (g.size().x + 14.0).ceil());
     let frame = Rect::from_min_max(corner - vec2(button + mid + left + 4.0, 36.0), corner);
     p.rect_filled(frame, ROUND, Color32::BLACK);
     let inner = frame.shrink(2.0);
+    if tag {
+        sale_tag(p, inner.with_max_x(inner.left() + left), 22.0, OFFER, OFFER_TEXT);
+    }
     if let Some(text) = text {
         let block = inner.with_max_x(inner.left() + left);
-        p.rect_filled(block, SQUARE, OFFER);
-        s::galley(p, block.center(), Align::Center, text, OFFER_TEXT);
+        if alone {
+            p.vline(block.right() - 0.5, block.y_range(), Stroke::new(1.0, hex(0x626366)));
+        } else {
+            p.rect_filled(block, SQUARE, OFFER);
+        }
+        let both = bundle > 0 && !alone;
+        if both {
+            old_price(p, pos2(block.right() - 6.0, block.top() + 7.5), &format!("-{bundle}%"), 11.0, w::mix(OFFER, OFFER_TEXT, 0.5));
+        }
+        s::galley(p, block.center() + vec2(0.0, if both { 5.0 } else { 0.0 }), Align::Center, text, ink);
     }
     if let Some(new) = new {
         let right = inner.right() - button - 8.0;
@@ -337,11 +421,12 @@ pub fn purchase(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug, corner: Pos
                 s::galley(p, pos2(right, inner.center().y + 5.5), Align::Max, new, Color32::WHITE);
             }
             None => {
-                s::galley(p, pos2(inner.left() + mid / 2.0, inner.center().y), Align::Center, new, Color32::WHITE);
+                s::galley(p, pos2(inner.left() + left + mid / 2.0, inner.center().y), Align::Center, new, Color32::WHITE);
             }
         }
     }
-    button_at(ui, id, inner.with_min_x(inner.right() - button), label, look)
+    let beside = beside(frame.left_bottom() - vec2(4.0, 0.0));
+    (button_at(ui, id, inner.with_min_x(inner.right() - button), label, look), beside)
 }
 
 // ---------- cards ----------
@@ -839,6 +924,49 @@ mod tests {
         let black = found.iter().find(|f| f.1 == Color32::BLACK).expect("the frame").0;
         assert_eq!((black.right_bottom(), black.height()), (pos2(796.0, 300.0), 36.0));
         assert_eq!(found.iter().find(|f| f.1 == OFFER).expect("the discount").0.height(), 32.0);
+        // Without a sale the discount of a bundle stands on black.
+        let found = frame(|ui| {
+            let corner = purchase_beside(ui, "buy", pos2(796.0, 300.0), Some(&sale()), 50, "Add to Cart", Look::Buy, |corner| corner).1;
+            assert_eq!(corner, black.left_bottom() - vec2(4.0, 0.0));
+        });
+        assert!(found.iter().all(|f| f.1 != OFFER));
+        // Where the percentage is hidden a tag stands on the green, 32 wide.
+        let found = frame(|ui| {
+            purchase(ui, "buy", pos2(796.0, 300.0), Some(&Price { lowest: Some("9,99€".into()), ..sale() }), "Add to Cart", Look::Buy);
+        });
+        assert_eq!(found.iter().find(|f| f.1 == OFFER).expect("the tag").0.size(), vec2(32.0, 32.0));
+    }
+
+    #[test]
+    fn a_hidden_percentage_is_nowhere_on_a_card() {
+        let price = Price { lowest: Some("9,99€".into()), ..sale() };
+        let texts = |price: &Price| -> Vec<String> {
+            let mut texts = Vec::new();
+            let egui = egui::Context::default();
+            steam().apply(&egui);
+            let mut out = egui.run_ui(Default::default(), |ui| {
+                price_bar(ui.painter(), pos2(300.0, 10.0), price);
+                price_stack(ui.painter(), pos2(300.0, 100.0), price);
+                price_line(ui.painter(), pos2(20.0, 200.0), price);
+            });
+            out.textures_delta.clear();
+            for s in out.shapes {
+                if let egui::Shape::Text(t) = s.shape {
+                    texts.push(t.galley.text().to_owned());
+                }
+            }
+            texts
+        };
+        assert_eq!(texts(&sale()).iter().filter(|t| *t == "-50%").count(), 3);
+        assert_eq!(texts(&price), ["14,49€"; 3]);
+    }
+
+    #[test]
+    fn the_last_day_of_a_sale_has_a_year_only_when_it_is_far() {
+        // 4 January 2027, seen from 27 December 2026.
+        let (end, now) = (1_799_085_600, 1_798_340_000);
+        assert_eq!(day_after(end, now), "January 4");
+        assert_eq!(day_after(end + 370 * 86_400, now), "9 Jan 2028");
     }
 
     #[test]

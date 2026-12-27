@@ -7,6 +7,8 @@ pub mod community;
 pub mod community_home;
 mod chat_image_picker;
 pub mod chat_render;
+#[cfg(test)]
+mod community_tests;
 pub mod emoticons;
 pub mod group_chat;
 pub(crate) mod downloads;
@@ -48,6 +50,7 @@ pub fn registry(
     r.register(workshop::Workshop::default());
     r.register(hub::Hub::default());
     r.register(inventory::Inventory::default());
+    r.register(crate::steam::market::Market::default());
     r.register(screenshots::Screenshots::default());
     r.register(servers::Servers::default());
     r.register(support::Support::default());

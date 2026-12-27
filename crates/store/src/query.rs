@@ -2,8 +2,9 @@
 //! query engine the Steam store's search and category pages use).
 
 use crate::{Price, Result, StoreClient};
-use model::AppId;
+use model::{AppId, Article};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 const ASSETS: &str = "https://shared.akamai.steamstatic.com/store_item_assets/";
 
@@ -237,80 +238,81 @@ impl StoreClient {
         Ok((out, Some(at)))
     }
 
+    /// Steam's answer about apps, packages or bundles (`ids`), with the parts
+    /// that `data` names.
+    pub(crate) async fn get_items<T: DeserializeOwned>(&self, ids: serde_json::Value, data: serde_json::Value) -> Result<Vec<T>> {
+        let input = serde_json::json!({
+            "ids": ids,
+            "context": { "language": self.language, "country_code": self.country.to_uppercase() },
+            "data_request": data,
+        });
+        let request = self.http.get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/").query(&[("input_json", input.to_string())]);
+        let resp: GetItems<T> = request.send().await?.error_for_status()?.json().await?;
+        Ok(resp.response.store_items)
+    }
+
     /// Cards (price, art, reviews) for specific apps, e.g. a wishlist.
     pub async fn items(&self, ids: &[AppId]) -> Result<Vec<QueryItem>> {
         let mut out = Vec::new();
         for chunk in ids.chunks(100) {
-            let input = serde_json::json!({
-                "ids": chunk.iter().map(|id| serde_json::json!({ "appid": id })).collect::<Vec<_>>(),
-                "context": { "language": self.language, "country_code": self.country.to_uppercase() },
-                "data_request": { "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 }
-            });
-            let resp: GetItems = self
-                .http
-                .get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")
-                .query(&[("input_json", input.to_string())])
-                .send()
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-            out.extend(resp.response.store_items.into_iter().filter(|i| i.appid != 0).map(QueryItem::from));
+            let ids = chunk.iter().map(|id| serde_json::json!({ "appid": id })).collect();
+            let data = serde_json::json!({ "include_basic_info": true, "include_assets": true, "include_reviews": true, "include_platforms": true, "include_release": true, "include_tag_count": 12 });
+            let found: Vec<RawItem> = self.get_items(ids, data).await?;
+            out.extend(found.into_iter().filter(|i| i.appid != 0).map(QueryItem::from));
         }
         Ok(out)
     }
 
-    /// Names and art for packages (cart lines are packages, not apps).
-    /// (package id, name, header art, first app in it) for each package.
-    pub async fn packages(&self, ids: &[u32]) -> Result<Vec<(u32, String, String, AppId)>> {
-        let input = serde_json::json!({
-            "ids": ids.iter().map(|id| serde_json::json!({ "packageid": id })).collect::<Vec<_>>(),
-            "context": { "language": self.language, "country_code": self.country.to_uppercase() },
-            "data_request": { "include_assets": true }
-        });
-        let resp: GetPackages = self
-            .http
-            .get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")
-            .query(&[("input_json", input.to_string())])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(resp
-            .response
-            .store_items
-            .into_iter()
-            .map(|p| {
-                let art = p
-                    .assets
-                    .as_ref()
-                    .and_then(|a| Some(format!("{ASSETS}{}", a.asset_url_format.as_deref()?.replace("${FILENAME}", a.header.as_deref()?))))
-                    .unwrap_or_else(|| model::art::header(p.included_appids.first().copied().unwrap_or(0)));
-                (if p.id != 0 { p.id } else { p.packageid }, p.name, art, p.included_appids.first().copied().unwrap_or(0))
-            })
-            .collect())
+    /// The name, the header art and the apps of each article (a line of the cart is one).
+    pub async fn articles(&self, articles: &[Article]) -> Result<Vec<(Article, String, String, Vec<AppId>)>> {
+        let found: Vec<RawArticle> = self.get_items(articles.iter().map(id_of).collect(), serde_json::json!({ "include_assets": true })).await?;
+        Ok(found.into_iter().map(named).collect())
     }
 }
 
-#[derive(Deserialize)]
-struct GetItems {
-    response: RawResponse,
+/// How a request names an article.
+pub(crate) fn id_of(article: &Article) -> serde_json::Value {
+    match article {
+        Article::Package(id) => serde_json::json!({ "packageid": id }),
+        Article::Bundle(id) => serde_json::json!({ "bundleid": id }),
+    }
+}
+
+/// The article in an answer: type 1 is a package, 2 a bundle.
+pub(crate) fn article(item_type: u32, id: u32) -> Article {
+    if item_type == 2 { Article::Bundle(id) } else { Article::Package(id) }
+}
+
+/// The address of a picture; Steam names the folder and the file apart.
+pub(crate) fn picture(folder: &str, file: &str) -> String {
+    format!("{ASSETS}{}", folder.replace("${FILENAME}", file))
+}
+
+fn named(i: RawArticle) -> (Article, String, String, Vec<AppId>) {
+    let id = if i.id != 0 { i.id } else { i.packageid };
+    let art = i
+        .assets
+        .as_ref()
+        .and_then(|a| Some(picture(a.asset_url_format.as_deref()?, a.header.as_deref()?)))
+        .unwrap_or_else(|| model::art::header(i.included_appids.first().copied().unwrap_or(0)));
+    (article(i.item_type, id), i.name, art, i.included_appids)
 }
 
 #[derive(Deserialize)]
-struct GetPackages {
-    response: RawPackages,
+struct GetItems<T> {
+    response: Found<T>,
 }
 
 #[derive(Deserialize)]
-struct RawPackages {
+struct Found<T> {
+    #[serde(default = "Vec::new")]
+    store_items: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct RawArticle {
     #[serde(default)]
-    store_items: Vec<RawPackage>,
-}
-
-#[derive(Deserialize)]
-struct RawPackage {
+    item_type: u32,
     /// Steam answers with the package id in `id` (older answers: `packageid`).
     #[serde(default)]
     id: u32,
@@ -326,8 +328,7 @@ struct RawPackage {
 impl From<RawItem> for QueryItem {
     fn from(i: RawItem) -> Self {
         let asset = |file: &Option<String>| -> Option<String> {
-            let fmt = i.assets.as_ref()?.asset_url_format.as_deref()?;
-            Some(format!("{ASSETS}{}", fmt.replace("${FILENAME}", file.as_deref()?)))
+            Some(picture(i.assets.as_ref()?.asset_url_format.as_deref()?, file.as_deref()?))
         };
         let assets = i.assets.as_ref();
         let header = assets.and_then(|a| asset(&a.header)).unwrap_or_else(|| model::art::header(i.appid));
@@ -354,12 +355,13 @@ impl From<RawItem> for QueryItem {
                 currency: String::new(),
                 formatted: bpo.as_ref().and_then(|b| b.formatted_final_price.clone()),
                 formatted_initial: bpo.as_ref().and_then(|b| b.formatted_original_price.clone()),
+                lowest: bpo.as_ref().and_then(|b| b.lowest.told(b.discount_pct.unwrap_or(0).into(), &b.formatted_final_price)),
             },
             formatted_price: bpo.as_ref().and_then(|b| b.formatted_final_price.clone()),
             formatted_original: bpo.as_ref().filter(|b| b.discount_pct.unwrap_or(0) > 0).and_then(|b| b.formatted_original_price.clone()),
             package_id: bpo.as_ref().and_then(|b| b.packageid),
             giftable: bpo.as_ref().and_then(|b| b.user_can_purchase_as_gift).unwrap_or(false),
-            discount_ends: bpo.as_ref().filter(|b| b.discount_pct.unwrap_or(0) > 0).and_then(|b| b.active_discounts.iter().filter_map(|d| d.discount_end_date).filter(|d| *d > 0).min()).unwrap_or(0),
+            discount_ends: bpo.as_ref().filter(|b| b.discount_pct.unwrap_or(0) > 0).map_or(0, |b| sale_end(&b.active_discounts)),
             review_label: reviews.as_ref().map(|r| r.review_score_label.clone()).filter(|l| !l.is_empty()),
             review_percent: reviews.as_ref().map(|r| r.percent_positive).unwrap_or(0),
             review_score: reviews.as_ref().map(|r| r.review_score).unwrap_or(0),
@@ -495,13 +497,36 @@ struct RawPurchase {
     formatted_final_price: Option<String>,
     formatted_original_price: Option<String>,
     user_can_purchase_as_gift: Option<bool>,
+    #[serde(flatten)]
+    lowest: RawLowest,
     #[serde(default)]
     active_discounts: Vec<RawDiscount>,
 }
 
+/// The lowest price of the last 30 days, and whether it stands in the place of the percentage.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct RawLowest {
+    hide_discount_pct_for_compliance: bool,
+    formatted_lowest_recent_price: Option<String>,
+}
+
+impl RawLowest {
+    /// See [`Price::lowest`]. `now` is the price itself.
+    pub(crate) fn told(&self, discount: u32, now: &Option<String>) -> Option<String> {
+        let hidden = self.hide_discount_pct_for_compliance && discount > 0;
+        hidden.then(|| self.formatted_lowest_recent_price.clone().or(now.clone())).flatten()
+    }
+}
+
 #[derive(Deserialize)]
-struct RawDiscount {
+pub(crate) struct RawDiscount {
     discount_end_date: Option<u64>,
+}
+
+/// When the first of these discounts ends, 0 if none has a date.
+pub(crate) fn sale_end(discounts: &[RawDiscount]) -> u64 {
+    discounts.iter().filter_map(|d| d.discount_end_date).filter(|d| *d > 0).min().unwrap_or(0)
 }
 
 #[derive(Deserialize)]
@@ -539,7 +564,7 @@ mod package_tests {
     fn only_free_items_are_free() {
         // Trimmed from a real IStoreBrowseService/GetItems answer (country KZ).
         let json = r#"{"response":{"store_items":[{"appid":4165890,"type":10,"name":"Steam Frame"},{"appid":570,"type":0,"name":"Dota 2","is_free":true}]}}"#;
-        let r: GetItems = serde_json::from_str(json).unwrap();
+        let r: GetItems<RawItem> = serde_json::from_str(json).unwrap();
         let labels: Vec<String> = r.response.store_items.into_iter().map(|i| QueryItem::from(i).price.label()).collect();
         assert_eq!(labels, ["", "Free"]);
     }
@@ -575,11 +600,18 @@ mod package_tests {
     }
 
     #[test]
-    fn reads_package_ids_from_id() {
+    fn reads_the_articles_of_a_cart() {
         // Trimmed from a real IStoreBrowseService/GetItems answer.
-        let json = r#"{"response":{"store_items":[{"item_type":1,"id":244390,"success":1,"name":"Rust","appid":252490,"included_appids":[252490],"best_purchase_option":{"packageid":244390}}]}}"#;
-        let r: GetPackages = serde_json::from_str(json).unwrap();
-        let p = &r.response.store_items[0];
-        assert_eq!((p.id, p.name.as_str(), p.included_appids.clone()), (244390, "Rust", vec![252490]));
+        let json = r#"{"response":{"store_items":[
+            {"item_type":1,"id":244390,"success":1,"name":"Rust","appid":252490,"included_appids":[252490],"best_purchase_option":{"packageid":244390}},
+            {"item_type":2,"id":32470,"success":1,"name":"Cyberpunk 2077: Ultimate Edition","included_appids":[1091500,2138330],
+             "assets":{"asset_url_format":"steam/bundles/32470/x/${FILENAME}?t=1","header":"y/header_ratio.jpg"}}]}}"#;
+        let r: GetItems<RawArticle> = serde_json::from_str(json).unwrap();
+        let mut found = r.response.store_items.into_iter().map(named);
+        assert_eq!(found.next(), Some((Article::Package(244390), "Rust".into(), model::art::header(252490), vec![252490])));
+        let picture = format!("{ASSETS}steam/bundles/32470/x/y/header_ratio.jpg?t=1");
+        assert_eq!(found.next(), Some((Article::Bundle(32470), "Cyberpunk 2077: Ultimate Edition".into(), picture, vec![1091500, 2138330])));
+        // Steam leaves the list out when it knows none of them.
+        assert!(serde_json::from_str::<GetItems<RawArticle>>(r#"{"response":{}}"#).unwrap().response.store_items.is_empty());
     }
 }
