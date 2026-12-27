@@ -2514,6 +2514,38 @@ impl ChatMessage {
     }
 }
 
+/// Somebody whom one can add as a friend.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundUser {
+    pub steam_id: SteamId,
+    pub name: String,
+    /// Where their picture is.
+    pub avatar: String,
+    /// The real name and the place, on lines of their own, if they show them.
+    pub details: String,
+    /// Why a search found them, if not by the name: an older one, or their address.
+    pub matched: String,
+}
+
+/// A page of the people whose name fits `text`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeopleSearch {
+    pub text: String,
+    /// The first page is 1.
+    pub page: u32,
+    /// How many there are on all pages.
+    pub total: u32,
+    pub people: Vec<FoundUser>,
+}
+
+/// A link that makes a friend of whoever uses it. It works once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FriendInvite {
+    pub link: String,
+    /// When it stops working, in seconds since 1970.
+    pub expires: u64,
+}
+
 /// Reference to a group chat invitation embedded in a message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupInviteRef {
@@ -2934,7 +2966,7 @@ pub mod chat {
     mod emoticons;
     mod markup;
     pub use emoticons::{Emoticons, Owned, recent};
-    pub use markup::{Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls};
+    pub use markup::{Card, CardOf, Part, about_url, emoticon_name, emoticon_urls, escape, plain, rich, sticker_urls, store_app};
 
     const MAX_CHAT_MEDIA: usize = 8;
 
@@ -3159,24 +3191,40 @@ pub mod chat {
         });
     }
 
-    /// `name="value"` (or `name=value`) from inside a tag. What stands in the
-    /// quotes of another value is not one.
+    /// `name="value"` (or `name=value`) from inside a tag. The value that belongs to
+    /// the tag itself, as in "url=https://…", has the name of the tag.
     fn attr(tag: &str, name: &str) -> Option<String> {
-        let mut from = 0;
-        while let Some(i) = tag[from..].find(name).map(|i| i + from) {
-            from = i + name.len();
-            let starts_word = tag[..i].chars().last().is_none_or(|c| c.is_whitespace());
-            let quoted = tag[..i].matches('"').count() % 2 == 1;
-            let Some(v) = tag[from..].strip_prefix('=') else { continue };
-            if !starts_word || quoted {
-                continue;
+        let mut rest = tag.trim_start();
+        while let Some(end) = rest.find(|c: char| c == '=' || c.is_whitespace()) {
+            let (key, after) = rest.split_at(end);
+            rest = after.trim_start();
+            if let Some(after) = after.strip_prefix('=') {
+                let (value, left) = value(after);
+                if key == name {
+                    return Some(value);
+                }
+                rest = left.trim_start();
             }
-            return Some(match v.strip_prefix('"') {
-                Some(q) => q.split('"').next().unwrap_or("").to_string(),
-                None => v.split(char::is_whitespace).next().unwrap_or("").to_string(),
-            });
         }
         None
+    }
+
+    /// The value at the start of `s`, in quotation marks or up to a space, and what
+    /// follows it. A backslash takes its meaning from the next character and is
+    /// itself no part of the value.
+    fn value(s: &str) -> (String, &str) {
+        let quoted = s.starts_with('"');
+        let mut chars = s[usize::from(quoted)..].chars();
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => value.extend(chars.next()),
+                '"' if quoted => break,
+                c if !quoted && c.is_whitespace() => break,
+                c => value.push(c),
+            }
+        }
+        (value, chars.as_str())
     }
 
     /// The most that is taken of [`GameInvite::remoteplay`]. How long Steam makes
@@ -3232,6 +3280,7 @@ pub mod chat {
         let mut media = Vec::new();
         let mut open_url: Option<(Option<String>, usize)> = None;
         let mut open_img: Option<(Option<String>, String)> = None;
+        let mut giphy = None;
         let mut rest = raw;
         while let Some(c) = rest.chars().next() {
             // Steam escapes a literal "[" as "\[".
@@ -3246,57 +3295,57 @@ pub mod chat {
                 continue;
             }
             if c == '[' {
-                if let Some(end) = rest.find(']') {
-                    let tag = &rest[1..end];
+                // Another word in brackets was typed by somebody.
+                if let Some((name, tag)) = markup::tag_at(rest) {
+                    let after = &rest[tag.len() + 2..];
                     let closing = tag.starts_with('/');
-                    let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '=').next().unwrap_or("");
-                    let lower_name = name.to_ascii_lowercase();
-                    // Another word in brackets was typed by somebody.
-                    if markup::TAGS.contains(&lower_name.as_str()) {
-                        match lower_name.as_str() {
-                            "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
-                            "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
-                            "emoticon" => out.push(':'),
-                            "sticker" if !closing => out.push_str(&format!("[{}]", attr(tag, "type").unwrap_or_else(|| "sticker".into()))),
-                            "img" if !closing => {
-                                let src = tag
-                                    .strip_prefix(name)
-                                    .and_then(|t| t.trim_start().strip_prefix('='))
-                                    .map(|v| v.trim().trim_matches('"').to_string())
-                                    .filter(|v| !v.is_empty())
-                                    .or_else(|| attr(tag, "src"));
-                                open_img = Some((src, String::new()));
-                            }
-                            "img" if closing => {
-                                if let Some((src, inner)) = open_img.take() {
-                                    let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
-                                    push_media_classified(&mut media, &url, None, true);
-                                }
-                            }
-                            "url" if !closing => {
-                                let href = tag
-                                    .strip_prefix(name)
-                                    .and_then(|t| t.trim_start().strip_prefix('='))
-                                    .map(|v| v.trim().trim_matches('"').to_string())
-                                    .filter(|v| !v.is_empty())
-                                    .or_else(|| attr(tag, "href"));
-                                open_url = Some((href, out.len()));
-                            }
-                            "url" if closing => {
-                                if let Some((href_opt, start)) = open_url.take() {
-                                    let label = out[start..].trim().to_string();
-                                    let href = href_opt.unwrap_or_else(|| label.clone());
-                                    if label.is_empty() && !href.is_empty() && is_safe_http_url(&href) {
-                                        out.push_str(&href);
-                                    }
-                                    push_media_classified(&mut media, &href, Some(label), false);
-                                }
-                            }
-                            _ => {}
+                    let own = || attr(tag, tag.get(..name.len())?).filter(|v| !v.is_empty());
+                    match &name[..] {
+                        "gameinvite" | "lobbyinvite" if !closing => invite = invite.or_else(|| invite_from(tag)),
+                        "invite" | "inviteurl" if !closing => group_invite = group_invite.or_else(|| group_invite_from(tag)),
+                        "emoticon" => out.push(':'),
+                        "sticker" if !closing => out.push_str(&format!("[{}]", attr(tag, "type").unwrap_or_else(|| "sticker".into()))),
+                        "img" if !closing => {
+                            let src = own().or_else(|| attr(tag, "src"));
+                            // For a page with a picture Steam names the picture apart. Its own
+                            // copy is as good, and tells no other server who looks at it.
+                            let small = attr(tag, "thumbnail_src").filter(|small| {
+                                let own = url_host(small).is_some_and(is_trusted_media_host);
+                                own || is_safe_http_url(small) && !src.as_deref().is_some_and(has_image_extension)
+                            });
+                            giphy = attr(tag, "giphy_search").map(|search| format!("/giphy {search}"));
+                            open_img = Some((small.or(src), String::new()));
                         }
-                        rest = &rest[end + 1..];
-                        continue;
+                        "img" if closing => {
+                            if let Some((src, inner)) = open_img.take() {
+                                let url = src.filter(|s| !s.is_empty()).unwrap_or(inner);
+                                push_media_classified(&mut media, &url, giphy.take(), true);
+                            }
+                        }
+                        "url" if !closing => {
+                            open_url = Some((own().or_else(|| attr(tag, "href")), out.len()));
+                        }
+                        "url" if closing => {
+                            if let Some((href_opt, start)) = open_url.take() {
+                                let label = out[start..].trim().to_string();
+                                let href = href_opt.unwrap_or_else(|| label.clone());
+                                if label.is_empty() && !href.is_empty() && is_safe_http_url(&href) {
+                                    out.push_str(&href);
+                                }
+                                push_media_classified(&mut media, &href, Some(label), false);
+                            }
+                        }
+                        // Its words stay out, or they would become a link again.
+                        "filteredurl" if !closing => {
+                            out.push_str(markup::REMOVED);
+                            rest = after.split_once("[/filteredurl]").map_or(after, |(_, after)| after);
+                            continue;
+                        }
+                        "og" | "publishedfile" | "tradeofferlink" if !closing && after.starts_with("[/") => out.push_str(&attr(tag, "url").unwrap_or_default()),
+                        _ => {}
                     }
+                    rest = after;
+                    continue;
                 }
             }
             if let Some((_, buf)) = &mut open_img {
@@ -3530,6 +3579,12 @@ pub mod chat {
             assert_eq!(p_img.media.len(), 1);
             assert_eq!(p_img.media[0].kind, ChatMediaKind::Image);
             assert!(p_img.media[0].trusted);
+
+            let seen = |raw: &str| parse_message(raw).media.into_iter().map(|m| (m.url, m.label, m.trusted)).collect::<Vec<_>>();
+            assert_eq!(seen(r#"[img src="https://giphy.com/gifs/x1" thumbnail_src="https://media.giphy.com/media/x1/giphy.gif" giphy_search="two cats"][/img]"#), [("https://media.giphy.com/media/x1/giphy.gif".into(), Some("/giphy two cats".into()), false)]);
+            // Steam's own copy of a picture comes first, and no other address.
+            assert_eq!(seen(r#"[img src="https://i.example/a.png" thumbnail_src="https://images.steamusercontent.com/p/a"][/img]"#), [("https://images.steamusercontent.com/p/a".into(), None, true)]);
+            assert_eq!(seen(r#"[img src="https://i.example/a.png" thumbnail_src="https://other.example/a.png"][/img]"#), [("https://i.example/a.png".into(), None, false)]);
 
             let p_ext = parse_message("look https://example.com/pic.jpg.");
             assert_eq!(p_ext.media.len(), 1);

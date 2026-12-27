@@ -369,6 +369,11 @@ pub(super) fn person_rows(rows: &mut Rows, cx: &mut Cx, p: &Persona, in_chat: bo
         cx.client.send(Command::LoadPlayerGames { steam_id: id, language: i18n::language().steam_name().into() });
         cx.go("library", format!("friend:{id}"));
     }
+    // The last thing they said, as Steam's client takes it.
+    let said = cx.state.chats.get(&id).filter(|_| in_chat).and_then(|chat| chat.iter().rev().find(|m| m.from == id));
+    if let Some(said) = said && rows.item(t!("Report|steam")) {
+        super::chat_report::ask(rows.ui().ctx(), cx.state.steam_id, client::ChatRecipient::Friend(id), id, (said.time as u32, said.ordinal));
+    }
     if friend {
         rows.submenu(t!("Trading|steam"), |rows| {
             if rows.item(t!("View Inventory")) {

@@ -576,6 +576,7 @@ impl SteamApp {
         // Pictures come from the disk cache when possible (added after the
         // standard loaders, so it's asked first).
         crate::image_cache::ImageCache::install(&cc.egui_ctx, rt.handle().clone());
+        crate::builtin::chat_cards::init(rt.handle().clone());
         // Store pages and game news, saved next to the pictures.
         store::disk::init(crate::image_cache::dir().with_file_name("pages"));
         // `--no-local`: don't read this PC's Steam library (clean demo screenshots).
@@ -1162,8 +1163,13 @@ impl SteamApp {
                     // shortcut: on other Wayland desktops it may stay behind. That needs a token of `Frame::request_activation_token` for the helper.
                     let _ = (pid, title);
                 }
-                Event::ChatAttachmentFailed(msg) => {
-                    self.toast(now, i18n::t!("Attachment not sent"), i18n::tr_dyn(msg));
+                Event::ChatUpload { id, state } if *state != client::ChatUpload::Running => {
+                    if let (Some(name), client::ChatUpload::Failed(why)) = (crate::builtin::chat_outgoing::ended(*id), state) {
+                        self.toast(now, i18n::t!("Couldn't upload {name}", name = name), i18n::tr_dyn(why));
+                    }
+                }
+                Event::TradeOfferUrl(Err(msg)) => {
+                    self.toast(now, i18n::t!("Couldn't get the trade offer URL"), i18n::tr_dyn(msg));
                 }
                 Event::KeyActivated(r) => {
                     if let Some(a) = &mut self.activate {
@@ -2655,6 +2661,7 @@ impl eframe::App for SteamApp {
             crate::login::show(self, ui);
             crate::tray::show(self, &ctx);
         }
+        crate::links::follow(&ctx, &mut actions);
 
         let env = Env {
             state: &self.state,

@@ -176,6 +176,14 @@ pub struct State {
     pub friend_categories: Vec<model::FriendCategory>,
     /// The emoticons, stickers and chat effects you own, once Steam has sent them.
     pub emoticons: Option<model::chat::Emoticons>,
+    /// How the pictures for chats fare, by the number of the upload.
+    pub chat_uploads: HashMap<u64, crate::ChatUpload>,
+    /// Who gave a reaction in a group, the first few, once it was asked for.
+    pub reactors: HashMap<crate::GroupReaction, Vec<SteamId>>,
+    /// What Steam said to reports of messages, by their number.
+    pub chat_reports: HashMap<u64, Result<(), i32>>,
+    /// Where others can offer this account a trade, once it was asked for.
+    pub trade_offer_url: Option<String>,
     /// Conversations by friend, oldest message first.
     pub chats: crate::read_cache::ReadCache<SteamId, Vec<ChatMessage>, 128>,
     /// Unread message counts by friend.
@@ -303,6 +311,7 @@ impl State {
                     self.remote_pcs.clear();
                     self.friend_categories.clear();
                     self.emoticons = None;
+                    self.trade_offer_url = None;
                     self.friends_loaded = false;
                     self.friend_apps.clear();
                     self.friend_reviews.clear();
@@ -820,7 +829,9 @@ impl State {
                     }
                 }
                 self.reaction_used(*reaction_type, reaction, *is_add && *reactor == self.steam_id);
+                self.reactors.remove(&crate::GroupReaction { chat_id: *chat_id, message: (*timestamp, *ordinal), reaction: reaction.clone() });
             }
+            Event::Reactors { reaction, people } => _ = self.reactors.insert(reaction.clone(), people.clone()),
             Event::GroupAck { group_id, chat_id, timestamp } => {
                 if let Some(ch) = self.chat_groups.get_mut(group_id).and_then(|g| g.channel_mut(*chat_id)) {
                     ch.time_last_ack = ch.time_last_ack.max(*timestamp);
@@ -937,7 +948,12 @@ impl State {
             Event::LoggedOut { reason } => {
                 *self = State { last_error: Some(reason.clone()), ..Default::default() };
             }
-            Event::ChatAttachmentFailed(_) | Event::HandOverFailed { .. } => {}
+            Event::ChatUpload { id, state } => _ = self.chat_uploads.insert(*id, state.clone()),
+            // The page that asked keeps the answer.
+            Event::ProfileFound { .. } | Event::PeopleFound { .. } | Event::FriendInvite(_) | Event::FriendRequestRefused | Event::FriendInviteRedeemed { .. } => {}
+            Event::MessageReported { id, result } => _ = self.chat_reports.insert(*id, *result),
+            Event::TradeOfferUrl(result) => self.trade_offer_url = result.as_ref().ok().cloned(),
+            Event::HandOverFailed { .. } => {}
             // The page of the screenshots keeps them.
             Event::Screenshots(_) => {}
             Event::Error(msg) => {
@@ -1624,6 +1640,12 @@ mod group_tests {
         });
         let r = &s.group_messages.get(&(100, 1)).unwrap()[0].reactions[0];
         assert_eq!((r.count, r.reacted), (1, true));
+        // Who reacted is asked for anew when somebody else does.
+        let reaction = crate::GroupReaction { chat_id: 1, message: (50, 1), reaction: ":thumbsup:".into() };
+        s.apply(&Event::Reactors { reaction: reaction.clone(), people: vec![me] });
+        assert_eq!(s.reactors[&reaction], [me]);
+        s.apply(&Event::GroupMessageReaction { group_id: 100, chat_id: 1, timestamp: 50, ordinal: 1, reaction_type: 1, reaction: ":thumbsup:".into(), reactor: 7, is_add: true });
+        assert!(s.reactors.is_empty());
 
         // Ack clears unread.
         assert_eq!(s.mark_group_read(100, 1), Some(50));

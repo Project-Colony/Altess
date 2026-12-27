@@ -4,10 +4,10 @@
 //! the Steam client.
 
 use super::friends::{Cx, HEADER, cut, end_shadows, finish, hand, main_name, name_line, nickname, over, spot, state_line, tone, with_cx};
-use super::picker::{self, Completion, Picked};
-use super::{effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, game_invite, glyphs, settings_window, voice};
+use super::picker::{self, Completion, Picked, Whose};
+use super::{chat_report, effects, friends as list, friends_card as card, friends_dialogs as dialogs, friends_menu as menu, game_invite, glyphs, settings_window, voice};
 use crate::app::SteamApp;
-use crate::builtin::chat_render;
+use crate::builtin::{chat_outgoing as outgoing, chat_render};
 use crate::builtin::community::{Attach, Sender, attach};
 use crate::builtin::group_chat::{self, ChatTarget, GroupModal, GroupUiState};
 use client::{ChatRecipient, Command, State as Client};
@@ -338,7 +338,9 @@ fn draw(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     });
     let questions = if let ChatTarget::Group(id) = front { view.groups.entry(id).or_default() } else { &mut view.start };
     group_chat::modals(&ctx, &theme, &app.state, &app.client, questions);
+    chat_report::show(&ctx, &theme, &app.state, &app.client, None);
     if !open {
+        chat_report::forget(&ctx, app.state.steam_id);
         // Steam forgets the tabs of a window that is closed.
         view.tabs.clear();
         picked = None;
@@ -946,7 +948,7 @@ struct Said<'a> {
     /// What tells it from the others.
     name: (u64, u32),
     raw: &'a str,
-    parts: Vec<Piece>,
+    parts: std::sync::Arc<[Piece]>,
     text: &'a str,
     media: &'a [model::ChatMedia],
     reactions: &'a [model::MessageReaction],
@@ -958,12 +960,12 @@ struct Said<'a> {
 }
 
 impl<'a> Said<'a> {
-    fn by_friend(m: &'a ChatMessage) -> Self {
+    fn by_friend(ctx: &egui::Context, m: &'a ChatMessage) -> Self {
         Self {
             from: m.from,
             name: (m.time, m.ordinal),
             raw: &m.raw,
-            parts: chat_render::parts(&m.raw, &m.text),
+            parts: chat_render::kept_parts(ctx, &m.raw, &m.text),
             text: &m.text,
             media: &m.media,
             reactions: &m.reactions,
@@ -974,12 +976,12 @@ impl<'a> Said<'a> {
         }
     }
 
-    fn in_group(m: &'a GroupMessage) -> Self {
+    fn in_group(ctx: &egui::Context, m: &'a GroupMessage) -> Self {
         Self {
             from: m.from,
             name: (m.time, m.ordinal),
             raw: &m.raw,
-            parts: chat_render::parts(&m.raw, &m.text),
+            parts: chat_render::kept_parts(ctx, &m.raw, &m.text),
             text: &m.text,
             media: &m.media,
             reactions: &m.reactions,
@@ -1011,6 +1013,13 @@ impl Room<'_> {
             Room::Friend(friend) => Command::UpdateFriendReaction { friend, timestamp, ordinal, reaction_type, reaction, add },
             Room::Group { group, channel, .. } => Command::UpdateGroupReaction { group_id: group.id, chat_id: channel, timestamp, ordinal, reaction_type, reaction, add },
         });
+    }
+
+    fn recipient(&self) -> ChatRecipient {
+        match *self {
+            Room::Friend(friend) => ChatRecipient::Friend(friend),
+            Room::Group { group, channel, .. } => ChatRecipient::Group { group_id: group.id, chat_id: channel },
+        }
     }
 
     fn may_delete(&self, state: &Client, m: &Said) -> bool {
@@ -1060,6 +1069,9 @@ impl<'a, C: Sender> Shown<'a, C> {
                 self.room.react(self.client, m, reaction);
             }
         });
+        if m.from != self.state.steam_id && rows.item(t!("Report|steam")) {
+            chat_report::ask(rows.ui().ctx(), self.state.steam_id, self.room.recipient(), m.from, (m.name.0 as u32, m.name.1));
+        }
         if self.room.may_delete(self.state, m) && rows.item(t!("Delete|steam")) {
             self.delete.set(Some((m.name, m.from)));
         }
@@ -1073,7 +1085,7 @@ impl<'a, C: Sender> Shown<'a, C> {
         let resp = match &m.parts[..] {
             _ if linked => None,
             [Piece::Effect(name)] => effect(ui, self.state, m, name),
-            parts => chat_render::render_message(ui, &self.links, self.state, parts, words),
+            parts => chat_render::render_message(ui, &self.links, self.state, parts, m.from, words),
         };
         if let Some(resp) = resp {
             menu::plain(&resp, |rows| self.entries(rows, m));
@@ -1090,8 +1102,11 @@ impl<'a, C: Sender> Shown<'a, C> {
         if let Some(invite) = m.group_invite {
             group_chat::invite_card(ui, self.t, self.state, self.client, invite, mine, join);
         }
-        let friend = if let Room::Friend(friend) = self.room { Some(friend) } else { None };
-        if let Some(reaction) = picker::reactions(ui, self.t, self.state, self.client, m.reactions, friend) {
+        let whose = match self.room {
+            Room::Friend(friend) => Whose::Friend(friend),
+            Room::Group { group, channel, .. } => Whose::Group { group_id: group.id, chat_id: channel, message: (m.name.0 as u32, m.name.1) },
+        };
+        if let Some(reaction) = picker::reactions(ui, self.t, self.state, self.client, m.reactions, &whose) {
             self.room.react(self.client, m, reaction);
         }
     }
@@ -1266,7 +1281,9 @@ fn effect(ui: &mut Ui, state: &Client, m: &Said, name: &str) -> Option<egui::Res
 /// `Some` holds what `community::chat_body` returns, a game to join.
 #[allow(clippy::too_many_arguments)]
 pub fn body(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, friend: SteamId, input: &mut String, height: f32, in_overlay: bool) -> Option<Option<Action>> {
-    Some(with_friend(ui, t, state, client, friend, input, height, in_overlay, None).join)
+    let join = with_friend(ui, t, state, client, friend, input, height, in_overlay, None).join;
+    chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Friend(friend)));
+    Some(join)
 }
 
 /// The bar of a voice chat stands over the messages while there is one.
@@ -1280,7 +1297,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
     let (talks, mut join) = if k > 0.0 { voice::friend_bar(ui, whole.with_max_y(whole.top() + voice::OVER_CHAT), state, client, friend, k) } else { (None, None) };
     let all = whole.with_min_y((whole.top() + voice::OVER_CHAT * k).round());
     let loaded = state.chats.get(&friend);
-    let msgs: Vec<Said> = loaded.into_iter().flatten().map(Said::by_friend).filter(|m| !m.is_empty()).collect();
+    let msgs: Vec<Said> = loaded.into_iter().flatten().map(|m| Said::by_friend(ui.ctx(), m)).filter(|m| !m.is_empty()).collect();
     let field = entry(ui, id, all, input, true, ChatRecipient::Friend(friend), t, state, client, in_overlay, |_, _| {});
     if field.began {
         client.send(Command::Typing { to: friend });
@@ -1371,6 +1388,9 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
     // Enter sends, with Shift it begins a line.
     // A question over the chat has the keys.
     let free = ui.memory(|m| m.top_modal_layer().is_none());
+    if allowed && free {
+        outgoing::incoming(ui, state, to, field_id, all);
+    }
     // The list of names over the field has the keys first.
     let names = if allowed && free { Completion::keys(ui, state, client, field_id, input) } else { Completion::default() };
     let send_key = free
@@ -1466,10 +1486,12 @@ fn entry(ui: &mut Ui, id: Id, all: Rect, input: &mut String, allowed: bool, to: 
         });
     }
     let mut below = ui.new_child(UiBuilder::new().id_salt(id.with("attach")).max_rect(block));
-    attach(&mut below, t, client, to, in_overlay, picked);
+    attach(&mut below, t, state, client, to, in_overlay, picked, field_id, input);
+    outgoing::show(ui, t, state, client, to, field_id, pos2(block.left() + 16.0, block.bottom() - 88.0));
     if allowed {
+        outgoing::drop_hint(ui, t, all);
         over_field(ui, input);
-        names.show(ui, t, field_id, input, field);
+        command = names.show(ui, t, field_id, input, field).or(command);
     }
 
     let mut out = Entered { top: block.top(), began: before == 0 && !input.is_empty(), send: command };
@@ -1549,6 +1571,7 @@ pub fn group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, group
     let seen = with_group(ui, t, state, client, group, ui_state, actions, in_overlay, height);
     if let (Some(g), Some(channel)) = (state.chat_groups.get(&group), ui_state.chat_id) {
         group_chat::mark_channel(g, channel, actions);
+        chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Group { group_id: group, chat_id: channel }));
     }
     for (p, resp) in seen.people {
         if p.steam_id != state.steam_id && hand(resp).clicked() {
@@ -1597,7 +1620,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
         client.send(Command::SendGroupMessage { group_id: g.id, chat_id: channel, text: group_chat::with_mentions(state, g, &text) });
     }
     let loaded = state.group_messages.get(&(g.id, channel));
-    let (told, msgs): (Vec<_>, Vec<_>) = loaded.into_iter().flatten().map(|m| (m.server_msg.as_ref(), Said::in_group(m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
+    let (told, msgs): (Vec<_>, Vec<_>) = loaded.into_iter().flatten().map(|m| (m.server_msg.as_ref(), Said::in_group(ui.ctx(), m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
     let messages = middle.with_max_y(field.top);
     let shown = Shown::new(id, t, state, client, Room::Group { group: g, channel, perms: &perms }, None);
     let mut people = Vec::new();
@@ -2058,6 +2081,24 @@ mod tests {
         for size in [vec2(400.0, 300.0), vec2(60.0, 40.0)] {
             b.chat(size, vec![]);
         }
+    }
+
+    #[test]
+    fn only_the_cards_in_sight_ask_the_store_a_few_at_a_time() {
+        use crate::builtin::chat_cards::{self, tests::asked};
+        // Nobody drives this runtime, so nothing goes out and no question ends.
+        let runtime = Box::leak(Box::new(tokio::runtime::Builder::new_current_thread().build().unwrap()));
+        chat_cards::init(runtime.handle().clone());
+        let mut b = Bench::new();
+        let at = now();
+        b.state.chats.insert(2, (0..100).map(|n| message(2, &format!("https://store.steampowered.com/app/{}/", 700_000 + n), at - 1000 + n)).collect());
+        for _ in 0..6 {
+            b.chat(vec2(740.0, 600.0), vec![]);
+        }
+        // Cards of other tests may be among them.
+        assert_eq!(asked().len(), 4);
+        let far = asked().into_iter().find(|app| (700_000..700_094).contains(app));
+        assert_eq!(far, None, "the chat is at its end");
     }
 
     #[test]

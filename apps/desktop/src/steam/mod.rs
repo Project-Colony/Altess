@@ -17,6 +17,7 @@ use extensions::Action;
 use i18n::t;
 
 pub mod chat;
+pub mod chat_report;
 pub mod cover;
 pub mod effects;
 pub mod friends;

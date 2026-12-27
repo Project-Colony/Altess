@@ -140,7 +140,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
         ..ChatMessage::new(ferris, ferris, "hop into our weekend squad group:", (now - 420, 0))
     });
     events.push(Event::History { friend: ferris, messages: history });
-    events.push(self::chat::history(now));
+    events.extend([self::chat::history(now), self::chat::links(now)]);
     events.extend(self::chat::invitations(now));
     let summary = "Collector of indie gems and long co-op nights.\n\nCurrently: replaying Hades on the hardest heat, slowly finishing Stardew Valley's community center, and trying every Portal 2 workshop map my friends send me.\n\nAdd me if you want to play co-op, trade cards or just chat about games. I'm usually online in the evenings.";
     events.push(Event::Profile(model::ProfileInfo {
@@ -893,9 +893,11 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 }
                 Command::Screenshots(request) => sink(shots.answer(request)),
                 Command::SetAppsPrivate { app_ids, private } => sink(Event::PrivateAppsChanging { app_ids, private }),
-                Command::SendChatAttachment { .. } => {
-                    sink(Event::ChatAttachmentFailed("Attachments require a Steam connection.".into()));
+                Command::SendChatPicture { id, .. } => {
+                    sink(Event::ChatUpload { id, state: client::ChatUpload::Failed("Attachments require a Steam connection.".into()) });
                 }
+                Command::ReportMessage { id, .. } => sink(Event::MessageReported { id, result: Ok(()) }),
+                Command::LoadTradeOfferUrl => sink(Event::TradeOfferUrl(Ok(format!("https://steamcommunity.com/tradeoffer/new/?partner={}&token=Demo0000", steam_id_to_account(me))))),
                 Command::SendGroupMessage { group_id, chat_id, text } => {
                     ordinal += 1;
                     let text = chat::answer(&text, now());

@@ -1509,7 +1509,37 @@ async fn online(
                 Some(Command::LoadEmoticons) => {
                     let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
                 }
-                Some(Command::SendChatAttachment { recipient, attachment }) => st.send_chat_attachment(recipient, attachment, sink),
+                Some(Command::SendChatPicture { id, recipient, picture, spoiler }) => st.send_chat_picture(id, recipient, picture, spoiler, sink),
+                Some(Command::ReportMessage { id, to, from, timestamp, ordinal, reason, text, language }) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move {
+                        let result = crate::chat::report(&conn, me, to, from, (timestamp, ordinal), reason, text, language).await;
+                        if let Err(e) = &result {
+                            tracing::warn!("report of a message: {e}");
+                        }
+                        sink(Event::MessageReported { id, result: result.map_err(|e| if let net::Error::EResult(code, _) = e { code } else { 0 }) });
+                    });
+                }
+                Some(Command::FindProfile { who }) => st.with_web(sink, move |web, sink| async move {
+                    let result = crate::friends_add::find(web.as_deref().ok(), &who).await;
+                    sink(Event::ProfileFound { who, result });
+                }),
+                Some(Command::SearchPeople { text, page, language }) => st.with_web(sink, move |web, sink| async move {
+                    let result = async { crate::friends_add::search(&*web?, &text, page, &language).await }.await;
+                    sink(Event::PeopleFound { text, page, result });
+                }),
+                Some(Command::LoadFriendInvite { create }) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move { sink(Event::FriendInvite(crate::friends_add::invite(&conn, me, create).await)) });
+                }
+                Some(Command::RedeemFriendInvite { steam_id, token }) => {
+                    let (conn, sink) = (st.conn.clone(), sink.clone());
+                    tokio::spawn(async move { sink(Event::FriendInviteRedeemed { steam_id, result: crate::friends_add::redeem(&conn, steam_id, &token).await }) });
+                }
+                Some(Command::LoadTradeOfferUrl) => {
+                    let (conn, me, sink) = (st.conn.clone(), st.me, sink.clone());
+                    tokio::spawn(async move { sink(Event::TradeOfferUrl(crate::chat_attachments::trade_offer_url(&conn, me).await)) });
+                }
                 Some(Command::LoadChatGroups) => crate::chat_groups::load_my_groups(st.conn.clone(), st.me, st.active_groups.clone(), sink.clone()),
                 Some(Command::OpenChatGroup { group_id }) => crate::chat_groups::load_group_state(st.conn.clone(), st.me, group_id, st.active_groups.clone(), sink.clone()),
                 Some(Command::LoadGroupHistory { group_id, chat_id, before }) => crate::chat_groups::load_history(st.conn.clone(), st.me, group_id, chat_id, before, sink.clone()),
@@ -1535,6 +1565,7 @@ async fn online(
                 Some(Command::UpdateGroupReaction { group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add }) => {
                     crate::chat_groups::update_reaction(st.conn.clone(), st.me, group_id, chat_id, timestamp, ordinal, reaction_type, reaction, add, sink.clone());
                 }
+                Some(Command::LoadReactors { group_id, reaction, reaction_type }) => crate::chat_groups::load_reactors(st.conn.clone(), st.me, group_id, reaction, reaction_type, sink.clone()),
                 Some(Command::DeleteGroupMessages { group_id, chat_id, messages }) => crate::chat_groups::delete_messages(st.conn.clone(), group_id, chat_id, messages, sink.clone()),
                 Some(Command::SetGroupNotificationPrefs { group_id, unread_muted, desktop_level }) => {
                     crate::chat_groups::set_preferences(st.conn.clone(), st.me, st.active_groups.clone(), group_id, unread_muted, desktop_level, sink.clone());
@@ -2698,6 +2729,14 @@ impl Online {
                     )?;
                 }
             }
+            // One that went out comes back as a change of the list of friends.
+            emsg::CLIENT_ADD_FRIEND_RESPONSE => {
+                let answer: CMsgClientAddFriendResponse = p.body()?;
+                if answer.eresult() != 1 {
+                    tracing::info!("Steam refused a friend invitation: {}", answer.eresult());
+                    sink(Event::FriendRequestRefused);
+                }
+            }
             emsg::CLIENT_FRIENDS_GROUPS_LIST => crate::friend_categories::received(p.body()?).into_iter().for_each(|e| sink(e)),
             emsg::CLIENT_PLAYER_NICKNAME_LIST => {
                 let list: CMsgClientPlayerNicknameList = p.body()?;
@@ -2932,38 +2971,16 @@ impl Online {
         tokio::spawn(Self::send_direct_message(conn, sink, me, to, text));
     }
 
-    fn send_chat_attachment(&self, recipient: crate::ChatRecipient, attachment: crate::ChatAttachment, sink: &Sink) {
-        use crate::{ChatAttachment, ChatRecipient};
+    fn send_chat_picture(&self, id: u64, recipient: crate::ChatRecipient, picture: crate::ChatPicture, spoiler: bool, sink: &Sink) {
+        use crate::ChatUpload::{Done, Failed, Running};
         if self.link != Link::Online {
-            sink(Event::ChatAttachmentFailed("Steam is offline.".into()));
+            sink(Event::ChatUpload { id, state: Failed("Steam is offline.".into()) });
             return;
         }
-        let (conn, me) = (self.conn.clone(), self.me);
-        if matches!(&attachment, ChatAttachment::TradeOfferUrl) {
-            let sink = sink.clone();
-            tokio::spawn(async move {
-                match crate::chat_attachments::trade_offer_url(&conn, me).await {
-                    Ok(text) => match recipient {
-                        ChatRecipient::Friend(to) => Self::send_direct_message(conn, sink, me, to, text).await,
-                        ChatRecipient::Group { group_id, chat_id } => crate::chat_groups::send_message(conn, me, group_id, chat_id, model::chat::escape(&text), sink),
-                    },
-                    Err(e) => sink(Event::ChatAttachmentFailed(format!("Couldn't get the trade offer URL: {e}"))),
-                }
-            });
-            return;
-        }
-        let root = self.steam_root.clone();
+        sink(Event::ChatUpload { id, state: Running });
         self.with_web(sink, move |web, sink| async move {
-            let result = async {
-                let web = web?;
-                let image = tokio::task::spawn_blocking(move || crate::chat_attachments::read_image(attachment, root.as_deref(), me))
-                    .await
-                    .map_err(|e| e.to_string())??;
-                crate::chat_attachments::upload(&web, recipient, image).await
-            }.await;
-            if let Err(e) = result {
-                sink(Event::ChatAttachmentFailed(e));
-            }
+            let result = async { crate::chat_attachments::upload(&*web?, recipient, &picture, spoiler).await }.await;
+            sink(Event::ChatUpload { id, state: result.map_or_else(Failed, |()| Done) });
         });
     }
 

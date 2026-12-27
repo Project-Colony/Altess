@@ -2,7 +2,8 @@
 //! reactions/mentions/invites, member sidebar, and group management dialogs.
 //! Reused across Community, the undocked Friends & Chat window, and the overlay.
 
-use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, emoticon_menu, format_time, game_invite_card};
+use super::chat_outgoing as outgoing;
+use super::community::{Sender, chat_attachment_menu, chat_message_continuation, chat_message_group, emoticon_menu, format_time, game_invite_card, report_entry};
 use crate::steam::effects;
 use crate::steam::picker::{self, Completion};
 use crate::steam::{voice, voice_web};
@@ -498,7 +499,7 @@ fn message_feed(
                         last = None;
                         continue;
                     }
-                    let parts = super::chat_render::parts(&m.raw, &m.text);
+                    let parts = super::chat_render::kept_parts(ui.ctx(), &m.raw, &m.text);
                     if parts.is_empty() && m.media.is_empty() && m.invite.is_none() && m.group_invite.is_none() {
                         continue;
                     }
@@ -532,6 +533,10 @@ fn message_feed(
                 }
             })
             .inner_rect;
+        if perms.can_chat {
+            outgoing::drop_hint(ui, t, place);
+        }
+        crate::steam::chat_report::show(ui.ctx(), t, state, client, Some(ChatRecipient::Group { group_id: g.id, chat_id }));
         effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     });
 
@@ -558,6 +563,10 @@ fn message_feed(
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(perms.can_chat, |ui| {
                     let field = ui.scope_id().with(("gc-field", g.id, chat_id));
+                    let recipient = ChatRecipient::Group { group_id: g.id, chat_id };
+                    if perms.can_chat {
+                        outgoing::incoming(ui, state, recipient, field, ui.clip_rect());
+                    }
                     let names = Completion::keys(ui, state, client, field, input);
                     let edit = ui
                         .add(
@@ -570,11 +579,12 @@ fn message_feed(
                         )
                         .with_edit_menu();
                     let send = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if let Some(command) = emoticon_menu(ui, t, state, client, field, input) {
-                        client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text: command });
+                    let picked = emoticon_menu(ui, t, state, client, field, input);
+                    let command = names.show(ui, t, field, input, edit.rect.expand2(vec2(0.0, 8.0)));
+                    for text in picked.into_iter().chain(command) {
+                        client.send(Command::SendGroupMessage { group_id: g.id, chat_id, text });
                     }
-                    names.show(ui, t, field, input, edit.rect.expand2(vec2(0.0, 8.0)));
-                    chat_attachment_menu(ui, t, client, ChatRecipient::Group { group_id: g.id, chat_id }, in_overlay);
+                    chat_attachment_menu(ui, t, state, client, recipient, in_overlay, field, input, edit.rect);
                     let clicked = w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
                     if (send || clicked) && !input.trim().is_empty() {
                         let encoded = with_mentions(state, g, input.trim());
@@ -674,6 +684,7 @@ fn group_message_body(
         react(picker::reaction_entries(ui, t, state, client, &m.reactions));
         let copied = super::chat_render::copied(parts, &m.text, &m.media, &state.persona(m.from).display_name());
         super::chat_render::context_menu_items(ui, copied, &m.text, &m.media);
+        report_entry(ui, state, ChatRecipient::Group { group_id: g.id, chat_id }, m.from, (m.time as u32, m.ordinal));
         if can_delete && ui.button(w::text(format!("{}  {}", icons::TRASH, t!("Delete message")), 13.5, t.danger)).clicked() {
             client.send(Command::DeleteGroupMessages { group_id: g.id, chat_id, messages: vec![(m.time as u32, m.ordinal)] });
             ui.close();
@@ -701,7 +712,7 @@ fn group_message_body(
                     actions.push(a);
                 }
             }
-            react(picker::reactions(ui, t, state, client, &m.reactions, None));
+            react(picker::reactions(ui, t, state, client, &m.reactions, &picker::Whose::Group { group_id: g.id, chat_id, message: (m.time as u32, m.ordinal) }));
         })
         .response;
 
