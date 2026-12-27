@@ -545,12 +545,30 @@ fn parse_app(id: AppId, text: &str) -> Option<OwnedApp> {
         languages: common.obj("supported_languages").map(|l| l.iter().map(|(k, _)| k.to_lowercase()).collect()).unwrap_or_default(),
         newer_linux_runtime: newer_linux_runtime(info),
         no_media_upload: common.u64("disable_user_media_upload") == Some(1),
+        cd_key: cd_key(info),
     })
 }
 
 /// A numbered list of ids: `"store_tags" { "0" "19" "1" "492" }`.
 fn ids(o: &vdf::Obj, key: &str) -> Vec<u32> {
     o.obj(key).map(|l| l.iter().filter_map(|(_, v)| v.as_str()?.parse().ok()).collect()).unwrap_or_default()
+}
+
+fn cd_key(info: &vdf::Obj) -> Option<model::CdKey> {
+    let extended = info.obj("extended")?;
+    let on = |key| extended.u64(key).is_some_and(|n| n > 0);
+    let menu = on("ShowCDKeyInMenu");
+    (menu || extended.str("legacykeyregistrationmethod").is_some_and(|m| !m.is_empty())).then(|| model::CdKey {
+        menu,
+        copy: on("SupportsCDKeyCopyToClipboard"),
+        of: extended.u64("legacykeyfromapp").map(|a| a as AppId).filter(|a| *a != 0),
+        system: match info.path(&["common"]).and_then(|c| c.str("oslist")) {
+            Some("windows") => 0,
+            Some("macos") => -102,
+            Some("linux") => -203,
+            _ => -1,
+        },
+    })
 }
 
 /// Does Steam run the default branch's Linux build in a runtime newer than
@@ -1019,6 +1037,14 @@ mod cache_tests {
         assert_eq!(apps[1].acquired_at, Some(100));
         assert_eq!(apps[2].acquired_at, None);
         assert_eq!(apps[3].acquired_at, None);
+    }
+
+    #[test]
+    fn the_product_key_of_an_app_is_described() {
+        let key = |extended: &str| parse_app(9050, &format!(r#""appinfo" {{ "common" {{ "name" "x" "oslist" "windows" }} "extended" {{ {extended} }} }}"#)).unwrap().cd_key;
+        assert_eq!(key(r#""ShowCDKeyInMenu" "1" "SupportsCDKeyCopyToClipboard" "1""#), Some(model::CdKey { menu: true, copy: true, of: None, system: 0 }));
+        assert_eq!(key(r#""legacykeyregistrationmethod" "registry" "legacykeyfromapp" "17330""#), Some(model::CdKey { menu: false, copy: false, of: Some(17330), system: 0 }));
+        assert_eq!(key(r#""ShowCDKeyInMenu" "0" "developer" "x""#), None);
     }
 
     #[test]

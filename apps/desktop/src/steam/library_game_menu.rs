@@ -25,6 +25,7 @@ enum Pick {
     Route(client::LaunchRoute),
     /// Not to be suggested any more.
     Dismiss,
+    CdKeys,
 }
 
 /// What can be done with several games at once.
@@ -91,7 +92,7 @@ impl Library {
         }
         let id = self.steam.game_menu.opened.filter(|o| o.0 == resp.id).map_or(id, |o| o.1);
         let pick = egui::Popup::context_menu(resp).show(|ui| self.steam_menu_lines(ui, ctx, id, true, cover, |_| {})).and_then(|r| r.inner);
-        self.steam_pick(id, pick);
+        self.steam_pick(ctx, id, pick);
         true
     }
 
@@ -103,7 +104,7 @@ impl Library {
             s::menu_line(ui);
         });
         let pick = egui::Popup::context_menu(resp).show(lines).and_then(|r| r.inner);
-        self.steam_pick(id, pick);
+        self.steam_pick(ctx, id, pick);
     }
 
     /// The menu of the cog: the same without its first line. Its right edge is
@@ -111,14 +112,15 @@ impl Library {
     pub(super) fn steam_cog_menu(&mut self, ctx: &Ctx, cog: &egui::Response, id: AppId) {
         let menu = egui::Popup::menu(cog).align(egui::RectAlign::BOTTOM_END).gap(0.0);
         let pick = menu.show(|ui| self.steam_menu_lines(ui, ctx, id, false, false, |_| {})).and_then(|r| r.inner);
-        self.steam_pick(id, pick);
+        self.steam_pick(ctx, id, pick);
     }
 
-    fn steam_pick(&mut self, id: AppId, pick: Option<Pick>) {
+    fn steam_pick(&mut self, ctx: &Ctx, id: AppId, pick: Option<Pick>) {
         match pick {
             Some(Pick::Act(act)) => self.menu_request = Some((id, act)),
             Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
             Some(Pick::Dismiss) => self.steam.home.saved.dismissed.push(id),
+            Some(Pick::CdKeys) => self.steam_ask_keys(ctx, id),
             None => {}
         }
     }
@@ -295,6 +297,9 @@ impl Library {
         }
         if installed.is_some() {
             line(ui, t!("Add desktop shortcut|steam"), MenuAct::Shortcut);
+        }
+        if super::cd_keys::offered(ctx, id) {
+            entry(ui, t!("CD keys|menu"), Pick::CdKeys, pick);
         }
         if self.steam.game_menu.suggested {
             entry(ui, t!("Dismiss from Play Next suggestions"), Pick::Dismiss, pick);

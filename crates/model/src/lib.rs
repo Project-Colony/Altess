@@ -93,6 +93,29 @@ pub fn account_id(steam_id: SteamId) -> u32 {
     (steam_id & 0xFFFF_FFFF) as u32
 }
 
+/// The product key that Steam keeps for an app.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdKey {
+    /// The menu of the game offers to show it.
+    pub menu: bool,
+    /// It may be copied: the game takes a pasted one.
+    pub copy: bool,
+    /// The app that has the key, when it isn't this one.
+    pub of: Option<AppId>,
+    /// Steam's number for the only system the app is for, -1 for several.
+    pub system: i32,
+}
+
+/// Text that a log doesn't show.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
 /// An app the logged-in account owns, resolved through PICS.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OwnedApp {
@@ -165,6 +188,9 @@ pub struct OwnedApp {
     /// Languages of the interface or the subtitles, as Steam writes them ("french").
     #[serde(default)]
     pub languages: Vec<String>,
+    /// Steam has a product key for it, which the player may need.
+    #[serde(default)]
+    pub cd_key: Option<CdKey>,
     /// The install script Steam runs on first launch, relative to the
     /// install folder (app info `extended/installscript`), when declared.
     #[serde(default)]

@@ -1892,6 +1892,14 @@
 "This broadcaster is currently unable to maintain a stable broadcast connection to Steam" = "Ce diffuseur ne parvient pas actuellement à maintenir une connexion de diffusion stable avec Steam"
 "Failed to load this broadcast" = "Impossible de charger cette diffusion"
 
+# --- Product keys, license agreements, SteamVR ---
+"CD Keys" = "Clés CD"
+"CD keys|menu" = "Clés CD"
+"Copied key to clipboard" = "Clé copiée dans le presse-papier"
+"These are your activation keys for {name}. You may need to enter these keys after the application has launched. You can write them down, or select any of them to copy the key to the clipboard." = "Voici vos clés d'activation pour {name}. Vous devrez peut-être les saisir après le démarrage de l'application. Vous pouvez les recopier sur papier ou les sélectionner afin de les copier dans votre presse-papier."
+"These are your activation keys for {name}. You may want to write them down in case you need to enter these keys after the application has launched." = "Voici vos clés d'activation pour {name}. Nous vous conseillons de les recopier sur papier au cas où vous devriez les saisir après le démarrage de l'application."
+"Steam has no product key for this game" = "Steam n'a pas de clé de produit pour ce jeu"
+
 # --- Steam Cloud, before a game ---
 "Cloud Out of Date" = "Cloud obsolète"
 "You played {name} on \"{machine}\" ({when}), and that save is not yet in the cloud. ({state})" = "Vous avez joué à {name} sur « {machine} » ({when}). Cette sauvegarde n'est pas encore sur le cloud ({state})."

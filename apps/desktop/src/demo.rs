@@ -9,6 +9,7 @@ use model::{
 
 mod chat;
 mod cloud;
+mod extras;
 mod friends;
 mod game_page;
 mod profile_page;
@@ -75,6 +76,7 @@ pub fn events(local: &local::LocalState) -> Vec<Event> {
     let dlc: Vec<_> = apps.iter().flat_map(|a| game_page::owned_dlc(a, now)).collect();
     apps.extend(dlc);
     apps.extend(tools::apps());
+    extras::traits(&mut apps);
 
     let friends = [
         ("Ferris", PersonaState::Online, Some(620)),
@@ -911,6 +913,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, local: &local::LocalState, sink: clien
                 Command::LoadEmailOptOut => sink(Event::EmailOptOut(Ok(Default::default()))),
                 Command::SetEmailOptOut(out) => sink(Event::EmailOptOut(Ok(out))),
                 Command::LoadDevices => sink(Event::Devices(Ok(demo_devices(now())))),
+                Command::LoadCdKey { app_id, .. } => sink(Event::CdKey { app_id, result: Ok(extras::cd_key(app_id)) }),
                 Command::WatchBroadcast(Some(steam_id)) => sink(Event::Broadcast { steam_id, answer: client::broadcast::Answer::Wait(client::broadcast::Wait::Approval) }),
                 Command::SignOutDevice { id } => sink(Event::DeviceSignedOut { id, result: Ok(()) }),
                 Command::LoadMyListings => inventory(me, now()).into_iter().filter(|e| matches!(e, Event::MyListings(_))).for_each(|e| sink(e)),

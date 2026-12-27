@@ -7,6 +7,9 @@ pub const SERVICE_METHOD_CALL_FROM_CLIENT: u32 = 151;
 pub const CLIENT_HEARTBEAT: u32 = 703;
 pub const CLIENT_LOG_OFF: u32 = 706;
 pub const CLIENT_CHANGE_STATUS: u32 = 716;
+/// The product key of a game (answered with 785). Both are structs, see [`crate::Packet::encode_struct`].
+pub const CLIENT_GET_LEGACY_GAME_KEY: u32 = 730;
+pub const CLIENT_GET_LEGACY_GAME_KEY_RESPONSE: u32 = 785;
 pub const CLIENT_GAMES_PLAYED: u32 = 742;
 pub const CLIENT_GAMES_PLAYED_WITH_DATA_BLOB: u32 = 5410;
 pub const CLIENT_PLAYING_SESSION_STATE: u32 = 9600;

@@ -2812,6 +2812,11 @@ impl Online {
                 let e: CMsgClientEmailAddrInfo = p.body()?;
                 sink(Event::Email { address: e.email_address().to_string(), validated: e.email_is_validated() });
             }
+            emsg::CLIENT_GET_LEGACY_GAME_KEY_RESPONSE => {
+                if let Some((app_id, result)) = cd_key(&p.body) {
+                    sink(Event::CdKey { app_id, result });
+                }
+            }
             emsg::CLIENT_IS_LIMITED_ACCOUNT => sink(Event::LimitedAccount(p.body::<CMsgClientIsLimitedAccount>()?.bis_limited_account())),
             emsg::CLIENT_WALLET_INFO_UPDATE => {
                 let w: CMsgClientWalletInfoUpdate = p.body()?;
@@ -3766,6 +3771,14 @@ impl Online {
                 Err(e) => sink(Event::StoreError(e.to_string())),
             }
         });
+    }
+
+    fn load_cd_key(&self, app_id: AppId, key: &model::CdKey, sink: &Sink) {
+        let of = key.of.unwrap_or(app_id);
+        let body: Vec<u8> = [of.to_le_bytes(), key.system.to_le_bytes()].concat();
+        if let Err(e) = self.conn.send_struct(emsg::CLIENT_GET_LEGACY_GAME_KEY, &body) {
+            sink(Event::CdKey { app_id: of, result: Err(e.to_string()) });
+        }
     }
 
     fn activate_key(&self, key: String, sink: &Sink) {
@@ -5575,6 +5588,19 @@ fn relationship_code(r: Relationship) -> u32 {
 
 
 /// Steam's purchase result details for key activation (EPurchaseResultDetail).
+/// The answer with a product key: the app, a result, and the length of the
+/// text that follows, which ends in a zero byte.
+fn cd_key(body: &[u8]) -> Option<(AppId, Result<model::Secret, String>)> {
+    let number = |at: usize| Some(u32::from_le_bytes(body.get(at..at + 4)?.try_into().ok()?));
+    let (app_id, code, length) = (number(0)?, number(4)? as i32, number(8)? as usize);
+    if code != eresult::OK {
+        return Some((app_id, Err(eresult::describe(code, "product key"))));
+    }
+    let text = body.get(12..12usize.checked_add(length)?)?;
+    let text = String::from_utf8_lossy(text.split(|b| *b == 0).next().unwrap_or_default()).trim().to_owned();
+    Some((app_id, if text.is_empty() { Err("Steam has no product key for this game".into()) } else { Ok(model::Secret(text)) }))
+}
+
 fn key_error(detail: i32, result: i32) -> String {
     match detail {
         9 => "You already own this product",
@@ -6904,6 +6930,17 @@ mod reorder_tests {
             st.handle(net::Packet::decode(&raw).unwrap().unwrap(), &sink, &apps_tx).unwrap();
             assert_eq!((due(&st, 440, Block::Dlc), due(&st, 440, Block::Friends)), (again, false), "{why}");
         }
+    }
+
+    #[test]
+    fn a_product_key_is_read_out_of_its_struct() {
+        let answer = |code: u32, text: &str| [&440u32.to_le_bytes(), &code.to_le_bytes(), &(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+        assert_eq!(super::cd_key(&answer(1, "AAAA-BBBB\0")), Some((440, Ok(model::Secret("AAAA-BBBB".into())))));
+        assert!(matches!(super::cd_key(&answer(2, "")), Some((440, Err(_)))));
+        assert!(matches!(super::cd_key(&answer(1, "\0")), Some((440, Err(_)))));
+        // Shorter than it says.
+        assert_eq!(super::cd_key(&answer(1, "AAAA-BBBB\0")[..15]), None);
+        assert_eq!(super::cd_key(&[1, 0]), None);
     }
 
     /// Hands the session a packet from Steam.

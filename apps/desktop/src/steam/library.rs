@@ -4,6 +4,8 @@
 
 use super::*;
 
+#[path = "library_cd_keys.rs"]
+mod cd_keys;
 #[path = "library_collections.rs"]
 mod collections;
 #[path = "library_dialogs.rs"]
@@ -49,6 +51,7 @@ pub(super) struct State {
     dialogs: dialogs::State,
     small_mode: small_mode::State,
     recent: recent::State,
+    cd_keys: Option<cd_keys::Keys>,
     /// The game whose properties are on screen.
     pub(super) properties: Option<AppId>,
     /// A window of its own opened something in the main window, which has to come to the front.
@@ -65,6 +68,11 @@ impl State {
         use client::Event::{Apps, Family, FriendApps, LoggedIn, PlayNext, PlayerGames, PreferredCopyChanged, PrivateApps, PrivateAppsChanging};
         self.recent.on_event(event);
         match event {
+            client::Event::CdKey { app_id, result } => {
+                if let Some(open) = &mut self.cd_keys {
+                    open.answered(*app_id, result);
+                }
+            }
             LoggedIn { steam_id, .. } => self.filter.signed_in(*steam_id),
             Apps(_) | PlayerGames { .. } | FriendApps { .. } | Family { .. } | PreferredCopyChanged { .. } | PrivateApps(_) | PrivateAppsChanging { .. } => self.refill(),
             PlayNext(answer) => self.home.suggest(answer),
@@ -210,6 +218,19 @@ mod bench {
             let mut painted = Painted::default();
             out.shapes.iter().for_each(|s| painted.walk(&s.shape));
             painted
+        }
+
+        /// One frame of what stands over the page, with the texts that it copied.
+        pub fn over(&mut self, events: Vec<Event>, mut add: impl FnMut(&mut Library, &mut Ui, &mut Ctx)) -> (Painted, Vec<String>) {
+            self.time += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
+            let egui = self.egui.clone();
+            let mut out = self.with(|library, ctx| egui.run_ui(input, |ui| add(library, ui, ctx)));
+            out.textures_delta.clear();
+            let mut painted = Painted::default();
+            out.shapes.iter().for_each(|s| painted.walk(&s.shape));
+            let copied = out.platform_output.commands.into_iter().filter_map(|c| if let egui::OutputCommand::CopyText(text) = c { Some(text) } else { None }).collect();
+            (painted, copied)
         }
 
         /// The frames of a click, and the first one after it.

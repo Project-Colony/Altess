@@ -388,6 +388,8 @@ pub enum Command {
     /// list is visible has to stop at `Failed`, or it asks on every frame.
     LoadGameActivity { app_id: AppId, language: String, before: u64 },
     CheckAchievementUnlocks { app_id: AppId, language: String, since: u64, seen: Vec<u32> },
+    /// Ask for the product key of an owned game. Answered with [`Event::CdKey`].
+    LoadCdKey { app_id: AppId, key: model::CdKey },
     /// Redeem a product key (CD key).
     ActivateKey { key: String },
     /// Install or update a game (queued; one download runs at a time).
@@ -612,6 +614,7 @@ impl std::fmt::Debug for Command {
             Command::LoadSupportTicket { id, url } => f.debug_struct("LoadSupportTicket").field("id", id).field("url", url).finish(),
             Command::LoadAccountSecurity => f.write_str("LoadAccountSecurity"),
             Command::LoadDevices => f.write_str("LoadDevices"),
+            Command::LoadCdKey { app_id, .. } => f.debug_struct("LoadCdKey").field("app_id", app_id).finish_non_exhaustive(),
             Command::WatchBroadcast(who) => f.debug_tuple("WatchBroadcast").field(who).finish(),
             Command::SignOutDevice { id } => f.debug_struct("SignOutDevice").field("id", id).finish(),
             Command::LoadPurchases { language, cursor } => f.debug_struct("LoadPurchases").field("language", language).field("cursor", cursor).finish(),
@@ -899,6 +902,9 @@ pub enum Event {
     AccountSecurity(Result<model::AccountSecurity, String>),
     Devices(Result<Vec<model::SignedInDevice>, String>),
     Broadcast { steam_id: SteamId, answer: broadcast::Answer },
+    /// The product key of a game, or why there is none. [`State`] doesn't keep
+    /// it: it belongs to the dialog that asked.
+    CdKey { app_id: AppId, result: Result<model::Secret, String> },
     /// Answer to [`Command::SignOutDevice`].
     DeviceSignedOut { id: u64, result: Result<(), String> },
     /// A page of purchase history; `more` is true when it continues the list.
