@@ -12,7 +12,7 @@ use model::AppId;
 use serde_json::Value;
 
 mod market;
-pub use market::{Book, Facet, Found, Front, Good, ItemPage, Listing, MarketGame, Offer, Query, Variant};
+pub use market::{Book, Facet, Found, Front, Good, ItemPage, Listing, MarketGame, Offer, Query, Stall, Variant};
 
 const COMMUNITY: &str = "https://steamcommunity.com";
 
@@ -41,7 +41,7 @@ pub enum Request {
     /// An item of the market: its prices, its offers and what it is.
     MarketItem { app_id: AppId, name: String, language: String },
     /// More offers of an item.
-    MarketOffers { app_id: AppId, name: String, start: u32, language: String },
+    MarketOffers { of: Stall, start: u32, language: String },
 }
 
 #[derive(Debug, Clone)]
@@ -344,9 +344,16 @@ async fn load(web: &Web, req: Request) -> Result<Page, String> {
         Request::MarketSearch(q) => market::search(web, &q).await.map(Page::MarketSearch),
         Request::MarketItem { app_id, name, language } => {
             let body = get(&format!("market/listings/{app_id}/{}", crate::market::encode(&name)), &[("l", &language)]).await?;
-            market::read_item(&body, &answers(&body)?, app_id, &name).map(|i| Page::MarketItem(Box::new(i)))
+            let mut item = market::read_item(&body, &answers(&body)?, app_id, &name)?;
+            // The page lists the offers of all states together, or none at all.
+            if !item.commodity && (!item.stall.filters.is_empty() || item.listing.offers.is_empty()) {
+                item.listing = market::offers(web, &item.stall, 0, &language).await?;
+                item.good.for_sale = item.listing.total;
+                item.good.price = item.listing.offers.first().map(|o| o.price.clone()).unwrap_or_default();
+            }
+            Ok(Page::MarketItem(Box::new(item)))
         }
-        Request::MarketOffers { app_id, name, start, language } => market::offers(web, app_id, &name, start, &language).await.map(Page::MarketOffers),
+        Request::MarketOffers { of, start, language } => market::offers(web, &of, start, &language).await.map(Page::MarketOffers),
     }
 }
 
@@ -569,7 +576,7 @@ fn read_shared(all: &Answers, v: &Value) -> Shared {
 
 /// Entries of a list that can be shown: what is gone has no number.
 fn read_list(all: &Answers, v: &Value) -> Vec<Shared> {
-    rows(v).iter().map(|i| read_shared(all, i)).filter(|s| s.entry.id != 0 && !s.entry.mature).collect()
+    rows(v).iter().map(|i| read_shared(all, i)).filter(|s| s.entry.id != 0).collect()
 }
 
 fn read_home(all: &Answers, app: AppId) -> Result<Home, String> {

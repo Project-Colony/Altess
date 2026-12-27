@@ -40,8 +40,8 @@ fn reads_a_page_of_workshop_items() {
     let list = json!({ "eresult": 1, "current_page": 1, "total_pages": 1000, "total_count": 375052, "results": [{ "publishedfileid": "5", "title": "Pack", "content_descriptorids": [4] }, { "publishedfileid": "6", "title": "Mod" }] });
     let got = read_items(&answers(&page(json!([asked(json!(["workshop_browse", { "appid": 10 }, 1]), list)]))).unwrap(), 10).unwrap();
     assert_eq!((got.total, got.pages), (375052, 1000));
-    // Sexual content is left out, as in the lists of the hub.
-    assert_eq!(got.items.iter().map(|i| i.entry.title.as_str()).collect::<Vec<_>>(), ["Mod"]);
+    // Steam has already left out what the account does not want to see.
+    assert_eq!(got.items.iter().map(|i| (i.entry.title.as_str(), i.entry.mature)).collect::<Vec<_>>(), [("Pack", true), ("Mod", false)]);
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn reads_the_page_of_an_item_of_the_market() {
     let d = |name: &str, commodity: bool| json!({ "market_name": name, "type": "Rifle", "name_color": "d32ce6", "icon_url": "small", "icon_url_large": "", "commodity": commodity, "descriptions": [{ "type": "html", "value": "Phoenix", "color": "9da1a9" }], "tags": [{ "localized_category_name": "Weapon", "localized_tag_name": "AK-47" }] });
     let offer = json!({ "listingid": "34", "strSubtotal": "20,49 €", "description": { "market_name": "Red", "icon_url": "i" }, "asset": { "asset_properties": [{ "propertyid": 1, "int_value": "141" }, { "propertyid": 9, "int_value": "1" }] } });
     let queries = json!([
-        asked(json!(["market_item_search", { "appid": 730 }]), json!({ "pages": [{ "total_count": 1448, "listings": [offer, { "listingid": "0" }] }] })),
+        asked(json!(["market_item_search", { "appid": 730, "strItemName": "G18" }]), json!({ "pages": [{ "total_count": 1448, "listings": [offer, { "listingid": "0" }] }] })),
         asked(json!(["AssetPropertySchema", 730, "french"]), json!({ "property_schemas": [{ "id": 1, "localized_label": "Pattern" }] })),
         asked(json!(["market", "description", 730, "Red (Worn)"]), d("Red (usée)", false)),
         asked(json!(["market", "description", 730, "Red (New)"]), d("Red (neuve)", false)),
@@ -168,7 +168,9 @@ fn reads_the_page_of_an_item_of_the_market() {
     assert_eq!(item.book.unwrap().sell, [(196, 1), (197, 2)]);
     assert_eq!((item.listing.total, item.listing.offers.len()), (1448, 1));
     assert_eq!(item.listing.offers[0].notes, [("Pattern".to_owned(), "141".to_owned())]);
-    assert_eq!(item.variants[0], Variant { hash_name: "Red (New)".into(), label: "Neuve".into(), price: "€2,00".into(), quality: "normal".into(), wear: "WearCategory0".into() });
+    assert_eq!(item.variants[0], Variant { hash_name: "Red (New)".into(), label: "Neuve".into(), price: "€2,00".into(), quality: "normal".into(), wear: "WearCategory0".into(), filters: vec![("Quality".into(), "normal".into()), ("Exterior".into(), "WearCategory0".into())] });
+    // Its offers are asked for under the group, for this state only.
+    assert_eq!((item.stall.name.as_str(), item.stall.filters.len(), item.stall.notes.as_slice()), ("G18", 2, [(1, "Pattern".to_owned())].as_slice()));
     assert!(market::read_item("", &Answers::new(), 730, "x").is_err());
 }
 

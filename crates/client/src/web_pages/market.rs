@@ -114,6 +114,19 @@ pub struct Variant {
     /// is ("WearCategory2"). Empty for games without them.
     pub quality: String,
     pub wear: String,
+    /// All of its tags, as group and value.
+    pub filters: Vec<(String, String)>,
+}
+
+/// Whose offers to ask for. Steam lists the offers of every state of an item
+/// under the name of the group: `filters` picks the ones of one state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Stall {
+    pub app_id: AppId,
+    pub name: String,
+    pub filters: Vec<(String, String)>,
+    /// The names of what sets an offer apart, by Steam's number.
+    pub notes: Vec<(u64, String)>,
 }
 
 /// What people ask and offer: prices in cents, best first, each with its count.
@@ -131,6 +144,8 @@ pub struct ItemPage {
     pub good: Good,
     /// Its name without the state it is in.
     pub title: String,
+    /// Where its offers are.
+    pub stall: Stall,
     pub large_icon: String,
     /// The lines of its description: text or HTML, and its color.
     pub lines: Vec<(String, String)>,
@@ -261,15 +276,14 @@ pub(super) async fn search(web: &Web, q: &Query) -> Result<Found, String> {
     Ok(found)
 }
 
-/// Offers of an item, with the names of what sets each apart.
-fn read_offers(v: &Value, schema: &Value) -> Listing {
-    let names = rows(&schema["property_schemas"]);
+/// Offers of an item. `names` says what sets each apart.
+fn read_offers(v: &Value, names: &[(u64, String)]) -> Listing {
     let offers = rows(&v["listings"])
         .iter()
         .map(|l| {
             let d = &l["description"];
             let notes = rows(&l["asset"]["asset_properties"]).iter().filter_map(|p| {
-                let label = names.iter().find(|n| n["id"] == p["propertyid"]).map(|n| text(n, "localized_label")).filter(|n| !n.is_empty())?;
+                let label = names.iter().find(|n| n.0 == number(p, "propertyid"))?.1.clone();
                 let value = ["float_value", "int_value"].into_iter().find_map(|k| match &p[k] {
                     Value::String(s) => Some(s.clone()),
                     Value::Number(n) => Some(n.to_string()),
@@ -292,10 +306,11 @@ fn read_offers(v: &Value, schema: &Value) -> Listing {
     Listing { offers, total: number(v, "total_count") }
 }
 
-pub(super) async fn offers(web: &Web, app: AppId, name: &str, start: u32, language: &str) -> Result<Listing, String> {
-    let args = json!({ "appid": app, "strItemName": name, "filters": {}, "accessoryFilters": {}, "propertyFilters": {}, "start": start });
+pub(super) async fn offers(web: &Web, of: &Stall, start: u32, language: &str) -> Result<Listing, String> {
+    let filters: serde_json::Map<String, Value> = of.filters.iter().map(|(group, tag)| (group.clone(), json!([tag]))).collect();
+    let args = json!({ "appid": of.app_id, "strItemName": of.name, "filters": filters, "accessoryFilters": {}, "propertyFilters": {}, "start": start });
     let v = query_action(&web.http, "QueryListingsForItem", &[args], language).await?;
-    Ok(read_offers(&v, &Value::Null))
+    Ok(read_offers(&v, &of.notes))
 }
 
 /// The page of an item. `name` may stand for a group of items (every state of
@@ -310,7 +325,8 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
     let icon = text(d, "icon_url");
     let about = |what: &str| all.iter().find(|(key, _)| key[0] == "StoreItem" && key[1] == format!("app_{app}") && key[2] == what).map_or(&Value::Null, |a| &a.1);
     let game = text(about("default_info"), "name");
-    let listing = read_offers(first_page(answer(all, "market_item_search")), answer(all, "AssetPropertySchema"));
+    let notes: Vec<(u64, String)> = rows(&answer(all, "AssetPropertySchema")["property_schemas"]).iter().map(|n| (number(n, "id"), text(n, "localized_label"))).filter(|n| !n.1.is_empty()).collect();
+    let listing = read_offers(first_page(answer(all, "market_item_search")), &notes);
     let history = of("pricehistory", &item);
     let book = of("orderbook", &item).map(|b| Book {
         currency: number(b, "eCurrency") as i32,
@@ -319,8 +335,12 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
         sellers: number(b, "cSellOrders"),
         buyers: number(b, "cBuyOrders"),
     });
-    let variants = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(read_variant).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
+    let variants: Vec<Variant> = embedded(body, "[{\\\"bucket_id\\\"").map(|v| rows(&v).iter().map(read_variant).filter(|v| !v.hash_name.is_empty() && !v.label.is_empty()).collect()).unwrap_or_default();
+    // The page asked for its offers under this name.
+    let asked = all.iter().find(|(key, _)| key[0] == "market_item_search").map(|a| text(&a.0[1], "strItemName")).filter(|n| !n.is_empty());
+    let stall = Stall { app_id: app, name: asked.unwrap_or_else(|| item.clone()), filters: variants.iter().find(|v| v.hash_name == item).map(|v| v.filters.clone()).unwrap_or_default(), notes };
     Ok(ItemPage {
+        stall,
         title: [text(d, "name"), text(d, "market_name")].into_iter().find(|n| !n.is_empty()).unwrap_or_default(),
         good: Good {
             app_id: app,
@@ -348,8 +368,9 @@ pub(super) fn read_item(body: &str, all: &Answers, app: AppId, name: &str) -> Re
 }
 
 fn read_variant(v: &Value) -> Variant {
-    let tag = |group: &str| rows(&v["filters"]).iter().find(|f| f[0] == group).map(|f| text_of(&f[1])).unwrap_or_default();
-    Variant { hash_name: text(v, "bucket_id"), label: text(v, "localized_name_inside_group"), price: text(v, "strPrice"), quality: tag("Quality"), wear: tag("Exterior") }
+    let filters: Vec<(String, String)> = rows(&v["filters"]).iter().map(|f| (text_of(&f[0]), text_of(&f[1]))).filter(|f| !f.0.is_empty() && !f.1.is_empty()).collect();
+    let tag = |group: &str| filters.iter().find(|f| f.0 == group).map(|f| f.1.clone()).unwrap_or_default();
+    Variant { hash_name: text(v, "bucket_id"), label: text(v, "localized_name_inside_group"), price: text(v, "strPrice"), quality: tag("Quality"), wear: tag("Exterior"), filters }
 }
 
 fn text_of(v: &Value) -> String {

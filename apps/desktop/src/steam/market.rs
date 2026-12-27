@@ -5,7 +5,6 @@
 
 use super::web_parts as parts;
 use super::web_style as web;
-use super::glyphs;
 use crate::builtin::hub::{page_wanted, rich};
 use client::web_pages::{Book, Facet, Front, Good, ItemPage, Offer, Page, Query, Request, Variant};
 use client::Command;
@@ -329,7 +328,7 @@ impl Market {
             let slot = Rect::from_min_size(at, cover);
             let resp = web::spot(ui, ("game", i), slot, &game.name);
             let slot = slot.expand(2.0 * web::over(ui, &resp));
-            if !w::paint_cover_first(ui, slot, &[&art::capsule(game.app_id), &art::header(game.app_id)], CornerRadius::ZERO) {
+            if !w::paint_cover_first(ui, slot, &[game.cover.as_deref().unwrap_or(&art::capsule(game.app_id)), &art::header(game.app_id)], CornerRadius::ZERO) {
                 ui.painter().rect_filled(slot, CornerRadius::ZERO, FIELD);
                 s::galley(ui.painter(), slot.center(), Align::Center, web::cut(ui.painter(), &game.name, w::font(11.0), TEXT, slot.width() - 6.0), TEXT);
             }
@@ -440,8 +439,8 @@ impl Market {
         if let Some(blurred) = w::blurred_background_shape(ui, area, area, &art::hero(app)) {
             p.add(blurred);
             let ground = if i % 2 == 0 { CARD } else { hex(0x1d1f23) };
-            w::gradient(&p, area.with_max_x(area.left() + 420.0), ground.gamma_multiply(0.62), ground.gamma_multiply(0.93), true);
-            p.rect_filled(area.with_min_x(area.left() + 420.0), CornerRadius::ZERO, ground.gamma_multiply(0.93));
+            w::gradient(&p, area.with_max_x(area.left() + 320.0), ground.gamma_multiply(0.8), ground.gamma_multiply(0.97), true);
+            p.rect_filled(area.with_min_x(area.left() + 320.0), CornerRadius::ZERO, ground.gamma_multiply(0.97));
         }
         let icon = Rect::from_min_size(pos2(left, area.top() + 32.0), Vec2::splat(28.0));
         if let Some(url) = &first.game_icon {
@@ -754,7 +753,8 @@ impl Market {
         let mut x = rect.left() + 12.0;
         if app != 0 {
             let icon = Rect::from_min_size(rect.min + vec2(8.0, 6.0), Vec2::splat(24.0));
-            w::paint_cover(ui, icon, &art::header(app), CornerRadius::same(2));
+            let own = games.iter().find(|g| g.app_id == app).and_then(|g| g.icon.clone()).unwrap_or_else(|| art::header(app));
+            w::paint_cover(ui, icon, &own, CornerRadius::same(2));
             x = icon.right() + 8.0;
         }
         s::galley(ui.painter(), pos2(x, rect.center().y), Align::Min, web::cut(ui.painter(), &name, w::font(13.0), NAME, rect.right() - x - 30.0), NAME);
@@ -852,7 +852,7 @@ impl Market {
         let (way, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
         let game = if item.good.game.is_empty() { ctx.state.app_name(app).unwrap_or_default() } else { &item.good.game };
         let mut x = left;
-        for (i, label) in [t!("Market home"), game, &item.good.name].into_iter().enumerate() {
+        for (i, label) in [t!("Market home"), game, &item.title].into_iter().enumerate() {
             if i > 0 {
                 x = s::line(ui.painter(), pos2(x + 4.0, way.center().y), Align::Min, ">", w::font(13.0), hex(0x636b74)).right() + 4.0;
             }
@@ -905,7 +905,7 @@ impl Market {
             ui.add_space(32.0);
         }
         if !item.commodity {
-            self.offers(ui, t, ctx, item, app, name, &language, &url, left, right);
+            self.offers(ui, t, ctx, item, &language, &url, left, right);
         }
         ui.add_space(60.0);
         let area = Rect::from_min_max(pos2(left - 26.0, from.y), pos2(right + 26.0, ui.cursor().top())).intersect(ui.max_rect().with_max_y(f32::INFINITY));
@@ -942,7 +942,7 @@ impl Market {
 
     /// What people sell, one by one.
     #[allow(clippy::too_many_arguments)]
-    fn offers(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, item: &ItemPage, app: AppId, name: &str, language: &str, url: &str, left: f32, right: f32) {
+    fn offers(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, item: &ItemPage, language: &str, url: &str, left: f32, right: f32) {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
         s::line(ui.painter(), pos2(left, head.top() + 17.0), Align::Min, &t!("{n} results found:", n = web::count(item.listing.total)), w::font(13.0), GREY);
         let place = pos2(right, head.top());
@@ -954,7 +954,7 @@ impl Market {
         let mut all: Vec<&Offer> = item.listing.offers.iter().collect();
         let mut waiting = false;
         for page in 1..=self.more_offers {
-            let request = Request::MarketOffers { app_id: app, name: name.to_owned(), start: item.listing.offers.len() as u32 * page, language: language.to_owned() };
+            let request = Request::MarketOffers { of: item.stall.clone(), start: item.listing.offers.len() as u32 * page, language: language.to_owned() };
             match ask(ctx, request) {
                 Some(Ok(Page::MarketOffers(more))) => all.extend(&more.offers),
                 Some(_) => break,
@@ -1185,7 +1185,7 @@ fn hero(ui: &mut Ui, item: &ItemPage, game: &str, app: AppId, left: f32, right: 
     let mut words = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, rect.top() + 27.0), vec2(room, 320.0))));
     words.spacing_mut().item_spacing = Vec2::ZERO;
     words.set_clip_rect(rect.intersect(ui.clip_rect()));
-    web::paragraph(&mut words, &item.good.name, w::font_bold(22.0), 28.0, color, 2);
+    web::paragraph(&mut words, &item.title, w::font_bold(22.0), 28.0, color, 2);
     words.add_space(8.0);
     let (kind, _) = words.allocate_exact_size(vec2(room, 38.0), Sense::hover());
     let logo = Rect::from_min_size(kind.min, Vec2::splat(32.0));
@@ -1204,8 +1204,8 @@ fn hero(ui: &mut Ui, item: &ItemPage, game: &str, app: AppId, left: f32, right: 
         }
         blank = false;
         let color = if color.len() == 6 { rarity(color) } else { TEXT };
-        let plain = rich::plain(line);
-        web::paragraph(&mut words, &plain, w::font(13.0), 17.0, color, 8);
+        // Some games write HTML here. Its links lead nowhere in a description.
+        rich::show(&mut words, &Theme { text: color, accent: color, widget_style: ui::WidgetStyle::Steam, ..Default::default() }, &rich::parse(&line.replace('\n', "<br>")), 13.0);
         if words.cursor().top() > rect.bottom() - 40.0 {
             break;
         }
@@ -1224,38 +1224,92 @@ fn tags_line(ui: &mut Ui, item: &ItemPage, left: f32, right: f32) {
     s::galley(ui.painter(), pos2((left + right) / 2.0, row.top() + 21.0), Align::Center, s::cut_job(ui.painter(), job, right - left), TEXT);
 }
 
-/// The states of an item as tabs, each with its lowest price. Returns the one that was clicked.
+/// The color over a tab, from new to worn.
+const WEAR: [Color32; 5] = [hex(0x2f7a1f), hex(0x7bb662), hex(0xe0b050), hex(0xc05a4a), hex(0x8a4038)];
+
+/// The states of an item as tabs with their lowest prices. Where a state has
+/// several qualities there is one tab for each state, and switches at the right
+/// choose the quality. Returns the one that was clicked.
 fn variants(ui: &mut Ui, item: &ItemPage, left: f32, right: f32) -> Option<String> {
-    const LINES: [Color32; 5] = [hex(0x2f7a1f), hex(0x5cb85c), hex(0xf0ad4e), hex(0xd9534f), hex(0xa94442)];
+    let all = &item.variants;
+    let mut wears: Vec<&str> = all.iter().map(|v| v.wear.as_str()).collect();
+    wears.sort_unstable();
+    wears.dedup();
+    let now = all.iter().find(|v| v.hash_name == item.good.hash_name);
+    let quality = now.map_or("normal", |v| v.quality.as_str());
+    let of = |wear: &str, quality: &str| all.iter().find(|v| v.wear == wear && v.quality == quality);
+    let by_wear = wears.len() > 1 && !wears.contains(&"") && all.iter().any(|v| v.quality == "normal");
+    // The plain one stands for its state; without states every one has its own tab.
+    let tabs: Vec<(String, Option<&Variant>, Vec<(&Variant, Color32)>)> = if by_wear {
+        wears
+            .iter()
+            .filter_map(|wear| {
+                let label = of(wear, "normal").map(|v| v.label.clone()).or_else(|| all.iter().find(|v| v.wear == *wear).map(|v| v.label.clone()))?;
+                let others = [("strange", hex(0xcf6a32)), ("tournament", hex(0xffd700))].into_iter().filter(|q| q.0 == "strange" || quality == q.0).filter_map(|(q, c)| of(wear, q).map(|v| (v, c))).take(1).collect();
+                Some((label, of(wear, quality).or_else(|| of(wear, "normal")), others))
+            })
+            .collect()
+    } else {
+        all.iter().map(|v| (v.label.clone(), Some(v), Vec::new())).collect()
+    };
     let p = ui.painter().clone();
-    let wide = |v: &Variant| p.layout_no_wrap(v.label.clone(), w::font(13.0), NAME).size().x.max(50.0) + 32.0;
+    let wide = |label: &str| p.layout_no_wrap(label.to_owned(), w::font(13.0), NAME).size().x.max(40.0) + 32.0;
+    // The switches: only for qualities that this item comes in.
+    let switches: Vec<(&str, String, Color32)> = [("strange", "StatTrak™", hex(0xcf6a32)), ("tournament", "Souvenir", hex(0xffd700))].into_iter().filter(|q| by_wear && all.iter().any(|v| v.quality == q.0)).map(|(q, l, c)| (q, l.to_owned(), c)).collect();
+    let switch_wide = |label: &str| p.layout_no_wrap(label.to_owned(), w::font(13.0), NAME).size().x + 58.0;
+    let extra: f32 = switches.iter().map(|s| switch_wide(&s.1)).sum();
+    let high = if by_wear { 75.0 } else { 62.0 };
     let mut picked = None;
-    let mut rest = &item.variants[..];
+    let mut rest = &tabs[..];
     while !rest.is_empty() {
         // As many as fit in a row.
         let mut sum = 0.0;
-        let n = rest.iter().take_while(|v| { sum += wide(v) + 12.0; sum - 12.0 <= right - left }).count().max(1);
-        let (row, now) = (&rest[..n], &rest[n..]);
-        let total: f32 = row.iter().map(|v| wide(v) + 12.0).sum::<f32>() - 12.0;
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
-        let mut x = (left + right - total) / 2.0;
-        for (i, variant) in row.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(x, line.top()), vec2(wide(variant), 62.0));
-            let on = variant.hash_name == item.good.hash_name;
-            let resp = web::spot(ui, ("variant", &variant.hash_name), rect, &variant.label);
+        let room = right - left - extra;
+        let n = rest.iter().take_while(|t| { sum += wide(&t.0) + 12.0; sum - 12.0 <= room }).count().max(1);
+        let (row, next) = rest.split_at(n);
+        let total: f32 = row.iter().map(|t| wide(&t.0) + 12.0).sum::<f32>();
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+        let mut x = (left + right - total - extra) / 2.0;
+        for (i, (label, variant, others)) in row.iter().enumerate() {
+            let rect = Rect::from_min_size(pos2(x, line.top()), vec2(wide(label), high));
+            let on = variant.is_some_and(|v| v.hash_name == item.good.hash_name);
+            let resp = web::spot(ui, ("variant", label), rect, label);
             let k = web::over(ui, &resp);
             p.rect_filled(rect, CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, if on { DARK } else { w::mix(hex(0x1a1e25), hex(0x2d323d), k) });
-            p.rect_filled(rect.with_max_y(rect.top() + 2.0), CornerRadius::ZERO, LINES[i % 5].gamma_multiply(if on { 1.0 } else { 0.6 }));
-            s::line(&p, pos2(rect.center().x, rect.top() + 20.0), Align::Center, &variant.label, w::font(13.0), if on { NAME } else { w::mix(TEXT, NAME, k) });
-            s::line(&p, pos2(rect.center().x, rect.top() + 41.0), Align::Center, if variant.price.is_empty() { "--" } else { &variant.price }, w::font(13.0), if on { NAME } else { GREY });
+            let at = if by_wear { wears.iter().position(|w| variant.is_some_and(|v| v.wear == *w)).unwrap_or(i) } else { i };
+            p.rect_filled(rect.with_max_y(rect.top() + 2.0), CornerRadius::ZERO, WEAR[at % 5].gamma_multiply(if on { 1.0 } else { 0.6 }));
+            let middle = rect.center().x;
+            s::line(&p, pos2(middle, rect.top() + 20.0), Align::Center, label, w::font(13.0), if on { NAME } else { w::mix(TEXT, NAME, k) });
+            let price = |v: Option<&Variant>| v.map(|v| v.price.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| "--".into());
+            s::line(&p, pos2(middle, rect.top() + 41.0), Align::Center, &price(variant.filter(|v| !by_wear || v.quality == quality)), w::font(13.0), if on { NAME } else { GREY });
+            if let Some((other, color)) = others.first() {
+                s::line(&p, pos2(middle, rect.top() + 57.5), Align::Center, &price(Some(other)), w::font(12.0), *color);
+            }
             if resp.clicked() && !on {
-                picked = Some(variant.hash_name.clone());
+                picked = variant.map(|v| v.hash_name.clone());
             }
             x = rect.right() + 12.0;
         }
-        rest = now;
+        rest = next;
         if !rest.is_empty() {
             ui.add_space(8.0);
+            continue;
+        }
+        for (q, label, color) in &switches {
+            let on = quality == *q;
+            let y = line.center().y;
+            let rect = Rect::from_min_size(pos2(x, y - 14.0), vec2(switch_wide(label), 28.0));
+            let resp = web::spot(ui, ("quality", q), rect, label);
+            let end = s::line(&p, pos2(x, y), Align::Min, label, w::font(13.0), *color).right();
+            let bar = Rect::from_min_size(pos2(end + 8.0, y - 10.0), vec2(38.0, 20.0));
+            p.rect_filled(bar, CornerRadius::same(10), w::mix(if on { BUY } else { FIELD }, Color32::WHITE, 0.15 * web::over(ui, &resp)));
+            p.circle_filled(pos2(if on { bar.right() - 10.0 } else { bar.left() + 10.0 }, y), 10.0, Color32::WHITE);
+            if resp.clicked() {
+                let to = if on { "normal" } else { q };
+                let wear = now.map_or("", |v| v.wear.as_str());
+                picked = of(wear, to).or_else(|| all.iter().find(|v| v.quality == to)).map(|v| v.hash_name.clone());
+            }
+            x = rect.right() + 4.0;
         }
     }
     picked
@@ -1312,12 +1366,11 @@ fn orders(ui: &mut Ui, book: &Book, left: f32, right: f32, url: &str) {
     }
 }
 
-/// Round numbers from 0 to at least `max`, at most five.
-fn scale(max: f64) -> (f64, usize) {
+/// Four equal steps from 0 to at least `max`, as the charts of Steam's page have them.
+fn scale(max: f64) -> f64 {
     let raw = (max / 4.0).max(1e-9);
-    let ten = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].into_iter().map(|m| m * ten).find(|s| *s >= raw - 1e-12).unwrap_or(10.0 * ten);
-    (step, (max / step).ceil().max(1.0) as usize)
+    let ten = 10f64.powf(raw.log10().floor() + 1.0);
+    (raw / ten / 0.05 - 1e-9).ceil() * 0.05 * ten
 }
 
 /// The chart: price at the left, how many were sold at the right, days below.
@@ -1327,9 +1380,9 @@ fn prices(ui: &mut Ui, rect: Rect, points: &[(u64, f64, u32)], currency: i32) {
     p.rect_filled(plot, CornerRadius::ZERO, hex(0x1d1f23));
     let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
     let (from, to) = (first.0 as f64, (last.0 as f64).max(first.0 as f64 + 1.0));
-    let (price_step, price_steps) = scale(points.iter().map(|p| p.1).fold(0.0, f64::max));
-    let (sold_step, sold_steps) = scale(points.iter().map(|p| p.2 as f64).fold(1.0, f64::max));
-    let (price_max, sold_max) = (price_step * price_steps as f64, sold_step * sold_steps as f64);
+    let price_step = scale(points.iter().map(|p| p.1).fold(0.0, f64::max));
+    let sold_step = scale(points.iter().map(|p| p.2 as f64).fold(4.0, f64::max));
+    let (price_max, sold_max) = (price_step * 4.0, sold_step * 4.0);
     let x = |t: u64| plot.left() + plot.width() * ((t as f64 - from) / (to - from)) as f32;
     let y = |v: f64, max: f64| plot.bottom() - plot.height() * (v / max) as f32;
     // Bars, no more than there are points of width.
@@ -1359,13 +1412,13 @@ fn prices(ui: &mut Ui, rect: Rect, points: &[(u64, f64, u32)], currency: i32) {
     p.add(Shape::line(line, Stroke::new(1.3, SELL)));
     axes(&p, plot);
     let grey = hex(0x6d747c);
-    for i in 0..=price_steps {
+    for i in 0..=4 {
         let v = price_step * i as f64;
         let at = y(v, price_max);
         p.hline(plot.left() - 6.0..=plot.left(), at, Stroke::new(1.0, grey));
         s::line(&p, pos2(plot.left() - 9.0, at), Align::Max, &format_money((v * 100.0).round() as i64, currency), w::font(12.0), grey);
     }
-    for i in 0..=sold_steps {
+    for i in 0..=4 {
         let v = sold_step * i as f64;
         let at = y(v, sold_max);
         p.hline(plot.right()..=plot.right() + 6.0, at, Stroke::new(1.0, grey));
@@ -1429,11 +1482,11 @@ fn depth(ui: &mut Ui, book: &Book, left: f32, right: f32) {
         ladder.iter().map(|(price, n)| { sum += n; (*price as f64, sum as f64) }).take_while(|l| l.0 <= to).collect::<Vec<_>>()
     };
     let (buy, sell) = (sums(&book.buy), sums(&book.sell));
-    let (step, steps) = scale(buy.iter().chain(&sell).map(|l| l.1).fold(1.0, f64::max));
-    let max = step * steps as f64;
+    let step = scale(buy.iter().chain(&sell).map(|l| l.1).fold(4.0, f64::max));
+    let max = step * 4.0;
     let at = |price: f64, n: f64| pos2(plot.left() + plot.width() * (price / to) as f32, plot.bottom() - plot.height() * (n / max) as f32);
     let grey = hex(0x6d747c);
-    for i in 0..=steps {
+    for i in 0..=4 {
         let v = step * i as f64;
         let y = at(0.0, v).y;
         p.hline(plot.x_range(), y, Stroke::new(1.0, Color32::from_white_alpha(12)));
@@ -1493,12 +1546,12 @@ mod tests {
 
     #[test]
     fn axes_have_round_numbers() {
-        assert_eq!(scale(2.2), (1.0, 3));
-        assert_eq!(scale(10_600.0), (5000.0, 3));
-        assert_eq!(scale(0.09), (0.025, 4));
+        // Read off Steam's page: 2.13 goes up to 2.20, 10 600 to 12 000, 231 to 240.
+        for (max, step) in [(2.13, 0.55), (10_600.0, 3000.0), (231.0, 60.0), (2.2, 0.55), (20.0, 5.0)] {
+            assert!((scale(max) - step).abs() < 1e-6, "{max}: {}", scale(max));
+        }
         for max in [0.03, 1.0, 7.0, 99.0, 456_124.0] {
-            let (step, n) = scale(max);
-            assert!(step * n as f64 >= max - 1e-9 && n <= 5, "{max}: {step} x {n}");
+            assert!((max..max * 1.51).contains(&(scale(max) * 4.0 + 1e-9)), "{max}");
         }
     }
 
