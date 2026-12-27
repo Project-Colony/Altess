@@ -5,7 +5,7 @@
 use super::{BASE, ME};
 use client::friends_add::Who;
 use client::{Command, Event};
-use model::{Alias, FoundUser, FriendCategory, FriendInvite, PeopleSearch, PageBadge, Persona, PersonaState, ProfileInfo, ProfilePage, Relationship, SteamId};
+use model::{Alias, Comment, Comments, FoundUser, FriendCategory, FriendInvite, PeopleSearch, PageBadge, Persona, PersonaState, ProfileInfo, ProfilePage, ProfileWall, RecentGame, Relationship, SteamId};
 use std::collections::BTreeMap;
 
 const FIRST: SteamId = BASE + 120;
@@ -139,15 +139,38 @@ impl People {
                 let list = [name(steam_id), format!("{} the Second", name(steam_id))].map(|name| Alias { name, changed: "12 Nov 2026".into() });
                 vec![Event::Aliases { steam_id: *steam_id, result: Ok(list.into()) }]
             }
-            // The first friend has a picture behind the card, the others have none.
+            // The first friend has a picture behind the card that moves, the second a still one, the others none.
             Command::LoadProfile { steam_id } if *steam_id != ME => {
-                let mini_background = (*steam_id == BASE + 100).then(|| model::art::hero(620));
-                vec![Event::Profile(ProfileInfo { steam_id: *steam_id, mini_background, ..Default::default() })]
+                let witch = |file: &str| Some(model::art::community_item(&format!("items/1145350/{file}")));
+                let (mini_background, mini_background_video) = match *steam_id - BASE {
+                    100 => (witch("8ac14520901782a61c3d4b96a642039c4d665009.jpg"), witch("cd927395e99a6a6364ccb03515c72857d2ce1d38.mp4")),
+                    101 => (Some(model::art::hero(620)), None),
+                    _ => (None, None),
+                };
+                vec![Event::Profile(ProfileInfo { steam_id: *steam_id, mini_background, mini_background_video, ..Default::default() })]
             }
             Command::LoadProfilePage { steam_id, .. } if *steam_id != ME => {
                 let level = 7 + (*steam_id % 60) as u32;
                 let badge = PageBadge { name: "Pillar of Community".into(), detail: "500 XP".into(), icon: "https://community.akamai.steamstatic.com/public/images/badges/02_years/steamyears5_54.png".into(), ..Default::default() };
-                vec![Event::ProfilePage { steam_id: *steam_id, result: Ok(ProfilePage { level: Some(level), featured_badge: Some(badge), ..Default::default() }) }]
+                let recent = vec![RecentGame { app_id: 620, name: "Portal 2".into(), details: vec!["61.4 h".into(), "26 Dec".into()], ..Default::default() }];
+                // The first friend takes comments, the second only shows them, the third has none.
+                let wall = match *steam_id - BASE {
+                    100 => ProfileWall::Open,
+                    101 => ProfileWall::ReadOnly,
+                    102 => ProfileWall::Closed,
+                    _ => ProfileWall::Unknown,
+                };
+                vec![Event::ProfilePage { steam_id: *steam_id, result: Ok(ProfilePage { level: Some(level), featured_badge: Some(badge), recent, wall, ..Default::default() }) }]
+            }
+            Command::LoadShowcases { steam_id, .. } if *steam_id != ME => vec![Event::Showcases { steam_id: *steam_id, result: Ok(Vec::new()) }],
+            Command::LoadComments { steam_id, .. } if *steam_id != ME => {
+                let items = if *steam_id == BASE + 102 { Vec::new() } else { vec![Comment { id: 1, author: BASE + 103, name: "Quartz".into(), avatar: Some(model::art::avatar(None)), time: 1_797_000_000, html: "Good game last night".into() }] };
+                vec![Event::Comments { steam_id: *steam_id, result: Ok(Comments { total: items.len() as u32, items }) }]
+            }
+            // The first friend shows a wishlist. One of its games is in the library of the demo.
+            Command::LoadUserWishlist { steam_id } => {
+                let games: &[u32] = if *steam_id == BASE + 100 { &[1145350, 413150, 1868140, 367520] } else { &[] };
+                vec![Event::UserWishlist { steam_id: *steam_id, result: Ok(games.iter().zip(1_790_000_000..).map(|(app, added)| (*app, added)).collect()) }]
             }
             _ => Vec::new(),
         }

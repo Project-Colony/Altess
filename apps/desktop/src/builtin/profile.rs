@@ -22,6 +22,8 @@ pub(crate) mod themes;
 mod showcases;
 #[path = "profile_sidebar.rs"]
 mod sidebar;
+#[path = "profile_backdrop.rs"]
+pub(crate) mod backdrop;
 #[path = "../steam/profile.rs"]
 mod steam;
 
@@ -94,8 +96,8 @@ pub struct Profile {
     /// until Steam has answered, then when it failed. A failed one needs
     /// another try, or its tiles stay empty after one bad moment.
     showcase_inventories: HashMap<(SteamId, model::AppId, u64), Option<std::time::Instant>>,
-    /// Steam profile pages and name histories asked for.
-    page_requested: HashSet<SteamId>,
+    pages: Pages,
+    /// Name histories asked for.
     aliases_requested: HashSet<SteamId>,
     /// "Clear Previous Aliases" waiting for confirmation.
     confirm_clear_aliases: bool,
@@ -125,6 +127,7 @@ impl Extension for Profile {
     }
 
     fn on_event(&mut self, event: &client::Event, ctx: &mut Ctx) {
+        self.pages.on_event(event);
         match event {
             // Nobody answers what the account that has gone asked for.
             client::Event::LoggedOut { .. } => self.showcase_inventories.clear(),
@@ -288,10 +291,13 @@ impl Extension for Profile {
 
         w::page_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
             // As on Steam, the background belongs to the page: its own size,
-            // centered at the top ("Full Screen": as wide as the window), and
-            // it scrolls away with the content.
+            // centered at the top ("Full Screen": as wide as the window, once
+            // that is wider than 1920), and it scrolls away with the content.
             let page_top = ui.max_rect().top();
-            let bg_rect = bg_url.as_deref().and_then(|url| w::paint_page_background(ui, full.center().x, page_top, url, bg_full.then_some(full.width())));
+            let bg_rect = bg_url.as_deref().and_then(|url| w::paint_page_background(ui, full.center().x, page_top, url, (bg_full && full.width() > 1920.0).then_some(full.width())));
+            if let Some((rect, film)) = bg_rect.zip(info.as_ref().and_then(|i| i.background_video.as_deref())) {
+                backdrop::paint(ui, film, rect);
+            }
             // The page column and its parts, painted once their size is known.
             let column_slot = ui.painter().add(egui::Shape::Noop);
             let content_slot = ui.painter().add(egui::Shape::Noop);
@@ -505,6 +511,43 @@ impl Extension for Profile {
     }
 }
 
+/// The pages of profiles on Steam's website that were asked for.
+#[derive(Default)]
+pub(crate) struct Pages {
+    /// With what the owner was to the account then: the page depends on it.
+    asked: HashMap<SteamId, Option<Relationship>>,
+    /// The page of the account itself is not what it was.
+    changed: bool,
+}
+
+impl Pages {
+    /// Asks for the page of a profile unless it is here. Once it isn't what it
+    /// was, asks again and returns true: other comments may show there too.
+    pub(crate) fn load(&mut self, state: &client::State, id: SteamId, send: impl FnOnce(Command)) -> bool {
+        let now = state.friends.get(&id).copied();
+        let before = self.asked.insert(id, now);
+        let changed = before.is_some_and(|before| before != now) || id == state.steam_id && std::mem::take(&mut self.changed);
+        if changed || before.is_none() && !state.profile_pages.contains_key(&id) {
+            send(Command::LoadProfilePage { steam_id: id, language: i18n::language().steam_name().into() });
+        }
+        changed
+    }
+
+    pub(crate) fn on_event(&mut self, event: &client::Event) {
+        match event {
+            // Nobody answers what the account that has gone asked for.
+            client::Event::LoggedOut { .. } => *self = Self::default(),
+            client::Event::ProfileSaved { what: model::ProfileSave::Privacy, result: Ok(()) } => self.changed = true,
+            _ => {}
+        }
+    }
+}
+
+/// What the page of a profile lets this account do with its comments, once it is here.
+pub(crate) fn wall(state: &client::State, id: SteamId) -> model::ProfileWall {
+    state.profile_pages.get(&id).and_then(|p| p.as_ref().ok()).map(|p| p.wall).unwrap_or_default()
+}
+
 /// Where a profile link goes.
 enum Link {
     Page(&'static str, Option<String>),
@@ -642,8 +685,13 @@ impl Profile {
     /// off comments (Steam answers with the reason, which is shown).
     fn comments(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, id: SteamId, mine: bool) {
         self.request_social(ctx, id);
+        self.load_page(ctx, id);
+        let wall = wall(ctx.state, id);
+        if wall == model::ProfileWall::Closed {
+            return;
+        }
         if ui::steam(t) {
-            return self.steam_comments(ui, t, ctx, id, mine);
+            return self.steam_comments(ui, t, ctx, id, mine, wall);
         }
         panel(ui, t, |ui| {
             let total = match ctx.state.comments.get(&id) {
@@ -685,20 +733,22 @@ impl Profile {
                 }
                 Some(Ok(c)) => c.clone(),
             };
-            // Composer.
-            let hint = if mine { t!("Write a comment on your profile…") } else { t!("Add a comment…") };
-            ui.add(egui::TextEdit::multiline(&mut self.comment_draft).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0))).with_edit_menu();
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let text = self.comment_draft.trim().to_string();
-                ui.add_enabled_ui(!text.is_empty() && text.chars().count() <= 1000, |ui| {
-                    if w::button(ui, t, Some(icons::SEND), t!("Post comment"), w::Kind::Primary, w::Size::Sm).clicked() {
-                        ctx.send(Command::PostComment { steam_id: id, text });
-                    }
+            // Composer, where Steam takes a comment from this account.
+            if wall != model::ProfileWall::ReadOnly {
+                let hint = if mine { t!("Write a comment on your profile…") } else { t!("Add a comment…") };
+                ui.add(egui::TextEdit::multiline(&mut self.comment_draft).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0))).with_edit_menu();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let text = self.comment_draft.trim().to_string();
+                    ui.add_enabled_ui(!text.is_empty() && text.chars().count() <= 1000, |ui| {
+                        if w::button(ui, t, Some(icons::SEND), t!("Post comment"), w::Kind::Primary, w::Size::Sm).clicked() {
+                            ctx.send(Command::PostComment { steam_id: id, text });
+                        }
+                    });
+                    ui.label(w::text(format!("{}/1000", self.comment_draft.chars().count()), 11.5, t.text_faint));
                 });
-                ui.label(w::text(format!("{}/1000", self.comment_draft.chars().count()), 11.5, t.text_faint));
-            });
-            ui.add_space(8.0);
+                ui.add_space(8.0);
+            }
             if data.items.is_empty() {
                 ui.label(w::text(t!("No comments yet."), 13.0, t.text_faint));
             }
@@ -1128,7 +1178,7 @@ mod tests {
     use extensions::Extension;
 
     #[test]
-    fn only_steam_layout_requests_steam_profile_page_and_showcases() {
+    fn only_steam_layout_requests_showcases() {
         let flags = super::super::settings::SharedFlags::default();
         let mut profile = super::Profile::new(flags.clone());
         let egui = egui::Context::default();
@@ -1141,7 +1191,7 @@ mod tests {
         let mut registry = extensions::Registry::default();
         let mut actions = Vec::new();
 
-        for (steam_style, profile_arg) in [(false, None), (true, None), (false, Some("76561198000000001"))] {
+        for (steam_style, profile_arg, first) in [(false, None, true), (true, None, false), (false, Some("76561198000000001"), true)] {
             flags.lock().unwrap().steam_profile_ui = steam_style;
             profile.on_navigate("profile", profile_arg);
             let mut ctx = extensions::Ctx::new(&state, &local, &theme, 1.0, &client, &mut registry, &mut actions);
@@ -1156,8 +1206,49 @@ mod tests {
                     _ => {}
                 }
             }
-            assert_eq!((page, showcases), (steam_style, steam_style));
+            // Both layouts need the page: it says whether one may write a comment.
+            assert_eq!((page, showcases), (first, steam_style));
         }
+    }
+
+    #[test]
+    fn a_page_is_asked_for_again_once_it_is_not_what_it_was() {
+        use client::{Command, Event};
+        let (me, other) = (1, 2);
+        let mut state = client::State { steam_id: me, ..Default::default() };
+        let mut pages = super::Pages::default();
+        let load = |pages: &mut super::Pages, state: &client::State, id| {
+            let mut sent = false;
+            let changed = pages.load(state, id, |c| sent = matches!(c, Command::LoadProfilePage { steam_id, .. } if steam_id == id));
+            (sent, changed)
+        };
+        assert_eq!(load(&mut pages, &state, other), (true, false));
+        assert_eq!(load(&mut pages, &state, other), (false, false), "once");
+        state.apply(&Event::ProfilePage { steam_id: other, result: Ok(model::ProfilePage { wall: model::ProfileWall::ReadOnly, ..Default::default() }) });
+        assert_eq!(load(&mut pages, &state, other), (false, false));
+        // They become friends. The page that is here stays until the new one is.
+        state.apply(&Event::Friends(vec![(other, model::Relationship::Friend)]));
+        assert_eq!(load(&mut pages, &state, other), (true, true));
+        assert_eq!(super::wall(&state, other), model::ProfileWall::ReadOnly);
+        assert_eq!(load(&mut pages, &state, other), (false, false));
+
+        // Who may comment on the account's own profile is one of its privacy settings.
+        state.profile_pages.insert(me, Ok(Default::default()));
+        assert_eq!(load(&mut pages, &state, me), (false, false));
+        let saved = |what, result| Event::ProfileSaved { what, result };
+        pages.on_event(&saved(model::ProfileSave::Privacy, Err("no".into())));
+        pages.on_event(&saved(model::ProfileSave::Info, Ok(())));
+        assert_eq!(load(&mut pages, &state, me), (false, false));
+        pages.on_event(&saved(model::ProfileSave::Privacy, Ok(())));
+        assert_eq!(load(&mut pages, &state, other), (false, false));
+        assert_eq!(load(&mut pages, &state, me), (true, true));
+        assert_eq!(load(&mut pages, &state, me), (false, false));
+
+        // After a sign-out nothing is here any more.
+        let out = Event::LoggedOut { reason: String::new() };
+        state.apply(&out);
+        pages.on_event(&out);
+        assert_eq!(load(&mut pages, &state, other), (true, false));
     }
 
     #[test]
