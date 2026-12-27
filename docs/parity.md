@@ -118,7 +118,7 @@ All native, no web view.
 | Categories of friends, kept by Steam: create, rename, choose the members, remove | Written from the message definitions, not tried with Steam's servers yet |
 | Invitations to Remote Play Together | The card hands them to Steam, or to Steam's page for the Steam Link app. Not tried with a real invitation |
 | Group chats | Not yet |
-| Voice chat | Settings and microphone test, in the Steam interface. No calls yet |
+| Voice chat | Settings, microphone test and the controls of a call, in the Steam interface. There is no connection to Steam's voice servers yet, so the buttons open Steam's web chat in Chrome, Chromium or Edge |
 
 ## Community
 

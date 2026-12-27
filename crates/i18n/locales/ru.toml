@@ -2001,8 +2001,6 @@
 "Pick a friend or group chat from the list." = "Выберите друга или групповой чат из списка."
 "Rename channel…" = "Переименовать канал…"
 "Delete channel" = "Удалить канал"
-"{n} in voice channel · Voice chat coming next" = "В голосовом канале: {n} · Голосовой чат появится в следующем обновлении"
-"Voice channel · Voice chat coming next" = "Голосовой канал · Голосовой чат появится в следующем обновлении"
 "New channel" = "Новый канал"
 "Load older messages" = "Загрузить предыдущие сообщения"
 "Start the conversation!" = "Начните общение!"

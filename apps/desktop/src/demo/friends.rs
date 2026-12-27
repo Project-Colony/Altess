@@ -76,6 +76,10 @@ impl People {
         Event::Personas(vec![p.clone()])
     }
 
+    pub fn is_away(&self, id: SteamId) -> bool {
+        self.personas.get(&id).is_some_and(|p| matches!(p.state, PersonaState::Away | PersonaState::Snooze))
+    }
+
     /// What Steam would say to a command about friends. Nothing for any other.
     pub fn answer(&mut self, cmd: &Command) -> Vec<Event> {
         let name = |id: &SteamId| self.personas.get(id).map(|p| p.name.clone()).unwrap_or_default();
