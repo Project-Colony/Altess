@@ -1376,8 +1376,14 @@ pub fn in_use(dir: &Path) -> bool {
     win::in_use(dir)
 }
 
+/// The process of the official client that runs now.
+fn steam_pid() -> Option<u32> {
+    let alive = |pid: &u32| win::is_steam_process(*pid);
+    win::reg_dword(ACTIVE, "pid").filter(alive).or_else(|| win::steam_pid_file().filter(alive))
+}
+
 pub(crate) fn steam_running() -> bool {
-    win::reg_dword(ACTIVE, "pid").is_some_and(win::is_steam_process) || win::steam_pid_file().is_some_and(win::is_steam_process)
+    steam_pid().is_some()
 }
 
 fn signed_in() -> bool {
@@ -1387,7 +1393,15 @@ fn signed_in() -> bool {
 }
 
 fn app_running(app_id: AppId) -> bool {
-    win::reg_dword(&format!("Software\\Valve\\Steam\\Apps\\{app_id}"), "Running").unwrap_or(0) == 1 || win::steam_launch_running(app_id)
+    win::reg_dword(&format!("Software\\Valve\\Steam\\Apps\\{app_id}"), "Running").unwrap_or(0) == 1 || win::steam_launch_running(Some(app_id))
+}
+
+/// Whether the official client runs any game, one of its own library too.
+fn steam_plays() -> bool {
+    #[cfg(windows)]
+    return win::reg_dword("Software\\Valve\\Steam", "RunningAppID").unwrap_or(0) != 0;
+    #[cfg(not(windows))]
+    win::steam_launch_running(None)
 }
 
 fn wait_until_every(limit: Duration, poll: Duration, mut f: impl FnMut() -> bool) -> bool {
@@ -1423,11 +1437,12 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
         }
     }
     let _restore = RestoreLogin;
+    let _launch = SteamLaunch::begin();
     let exe = steam_exe().ok_or_else(|| "This game runs through the official Steam client, which isn't installed. Install Steam from store.steampowered.com, sign in, then press Play again.".to_string())?;
     if offline && !steam_running() && remembered_account(steam_id).is_none() {
         return Err("This game runs through the official Steam client. Steam can only start offline for an account it remembers: sign in to Steam once with \"Remember me\" while online.".into());
     }
-    // Steam started here only for this game closes again with it.
+    // Started here just for this game: it closes again afterwards.
     let ours = !steam_running();
     if ours {
         start_steam(&exe, steam_id, offline)?;
@@ -1460,14 +1475,104 @@ pub fn run_through_steam(app_id: AppId, args: &LaunchArgs, steam_id: u64, offlin
         return Err("Steam didn't start the game. Check the Steam window for a message.".into());
     }
     started();
+    if ours {
+        close_steam_when_idle(exe);
+    }
     while app_running(app_id) {
         std::thread::sleep(Duration::from_millis(250));
     }
-    if ours {
-        tracing::info!("the game closed; shutting down the Steam client started for it");
-        let _ = quiet(Command::new(&exe).arg("-shutdown")).spawn();
-    }
     Ok(())
+}
+
+// Games with anti-cheat need the official client for as long as they run, so
+// Aurora starts it when it isn't open. Once they've closed, the Steam that was
+// started only for them closes too.
+
+/// How long no game may run before the Steam we started closes: some games
+/// restart themselves (updates, anti-cheat).
+const STEAM_IDLE: Duration = Duration::from_secs(15);
+
+/// The official client as [`close_steam_when_idle`] sees it.
+struct OurSteam {
+    /// Launches through it under way, from Play until the game closes.
+    launches: usize,
+    /// A thread waits to close it.
+    watched: bool,
+    /// It's closing: a new launch waits, then starts it again.
+    closing: bool,
+}
+
+static OUR_STEAM: Mutex<OurSteam> = Mutex::new(OurSteam { launches: 0, watched: false, closing: false });
+
+/// A launch through the official client: Steam isn't closed meanwhile.
+struct SteamLaunch;
+
+impl SteamLaunch {
+    fn begin() -> Self {
+        loop {
+            let mut s = OUR_STEAM.lock().unwrap();
+            if !s.closing {
+                s.launches += 1;
+                return Self;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+impl Drop for SteamLaunch {
+    fn drop(&mut self) {
+        OUR_STEAM.lock().unwrap().launches -= 1;
+    }
+}
+
+/// Since when no game has run.
+#[derive(Default)]
+struct Idle(Option<Instant>);
+
+impl Idle {
+    /// True once nothing has been busy for [`STEAM_IDLE`].
+    fn over(&mut self, busy: bool, now: Instant) -> bool {
+        if busy {
+            self.0 = None;
+            return false;
+        }
+        now.saturating_duration_since(*self.0.get_or_insert(now)) >= STEAM_IDLE
+    }
+}
+
+/// In the background: close the Steam running now once no game has run for a
+/// while. `-shutdown` lets it finish its cloud sync first, like its own Exit.
+///
+/// shortcut: ends with Aurora. A Steam whose game closed less than
+/// [`STEAM_IDLE`] before that stays open; close it on exit if that is a bother.
+fn close_steam_when_idle(exe: PathBuf) {
+    let Some(pid) = steam_pid() else { return };
+    if std::mem::replace(&mut OUR_STEAM.lock().unwrap().watched, true) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut idle = Idle::default();
+        // Closed or restarted by the player: it's theirs now.
+        while steam_pid() == Some(pid) {
+            let playing = steam_plays();
+            let mut s = OUR_STEAM.lock().unwrap();
+            if idle.over(playing || s.launches > 0, Instant::now()) {
+                s.closing = true;
+                drop(s);
+                tracing::info!("the game closed: closing the official Steam client started for it");
+                let _ = quiet(Command::new(&exe).arg("-shutdown")).spawn();
+                wait_until(Duration::from_secs(60), || !steam_running());
+                break;
+            }
+            drop(s);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let mut s = OUR_STEAM.lock().unwrap();
+        s.watched = false;
+        s.closing = false;
+    });
 }
 
 fn start_steam(exe: &Path, steam_id: u64, offline: bool) -> Result<(), String> {
@@ -3585,7 +3690,7 @@ mod win {
     pub fn steam_pid_file() -> Option<u32> {
         None
     }
-    pub fn steam_launch_running(_: model::AppId) -> bool {
+    pub fn steam_launch_running(_: Option<model::AppId>) -> bool {
         false
     }
 }
@@ -3645,15 +3750,16 @@ mod win {
     }
 
     /// Steam starts every game as `reaper SteamLaunch AppId=<id> -- ...`.
-    pub fn steam_launch_running(app_id: AppId) -> bool {
-        let want = format!("AppId={app_id}");
+    /// `None`: is there one of any game?
+    pub fn steam_launch_running(app_id: Option<AppId>) -> bool {
+        let want = app_id.map(|id| format!("AppId={id}"));
         pids().any(|pid| {
             let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
             let mut args = raw.split(|b| *b == 0).take_while(|a| *a != b"--");
             let (mut launch, mut id) = (false, false);
             for a in &mut args {
                 launch |= a == b"SteamLaunch";
-                id |= a == want.as_bytes();
+                id |= want.as_ref().map_or(a.starts_with(b"AppId="), |want| a == want.as_bytes());
             }
             launch && id
         })
@@ -4755,6 +4861,50 @@ mod tests {
         assert_eq!(post_exit_grace(Duration::from_secs(30), None, false), Duration::from_millis(250));
         // Short launcher followed by a long-running child game also drops to 250ms.
         assert_eq!(post_exit_grace(Duration::from_secs(1), Some(Duration::from_secs(20)), false), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn steam_closes_only_after_no_game_has_run_for_a_while() {
+        let (t0, s) = (Instant::now(), Duration::from_secs);
+        let mut idle = Idle::default();
+        assert!(!idle.over(true, t0));
+        // The game closes, then restarts itself 10 s later.
+        assert!(!idle.over(false, t0 + s(100)));
+        assert!(!idle.over(false, t0 + s(109)));
+        assert!(!idle.over(true, t0 + s(110)));
+        // Closed for good: the wait starts over.
+        assert!(!idle.over(false, t0 + s(200)));
+        assert!(!idle.over(false, t0 + s(200) + STEAM_IDLE - s(1)));
+        assert!(idle.over(false, t0 + s(200) + STEAM_IDLE));
+    }
+
+    #[test]
+    fn a_launch_waits_while_steam_closes() {
+        OUR_STEAM.lock().unwrap().closing = true;
+        let launch = std::thread::spawn(SteamLaunch::begin);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(OUR_STEAM.lock().unwrap().launches, 0);
+        OUR_STEAM.lock().unwrap().closing = false;
+        let launch = launch.join().unwrap();
+        assert_eq!(OUR_STEAM.lock().unwrap().launches, 1);
+        drop(launch);
+        assert_eq!(OUR_STEAM.lock().unwrap().launches, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_game_that_steam_started_counts() {
+        // A shell that waits, with the arguments of Steam's reaper.
+        let start = |args: &[&str]| Command::new("sh").args(["-c", "read _", "reaper"]).args(args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut game = start(&["SteamLaunch", "AppId=4100000007", "--", "game"]);
+        let mut other = start(&["--", "SteamLaunch", "AppId=4100000008"]);
+        assert!(win::steam_launch_running(Some(4_100_000_007)) && win::steam_launch_running(None));
+        assert!(!win::steam_launch_running(Some(410)) && !win::steam_launch_running(Some(4_100_000_008)));
+        for child in [&mut game, &mut other] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(!win::steam_launch_running(Some(4_100_000_007)));
     }
 
     #[test]
