@@ -372,7 +372,8 @@ impl Store {
                 let shown = matching(list, &words, |c| &c.1, any);
                 pick_rows(ui, n, languages.param, shown.into_iter(), &[]);
                 more_field(ui, "steam-store-languages", &mut self.steam.search.language_words, t!("Search for more languages"));
-                if small_link(ui, t!("Manage language preferences"), 15.0, 32.0) {
+                ui.add_space(4.0);
+                if small_link(ui, t!("Manage language preferences"), 15.0, 28.0) {
                     crate::links::open_http("https://store.steampowered.com/account/languagepreferences");
                 }
             });
