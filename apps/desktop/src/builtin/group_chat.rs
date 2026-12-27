@@ -435,7 +435,8 @@ fn message_feed(
     in_overlay: bool,
 ) {
     let empty = Vec::new();
-    let msgs = state.group_messages.get(&(g.id, chat_id)).unwrap_or(&empty);
+    let loaded = state.group_messages.get(&(g.id, chat_id));
+    let msgs = loaded.unwrap_or(&empty);
     let composer_id = ui.scope_id().with(("gc-composer", g.id, chat_id));
     let composer_h = ui.data(|d| d.get_temp::<f32>(composer_id)).unwrap_or(46.0);
     let gap = 8.0;
@@ -515,7 +516,7 @@ fn message_feed(
                 }
             })
             .inner_rect;
-        effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
+        effects::follow(ui, ui.scope_id().with(("chat-effects", g.id, chat_id)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     });
 
     ui.add_space(gap);

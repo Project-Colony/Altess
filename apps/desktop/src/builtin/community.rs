@@ -362,7 +362,8 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
         return join;
     }
     let empty = Vec::new();
-    let msgs = state.chats.get(&friend).unwrap_or(&empty);
+    let loaded = state.chats.get(&friend);
+    let msgs = loaded.unwrap_or(&empty);
     let mut join = None;
     // The messages get exactly what the composer (measured last frame)
     // leaves, so the whole thing never needs more than `height`. Inside a
@@ -408,7 +409,7 @@ pub fn chat_body(ui: &mut Ui, t: &Theme, state: &State, client: &impl Sender, fr
             }
         })
         .inner_rect;
-    effects::follow(ui, ui.scope_id().with(("chat-effects", friend)), place, msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
+    effects::follow(ui, ui.scope_id().with(("chat-effects", friend)), place, loaded.is_some(), msgs.iter().map(|m| ((m.time, m.ordinal), &m.raw[..])));
     ui.add_space(gap);
     let r = egui::Frame::new()
         .fill(t.raised)

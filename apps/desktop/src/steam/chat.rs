@@ -1121,7 +1121,8 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(80.0)), Sense::hover());
     let id = ui.scope_id().with(("steam-body", friend));
     let mut join = None;
-    let msgs: Vec<Said> = state.chats.get(&friend).into_iter().flatten().map(Said::by_friend).filter(|m| !m.is_empty()).collect();
+    let loaded = state.chats.get(&friend);
+    let msgs: Vec<Said> = loaded.into_iter().flatten().map(Said::by_friend).filter(|m| !m.is_empty()).collect();
     let field = entry(ui, id, all, input, true, ChatRecipient::Friend(friend), t, state, client, in_overlay, |_, _| {});
     if field.began {
         client.send(Command::Typing { to: friend });
@@ -1148,7 +1149,7 @@ fn with_friend(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, fri
             }
         }
     });
-    effects::follow(ui, id, messages, msgs.iter().map(|m| (m.name, m.raw)));
+    effects::follow(ui, id, messages, loaded.is_some(), msgs.iter().map(|m| (m.name, m.raw)));
     Seen { messages, end, people, sent, join }
 }
 
@@ -1411,9 +1412,8 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
     if let Some(text) = field.send {
         client.send(Command::SendGroupMessage { group_id: g.id, chat_id: channel, text: group_chat::with_mentions(state, g, &text) });
     }
-    let empty = Vec::new();
-    let whole = state.group_messages.get(&(g.id, channel)).unwrap_or(&empty);
-    let (told, msgs): (Vec<_>, Vec<_>) = whole.iter().map(|m| (m.server_msg.as_ref(), Said::in_group(m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
+    let loaded = state.group_messages.get(&(g.id, channel));
+    let (told, msgs): (Vec<_>, Vec<_>) = loaded.into_iter().flatten().map(|m| (m.server_msg.as_ref(), Said::in_group(m))).filter(|(told, m)| told.is_some() || !m.is_empty()).unzip();
     let theme = with_links(t);
     let messages = middle.with_max_y(field.top);
     let mut people = Vec::new();
@@ -1449,7 +1449,7 @@ fn with_group(ui: &mut Ui, t: &Theme, state: &Client, client: &impl Sender, grou
             }
         }
     });
-    effects::follow(ui, id, messages, msgs.iter().map(|m| (m.name, m.raw)));
+    effects::follow(ui, id, messages, loaded.is_some(), msgs.iter().map(|m| (m.name, m.raw)));
     Seen { messages, end, people, sent, join: None }
 }
 
@@ -1689,7 +1689,7 @@ fn member(ui: &mut Ui, state: &Client, g: &ChatGroup, rank: Option<i32>, p: &Per
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::friends::bench::friend;
+    use super::super::friends::bench::{self, friend, place};
     use ChatTarget::{Friend, Group};
 
     #[test]
@@ -1792,6 +1792,10 @@ mod tests {
         }
 
         fn run(&mut self, size: Vec2, events: Vec<egui::Event>, add: impl FnOnce(&mut Ui, &Theme, &Client, &Into, &mut String)) -> Vec<(String, Rect)> {
+            settings_window::texts(&self.shapes(size, events, add))
+        }
+
+        fn shapes(&mut self, size: Vec2, events: Vec<egui::Event>, add: impl FnOnce(&mut Ui, &Theme, &Client, &Into, &mut String)) -> Vec<egui::epaint::ClippedShape> {
             self.time += 0.1;
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(self.time), events, ..Default::default() };
             let mut add = Some(add);
@@ -1801,7 +1805,7 @@ mod tests {
                 }
             });
             out.textures_delta.clear();
-            settings_window::texts(&out.shapes)
+            out.shapes
         }
 
         fn chat(&mut self, size: Vec2, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
@@ -1870,6 +1874,29 @@ mod tests {
         assert!(!b.chat(size, vec![]).iter().any(|t| t.0 == ":steamhappy:"));
         b.chat(size, vec![key(Key::Enter)]);
         assert_eq!(b.sent.take().last().unwrap(), "SendMessage { to: 2, text: \":st\" }");
+    }
+
+    #[test]
+    fn the_first_words_in_a_chat_can_be_an_effect() {
+        let flies = |loaded: bool| {
+            let mut b = Bench::new();
+            let size = vec2(740.0, 600.0);
+            if loaded {
+                b.state.apply(&client::Event::History { friend: 2, messages: vec![] });
+            }
+            for _ in 0..3 {
+                b.chat(size, vec![]);
+            }
+            b.state.apply(&client::Event::Message(message(2, r#"[roomeffect type="snow"][/roomeffect]"#, now())));
+            let mut counts = Vec::new();
+            for _ in 0..40 {
+                counts.push(b.shapes(size, vec![], |ui, t, state, client, input| _ = body(ui, t, state, client, 2, input, size.y, false)).len());
+            }
+            counts[39] > counts[0] + 100
+        };
+        assert!(flies(true));
+        // Before Steam has told what was said, nobody knows that it is new.
+        assert!(!flies(false));
     }
 
     #[test]
@@ -2099,7 +2126,6 @@ mod tests {
         assert_eq!(press(Key::W, ctrl), (0, None));
     }
 
-    use super::super::friends::bench::{self, place};
 
     fn bar(b: &mut bench::Bench, state: &mut State, front: &mut Option<ChatTarget>, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
         b.run(events, |ui, _, cx| {

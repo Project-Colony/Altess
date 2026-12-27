@@ -184,8 +184,8 @@ fn key(chat: Id) -> Id {
 
 /// Lets the effects of a chat fly over its messages, which are in `rect`: the
 /// ones that have just come, and the one of [`again`]. `messages`: the time, the
-/// ordinal and the markup of each.
-pub fn follow<'a>(ui: &Ui, chat: Id, rect: Rect, messages: impl DoubleEndedIterator<Item = ((u64, u32), &'a str)>) {
+/// ordinal and the markup of each. `loaded`: Steam has told what was said before.
+pub fn follow<'a>(ui: &Ui, chat: Id, rect: Rect, loaded: bool, messages: impl DoubleEndedIterator<Item = ((u64, u32), &'a str)>) {
     let seen = chat.with("newest");
     let mut messages = messages.rev().peekable();
     let newest = messages.peek().map(|m| m.0);
@@ -198,7 +198,8 @@ pub fn follow<'a>(ui: &Ui, chat: Id, rect: Rect, messages: impl DoubleEndedItera
             }
         }
     }
-    if let Some(newest) = newest {
+    // In a chat where nobody has said anything, the first message is new.
+    if let Some(newest) = newest.or(loaded.then_some((0, 0))) {
         ui.data_mut(|d| d.insert_temp(seen, newest));
     }
     if let Some(name) = ui.data_mut(|d| d.remove_temp::<String>(wanted())) {
