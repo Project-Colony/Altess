@@ -104,6 +104,9 @@ impl WishView {
     }
 }
 
+/// Steam's own page of the cart, where the payment begins.
+pub(super) const CART: &str = "https://store.steampowered.com/cart";
+
 pub struct Gift {
     pub app: AppId,
     pub package: u32,
@@ -892,10 +895,12 @@ impl Store {
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let r = w::button(ui, t, Some(icons::CART), t!("Continue to checkout"), w::Kind::Primary, w::Size::Lg)
-                .on_hover_text(t!("Steam only takes payment on its website, so checkout opens in your browser."));
+            let r = w::button(ui, t, Some(icons::CART), t!("Continue to checkout"), w::Kind::Primary, w::Size::Lg).on_hover_text(crate::links::where_it_opens());
             if r.clicked() {
-                crate::links::open_http("https://store.steampowered.com/cart");
+                crate::links::open_http(CART);
+            }
+            if crate::links::in_window() && ui.link(w::text(t!("Pay in the browser instead"), 12.5, t.accent)).clicked() {
+                crate::links::open_in_browser(CART);
             }
             ui.label(w::text(t!("Payment happens on Steam's checkout page. Your cart is already there."), 12.5, t.text_faint));
         });

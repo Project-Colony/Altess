@@ -46,6 +46,10 @@ pub fn validate_http_url(raw: &str) -> Option<reqwest::Url> {
 /// online and the setting allows it.
 static WEB_WINDOW: Mutex<Option<client::Client>> = Mutex::new(None);
 
+/// For tests that change [`WEB_WINDOW`]: one of them at a time.
+#[cfg(test)]
+pub static WINDOW_IN_TESTS: Mutex<()> = Mutex::new(());
+
 /// From now on [`open_http`] gives Steam's pages to this session, or to the browser.
 pub fn use_web_window(client: Option<&client::Client>) {
     *WEB_WINDOW.lock().unwrap() = client.cloned();
@@ -78,9 +82,14 @@ pub fn open_in_browser(url: &str) -> bool {
     open::that_detached(parsed.as_str()).is_ok()
 }
 
+/// Whether pages of Steam's website open in a window of Aurora now.
+pub fn in_window() -> bool {
+    WEB_WINDOW.lock().unwrap().is_some()
+}
+
 /// The hint of a button that opens a page of Steam's website.
 pub fn where_it_opens() -> &'static str {
-    if WEB_WINDOW.lock().unwrap().is_some() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
+    if in_window() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
 }
 
 /// The web page of a player's profile, from a Steam ID a game gave us.
@@ -1016,6 +1025,7 @@ mod tests {
 
     #[test]
     fn the_session_gets_the_pages_of_steam() {
+        let _one = WINDOW_IN_TESTS.lock().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         use_web_window(Some(&client::Client::from_sender(tx)));
         assert!(open_http("http://steamcommunity.com/market/search?q=a b"));
