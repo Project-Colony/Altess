@@ -43,7 +43,6 @@ pub(super) struct State {
     list: usize,
     query: ItemQuery,
     words: String,
-    tag_words: String,
 }
 
 impl State {
@@ -169,11 +168,17 @@ impl Workshop {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
         let mut x = row.left();
         for (tab, label) in tabs() {
+            // These newer pages have other words for two of them.
+            let label = match tab {
+                HubTab::All => t!("All|newer hub"),
+                HubTab::Artwork => t!("Artwork|newer hub"),
+                _ => label,
+            };
             let on = tab == HubTab::Workshop;
             let text = ui.painter().layout_no_wrap(label.to_owned(), w::font_medium(15.0), Color32::PLACEHOLDER);
             let rect = Rect::from_min_size(pos2(x, row.top()), vec2(text.size().x, 26.0));
             let resp = web::spot(ui, ("tab", label), rect, label);
-            let color = if on { Color32::WHITE } else { w::mix(hex(0xb3b5b9), Color32::WHITE, web::over(ui, &resp)) };
+            let color = if on { Color32::WHITE } else { w::mix(hex(0xc5c6c9), Color32::WHITE, web::over(ui, &resp)) };
             s::galley(ui.painter(), pos2(x, row.top() + 12.0), Align::Min, text, color);
             if on {
                 ui.painter().rect_filled(rect.with_min_y(rect.bottom() - 3.0), CornerRadius::ZERO, BLUE);
@@ -199,11 +204,11 @@ impl Workshop {
             words.set_clip_rect(banner.intersect(ui.clip_rect()));
             if !about.title.is_empty() {
                 web::paragraph(&mut words, &about.title, w::font_bold(22.0), 28.5, Color32::WHITE, 1);
-                words.add_space(6.0);
+                words.add_space(4.0);
             }
             web::paragraph(&mut words, &about.text, w::font(15.0), 19.5, TEXT, 4);
             if !about.more.is_empty() {
-                words.add_space(18.0);
+                words.add_space(20.0);
                 let resp = web::link(&mut words, t!("Learn More|workshop"), w::font(16.0), hex(0xe6e8ea));
                 words.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 2.0, Stroke::new(1.0, hex(0xe6e8ea)));
                 if resp.clicked() {
@@ -314,7 +319,7 @@ impl Workshop {
         let fit = ((all.width() - 2.0 * 78.0 + 16.0) / STEP).floor().max(1.0) as usize;
         let last = items.len().saturating_sub(fit);
         self.steam.week = self.steam.week.min(last);
-        let left = all.center().x - (fit as f32 * STEP - 16.0) / 2.0;
+        let left = all.center().x - 9.0 - (fit as f32 * STEP - 16.0) / 2.0;
         for (i, item) in items.iter().skip(self.steam.week).take(fit).enumerate() {
             let rect = Rect::from_min_size(pos2((left + STEP * i as f32).round(), all.top() + 87.0), vec2(158.5, 233.5));
             card(ui, ctx, ("week", i), rect, item);
@@ -355,9 +360,9 @@ impl Workshop {
             x = rect.right() + 24.0;
         }
         let (_, under, more, items, sort) = lists[self.steam.list.min(3)];
-        ui.add_space(6.0);
+        ui.add_space(3.0);
         web::paragraph(ui, under, w::font(15.0), 20.0, TEXT, 1);
-        ui.add_space(11.0);
+        ui.add_space(14.0);
         let wide = (ui.available_width() - 16.0) / 2.0;
         for (r, pair) in items.chunks(2).enumerate() {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 127.0), Sense::hover());
@@ -404,7 +409,7 @@ impl Workshop {
             s::line(ui.painter(), pos2(end + 13.0, head.top() + 11.5), Align::Min, t!("(Subscribe to add to your game)"), s::font_light(18.0), hex(0xa0a3a8));
         }
         if let Some(items) = items {
-            s::line(ui.painter(), head.min + vec2(0.0, 40.5), Align::Min, &t!("{n} entries matching filters", n = web::count(items.total)), w::font(14.0), TEXT);
+            s::line(ui.painter(), head.min + vec2(0.0, 41.5), Align::Min, &t!("{n} entries matching filters", n = web::count(items.total)), w::font(14.0), TEXT);
         }
         // The search at the left, the order at the right.
         let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 42.0));
@@ -420,6 +425,9 @@ impl Workshop {
         for (i, wide) in [23.0, 16.0, 9.0].into_iter().enumerate() {
             ui.painter().hline(sort.left() + 11.0..=sort.left() + 11.0 + wide * 0.7, sort.center().y - 5.0 + 5.0 * i as f32, Stroke::new(1.5, TEXT));
         }
+        let down = pos2(sort.left() + 30.0, sort.center().y);
+        ui.painter().vline(down.x, down.y - 6.0..=down.y + 6.0, Stroke::new(1.5, TEXT));
+        ui.painter().add(egui::Shape::line(vec![down + vec2(-4.0, 2.5), down + vec2(0.0, 6.5), down + vec2(4.0, 2.5)], Stroke::new(1.5, TEXT)));
         let color = w::mix(hex(0xc4c4c4), Color32::WHITE, web::over(ui, &resp));
         s::galley(ui.painter(), pos2(sort.right() - 47.0, sort.center().y), Align::Max, web::cut(ui.painter(), shown, w::font(15.0), color, 250.0), color);
         let c = sort.right_center() - vec2(19.5, 0.0);
@@ -493,22 +501,15 @@ impl Workshop {
                 }
             });
             for (g, group) in about.tags.iter().enumerate() {
-                ui.add_space(21.0);
+                ui.add_space(if g == 0 { 21.0 } else { 18.0 });
                 group_title(ui, if group.name.is_empty() { t!("Categories|workshop") } else { &group.name });
-                let long = group.tags.len() > 25;
-                if long {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(2), FIELD);
-                    web::entry(ui, Id::unique(("steam-workshop-tags", g)), rect.shrink2(vec2(8.0, 0.0)), &mut self.steam.tag_words, (t!("Filter by name"), TEXT));
-                    ui.add_space(4.0);
-                }
-                let words = if long { self.steam.tag_words.trim().to_lowercase() } else { String::new() };
-                let found: Vec<_> = group.tags.iter().filter(|t| words.is_empty() || t.1.to_lowercase().contains(&words) || query.with.contains(&t.0) || query.without.contains(&t.0)).collect();
-                // A long group shows its first dozen until its field is used.
-                let most = if long && words.is_empty() { 12 } else { 60 };
-                for (tag, label, _) in found.into_iter().take(most) {
-                    tag_choice(ui, query, group.single.then_some(&group.tags), tag, label);
-                }
+                // Twelve can be seen, the others are scrolled to.
+                ui.add_space(-4.0);
+                egui::ScrollArea::vertical().id_salt(("steam-workshop-tags", g)).max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for (tag, label, _) in &group.tags {
+                        tag_choice(ui, query, group.single.then_some(&group.tags), tag, label);
+                    }
+                });
             }
             if !(query.with.is_empty() && query.without.is_empty() && query.search.is_empty()) {
                 ui.add_space(20.0);
@@ -768,8 +769,7 @@ fn news(ui: &mut Ui, t: &Theme, ctx: &mut Ctx, page: Option<Result<&Page, &Strin
                 s::line(ui.painter(), pos2(end, line.center().y), Align::Min, &item.author, w::font(14.0), hex(0xebebeb));
                 ui.add_space(20.0);
                 let rest = Theme { text: hex(0xbfc3c7), accent: hex(0xebebeb), ..t.clone() };
-                // 13.6 gives the 19 points between lines that Steam has here.
-                if let Some(rich::Click::Link(url)) = rich::show(ui, &rest, &rich::parse(&item.html), 13.6) {
+                if let Some(rich::Click::Link(url)) = rich::show_as(ui, &rest, &rich::parse(&item.html), (14.0, 19.0, 14.0)) {
                     if let Some(action) = crate::links::web_action(&url) {
                         ctx.act(action);
                     }
@@ -876,8 +876,12 @@ fn ground(ui: &Ui, app: AppId) {
     let area = Rect::from_min_size(from, vec2(ui.available_width(), 1000.0));
     if let Some(shape) = w::blurred_background_shape(ui, area, area, &art::hero(app)) {
         ui.painter().add(shape);
-        ui.painter().rect_filled(area, CornerRadius::ZERO, GROUND.gamma_multiply(0.72));
-        w::gradient(ui.painter(), area.with_min_y(area.top() + 350.0), GROUND.gamma_multiply(0.0), GROUND, false);
+        // Only a little of it comes through, and nothing at the sides and at the end.
+        ui.painter().add(s::shaded(area, 32, 16, 0.0, |at| {
+            let side = ((at.x - area.left()).min(area.right() - at.x) - 20.0).max(0.0) / 340.0;
+            let end = (area.bottom() - 60.0 - at.y).max(0.0) / 160.0;
+            GROUND.gamma_multiply(1.0 - 0.22 * side.min(1.0) * end.min(1.0))
+        }));
     }
     let grid = Rect::from_min_size(from, vec2(ui.available_width(), 1500.0)).intersect(screen);
     let fade = |y: f32| (1.0 - ((y - from.y) / 1500.0)).clamp(0.0, 1.0);
@@ -1060,7 +1064,7 @@ fn tag_counts(ui: &mut Ui, about: &About) -> Option<String> {
         let groups = about.tags.iter().map(|g| (if g.name.is_empty() { t!("Categories|workshop") } else { g.name.as_str() }, &g.tags)).chain((!needs.is_empty()).then_some((t!("Required DLC"), &needs)));
         for (g, (name, tags)) in groups.enumerate() {
             if g > 0 {
-                ui.add_space(20.0);
+                ui.add_space(18.0);
             }
             group_title(ui, name);
             // A long group scrolls by itself, as on Steam's page.
@@ -1071,8 +1075,9 @@ fn tag_counts(ui: &mut Ui, about: &About) -> Option<String> {
                     let k = if tag.is_empty() { 0.0 } else { web::over(ui, &resp) };
                     let color = w::mix(TEXT, Color32::WHITE, k);
                     let count = if *n > 0 { format!("({})", web::count(*n)) } else { String::new() };
-                    let left = s::line(ui.painter(), rect.right_center(), Align::Max, &count, w::font(15.0), hex(0x636b74)).left();
-                    s::galley(ui.painter(), rect.left_center(), Align::Min, web::cut(ui.painter(), label, w::font(15.0), color, left - rect.left() - 8.0), color);
+                    let y = rect.top() + 10.0;
+                    let left = s::line(ui.painter(), pos2(rect.right(), y), Align::Max, &count, w::font(15.0), hex(0x636b74)).left();
+                    s::galley(ui.painter(), pos2(rect.left(), y), Align::Min, web::cut(ui.painter(), label, w::font(15.0), color, left - rect.left() - 8.0), color);
                     if tag.is_empty() {
                         continue;
                     }
@@ -1088,9 +1093,9 @@ fn tag_counts(ui: &mut Ui, about: &About) -> Option<String> {
     picked
 }
 
-/// A tag with its two buttons: items with it, items without it. 24.7 apart.
+/// A tag with its two buttons: items with it, items without it. 25 high.
 fn tag_choice(ui: &mut Ui, query: &mut ItemQuery, single: Option<&Vec<(String, String, u64)>>, tag: &str, label: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.7), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
     let y = rect.center().y;
     for (i, with) in [true, false].into_iter().enumerate() {
         let button = Rect::from_min_size(pos2(rect.left() + 25.0 * i as f32, y - 10.0), Vec2::splat(20.0));

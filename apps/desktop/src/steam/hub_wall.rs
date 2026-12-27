@@ -71,6 +71,7 @@ fn section(tab: HubTab, rating: u8) -> Section {
         HubTab::Artwork => Section::Artwork,
         HubTab::Broadcasts => Section::Broadcasts,
         HubTab::Videos => Section::Videos,
+        HubTab::News if rating == 1 => Section::Announcements,
         HubTab::News => Section::News,
         HubTab::Reviews => [Section::Reviews, Section::Praise, Section::Blame][rating as usize % 3],
         _ => Section::All,
@@ -106,11 +107,8 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, app: A
     let mut choice = ui.data(|d| d.get_temp::<Choice>(id)).unwrap_or(Choice { order: "trendweek", pages: 1, ..Default::default() });
     match tab {
         HubTab::All => head(ui, io, app),
-        HubTab::News => {
-            ui.add_space(8.0);
-        }
         _ => {
-            if filters(ui, tab, &mut choice) {
+            if filters(ui, app, tab, &mut choice) {
                 choice.pages = 1;
             }
             ui.add_space(8.0);
@@ -242,6 +240,7 @@ fn head(ui: &mut Ui, io: &mut Io, app: AppId) {
     if web::link_at(ui, "stats", pos2(x, y), label, w::font(12.0), Color32::WHITE).clicked() {
         io.go(View::Achievements { app, friend: None });
     }
+    p.hline(x..=x + wide, y + 7.5, Stroke::new(1.0, Color32::WHITE));
     for i in 0..3 {
         let high = [6.0, 9.0, 12.0][i];
         p.rect_filled(Rect::from_min_max(pos2(x - 17.0 + 5.0 * i as f32, y + 6.0 - high), pos2(x - 14.0 + 5.0 * i as f32, y + 6.0)), CornerRadius::ZERO, hex(0x9a9a9a));
@@ -297,13 +296,32 @@ fn head(ui: &mut Ui, io: &mut Io, app: AppId) {
 }
 
 /// The black band with the order, the languages and a search. True when something was chosen.
-fn filters(ui: &mut Ui, tab: HubTab, choice: &mut Choice) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+fn filters(ui: &mut Ui, app: AppId, tab: HubTab, choice: &mut Choice) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if tab == HubTab::News { 46.0 } else { 54.0 }), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(102));
     let y = rect.center().y;
     let label = |x: f32, text: &str| s::line(ui.painter(), pos2(x, y), Align::Min, &text.to_uppercase(), w::font(11.0), hex(0x2f89bc)).right();
     let mut changed = false;
     let mut x = label(rect.left() + 17.0, t!("Showing|filter")) + 20.0;
+    if tab == HubTab::News {
+        let kinds = [t!("All News|hub"), t!("Official Announcements"), t!("Syndicated News")];
+        let place = Rect::from_min_size(pos2(x, y - 14.0), vec2(215.0, 26.0));
+        parts::select(ui, "news", place, kinds[choice.rating as usize % 2], |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for i in [0, 2, 1] {
+                if parts::select_row(ui, kinds[i], choice.rating as usize == i) {
+                    if i == 2 {
+                        // What other sites wrote: only Steam's page has it.
+                        crate::links::open_http(&format!("https://steamcommunity.com/app/{app}/news/"));
+                        continue;
+                    }
+                    choice.rating = i as u8;
+                    changed = true;
+                }
+            }
+        });
+        return changed;
+    }
     let list = orders(tab);
     let name = |o: &(&str, &str, &str)| if o.2.is_empty() { o.1.to_owned() } else { format!("{} ({})", o.1, o.2) };
     let shown = list.iter().find(|o| o.0 == choice.order).map(name).unwrap_or_default();
@@ -521,6 +539,11 @@ fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Cli
     let p = ui.painter().clone();
     if matches!(post.kind, PostKind::Announcement | PostKind::Discussion | PostKind::Review | PostKind::Guide) {
         let y = rect.top() + 18.0;
+        if post.kind == PostKind::Discussion {
+            // How many answered stands beside the author.
+            s::galley(&p, rect.left_top() + vec2(8.0, 22.0), Align::Min, web::cut(&p, &post.action, w::font(13.0), QUIET, rect.width() - 16.0), QUIET);
+            return None;
+        }
         let right = number(ui, rect.right() - 7.0, y, post.comments, glyphs::BUBBLES, QUIET) - 10.0;
         match post.kind {
             PostKind::Announcement => {
@@ -529,10 +552,6 @@ fn by(ui: &mut Ui, io: &mut Io, i: usize, rect: Rect, post: &Post) -> Option<Cli
                 let icon = Rect::from_min_size(rect.min + vec2(5.0, 6.0), vec2(69.0, 26.0));
                 w::paint_cover(ui, icon, &art::header(post.app_id), CornerRadius::ZERO);
                 s::galley(&p, pos2(icon.right() + 6.0, rect.top() + 22.0), Align::Min, web::cut(&p, &game, w::font(13.0), hex(0x898989), right - icon.right() - 70.0), hex(0x898989));
-                return None;
-            }
-            PostKind::Discussion => {
-                s::galley(&p, rect.left_top() + vec2(8.0, 22.0), Align::Min, web::cut(&p, &post.action, w::font(13.0), QUIET, right - rect.left() - 30.0), QUIET);
                 return None;
             }
             _ => {}
@@ -638,15 +657,33 @@ fn topic(ui: &mut Ui, area: Rect, post: &Post) {
     }
     s::line(&p, face.right_top() + vec2(10.0, 9.0), Align::Min, &post.author_name, w::font(13.0), QUIET);
     s::line(&p, face.right_top() + vec2(10.0, 28.0), Align::Min, &post.when, w::font(13.0), hex(0x5c5b5b));
+    number(ui, area.right() - 6.0, face.top() + 32.0, post.comments, glyphs::BUBBLES, QUIET);
+}
+
+/// Blue light with rings in the corner of an announcement, and a megaphone in it.
+fn call(ui: &Ui, corner: egui::Pos2) {
+    let p = ui.painter();
+    let middle = corner + vec2(12.0, 11.0);
+    let light = hex(0x2c5188);
+    p.add(s::shaded(Rect::from_min_size(corner, vec2(80.0, 80.0)), 16, 16, 0.0, |at| light.gamma_multiply(0.9 * (1.0 - ((at - middle).length() - 10.0).max(0.0) / 45.0).max(0.0).powf(1.3))));
+    for i in 0..5 {
+        let far = 23.0 + 9.0 * i as f32;
+        p.circle_stroke(middle + vec2(6.0, 0.0), far, Stroke::new(1.0, hex(0x5f8fd6).gamma_multiply(0.5 - 0.1 * i as f32)));
+    }
+    glyphs::paint(ui, Rect::from_min_size(corner + vec2(4.0, 3.0), egui::Vec2::splat(20.0)), glyphs::NEWS, hex(0x8fb0dd).gamma_multiply(0.35));
 }
 
 /// An announcement: title, day, and as much of it as the card holds.
 fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
-    ui.add_space(18.0);
+    call(ui, area.min);
+    if post.pinned {
+        glyphs::paint(ui, Rect::from_center_size(area.right_top() + vec2(-17.0, 17.0), egui::Vec2::splat(15.0)), glyphs::PIN, hex(0x46618a));
+    }
+    ui.add_space(20.0);
     web::paragraph(ui, &post.title, w::font(18.0), 26.0, Color32::WHITE, 3);
-    ui.add_space(17.0);
+    ui.add_space(14.0);
     web::paragraph(ui, &post.when, w::font(11.0), 15.0, hex(0x737271), 1);
-    ui.add_space(9.0);
+    ui.add_space(10.0);
     let rest = Theme { text: WORDS, accent: web::LINK, ..t.clone() };
     if post.html.is_empty() {
         web::paragraph(ui, &post.text, w::font(14.0), 22.0, WORDS, 0);
@@ -664,10 +701,10 @@ fn announcement(ui: &mut Ui, t: &Theme, area: Rect, post: &Post) {
                     let ratio = w::first_texture(ui, &[&url], vec2(280.0, 92.0)).1.map_or(0.33, |tex| tex.size.y / tex.size.x);
                     let (rect, _) = ui.allocate_exact_size(vec2(280.0, (280.0 * ratio).round()), Sense::hover());
                     w::paint_cover(ui, rect, &url, CornerRadius::ZERO);
-                    ui.add_space(8.0);
+                    ui.add_space(12.0);
                 }
                 other => {
-                    rich::show(ui, &rest, &quiet(std::slice::from_ref(other)), 14.0);
+                    rich::show_as(ui, &rest, &quiet(std::slice::from_ref(other)), (14.0, 22.0, 10.0));
                 }
             }
             ui.add_space(10.0);
