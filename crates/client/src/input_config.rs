@@ -762,23 +762,15 @@ fn is_desktop_steam_template(file_name: &str) -> bool {
         || lower.contains("webbrowser"))
 }
 
-fn steam_template_rank(file_name: &str) -> u8 {
+/// Which of several templates with one title is listed: the lowest number. Files without the name of a controller are
+/// for the first Steam Controller, so they say nothing of the right stick and the direction pad of the others.
+fn steam_template_rank(file_name: &str) -> usize {
     let lower = file_name.to_ascii_lowercase();
     if !lower.starts_with("controller_") {
-        0 // Generic root templates (gamepad_*.vdf, wasd.vdf)
-    } else if lower.starts_with("controller_xboxone_") || lower.starts_with("controller_xbox360_") {
-        1
-    } else if lower.starts_with("controller_generic_") {
-        2
-    } else if lower.starts_with("controller_ps5_") || lower.starts_with("controller_ps4_") {
-        3
-    } else if lower.starts_with("controller_switch_pro_") {
-        4
-    } else if lower.starts_with("controller_neptune_") {
-        5
-    } else {
-        6
+        return usize::MAX;
     }
+    let kinds = ["xboxone_", "xbox360_", "generic_", "ps5_", "ps4_", "switch_pro_", "neptune_"];
+    kinds.iter().position(|kind| lower["controller_".len()..].starts_with(kind)).unwrap_or(kinds.len())
 }
 
 pub fn managed_options(steam_root: &Path, account: u32, app_id: AppId) -> Vec<BindingOption> {
@@ -952,6 +944,28 @@ mod tests {
         assert!(!labels.iter().any(|l| l.contains("#Title")), "raw #Title leaked: {labels:?}");
         assert!(!labels.iter().any(|l| *l == "Android Pad"), "mobile template leaked: {labels:?}");
         assert_eq!(labels.iter().filter(|l| **l == "Gamepad").count(), 1, "duplicate Gamepad: {labels:?}");
+        assert_eq!(
+            labels.iter().filter(|l| **l == "Gamepad with Flick Stick").count(),
+            1,
+            "duplicate Flick Stick: {labels:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_template_for_xbox_pads_stands_before_one_without_a_controller() {
+        let root = std::env::temp_dir().join(format!("sir-input-template-order-{}", std::process::id()));
+        let dir = root.join("controller_base").join("templates");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, title) in [("wasd.vdf", "Keys"), ("controller_ps4_wasd.vdf", "Keys"), ("controller_xboxone_wasd.vdf", "Keys"), ("gamepad_mouse_gyro.vdf", "Gyro"), ("controller_ps5_gamepad_mouse_gyro.vdf", "Gyro"), ("lone.vdf", "Lone")] {
+            std::fs::write(dir.join(file), format!(r#""controller_mappings" {{ "version" "3" "title" "{title}" }}"#)).unwrap();
+        }
+        let files: Vec<_> = managed_options(&root, 42, 4_000_000_002).into_iter().filter_map(|o| Some(o.path?.file_name()?.to_str()?.to_owned())).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(files, ["controller_xboxone_wasd.vdf", "controller_ps5_gamepad_mouse_gyro.vdf", "lone.vdf"]);
+    }
+
+    /// The first change of a layout writes all of it anew. What the player did not touch works as before.
     #[test]
     fn a_first_change_of_a_template_changes_no_other_part() {
         use std::{sync::Arc, time::Duration};
@@ -980,14 +994,6 @@ mod tests {
                 assert_eq!(answer(&before, pad), answer(&after, pad), "{template:?} {pad:?}");
             }
         }
-    }
-
-        assert_eq!(
-            labels.iter().filter(|l| **l == "Gamepad with Flick Stick").count(),
-            1,
-            "duplicate Flick Stick: {labels:?}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
