@@ -3141,6 +3141,8 @@ pub mod chat {
             }
             push_media_classified(&mut media, &url, None, false);
         }
+        let hidden = markup::hidden_links(&rich(raw), false);
+        media.retain(|m| !hidden.contains(&m.url));
         ParsedChat { text, invite, group_invite, media }
     }
 

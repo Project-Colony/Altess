@@ -86,7 +86,7 @@ fn tagged(raw: &str) -> Vec<Part> {
                     }
                     if let Some(open) = stack.pop() {
                         let inside = std::mem::replace(&mut out, open.before);
-                        part(&open.name, open.tag, inside, &mut out);
+                        part(&open.name, open.tag, inside, !stack.is_empty(), &mut out);
                     }
                 }
                 rest = after;
@@ -134,7 +134,8 @@ fn push(out: &mut Vec<Part>, part: Part) {
     }
 }
 
-fn part(name: &str, tag: &str, inside: Vec<Part>, out: &mut Vec<Part>) {
+/// Adds what a tag means. `nested`: it stands in another one.
+fn part(name: &str, tag: &str, inside: Vec<Part>, nested: bool, out: &mut Vec<Part>) {
     let words = plain(&inside).trim().to_owned();
     let number = |key: &str| attr(tag, key).and_then(|v| v.trim().parse::<i64>().ok());
     let value = || {
@@ -157,14 +158,28 @@ fn part(name: &str, tag: &str, inside: Vec<Part>, out: &mut Vec<Part>) {
             Some("tails") => Some(Part::Flip(false)),
             _ => None,
         },
-        "img" => return,
+        // In a message it is a picture under the words, in a spoiler or quote a link.
+        "img" => attr(tag, "src").or_else(value).or(Some(words.clone())).filter(|u| nested && !u.is_empty()).map(|url| Part::Link { text: url.clone(), url }),
         // Something with a card in Steam, which Aurora shows by its address.
         _ => attr(tag, "url").filter(|u| words.is_empty() && u.starts_with("http")).map(|url| Part::Link { text: url.clone(), url }),
     };
     match part {
         Some(part) => out.push(part),
+        None if name == "img" => {}
         None => inside.into_iter().for_each(|p| push(out, p)),
     }
+}
+
+/// The addresses that a message hides in its spoilers.
+pub(super) fn hidden_links(parts: &[Part], hidden: bool) -> Vec<String> {
+    let of = |part: &Part| match part {
+        Part::Link { url, .. } if hidden => vec![url.clone()],
+        Part::Text(text) if hidden => super::extract_http_urls(text),
+        Part::Spoiler(inside) => hidden_links(inside, true),
+        Part::Quote(inside) | Part::Me(inside) => hidden_links(inside, hidden),
+        _ => Vec::new(),
+    };
+    parts.iter().flat_map(of).collect()
 }
 
 /// What parts say in plain text.
@@ -246,6 +261,14 @@ mod tests {
         assert_eq!(rich(r#"[og url="https://x.y/z" title="Z"][/og]"#), [Link { url: "https://x.y/z".into(), text: "https://x.y/z".into() }]);
         // `parse_message` has the picture.
         assert_eq!(rich("look [img]https://x.y/a.png[/img]"), [text("look ")]);
+    }
+
+    #[test]
+    fn a_spoiler_hides_its_pictures_too() {
+        let raw = "[img]https://x.y/a.png[/img] [spoiler]https://x.y/b.png [img src=https://x.y/c.png][/img][/spoiler]";
+        assert_eq!(super::super::parse_message(raw).media.iter().map(|m| &m.url[..]).collect::<Vec<_>>(), ["https://x.y/a.png"]);
+        let link = |url: &str| Link { url: url.into(), text: url.into() };
+        assert_eq!(rich(raw), [text(" "), Spoiler(vec![text("https://x.y/b.png "), link("https://x.y/c.png")])]);
     }
 
     #[test]
