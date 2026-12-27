@@ -3,6 +3,7 @@
 
 use super::{glyphs, menus, web_page, web_style};
 use crate::app::SteamApp;
+use crate::builtin::community_home;
 use crate::builtin::library::Library;
 use client::Link;
 use egui::{Align, Color32, CornerRadius, Id, Painter, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2};
@@ -139,6 +140,8 @@ pub fn show(app: &mut SteamApp, ui: &mut Ui, actions: &mut Vec<Action>) -> bool 
     crate::shell::show_active_page(app, &mut inner, &t, actions);
     if place.0 == "library" {
         follow_library(app, actions);
+    } else if place.0 == community_home::PAGE {
+        follow_player(app, actions);
     }
     let told = crate::links::take_page_url(ui.ctx()).map(|url| (place, url));
     if told.as_ref().is_some_and(|(_, url)| Some(url) != address.as_ref()) {
@@ -156,6 +159,15 @@ fn follow_library(app: &mut SteamApp, actions: &mut Vec<Action>) {
     let seen = app.registry.with_ext::<Library, _>("library", env, |lib, cx| (lib.place(), lib.has_place(arg.as_deref(), cx)));
     if let Some((now, kept)) = seen {
         step(&mut app.back, &mut app.forward, "library", &mut app.current_arg, now, kept);
+    }
+}
+
+/// The player of a broadcast has closed: what is left is the page behind it.
+fn follow_player(app: &mut SteamApp, actions: &mut Vec<Action>) {
+    let place = crate::links::retained_page_arg(community_home::PAGE, app.current_arg.as_deref()).map(String::from);
+    let env = Env { state: &app.state, local: &app.local, theme: &app.prefs.theme, zoom: app.prefs.zoom, client: &app.client, actions };
+    if place != app.current_arg && app.registry.with_ext::<community_home::CommunityHome, _>("community_home", env, |page, _| page.watches()) == Some(false) {
+        step(&mut app.back, &mut app.forward, community_home::PAGE, &mut app.current_arg, place, true);
     }
 }
 
@@ -315,7 +327,19 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
         actions.push(Action::EnterBigPicture);
     }
 
-    let right = rect.left() - 8.0;
+    let mut right = rect.left() - 8.0;
+    if let Some(runs) = menus::steam_vr(&app.local, &app.state) {
+        let rect = ending(right, 32.0);
+        let tint = if runs {
+            Tint { fill: [hex(0x5c7e10), hex(0x97bb69)], glyph: [Color32::WHITE; 2] }
+        } else {
+            Tint { fill: [t.chrome, s::MENU], glyph: [IDLE; 2] }
+        };
+        if chip(ui, if runs { t!("Exit VR") } else { t!("Enter VR Mode") }, rect, glyphs::HEADSET, 18.0, tint, 0.0).clicked() {
+            menus::toggle_steam_vr(app, ui.ctx(), runs, actions);
+        }
+        right = rect.left() - 8.0;
+    }
     let me = app.state.me().cloned().unwrap_or_default();
     let money = app.state.wallet.filter(|(b, _)| *b > 0 || app.state.wallet_pending > 0).map(|(b, c)| model::format_money(b, c));
     let money = money.map(|m| text(ui, &m, w::font(12.0), f32::INFINITY));
@@ -354,6 +378,10 @@ fn account_area(app: &mut SteamApp, ui: &mut Ui, t: &Theme, at: &Places, start: 
     let rect = ending(rect.left() - 8.0, 48.0);
     if chip(ui, t!("View News from Steam"), rect, glyphs::NEWS, 16.0, tint, 0.0).clicked() {
         crate::links::open_http("https://store.steampowered.com/news/collection/steam/");
+    }
+
+    if crate::music::player().app.is_some() {
+        super::music::title_button(ui, &app.state, ending(rect.left() - 8.0, 40.0), actions);
     }
 }
 
@@ -594,7 +622,7 @@ fn address(page: &str, arg: Option<&str>, me: SteamId) -> Option<String> {
             "discussions" => "discussions/".into(),
             "broadcasts" => "?subsection=broadcasts".into(),
             "friends" => format!("profiles/{me}/home/"),
-            _ => String::new(),
+            _ => arg.strip_prefix("watch:").map(|id| format!("broadcast/watch/{id}")).unwrap_or_default(),
         },
         "community" => match arg {
             "players" => format!("profiles/{me}/friends/coplay/"),
@@ -887,6 +915,11 @@ mod tests {
         let (mut back, mut arg) = (vec![library("620")], Some("install:620".to_owned()));
         step(&mut back, &mut vec![], "library", &mut arg, Some("620".into()), true);
         assert_eq!((back, arg.as_deref()), (vec![], Some("620")));
+
+        // The player over the page of the community was closed.
+        let (mut back, mut arg) = (vec![library("620")], Some("watch:7".to_owned()));
+        step(&mut back, &mut vec![], community_home::PAGE, &mut arg, None, true);
+        assert_eq!((back, arg), (vec![library("620")], None));
     }
 
     #[test]

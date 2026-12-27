@@ -27,6 +27,7 @@ enum Pick {
     Route(client::LaunchRoute),
     /// Not to be suggested any more.
     Dismiss,
+    CdKeys,
     /// Something for this other computer.
     Far(u64, Ask),
 }
@@ -124,6 +125,7 @@ impl Library {
             Some(Pick::Act(act)) => self.menu_request = Some((id, act)),
             Some(Pick::Route(route)) => self.set_game_launch_route(id, route),
             Some(Pick::Dismiss) => self.steam.home.saved.dismissed.push(id),
+            Some(Pick::CdKeys) => self.steam_ask_keys(ctx, id),
             Some(Pick::Far(pc, ask)) => self.steam_ask_pc(ctx, pc, ask, id),
             None => {}
         }
@@ -306,6 +308,9 @@ impl Library {
         }
         if installed.is_some() && far.is_none() {
             line(ui, t!("Add desktop shortcut|steam"), MenuAct::Shortcut);
+        }
+        if super::cd_keys::offered(ctx, id) {
+            entry(ui, t!("CD keys|menu"), Pick::CdKeys, pick);
         }
         if self.steam.game_menu.suggested {
             entry(ui, t!("Dismiss from Play Next suggestions"), Pick::Dismiss, pick);

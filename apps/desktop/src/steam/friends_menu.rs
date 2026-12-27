@@ -518,7 +518,7 @@ fn games(rows: &mut Rows, cx: &mut Cx, p: &Persona) {
     }
     // Steam offers it for every game: the page asks the friend if need be.
     if friend && rows.play(t!("Watch Game"), false) {
-        crate::links::open_http(&format!("https://steamcommunity.com/broadcast/watch/{}", p.steam_id));
+        cx.go(crate::builtin::community_home::PAGE, format!("watch:{}", p.steam_id));
     }
     if let Some(addr) = p.server.clone().filter(|_| friend) && rows.play(t!("Game Info"), false) {
         cx.client.send(Command::QueryServer { addr: addr.clone() });

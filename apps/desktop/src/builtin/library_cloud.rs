@@ -62,12 +62,33 @@ impl Question {
     }
 }
 
-/// Why a sync failed.
-pub(super) fn error_text(error: &str) -> String {
-    match error.strip_prefix("Couldn't reach Steam Cloud: ") {
-        Some(why) => t!("Couldn't reach Steam Cloud: {error}", error = i18n::tr_dyn(why)),
-        None => t!("Steam Cloud: {error}", error = i18n::tr_dyn(error)),
+/// Why a sync failed, and for which file, if it is about one.
+pub(super) fn error_text(name: &str, error: &str) -> String {
+    if let Some(why) = error.strip_prefix("Couldn't reach Steam Cloud: ") {
+        return t!("Couldn't reach Steam Cloud: {error}", error = i18n::tr_dyn(why));
     }
+    let why = i18n::tr_dyn(error);
+    t!("Steam Cloud: {error}", error = if name.is_empty() { why } else { format!("{}: {why}", file_name(name)) })
+}
+
+fn file_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
+}
+
+/// Which saves found no room in the cloud, and why.
+pub(crate) fn full(r: &CloudReport) -> Option<String> {
+    let mut files = r.left_out.iter().take(3).map(|name| file_name(name)).collect::<Vec<_>>().join(", ");
+    let n = r.left_out.len();
+    if n > 3 {
+        files.push_str(", …");
+    }
+    Some(match n {
+        0 => return None,
+        _ if r.max_files > 0 && r.cloud_files >= r.max_files => {
+            t!("Steam Cloud is full for this game: {used} of {most} files. Only on this PC ({n}): {files}", used = r.cloud_files, most = r.max_files, n = n, files = files)
+        }
+        _ => t!("Steam Cloud is full for this game. Only on this PC ({n}): {files}", n = n, files = files),
+    })
 }
 
 /// Where the newest saves of a game still are, if Steam Cloud waits for them.
@@ -326,6 +347,26 @@ mod tests {
         bench.report(CloudReport { app_id: 292030, ..Default::default() }, None);
         bench.report(conflict(), None);
         assert_eq!(bench.toasts.len(), 2, "a new one");
+    }
+
+    #[test]
+    fn an_error_names_its_file() {
+        let mut bench = Bench::new(steam());
+        for (name, error) in [("%GameInstall%saves/a.sav", "Steam didn't accept the file"), ("", "completing cloud batch: busy")] {
+            bench.report(CloudReport { app_id: 292030, errors: vec![(name.into(), error.into())], ..Default::default() }, None);
+        }
+        assert_eq!(bench.toasts, ["Steam Cloud: a.sav: Steam didn't accept the file", "Steam Cloud: completing cloud batch: busy"]);
+    }
+
+    #[test]
+    fn a_full_cloud_is_told_in_one_line() {
+        let report = |n: u32, cloud_files, max_files| CloudReport { left_out: (1..=n).map(|n| format!("%GameInstall%saves/{n}.sav")).collect(), cloud_files, max_files, ..Default::default() };
+        assert_eq!(full(&report(0, 20, 20)), None);
+        assert_eq!(full(&report(300, 20, 20)).unwrap(), "Steam Cloud is full for this game: 20 of 20 files. Only on this PC (300): 1.sav, 2.sav, 3.sav, …");
+        // There are places left, so the bytes are used up. Or nobody knows how many there are.
+        for (there, most) in [(4, 20), (4, 0)] {
+            assert_eq!(full(&report(1, there, most)).unwrap(), "Steam Cloud is full for this game. Only on this PC (1): 1.sav");
+        }
     }
 
     #[test]

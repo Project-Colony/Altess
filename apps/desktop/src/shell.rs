@@ -1388,7 +1388,7 @@ fn friend_row(app: &mut SteamApp, ui: &mut Ui, t: &Theme, p: &Persona, actions: 
                 }
             }
             if persona.broadcasting && ui.button(format!("{}  {}", icons::EYE, t!("Watch game"))).on_hover_text(t!("Opens their Steam broadcast")).clicked() {
-                crate::links::open_http(&format!("https://steamcommunity.com/broadcast/watch/{}", persona.steam_id));
+                actions.push(Action::Navigate { page: crate::builtin::community_home::PAGE.into(), arg: Some(format!("watch:{}", persona.steam_id)) });
                 ui.close();
             }
             if ui.button(format!("{}  {}", icons::CONTROLLER, t!("View game info"))).clicked() {

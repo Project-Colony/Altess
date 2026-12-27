@@ -389,6 +389,14 @@ fn edge(t: f32) -> f32 {
 impl Library {
     /// A game of the account, installed or not.
     pub(crate) fn steam_game_page(&mut self, id: AppId, ui: &mut Ui, t: &Theme, ctx: &mut Ctx) -> bool {
+        if self.steam_album_page(id, ui, ctx) {
+            let name = ctx.state.app_name(id).unwrap_or_default().to_owned();
+            if !self.in_background(ui, t) {
+                let installed = ctx.local.games.iter().find(|g| g.app_id == id).cloned();
+                self.dialogs(ui, t, ctx, id, &name, installed.as_ref());
+            }
+            return true;
+        }
         let owned = ctx.state.apps.as_ref().and_then(|apps| apps.get(&id)).filter(|app| !app.is_dlc());
         let mut installs = ctx.local.games.iter().filter(|game| game.app_id == id);
         // The same copy as `entries()` takes: see `Library::game_page`.
@@ -681,6 +689,7 @@ impl Library {
         let installed = ctx.local.games.iter().any(|g| g.app_id == id);
         let of = |update: &'static str, download: &'static str| if installed { update } else { download }.to_owned();
         match self.main_action(ctx, id) {
+            MainAction::Play if is_album(ctx, id) => make(t!("Play Album"), Look::Play, Press::Main),
             MainAction::Play => make(t!("Play"), Look::Play, Press::Main),
             MainAction::Running => make(t!("Stop|steam"), Look::Stop, Press::AskStop),
             MainAction::Update => with(make(t!("Update|steam"), Look::Install, Press::Main), t!("Update Required").into(), None),
@@ -744,7 +753,7 @@ impl Library {
     pub(crate) fn steam_questions(&mut self, ui: &Ui, ctx: &mut Ctx) {
         self.steam_pc_question(ui, ctx);
         let (title, text, yes) = match self.dialog {
-            Some(Dialog::Stop(id)) if ctx.state.playing == Some(id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
+            Some(Dialog::Stop(id)) if ctx.state.running.contains(&id) => (t!("Exit game?"), t!("Unsaved game data may be lost.").to_owned(), t!("OK")),
             Some(Dialog::RemoveCustom(id)) if let Some(i) = self.custom_index(id) => (
                 t!("Remove non-Steam game from your library"),
                 t!("The pictures and the Proton version that you chose for {name} are lost.", name = self.custom[i].name),
@@ -1039,6 +1048,7 @@ impl Library {
             // Only a look, as the Properties do.
             ctx.send(Command::CloudSync { app_id: id, install_dir: g.install_dir.clone(), mode: client::cloud::Mode::Check, keep: None, then_launch: None });
         }
+        let full;
         let (glyph, value, tip, click) = if syncing {
             (glyphs::CLOUD, t!("Checking…"), t!("Checking…"), None)
         } else {
@@ -1051,6 +1061,11 @@ impl Library {
                 Some(r) if !r.errors.is_empty() => (glyphs::CLOUD_WRONG, t!("Unable to sync"), t!("There was an error synchronizing your files. Click to try again."), Some(FieldClick::SyncCloud)),
                 _ if waits => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Saves changed offline. They upload to Steam Cloud when you're back online."), None),
                 Some(r) if let Some(tip) = cloud::waits_for(r) => (glyphs::CLOUD_WRONG, t!("Out of sync"), tip, Some(FieldClick::CloudElsewhere)),
+                Some(r) if !r.left_out.is_empty() => {
+                    full = t!("Steam Cloud is full for this game. Saves that are only on this PC: {n}. Click to see what is in the cloud.", n = r.left_out.len());
+                    (glyphs::CLOUD_WRONG, t!("Cloud full"), full.as_str(), Some(FieldClick::Properties(props::PropTab::General)))
+                }
+                Some(r) if r.waiting > 0 => (glyphs::CLOUD_WRONG, t!("Out of sync"), t!("Some saves on this PC are not in Steam Cloud yet. Click to upload them."), Some(FieldClick::SyncCloud)),
                 None => return None,
                 _ => (glyphs::CLOUD_DONE, t!("Up to date|steam"), t!("Your Steam Cloud files are synchronized for this app"), None),
             }
@@ -1852,6 +1867,25 @@ pub(super) mod tests {
             bench.frame(vec![event]);
         }
         assert!(bench.library.props.is_some(), "the choice is there");
+    }
+
+    #[test]
+    fn saves_that_are_only_here_are_not_up_to_date() {
+        let mut bench = Bench::new(true);
+        let (left_out, elsewhere) = (vec!["%GameInstall%saves/a.sav".to_owned()], vec![model::CloudElsewhere::default()]);
+        let here = || model::CloudReport { app_id: 620, finished: now(), ..Default::default() };
+        for (report, says) in [
+            (here(), "Up to date"),
+            (model::CloudReport { waiting: 1, ..here() }, "Out of sync"),
+            (model::CloudReport { waiting: 1, left_out: left_out.clone(), ..here() }, "Cloud full"),
+            // The other computer has something newer, which comes first.
+            (model::CloudReport { left_out, elsewhere, asked: true, ..here() }, "Out of sync"),
+        ] {
+            bench.apply(client::Event::CloudReport { report, held_launch: None });
+            bench.frame(vec![]);
+            let words = texts(&bench.frame(vec![]).1);
+            assert_eq!(words[words.iter().position(|w| w.0 == "CLOUD STATUS").unwrap() + 1].0, says);
+        }
     }
 
     #[test]

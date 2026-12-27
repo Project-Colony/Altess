@@ -415,8 +415,30 @@ pub fn set_app_launch_entry(app: AppId, key: &str) {
     *MODE_CACHE.lock().unwrap() = None;
 }
 
+/// The choice for the next start only, see [`crate::Event::LaunchChoice`].
+static LAUNCH_ONCE: Mutex<std::collections::BTreeMap<AppId, String>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Start this game once with one of its launch entries, without keeping the
+/// choice; empty = automatic.
+pub fn choose_launch_entry(app: AppId, key: &str) {
+    LAUNCH_ONCE.lock().unwrap().insert(app, key.to_owned());
+    *MODE_CACHE.lock().unwrap() = None;
+}
+
+/// The kept choice, else the one for this start.
 fn app_launch_entry(app: AppId) -> Option<String> {
-    LAUNCH_ENTRIES.lock().unwrap().get(&app).cloned()
+    let kept = LAUNCH_ENTRIES.lock().unwrap().get(&app).cloned();
+    kept.or_else(|| LAUNCH_ONCE.lock().unwrap().get(&app).cloned()).filter(|key| !key.is_empty())
+}
+
+/// The entries that the player has to choose from before `app` starts. Empty:
+/// there is only one, or the choice was made for good.
+pub(crate) fn entries_to_choose(app: &OwnedApp, install_dir: &Path, owns: impl Fn(AppId) -> bool) -> Vec<model::LaunchOption> {
+    let mut entries = launch_entries(app, install_dir);
+    entries.retain(|o| o.dlc.is_none_or(&owns));
+    let kept = LAUNCH_ENTRIES.lock().unwrap().get(&app.app_id).cloned();
+    let chosen = kept.is_some_and(|key| entries.iter().any(|o| launch_entry_key(o) == key));
+    if chosen || entries.len() < 2 { Vec::new() } else { entries }
 }
 
 /// The installed launch entries to choose from, for the build (Linux or
@@ -446,7 +468,10 @@ fn launch_entries_uncached(app: &OwnedApp, install_dir: &Path) -> Vec<model::Lau
     let runs_here = model::LaunchOption::runs_on_this_os;
     let branch = local::manage::installed_branch_for(app.app_id, install_dir);
     let mut seen = std::collections::HashSet::new();
-    app.launch.iter().filter(|o| runs_here(o) && option_usable(o, install_dir, &branch) && seen.insert(launch_entry_key(o))).cloned().collect()
+    let all: Vec<_> = app.launch.iter().filter(|o| runs_here(o) && option_usable(o, install_dir, &branch) && seen.insert(launch_entry_key(o))).cloned().collect();
+    // What is only for a 32-bit system isn't offered on this one, as long as there is something else.
+    let here: Vec<_> = all.iter().filter(|o| o.arch != "32").cloned().collect();
+    if here.is_empty() { all } else { here }
 }
 
 fn executable(app: &OwnedApp, install_dir: &Path) -> Option<PathBuf> {
@@ -585,6 +610,12 @@ pub struct LaunchArgs {
     /// Start although the family plays every copy of the game.
     #[serde(default)]
     pub copies_anyway: bool,
+    /// The player chose one of the launch entries for this start, or none was to be chosen.
+    #[serde(default)]
+    pub entry_chosen: bool,
+    /// The product key was shown, or the player does not want to see it.
+    #[serde(default)]
+    pub key_shown: bool,
     /// Whose game `connect` joins, for a game that runs already (see
     /// [`crate::Command::JoinRunningGame`]).
     #[serde(default)]
@@ -4186,6 +4217,36 @@ mod tests {
         assert_eq!(picked(), "game -safe");
         set_app_launch_entry(app.app_id, "");
         assert_eq!(picked(), "game");
+        // For one start, until another choice is kept.
+        choose_launch_entry(app.app_id, "game-vk");
+        assert_eq!(picked(), "game-vk");
+        set_app_launch_entry(app.app_id, "game -safe");
+        assert_eq!(picked(), "game -safe");
+        set_app_launch_entry(app.app_id, "");
+        choose_launch_entry(app.app_id, "");
+        assert_eq!(picked(), "game");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_choice_is_asked_for_only_while_there_is_one() {
+        let dir = std::env::temp_dir().join(format!("sir-launch-choice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("game"), b"").unwrap();
+        let opt = |args: &str, arch: &str, dlc| model::LaunchOption { executable: "game".into(), arguments: args.into(), os_list: "linux".into(), arch: arch.into(), dlc, ..Default::default() };
+        // Each its own id: the entries of the last game that was asked about are kept for a while.
+        let app = |app_id, launch| OwnedApp { app_id, launch, ..Default::default() };
+        let asks = |app: &OwnedApp, owned| entries_to_choose(app, &dir, |_| owned).len();
+        assert_eq!(asks(&app(4_000_000_301, vec![opt("", "", None)]), true), 0);
+        assert_eq!(asks(&app(4_000_000_302, vec![opt("", "64", None), opt("-32", "32", None)]), true), 0);
+        let addon = app(4_000_000_303, vec![opt("", "", None), opt("-more", "", Some(5))]);
+        assert_eq!((asks(&addon, true), asks(&addon, false)), (2, 0));
+        set_app_launch_entry(addon.app_id, "game -more");
+        assert_eq!(asks(&addon, true), 0);
+        set_app_launch_entry(addon.app_id, "game -gone");
+        assert_eq!(asks(&addon, true), 2);
+        set_app_launch_entry(addon.app_id, "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

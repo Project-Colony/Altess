@@ -267,6 +267,8 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
                 t!("{n} files changed both here and in the cloud", n = r.conflicts.len())
             } else if let Some(waits) = crate::builtin::library::cloud::waits_for(r) {
                 waits.into()
+            } else if let Some(full) = crate::builtin::library::cloud::full(r) {
+                full
             } else {
                 format!("{used} / {} · {}", ui::bytes(quota), t!("{n} files in the cloud", n = r.cloud_files))
             }
@@ -279,7 +281,7 @@ pub fn page(bp: &mut BigPicture, ui: &mut Ui, f: &mut Frame, top: f32, id: AppId
             Align2::LEFT_TOP,
             &summary,
             w::font(18.0 * s),
-            if report.as_ref().is_some_and(|r| !r.conflicts.is_empty() || !r.elsewhere.is_empty()) { f.t.away } else { f.t.text_dim },
+            if report.as_ref().is_some_and(|r| !r.conflicts.is_empty() || !r.elsewhere.is_empty() || !r.left_out.is_empty()) { f.t.away } else { f.t.text_dim },
             width,
         );
         y += 34.0 * s;
