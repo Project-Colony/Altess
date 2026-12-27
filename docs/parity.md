@@ -6,8 +6,8 @@ area. Last checked against the code on 8 November 2026 (v0.3.0).
 Scores: **0** not started · **0.25** started · **0.5** usable, big parts
 missing · **0.75** mostly there · **1** complete. Anything marked "opens
 Steam's website" still works; it just isn't native yet. On Linux with
-WebKitGTK those pages open in a signed-in window of Aurora, except the cart
-and adding funds, which open in the browser.
+WebKitGTK those pages open in a signed-in window of Aurora, the cart and
+adding funds included.
 
 | Area | Score | Main gaps |
 | --- | ---: | --- |
@@ -101,7 +101,7 @@ All native, no web view.
 | Cart (the same cart as the website), product keys, wallet balance | Done |
 | Gifts, including games you already own, with a check that Steam will deliver to the friend's region | Done |
 | Price history | Through IsThereAnyDeal, with your own free key |
-| Checkout | Opens Steam's website. Steam only takes payment there |
+| Checkout | Opens Steam's website, on Linux in Aurora's own window. That window also shows the page of PayPal or a bank, with the name of their host, until Steam has it back |
 | Discovery queue, writing reviews, microtrailers on hover | Not yet |
 
 ## Friends and chat

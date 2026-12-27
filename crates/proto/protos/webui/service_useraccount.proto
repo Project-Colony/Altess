@@ -55,6 +55,9 @@ message CUserAccount_GetWalletDetails_Response {
 	optional bool has_wallet = 1;
 	optional string user_country_code = 2;
 	optional string wallet_country_code = 3;
+	optional int64 balance = 5;
+	optional int64 delayed_balance = 6;
+	optional int32 currency_code = 7;
 }
 
 service UserAccount {

@@ -50,6 +50,10 @@ pub fn validate_http_url(raw: &str) -> Option<reqwest::Url> {
 /// online and the setting allows it.
 static WEB_WINDOW: Mutex<Option<client::Client>> = Mutex::new(None);
 
+/// For tests that change [`WEB_WINDOW`]: one of them at a time.
+#[cfg(test)]
+pub static WINDOW_IN_TESTS: Mutex<()> = Mutex::new(());
+
 /// From now on [`open_http`] gives Steam's pages to this session, or to the browser.
 pub fn use_web_window(client: Option<&client::Client>) {
     *WEB_WINDOW.lock().unwrap() = client.cloned();
@@ -64,7 +68,7 @@ pub fn open_http(url: &str) -> bool {
     {
         let _ = parsed.set_scheme("https");
         let language = i18n::language();
-        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again."].map(i18n::tr);
+        let words = ["Back", "Forward", "Reload", "Copied!", "Not secure", "Minimize", "Maximize", "Close", "This site did not show a valid certificate, so the page was not loaded.", "This page stopped working", "Reload it to try again.", "Another site:", "{site} was not opened. In a payment Aurora opens https pages only, no files and no other programs. If the payment can't go on, your cart has a link to pay in the browser instead."].map(i18n::tr);
         client.send(client::Command::OpenWebPage(client::web_window::WebPage {
             url: parsed.into(),
             language: language.steam_name(),
@@ -82,9 +86,14 @@ pub fn open_in_browser(url: &str) -> bool {
     open::that_detached(parsed.as_str()).is_ok()
 }
 
+/// Whether pages of Steam's website open in a window of Aurora now.
+pub fn in_window() -> bool {
+    WEB_WINDOW.lock().unwrap().is_some()
+}
+
 /// The hint of a button that opens a page of Steam's website.
 pub fn where_it_opens() -> &'static str {
-    if WEB_WINDOW.lock().unwrap().is_some() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
+    if in_window() { i18n::t!("Opens in a window of Aurora") } else { i18n::t!("Opens in your browser") }
 }
 
 /// The web page of a player's profile, from a Steam ID a game gave us.
@@ -1164,14 +1173,17 @@ mod tests {
 
     #[test]
     fn the_session_gets_the_pages_of_steam() {
+        let _one = WINDOW_IN_TESTS.lock().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         use_web_window(Some(&client::Client::from_sender(tx)));
         assert!(open_http("http://steamcommunity.com/market/search?q=a b"));
+        assert!(open_http("https://store.steampowered.com/cart"));
         assert!(!open_http("steam://run/440"));
         use_web_window(None);
         let Some(client::Command::OpenWebPage(page)) = rx.try_recv().ok() else { panic!("no page") };
         assert_eq!(page.url, "https://steamcommunity.com/market/search?q=a%20b");
-        assert_eq!(page.words.split('\t').count(), 11);
+        assert_eq!(page.words.split('\t').count(), 13);
+        assert!(matches!(rx.try_recv(), Ok(client::Command::OpenWebPage(page)) if page.url == "https://store.steampowered.com/cart"));
         assert!(rx.try_recv().is_err());
     }
 

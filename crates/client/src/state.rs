@@ -981,6 +981,7 @@ impl State {
             | Event::WebLink(_)
             | Event::WebPageFailed(_)
             | Event::WebPageWaits
+            | Event::MaybePaid
             | Event::WebWindowToFront { .. } => {}
             Event::GameServerList { .. } | Event::LanServerList { .. } => {}
             Event::ServerPlayers { addr, result } => {

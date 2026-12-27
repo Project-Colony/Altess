@@ -443,6 +443,9 @@ pub enum Command {
     WishlistRemove { app_id: AppId },
     /// Put wishlisted `app_id` at `to` (0-based in "Your rank" order).
     WishlistMove { app_id: AppId, to: usize },
+    /// Something may have been paid in the web window: ask again for the cart, the
+    /// wallet and the wishlist. A few seconds later, as such news comes in bursts.
+    MaybePaid,
     LoadCart,
     /// Add a package to the cart, optionally as a gift for a friend.
     /// Add a copy to the cart: for this account, or as a gift (optionally
@@ -646,6 +649,7 @@ impl std::fmt::Debug for Command {
             Command::WishlistAdd { app_id } => f.debug_struct("WishlistAdd").field("app_id", app_id).finish(),
             Command::WishlistRemove { app_id } => f.debug_struct("WishlistRemove").field("app_id", app_id).finish(),
             Command::WishlistMove { app_id, to } => f.debug_struct("WishlistMove").field("app_id", app_id).field("to", to).finish(),
+            Command::MaybePaid => f.write_str("MaybePaid"),
             Command::LoadCart => f.write_str("LoadCart"),
             Command::CartAdd { package_id, gift, gift_to } => f.debug_struct("CartAdd").field("package_id", package_id).field("gift", gift).field("gift_to", gift_to).finish(),
             Command::CartModify { line_item_id, gift, gift_to } => f.debug_struct("CartModify").field("line_item_id", line_item_id).field("gift", gift).field("gift_to", gift_to).finish(),
@@ -666,6 +670,8 @@ pub enum Event {
     WebPageFailed(String),
     /// The page for the web window still waits for Steam's web sign-in.
     WebPageWaits,
+    /// Something may have been paid in the web window: the cart and the wallet can be old.
+    MaybePaid,
     /// The web window with this title was open already and has a new page.
     WebWindowToFront { pid: u32, title: String },
     ChatAttachmentFailed(String),
