@@ -9,7 +9,7 @@
 
 use super::*;
 use client::recordings::{Request as Ask, Response as Told};
-use local::recordings::{Event as Happened, Recording, Video};
+use local::recordings::{Event as Happened, Fault, Recording, Video};
 use std::cell::Cell;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -158,6 +158,15 @@ pub fn codec_name(codec: &str) -> &str {
         "hvc1" | "hev1" => "H.265 (HEVC)",
         "av01" => "AV1",
         _ => codec,
+    }
+}
+
+/// Why a folder can't be read.
+fn fault_words(fault: Fault) -> &'static str {
+    match fault {
+        Fault::Description => t!("The file that describes it is missing or damaged."),
+        Fault::Missing => t!("Its video files are missing."),
+        Fault::Damaged => t!("Its video files are damaged."),
     }
 }
 
@@ -637,8 +646,9 @@ impl Screenshots {
         if let Some(device) = tape.r.clip.as_ref().and_then(|c| c.device.as_ref()) {
             out.push((format!("{} {device}", t!("From|device")), false));
         }
-        if let Some((_, why)) = tape.r.unread.first() {
-            out.push((format!("{} {why}", t!("Can't be read:")), true));
+        if let Some((dir, fault)) = tape.r.unread.first() {
+            out.push((format!("{} {}", t!("Can't be read:"), dir.file_name().unwrap_or_default().to_string_lossy()), true));
+            out.push((fault_words(*fault).to_owned(), true));
         }
         out
     }
@@ -1799,7 +1809,7 @@ mod tests {
 
     #[test]
     fn recordings_stand_among_the_pictures_by_their_kind() {
-        let broken = Recording { game: 440, unread: vec![("/x".into(), "its pieces are missing".into())], created: now() - 9000, ..Default::default() };
+        let broken = Recording { game: 440, unread: vec![("/x/bg_440_1".into(), Fault::Missing)], created: now() - 9000, ..Default::default() };
         let (mut b, _rt) = bench(vec![game(), clip("c1", "two", 20_000, 22_000, "avc1.640032"), broken], vec![]);
         assert!(b.has("RECORDINGS & SCREENSHOTS"));
         // The newest first: a picture, the clip with its length, the game with what is there of it.
@@ -2031,5 +2041,12 @@ mod tests {
         f.set_cut(Some(100_000), None);
         assert_eq!(f.cut, Some((100_000, 112_000)));
         assert_eq!((f.other(true), f.other(false)), (Some(80_000), Some(29_500)), "the next video, and the end of the last one");
+    }
+
+    #[test]
+    fn what_can_t_be_read_says_why_in_a_few_words() {
+        let broken = Recording { game: 440, unread: vec![("/home/a/gamerecordings/video/bg_440_1".into(), Fault::Missing)], ..Default::default() };
+        let said: Vec<String> = Screenshots::tape_words(&Tape::new(broken, false)).into_iter().map(|w| w.0).collect();
+        assert_eq!(said[2..], ["Can't be read: bg_440_1".to_owned(), "Its video files are missing.".to_owned()]);
     }
 }

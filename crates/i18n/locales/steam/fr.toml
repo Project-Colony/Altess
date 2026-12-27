@@ -1998,6 +1998,9 @@
 "Achievement" = "Succès"
 "Error" = "Erreur"
 "The game then starts through the official Steam client, which can record it. Otherwise Steam doesn't take part in the start and nothing is recorded." = "Le jeu se lance alors par le client Steam officiel, qui peut l'enregistrer. Sinon, Steam ne participe pas au lancement et rien n'est enregistré."
+"The file that describes it is missing or damaged." = "Le fichier qui le décrit est manquant ou endommagé."
+"Its video files are missing." = "Ses fichiers vidéo sont manquants."
+"Its video files are damaged." = "Ses fichiers vidéo sont endommagés."
 "Aurora can't write to {place}. Choose another folder." = "Aurora ne peut pas écrire dans {place}. Choisissez un autre dossier."
 
 # --- Shared copies, before a game ---

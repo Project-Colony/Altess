@@ -28,6 +28,9 @@ use std::time::UNIX_EPOCH;
 /// Larger files than these aren't what they should be.
 const MAX_TEXT: u64 = 32 << 20;
 const MAX_HEAD: u64 = 4 << 20;
+/// A game doesn't last longer, in milliseconds. A time after it is damage, and
+/// sums of such times would run over.
+const LONGEST: u64 = 7 * 86_400_000;
 
 /// The recordings of a game, or a clip of it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -41,7 +44,18 @@ pub struct Recording {
     /// The first one is the oldest. They follow each other on one time line.
     pub sessions: Vec<Session>,
     /// Folders that can't be read, and why. They are left alone.
-    pub unread: Vec<(PathBuf, String)>,
+    pub unread: Vec<(PathBuf, Fault)>,
+}
+
+/// Why a folder can't be read. The log has more about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// The file that says what is in it is missing or makes no sense.
+    Description,
+    /// The pieces are gone.
+    Missing,
+    /// The pieces are there, and nothing can be read out of them.
+    Damaged,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -72,6 +86,8 @@ pub struct Session {
     pub timeline: Timeline,
     /// The file that the timeline was read from.
     pub file: Option<PathBuf>,
+    /// Another video of it can't be read.
+    pub torn: bool,
 }
 
 /// What was going on, each list in the order of time.
@@ -254,7 +270,7 @@ impl Video {
 
     /// The time of the session for a second on the clock of the pieces.
     pub fn time(&self, second: f64) -> u64 {
-        ((second * 1000.0).round() as i64 + self.zero).max(0) as u64
+        ((second * 1000.0).round() + self.zero as f64).clamp(0.0, LONGEST as f64) as u64
     }
 }
 
@@ -426,27 +442,42 @@ impl<'a> Described<'a> {
 
     /// Its files that are in the folder now. Which pieces there should be is not
     /// asked: the oldest ones may be gone.
-    fn stream(&self, files: &[String]) -> Result<Stream, String> {
+    fn stream(&self, files: &[String]) -> Result<Stream, Bad> {
         let id = attr(self.own, "id").unwrap_or_default();
-        let name = |key: &str| Ok::<_, String>(attr(self.template, key).ok_or("the manifest names no files")?.replace("$RepresentationID$", id));
-        let init = plain(name("initialization")?)?;
+        let name = |key: &str| Ok::<_, Bad>(attr(self.template, key).ok_or_else(|| undescribed("the manifest names no files"))?.replace("$RepresentationID$", id));
+        let init = plain(name("initialization")?).map_err(undescribed)?;
         let media = name("media")?;
-        let (before, after) = ["$Number", "$Time"].iter().find_map(|v| media.split_once(v)).ok_or("the manifest numbers no pieces")?;
-        let after = after.split_once('$').ok_or("the manifest numbers no pieces")?.1;
-        plain(format!("{before}0{after}"))?;
+        let numbered = ["$Number", "$Time"].iter().find_map(|v| media.split_once(v)).and_then(|(before, after)| Some((before, after.split_once('$')?.1)));
+        let (before, after) = numbered.ok_or_else(|| undescribed("the manifest numbers no pieces"))?;
+        plain(format!("{before}0{after}")).map_err(undescribed)?;
         let number = |file: &str| file.strip_prefix(before)?.strip_suffix(after).filter(|n| n.bytes().all(|b| b.is_ascii_digit()))?.parse::<u64>().ok();
         let mut pieces: Vec<(u64, String)> = files.iter().filter_map(|f| Some((number(f)?, f.clone()))).collect();
         pieces.sort();
         if pieces.is_empty() || !files.contains(&init) {
-            return Err("its pieces are missing".into());
+            return Err((Fault::Missing, "its pieces are missing".into()));
         }
         Ok(Stream { init, pieces: pieces.into_iter().map(|p| p.1).collect(), scale: 0 })
     }
 }
 
+/// Why a folder can't be read, with the words for the log.
+type Bad = (Fault, String);
+
+fn undescribed(text: impl Into<String>) -> Bad {
+    (Fault::Description, text.into())
+}
+
 /// A folder with a manifest. `zero` is where the recording begins in its session.
-fn video(id: &str, dir: &Path, zero: i64) -> Result<Video, String> {
-    let text = read_text(&dir.join("session.mpd"))?;
+fn video(id: &str, dir: &Path, zero: i64) -> Result<Video, Fault> {
+    read_video(id, dir, zero).map_err(|(fault, text)| {
+        tracing::warn!("{}: {text}", dir.display());
+        fault
+    })
+}
+
+fn read_video(id: &str, dir: &Path, zero: i64) -> Result<Video, Bad> {
+    let damaged = |text: &str| (Fault::Damaged, text.to_string());
+    let text = read_text(&dir.join("session.mpd")).map_err(undescribed)?;
     let (mut period, mut set, mut shared) = (0.0, "", "");
     let mut all: Vec<Described> = Vec::new();
     let mut open = false;
@@ -466,18 +497,18 @@ fn video(id: &str, dir: &Path, zero: i64) -> Result<Video, String> {
             _ => {}
         }
     }
-    let files: Vec<String> = fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect();
+    let files: Vec<String> = fs::read_dir(dir).map_err(|e| undescribed(e.to_string()))?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect();
     let stream = |of: &Described| {
         let mut stream = of.stream(&files)?;
-        stream.scale = scale(&dir.join(&stream.init)).ok_or("its beginning can't be read")?;
-        Ok::<_, String>(stream)
+        stream.scale = scale(&dir.join(&stream.init)).ok_or_else(|| damaged("its beginning can't be read"))?;
+        Ok::<_, Bad>(stream)
     };
-    let of = all.iter().find(|s| s.is("video")).ok_or("the manifest has no picture")?;
+    let of = all.iter().find(|s| s.is("video")).ok_or_else(|| undescribed("the manifest has no picture"))?;
     let picture = stream(of)?;
     let sound = all.iter().find(|s| s.is("audio")).and_then(|s| stream(s).ok());
     let edge = |name: &String, last: bool| times(&dir.join(name), last).map(|t| if last { t.1 } else { t.0 } as f64 / f64::from(picture.scale));
-    let first = picture.pieces.iter().find_map(|p| edge(p, false)).ok_or("its pieces can't be read")?;
-    let last = picture.pieces.iter().rev().find_map(|p| edge(p, true)).ok_or("its pieces can't be read")?;
+    let first = picture.pieces.iter().find_map(|p| edge(p, false)).ok_or_else(|| damaged("its pieces can't be read"))?;
+    let last = picture.pieces.iter().rev().find_map(|p| edge(p, true)).ok_or_else(|| damaged("its pieces can't be read"))?;
     // Where the clock of the pieces stands when the manifest says 0.
     let units = attr(of.template, "timescale").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or(1.0);
     let offset = attr(of.template, "presentationTimeOffset").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / units;
@@ -486,7 +517,8 @@ fn video(id: &str, dir: &Path, zero: i64) -> Result<Video, String> {
     let mut out = Video {
         id: id.into(),
         dir: dir.into(),
-        zero: zero + ((period - offset) * 1000.0).round() as i64,
+        // Within what a float can tell apart, so that no sum with it runs over.
+        zero: (zero as f64 + ((period - offset) * 1000.0).round()).clamp(-9e15, 9e15) as i64,
         codec: of.get("codecs").unwrap_or_default().into(),
         size: (number("width"), number("height")),
         fps: of.get("frameRate").map_or(0, rate),
@@ -496,7 +528,7 @@ fn video(id: &str, dir: &Path, zero: i64) -> Result<Video, String> {
         ..Default::default()
     };
     (out.from, out.to) = (out.time(first), out.time(last));
-    if out.to <= out.from { Err("it is empty".into()) } else { Ok(out) }
+    if out.to <= out.from { Err(damaged("it is empty")) } else { Ok(out) }
 }
 
 /// The boxes of an MP4 file from here to `end`: name, where the content begins and where it ends.
@@ -562,7 +594,7 @@ fn times(piece: &Path, whole: bool) -> Option<(u64, u64)> {
             let mut bytes = vec![0; (to - from) as usize];
             f.read_exact(&mut bytes).ok()?;
             if let Some((start, length)) = fragment(&bytes) {
-                found = Some((found.map_or(start, |t| t.0), start + length));
+                found = Some((found.map_or(start, |t| t.0), start.saturating_add(length)));
                 if !whole {
                     break;
                 }
@@ -613,9 +645,9 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
     };
     let mut out = Timeline::default();
     for e in entries {
-        let Some(at) = count(e.get("time")) else { continue };
+        let Some(at) = count(e.get("time")).filter(|t| *t <= LONGEST) else { continue };
         let text = |key: &str| e.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let length = count(e.get("duration")).unwrap_or(0);
+        let length = count(e.get("duration")).unwrap_or(0).min(LONGEST);
         let kind = match e.get("type").and_then(Value::as_str).unwrap_or_default() {
             "gamemode" => {
                 let mode = match count(e.get("mode")) {
@@ -658,12 +690,12 @@ fn timeline(text: &str) -> Result<(Timeline, Option<u64>, u64), String> {
     // Milliseconds of the game, or the time of day in seconds: a game doesn't last a week.
     let end = count(doc.get("endtime")).unwrap_or(0);
     let end = match started {
-        _ if end < 7 * 86_400_000 => end,
-        Some(start) if end <= u64::from(u32::MAX) => end.saturating_sub(start) * 1000,
+        _ if end < LONGEST => end,
+        Some(start) if end <= u64::from(u32::MAX) => (end.saturating_sub(start) * 1000).min(LONGEST),
         _ => 0,
     };
     let last = out.events.iter().map(|e| e.at + e.length).chain(out.modes.iter().map(|m| m.0)).chain(out.states.iter().map(|s| s.0)).chain(out.phases.iter().map(|p| p.0 + p.1)).max();
-    Ok((out, started, end.max(last.unwrap_or(0))))
+    Ok((out, started, end.max(last.unwrap_or(0)).min(LONGEST)))
 }
 
 // ---------- the lists ----------
@@ -712,7 +744,7 @@ fn background(dir: &Path) -> Vec<Recording> {
     }
     lines.sort_by_key(|l| (l.named, l.session.started));
     let index = index(dir);
-    let mut unread: HashMap<u64, Vec<(PathBuf, String)>> = HashMap::new();
+    let mut unread: HashMap<u64, Vec<(PathBuf, Fault)>> = HashMap::new();
     for (id, path) in folders(&dir.join("video")) {
         let (game, named) = parts(&id);
         let known = index.get(&id).and_then(|(line, zero)| Some((lines.iter().position(|l| l.session.id == *line)?, *zero)));
@@ -727,7 +759,10 @@ fn background(dir: &Path) -> Vec<Recording> {
         };
         let (at, zero) = known.or_else(near).unwrap_or((usize::MAX, 0));
         match video(&id, &path, zero) {
-            Err(e) => unread.entry(game).or_default().push((path, e)),
+            Err(e) => {
+                unread.entry(game).or_default().push((path, e));
+                lines.get_mut(at).into_iter().for_each(|l| l.session.torn = true);
+            }
             Ok(video) if at == usize::MAX => {
                 let started = when(named, modified(&path.join(&video.picture.init)));
                 lines.push(Line { session: Session { id, started, videos: vec![video], ..Default::default() }, game, named });
@@ -764,7 +799,10 @@ fn clip(id: &str, dir: &Path) -> Recording {
     let mut info = Clip { id: id.into(), dir: dir.into(), thumbnail, ..Default::default() };
     let read = read_bytes(&file, MAX_TEXT).and_then(|b| CGameRecordingClipFile::decode(&b[..]).map_err(|e| e.to_string()));
     match read {
-        Err(e) => out.unread.push((dir.into(), e)),
+        Err(e) => {
+            tracing::warn!("{}: {e}", dir.display());
+            out.unread.push((dir.into(), Fault::Description));
+        }
         Ok(pb) => {
             out.game = pb.game_id.filter(|g| *g != 0).unwrap_or(game);
             info.name = pb.name().to_string();
@@ -780,7 +818,7 @@ fn clip(id: &str, dir: &Path) -> Recording {
             if out.sessions.iter().all(|s| s.videos.is_empty()) {
                 out.sessions.clear();
                 if out.unread.is_empty() {
-                    out.unread.push((dir.into(), "its pieces are missing".into()));
+                    out.unread.push((dir.into(), Fault::Missing));
                 }
             }
         }
@@ -792,8 +830,9 @@ fn clip(id: &str, dir: &Path) -> Recording {
     out
 }
 
-fn clip_session(dir: &Path, line: &CGameRecordingTimelineMetadata, skip: u64, unread: &mut Vec<(PathBuf, String)>) -> Session {
-    let mut out = Session { id: line.timeline_id().into(), started: line.date_recorded().into(), skip, length: line.duration_ms(), ..Default::default() };
+fn clip_session(dir: &Path, line: &CGameRecordingTimelineMetadata, skip: u64, unread: &mut Vec<(PathBuf, Fault)>) -> Session {
+    let skip = skip.min(LONGEST);
+    let mut out = Session { id: line.timeline_id().into(), started: line.date_recorded().into(), skip, length: line.duration_ms().min(LONGEST), ..Default::default() };
     let there = folders(&dir.join("video"));
     for r in &line.recordings {
         let Some((id, path)) = there.iter().find(|(id, _)| id == r.recording_id()) else { continue };
@@ -917,7 +956,7 @@ fn date(unix: u64) -> (i64, u32, u32) {
 }
 
 /// Deletes a clip, or all that was recorded of a game in the background. `dir`
-/// is the folder it was listed from. What couldn't be read stays.
+/// is the folder it was listed from. What couldn't be read stays, with its timeline.
 pub fn delete(recording: &Recording, dir: &Path) -> Result<(), String> {
     let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     let within = |path: &Path, name: &str| path.parent() == Some(&dir.join(name)) && path.file_name().is_some();
@@ -940,7 +979,7 @@ pub fn delete(recording: &Recording, dir: &Path) -> Result<(), String> {
                 _ => {}
             }
         }
-        if let Some(file) = session.file.as_ref().filter(|f| within(f, "timelines")) {
+        if let Some(file) = session.file.as_ref().filter(|f| !session.torn && within(f, "timelines")) {
             match fs::remove_file(file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(file, e)),
                 _ => {}
@@ -1117,8 +1156,8 @@ mod tests {
         root.timeline("timeline_50_20261227_071500", "{\"entries\": [");
         let all = list(&root.0);
         let of = |game: u64| all.iter().find(|r| r.game == game).unwrap();
-        for game in [10, 20, 30, 31, 32, 33, 40] {
-            assert_eq!((of(game).sessions.len(), of(game).unread.len()), (0, 1), "{game}");
+        for (game, why) in [(10, Fault::Description), (20, Fault::Missing), (30, Fault::Description), (31, Fault::Description), (32, Fault::Description), (33, Fault::Description), (40, Fault::Damaged)] {
+            assert_eq!((of(game).sessions.len(), of(game).unread.iter().map(|u| u.1).collect::<Vec<_>>()), (0, vec![why]), "{game}");
             assert!(delete(of(game), &root.0).is_err());
             assert!(of(game).unread[0].0.is_dir(), "it stays");
         }
@@ -1132,6 +1171,55 @@ mod tests {
         delete(ten, &root.0).unwrap();
         assert!(!root.0.join("video/bg_10_20261227_080000").exists() && root.0.join("video/bg_10_20261227_071500").exists());
         assert!(list(Path::new("/nowhere/at/all")).is_empty());
+    }
+
+    #[test]
+    fn a_timeline_stays_with_a_video_that_can_t_be_read() {
+        for torn in [true, false] {
+            let root = Root::new();
+            root.video("bg_1_20261227_071500", 1..4);
+            root.timeline("timeline_1_20261227_071500", r#"{"daterecorded":"1798355700","endtime":"200000","entries":[]}"#);
+            if torn {
+                fs::create_dir_all(root.0.join("video/bg_1_20261227_071600")).unwrap();
+            }
+            let all = list(&root.0);
+            assert_eq!((all[0].sessions[0].torn, all[0].unread.len()), (torn, usize::from(torn)));
+            delete(&all[0], &root.0).unwrap();
+            assert!(!root.0.join("video/bg_1_20261227_071500").exists());
+            assert_eq!(root.0.join("timelines/timeline_1_20261227_071500.json").exists(), torn);
+        }
+    }
+
+    #[test]
+    fn times_that_can_t_be_are_cut() {
+        let root = Root::new();
+        // A piece near the end of its 64 bits, an event that is as far away, and one that lasts as long.
+        let huge = u64::MAX - 5;
+        let dir = root.video("bg_1_20261227_071500", 1..3);
+        let tfdt = [&(1u32 << 24).to_be_bytes()[..], &huge.to_be_bytes()].concat();
+        let piece = invented::piece(0, 180, 1);
+        let at = piece.windows(4).position(|w| w == b"tfdt").unwrap();
+        // The boxes around it grow by the four bytes that a long number needs more.
+        let mut long = [&piece[..at + 4], &tfdt, &piece[at + 12..]].concat();
+        for name in [b"moof", b"traf", b"tfdt"] {
+            let at = long.windows(4).position(|w| w == name).unwrap() - 4;
+            let size = u32::from_be_bytes(long[at..at + 4].try_into().unwrap()) + 4;
+            long[at..at + 4].copy_from_slice(&size.to_be_bytes());
+        }
+        fs::write(dir.join("chunk-stream0-00002.m4s"), long).unwrap();
+        root.timeline("timeline_1_20261227_071500", &format!(r#"{{"daterecorded":"1798355700","entries":[{{"time":"{huge}","type":"event"}},{{"time":"5000","duration":"{huge}","type":"phase"}},{{"time":"6000","duration":"{huge}","type":"event"}}]}}"#));
+        let r = list(&root.0).remove(0);
+        let s = &r.sessions[0];
+        assert_eq!((s.videos[0].to, s.length, s.timeline.events.len(), s.timeline.phases[0].1), (LONGEST, LONGEST, 1, LONGEST));
+        // The same in a clip.
+        let mine = root.0.join("mine");
+        let folder = save_clip(&r, 0, 3000, &mine, "", 1_798_360_000).unwrap();
+        let mut pb = CGameRecordingClipFile::decode(&fs::read(folder.join("clip.pb")).unwrap()[..]).unwrap();
+        (pb.first_timeline_start_offset_ms, pb.timelines[0].duration_ms) = (Some(huge), Some(huge));
+        pb.timelines[0].recordings[0].recording_zero_timeline_offset_ms = Some(u64::MAX / 2);
+        fs::write(folder.join("clip.pb"), pb.encode_to_vec()).unwrap();
+        let clip = list(&mine).remove(0);
+        assert!(clip.length() <= LONGEST && clip.sessions.iter().all(|s| s.skip <= LONGEST), "{clip:?}");
     }
 
     #[test]
