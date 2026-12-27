@@ -8,7 +8,7 @@ use i18n::t;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, Sense, Stroke, Ui, pos2, vec2};
 use extensions::{Ctx, Extension, Manifest, PageSpec};
-use model::AppId;
+use model::{AppId, Article};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -146,7 +146,7 @@ pub struct Store {
     hide_owned: bool,
     wish: more::WishView,
     wish_items: Option<(Vec<AppId>, Shared<Arc<[store::query::QueryItem]>>)>,
-    cart_names: Option<(Vec<u32>, Shared<Vec<(u32, String, String, AppId)>>)>,
+    cart_names: Option<(Vec<Article>, Shared<Vec<(Article, String, String, Vec<AppId>)>>)>,
     /// Steam's "Added to your cart!" popup, for one game.
     cart_popup: Option<more::CartPopup>,
     gift: Option<more::Gift>,

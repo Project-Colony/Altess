@@ -1999,7 +1999,7 @@ async fn online(
                     sink(Event::AppFollowed { app_id, result });
                 }),
                 Some(Command::LoadCart) => st.load_cart(sink),
-                Some(Command::CartAdd { package_id, gift, gift_to }) => st.cart_add(package_id, gift, gift_to, sink),
+                Some(Command::CartAdd { article, gift, gift_to }) => st.cart_add(article, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
                 Some(Command::RequestFreeLicense { app_id }) => {
                     let (conn, sink) = (conn.clone(), sink.clone());
@@ -3353,25 +3353,18 @@ impl Online {
         });
     }
 
-    fn cart_add(&self, package_id: u32, gift: bool, gift_to: Option<SteamId>, sink: &Sink) {
+    fn cart_add(&self, article: model::Article, gift: bool, gift_to: Option<SteamId>, sink: &Sink) {
         let (conn, sink, country) = (self.conn.clone(), sink.clone(), self.cart_country());
         tokio::spawn(async move {
             use proto::webui::*;
-            let gift = gift || gift_to.is_some();
-            let item = CAccountCartAddItemsToCartRequestItemToAdd {
-                packageid: Some(package_id),
-                gift_info: gift_to.map(|id| CartGiftInfo { accountid_giftee: Some(model::account_id(id) as i32), ..Default::default() }),
-                flags: Some(AccountCartLineItemFlags { is_gift: Some(gift), is_private: None }),
-                ..Default::default()
-            };
-            let req = CAccountCartAddItemsToCartRequest { user_country: country, items: vec![item], ..Default::default() };
+            let req = CAccountCartAddItemsToCartRequest { user_country: country, items: vec![cart_item(article, gift, gift_to)], ..Default::default() };
             match conn.call::<_, CAccountCartAddItemsToCartResponse>("AccountCart.AddItemsToCart#1", &req).await {
                 Ok(r) => {
                     let lines = cart_lines(r.cart);
                     // Steam can answer "OK" without adding anything: check.
                     let added = !r.line_item_ids.is_empty() && lines.iter().any(|l| r.line_item_ids.contains(&l.line_item_id));
                     if !added {
-                        tracing::warn!("cart: package {package_id} not added (line items {:?})", r.line_item_ids);
+                        tracing::warn!("cart: {article:?} not added (line items {:?})", r.line_item_ids);
                         sink(Event::StoreError("Steam didn't add it to your cart. It may not be sold in your region, or gifting it isn't allowed.".into()));
                     }
                     sink(Event::Cart(lines));
@@ -5189,6 +5182,22 @@ fn key_error(detail: i32, result: i32) -> String {
     .into()
 }
 
+/// A copy to put in the cart. Steam takes the number of a package or of a bundle.
+fn cart_item(article: model::Article, gift: bool, gift_to: Option<SteamId>) -> proto::webui::CAccountCartAddItemsToCartRequestItemToAdd {
+    use proto::webui::*;
+    let (packageid, bundleid) = match article {
+        model::Article::Package(id) => (Some(id), None),
+        model::Article::Bundle(id) => (None, Some(id)),
+    };
+    CAccountCartAddItemsToCartRequestItemToAdd {
+        packageid,
+        bundleid,
+        gift_info: gift_to.map(|id| CartGiftInfo { accountid_giftee: Some(model::account_id(id) as i32), ..Default::default() }),
+        flags: Some(AccountCartLineItemFlags { is_gift: Some(gift || gift_to.is_some()), is_private: None }),
+        ..Default::default()
+    }
+}
+
 fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::CartLine> {
     cart.map(|c| {
         c.line_items
@@ -5196,6 +5205,7 @@ fn cart_lines(cart: Option<proto::webui::AccountCartContents>) -> Vec<model::Car
             .map(|l| model::CartLine {
                 line_item_id: l.line_item_id(),
                 package_id: l.packageid(),
+                bundle_id: l.bundleid(),
                 price: l.price_when_added.as_ref().map(|p| p.formatted_amount().to_string()).unwrap_or_default(),
                 gift_to: l.gift_info.as_ref().map(|g| g.accountid_giftee() as u32).filter(|a| *a != 0),
                 is_gift: l.flags.as_ref().is_some_and(|f| f.is_gift()) || l.gift_info.as_ref().is_some_and(|g| g.accountid_giftee() != 0),
@@ -5420,6 +5430,20 @@ mod tests {
         assert!(super::cloud_lock(10, 21).try_lock_owned().is_ok());
         drop(guard);
         assert!(super::cloud_lock(10, 20).try_lock_owned().is_ok());
+    }
+
+    #[test]
+    fn a_bundle_is_added_and_listed_by_its_own_number() {
+        use model::Article;
+        use proto::webui::{AccountCartContents, AccountCartLineItem};
+        let bundle = super::cart_item(Article::Bundle(232), false, None);
+        assert_eq!((bundle.bundleid, bundle.packageid, bundle.gift_info.is_some(), bundle.flags.unwrap().is_gift()), (Some(232), None, false, false));
+        let gift = super::cart_item(Article::Package(7), false, Some(76561197960265729));
+        assert_eq!((gift.bundleid, gift.packageid, gift.gift_info.unwrap().accountid_giftee(), gift.flags.unwrap().is_gift()), (None, Some(7), 1, true));
+
+        let line = |id, packageid, bundleid| AccountCartLineItem { line_item_id: Some(id), packageid, bundleid, ..Default::default() };
+        let lines = super::cart_lines(Some(AccountCartContents { line_items: vec![line(1, Some(232), None), line(2, None, Some(232))], ..Default::default() }));
+        assert_eq!(lines.iter().map(|l| l.article()).collect::<Vec<_>>(), [Article::Package(232), Article::Bundle(232)]);
     }
 
     #[tokio::test]

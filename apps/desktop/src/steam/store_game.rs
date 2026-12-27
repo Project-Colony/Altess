@@ -50,6 +50,10 @@ fn ready<T>(slot: &Slot<T>, id: AppId) -> Option<Arc<[T]>> {
     }
 }
 
+fn in_cart(ctx: &Ctx, article: Article) -> bool {
+    ctx.state.cart.as_ref().is_some_and(|c| c.iter().any(|l| l.article() == article))
+}
+
 /// The languages of a game and whether each is spoken: Steam marks those with a star.
 fn languages(text: &str) -> Vec<(String, bool)> {
     let end = text.match_indices('*').filter(|(i, _)| text[i + 1..].starts_with(|c: char| c.is_alphabetic())).map(|(i, _)| i).last();
@@ -650,15 +654,21 @@ impl Store {
         if let Some(cents) = d.price.as_ref().and_then(|p| p.final_) {
             self.log_price(id, cents);
         }
-        let copies = ctx.state.cart.as_ref().map_or(0, |c| c.iter().filter(|l| l.package_id == package).count());
-        let label = if copies > 0 { t!("In cart|steam") } else { t!("Add to cart|steam") };
+        let price = d.price.as_ref().map(|p| (p.label(), p.original_label(), p.discount));
+        let popup = more::CartPopup { app: id, article: Article::Package(package), name: d.name.clone(), art: d.header.clone(), price, owned, waiting: true };
+        let there = in_cart(ctx, popup.article);
+        let label = if there { t!("In cart|steam") } else { t!("Add to cart|steam") };
         if web::purchase(ui, "buy", corner, d.price.as_ref(), label, Look::Buy).clicked() {
-            let price = d.price.as_ref().map(|p| (p.label(), p.original_label(), p.discount));
-            if copies > 0 {
-                self.cart_popup = Some(more::CartPopup { app: id, package, name: d.name.clone(), price, owned, waiting: false });
-            } else {
-                self.add_to_cart(ctx, id, package, &d.name, price, owned);
-            }
+            self.buy(ctx, popup, there);
+        }
+    }
+
+    /// Add a copy to the cart, or show those that are `there`.
+    fn buy(&mut self, ctx: &mut Ctx, popup: more::CartPopup, there: bool) {
+        if there {
+            self.cart_popup = Some(more::CartPopup { waiting: false, ..popup });
+        } else {
+            self.add_to_cart(ctx, popup);
         }
     }
 
