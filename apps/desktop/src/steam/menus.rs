@@ -342,7 +342,7 @@ pub fn tab_list(me: SteamId, tab: &str, ui: &mut Ui, actions: &mut Vec<Action>) 
             web(ui, t!("Personal Calendar"), "https://store.steampowered.com/personalcalendar");
             open(ui, t!("Points Shop|steam"), "store", Some("points"));
             web(ui, t!("News"), "https://store.steampowered.com/news/");
-            web(ui, t!("Charts"), "https://store.steampowered.com/charts/");
+            open(ui, t!("Charts"), "store", Some("charts:"));
         }
         "library" => {
             open(ui, t!("Home|steam"), "library", None);

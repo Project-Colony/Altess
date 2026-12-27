@@ -58,6 +58,8 @@ enum View {
     Points,
     Wishlist,
     Cart,
+    /// In the Steam interface only.
+    Charts(store::charts::Chart),
 }
 
 pub struct Store {
@@ -527,6 +529,9 @@ impl Store {
         self.micro = Default::default();
         self.suggest.open = false;
         self.steam.close_menu();
+        if let View::Charts(_) = view {
+            self.steam_charts_opened();
+        }
         if let View::App(_) | View::Discovery(_) = view {
             self.shot = 0;
             self.shot_centered = None;
@@ -569,6 +574,7 @@ impl Store {
             View::Points => format!("{STORE}/points/shop"),
             View::Wishlist => format!("{STORE}/wishlist/profiles/{me}/"),
             View::Cart => format!("{STORE}/cart/"),
+            View::Charts(chart) => format!("{STORE}/charts/{}", chart.path()),
         }
     }
 
@@ -784,6 +790,7 @@ impl Extension for Store {
             }
             Some("wishlist") => self.open(View::Wishlist),
             Some("cart") => self.open(View::Cart),
+            Some(a) if a.starts_with("charts:") => self.open(View::Charts(store::charts::Chart::from_path(&a[7..]).unwrap_or_default())),
             Some(a) => {
                 if let Ok(id) = a.trim_start_matches("app:").parse() {
                     self.open(View::App(id));
@@ -872,6 +879,8 @@ impl Extension for Store {
                 },
                 View::App(id) => self.app_page(ui, &t, ctx, id),
                 View::Discovery(pos) => self.discovery_page(ui, &t, ctx, pos),
+                // After a change of the theme: the others have no such page.
+                View::Charts(_) => self.open(View::Home),
                 view => {
                     ui.add_space(8.0);
                     w::centered(ui, 1200.0, 28.0, |ui| {
@@ -887,7 +896,7 @@ impl Extension for Store {
                             View::Points => self.points_page(ui, &t, ctx),
                             View::Wishlist => self.wishlist_page(ui, &t, ctx),
                             View::Cart => self.cart_page(ui, &t, ctx),
-                            View::App(_) | View::Discovery(_) => {}
+                            View::App(_) | View::Discovery(_) | View::Charts(_) => {}
                         }
                         ui.add_space(40.0);
                     });
@@ -1021,6 +1030,7 @@ fn view_key(v: &View) -> String {
         View::Points => "points".into(),
         View::Wishlist => "wishlist".into(),
         View::Cart => "cart".into(),
+        View::Charts(chart) => format!("charts:{}", chart.path()),
     }
 }
 
@@ -2334,6 +2344,7 @@ fn view_arg(view: &View) -> Option<String> {
         View::Points => Some("points".into()),
         View::Wishlist => Some("wishlist".into()),
         View::Cart => Some("cart".into()),
+        View::Charts(chart) => Some(format!("charts:{}", chart.path())),
     }
 }
 

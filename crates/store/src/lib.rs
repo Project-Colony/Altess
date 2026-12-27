@@ -5,6 +5,7 @@
 //! so "Purchase" opens the store page in the system browser.
 
 pub mod browse;
+pub mod charts;
 pub mod disk;
 pub mod gift;
 pub mod events;

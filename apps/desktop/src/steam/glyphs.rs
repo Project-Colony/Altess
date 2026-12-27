@@ -156,6 +156,9 @@ glyph!(TRASH, r##"<path d="M5.6 1h4.8l.8 1.6h3v1.8H1.8V2.6h3zM3 5.6h10l-.8 9.4H3
 glyph!(SPARKLES, r##"<path d="M6.2 3.2 7.7 7.9l4.7 1.5-4.7 1.5-1.5 4.7-1.5-4.7L0 9.4l4.7-1.5zM12.4.4l.9 2.5 2.5.9-2.5.9-.9 2.5-.9-2.5-2.5-.9 2.5-.9zM13 11.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5z"/>"##);
 
 glyph!(MICROPHONE, r##"<path d="M8 .8a3 3 0 0 1 3 3v2.8a3 3 0 0 1-6 0V3.8a3 3 0 0 1 3-3zM7.2 12.4h1.6v2.8H7.2z"/><path d="M3.1 9.4c1.2 2 2.8 3 4.9 3s3.7-1 4.9-3" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
+glyph!(HOUSE, r##"<path d="M8 2 1 8.4h2V14h3.8V9.8h2.4V14H13V8.4h2z"/>"##);
+glyph!(CURVE, r##"<path d="M1.4 1v13.6H15M4 11.2l3.2-3.4 2 1.8L14 4.6M10.8 4.2h3.5v3.5" fill="none" stroke="#fff" stroke-width="1.1"/>"##);
+glyph!(PLAY_ROUND, r##"<path d="M1 8a7 7 0 1 0 14 0A7 7 0 1 0 1 8z" fill="none" stroke="#fff" stroke-width="1.1"/><path d="M6.2 5v6L11 8z"/>"##);
 // The soundtrack player.
 glyph!(SONG_PLAY, r##"<path d="M3 1.2v13.6L14.4 8z"/>"##);
 glyph!(SONG_PAUSE, r##"<path d="M3.2 1.6h3.5v12.8H3.2zM9.3 1.6h3.5v12.8H9.3z"/>"##);
@@ -196,7 +199,7 @@ mod tests {
             CONTROLLER, PALETTE, PLUG, ABOUT, CARD, PRIVACY, DOTS, LINES, THUMB, THUMB_DOWN, BUBBLE, NOTE, SEARCH, CALENDAR, HANDHELD, CARDS, CAST, HEADSET,
             RELOAD, PHONE, MAIL, COMMENT, MESSAGE, TAG, LAYERS, GIFT, SWAP,
             FRIEND, FRIEND_ASKS, PLUS_ROUND, NEW_CHAT, LOOK, SNOOZE, LETTERS_DOWN, CLOCK_DOWN, SEND, CLIP, CROWN, ADD_PERSON, BELL_OFF, CHANNEL, SPEAKER, MICROPHONE, BUBBLES, ENVELOPE, PIN, PIN_ASLANT, RIBBON, FLAG, STAR_LINE,
-            SONG_PLAY, SONG_PAUSE, SONG_BACK, SONG_NEXT, SONG_SHUFFLE, SONG_REPEAT, SONG_REPEAT_ONE, DISC, SPEAKER_MUTE,
+            HOUSE, CURVE, PLAY_ROUND, SONG_PLAY, SONG_PAUSE, SONG_BACK, SONG_NEXT, SONG_SHUFFLE, SONG_REPEAT, SONG_REPEAT_ONE, DISC, SPEAKER_MUTE,
             SMILE, FACE, RECENT, STICKER, TRASH, SPARKLES,
         ] {
             ctx.include_bytes(uri, svg.as_bytes());

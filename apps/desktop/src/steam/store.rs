@@ -12,6 +12,8 @@ use ui::steam_style::{self as s, hex};
 mod bar;
 #[path = "store_cart.rs"]
 mod cart;
+#[path = "store_charts.rs"]
+mod charts;
 #[path = "store_game.rs"]
 mod game;
 #[path = "store_home.rs"]
@@ -27,6 +29,7 @@ pub(super) struct State {
     bar: bar::State,
     lists: lists::State,
     game: game::State,
+    charts: charts::State,
     /// The games on the wishlist, read once per frame.
     wished: HashSet<AppId>,
 }
@@ -75,6 +78,7 @@ impl Store {
             View::Browse => self.browse_page(ui, t, ctx),
             View::Wishlist => self.steam_wishlist(ui, t, ctx),
             View::Cart => self.steam_cart(ui, t, ctx),
+            View::Charts(chart) => self.steam_charts(ui, &chart),
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         // The links stand at the end of the window when the page is short. One point

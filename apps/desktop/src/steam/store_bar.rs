@@ -193,7 +193,7 @@ impl Store {
                     0 => Go::To(View::Home),
                     1 => section("new_releases"),
                     2 => section("coming_soon"),
-                    _ => Go::Web("charts/"),
+                    _ => Go::To(View::Charts(Default::default())),
                 });
             }
         }
