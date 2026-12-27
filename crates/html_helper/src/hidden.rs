@@ -1250,10 +1250,10 @@ fn go(gtk: &Extra, page: &Page, way: c_int, url: CString) {
     }
 }
 
-/// What a turn of the wheel by `notches` is for WebKit, which goes on by the size
-/// of the page to the power of 2/3 for each. Steam's client goes 100 points.
+/// What a turn of the wheel by `notches` is for WebKit, which goes on by the size of
+/// the page to the power of 2/3 for each, in whole pixels. Steam's client goes 100 points.
 fn wheel(notches: f64, side: c_int, zoom: f64) -> f64 {
-    notches * 100.0 * zoom / f64::from(side).powf(2.0 / 3.0)
+    notches * 100.0 * zoom / f64::from(side).powf(2.0 / 3.0).floor()
 }
 
 /// Send `widget` an event of this `kind`, filled in by `fill`. Not through the
@@ -1476,9 +1476,9 @@ mod tests {
     fn a_notch_of_the_wheel_is_100_points_at_any_height() {
         // What WebKit makes of one, as it was measured.
         for (height, step) in [(656, 75.0), (1240, 115.0), (1290, 118.0)] {
-            assert!((wheel(1.0, height, 1.0) * step - 100.0).abs() < 1.0, "{height}");
+            assert!((wheel(1.0, height, 1.0) * step - 100.0).abs() < 0.01, "{height}");
         }
-        assert!((wheel(-2.0, 1240, 1.5) * 115.4 + 300.0).abs() < 1.0);
+        assert!((wheel(-2.0, 1240, 1.5) * 115.0 + 300.0).abs() < 0.01);
     }
 
     #[test]
