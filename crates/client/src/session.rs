@@ -2422,6 +2422,7 @@ async fn online(
                     sink(Event::AppFollowed { app_id, result });
                 }),
                 Some(Command::MaybePaid) => st.maybe_paid = Some(tokio::time::Instant::now() + Duration::from_secs(3)),
+                Some(Command::WebPageLeft { profile, language }) => st.load_after_web(profile, language, sink),
                 Some(Command::LoadCart) => st.load_cart(sink),
                 Some(Command::CartAdd { article, gift, gift_to }) => st.cart_add(article, gift, gift_to, sink),
                 Some(Command::CartModify { line_item_id, gift, gift_to }) => st.cart_modify(line_item_id, gift, gift_to, sink),
@@ -2709,6 +2710,16 @@ async fn online(
 }
 
 /// Wait until `at` (forever when `None`; the branch is disabled then anyway).
+/// For answers that the player did not ask for: an error is only for the log, and
+/// what was there before stays.
+fn quiet(sink: &Sink) -> Sink {
+    let sink = sink.clone();
+    std::sync::Arc::new(move |event| match event {
+        Event::StoreError(e) | Event::ProfilePage { result: Err(e), .. } | Event::Comments { result: Err(e), .. } | Event::Showcases { result: Err(e), .. } => tracing::warn!("asked again after a web page: {e}"),
+        event => sink(event),
+    })
+}
+
 async fn sleep_until(at: Option<tokio::time::Instant>) {
     match at {
         Some(t) => tokio::time::sleep_until(t).await,
@@ -4043,15 +4054,30 @@ impl Online {
 
     /// What a payment changes. The library follows the licenses, which Steam sends by itself.
     fn load_paid(&self, sink: &Sink) {
-        // The player did not ask for this, so an error is only for the log.
-        let sink = sink.clone();
-        let quiet: Sink = std::sync::Arc::new(move |event| match event {
-            Event::StoreError(e) => tracing::warn!("after a payment: {e}"),
-            event => sink(event),
-        });
+        let quiet = quiet(sink);
         self.load_cart(&quiet);
         self.load_wallet(&quiet);
         self.load_wishlist(&quiet);
+    }
+
+    /// See [`Command::WebPageLeft`].
+    fn load_after_web(&self, profile: SteamId, language: String, sink: &Sink) {
+        if self.link != Link::Online {
+            return;
+        }
+        self.load_paid(sink);
+        self.load_profile(profile, sink);
+        let (conn, me, quiet) = (self.conn.clone(), self.me, quiet(sink));
+        self.with_web(&quiet, move |web, sink| async move {
+            if let Ok(followed) = crate::discovery::followed(&conn, me).await {
+                sink(Event::FollowedApps(followed));
+            }
+            // Signed out, these would show less than what is there.
+            let Ok(web) = web else { return };
+            sink(Event::ProfilePage { steam_id: profile, result: crate::profile_page::load(Some(&web), profile, &language).await });
+            sink(Event::Comments { steam_id: profile, result: crate::social::comments(Some(&web), profile, 0).await });
+            sink(Event::Showcases { steam_id: profile, result: crate::showcases::load(&conn, profile, &language).await });
+        });
     }
 
     fn load_wallet(&self, sink: &Sink) {
@@ -7896,6 +7922,26 @@ mod reorder_tests {
         let only = events.recv().await;
         assert!(matches!(only, Some(crate::Event::Wishlist(_))), "{only:?}");
         assert!(events.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn what_a_web_page_may_have_changed_is_asked_for() {
+        let (conn, mut sent) = net::Connection::loopback();
+        let mut st = session(&conn, 76561198000000123, 76561198000000999);
+        let sink: crate::Sink = std::sync::Arc::new(|_| {});
+        st.link = crate::Link::Offline;
+        st.load_after_web(76561198000000123, "french".into(), &sink);
+        st.link = crate::Link::Online;
+        assert!(sent.try_recv().is_err(), "nobody would answer");
+        st.load_after_web(76561198000000123, "french".into(), &sink);
+        let mut asked = std::collections::BTreeSet::new();
+        while asked.len() < 4 {
+            let p = net::Packet::decode(&sent.recv().await.expect("not asked")).unwrap().unwrap();
+            asked.insert(p.header.target_job_name().to_owned());
+        }
+        for job in ["AccountCart.GetCart#1", "UserAccount.GetClientWalletDetails#1", "Wishlist.GetWishlist#1", "Player.GetProfileItemsEquipped#1"] {
+            assert!(asked.contains(job), "{job}: {asked:?}");
+        }
     }
 
     #[tokio::test]
