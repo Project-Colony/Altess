@@ -18,10 +18,11 @@ use store::{Details, StoreClient};
 use ui::steam_style::{self as s, hex};
 use ui::{Theme, widgets as w};
 
-const WIDEST: f32 = 640.0;
+/// Steam's 640 points, and 8 around them.
+const WIDEST: f32 = 656.0;
 const PAD: f32 = 8.0;
 /// Height of a store card, of its head, and of the row with its button.
-const STORE_HIGH: f32 = 232.0;
+const STORE_HIGH: f32 = 248.0;
 const HEAD: f32 = 70.0;
 const FOOT: f32 = 32.0;
 /// The most cards for links that Steam left among the words.
@@ -141,7 +142,35 @@ fn ground(t: &Theme, rect: Rect, color: u32) -> egui::Shape {
         ]);
     }
     let fades = |p: Pos2| hex(color).gamma_multiply(0.3 - 0.25 * (((p.x - rect.left()) / rect.width() - 0.4) / 0.6).clamp(0.0, 1.0));
-    egui::Shape::mesh(s::shaded(rect, 20, 1, 8.0, fades))
+    egui::Shape::mesh(s::shaded(rect, columns(rect), 1, 8.0, fades))
+}
+
+/// Enough columns for round corners.
+fn columns(rect: Rect) -> u32 {
+    (rect.width() / 2.0) as u32
+}
+
+/// A small blurred picture spread over `rect`, whose edges fade over 12 points on
+/// both sides, as those of a blur do.
+fn glow(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
+    let mut mesh = egui::Mesh::with_texture(texture.id);
+    let around = rect.expand(12.0);
+    let stops = |from: f32, to: f32| [from, from + 24.0, to - 24.0, to];
+    for (i, x) in stops(around.left(), around.right()).into_iter().enumerate() {
+        for (j, y) in stops(around.top(), around.bottom()).into_iter().enumerate() {
+            let uv = pos2((x - around.left()) / around.width(), (y - around.top()) / around.height());
+            let inside = (1..3).contains(&i) && (1..3).contains(&j);
+            mesh.vertices.push(egui::epaint::Vertex { pos: pos2(x, y), uv, color: if inside { Color32::WHITE } else { Color32::TRANSPARENT } });
+        }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            let a = i * 4 + j;
+            mesh.add_triangle(a, a + 1, a + 4);
+            mesh.add_triangle(a + 1, a + 4, a + 5);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// Text that wraps, on at most `rows` lines.
@@ -215,7 +244,6 @@ fn store(ui: &mut Ui, t: &Theme, state: &State, url: &str, app: u32) -> Option<R
     if !ui.is_rect_visible(rect) {
         return Some(resp);
     }
-    ui.painter().add(ground(t, rect, if hidden { 0x685757 } else { 0x575c68 }));
     let id = resp.id;
     let mut open = false;
 
@@ -227,21 +255,20 @@ fn store(ui: &mut Ui, t: &Theme, state: &State, url: &str, app: u32) -> Option<R
         let k = (((p.x - head.left()) / head.width() - 0.6) / 0.4).clamp(0.0, 1.0);
         w::mix(hex(0x001122).gamma_multiply(0.5), hex(0x001122).gamma_multiply(0.2), k)
     };
-    let shine = |ui: &Ui, rect: Rect| {
-        if let Some(texture) = w::blurred_texture(ui, &header, vec2(40.0, 18.0)) {
-            egui::Image::from_texture(texture).paint_at(ui, rect);
-        }
-    };
-    if look.steam && !hidden {
-        // The colors of the picture glow behind the head.
+    let blurred = if look.steam || hidden { w::blurred_texture(ui, &header, vec2(40.0, 18.0)) } else { None };
+    if let Some(texture) = blurred.filter(|_| !hidden) {
+        // The colors of the picture glow behind the card.
         let mut behind = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        behind.set_clip_rect(rect.with_max_y(head.bottom() + PAD).intersect(ui.clip_rect()));
-        shine(&behind, place.expand2(vec2(place.width(), 6.0)));
+        behind.set_clip_rect(rect.intersect(ui.clip_rect()));
+        glow(&behind, place.expand2(vec2(place.width(), 0.0)), texture);
     }
+    ui.painter().add(ground(t, rect, if hidden { 0x685757 } else { 0x575c68 }));
     let top = CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 };
     ui.painter().add(if look.steam { egui::Shape::mesh(s::shaded(head, 20, 1, 0.0, light)) } else { egui::Shape::rect_filled(head, top, t.surface) });
     let left = if hidden {
-        shine(ui, place.shrink(3.0));
+        if let Some(texture) = blurred {
+            egui::Image::from_texture(texture).paint_at(ui, place.shrink(3.0));
+        }
         ui.painter().rect_filled(place.shrink(3.0), 0, Color32::from_black_alpha(128));
         let word = s::capitals(ui.painter(), t!("Hidden|picture"), w::font(13.0), 1.0, Color32::BLACK);
         let note = Rect::from_center_size(place.center(), vec2(140.0, 18.0));
@@ -301,12 +328,14 @@ fn store(ui: &mut Ui, t: &Theme, state: &State, url: &str, app: u32) -> Option<R
     // Price, button and the copy sign.
     let foot = Rect::from_min_size(pos2(rect.left() + PAD, rect.bottom() - PAD - FOOT), vec2(about_wide, FOOT));
     let label = if hidden { t!("Proceed to Store Page Anyway") } else { t!("View Store Page") };
-    let end = foot_row(ui, t, &look, foot, known, id, label, &mut open);
-    copy(ui, &look, id, pos2(end + 10.0, foot.top() + 7.0), url);
+    let end = foot_row(ui, t, &look, foot, known, id, label, &mut open) + 10.0;
+    copy(ui, &look, id, pos2(end, foot.top() + 7.0), url);
 
     if side > 0.0 && let Some(known) = known {
         let place = Rect::from_min_max(pos2(rect.right() - PAD - side, head.bottom() + PAD), rect.max - Vec2::splat(PAD));
-        pictures(ui, t, id, place, if narrow { 78.0 } else { 110.0 }, known, &mut open);
+        // Where the button reaches under them, the small ones are left out.
+        let small = end + 18.0 < place.left();
+        pictures(ui, t, id, place, if narrow { 76.0 } else { 108.0 }, small, known, &mut open);
     }
     if open {
         open_link(ui.ctx(), t, url);
@@ -377,7 +406,8 @@ fn foot_row(ui: &Ui, t: &Theme, look: &Look, foot: Rect, known: Option<&Details>
 /// place while the pointer is on them.
 /// shortcut: Steam plays the trailer there first; the store's answer that Aurora
 /// reads has no trailers. When it gets them, put the first one in front.
-fn pictures(ui: &Ui, t: &Theme, id: Id, place: Rect, high: f32, known: &Details, open: &mut bool) {
+#[allow(clippy::too_many_arguments)]
+fn pictures(ui: &Ui, t: &Theme, id: Id, place: Rect, high: f32, with_small: bool, known: &Details, open: &mut bool) {
     let shots = &known.screenshots[..known.screenshots.len().min(3)];
     if shots.is_empty() {
         return;
@@ -385,10 +415,10 @@ fn pictures(ui: &Ui, t: &Theme, id: Id, place: Rect, high: f32, known: &Details,
     let edge = Stroke::new(1.0, if ui::steam(t) { hex(0x121318) } else { t.border });
     let small = |n: usize| {
         let wide = (place.width() - 6.0 * 2.0) / 3.0;
-        Rect::from_min_size(pos2(place.left() + n as f32 * (wide + 6.0), place.top() + high + 6.0), vec2(wide, 37.0))
+        Rect::from_min_size(pos2(place.left() + n as f32 * (wide + 6.0), place.top() + high + 4.0), vec2(wide, 37.0))
     };
     let mut front = 0;
-    for (n, shot) in shots.iter().enumerate() {
+    for (n, shot) in shots.iter().enumerate().filter(|_| with_small) {
         let rect = small(n);
         if ui.rect_contains_pointer(rect) {
             front = n;
@@ -536,7 +566,7 @@ fn trade(ui: &mut Ui, t: &Theme, state: &State, from: SteamId, url: &str) -> Res
     if look.steam {
         let light = rect.lerp_inside(vec2(0.2, 0.2));
         let dim = if mine { 0.5 } else { 1.0 };
-        ui.painter().add(s::shaded(rect, 48, 6, 8.0, |at| {
+        ui.painter().add(s::shaded(rect, columns(rect), 6, 8.0, |at| {
             let d = (at - light).length() / 256.0;
             if d < 0.5 { w::mix(hex(0x3d444e), hex(0x292c33), d * 2.0) } else { w::mix(hex(0x292c33), hex(0x24272e), d * 2.0 - 1.0) }.gamma_multiply(dim)
         }));
@@ -640,7 +670,7 @@ pub(crate) mod tests {
             // The name is a link to the page.
             let out = click(Some(pos2(190.0, 40.0)), &mut draw);
             assert!(out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::OpenUrl(url) if url.url == card.url)));
-            assert_eq!(size, vec2(640.0, STORE_HIGH));
+            assert_eq!(size, vec2(WIDEST, STORE_HIGH));
         }
     }
 
