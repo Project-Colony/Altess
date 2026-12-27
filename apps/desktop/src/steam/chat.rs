@@ -852,7 +852,7 @@ fn message_entries(rows: &mut menu::Rows, copied: String, text: &str, media: &[m
             rows.ui().ctx().copy_text(url.clone());
         }
         if rows.item(t!("Open in browser")) {
-            crate::links::open_http(&url);
+            crate::links::open_in_browser(&url);
         }
     }
 }
