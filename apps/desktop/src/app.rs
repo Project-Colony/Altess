@@ -151,7 +151,8 @@ pub struct Prefs {
     pub win_pos: Option<[f32; 2]>,
     #[serde(default)]
     pub win_maximized: bool,
-    /// Active installed theme id (`None` = Default Aurora UI).
+    /// Active installed theme id (`None` = Default Aurora UI, also in settings
+    /// from before there were themes). New people start with Steam Desktop.
     #[serde(default)]
     pub active_theme_id: Option<String>,
     /// Watch active theme files on disk and hot-reload on change.
@@ -234,7 +235,7 @@ impl Default for Prefs {
             win_size: None,
             win_pos: None,
             win_maximized: false,
-            active_theme_id: None,
+            active_theme_id: Some("steam-desktop".into()),
             hot_reload_themes: false,
             small_mode: false,
             bigpicture_start: false,
@@ -2988,6 +2989,25 @@ mod tests {
         assert_eq!(run(&state), [620]);
         state.apply(&Event::CloudSyncing { app_id: 620, sends: true });
         assert!(run(&state).is_empty());
+    }
+
+    #[test]
+    fn only_new_people_start_with_the_steam_interface() {
+        /// A settings file that holds this text.
+        struct Saved(&'static str);
+        impl eframe::Storage for Saved {
+            fn get_string(&self, _: &str) -> Option<String> {
+                Some(self.0.into())
+            }
+            fn set_string(&mut self, _: &str, _: String) {}
+            fn remove_string(&mut self, _: &str) {}
+            fn flush(&mut self) {}
+        }
+        assert_eq!(Prefs::default().active_theme_id.as_deref(), Some("steam-desktop"));
+        for (saved, theme) in [("(zoom:1.0)", None), ("(active_theme_id:None)", None), ("(active_theme_id:Some(\"metro\"))", Some("metro"))] {
+            let prefs: Prefs = eframe::get_value(&Saved(saved), "prefs").unwrap();
+            assert_eq!(prefs.active_theme_id.as_deref(), theme, "{saved}");
+        }
     }
 
     #[test]

@@ -41,7 +41,8 @@ fn describe(status: &Status) -> Option<Banner> {
     Some(match status {
         Status::Idle => return None,
         Status::Checking => Banner { busy: true, ..say(t!("Checking for updates…").into(), "", vec![close]) },
-        Status::UpToDate => say(t!("Your Aurora is already up to date ({v}) - <1>View patch notes</1>", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
+        Status::UpToDate(false) => say(t!("Your Aurora client is already up to date ({v}).", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
+        Status::UpToDate(true) => say(t!("Your Aurora is already up to date ({v}) - <1>View patch notes</1>", v = env!("CARGO_PKG_VERSION")), "", vec![close]),
         Status::Available(r) => say(named(r), t!("An Aurora update is available. Would you like to download it?"), vec![(t!("Download"), Act::Download, true), later]),
         Status::Downloading(_, part) => {
             Banner { part: Some(part.clamp(0.0, 1.0)), ..say(t!("Downloading the Aurora update").into(), "", vec![(t!("Apply and restart Aurora"), Act::Restart, false), later]) }
@@ -258,7 +259,7 @@ pub(crate) fn settings(ui: &mut Ui) {
     let line = match &status {
         Status::Idle => String::new(),
         Status::Checking => t!("Checking for updates…").to_string(),
-        Status::UpToDate => t!("You're up to date ({v})", v = env!("CARGO_PKG_VERSION")),
+        Status::UpToDate(_) => t!("You're up to date ({v})", v = env!("CARGO_PKG_VERSION")),
         Status::Available(r) => t!("Version {v} is available", v = r.version),
         Status::Downloading(r, f) => t!("Downloading {v}… {pct}%", v = r.version, pct = (f * 100.0) as u32),
         Status::Ready(r, _, _) => t!("Version {v} is ready to install", v = r.version),
@@ -307,7 +308,7 @@ mod tests {
 
     #[test]
     fn the_banner_is_68_high_and_higher_in_small_mode() {
-        for status in [Status::Checking, Status::UpToDate, Status::Available(release()), Status::Downloading(release(), 0.4), Status::Ready(release(), PathBuf::new(), String::new())] {
+        for status in [Status::Checking, Status::UpToDate(true), Status::UpToDate(false), Status::Available(release()), Status::Downloading(release(), 0.4), Status::Ready(release(), PathBuf::new(), String::new())] {
             let (wide, rects) = laid(1266.0, false, &status);
             assert_eq!(wide.height, 68.0, "{status:?}");
             // The last button ends 12 points before the edge and stands in the middle.
@@ -328,5 +329,7 @@ mod tests {
         assert_eq!(acts(Status::Failed("no".into())), [(Act::Retry, true), (Act::Close, true)]);
         assert_eq!(parts("Aurora 2 - <1>notes</1>."), ("Aurora 2 - ", "notes", "."));
         assert_eq!(parts("Checking"), ("Checking", "", ""));
+        // Without a release of this version there is no page to open.
+        assert_eq!([true, false].map(|page| !parts(&describe(&Status::UpToDate(page)).unwrap().title).1.is_empty()), [true, false]);
     }
 }
