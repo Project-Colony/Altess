@@ -1,274 +1,105 @@
 <p align="center">
-  <img src="docs/media/altess-banner.png" alt="Altess: your Steam library, none of the bloat" width="100%">
+  <img src="docs/media/banner.png" alt="Altess, a native Steam client" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://auroraclient.eu/"><b>Website</b></a> ·
-  <a href="#screenshots"><b>Screenshots</b></a> ·
-  <a href="#faq"><b>FAQ</b></a> ·
-  <a href="#benchmarks"><b>Benchmarks</b></a> ·
-  <a href="#download"><b>Download</b></a> ·
-  <a href="#status"><b>Status</b></a> ·
-  <a href="CHANGELOG.md"><b>Changelog</b></a>
+  <a href="#install">Install</a> ·
+  <a href="docs/features.md">Features</a> ·
+  <a href="docs/THEMING.md">Themes</a> ·
+  <a href="docs/plugins.md">Plugins</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/Project-Colony/Altess/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/Project-Colony/Altess?style=flat-square&color=F07A4A"></a>
-  <img alt="Linux and Windows" src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows-F07A4A?style=flat-square">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2FB36B?style=flat-square">
-</p>
+Altess is a Steam client for Linux and Windows, written in Rust. It draws the store, your library, downloads, friends and
+chats itself, in one process, and has no Chromium in it. The Steam Desktop theme follows the layout of Valve's client.
 
-<p align="center">
-  <img src="docs/media/startup-race.gif" alt="Real-time startup race on Linux: Official Steam vs Altess" width="100%">
-</p>
-
-# Altess
-
-**A fast, lightweight native Steam client for Linux and Windows, written in Rust.**
-
-No embedded Chromium, no fleet of `steamwebhelper` processes. Altess draws your
-Store, Library, Downloads, Friends & Chat, Workshop, Steam Families, Inventory,
-Steam Cloud, Shift+Tab overlay, and Big Picture / Steam Deck UI natively on the
-GPU with [egui](https://github.com/emilk/egui) in **one process**—idling at
-**~150 MB of RAM** instead of **1.6 GB** and opening its first window in
-**0.18 s**.
-
-- **Built for Linux & Windows:** native Wayland and X11 on Linux, per-game
-  Proton selection, Vulkan Shift+Tab overlay, windowless Steam host, system tray
-  and desktop notifications, plus native packages for Arch, Debian/Ubuntu,
-  Fedora, AppImage (SteamOS/Bazzite), and Windows.
-- **Big Picture & Steam Deck UI:** controller-first fullscreen interface with
-  Quick Access menu (`altess --bigpicture` or `altess --steam-deck`).
-- **Custom themes & Rhai plugins:** declarative theme support (with Native
-  Adwaita and Altess Desktop themes bundled out of the box) and sandboxed Rhai plugins.
-  See [Writing plugins](docs/plugins.md) and [Theme authoring](docs/THEMING.md).
-- **Try without signing in:** run `altess --demo` to explore the interface with
-  sample data before ever entering your Steam account.
-
-Originally built on [Altess](https://github.com/madonchik123/SteamInRust)
-by madonchik123, Altess expands it into a cross-platform Linux and Windows
-client. Free, open source (MIT), and unofficial.
-
-## Screenshots
+It is unofficial and still in development. You can look around without an account: `altess --demo` opens it with invented
+data.
 
 <table>
   <tr>
-    <td width="50%">
-      <img src="docs/media/library.png" alt="Altess Desktop Library with What's new, Continue Playing, and sidebar filters">
-      <p align="center"><sub><b>Desktop Library</b> — fast native UI, collections, filters, and What's new</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/media/big-picture.png" alt="Altess Big Picture and Steam Deck Game Mode interface">
-      <p align="center"><sub><b>Big Picture &amp; Deck Mode</b> — fullscreen controller &amp; keyboard navigation</sub></p>
-    </td>
+    <td width="50%"><img src="docs/media/library.jpg" alt="The library home page"></td>
+    <td width="50%"><img src="docs/media/game.jpg" alt="The page of a game"></td>
   </tr>
   <tr>
-    <td width="50%">
-      <img src="docs/media/store.png" alt="Native Store page for Hades inside Altess">
-      <p align="center"><sub><b>Native Store</b> — trailers, Discovery Queue, Points Shop, tags, and reviews</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/media/downloads.png" alt="Altess Downloads manager showing network and disk speed">
-      <p align="center"><sub><b>Downloads</b> — resumable depot downloader with separate network &amp; disk speeds</sub></p>
-    </td>
+    <td width="50%"><img src="docs/media/store.jpg" alt="The front page of the store"></td>
+    <td width="50%"><img src="docs/media/friends.jpg" alt="The friends page with a chat"></td>
   </tr>
 </table>
 
-<sub>Captured on Altess <code>1.0.0-rc4</code> using <code>altess --demo</code> (sample account data, no sign-in required).</sub>
+## What you can do with it
 
-## FAQ
+Install, update, move and back up games, and start them through Proton or natively. Altess downloads Proton and the
+Steam runtimes when a game needs them, and keeps saves in step with Steam Cloud.
 
-### Is Altess safe to use with my Steam account?
-Yes. Altess signs in directly to Valve using the same Steam authentication
-protocol as the official desktop client and the Steam Mobile app (password,
-Steam Guard, or QR code). Your credentials stay on your own PC in private
-user storage and are never sent anywhere except Steam. The entire codebase is
-MIT-licensed with **zero telemetry**—outside of Steam, Altess only contacts
-GitHub for updates, an exchange-rate service when checking gift regions, and
-optionally IsThereAnyDeal if you supply your own API key. You can also test
-everything safely first with `altess --demo` without signing in.
+Browse the store, the community, the Workshop and the Market. On Linux, the cart and the payment open in a window of
+Altess that shows Steam's own site with WebKitGTK. Elsewhere they open in your browser.
 
-### Will Altess get me banned in VAC, Easy Anti-Cheat, or BattlEye games?
-Altess does not modify games or inject into anti-cheat. Games with anti-cheat
-start through Valve's official Steam client by default. You can pick the
-windowless Steam host for a single game under **Manage › Launch route**; Altess
-then warns you once about launch failures, kicks and bans before it starts.
+Write with friends and groups, with emoticons, stickers and pictures. Voice chat isn't connected yet: its buttons open
+Steam's web chat.
 
-### Why do I still need Steam installed on Linux?
-Altess reuses your existing Steam installation on disk for **Proton**, shader
-caches, and Valve's Steamworks/DRM engine via the windowless Steam host. You do
-not need to launch or leave Valve's Chromium desktop interface running in the
-background (which saves ~1.5 GB of RAM and ~27 processes).
+With a controller there is Big Picture (`altess --bigpicture`). In games, Shift+Tab opens an overlay.
 
-### How is Altess different from Altess?
-Altess started from [Altess](https://github.com/madonchik123/SteamInRust)
-by madonchik123 and grew into a Linux-and-Windows Steam client. On top of the
-Rust/egui foundation, Altess adds full Linux support (Wayland and X11),
-per-game Proton launching, the windowless Steam host for native and SteamStub
-DRM games, a Linux Vulkan Shift+Tab overlay, Big Picture & Steam Deck Game Mode,
-Steam Families, Steam Input controller settings, live Steam Broadcast viewing,
-a declarative theme engine, 4 UI languages, security hardening, and native
-Linux/Windows packaging.
+[Features](docs/features.md) goes through all of it, with what is missing. The payment, trades and invitations have had
+little use with a real account so far.
 
-### Does Altess bypass Steam DRM or let you play unowned games?
-No. Ownership and DRM handling are strictly fail-closed: SteamStub DRM and
-native games authenticate through Valve's own engine on your signed-in Steam
-account.
+## Before you sign in
 
-## Every game launches
+Altess talks to Valve's servers directly. Your password goes to Steam only. The sign-in stays in the keyring of your
+computer, or in a file that only you can read when there is no keyring. Outside Steam, Altess asks GitHub for updates and
+an exchange-rate service for prices in other regions. It has no telemetry.
 
-Altess starts installed Steam games through the windowless Steam host by
-default when Altess is online and the host is available. The host uses your
-installed Steam engine for Steamworks and ownership checks.
+Games with anti-cheat start through Valve's official client by default. Altess does not touch them.
 
-On Linux, games with both builds installed use the native build by default.
-**Manage › Compatibility** switches a game to Proton or to a specific Proton
-version. On Windows, games run natively.
+On Linux, keep Steam installed. Altess uses its files for Proton, for games with Steam's DRM and for those with
+anti-cheat, but Steam doesn't have to run.
 
-Altess installs, updates and removes Proton, the Steam Linux Runtimes and the
-common redistributables (Visual C++, DirectX) itself: see **Settings ›
-Library**. Proton and the runtimes can be moved to another library folder in
-**Settings › Storage**. The files go into your Steam folder with the same
-records, so the official client uses them too. When a game needs one that isn't
-there, Altess asks before its first start and names the size. While the
-official client is open, Altess leaves the installed ones to it.
+## Install
 
-Games with anti-cheat start through the official Steam client. **Manage ›
-Launch route** changes that for one game; the first launch on the windowless
-host then asks you to acknowledge the risk of launch failures, kicks or bans.
-Compatible games can also start when the host is unavailable.
-
-## Benchmarks
-
-**Altess 1.0.0-rc4** against the official Steam client (build `1792618285`,
-vanilla with mods unhooked), on the same PC and Steam account: AMD Ryzen 7
-5700X, 16 GB RAM, NVIDIA GeForce RTX 5070, CachyOS with GNOME on Wayland.
-Measured on **25 November 2026**. Every figure is the median of 3 runs after a
-warm-up run:
-
-| Metric | Steam | Altess 1.0.0-rc4 | Difference |
-| --- | ---: | ---: | ---: |
-| Start → first window | 3.41 s | **0.18 s** | **19× faster** |
-| Start → main window, signed in | 5.55 s | **2.18 s** | **2.5× faster** |
-| Memory when idle (PSS, all processes) | 1,637 MB | **150 MB** | **10.9× less RAM** |
-| CPU when idle | 14.1 % of a core (12.2–16.9 %) | **0.3 %** | **43× less CPU** |
-| Running processes | 28 | **1** | **Single process** |
-| Program size (excluding games/caches) | 2,217 MB | **63 MB** | **35× smaller** |
-
-Both clients signed in automatically on launch. Idle memory is measured 45 s
-after the main window opens; idle CPU is measured over the following 30 s.
-Steam's program size excludes games, user data, caches, compatibility tools,
-and mods. Altess's size includes `altess`, `steamhost`, the Linux Vulkan
-overlay layer, and both Windows `steamclient` DLLs. Altess still needs Steam
-installed on disk on Linux for Proton and the Steam host.
-
-Full methodology, script, and every individual run:
-[docs/benchmarks-linux.md](docs/benchmarks-linux.md).
-
-## Download
-
-Get the latest build from
-[GitHub Releases](https://github.com/Project-Colony/Altess/releases/latest):
-
-| File | Platform & install |
-| --- | --- |
-| `Altess-<version>-x86_64.AppImage` | **Linux x86_64 (AppImage)** — portable for SteamOS, Bazzite, and immutable distros; supports [Gear Lever](https://mijorus.it/projects/gearlever/) & `.zsync` updates |
-| `altess-bin-<version>-1-x86_64.pkg.tar.zst` | **Arch Linux / CachyOS / EndeavourOS** — `sudo pacman -U ./altess-bin-….pkg.tar.zst` (`PKGBUILD` also attached) |
-| `altess-steam-client_<version>_amd64.deb` | **Debian, Ubuntu 22.04+, Linux Mint, Pop!_OS** — `sudo apt install ./altess-steam-client_…_amd64.deb` |
-| `altess-<version>-1.x86_64.rpm` | **Fedora, openSUSE, RHEL-based** — `sudo dnf install ./altess-….rpm` |
-| `Altess-Linux-x86_64.tar.gz` | **Generic Linux x86_64** — unpack and run `./altess` |
-| `Altess-<version>-x86_64.flatpak` | **Experimental Flatpak** — `flatpak install --user ./Altess-….flatpak` (Flathub submission planned once ready) |
-| `Altess-Setup-<version>.exe` | **Windows 10 / 11 (64-bit)** — user-level installer with automatic updates |
-| `Altess-<version>-portable.zip` | **Windows 10 / 11 (64-bit)** — portable archive, no installer |
-
-> **Note on Flatpak:** The experimental Flatpak keeps its own settings and
-> library data. It bundles the `steamhost` helper, which needs access to Valve's
-> Steam engine for the headless launch path. Use a native package or AppImage
-> for the smoothest host Steam, Proton, and in-game overlay integration.
-
-Store trailers and game recordings on Linux need `ffmpeg`, and `libpulse` for
-sound. `ffmpeg` also reads the AVIF pictures in the descriptions of games.
-Making a video file of a clip needs `ffmpeg` on Windows too. Pages that
-only Steam's website has open in a signed-in window when WebKitGTK 4.1 is
-installed (`webkit2gtk-4.1` on Arch, `libwebkit2gtk-4.1-0` on Debian and
-Ubuntu), otherwise in your browser. The cart and adding funds are among them:
-a payment goes on to PayPal or a bank in the same window, which stays open if
-you exit Altess meanwhile. A link in the cart opens the browser instead.
-
-## Status
-
-Altess's feature coverage compared with Valve's Steam desktop client on
-Windows and Linux.
-
-**0** unavailable · **0.25** limited support · **0.5** usable with major gaps ·
-**0.75** most common workflows covered · **1** covers the workflows Altess
-targets for that feature. The table notes intentional exclusions, browser
-handoffs, and Steam dependencies. Compatibility can vary by game, platform,
-and package.
-
-| Steam desktop feature | Altess / 1 | Coverage and limits |
-| --- | ---: | --- |
-| Sign-in and accounts | 1 | Password, Steam Guard, QR sign-in, and saved accounts. Sensitive account changes open Steam's website. |
-| Steam Families | 0.75 | Shared library, family creation, invites, and member management. Parental controls and purchase requests open Steam's website. |
-| Offline mode and reconnecting | 0.75 | Cached library, offline launches for supported games, and automatic reconnect. Steam's handling of reported offline playtime is unconfirmed. |
-| Library and collections | 0.75 | Search, filters, non-Steam shortcuts, synced collections, and optional hiding of the What's new shelf. Steam's dynamic collections are filled by their filters; the Steam Desktop theme can make them and change their filters. |
-| Downloads, installs, and storage | 1 | Queued and resumable downloads, drag reordering, scheduled updates, file verification, library moves, and backup and restore. Local network game transfers are outside Altess's scope. |
-| Store and purchases | 1 | Search, trailers, wishlist, Discovery Queue, Points Shop, and review writing. The Steam Desktop theme has Steam's charts. Payment is handled on Steam's website, on Linux in Altess's own window. |
-| Friends and chat | 0.75 | Friends list, presence, invites, direct messages, and group text chats. Altess has no connection to Steam's voice servers yet: its buttons for voice chat open Steam's web chat in Chrome, Chromium or Edge. |
-| Community | 0.75 | Activity feed, profile editing, game hubs, guides, discussions, and Steam groups. Posting and joining have not been tried with a real account. Some community actions still open Steam's website. |
-| Workshop | 0.75 | Browse, subscribe, and download mods. Publishing support covers single-file uploads through the in-game API. |
-| Inventory, trading, and Market | 0.5 | View inventory, check prices, list items, and send basic trade offers. The trade inbox and Market browsing open Steam's website. |
-| Steam Cloud | 1 | Per-game sync, conflict resolution with local backups, and viewing and deleting remote saves. |
-| Game launch and Proton | 1 | Native Linux launches, per-game Proton selection, and installing Proton and the Steam Linux Runtimes. The windowless Steam host is the default when available. Anti-cheat games use the official client unless you choose the host for a game. |
-| In-game Steam features | 0.75 | Achievements, stats, lobbies, and other Steamworks features on supported routes. Altess's own implementation lacks Steam Datagram Relay for modern multiplayer. |
-| Steam Input | 0.5 | Controller testing, calibration, per-game overrides, community layouts, and binding editing. In-game support depends on the game and launch route. |
-| Shift+Tab overlay | 1 | In-game rendering on supported Windows games and via a Vulkan layer on Linux, with a window fallback on some launch paths. Includes notes, screenshots, and an FPS counter. An in-game browser is outside Altess's scope. |
-| Desktop integration | 0.75 | Tray menus and a `steam://` link handler on Windows and Linux. On Linux also notifications through the desktop while the window is hidden, and starting with the session, in the tray if you like. The Flatpak has no link handler or autostart switch. |
-| Settings, languages, and updates | 0.75 | English, French, Spanish, Russian, and Simplified Chinese UI. Windows installer updates automatically; Linux AppImage supports Gear Lever / `.zsync` updates. |
-| Soundtracks | 0.75 | The Steam Desktop theme shows the tracks of an album and plays them, on Linux and with FFmpeg installed. The other themes only install albums. |
-| Steam Broadcast | 0.25 | Altess can watch live broadcasts and the games of friends on Linux. Hosting broadcasts is unavailable. |
-| Big Picture | 0.75 | Fullscreen Library, Store, Downloads, Friends, text chat, and settings with controller and keyboard navigation. |
-| Remote Play | 0.25 | Invitations to Remote Play Together and Steam Link open in Valve's own programs. Altess streams no games. |
-| Game Recording | 0.25 | In the Steam Desktop theme: plays what Steam recorded on this computer, cuts clips and exports them to MP4. Recording itself is Steam's, for games started through the official client. Not tried yet with a recording of Steam's own. |
-
-Open Big Picture with the monitor button, the app menu, the controller's
-Guide button while Altess is focused, or `altess --bigpicture`. Use
-`--bigpicture=window` to open it in a window.
-
-To try Altess's Deck interface on a desktop, use `altess --steam-deck`
-(full screen) or `altess --steam-deck=window`. Press `F2` or click
-**Quick Access** while Big Picture has focus. Press `Esc` to go back, `F1` for
-the main menu, and `F11` to toggle fullscreen. The preview uses your normal
-Altess library and settings; it does not emulate Deck hardware, claim a SteamOS
-session, or activate system-level controls.
-
-See [Steamworks compatibility](docs/steam-compatibility.md) for in-game API
-details and the [changelog](CHANGELOG.md) for release history.
-
-## Build from source
-
-Needs [Rust](https://rustup.rs). On Linux, install the libudev development package (`libudev-dev` on Debian and Ubuntu).
+There is no release yet, so Altess has to be built. You need [Rust](https://rustup.rs), and on Debian and Ubuntu
+`libudev-dev`.
 
 ```sh
 git clone https://github.com/Project-Colony/Altess.git
 cd Altess
-cargo build --release -p altess -p steamhost -p html_helper
-target/release/altess            # sign in with your account
-target/release/altess --demo     # sample data, no sign-in
+cargo build --release -p altess -p steamhost -p vk_overlay -p html_shim -p html_helper
+target/release/altess
 ```
 
-The Windows `steamclient` DLLs that Proton games load are built by CI
-(`.github/workflows/build.yml`); copy them next to `altess` from a release.
+Windows games started through Altess's own Steam library also need `steamclient64.dll` and `steamclient32.dll` beside
+the program. They are built with MinGW:
+
+```sh
+rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu
+cargo build --release -p steamclient --target x86_64-pc-windows-gnu
+cargo build --release -p steamclient --target i686-pc-windows-gnu
+cp target/x86_64-pc-windows-gnu/release/steamclient.dll target/release/steamclient64.dll
+cp target/i686-pc-windows-gnu/release/steamclient.dll target/release/steamclient32.dll
+```
+
+Trailers and recordings need `ffmpeg`, their sound `libpulse`, and Steam's own pages `webkit2gtk-4.1`.
+
+## If you used Aurora
+
+Altess started as a copy of Aurora. On its first start it copies Aurora's settings and sign-ins, and leaves Aurora as it
+was. Games and Proton prefixes that Aurora keeps in its own folder are used where they are, so don't delete
+`~/.local/share/steaminrust` while Altess needs them. If Aurora stopped in the middle of moving a game, let Aurora finish
+that first.
 
 ## Credits
 
-Built on [Altess](https://github.com/madonchik123/SteamInRust) by
-madonchik123. Fonts: [Geist](https://github.com/vercel/geist-font) and
-[Inter](https://rsms.me/inter/) (OFL). Icons: [Phosphor](https://phosphoricons.com) (MIT).
-Protocol definitions: [SteamDatabase/Protobufs](https://github.com/SteamDatabase/Protobufs).
-Price history: [IsThereAnyDeal](https://isthereanydeal.com).
+Altess is built on [Aurora](https://github.com/mollie2999/Aurora) by mollie2999 and its contributors, which is built on
+[SteamInRust](https://github.com/madonchik123/SteamInRust) by madonchik123. Their commits are in the history of this
+repository.
+
+Fonts: [Noto Sans](https://notofonts.github.io), [Geist](https://github.com/vercel/geist-font) and
+[Inter](https://rsms.me/inter/). Icons: [Phosphor](https://phosphoricons.com). Protocol definitions:
+[SteamDatabase/Protobufs](https://github.com/SteamDatabase/Protobufs). Price history:
+[IsThereAnyDeal](https://isthereanydeal.com).
 
 ## License
 
-[MIT](LICENSE). Unofficial. Not affiliated with Valve. Steam is a trademark of
-Valve Corporation.
+[GPL-3.0-or-later](LICENSE). The parts that come from Aurora and SteamInRust were published under the
+[MIT license](LICENSE-MIT), and its notice stays with them.
+
+Altess is not affiliated with Valve. Steam is a trademark of Valve Corporation.
