@@ -322,6 +322,15 @@ pub(super) fn thread(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, url:
                     let end = s::line(ui.painter(), row.left_center(), Align::Min, label, w::font(14.0), FAINT).right();
                     s::line(ui.painter(), pos2(end + 4.0, row.center().y), Align::Min, &value, w::font(14.0), web::GREY);
                 }
+                if let Some(View::Forum { app, forum }) = super::super::route(&data.forum_url) {
+                    ui.add_space(16.0);
+                    parts::panel_line(ui, 14.0);
+                    ui.add_space(16.0);
+                    if start_button(ui).clicked() {
+                        hv.drafts.entry(format!("{app}/{forum}")).or_default().open = true;
+                        io.go(View::Forum { app, forum });
+                    }
+                }
             });
             if parts::search_box(ui, "posts", &mut hv.topic_search, t!("Search this topic")) && !hv.topic_search.trim().is_empty() {
                 crate::links::open_http(&crate::links::with_query(&search_url(app, &view), &[("q", hv.topic_search.trim())]));

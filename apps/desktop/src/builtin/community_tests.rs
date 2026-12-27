@@ -362,6 +362,16 @@ fn a_discussion_is_started_in_the_forum_that_was_chosen() {
 }
 
 #[test]
+fn a_discussion_leads_to_the_form_for_another_one() {
+    let mut b = community("thread", TALK, true);
+    b.tap("Start a New Discussion");
+    let (page, arg) = b.follow();
+    assert_eq!(page, "discussions");
+    assert!(arg.is_some_and(|a| a.starts_with("0/groups/demo-night-owls/discussions/")));
+    assert!(b.has("Enter a title"), "the form is open there");
+}
+
+#[test]
 fn a_quote_goes_into_the_answer() {
     let mut b = community("thread", TALK, false);
     b.tap("Quote");

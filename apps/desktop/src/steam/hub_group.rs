@@ -248,13 +248,16 @@ pub(super) fn show(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &
             &mut (hv, io),
             |ui, (hv, io)| {
                 if tab == GroupTab::Comments {
-                    ui.add_space(8.0);
-                    comments(hv, ui, t, io, g, own::COMMENTS);
+                    part(ui, true, |ui| comments(hv, ui, t, io, g, own::COMMENTS));
                 } else {
                     overview(hv, ui, t, io, g);
                 }
             },
-            |ui, (hv, io)| side(hv, ui, io, g),
+            |ui, (hv, io)| {
+                if tab == GroupTab::Overview {
+                    side(hv, ui, io, g);
+                }
+            },
         ),
     }
 }
@@ -592,8 +595,58 @@ fn members(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, key: &str) {
 /// The band with the pages of the members, 35 high.
 fn paging(ui: &mut Ui, id: &str, shown: &str, page: u32, pages: u32) -> Option<u32> {
     let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), 35.0), Sense::hover());
-    ui.painter().rect_filled(band, CornerRadius::ZERO, Color32::from_black_alpha(51));
-    parts::pages_at(ui, id, band.left() + 5.0..=band.right() - 12.0, band.center().y, (hex(0x747474), hex(0x747474)), shown, page, pages)
+    let p = ui.painter().clone();
+    p.rect_filled(band, CornerRadius::same(3), Color32::from_black_alpha(51));
+    let (grey, y, mut right, mut to) = (hex(0x747474), band.center().y, band.right() - 12.0, None);
+    if pages > 1 {
+        // From the right: the label, where it leads, its height and the room at its left.
+        let mut entries = vec![(">".to_owned(), (page < pages).then_some(page + 1), 15.0, 11.0)];
+        for n in numbers(page, pages).into_iter().rev() {
+            entries.push((n.map_or("...".into(), |n| parts::count(n.into())), n.filter(|n| *n != page), 25.0, 4.0));
+        }
+        entries.last_mut().expect("the first page").3 = 11.0;
+        entries.push(("<".into(), page.checked_sub(1).filter(|n| *n > 0), 15.0, 0.0));
+        for (i, (label, page, high, room)) in entries.into_iter().enumerate() {
+            let text = p.layout_no_wrap(label.clone(), w::font(12.0), Color32::PLACEHOLDER);
+            let pad = if label == "..." { 4.0 } else { 16.0 };
+            let rect = Rect::from_min_max(pos2(right - text.size().x - 2.0 * pad, y - high / 2.0), pos2(right, y + high / 2.0));
+            let mut ink = if high < 20.0 { grey.gamma_multiply(0.5) } else { grey };
+            if let Some(page) = page {
+                let name = match label.as_str() {
+                    ">" => t!("Next"),
+                    "<" => t!("Previous"),
+                    n => n,
+                };
+                let resp = web::spot(ui, (id, "page", i), rect, name);
+                p.rect_filled(rect, CornerRadius::same(2), w::mix(hex(0x323c46), hex(0x596779), web::over(ui, &resp)));
+                ink = Color32::WHITE;
+                if resp.clicked() {
+                    to = Some(page);
+                }
+            }
+            s::galley(&p, rect.center(), Align::Center, text, ink);
+            right = rect.left() - room;
+        }
+    }
+    s::galley(&p, pos2(band.left() + 5.0, y), Align::Min, web::cut(&p, shown, w::font(12.0), grey, right - band.left() - 15.0), grey);
+    to
+}
+
+/// The pages that can be picked: the first, two on both sides of this one, and
+/// the last. `None` stands for what is left out.
+fn numbers(page: u32, pages: u32) -> Vec<Option<u32>> {
+    let (from, end) = (page.saturating_sub(2).max(1), (page + 2).min(pages));
+    let mut out = Vec::new();
+    if from > 1 {
+        out.push(Some(1));
+        out.extend((from > 2).then_some(None));
+    }
+    out.extend((from..=end).map(Some));
+    if end < pages {
+        out.extend((end + 1 < pages).then_some(None));
+        out.push(Some(pages));
+    }
+    out
 }
 
 fn member(ui: &Ui, i: usize, rect: Rect, m: &Member) -> Response {
@@ -867,7 +920,7 @@ fn card(hv: &mut HubView, ui: &mut Ui, t: &Theme, io: &mut Io, i: usize, post: &
     let label = t!("Read the comments|group");
     let wide = ui.painter().layout_no_wrap(label.to_owned(), w::font(14.0), s::BLUE).size().x + 50.0;
     let left = boxed(foot.left() + 24.0, likes.size().x + 66.0);
-    let right = boxed(left.right() + 10.0, talk.size().x + 66.0 + wide);
+    let right = boxed(left.right() + 10.0, talk.size().x + 81.0 + wide);
     for (area, glyph, text) in [(left, glyphs::THUMB, likes), (right, glyphs::MESSAGE, talk)] {
         ui.painter().rect_filled(area, CornerRadius::same(3), Color32::from_black_alpha(80));
         glyphs::paint(ui, Rect::from_center_size(area.left_center() + vec2(28.0, 0.0), egui::Vec2::splat(20.0)), glyph, s::BLUE);
@@ -941,6 +994,13 @@ mod tests {
         assert_eq!((chosen.center().x, chosen.center().y), (20.0 + 28.0 * 5.0, 75.0 + 24.0 * 2.0));
         let framed = painted.iter().filter(|f| f.0.size() == vec2(20.0, 20.0) && f.1 == Color32::TRANSPARENT).count();
         assert_eq!(framed, 1, "the day with an event that is over");
+    }
+
+    #[test]
+    fn the_pages_of_members_are_those_of_steams_page() {
+        let shown = |page, pages| numbers(page, pages).iter().map(|n| n.map_or("...".into(), |n| n.to_string())).collect::<Vec<_>>().join(" ");
+        assert_eq!([shown(1, 9668), shown(3, 9668), shown(5, 9668), shown(9668, 9668)], ["1 2 3 ... 9668", "1 2 3 4 5 ... 9668", "1 ... 3 4 5 6 7 ... 9668", "1 ... 9666 9667 9668"]);
+        assert_eq!([shown(1, 2), shown(4, 5)], ["1 2", "1 2 3 4 5"]);
     }
 
     #[test]
